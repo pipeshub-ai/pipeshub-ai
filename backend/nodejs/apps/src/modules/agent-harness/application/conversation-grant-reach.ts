@@ -75,6 +75,9 @@ const digestOf = (text: string): string =>
 /** W-04: how often a copy is checked again because its run moved on while the check ran, before it is withheld. */
 const COPY_CHECKS = 3;
 
+/** W-04: a grant copy found its run's stream moved past the checked position when it was written; rolled back. */
+class StreamMoved extends Error {}
+
 export class ConversationGrantReach<Tx> {
   constructor(
     private readonly executions: Pick<
@@ -337,19 +340,29 @@ export class ConversationGrantReach<Tx> {
         ...declines.map((decline) => declinedEvent(from, decline, given.runId)),
       ],
     });
-    return this.transaction(async (tx) => {
-      // Read in the transaction before the append moves the stream's counter: a source the run recorded after the
-      // check either shows here, or its append conflicts with this one and the transaction runs again.
-      if (
-        at !== undefined &&
-        ((await this.store.lastSeq(run.orgId, [stream], tx))[stream] ?? 0) !==
-          at
-      ) {
-        return false;
-      }
-      await this.store.append(prepared, tx);
-      return true;
-    });
+    try {
+      return await this.transaction(async (tx) => {
+        // A source the run recorded after the check has moved the stream past `at`: nothing is written.
+        if (
+          at !== undefined &&
+          ((await this.store.lastSeq(run.orgId, [stream], tx))[stream] ?? 0) !==
+            at
+        ) {
+          return false;
+        }
+        const written = await this.store.append(prepared, tx);
+        // The read above takes no lock (Postgres: a plain SELECT under READ COMMITTED), so an append committed after
+        // it still lands first. The stream counter the append takes is what orders the two, on both stores: the copy
+        // stands only if it came right after the checked position; otherwise it is rolled back.
+        if (at !== undefined && written.firstSeq !== at + 1) {
+          throw new StreamMoved();
+        }
+        return true;
+      });
+    } catch (error) {
+      if (error instanceof StreamMoved) return false;
+      throw error;
+    }
   }
 
   /** The covered asks, approved for the conversation in one decision on their run; ones decided meanwhile stand. */

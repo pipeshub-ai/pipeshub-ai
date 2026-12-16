@@ -14,6 +14,7 @@ import {
   type PipeshubTurnLabel,
 } from '../contracts/generated/ext/pipeshub';
 import type { JournalEvent } from './journal';
+import { MEMORY_RECALLED_EVENT } from './memory';
 import type { SourceStatus } from '../ports/record-access';
 import { CheckedSource, sourceKey } from '../projection/citation-source';
 
@@ -184,20 +185,29 @@ export function spawnedChildren(
 }
 
 /**
- * W-04: the labels of the agent-written skills and recalled memories `runId` loaded (`skillLabels` on its citations
- * events): what reached its model through them, which its own tool reads never name. `unread`: an entry whose label
- * does not parse, so what it named is unknown.
+ * W-04: the labels of what `runId` loaded besides its own tool reads, which those reads never name: the agent-written
+ * skills and memories its tools loaded (`skillLabels` on its citations events) and the memories it was given before
+ * its model ran (`entries[].label` on `x.pipeshub.memory.recalled`). `unread`: an entry whose label does not parse,
+ * so what it named is unknown. The recalled event's own `truncated` says only that some were left out of the rendered
+ * text; it names nothing unknown, so it is not `unread`.
  */
-export function skillLabelsOfRun(
+export function loadedLabelsOfRun(
   events: readonly RunEvent[],
   runId: string,
 ): { labels: TurnLabel[]; unread: boolean } {
   const labels: TurnLabel[] = [];
   let unread = false;
   for (const event of events) {
-    if (event.type !== CITATIONS_EVENT || event.runId !== runId) continue;
-    const entries = event.data?.['skillLabels'];
-    if (entries === undefined) continue;
+    if (event.runId !== runId) continue;
+    const key =
+      event.type === CITATIONS_EVENT
+        ? 'skillLabels'
+        : event.type === MEMORY_RECALLED_EVENT
+          ? 'entries'
+          : undefined;
+    if (key === undefined) continue;
+    const entries = event.data?.[key];
+    if (entries === undefined && key === 'skillLabels') continue;
     if (!Array.isArray(entries)) {
       unread = true;
       continue;

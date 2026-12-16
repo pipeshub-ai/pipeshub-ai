@@ -98,7 +98,7 @@ import {
   MAX_LABEL_CHILD_DEPTH,
   ownWorkLabel,
   parseTurnLabel,
-  skillLabelsOfRun,
+  loadedLabelsOfRun,
   spawnedChildren,
   TurnLabel,
 } from '../domain/turn-labels';
@@ -1673,9 +1673,10 @@ export class ExecutionService {
    * results. `complete` says whether everything was named (false: an earlier run with no label or an incomplete one,
    * or a read that named no record); what is named is checked either way. `truncated`: the tools read more records
    * than are kept, so some are never named. Rejects when the journal or the labels cannot be read, so the caller fails
-   * closed. Also named: what the agent-written skills and recalled memories it and its children loaded were built on
-   * (`skillLabels`), and, for a child, what its parent handed it (its pinned `inheritedLabel`); a label of either that
-   * cannot be read leaves it `truncated`, so the caller refuses.
+   * closed. Also named: what the agent-written skills and memories it and its children loaded were built on
+   * (`skillLabels`), what the memories they were given before their model ran were built on
+   * (`x.pipeshub.memory.recalled`), and, for a child, what its parent handed it (its pinned `inheritedLabel`); a label
+   * of any of them that cannot be read leaves it `truncated`, so the caller refuses.
    */
   async sourcesUsed(run: HarnessRun): Promise<{
     sources: CheckedSource[];
@@ -1684,7 +1685,7 @@ export class ExecutionService {
   }> {
     const events = await this.runEvents(run.orgId, run.runId);
     const read = await this.sourcesReadOf(run.orgId, events, run.runId, 0);
-    const skills = await this.skillLabelsOf(run.orgId, events, run.runId, 0);
+    const skills = await this.loadedLabelsOf(run.orgId, events, run.runId, 0);
     const pinned = (await this.store.readClaimSubject(run.orgId, run.runId))
       ?.pinned?.spec;
     const inheritedRaw =
@@ -1721,17 +1722,17 @@ export class ExecutionService {
     return { sources: [...used.values()], complete, truncated };
   }
 
-  /** W-04: the `skillLabels` of `runId` and its children's (`skillLabelsOfRun`), to the depth a label is read. */
-  private async skillLabelsOf(
+  /** W-04: what `runId` and its children loaded besides their tool reads (`loadedLabelsOfRun`), to the depth a label is read. */
+  private async loadedLabelsOf(
     orgId: string,
     events: readonly JournalEvent[],
     runId: string,
     depth: number,
   ): Promise<{ labels: TurnLabel[]; unread: boolean }> {
-    const own = skillLabelsOfRun(events, runId);
+    const own = loadedLabelsOfRun(events, runId);
     if (depth >= MAX_LABEL_CHILD_DEPTH) return own;
     for (const child of spawnedChildren(events, runId)) {
-      const theirs = await this.skillLabelsOf(
+      const theirs = await this.loadedLabelsOf(
         orgId,
         await this.runEvents(orgId, child),
         child,

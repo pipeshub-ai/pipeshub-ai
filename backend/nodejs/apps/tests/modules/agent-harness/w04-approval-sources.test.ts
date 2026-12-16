@@ -42,6 +42,21 @@ const skillLoaded = (runId: string, label: unknown) => ({
   runId,
   data: { skillLabels: [{ skill: 'quarterly-notes', label }] },
 });
+/** The memories `runId` was given before its model ran (pinned at the pre-run), each with its label. */
+const memoriesGiven = (runId: string, ...labels: unknown[]) => ({
+  type: 'x.pipeshub.memory.recalled',
+  runId,
+  data: {
+    entries: labels.map((label, i) => ({
+      memoryId: `mem-${i}`,
+      scope: 'user',
+      kind: 'fact',
+      label,
+    })),
+    chars: 120,
+    truncated: false,
+  },
+});
 /** The claim subject of a child whose parent pinned `inheritedLabel` on it. */
 const inheriting = (inheritedLabel: unknown) => ({
   pinned: { spec: { extensions: { 'x.pipeshub': { inheritedLabel } } } },
@@ -457,6 +472,61 @@ describe('W-04: what a run used (ExecutionService.sourcesUsed)', () => {
     expect(used.truncated).to.equal(true);
   });
 
+  it("names what the memories it was given before its model ran were built on (memory.recalled), its children's too, incomplete or not", async () => {
+    const used = await executionsWith(
+      {
+        'run-1': [
+          memoriesGiven('run-1', { complete: true, sources: [RECORD] }),
+          {
+            type: 'child.spawned',
+            runId: 'run-1',
+            data: { childRunId: 'run-child' },
+          },
+        ],
+        'run-child': [
+          memoriesGiven('run-child', { complete: false, sources: [EARLIER] }),
+        ],
+      },
+      [],
+    ).sourcesUsed(run);
+    expect(used.sources).to.have.deep.members([RECORD, EARLIER]);
+    expect(used).to.include({ complete: false, truncated: false });
+  });
+
+  it("a recalled memory whose label cannot be read leaves the run unconfirmed; the event's own truncated flag does not", async () => {
+    const unread = await executionsWith(
+      { 'run-1': [memoriesGiven('run-1', { sources: 'not a label' })] },
+      [],
+    ).sourcesUsed(run);
+    expect(unread.truncated).to.equal(true);
+    const noEntries = await executionsWith(
+      {
+        'run-1': [
+          {
+            type: 'x.pipeshub.memory.recalled',
+            runId: 'run-1',
+            data: { chars: 0 },
+          },
+        ],
+      },
+      [],
+    ).sourcesUsed(run);
+    expect(noEntries.truncated).to.equal(true);
+    const shortened = memoriesGiven('run-1', {
+      complete: true,
+      sources: [RECORD],
+    });
+    shortened.data.truncated = true;
+    const cut = await executionsWith({ 'run-1': [shortened] }, []).sourcesUsed(
+      run,
+    );
+    expect(cut).to.deep.equal({
+      sources: [RECORD],
+      complete: true,
+      truncated: false,
+    });
+  });
+
   it('a child names what its parent handed it (its pinned inheritedLabel), incomplete or not; one that cannot be read leaves it unconfirmed', async () => {
     const inherited = await executionsWith({ 'run-1': [] }, [], {
       'run-1': inheriting({ complete: false, sources: [RECORD] }),
@@ -560,6 +630,17 @@ describe('W-04: the usual approvals still run while access holds', () => {
       ),
     ],
     [
+      'it was given a memory built on it before its model ran (memory.recalled)',
+      journal(
+        {
+          'run-1': [
+            memoriesGiven('run-1', { complete: true, sources: [RECORD] }),
+          ],
+        },
+        [],
+      ),
+    ],
+    [
       'its parent handed it what it read (a child, its pinned inheritedLabel)',
       journal({ 'run-1': [] }, [], {
         'run-1': inheriting({ complete: true, sources: [RECORD] }),
@@ -652,8 +733,8 @@ describe('W-04: a conversation grant never answers an ask whose run used a lost 
       {
         append: async () => ({
           streamId: 's',
-          firstSeq: 1,
-          lastSeq: 1,
+          firstSeq: 2,
+          lastSeq: 2,
           ts: '',
         }),
         lastSeq: async (_org: string, streams: readonly string[]) =>
@@ -703,6 +784,8 @@ describe('W-04: a conversation grant never answers an ask whose run used a lost 
     check: Pick<ApprovalSourceCheck, 'lost'>,
     /** Where the other run's stream is now; it moves when the run records something. */
     streamAt: () => number = () => 1,
+    /** Where the copy's append lands: right after where the stream is, unless another append took the counter first. */
+    landsAt: () => number = () => streamAt() + 1,
   ) {
     const appended: unknown[] = [];
     const reach = new ConversationGrantReach<undefined>(
@@ -731,13 +814,23 @@ describe('W-04: a conversation grant never answers an ask whose run used a lost 
       {
         append: async (append: unknown) => {
           appended.push(append);
-          return { streamId: 's', firstSeq: 1, lastSeq: 1, ts: '' };
+          const firstSeq = landsAt();
+          return { streamId: 's', firstSeq, lastSeq: firstSeq, ts: '' };
         },
         lastSeq: async (_org: string, streams: readonly string[]) =>
           Object.fromEntries(streams.map((stream) => [stream, streamAt()])),
       } as never,
       { prepare: async (append: never) => append as never },
-      async (work) => work(undefined),
+      // A unit that throws writes nothing.
+      async (work) => {
+        const before = appended.length;
+        try {
+          return await work(undefined);
+        } catch (error) {
+          appended.length = before;
+          throw error;
+        }
+      },
       undefined,
       check,
     );
@@ -772,6 +865,24 @@ describe('W-04: a conversation grant never answers an ask whose run used a lost 
     const reached = await reach.reach(given);
     expect(reached.shared).to.equal(0);
     expect(appended).to.deep.equal([]);
+  });
+
+  it('a source her other run commits after the copy read where its stream stood (no lock on Postgres) keeps the copy from it', async () => {
+    // The read in the copy's unit still shows the checked position, but another append took the stream counter
+    // first, so the copy would land past it: on every try, until the copy is withheld.
+    let tries = 0;
+    const { reach, appended } = copyWith(
+      { lost: async () => null },
+      () => 5,
+      () => {
+        tries += 1;
+        return 7;
+      },
+    );
+    const reached = await reach.reach(given);
+    expect(reached.shared).to.equal(0);
+    expect(appended).to.deep.equal([]);
+    expect(tries).to.equal(3);
   });
 
   it('control: a run that moves on while its check runs, every source still readable, is checked again and gets the copy', async () => {
