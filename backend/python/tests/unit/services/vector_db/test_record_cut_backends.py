@@ -13,9 +13,9 @@ import pytest
 
 from app.modules.retrieval.record_cut import MAX_FUSION_DEPTH, RecordCut
 from app.modules.retrieval.retrieval_service import _OVERFETCH_ABSOLUTE_CAP
+from app.services.vector_db.fusion import MAX_TIE_READ, TIE_MARGIN
 from app.services.vector_db.models import HybridSearchRequest, SparseVector
 from app.services.vector_db.opensearch.utils import OpenSearchUtils
-from app.services.vector_db.fusion import MAX_TIE_READ, TIE_MARGIN
 from app.services.vector_db.qdrant.utils import QdrantUtils
 from app.services.vector_db.redis import redis_vector
 from app.services.vector_db.redis.config import RedisVectorConfig
