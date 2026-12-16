@@ -89260,6 +89260,7 @@ paths:
                           description: Stable identifier of the warning
                         message:
                           type: string
+                          minLength: 1
         '400':
           description: |
             Invalid settings.
