@@ -718,11 +718,15 @@ class MemberBudget:
         with self._txn() as hot:
             return self._floors(hot)
 
-    def set_baseline(self, baseline_ws: int) -> None:
+    def set_baseline(self, baseline_ws: int, *, epoch: int | None = None) -> bool:
+        """Publish the baseline (container-wide). With ``epoch`` the write is fenced to the controller: ``False`` when a newer one holds the role."""
         with self._txn() as hot:
+            if epoch is not None and (epoch != hot.ctl_epoch or hot.ctl_slot != self._slot):
+                return False
             hot.baseline_ws = max(0, int(baseline_ws))
             hot.dirty = True
             self._bump(cpu=WAKE_MANY)
+            return True
 
     # ---- reserve and release --------------------------------------------------------------------
 

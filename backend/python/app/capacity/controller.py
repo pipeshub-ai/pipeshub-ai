@@ -65,7 +65,7 @@ class ElectedController:
         if epoch != self.epoch:
             self.baseline.seed(info["state"])  # a new controller starts from the floor its predecessor left
         try:
-            self.baseline.update()
+            self.baseline.update(epoch)
         except Exception:  # a failed reading must not stop the controller's tick
             _LOG.exception("capacity baseline: update failed; keeping the last baseline")
         demand = self.budget.container_demand(max_age_ms=int(3 * self.tick_s * 1000))

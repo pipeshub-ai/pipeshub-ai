@@ -13,6 +13,7 @@ from app.capacity.baseline import REFRESH_S, STATE_KEY, BaselineTracker, compute
 from app.capacity.budget_policy import AdmissionPolicy, Demand, Family, plan_floors
 from app.capacity.controller import ElectedController
 from app.capacity.member_budget import MemberBudget
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -107,15 +108,18 @@ def test_the_reader_gives_none_on_cgroup_v1(cgroup_root: Path) -> None:
 
 def test_the_ledger_refuses_what_fits_the_pod_but_not_the_pod_less_the_baseline(ledger: Path) -> None:
     budget = open_budget(ledger, mem=10 * GIB)
-    held = budget.try_reserve(Demand(Family.PARSE, 1, GIB, "small"))  # a lone unit is always admitted, so something must be held
-    assert held is not None
     ask = Demand(Family.PARSE, 1, 6 * GIB, "small")
     # Without a baseline the whole pod is on offer, as the ledger behaved while nothing set one.
     probe = budget.try_reserve(ask)
     assert probe is not None
     probe.release()
 
-    controller = controller_for(budget, lambda: int(5.4 * GIB) + GIB)  # the services, and the held unit using its GiB
+    world = Container(services=int(5.4 * GIB))
+    controller = controller_for(budget, world.resident)
+    tick(controller)  # idle: the services alone
+    held = budget.try_reserve(Demand(Family.PARSE, 1, GIB, "small"))  # a lone unit is always admitted, so something must be held
+    assert held is not None
+    world.used.append(GIB)
     tick(controller)
     assert budget.snapshot()["baseline_ws"] == int(5.4 * GIB)
     assert budget.try_reserve(ask) is None  # 10 - 5.4 - 1 = 3.6 GiB is free
@@ -203,7 +207,7 @@ def test_a_small_change_does_not_wake_the_ledger_again(ledger: Path) -> None:
     world = Container(services=5 * GIB)
     writes: list[int] = []
     real = budget.set_baseline
-    budget.set_baseline = lambda v: (writes.append(v), real(v))[1]  # type: ignore[method-assign]
+    budget.set_baseline = lambda v, **kw: (writes.append(v), real(v, **kw))[1]  # type: ignore[method-assign]
     controller = controller_for(budget, world.resident)
     for _ in range(3):
         tick(controller)
@@ -224,7 +228,8 @@ def test_without_a_cgroup_v2_file_the_ledger_keeps_no_baseline_and_logs_once(led
             tick(controller)
     assert budget.snapshot()["baseline_ws"] == 0
     assert budget.try_reserve(Demand(Family.PARSE, 1, 9 * GIB, "small")) is not None  # today's behaviour
-    assert len([r for r in caplog.records if r.name == "app.capacity.baseline"]) == 1
+    assert len(caplog.records) == 1
+    logged_line(caplog.records, logging.WARNING, "no cgroup v2 memory.stat")
 
 
 def test_a_reading_that_fails_later_keeps_the_last_baseline(ledger: Path) -> None:
@@ -351,3 +356,91 @@ def test_a_seeded_old_floor_is_not_refreshed_from_one_tick(ledger: Path) -> None
     clock.now += REFRESH_S
     tracker.update()  # a whole window of readings later it may rise
     assert tracker.floor == 8 * GIB
+
+
+# ---- a restart into a queue: no idle reading has ever been taken -----------------------------------
+
+
+def test_a_restart_into_a_queue_does_not_read_the_estimates_as_memory_below_the_services(ledger: Path) -> None:
+    budget = open_budget(ledger, mem=12 * GIB)
+    clock = Clock()
+    world = Container(services=int(5.4 * GIB))
+    for _ in range(4):  # consumers reserve during start-up, before the first sample; each unit has used a fraction of its estimate
+        world.start(budget, int(1.5 * GIB), int(0.2 * GIB), observed=False)
+    tracker = BaselineTracker(budget, world.resident, clock)
+    controller = ElectedController(budget, 15, tracker)
+    for _ in range(3):
+        tick(controller)
+    clock.now += REFRESH_S + 1  # the window passes with the queue still full
+    tick(controller)
+    assert tracker.floor == 0  # nothing idle was ever seen: no floor is invented from a reading that holds estimates
+    assert budget.snapshot()["baseline_ws"] >= int(5.4 * GIB), "the services' memory is never read as less than it is"
+    # 12 GiB, 5.4 held by the services, 4 x 1.5 reserved: the pod is full, a fifth unit must wait
+    assert budget.try_reserve(Demand(Family.PARSE, 1, int(1.5 * GIB), "small")) is None
+
+
+# ---- leadership: the first value of every epoch, and a fenced write ---------------------------------
+
+
+def test_a_regained_leadership_writes_its_first_baseline_whatever_the_last_epoch_wrote(ledger: Path) -> None:
+    budget = open_budget(ledger)
+    world = Container(services=5 * GIB)
+    tracker = BaselineTracker(budget, world.resident)
+    controller = ElectedController(budget, 15, tracker)
+    now = int(time.time() * 1000)
+    controller.tick(lambda s, d: {}, now_ms=now)
+    assert budget.snapshot()["baseline_ws"] == 5 * GIB
+    budget.set_baseline(0)  # another controller's epoch left something else in the ledger
+    controller.epoch = None  # this process lost the role and wins it again with no persisted floor
+    budget.controller_beat(1, {}, now)  # (a persisted state without a floor)
+    budget.resign_controller(1)
+    controller.tick(lambda s, d: {}, now_ms=now + 15_000)
+    assert budget.snapshot()["baseline_ws"] == 5 * GIB
+
+
+def test_a_stale_controller_does_not_write_the_baseline(ledger: Path) -> None:
+    a, b = open_budget(ledger, service="a"), open_budget(ledger, service="b")
+    now = int(time.time() * 1000)
+    first = ElectedController(a, 15, BaselineTracker(a, lambda: 5 * GIB))
+    first.tick(lambda s, d: {}, now_ms=now)
+    assert a.snapshot()["baseline_ws"] == 5 * GIB
+    second = ElectedController(b, 15, BaselineTracker(b, lambda: 7 * GIB))
+    second.tick(lambda s, d: {}, now_ms=now + 31_000)  # a missed two ticks: b replaces it
+    assert second.is_controller and b.snapshot()["baseline_ws"] == 7 * GIB
+
+    stale = first.baseline  # a resumes with its old epoch and a new reading
+    stale._reader = lambda: 3 * GIB
+    assert stale.update(epoch=1) is not None
+    assert b.snapshot()["baseline_ws"] == 7 * GIB  # the fenced write changed nothing
+    assert stale.baseline == 5 * GIB  # and is not cached as published
+    assert a.set_baseline(1, epoch=1) is False
+
+
+class _RacyLedger:
+    """A ledger whose last unit ends between the memory reading and the read of what it holds: held reads 3 GiB before, 0 after."""
+
+    def __init__(self, reads: list[int] | None = None) -> None:
+        self.reads = [3 * GIB, 0] if reads is None else reads
+        self.written: list[int] = []
+
+    def held_bytes(self) -> int:
+        return self.reads.pop(0) if self.reads else 0
+
+    def set_baseline(self, baseline_ws: int, *, epoch: int | None = None) -> bool:
+        self.written.append(baseline_ws)
+        return True
+
+
+def test_a_reading_that_overlapped_work_is_not_taken_as_an_idle_reading() -> None:
+    ledger = _RacyLedger()
+    tracker = BaselineTracker(ledger, lambda: 8 * GIB)  # 5 GiB of services and 3 GiB of work that ended during the tick
+    tracker.update()
+    assert tracker.floor == 0  # held was read before and after the memory: it was not idle for the whole reading
+    tracker.update()  # the next tick sees an idle ledger throughout
+    assert tracker.floor == 8 * GIB
+
+
+def test_a_unit_that_started_during_the_reading_is_not_taken_as_idle_either() -> None:
+    tracker = BaselineTracker(_RacyLedger([0, 3 * GIB]), lambda: 8 * GIB)
+    tracker.update()
+    assert tracker.floor == 0

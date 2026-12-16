@@ -13,6 +13,9 @@ The baseline is the container's ``anon + shmem`` (``memory.stat``) less the memo
   baseline under what the services hold at rest.
   The floor is kept in the controller's persisted state (``STATE_KEY``), so a controller elected after a crash or a stall starts
   from it instead of from nothing. A fresh container has none and takes its first reading.
+* Until the first idle reading there is no floor (a restart into a queue). ``held`` is then only the units' estimates, so
+  ``anon + shmem - held`` falls under the services' memory; the baseline is ``anon + shmem`` whole until an idle reading arrives, and
+  no refresh runs: a floor is only ever armed from an idle reading or a persisted one. Over-reading is the safe side here.
 * While work never lets the ledger go idle the floor is refreshed every ``REFRESH_S``: it rises to the smallest
   ``anon + shmem - held`` seen in that window, and is never lowered by it (``REFRESH_MARGIN_BYTES`` is 0: with units below their
   estimate that figure is under what the services hold, so only an idle reading may lower the floor).
@@ -46,7 +49,7 @@ REFRESH_MARGIN_BYTES = 0
 class _Ledger(Protocol):
     def held_bytes(self) -> int: ...
 
-    def set_baseline(self, baseline_ws: int) -> None: ...
+    def set_baseline(self, baseline_ws: int, *, epoch: int | None = None) -> bool: ...
 
 
 def compute_baseline(resident: int, held: int, floor: int) -> int:
@@ -72,6 +75,7 @@ class BaselineTracker:
 
     def seed(self, state: Mapping[str, Any] | None) -> None:
         """Take the floor a previous controller persisted; none (a fresh container) leaves the first reading to set it."""
+        self._published, self.baseline = False, 0  # a new leadership writes its first value whatever the last epoch wrote
         raw = (state or {}).get(STATE_KEY)
         try:
             floor, taken_ms = int(raw[0]), int(raw[1])
@@ -92,28 +96,33 @@ class BaselineTracker:
         self.floor, self.floor_ms = value, int(now * 1000)
         self._window_start, self._window_min = now, None
 
-    def update(self) -> int | None:
-        """Publish the baseline; the value, or ``None`` when the container's memory cannot be read (nothing is changed)."""
+    def update(self, epoch: int | None = None) -> int | None:
+        """Publish the baseline (fenced to ``epoch`` when given); the value, or ``None`` when the container's memory cannot be read (nothing is changed)."""
+        # Idle means nothing was held before and after the memory was read: a unit that ended in between is in the reading.
+        held = max(0, self._ledger.held_bytes())
         resident = self._reader()
         if resident is None:
             if not self._logged_missing:
                 self._logged_missing = True
                 _LOG.warning("capacity baseline: no cgroup v2 memory.stat; the memory ledger runs without a baseline")
             return None
-        held = max(0, self._ledger.held_bytes())
+        held = max(held, self._ledger.held_bytes())
         now = self._clock()
         if held <= 0:
             self._set_floor(resident, now)
-        else:
+        elif self.floor > 0:
             seen = max(0, resident - held)
             self._window_min = seen if self._window_min is None else min(self._window_min, seen)
             if self._window_start == 0.0:
                 self._window_start = now
             elif now - self._window_start >= REFRESH_S:
                 self._set_floor(max(self._window_min, self.floor - REFRESH_MARGIN_BYTES), now)
-        value = compute_baseline(resident, held, self.floor)
+        # Without a floor no idle reading has been taken (a restart into a queue): ``held`` is the units' estimates, which exceed what
+        # they use, so ``resident - held`` falls under the services' memory and can reach 0. The reading stays whole until an idle one
+        # arrives: the work is counted twice (safe) rather than the services read as smaller than they are.
+        value = compute_baseline(resident, held if self.floor > 0 else 0, self.floor)
         if not self._published or abs(value - self.baseline) >= MIN_STEP_BYTES:
-            self._ledger.set_baseline(value)
-            self.baseline = value
-            self._published = True
+            if self._ledger.set_baseline(value, epoch=epoch):  # a write a newer controller fenced is not cached as published
+                self.baseline = value
+                self._published = True
         return value

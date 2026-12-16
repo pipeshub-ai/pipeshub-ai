@@ -557,15 +557,15 @@ def test_interactive_pool_jobs_are_not_charged_and_say_so_in_health(
 
 
 def test_burst_of_pdf_permits_is_bounded_by_lane_admission(
-    make_budget: Callable[..., LaneBudget], make_pool: Callable[..., LanePool], hub: StubHub
+    make_budget: Callable[..., LaneBudget], make_pool: Callable[..., LanePool], hub: StubHub, clock: FakeClock
 ) -> None:
     """Eight layout jobs on a 10 GiB box with 3 GiB in use: workers are admitted by bytes, not by count."""
-    budget = make_budget(32, mem=Mem(10 * GIB, 3 * GIB), warmup_seconds=2.0)  # allowance 8: the bytes are what stops the burst
+    budget = make_budget(32, clock=clock, mem=Mem(10 * GIB, 3 * GIB), warmup_seconds=2.0)  # the clock stands still, so the 2 s spawn window never expires; allowance 8: the bytes are what stops the burst
     pool = make_pool(budget, hub=hub, threads=8)
     release = threading.Event()
     jobs = [submit(pool, hold, release, kind=ParseKind.PDF_LAYOUT, size=MIB) for _ in range(8)]
     assert wait_for(lambda: len(hub.workers) >= 2)
-    time.sleep(0.5)  # inside the 2 s spawn window, whose bytes still count
+    assert not wait_for(lambda: len(hub.workers) >= 3, seconds=0.5)  # a third is refused for as long as the window's bytes count
     # At 1.5 GiB a layout worker: 3 + 2 x 1.5 is 6.0 of 10 GiB; a third makes 7.5, over the 0.70 soft mark (it was three at 1.25 GiB)
     assert len(hub.alive_workers()) == 2
     assert budget.stats()["window_bytes"] > 0
