@@ -111,6 +111,7 @@ class World:
         skews: list[float] | None = None,
         virtual: bool = True,
         redeliver_after: float | None = None,
+        stamp_pod: int = -1,  # the pod whose clock stamps the starts of runs the drain and users cause (-1: the store's clock)
         consumer_init: float = 0.0,  # time a consumer spends between redeeming and writing the first status (a zombie spends long)  # every licensed start event is delivered a second time this long after it was published
     ) -> None:
         self.ids = ids
@@ -122,6 +123,7 @@ class World:
         self.virtual = virtual
         self.redeliver_after = redeliver_after
         self.consumer_init = consumer_init
+        self.stamp_pod = stamp_pod
         self.pods = [Pod(i, i * stagger, skew=(skews or [0.0] * pods)[i]) for i in range(pods)]
         self.rows: dict[str, dict] = {}
         self.runs: dict[str, list[tuple[float, int]]] = collections.defaultdict(list)
@@ -318,11 +320,18 @@ class World:
         self.runs[cid].append((round(t, 1), int(by[1:]) if by[1:].isdigit() else -1))
         row = self.rows[cid]
 
+        pod_of_run = self.stamp_pod if by in ("drain", "user") and self.stamp_pod >= 0 else None
+
         async def run() -> None:
             await asyncio.sleep(self.row_lag)
+            if pod_of_run is not None:
+                _POD.set(pod_of_run)  # the run stamps its start on that pod's clock until its store is open (``run_start_stamp``)
+                stamp = rc.run_start_stamp(cid)
+            else:
+                stamp = self.store_now_ms()
             row["status"] = "SYNCING"
             row["updatedAtTimestamp"] = self.store_now_ms()
-            row["lastSyncStartedAtTimestamp"] = self.store_now_ms()
+            row["lastSyncStartedAtTimestamp"] = stamp
             row["pendingResync"] = False
             await asyncio.sleep(max(0.0, self.run_seconds - self.row_lag))
             row["status"] = "IDLE"
@@ -435,6 +444,7 @@ class World:
         p.started_at = asyncio.get_running_loop().time()
         await asyncio.sleep(p.boot_at)
         await asyncio.sleep(self.init_seconds)
+        rc.expect_store()  # as ``_post_startup`` does: the store's open begins before the consumers and the drain
         container = MagicMock()
         container.logger = MagicMock(return_value=LOG)
         container.connectors_map = {}
@@ -538,6 +548,7 @@ class World:
         }
 
     async def close(self) -> None:
+        rc.reset_pod_clock_state()
         for p in self.pods:
             for t in list(p.tasks):
                 t.cancel()

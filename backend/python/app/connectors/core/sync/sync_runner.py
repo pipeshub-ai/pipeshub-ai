@@ -42,7 +42,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
-from app.connectors.core.sync.resume_claim import coordination_now_ms
+from app.connectors.core.sync.resume_claim import coordination_now_ms, run_start_stamp
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
     SyncRunStats,
@@ -1140,7 +1140,7 @@ async def run_sync_task(
         # Required: the start time is how a reindex in any process sees this run (`unless_synced_since`); a run it cannot see could have its
         # newer access overwritten by that reindex, so a run whose start is not recorded does not read the source.
         # The claim store's clock (or this pod's, with no store): "started after this boot" is read on one clock.
-        run_started_at = coordination_now_ms()
+        run_started_at = run_start_stamp(connector_id)
         for attempt in range(_START_STATUS_TRIES):
             try:
                 await write_app_status(

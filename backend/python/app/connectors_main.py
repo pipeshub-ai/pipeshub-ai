@@ -75,6 +75,11 @@ from app.connectors.core.sync.resume_claim import (  # noqa: E402 - after set_se
     StoreUnavailable,
     boot_resume_health,
     coordination_now_ms,
+    expect_store,
+    forget_pod_clock_start,
+    pod_clock_starts,
+    store_clock_ready,
+    store_decided,
     publish_status_metrics,
     resume_without_claim,
 )
@@ -411,7 +416,10 @@ async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logg
 
 
 async def repair_stale_syncs(graph_provider: IGraphDBProvider, logger: logging.Logger) -> None:
-    """One pass of the stale check over every org."""
+    """One pass of the stale check over every org. Not before the claim store's clock is known: the repair stamps the interruption
+    (finish time) that a peer's marker is compared with, and the pod's clock would decide it."""
+    if not store_clock_ready():
+        return
     await for_each_org(
         graph_provider, "stale_sync_repair", functools.partial(_repair_org_stale_syncs, graph_provider, logger), logger,
     )
@@ -462,9 +470,13 @@ def _claim_store_task(app_container: ConnectorAppContainer, logger: logging.Logg
     if not isinstance(task, asyncio.Task):
 
         async def open_once() -> ResumeClaimStore | None:
+            expect_store()
             if resume_without_claim():
+                store_decided()
                 return None
-            return await _open_claim_store(app_container, logger)
+            store = await _open_claim_store(app_container, logger)
+            store_decided()
+            return store
 
         task = spawn_detached(open_once(), name="resume_claim_store")
         app_container.resume_store_task = task
@@ -497,6 +509,35 @@ async def _sweep_stale_state(app_container: ConnectorAppContainer, graph_provide
         _hold_takeover_task(app_container, sweep)
     except Exception as e:
         logger.error(f"❌ Stale sync-state sweep failed: {e}", exc_info=True)
+
+
+async def _rebase_pod_clock_starts(built: "list[_Built]", store: ResumeClaimStore | None, logger: logging.Logger) -> set[str]:
+    """Runs this process started before the claim store's clock was known (the drain, a user, a schedule: consumers do not wait for the
+    store) stamped their start from the pod's clock. Put on the store's clock before the decision reads them: the row's start time is
+    replaced only while it still holds the pod-clock value (a run that started since keeps its own). Returns the connectors whose start
+    could not be rebased: a run began in this process, so they are not resumed (fail closed)."""
+    stamps = pod_clock_starts()
+    unrebased: set[str] = set()
+    if not stamps or store is None:
+        return unrebased
+    for b in built:
+        pod_ms = stamps.get(b.connector_id)
+        if pod_ms is None:
+            continue
+        try:
+            with for_org(str(b.org_id), job="resume_sync"):
+                await b.graph_provider.update_node_fields_if_match(
+                    b.connector_id, CollectionNames.APPS.value,
+                    {ConnectorStateKeys.LAST_SYNC_STARTED_AT: pod_ms + store.clock_offset_ms},
+                    {ConnectorStateKeys.LAST_SYNC_STARTED_AT: pod_ms},
+                )
+            forget_pod_clock_start(b.connector_id, pod_ms)
+        except Exception as e:
+            unrebased.add(b.connector_id)
+            error_class.log_failure(
+                logger, "resume_claim.rebase_failed", e, level=logging.WARNING, include_error_text=False, connector_id=b.connector_id
+            )
+    return unrebased
 
 
 async def _boot_resume_monitor(logger: logging.Logger) -> None:
@@ -771,12 +812,15 @@ async def _resume_phase(app_container: ConnectorAppContainer, built: list[_Built
         if store is not None:
             claim = ResumeClaim(logger, store)
             app_container.resume_claim = claim
+        unrebased = await _rebase_pod_clock_starts(built, store, logger)
         owed_of = {b.connector_id: await _owed_since_ms(b.config_service, b.connector_id, b.app) for b in built}
         ordered = sorted(built, key=lambda b: _resume_order(owed_of[b.connector_id], b.app))
         slots = asyncio.Semaphore(32)
 
         async def _one(b: _Built) -> None:
             try:
+                if b.connector_id in unrebased:
+                    return  # a run began here on the pod's clock and its start could not be put on the store's: it served the resume
                 async with slots:
                     await _resume_connector(app_container, claim, b, owed_of[b.connector_id], logger)
             except asyncio.CancelledError:

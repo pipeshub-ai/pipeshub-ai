@@ -23,8 +23,10 @@ SKEW = 300.0
 @pytest.fixture(autouse=True)
 def _no_active_store():
     rc.set_active_store(None)
+    rc.reset_pod_clock_state()
     yield
     rc.set_active_store(None)
+    rc.reset_pod_clock_state()
 
 
 async def _open_skewed_store(pg: FakePg) -> PgResumeClaimStore:
@@ -122,3 +124,48 @@ async def test_the_boot_sweep_is_not_deferred_when_no_claim_store_is_in_use(monk
     with patch("app.connectors_main.reset_stale_sync_state", reset), patch("app.connectors_main.resume_without_claim", lambda: True):
         await _sweep_stale_state(container, MagicMock(), LOG)
     assert ran == [1]
+
+
+async def test_the_stale_sync_repair_does_not_stamp_before_the_store_clock_is_known() -> None:
+    """The repair writes the interruption's finish time, which a peer's marker is compared with. While the store is opening or down the
+    pod's clock (300 s ahead here) is the only one: nothing is written then, and the next pass after the store answers does."""
+    from app.connectors_main import repair_stale_syncs
+
+    rc.expect_store()
+    with patch("app.connectors_main.for_each_org", new_callable=AsyncMock) as each_org:
+        await repair_stale_syncs(MagicMock(), LOG)
+        assert not each_org.await_count, "the repair ran on the pod's clock while the claim store was not open"
+        rc.store_decided()
+        await repair_stale_syncs(MagicMock(), LOG)
+        assert each_org.await_count == 1
+
+
+async def test_a_run_started_before_the_store_clock_is_rebased_onto_it_before_phase_b_decides() -> None:
+    from app.connectors_main import _Built, _rebase_pod_clock_starts
+
+    pg = FakePg(0.0)
+    store = await _open_skewed_store(pg)  # the pod is SKEW s behind the store
+    rc.expect_store()
+    stamp = rc.run_start_stamp("c1")
+    rc.store_decided()
+    assert rc.pod_clock_starts() == {"c1": stamp}
+    gp = MagicMock(update_node_fields_if_match=AsyncMock(return_value=True))
+    built = [_Built("o", "c1", "s3", {}, MagicMock(), gp), _Built("o", "c2", "s3", {}, MagicMock(), gp)]
+    assert await _rebase_pod_clock_starts(built, store, LOG) == set()
+    call = gp.update_node_fields_if_match.await_args
+    assert call.args[2] == {"lastSyncStartedAtTimestamp": stamp + store.clock_offset_ms}
+    assert call.args[3] == {"lastSyncStartedAtTimestamp": stamp}
+    assert rc.pod_clock_starts() == {}
+
+
+async def test_a_start_that_cannot_be_rebased_is_reported_so_the_connector_is_not_resumed() -> None:
+    from app.connectors_main import _Built, _rebase_pod_clock_starts
+
+    pg = FakePg(0.0)
+    store = await _open_skewed_store(pg)
+    rc.expect_store()
+    rc.run_start_stamp("c1")
+    rc.store_decided()
+    gp = MagicMock(update_node_fields_if_match=AsyncMock(side_effect=RuntimeError("graph down")))
+    assert await _rebase_pod_clock_starts([_Built("o", "c1", "s3", {}, MagicMock(), gp)], store, LOG) == {"c1"}
+    assert rc.pod_clock_starts(), "kept for the next attempt"

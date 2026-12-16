@@ -195,6 +195,53 @@ def coordination_now_ms() -> int:
     return int(time.time() * 1000) + (store.clock_offset_ms if store is not None else 0)
 
 
+# A claim store that is wanted but not yet decided (open, or known not to be needed): until then this process has no store clock, and
+# a stamp the resume decision reads (a run's start) written from the pod's clock is untrusted. The stamps made in that window are
+# listed, and phase B rebases them onto the store's clock before it decides anything (``rebase_pod_clock_starts``).
+_STORE_PENDING = False
+_POD_CLOCK_STARTS: dict[str, int] = {}
+
+
+def expect_store() -> None:
+    """The claim store's open has begun: until it answers (or turns out to be unneeded) the pod's clock is the only one."""
+    global _STORE_PENDING  # noqa: PLW0603
+    _STORE_PENDING = True
+
+
+def store_decided() -> None:
+    """The store is open, or this mode needs none: the clock of ``coordination_now_ms`` is final."""
+    global _STORE_PENDING  # noqa: PLW0603
+    _STORE_PENDING = False
+
+
+def store_clock_ready() -> bool:
+    return not _STORE_PENDING
+
+
+def run_start_stamp(connector_id: str) -> int:
+    """The time a run's start is stamped with: the store's clock. Made before the store's clock is known (the store is still
+    opening, or down), it is the pod's, and is remembered so that phase B rebases it before any decision reads it."""
+    now = coordination_now_ms()
+    if _STORE_PENDING:
+        _POD_CLOCK_STARTS[connector_id] = now
+    return now
+
+
+def pod_clock_starts() -> dict[str, int]:
+    return dict(_POD_CLOCK_STARTS)
+
+
+def reset_pod_clock_state() -> None:
+    """Back to a process that has not begun opening a store (tests)."""
+    store_decided()
+    _POD_CLOCK_STARTS.clear()
+
+
+def forget_pod_clock_start(connector_id: str, stamp: int) -> None:
+    if _POD_CLOCK_STARTS.get(connector_id) == stamp:
+        del _POD_CLOCK_STARTS[connector_id]
+
+
 async def redeem_licence(connector_id: str, token: str) -> bool | None:
     """The consumer's redeem of a start event's licence: True (valid, now spent), False (unknown or revoked: drop the
     event), None (the store cannot answer: redeliver the event)."""

@@ -21,7 +21,7 @@ LOG = logging.getLogger("round13")
 def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None = None, pods: int = 1, stagger: float = 0.0,
                users: dict | None = None, limit: float = 4000.0, n: int = 3, reply: float = 0.05, flagged: set | None = None,
                queued: set | None = None, no_stamp: set | None = None, alive: set | None = None, boot_reference: bool = False,
-               leases_unreadable: bool = False):
+               leases_unreadable: bool = False, skew: float = 0.0, open_delay: float = 0.0):
     """Runs ``pods`` pods over ``n`` rows after the caller rewrote some of them. ``users``: id -> time a user sync is published.
     ``alive``: ids whose run is alive (holds a lease) from the start. Returns (runs per id, published per id)."""
 
@@ -29,9 +29,11 @@ def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None
         pg = FakePg(reply)
         ids = [f"c{i:03d}" for i in range(n)]
         world = World(ids, pods=pods, stagger=stagger, webhook=webhook or set(), flagged=flagged or set(), queued=queued or set(),
-                      no_stamp=no_stamp or set(), store_now_ms=lambda: pg.now_ms(), run_seconds=5.0, init_seconds=0.7 + boot_delay)
+                      no_stamp=no_stamp or set(), store_now_ms=lambda: pg.now_ms(), run_seconds=5.0, init_seconds=0.7 + boot_delay,
+                      skews=[skew] * pods, stamp_pod=0 if skew else -1)
 
         async def open_store(i):
+            await asyncio.sleep(open_delay)  # the store is down (or slow) at boot: the consumers and the drain do not wait for it
             store = PgResumeClaimStore(LOG, pg.client(i), 3)
             now = await store.open_check()
             # The product opens the store some time after the process started: its boot is the store's time less the process's age.
@@ -154,13 +156,14 @@ def test_a_row_served_long_before_the_first_pods_phase_b_reaches_it_is_not_run_a
 # --- QA-G24-66: rows an earlier run of this very process served -------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("skew", [0.0, -300.0, 300.0])
 @pytest.mark.parametrize("reply", [0.8, 1.2])
-def test_always_owed_rows_the_drain_served_before_the_store_opened_are_not_run_again_by_the_same_pod(reply) -> None:
+def test_always_owed_rows_the_drain_served_before_the_store_opened_are_not_run_again_by_the_same_pod(reply, skew) -> None:
     """QUEUED rows flagged with no finish time (always owed) are run by the startup drain within seconds; the pod's phase B reaches
     them a minute later (a slow store). The pod's boot is the process start on the store's clock, so the drain's run is "since this
     boot": once each."""
     ids = [f"c{i:03d}" for i in range(60)]
-    runs, pub = _world_run({}, n=60, reply=reply, flagged=set(ids), queued=set(ids), no_stamp=set(ids), boot_reference=True, limit=6000.0)
+    runs, pub = _world_run({}, n=60, reply=reply, flagged=set(ids), queued=set(ids), no_stamp=set(ids), boot_reference=True, limit=6000.0, skew=skew)
     twice = {c: r for c, r in runs.items() if len(r) > 1}
     assert not twice, f"{len(twice)} always-owed rows ran twice in one pod: {list(twice.items())[:3]}"
 
@@ -170,3 +173,16 @@ def test_the_boot_reference_is_the_store_time_less_the_process_age(monkeypatch) 
     ref = rc.boot_reference_ms(1_000_000_000)
     assert 1_000_000_000 - 90_500 <= ref <= 1_000_000_000 - 89_500
     assert rc.boot_reference_ms(1_000_000_000, age_seconds=0.0) == 1_000_000_000
+
+
+@pytest.mark.parametrize("skew", [-300.0, 300.0])
+@pytest.mark.parametrize("open_delay", [0.0, 60.0, 400.0])
+def test_a_run_the_drain_started_while_the_store_was_down_is_not_run_again_whatever_the_pod_clock(skew, open_delay) -> None:
+    """The drain starts at once, whether the claim store answers or not; its runs stamp their start before the store's clock is known
+    (the pod's, 300 s off). The stamp is put on the store's clock before phase B reads it: a pod 300 s behind does not look as if the run
+    began before it booted, so a drain-served always-owed row is not published a second time."""
+    ids = [f"c{i:03d}" for i in range(20)]
+    runs, pub = _world_run({}, n=20, flagged=set(ids), queued=set(ids), no_stamp=set(ids), boot_reference=True, limit=3000.0,
+                           skew=skew, open_delay=open_delay)
+    twice = {c: r for c, r in runs.items() if len(r) > 1}
+    assert not twice, f"{len(twice)} always-owed rows the drain served ran twice (pod clock {skew:+.0f} s, store open after {open_delay:.0f} s): {list(twice.items())[:2]}"

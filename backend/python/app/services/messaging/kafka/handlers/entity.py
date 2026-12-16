@@ -41,6 +41,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 from app.connectors.core.base.event_service.event_service import BaseEventService
 from app.connectors.core.base.user_access import delete_user_everywhere
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync.resume_claim import run_start_stamp
 from app.connectors.core.sync.sync_coordinator import get_coordinator, stop_wait_sec
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.connectors.services.connector_delete_request import request_connector_delete
@@ -784,8 +785,12 @@ class EntityEventService(BaseEventService):
                 # TTL after the last one's time, before it expires. A write that misses its deadline stops the pass.
                 async def mark(*keys: str) -> None:
                     now = get_epoch_timestamp_in_ms()
+                    stamps = dict.fromkeys(keys, now)
+                    if ConnectorStateKeys.LAST_SYNC_STARTED_AT in stamps:
+                        # The boot resume reads a start time against the claim store's clock.
+                        stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = run_start_stamp(connector_id)
                     ensure_written(await asyncio.wait_for(self.graph_provider.batch_upsert_nodes(
-                        [{"id": connector_id, **dict.fromkeys(keys, now)}], CollectionNames.APPS.value,
+                        [{"id": connector_id, **stamps}], CollectionNames.APPS.value,
                     ), USER_LINK_MARK_TTL_MS / 4000), "the user-link pass mark")
 
                 note_sync_started(connector_id)
