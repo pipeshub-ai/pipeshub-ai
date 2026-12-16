@@ -38,7 +38,7 @@ import app.sources.client.minio.minio as minio_client
 from app.utils.url_fetcher import PRIVATE_ADDRESS_SWITCH_ENV
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
 
 _MARKER_BODY = b"MARKER_LOOPBACK_BODY"
 _REAL_GAI = socket.getaddrinfo
@@ -458,6 +458,87 @@ class TestWebAndRSSFollowTheScope:
             await fetcher._close_proxy()
 
 
+class TestChatFetchIgnoresTheOperatorHosts:
+    """WEB_CONNECTOR_ALLOWED_HOSTS is the admin's list for team crawls. A chat's or agent's fetch
+    never uses it: not the URL check, the session, a fallback, a redirect or the browser's proxy."""
+
+    async def test_an_operator_host_is_refused(
+        self, servers: _Servers, operator_host: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import app.web.fetch.http as chat_http
+        from app.connectors.sources.web.fetch_strategy import fetch_url_with_fallback
+        from app.web.deadline import Deadline
+        from app.web.errors import WebError
+
+        with pytest.raises(WebError):
+            await chat_http.fetch_public(operator_host, Deadline.after(10))
+        # The session and every fallback hold on their own too, without the chat's own URL check.
+        monkeypatch.setattr(chat_http, "check_public", AsyncMock())
+        body = None
+        with contextlib.suppress(WebError):
+            body = (await chat_http.fetch_public(operator_host, Deadline.after(10))).content
+        assert body != _MARKER_BODY
+        assert servers.marker_hits == []
+        async with web_guard.create_guarded_session() as session:
+            result = await fetch_url_with_fallback(operator_host, session, logging.getLogger("t"), browser_like=False, timeout=5)
+        assert result is not None and result.content_bytes == _MARKER_BODY, "a team crawl keeps the operator's hosts"
+
+    async def test_the_browser_loads_the_page_through_the_public_guard_proxy(
+        self, servers: _Servers, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from types import SimpleNamespace
+
+        import app.connectors.sources.web.crawl4ai_fetcher as crawl4ai
+        import app.web.fetch.browser as chat_browser
+        from app.web.deadline import Deadline
+
+        fetcher = MagicMock()
+        fetcher.fetch = AsyncMock(return_value=SimpleNamespace(
+            url="https://a.example/", status_code=200, success=True, html="<p>page</p>", error=None,
+        ))
+
+        @contextlib.asynccontextmanager
+        async def shared(**_kw: object) -> AsyncIterator[MagicMock]:
+            yield fetcher
+
+        monkeypatch.setattr(crawl4ai, "shared_fetcher", shared)
+        monkeypatch.setattr(chat_browser, "check_public", AsyncMock())
+        await chat_browser.BrowserRenderer().render("https://a.example/", Deadline.after(10))
+        # The proxy that refuses the operator's hosts: TestWebAndRSSFollowTheScope.test_browser_guard_proxy.
+        assert fetcher.fetch.call_args.kwargs.get("operator_hosts") is False
+
+    def test_every_chat_fetch_passes_operator_hosts_false(self) -> None:
+        import ast
+        import inspect
+
+        import app.web.fetch.browser as chat_browser
+        import app.web.fetch.http as chat_http
+
+        checked = 0
+        for module in (chat_http, chat_browser):
+            for node in ast.walk(ast.parse(inspect.getsource(module))):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+                if name in {"fetch_url_with_fallback", "create_guarded_session", "is_unsafe_url"} or (
+                    name == "fetch" and any(k.arg == "context_key" for k in node.keywords)
+                ):
+                    checked += 1
+                    passed = {k.arg: ast.unparse(k.value) for k in node.keywords}
+                    assert passed.get("operator_hosts") == "False", f"{module.__name__}:{node.lineno} {name}()"
+        assert checked >= 3, "the scan found too few calls to mean anything"
+
+
+def _answer(monkeypatch: pytest.MonkeyPatch, name: str, address: str) -> None:
+    """``name`` resolves to ``address`` here, over whatever the test already patched."""
+    gai = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket, "getaddrinfo",
+        lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, a[0] if a else 0))]
+        if host == name else gai(host, *a, **k),
+    )
+
+
 class _Proxy:
     """A forward proxy that answers for any host: with a ``target``, the redirector (``redirector.test``,
     or a token request) redirects to it; anything else is counted as reached and answered with the marker body."""
@@ -554,6 +635,22 @@ class TestAzureTeamBehindProxy:
             proxy.close()
 
 
+    async def test_a_proxy_named_on_a_blocked_address_is_accepted(
+        self, servers: _Servers, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The proxy is operator configuration: the resolver accepts its host, here a name on loopback
+        (never allowed as a target) with private addresses blocked."""
+        proxy = _Proxy()
+        try:
+            monkeypatch.setenv("HTTP_PROXY", proxy.url.replace("127.0.0.1", "proxy.test"))
+            monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
+            _answer(monkeypatch, "proxy.test", "127.0.0.1")
+            await self._get(False, "http://s3.redirector.test:9000/container")
+            assert proxy.reached, "the team client never got through its proxy"
+        finally:
+            proxy.close()
+
+
 class TestMinIOTeamBehindProxy:
     """A team MinIO connector keeps HTTP(S)_PROXY; a redirect's host name is still checked here,
     though the proxy, not the session's resolver, looks it up."""
@@ -598,6 +695,22 @@ class TestMinIOTeamBehindProxy:
                 with pytest.raises(Exception):  # noqa: B017 - the marker body is no S3 answer
                     await s3.list_buckets()
             assert proxy.reached, "a team connector keeps the deployment's proxy"
+        finally:
+            proxy.close()
+
+    async def test_a_proxy_named_on_a_blocked_address_is_accepted(
+        self, servers: _Servers, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        proxy = _Proxy()
+        try:
+            monkeypatch.setenv("HTTP_PROXY", proxy.url.replace("127.0.0.1", "proxy.test"))
+            monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
+            _answer(monkeypatch, "proxy.test", "127.0.0.1")
+            rest = _minio_rest("http://s3.redirector.test:9000", public_only=False)
+            async with await rest.get_s3_client() as s3:
+                with pytest.raises(Exception):  # noqa: B017 - the marker body is no S3 answer
+                    await s3.list_buckets()
+            assert proxy.reached, "the team client never got through its proxy"
         finally:
             proxy.close()
 

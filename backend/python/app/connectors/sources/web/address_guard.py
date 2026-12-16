@@ -286,6 +286,7 @@ def guarded_session_kwargs(
     via_proxy: bool = False,
     https_only: bool = False,
     operator_hosts: bool = True,
+    trusted_proxy_hosts: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     """The ``aiohttp.ClientSession`` arguments that keep its requests, and the redirects it
     follows, on public addresses.
@@ -309,6 +310,9 @@ def guarded_session_kwargs(
 
     ``operator_hosts=False`` ignores ``WEB_CONNECTOR_ALLOWED_HOSTS`` without also requiring https:
     for a client that serves a personal connector, which reaches public addresses only.
+
+    ``trusted_proxy_hosts`` are proxy hosts the resolver never refuses, for a session whose own
+    proxy settings send it through them; the hosts sent through the proxy are the caller's to check.
     """
     allow_private = allow_private and not public_https_only
     use_operator_hosts = operator_hosts and not public_https_only
@@ -323,7 +327,7 @@ def guarded_session_kwargs(
             resolver=GuardedResolver(
                 allow_private=allow_private,
                 allowed_hosts=use_operator_hosts,
-                proxy_hosts=proxy_hosts() if proxied else frozenset(),
+                proxy_hosts=(proxy_hosts() if proxied else frozenset()) | trusted_proxy_hosts,
             ),
             **connector_kwargs,  # type: ignore[arg-type]
         ),

@@ -24,6 +24,7 @@ from app.sources.client.http.address_guard import (
 from app.sources.client.iclient import IClient
 from app.sources.client.s3.s3 import create_aio_session
 from app.utils.url_fetcher import private_addresses_blocked
+from app.utils.web_fetch_proxy import env_proxy_hosts
 
 
 class _GuardedAIOHTTPSession(AIOHTTPSession):
@@ -195,7 +196,11 @@ class MinIORESTClientViaAccessKey:
         proxies = {} if self.public_only else None
         return AioConfig(
             connector_args={
-                "resolver": GuardedResolver(allow_private=allow_private, allowed_hosts=not self.public_only)
+                "resolver": GuardedResolver(
+                    allow_private=allow_private, allowed_hosts=not self.public_only,
+                    # The team client's HTTP(S)_PROXY is operator configuration, often on a private address.
+                    proxy_hosts=frozenset() if self.public_only else env_proxy_hosts(),
+                )
             },
             proxies=proxies,
             http_session_cls=functools.partial(

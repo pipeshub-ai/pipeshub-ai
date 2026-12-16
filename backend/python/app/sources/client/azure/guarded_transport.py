@@ -22,6 +22,7 @@ from app.connectors.sources.web.address_guard import (
     guarded_session_kwargs,
 )
 from app.utils.url_fetcher import private_addresses_blocked
+from app.utils.web_fetch_proxy import env_proxy_hosts
 
 
 def guarded_transport(*, public_only: bool) -> AioHttpTransport:
@@ -33,6 +34,8 @@ def guarded_transport(*, public_only: bool) -> AioHttpTransport:
     """
     kwargs = guarded_session_kwargs(
         allow_private=not public_only and not private_addresses_blocked(), operator_hosts=not public_only,
+        # The proxy is operator configuration, often on a private address: the resolver accepts its host.
+        trusted_proxy_hosts=frozenset() if public_only else env_proxy_hosts(),
     )
     if not public_only:
         # A team client keeps HTTP(S)_PROXY, as azure-core's own transport does; the proxy, not
