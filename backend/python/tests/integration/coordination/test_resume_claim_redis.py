@@ -401,7 +401,7 @@ async def test_a_redeem_in_flight_is_never_given_back_unstarted(redis_server, de
                 assert (await a.claim(cid, tok, 1)).kind == "acquired"
                 gap = random.uniform(0, 3 * max(delay, 0.005))
 
-                async def fin():
+                async def fin(cid=cid, tok=tok, gap=gap):
                     await asyncio.sleep(gap)
                     return await a.finish(cid, tok, started=False, stamp=0)
 

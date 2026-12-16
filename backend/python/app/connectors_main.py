@@ -7,7 +7,7 @@ import time
 import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace as dataclass_replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 import uvicorn
@@ -814,7 +814,7 @@ async def _resume_connector(
         with _org():
             view = _row_view(await _current_app(b.graph_provider, logger, connector_id, b.app))
         if view.status in ("SYNCING", "FULL_SYNCING"):
-            view = dataclass_replace(view, leased=await _lease_held(connector_id, logger))
+            view = replace(view, leased=await _lease_held(connector_id, logger))
         return view
 
     async def _publish(token: str | None) -> StartOutcome:
