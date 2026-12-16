@@ -312,8 +312,8 @@ for major in ${DRILL_MAJORS:-17 18}; do
   change 4
   # the documented mark, through scripts/pipeshub-compose.sh, into the regular backup's directory; the restore below reads only that
   backup_dir="$work/regular-backup"; mkdir -p "$backup_dir"
-  scripts/pipeshub-compose.sh exec -T postgres psql -U postgres -d pipeshub -Atc "select pg_current_wal_lsn()" > "$backup_dir/pg-restore-point.txt"
-  scripts/pipeshub-compose.sh exec -T postgres psql -U postgres -d pipeshub -c "select pg_create_restore_point('regular-backup')" >/dev/null
+  scripts/pipeshub-compose.sh exec -T postgres psql -U postgres -d pipeshub -Atc "select pg_current_wal_lsn()" > "$backup_dir/pg-restore-point.txt"  # exec-target-ok: the postgres service has no one-off copies
+  scripts/pipeshub-compose.sh exec -T postgres psql -U postgres -d pipeshub -c "select pg_create_restore_point('regular-backup')" >/dev/null  # exec-target-ok: the postgres service has no one-off copies
   bk pgbackrest check > "$work/check.log" 2>&1 \
     || { echo "FAIL $major: pgbackrest check at the restore point"; tail -5 "$work/check.log"; fail=1; }
   at_loss="$(sql -c "$checksums")"
