@@ -44,6 +44,7 @@ from app.connectors.core.sync.sync_coordinator import (
     get_coordinator,
     stop_wait_sec,
 )
+from app.connectors.core.sync.resume_claim import redeem_licence
 from app.connectors.core.sync.sync_dispatcher import SyncSpec
 from app.connectors.core.sync.sync_runner import (
     drain_queued_syncs,
@@ -835,6 +836,22 @@ class EventService:
                 f"Could not admit sync for {connector_id}: {e}", exc_info=True
             )
             return False
+
+        # A boot resume's event carries the licence its claim holds. It is redeemed in the claim store, once, before anything
+        # starts: a licence that was taken over (its holder stalled, a peer adopted the resume) is gone, and the event is
+        # dropped. A store that cannot answer redelivers the event: nothing starts on a licence nobody can check.
+        licence = payload.get("resumeLicence")
+        if licence:
+            verdict = await redeem_licence(str(connector_id), str(licence))
+            if verdict is not True:
+                if lease is not None:
+                    await coordinator.end(lease)
+                    self._schedule_drain()
+                if verdict is None:
+                    self.logger.warning(f"Could not check the resume licence of {connector_id}; redelivering the event")
+                    return False
+                self.logger.info(f"Resume of {connector_id} dropped: its licence was taken over or already used")
+                return True
 
         # Every branch below acks. A False result makes the consumer treat the
         # event as a transient failure and redeliver it, stalling the partition
