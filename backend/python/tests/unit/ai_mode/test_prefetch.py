@@ -203,6 +203,28 @@ def test_a_main_published_between_the_check_and_the_write_is_kept(hub, monkeypat
     assert [p.name for p in ref.parent.iterdir()] == ["main"]
 
 
+def test_each_ref_write_uses_a_file_name_of_its_own(hub, monkeypatch) -> None:
+    """Two fetches into one cache (two containers, the same process id in each) must not write the same aside file: the
+    second would truncate the one the first already linked as ``main``."""
+    from pathlib import Path as RealPath
+
+    names: list[str] = []
+    write = RealPath.write_text
+
+    def recorded(self: RealPath, data: str, *a: object, **k: object) -> int:
+        names.append(self.name)
+        return write(self, data, *a, **k)
+
+    monkeypatch.setattr(RealPath, "write_text", recorded)
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+        _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL).unlink()
+        prefetch.fetch()
+    assert len(names) >= 2
+    assert len(set(names)) == len(names)
+
+
 # A sentence-transformers snapshot as the hub serves it: the transformer at the root, then pooling and normalize.
 _MODULES = json.dumps([
     {"path": "", "type": "sentence_transformers.models.Transformer"},

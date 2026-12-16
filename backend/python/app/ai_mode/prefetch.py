@@ -35,6 +35,7 @@ import os
 import posixpath
 import sys
 import threading
+import uuid
 from pathlib import Path
 from typing import Final
 
@@ -136,7 +137,9 @@ def _keep_main(repo: str, revision: str) -> None:
     ref.parent.mkdir(parents=True, exist_ok=True)
     # Written aside, then linked: ``main`` appears whole or not at all (a write cut short would leave an empty ref the
     # next fetch takes for a real one), and never over a ``main`` a download published since the check above.
-    aside = ref.with_name(f".main.{os.getpid()}")
+    # A name of its own per call: process ids repeat across containers that share the cache, and a second writer to the
+    # same name would truncate the file the first has already linked as ``main``.
+    aside = ref.with_name(f".main.{uuid.uuid4().hex}")
     try:
         aside.write_text(revision)
         with contextlib.suppress(FileExistsError):
