@@ -479,7 +479,7 @@ class World:
         await asyncio.sleep(p.boot_at)
         await asyncio.sleep(self.init_seconds)
         if self.real_open:
-            p.proc = rc._Process()  # noqa: SLF001 - this pod's own process state: a peer cannot read it
+            p.proc = rc._Process()
             p.proc.started = asyncio.get_running_loop().time()
         else:
             rc.expect_store()  # as ``_post_startup`` does: the store's open begins before the consumers and the drain
@@ -492,7 +492,7 @@ class World:
         if self.real_open:
             from app.connectors_main import _sweep_stale_state
 
-            rc._PROCESS_VAR.set(p.proc)  # noqa: SLF001
+            rc._PROCESS_VAR.set(p.proc)
             await _sweep_stale_state(container, g, LOG)  # the real start-up step: opens the store's attempt chain, then sweeps (or defers)
         p.phase_b = await _start_services_after_resume(container, g, SimpleNamespace(graph_provider=g), LOG)
         p.returned_at = asyncio.get_running_loop().time() - p.started_at - p.boot_at
