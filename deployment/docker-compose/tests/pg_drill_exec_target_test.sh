@@ -20,8 +20,22 @@ offenders() {
       if ($l =~ s/\\\s*$//) { $buf .= "$l "; next }
       $buf .= $l; my $c = $buf; $buf = ""; my $at = $start; $start = 0;
       $c =~ s/\t/ /g; next if $c =~ /^\s*#/;
-      # every command of the line (split at ; && || | and $( ), so that a later one is seen too
-      for my $cmd (split /;|&&|\|\||\||\$\(|`/, $c) {
+      # every command of the line, split at ; && || | $( and ` but only where the shell would: nothing splits inside single quotes,
+      # and inside double quotes only a command substitution does
+      my (@cmds, $cur, $q) = ((), "", "");
+      my @ch = split //, $c;
+      for (my $i = 0; $i <= $#ch; $i++) {
+        my $ch = $ch[$i]; my $nx = $i < $#ch ? $ch[$i + 1] : "";
+        if ($ch eq "\\" && $q ne "\x27") { $cur .= $ch . $nx; $i++; next }
+        if ($q eq "") { if ($ch eq "\x27" || $ch eq "\"") { $q = $ch } }
+        elsif ($ch eq $q) { $q = "" }
+        my $sub = ($ch eq "\x60" && $q ne "\x27") || ($ch eq "\$" && $nx eq "(" && $q ne "\x27");
+        my $sep = $q eq "" && ($ch eq ";" || $ch eq "|" || ($ch eq "&" && $nx eq "&"));
+        if ($sub || $sep) { push @cmds, $cur; $cur = ""; $i++ if ($sub && $ch eq "\$") || ($sep && $nx eq $ch); next }
+        $cur .= $ch;
+      }
+      push @cmds, $cur;
+      for my $cmd (@cmds) {
         next unless $cmd =~ /(?:^|[\s\/])(?:dc|compose|pipeshub-compose\.sh)(?=\s)(?:\s+-\S+(?:\s+\S+)?)*?\s+exec(?=\s)(.*)$/;
         my $rest = $1; $rest =~ s/\s#.*$//;   # a trailing comment names no container
         # exec options come before the service: skip them (and the values of -u -e -w --index), the first word left is the service
@@ -71,6 +85,11 @@ caught "--index 0 (the same as none)" 'dc exec --index 0 pg-backup true'
 caught "--index=0 (the same as none)" 'dc exec --index=0 pg-backup true'
 passed "--index=2"                       'dc exec --index=2 pg-backup true'
 passed "-e with a quoted value, postgres service" "dc exec -e 'A=b c' postgres true"
+passed "a quoted semicolon in the postgres command" "dc exec -T postgres psql -c 'select 1;'"
+passed "a quoted pipe in the postgres command" 'dc exec -T postgres sh -c "a | b"'
+caught "after a real semicolon, with a quoted one before it" "echo 'a;b'; dc exec -T pg-backup true"
+caught "after a real pipe, with a quoted one before it" 'echo "a|b" | dc exec -T pg-backup cat'
+caught "inside a double-quoted command substitution" 'x="$(dc exec -T pg-backup pgbackrest info)"'
 passed "--index 1"                  'dc exec -T --index 1 pg-backup true'
 passed "the postgres service"       'scripts/pipeshub-compose.sh exec -T postgres psql -U postgres'
 passed "docker exec by name"        '$DOCKER exec -i "$proj-pg-backup-1" pgbackrest check'
