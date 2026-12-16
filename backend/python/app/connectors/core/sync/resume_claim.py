@@ -197,9 +197,9 @@ def coordination_now_ms() -> int:
 
 # A claim store that is wanted but not yet decided (open, or known not to be needed): until then this process has no store clock, and
 # a stamp the resume decision reads (a run's start) written from the pod's clock is untrusted. The stamps made in that window are
-# listed, and phase B rebases them onto the store's clock before it decides anything (``rebase_pod_clock_starts``).
+# remembered, and the decision reads them on the store's clock (``started_on_store_clock``); the stored value is not rewritten.
 _STORE_PENDING = False
-_POD_CLOCK_STARTS: dict[str, int] = {}
+_POD_CLOCK_STARTS: dict[str, tuple[int, int]] = {}  # connector -> (the value written, that moment without any store offset)
 
 
 def expect_store() -> None:
@@ -220,26 +220,33 @@ def store_clock_ready() -> bool:
 
 def run_start_stamp(connector_id: str) -> int:
     """The time a run's start is stamped with: the store's clock. Made before the store's clock is known (the store is still
-    opening, or down), it is the pod's, and is remembered so that phase B rebases it before any decision reads it."""
+    opening, or down), it is the pod's, and is remembered (without the offset): the stored value stays as it is, since the run's
+    heartbeat is keyed on it, and the resume's decision reads it as ``started_on_store_clock`` does."""
     now = coordination_now_ms()
     if _STORE_PENDING:
-        _POD_CLOCK_STARTS[connector_id] = now
+        store = _ACTIVE
+        _POD_CLOCK_STARTS[connector_id] = (now, now - (store.clock_offset_ms if store is not None else 0))
     return now
 
 
-def pod_clock_starts() -> dict[str, int]:
-    return dict(_POD_CLOCK_STARTS)
+def started_on_store_clock(connector_id: str, stored_ms: int) -> int:
+    """A connector's start time as the resume decision reads it. A run this process started before the store's clock was known
+    wrote the pod's clock: when the row shows that value, its start is that moment on the store's clock. When the row shows
+    something else (the write is still in flight, or a newer run's replaced it) the later of the two is the answer: unknown means
+    covered, never started again."""
+    got = _POD_CLOCK_STARTS.get(connector_id)
+    if got is None:
+        return stored_ms
+    written, raw = got
+    store = _ACTIVE
+    on_store = raw + (store.clock_offset_ms if store is not None else 0)
+    return on_store if stored_ms == written else max(stored_ms, on_store)
 
 
 def reset_pod_clock_state() -> None:
     """Back to a process that has not begun opening a store (tests)."""
     store_decided()
     _POD_CLOCK_STARTS.clear()
-
-
-def forget_pod_clock_start(connector_id: str, stamp: int) -> None:
-    if _POD_CLOCK_STARTS.get(connector_id) == stamp:
-        del _POD_CLOCK_STARTS[connector_id]
 
 
 async def redeem_licence(connector_id: str, token: str) -> bool | None:

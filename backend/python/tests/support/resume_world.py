@@ -111,6 +111,7 @@ class World:
         skews: list[float] | None = None,
         virtual: bool = True,
         redeliver_after: float | None = None,
+        stamp_write_gap: float = 0.0,  # time between a run taking its start stamp and the row carrying it (the write is in flight)
         stamp_pod: int = -1,  # the pod whose clock stamps the starts of runs the drain and users cause (-1: the store's clock)
         consumer_init: float = 0.0,  # time a consumer spends between redeeming and writing the first status (a zombie spends long)  # every licensed start event is delivered a second time this long after it was published
     ) -> None:
@@ -124,6 +125,8 @@ class World:
         self.redeliver_after = redeliver_after
         self.consumer_init = consumer_init
         self.stamp_pod = stamp_pod
+        self.stamp_write_gap = stamp_write_gap
+        self.start_stamps: dict[str, int] = {}  # the start time each run took, by connector
         self.pods = [Pod(i, i * stagger, skew=(skews or [0.0] * pods)[i]) for i in range(pods)]
         self.rows: dict[str, dict] = {}
         self.runs: dict[str, list[tuple[float, int]]] = collections.defaultdict(list)
@@ -329,6 +332,8 @@ class World:
                 stamp = rc.run_start_stamp(cid)
             else:
                 stamp = self.store_now_ms()
+            self.start_stamps[cid] = stamp
+            await asyncio.sleep(self.stamp_write_gap)
             row["status"] = "SYNCING"
             row["updatedAtTimestamp"] = self.store_now_ms()
             row["lastSyncStartedAtTimestamp"] = stamp

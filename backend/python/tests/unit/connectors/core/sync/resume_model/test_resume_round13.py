@@ -21,7 +21,8 @@ LOG = logging.getLogger("round13")
 def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None = None, pods: int = 1, stagger: float = 0.0,
                users: dict | None = None, limit: float = 4000.0, n: int = 3, reply: float = 0.05, flagged: set | None = None,
                queued: set | None = None, no_stamp: set | None = None, alive: set | None = None, boot_reference: bool = False,
-               leases_unreadable: bool = False, skew: float = 0.0, open_delay: float = 0.0):
+               leases_unreadable: bool = False, skew: float = 0.0, open_delay: float = 0.0, stamp_write_gap: float = 0.0,
+               seen: dict | None = None):
     """Runs ``pods`` pods over ``n`` rows after the caller rewrote some of them. ``users``: id -> time a user sync is published.
     ``alive``: ids whose run is alive (holds a lease) from the start. Returns (runs per id, published per id)."""
 
@@ -30,7 +31,7 @@ def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None
         ids = [f"c{i:03d}" for i in range(n)]
         world = World(ids, pods=pods, stagger=stagger, webhook=webhook or set(), flagged=flagged or set(), queued=queued or set(),
                       no_stamp=no_stamp or set(), store_now_ms=lambda: pg.now_ms(), run_seconds=5.0, init_seconds=0.7 + boot_delay,
-                      skews=[skew] * pods, stamp_pod=0 if skew else -1)
+                      skews=[skew] * pods, stamp_pod=0 if skew else -1, stamp_write_gap=stamp_write_gap)
 
         async def open_store(i):
             await asyncio.sleep(open_delay)  # the store is down (or slow) at boot: the consumers and the drain do not wait for it
@@ -59,6 +60,8 @@ def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None
             for cid in alive or ():
                 world.running.pop(cid, None)
             out = {c: list(world.runs[c]) for c in ids}, dict(world.published)
+            if seen is not None:
+                seen.update(rows={c: dict(r) for c, r in world.rows.items()}, stamps=dict(world.start_stamps))
             await world.close()
         return out
 
@@ -186,3 +189,25 @@ def test_a_run_the_drain_started_while_the_store_was_down_is_not_run_again_whate
                            skew=skew, open_delay=open_delay)
     twice = {c: r for c, r in runs.items() if len(r) > 1}
     assert not twice, f"{len(twice)} always-owed rows the drain served ran twice (pod clock {skew:+.0f} s, store open after {open_delay:.0f} s): {list(twice.items())[:2]}"
+
+
+def test_the_stored_start_of_a_run_the_drain_started_is_left_as_the_run_wrote_it() -> None:
+    """The run's heartbeat is a compare-and-set keyed on its start time: phase B must not rewrite it (a heartbeat that misses cancels
+    the run). The pod clock is 300 s behind; the decision reads the stamp on the store's clock without touching the row."""
+    ids = [f"c{i:03d}" for i in range(10)]
+    seen: dict = {}
+    _world_run({}, n=10, flagged=set(ids), queued=set(ids), no_stamp=set(ids), boot_reference=True, limit=3000.0, skew=-300.0, open_delay=60.0, seen=seen)
+    assert seen["stamps"], "the drain ran nothing"
+    changed = {c: (seen["stamps"][c], seen["rows"][c]["lastSyncStartedAtTimestamp"]) for c in seen["stamps"]
+               if seen["rows"][c]["lastSyncStartedAtTimestamp"] != seen["stamps"][c]}
+    assert not changed, f"the stored start differs from the one the run stamped (its heartbeat would miss): {list(changed.items())[:2]}"
+
+
+@pytest.mark.parametrize("skew", [-300.0, 300.0])
+def test_a_run_whose_start_is_not_on_the_row_yet_when_phase_b_reads_it_is_not_started_again(skew) -> None:
+    """A user's sync took its start stamp (pod clock, store not open yet) and the write is still in flight when phase B reads the row:
+    the row shows the previous start, the always-owed rule would publish the connector again. A stamp this process took is read on
+    the store's clock whatever the row shows."""
+    runs, pub = _world_run({}, n=3, flagged={"c000"}, no_stamp={"c000"}, boot_reference=True, limit=3000.0, skew=skew, open_delay=4.0,
+                           users={"c000": 0.5}, stamp_write_gap=30.0)
+    assert len(runs["c000"]) == 1, f"the connector ran {len(runs['c000'])} times: {runs['c000']} published={pub}"
