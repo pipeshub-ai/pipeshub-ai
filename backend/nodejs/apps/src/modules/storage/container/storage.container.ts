@@ -7,10 +7,7 @@ import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { DefaultStorageConfig } from '../../tokens_manager/services/cm.service';
 import { StorageController } from '../controllers/storage.controller';
-import {
-  configuredLocalStorageReplicaProblem,
-  localStorageIsShared,
-} from '../utils/replicas';
+import { localStorageIsShared, storageReplicaProblem } from '../utils/replicas';
 
 /** Builds the controller the storage routes serve, for the given configuration. */
 export type StorageControllerFactory = (
@@ -125,8 +122,7 @@ export class StorageContainer {
     keyValueStoreService: KeyValueStoreService,
   ): Promise<void> {
     try {
-      const problem =
-        await configuredLocalStorageReplicaProblem(keyValueStoreService);
+      const problem = await storageReplicaProblem(keyValueStoreService);
       if (!problem) return;
       if (localStorageIsShared()) this.logger.warn(problem);
       else this.logger.error(problem);
