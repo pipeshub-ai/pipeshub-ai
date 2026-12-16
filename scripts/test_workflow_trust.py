@@ -348,7 +348,7 @@ def _action_identity(uses: str) -> str:
     return "/".join(seg for seg in path.lower().split("/") if seg not in ("", ".")) + "@" + ref
 
 
-def _unreviewed_step(where: str, step: Any) -> list[str]:
+def _unreviewed_step(where: str, step: Any, merge_time: bool = False) -> list[str]:
     if not isinstance(step, dict):
         return [f"{where}: a step that is not a mapping"]
     found = [f"{where}: {k}" for k in step if k not in _REVIEWED_STEP_KEYS]
@@ -360,12 +360,19 @@ def _unreviewed_step(where: str, step: Any) -> list[str]:
         if not isinstance(inputs, dict):
             found.append(f"{where}: with that is not a mapping")
         elif allowed is not None:
-            found += [f"{where}: {uses.split('@', 1)[0]} input {k!r}" for k in inputs if k not in allowed]
+            name = uses.split("@", 1)[0]
+            if merge_time and name.lower() == "actions/checkout":
+                # The merge-time exemption's own checkout allowance (_BASE_TREE_CHECKOUT_INPUTS), matched without case.
+                found += [f"{where}: {name} input {k!r}" for k in inputs
+                          if not (isinstance(k, str) and k.lower() in _BASE_TREE_CHECKOUT_INPUTS)]
+            else:
+                found += [f"{where}: {name} input {k!r}" for k in inputs if k not in allowed]
     return found
 
 
-def _unreviewed_parts(workflow: Any) -> list[str]:
-    """Each key, runner, input or env name in a privileged workflow that is not reviewed."""
+def _unreviewed_parts(workflow: Any, merge_time: bool = False) -> list[str]:
+    """Each key, runner, input or env name in a privileged workflow that is not reviewed. `merge_time` applies the
+    merge-time exemption's checkout allowance, so the structural check and the exemption agree."""
     if not isinstance(workflow, dict):
         return ["the workflow is not a mapping"]
     found = [f"workflow: {k}" for k in workflow if k not in _REVIEWED_WORKFLOW_KEYS]
@@ -392,7 +399,7 @@ def _unreviewed_parts(workflow: Any) -> list[str]:
             found.append(f"{where}: steps is not a list")
             continue
         for i, step in enumerate(steps):
-            found += _unreviewed_step(f"{where} step {i + 1}", step)
+            found += _unreviewed_step(f"{where} step {i + 1}", step, merge_time)
     return found
 
 
@@ -664,7 +671,7 @@ def _runs_only_on_merged_pull_requests(path: Path, pinned: dict[str, str] | None
     if _PR_HEAD_REF.search(_dotted(text)) or _reads_a_head_holding_object(text):
         return False
     workflow = _parsed(path)
-    if not isinstance(workflow, dict) or _unreviewed_parts(workflow) or _overridden_shells(workflow):
+    if not isinstance(workflow, dict) or _unreviewed_parts(workflow, merge_time=True) or _overridden_shells(workflow):
         return False
     strings = _strings(workflow) + _conditions(workflow)
     if _reads_the_head_in(strings) or any(_EVENT_FILE.search(_dotted(s)) for s in strings):
@@ -1925,6 +1932,13 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
         path = self.workflow("backport.yml", text)
         with mock.patch.dict(REVIEWED_SCRIPTS, {hashlib.sha256(self.MERGED_BODY.encode()).hexdigest(): "test"}):
             return _runs_only_on_merged_pull_requests(path, {"backport.yml": self.pin(text if pin is None else pin)})
+
+    def test_the_exemptions_checkout_allowance_holds_for_the_reviewed_checkout_pin_and_any_case(self) -> None:
+        pinned = self.MERGED.replace("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", self.CHECKOUT)
+        self.assertNotEqual(pinned, self.MERGED)
+        self.assertTrue(self._merged(pinned))
+        self.assertTrue(self._merged(pinned.replace("fetch-depth", "FETCH-DEPTH")))
+        self.assertFalse(self._merged(pinned.replace("fetch-depth: 0", "ref: refs/pull/1/merge")))
 
     def test_a_pinned_merge_time_workflow_is_exempt(self) -> None:
         self.assertTrue(_references_pr_head(self.MERGED), "the full check must still flag it, or this is untested")
