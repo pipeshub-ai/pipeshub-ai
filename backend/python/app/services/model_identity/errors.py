@@ -293,6 +293,11 @@ def record_refusal(error: GatewayPolicyError, workload_class: str) -> None:
     _note_watched(error)
 
 
+def note_remote_refusal(error: GatewayPolicyError) -> None:
+    """A refusal a service met for this stage's request. The service counted it, so only the watcher is told."""
+    _note_watched(error)
+
+
 def _chain(exc: BaseException | None, *, causes_only: bool = False) -> Iterator[BaseException]:
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:

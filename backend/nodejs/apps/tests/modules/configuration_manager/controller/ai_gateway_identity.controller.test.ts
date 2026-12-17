@@ -294,6 +294,32 @@ describe('ai gateway identity', () => {
         expect(execute.called).to.equal(false);
       });
 
+      it('is not tried on image or speech models, which background work never calls, and they are still saved', async () => {
+        const models = seed();
+        const [first] = models.llm;
+        for (const modelType of ['imageGeneration', 'tts', 'stt']) {
+          models[modelType] = [{ ...first, modelKey: modelType, configuration: { ...first.configuration, model: modelType } }];
+        }
+        const store = keyedStore({ [MODELS_PATH]: models });
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
+        expect(res.statusCode).to.equal(200);
+        expect(checks.map((check) => check.uri.split('/').pop())).to.deep.equal(['llm', 'llm']);
+        for (const modelType of ['imageGeneration', 'tts', 'stt']) {
+          expect(store.read(MODELS_PATH)[modelType][0].configuration.identityForwardingServiceApiKey).to.equal('sk-new');
+        }
+      });
+
+      it('refuses a key of only spaces, which would be saved and sent as the key', () => {
+        const parse = (serviceApiKey: string) =>
+          connectionIdentityForwardingSchema.safeParse({
+            params: { connectionId: 'conn-1' },
+            body: { ...forwarding, serviceApiKey },
+          }).success;
+        expect(parse('   ')).to.equal(false);
+        expect(parse('')).to.equal(true);
+        expect(parse('sk-new')).to.equal(true);
+      });
+
       it('answers 409, with nothing saved, when a model joins the connection during the check', async () => {
         const store = keyedStore({ [MODELS_PATH]: seed() });
         let added = false;

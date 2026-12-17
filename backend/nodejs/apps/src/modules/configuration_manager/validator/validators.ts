@@ -1234,8 +1234,15 @@ export const connectionIdentityForwardingSchema = z.object({
         .default({}),
       jwtAudience: z.string().trim().max(256).optional(),
       serviceAuth: z.enum(['apiKey', 'jwt']).default('apiKey'),
-      // Absent keeps the stored key; an empty string clears it.
-      serviceApiKey: z.string().max(512).optional(),
+      // Absent keeps the stored key; an empty string clears it. Spaces alone would be saved and sent as the key.
+      serviceApiKey: z
+        .string()
+        .max(512)
+        .refine((key) => key === '' || key.trim() !== '', {
+          error:
+            'The service API key cannot be only spaces. Leave it empty to clear it.',
+        })
+        .optional(),
     })
     .strict(),
 });

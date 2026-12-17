@@ -126,6 +126,13 @@ export function putIdentityPolicy(keyValueStoreService: KeyValueStoreService) {
 }
 
 const LITELLM_PROXY = 'litellmProxy';
+// Background work never calls these, and their checks only reach the proxy's /health with the model's own key, so a
+// check could not tell whether the background key is allowed.
+const NO_BACKGROUND_CALLS: ReadonlySet<string> = new Set([
+  'imageGeneration',
+  'tts',
+  'stt',
+]);
 
 /** A connection member's configuration once these forwarding settings are applied to it. */
 function forwardingConfiguration(
@@ -160,10 +167,12 @@ function forwardingConfiguration(
  * instead of the model's own key once the settings are saved. The same rule as the AI service's `background_api_key`.
  */
 function usesBackgroundKey(
+  modelType: string,
   entry: AIModelConfiguration,
   body: ConnectionForwardingBody,
 ): boolean {
   if (
+    NO_BACKGROUND_CALLS.has(modelType) ||
     entry.provider !== LITELLM_PROXY ||
     !body.enabled ||
     body.serviceAuth !== 'apiKey'
@@ -216,8 +225,8 @@ async function checkBackgroundKey(
     ? connectionEndpointsDifferBody(connection)
     : null;
   if (spansEndpoints) return { refusal: spansEndpoints };
-  const members = connection.filter(({ entry }) =>
-    usesBackgroundKey(entry, body),
+  const members = connection.filter(({ modelType, entry }) =>
+    usesBackgroundKey(modelType, entry, body),
   );
   if (members.length === 0) return { checked: null };
   const results = await Promise.all(
@@ -337,8 +346,8 @@ export function setConnectionIdentityForwarding(
             // The check ran on the models it read; one added or moved since was never tried with the key.
             if (
               members.some(
-                ({ entry }) =>
-                  usesBackgroundKey(entry, body) &&
+                ({ modelType, entry }) =>
+                  usesBackgroundKey(modelType, entry, body) &&
                   checked?.get(entry.modelKey) !== backgroundKeyTarget(entry),
               )
             ) {
