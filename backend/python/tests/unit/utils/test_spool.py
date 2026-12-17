@@ -110,14 +110,17 @@ def test_a_release_during_a_replacement_gives_the_accounting_back_once(root, mon
     held, other = spool.open_handle(10), spool.open_handle(10)
     for handle in (held, other):
         handle.write(b"0123456789")
-    give_back = spool._give_back
+    real_open = open
 
-    def released_meanwhile(nbytes: int, written: int = 0) -> None:
-        monkeypatch.setattr(spool, "_give_back", give_back)
+    def opened_then_released(*args: object, **kwargs: object):  # noqa: ANN202
+        """The release lands once the file is open and before the handle's size is the new one: the moment a
+        release that did not wait would give back the old size, and the replacement would take the shrink off again."""
+        monkeypatch.setattr(sp, "open", real_open, raising=False)
+        opened = real_open(*args, **kwargs)
         held.release()
-        give_back(nbytes, written)
+        return opened
 
-    monkeypatch.setattr(spool, "_give_back", released_meanwhile)
+    monkeypatch.setattr(sp, "open", opened_then_released, raising=False)
     held.replace_content(b"abc")
     assert (spool.reserved_bytes, spool._written) == (10, 10)  # what `other` still holds, no more and no less
     assert not os.path.exists(held.path)
