@@ -13,9 +13,10 @@ import pytest
 
 from app.modules.retrieval.record_cut import MAX_FUSION_DEPTH, RecordCut
 from app.modules.retrieval.retrieval_service import _OVERFETCH_ABSOLUTE_CAP
+from app.services.vector_db.fusion import MAX_TIE_READ, TIE_MARGIN
 from app.services.vector_db.models import HybridSearchRequest, SparseVector
 from app.services.vector_db.opensearch.utils import OpenSearchUtils
-from app.services.vector_db.qdrant.utils import TIE_MARGIN, QdrantUtils
+from app.services.vector_db.qdrant.utils import QdrantUtils
 from app.services.vector_db.redis import redis_vector
 from app.services.vector_db.redis.config import RedisVectorConfig
 
@@ -69,6 +70,7 @@ def test_opensearch_window_and_k() -> None:
     assert knn["k"] == 600
     assert knn["k"] <= _OPENSEARCH_MAX_WINDOW
     assert body["size"] <= _OPENSEARCH_MAX_WINDOW
+    assert max(600 + TIE_MARGIN, MAX_TIE_READ) <= _OPENSEARCH_MAX_WINDOW        # each leg is read on its own, deeper on a tie at its cut
 
 
 @pytest.mark.asyncio
@@ -83,9 +85,10 @@ async def test_redis_window_and_limit() -> None:
 
     await service.query_nearest_points("records", [_request(text_query="quarterly revenue")])
 
-    args = list(client.execute_command.await_args.args)
-    window = int(args[args.index("K") + 1])
-    limit = int(args[args.index("LIMIT") + 2])
-    assert (window, limit) == (600, 300)
-    assert int(args[args.index("WINDOW") + 1]) == window
-    assert window <= redis_vector._MAX_SEARCH_RESULTS
+    legs = [list(c.args) for c in client.execute_command.await_args_list if c.args[0] == "FT.SEARCH"]
+    assert len(legs) == 2                                                   # lexical and KNN, fused in the service
+    for args in legs:
+        assert int(args[args.index("LIMIT") + 2]) == 600 + TIE_MARGIN
+    knn = next(args for args in legs if "PARAMS" in args)
+    assert int(knn[knn.index("k") + 1]) == 600 + TIE_MARGIN
+    assert max(600 + TIE_MARGIN, MAX_TIE_READ) <= redis_vector._MAX_SEARCH_RESULTS     # deeper reads on a tie stop at MAX_TIE_READ

@@ -26,6 +26,9 @@ export { AuthServiceContainer } from './modules/auth/container/authService.conta
 export { createUserAccountRouter } from './modules/auth/routes/userAccount.routes';
 export { createOrgAuthConfigRouter } from './modules/auth/routes/orgAuthConfig.routes';
 
+// The token of a password reset link, for the tool that prints one (scripts/set-password-link.ts).
+export { resetLinkToken } from './libs/utils/createJwt';
+
 // --- Mail ---
 export { MailServiceContainer } from './modules/mail/container/mailService.container';
 export { createMailServiceRouter } from './modules/mail/routes/mail.routes';

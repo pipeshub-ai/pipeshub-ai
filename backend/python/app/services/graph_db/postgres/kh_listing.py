@@ -185,6 +185,16 @@ class TopGrants:
         return found | (set(groups) & self.groups)
 
 
+def flat_row_fields(d: dict[str, Any], app_id: str, app_doc: dict[str, Any], f: Any) -> dict[str, Any]:  # noqa: ANN401
+    """The fields of a listing row that come from the node's document, its connector and its File node (``f``: ``ext`` and ``size`` of the record's file, or None): the one place
+    the flat page and the named listing (which has no kg rows) both take them from, so the two cannot drift."""
+    return {
+        "connector": d.get("connector") or app_doc.get("type"), "connectorId": d.get("connectorId") or app_id,
+        "sizeInBytes": d.get("sizeInBytes") if d.get("sizeInBytes") is not None else (int(f["size"]) if f and f["size"] not in (None, "") else None),
+        "extension": f["ext"] if f else d.get("extension"), "sharingStatus": d.get("sharingStatus"), "isInternal": bool(d.get("isInternal")),
+    }
+
+
 def _node_type(coll: str, doc: dict) -> str:
     if coll == "recordGroups":
         return "recordGroup"
@@ -1399,11 +1409,9 @@ class KhListingMixin(PgBase):
             key = c[col]
             out.append({
                 "id": c["id"], "name": d.get("name") or d.get("recordName") or d.get("groupName"), "nodeType": _node_type(coll, d), "parentId": None, "parentType": None,
-                "parentName": None, "parentIsInternal": False, "origin": "COLLECTION" if app_doc.get("type") == "KB" else "CONNECTOR", "connector": d.get("connector") or app_doc.get("type"),
-                "connectorId": d.get("connectorId") or app_id, "recordType": d.get("recordType"), "recordGroupType": d.get("groupType"), "indexingStatus": d.get("indexingStatus"),
+                "parentName": None, "parentIsInternal": False, "origin": "COLLECTION" if app_doc.get("type") == "KB" else "CONNECTOR", **flat_row_fields(d, app_id, app_doc, f), "recordType": d.get("recordType"), "recordGroupType": d.get("groupType"), "indexingStatus": d.get("indexingStatus"),
                 "reason": d.get("reason"), "uploadedBy": d.get("uploadedBy"), "embedDone": d.get("embedDone"), "embedTotal": d.get("embedTotal"), "createdAt": c["created_ms"], "updatedAt": c["updated_ms"],
-                "sizeInBytes": d.get("sizeInBytes") if d.get("sizeInBytes") is not None else (int(f["size"]) if f and f["size"] not in (None, "") else None),
-                "mimeType": d.get("mimeType"), "extension": f["ext"] if f else d.get("extension"), "webUrl": d.get("webUrl"), "sharingStatus": d.get("sharingStatus"),
-                "isInternal": bool(d.get("isInternal")), "isPlaceholder": bool(c["placeholder"]), "hasChildren": False, "userRole": None,
+                "mimeType": d.get("mimeType"), "webUrl": d.get("webUrl"),
+                "isPlaceholder": bool(c["placeholder"]), "hasChildren": False, "userRole": None,
                 "sortKey": key, "nullRank": 1 if c[order_col] is None else 0, "parentOptions": options})
         return out, more

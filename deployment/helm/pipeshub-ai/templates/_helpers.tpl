@@ -2485,6 +2485,13 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.blockPrivateAddresses | default "" | quote }}
             - name: PIPESHUB_WEB_FETCH_VIA_PROXY
               value: {{ .Values.config.webFetchViaProxy | default "" | quote }}
+            {{- /* Not through `default`, which turns a boolean false into "". Rendered only when set, so an
+                   extraEnv or extraEnvFrom entry of the same name is not overridden by an empty one. */}}
+            {{- $skillImport := .Values.config.skillImportFromInternet }}
+            {{- if and (not (kindIs "invalid" $skillImport)) (ne (toString $skillImport) "") }}
+            - name: SKILL_IMPORT_FROM_INTERNET
+              value: {{ toString $skillImport | quote }}
+            {{- end }}
             - name: PIPESHUB_PRIVATE_AI_MODES
               value: {{ .Values.config.privateAiModes | default false | quote }}
             - name: PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP
