@@ -74,7 +74,10 @@ export const isStoragePending = async (
   if (config?.storageType !== 'local' || config.local !== undefined)
     return false;
   if (!orgId) return true;
-  const org = await getOrgRepository().getOnboardingStatus(orgId);
+  const org = await withTimeout(
+    getOrgRepository().getOnboardingStatus(orgId),
+    FAIL_FAST_CACHE_TIMEOUT_MS,
+  );
   return org?.onBoardingStatus !== 'configured';
 };
 

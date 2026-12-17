@@ -855,7 +855,13 @@ async function setupLink(error: unknown): Promise<string> {
     const { response } = error;
     // A stream body is read once: left as text for the message read that follows.
     if (isReadableStreamLike(response.data)) {
-      response.data = await readStreamToText(response.data);
+      try {
+        response.data = await readStreamToText(response.data);
+      } catch {
+        // A failed stream never settles another read.
+        response.data = '';
+        return '';
+      }
     }
     const body = (
       typeof response.data === 'string'

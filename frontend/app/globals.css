@@ -2555,4 +2555,4 @@ th code {
 
 /* Setup list: the highlight follows the pointer (and keyboard focus). */
 .setup-list-row { background: transparent; }
-.setup-list-row:hover, .setup-list-row:focus-visible { background: var(--olive-4); }
+.setup-list-row:hover, .setup-list-row:focus-visible { background: var(--gray-4); }

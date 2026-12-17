@@ -122,11 +122,7 @@ export const fillDefaultChatModel =
   (keyValueStoreService?: KvGet) =>
   async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     const body = req.body as Record<string, unknown> | undefined;
-    if (
-      keyValueStoreService === undefined ||
-      body === undefined ||
-      namesAModel(body)
-    ) {
+    if (keyValueStoreService === undefined || body === undefined) {
       next();
       return;
     }
@@ -146,7 +142,10 @@ export const fillDefaultChatModel =
       next(await setupRequired(req, ['llm']));
       return;
     }
-    const model = pickDefaultChatModel(aiModels?.llm);
+    // A request that names its model keeps it; it still needs one to be set up.
+    const model = namesAModel(body)
+      ? null
+      : pickDefaultChatModel(aiModels?.llm);
     if (model !== null) Object.assign(body, model);
     next();
   };

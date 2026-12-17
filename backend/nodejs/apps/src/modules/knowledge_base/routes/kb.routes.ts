@@ -231,11 +231,6 @@ export function createKnowledgeBaseRouter(
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_WRITE),
     ValidationMiddleware.validate(demoDataWorkspaceSchema),
-    // Demo records are indexed like uploads; turning them off needs nothing.
-    (req, res, next) =>
-      (req.body as { enabled: boolean }).enabled
-        ? requireFileSetup(keyValueStoreService)(req, res, next)
-        : next(),
     setDemoDataWorkspace(appConfig, () =>
       container.isBound(PRINCIPAL_DEACTIVATION)
         ? container.get<PrincipalDeactivationPort>(PRINCIPAL_DEACTIVATION)

@@ -29,7 +29,8 @@ import { CollectionStatsPanel } from './components/collection-stats-panel';
 import type { UploadFileItem } from './components';
 import { SelectionActionBar, useKbUploadExtras, useListingExtraKeys, normalizeListingExtras, interpretExtraListing } from '@/config';
 import { extrasKey, pickExtras, usableExtraKeys } from './listing-extras';
-import { useUploadStore, generateUploadId } from '@/lib/store/upload-store';
+import { useUploadStore, generateUploadId, dropRefusedUpload } from '@/lib/store/upload-store';
+import { SETUP_REQUIRED } from '@/lib/api/setup-required';
 import { notifyUploadFailures } from '@/lib/utils/upload-failure-feedback';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
 import { FileRejectionReason, parseFileRejectionReason } from '@/lib/constants/file-rejection-reason';
@@ -2036,6 +2037,11 @@ function KnowledgeBasePageContent() {
             },
           },
         );
+
+        if ((streamError as { code?: string } | null)?.code === SETUP_REQUIRED) {
+          dropRefusedUpload(uploadId, batch.map((e) => e.storeId));
+          return;
+        }
 
         // Resolve any row whose terminal event was missed. NEVER mark a row
         // completed unless the server confirmed the batch finished (`done`) and

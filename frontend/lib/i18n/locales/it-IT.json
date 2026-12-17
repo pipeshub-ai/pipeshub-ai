@@ -12072,7 +12072,10 @@
     },
     "held": "La tua domanda è salvata: “{{question}}”",
     "ready": "Pronto per chiedere",
-    "askAdmin": "Solo un amministratore dello spazio di lavoro può configurarlo.",
+    "member": {
+      "title": "La configurazione dello spazio di lavoro non è completa",
+      "body": "Chiedi all'amministratore dello spazio di lavoro di completare la configurazione."
+    },
     "askAgain": "Chiedi ora",
     "dismiss": "Chiudi"
   },

@@ -11868,7 +11868,10 @@
     },
     "held": "Ihre Frage ist gespeichert: „{{question}}“",
     "ready": "Bereit zum Fragen",
-    "askAdmin": "Nur ein Workspace-Admin kann das einrichten.",
+    "member": {
+      "title": "Die Einrichtung des Workspace ist noch nicht abgeschlossen",
+      "body": "Bitten Sie Ihren Workspace-Admin, die Einrichtung des Workspace abzuschließen."
+    },
     "askAgain": "Jetzt fragen",
     "dismiss": "Schließen"
   },

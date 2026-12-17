@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Spinner, Text } from '@radix-ui/themes';
@@ -59,9 +59,10 @@ export function SetupStepCard({
   const { t } = useTranslation();
   const router = useRouter();
   const blocked = useSetupRequiredStore((s) => s.missing.length > 0);
+  const [saved, setSaved] = useState(false);
   const onModelSaved = (result: ModelConfigSaveResult) => {
     if (result.mode === 'add') toast.success(t('setupChat.modelSaved', { name: result.modelName }));
-    onSaved();
+    setSaved(true);
   };
   const llm = useAiModelsManager({
     enabled: step === 'model',
@@ -79,6 +80,14 @@ export function SetupStepCard({
     modelsErrorKey: 'onboarding.failedToLoadConfiguredModels',
     onModelSaved,
   });
+
+  // A partly failed batch keeps the add form open on its failures: move on only once it has closed.
+  const dialogOpen = llm.dialogOpen || embedding.dialogOpen;
+  useEffect(() => {
+    if (!saved || dialogOpen) return;
+    setSaved(false);
+    onSaved();
+  }, [saved, dialogOpen, onSaved]);
 
   const action = (label: string, onPick: () => void): Choice[] => [
     { id: step, label, mark: icon(ACTION_ICON[step]), onPick },

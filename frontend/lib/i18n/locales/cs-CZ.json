@@ -12288,7 +12288,10 @@
     },
     "held": "Vaše otázka je uložena: „{{question}}“",
     "ready": "Můžete se zeptat",
-    "askAdmin": "Nastavit to může jen správce pracovního prostoru.",
+    "member": {
+      "title": "Nastavení pracovního prostoru není dokončené",
+      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení."
+    },
     "askAgain": "Zeptat se teď",
     "dismiss": "Zavřít"
   },

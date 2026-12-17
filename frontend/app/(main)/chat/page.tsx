@@ -1386,9 +1386,16 @@ function ChatContent() {
     activeSlotMsgCount === 0 &&
     !activeSlotIsStreaming
   );
+  // Search mode: show the results view once a query is submitted, so empty and failed
+  // searches show their state instead of falling back to the welcome screen.
+  const mode = useChatStore((s) => s.settings.mode);
+  const hasSearchQuery = useChatStore((s) => s.searchQuery !== '');
+  const isSearching = useChatStore((s) => s.isSearching);
+  const showSearchView = mode === 'search' && (hasSearchQuery || isSearching) && !conversationId;
+
   // Sending a message leaves the new-chat view, so the normal chat takes over.
   const showSetupChat =
-    setupChat.visible && showNewChatView && !agentId && !projectId && !activeSlotIsTemporaryChat && !embedded;
+    setupChat.visible && showNewChatView && !showSearchView && !agentId && !projectId && !activeSlotIsTemporaryChat && !embedded;
 
   // Show loading state when slot exists but hasn't loaded history yet
   const showLoading = hasActiveSlot && !activeSlotIsInitialized;
@@ -1408,13 +1415,6 @@ function ChatContent() {
   const showChatInput =
     conversationAccess.showComposer &&
     !(conversationAccess.isOwner === null && (showInitialLoading || showLoading));
-
-  // Search mode: show the results view once a query is submitted, so empty and failed
-  // searches show their state instead of falling back to the welcome screen.
-  const mode = useChatStore((s) => s.settings.mode);
-  const hasSearchQuery = useChatStore((s) => s.searchQuery !== '');
-  const isSearching = useChatStore((s) => s.isSearching);
-  const showSearchView = mode === 'search' && (hasSearchQuery || isSearching) && !conversationId;
 
   // ── Split-pane layout: chat left | drag handle | preview right ────────────
   // Desktop only: on phones and tablets the two columns leave the document too narrow.
