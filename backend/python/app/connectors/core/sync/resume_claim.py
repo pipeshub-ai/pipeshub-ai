@@ -117,10 +117,10 @@ class RowView:
 
     status: str = "IDLE"
     flagged: bool = False  # pendingResync or pendingFullSync
-    last_started_ms: int = 0  # lastSyncStartedAtTimestamp (stamped from the store's clock)
+    last_started_ms: int = 0  # lastSyncStartedAtTimestamp: on the store's clock, or (``start_unknown``) on the pod clock that wrote it
     updated_ms: int = 0  # updatedAtTimestamp: a running sync's heartbeat (the store's clock)
     leased: bool | None = None  # a sync lease is held for it (the coordinator's word); None: the coordinator cannot say
-    start_unknown: bool = False  # the start time was written from a pod clock: "started, when unknown" (reads as started since any boot)
+    start_unknown: bool = False  # ``last_started_ms`` was written from a pod clock: it only says "about then" (see ``UNKNOWN_START_SKEW_SECONDS``)
 
 
 def _seconds(name: str, default: int, logger: logging.Logger) -> int:
@@ -151,7 +151,6 @@ class _Process:
         self.active: ResumeClaimStore | None = None  # the store this process's consumers redeem against and read the clock from
         self.pending = False  # a store is wanted but not decided: the pod's clock is the only one
         self.pod_clock_starts: dict[str, tuple[int, int]] = {}  # connector -> (the value written, that moment without any store offset)
-        self.started_here: set[str] = set()
 
 
 _PROCESS = _Process()
@@ -231,6 +230,11 @@ def store_clock_ready() -> bool:
 
 START_CLOCK = "syncStartClock"  # "pod": lastSyncStartedAtTimestamp was written before this process knew the store's clock; "store": on it
 START_AT_STORE = "syncStartedAtStore"  # the same start time on the store's clock, written next to the original once it is known
+START_AT_STORE_FOR = "syncStartedAtStoreFor"  # the ``lastSyncStartedAtTimestamp`` that ``syncStartedAtStore`` belongs to (a later run's start is not it)
+# A start written from a pod clock says "about then": another pod's clock may differ from the writer's by this much and the decision
+# still holds (a start that is no later than this before a boot counts as since that boot). The mark only says that; whether the run
+# is alive is the lease or the heartbeat, as for any row. Pods whose clocks are further apart than this are outside the contract.
+UNKNOWN_START_SKEW_SECONDS = 600
 
 
 def run_start_stamp(connector_id: str) -> int:
@@ -238,7 +242,6 @@ def run_start_stamp(connector_id: str) -> int:
     opening, or down), it is the pod's: that is remembered, and the row is marked (``start_clock_fields``) so that every pod reads it
     as "started, time unknown" and none resumes the connector for it. The stamp itself is not rewritten (the heartbeat is keyed on it)."""
     now = coordination_now_ms()
-    _p().started_here.add(connector_id)
     if _p().pending:
         store = _p().active
         _p().pod_clock_starts[connector_id] = (now, now - (store.clock_offset_ms if store is not None else 0))
@@ -250,12 +253,7 @@ def run_start_stamp(connector_id: str) -> int:
 def start_clock_fields(connector_id: str, stamp: int) -> dict[str, Any]:
     """The row fields that say which clock ``stamp`` (a start time written now) is on."""
     got = _p().pod_clock_starts.get(connector_id)
-    return {START_CLOCK: "pod" if got is not None and got[0] == stamp else "store", START_AT_STORE: None}
-
-
-def run_started_here(connector_id: str) -> bool:
-    """A run of this connector was started by this process (alive or not): the start-up sweep must not reset it."""
-    return connector_id in _p().started_here
+    return {START_CLOCK: "pod" if got is not None and got[0] == stamp else "store", START_AT_STORE: None, START_AT_STORE_FOR: None}
 
 
 def uncorrected_pod_clock_start(connector_id: str) -> tuple[int, int] | None:
@@ -275,8 +273,9 @@ def forget_pod_clock_start(connector_id: str, written: int) -> None:
 def reset_pod_clock_state() -> None:
     """Back to a process that has not begun opening a store (tests)."""
     store_decided()
+    STATUS.clock_skew_s = None
+    STATUS._skew_logged_at = None
     _p().pod_clock_starts.clear()
-    _p().started_here.clear()
 
 
 async def redeem_licence(connector_id: str, token: str) -> bool | None:
@@ -320,7 +319,7 @@ async def begin_licence(graph_provider: Any, connector_id: str, token: str, stat
             CollectionNames.APPS.value,
             {
                 "status": status, ConnectorStateKeys.LAST_SYNC_STARTED_AT: now, "updatedAtTimestamp": now, BOOT_RESUME_TOKEN: token,
-                START_CLOCK: "store", START_AT_STORE: None,
+                START_CLOCK: "store", START_AT_STORE: None, START_AT_STORE_FOR: None,
             },
             {BOOT_RESUME_TOKEN: current},
         )
@@ -351,7 +350,28 @@ class BootResumeStatus:
     """The ``boot_resume`` component: its own registry, so the consumers' start cannot clear it."""
 
     def __init__(self) -> None:
+        self.clock_skew_s: float | None = None  # |this process's clock - the claim store's| as last measured (not cleared by ``reset``)
+        self._skew_logged_at: float | None = None
         self.reset()
+
+    def note_clock_skew(self, offset_ms: int, logger: logging.Logger | None = None) -> None:
+        """Called at every measure of the store's clock. Beyond ``UNKNOWN_START_SKEW_SECONDS`` a pod-clock start can no longer be ordered
+        (it can delay or skip a resume, and rarely cost one extra incremental catch-up of a finished webhook run): an ERROR (now, and
+        every ``ERROR_EVERY_SECONDS`` while it lasts), a gauge, and a degraded ``boot_resume`` health with the reason."""
+        self.clock_skew_s = abs(offset_ms) / 1000.0
+        if self.clock_skew_s <= UNKNOWN_START_SKEW_SECONDS:
+            self._skew_logged_at = None
+            return
+        now = time.monotonic()
+        if self._skew_logged_at is None or now - self._skew_logged_at >= ERROR_EVERY_SECONDS:
+            self._skew_logged_at = now
+            (logger or logging.getLogger(__name__)).error(
+                "boot_resume.clock_skew: this pod's clock differs from the claim store's by %d s (limit %d s); starts written from this pod "
+                "before the store opened cannot be ordered reliably", int(self.clock_skew_s), UNKNOWN_START_SKEW_SECONDS,
+            )
+
+    def skewed(self) -> bool:
+        return self.clock_skew_s is not None and self.clock_skew_s > UNKNOWN_START_SKEW_SECONDS
 
     def reset(self) -> None:
         self.active = False
@@ -374,6 +394,11 @@ class BootResumeStatus:
 
     def health(self) -> dict | None:
         state = self.state()
+        if self.skewed():
+            return {
+                "state": "degraded", "remaining": self.remaining, "waiting": self.waiters,
+                "reason": f"clock_skew: this pod's clock is {int(self.clock_skew_s or 0)} s from the claim store's (limit {UNKNOWN_START_SKEW_SECONDS} s)",
+            }
         if state is None:
             return None
         return {"state": state, "remaining": self.remaining, "waiting": self.waiters}
@@ -411,6 +436,20 @@ def publish_status_metrics() -> None:
     pending.set("waiting_for_store", value=float(st.remaining + st.waiters) if state == "waiting_for_store" else 0.0)
     oldest.set(value=(_loop_time() - st.oldest_pending_since) if st.oldest_pending_since is not None and state else 0.0)
     unclaimed.set(value=1.0 if st.unclaimed else 0.0)
+    skew, skewed = _skew_gauges()
+    skew.set(value=float(st.clock_skew_s or 0.0))
+    skewed.set(value=1.0 if st.skewed() else 0.0)
+
+
+def _skew_gauges() -> tuple[Any, Any]:
+    if "skew" not in _METRICS:
+        from app.telemetry.backend import METRICS_BACKEND
+
+        _METRICS["skew"] = (
+            METRICS_BACKEND.gauge("pipeshub_connector_boot_resume_clock_skew_seconds", "This pod's clock minus the claim store's, absolute, as last measured", []),
+            METRICS_BACKEND.gauge("pipeshub_connector_boot_resume_clock_skewed", "1 when the pod's clock is further from the claim store's than the resume tolerates", []),
+        )
+    return _METRICS["skew"]
 
 
 # --- lanes ----------------------------------------------------------------------------------------------------------------
@@ -710,6 +749,7 @@ class ResumeClaimStore:
         mid = (getattr(self, "_sent_ms", None) or time.time() * 1000)
         recv = time.time() * 1000
         self.clock_offset_ms = int(store_ms - (mid + recv) / 2)
+        STATUS.note_clock_skew(self.clock_offset_ms, self.logger if isinstance(getattr(self, "logger", None), logging.Logger) else None)
 
     # -- operations (store clock only) -------------------------------------------------------------------------------------
     async def open_check(self) -> int:
@@ -1314,9 +1354,19 @@ class ResumeClaim:
         self._unregister(holder)
 
     # -- the decision ---------------------------------------------------------------------------------------------------------
+    def _started_ms(self, row: RowView) -> int:
+        """The latest the row's start can have been, on the store's clock: as written, or (a pod clock wrote it) that moment on this
+        pod's view of the store's clock plus the skew the contract allows. An unknown start therefore covers a connector for a bounded
+        time and no longer: a boot later than that sees an old start and resumes."""
+        if not row.start_unknown:
+            return row.last_started_ms
+        return row.last_started_ms + self.store.clock_offset_ms + UNKNOWN_START_SKEW_SECONDS * 1000
+
     def _start_visible(self, owed: int, stamp: int, row: RowView) -> bool:
         if owed == OWED_ALWAYS:
-            return row.start_unknown or row.last_started_ms > self.store.boot_ms
+            if row.start_unknown and row.status in (*_STATUS_RUNNING, _STATUS_QUEUED):
+                return True  # a start on a pod clock says nothing of when: a run in flight (or queued) is the start
+            return self._started_ms(row) > self.store.boot_ms
         return row.last_started_ms >= stamp or row.status in (*_STATUS_RUNNING, _STATUS_QUEUED)
 
     def _serves_the_resume(self, owed: int, row: RowView) -> bool:
@@ -1324,6 +1374,7 @@ class ResumeClaim:
         is published. An always-owed connector is not served by a run that began before this boot (a catch-up is owed)."""
         if row.status == _STATUS_QUEUED:
             return True
+        # A start on a pod clock says nothing of when, so for it liveness alone decides (a window never lets a live run be run again).
         if row.status not in _STATUS_RUNNING or (owed == OWED_ALWAYS and not row.start_unknown and row.last_started_ms <= self.store.boot_ms):
             return False
         # A run is alive while it holds its sync lease, which a killed pod's lapses (the coordinator's word, as the start-up sweep
@@ -1393,11 +1444,9 @@ class ResumeClaim:
                 # Nothing was interrupted: a run that began since this process booted, or within the marker window, is as good as a
                 # resume (a peer that has not reached the row yet leaves no marker for it; resuming a connector that ran minutes ago
                 # would only run it twice).
-                covered = row.start_unknown or row.last_started_ms > min(
-                    self.store.boot_ms, self.store.now_ms() - self.store.window_seconds * 1000
-                )
+                covered = self._started_ms(row) > min(self.store.boot_ms, self.store.now_ms() - self.store.window_seconds * 1000)
             else:
-                covered = row.start_unknown or row.last_started_ms > self.store.boot_ms
+                covered = self._started_ms(row) > self.store.boot_ms
             if covered:
                 # Another run served this interruption (the drain's, a user's, a schedule's): it is this resume's start, so the marker
                 # is written and a pod booting later does not run the connector again.

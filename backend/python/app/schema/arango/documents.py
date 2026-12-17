@@ -234,9 +234,10 @@ app_schema = {
             # here (app.connectors.core.sync.resume_claim.begin_licence) and is dropped.
             "bootResumeToken": {"type": ["string", "null"]},
             # Which clock lastSyncStartedAtTimestamp is on ("pod": written before the process knew the claim store's clock; "store"), and the
-            # same start on the store's clock once known (app.connectors.core.sync.resume_claim).
+            # same start on the store's clock once known, and the start it was made for (app.connectors.core.sync.resume_claim).
             "syncStartClock": {"type": ["string", "null"]},
             "syncStartedAtStore": {"type": ["number", "null"]},
+            "syncStartedAtStoreFor": {"type": ["number", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
@@ -373,7 +374,7 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore, syncStartedAtStoreFor); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
 APP_SCHEMA_GENERATION = 9
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"

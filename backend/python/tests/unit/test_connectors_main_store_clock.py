@@ -144,14 +144,14 @@ async def test_a_start_this_process_stamped_before_the_store_clock_was_known_is_
     pg = FakePg(0.0)
     rc.expect_store()
     stamp = rc.run_start_stamp("c1")  # the store is not open: the pod's clock
-    assert rc.start_clock_fields("c1", stamp) == {"syncStartClock": "pod", "syncStartedAtStore": None}
+    assert rc.start_clock_fields("c1", stamp) == {"syncStartClock": "pod", "syncStartedAtStore": None, "syncStartedAtStoreFor": None}
     store = await _open_skewed_store(pg)
     rc.store_decided()
     from app.connectors_main import _row_view
-    assert rc.start_clock_fields("c1", stamp + 1) == {"syncStartClock": "store", "syncStartedAtStore": None}, "another write is another stamp"
+    assert rc.start_clock_fields("c1", stamp + 1) == {"syncStartClock": "store", "syncStartedAtStore": None, "syncStartedAtStoreFor": None}, "another write is another stamp"
     view = _row_view({"status": "IDLE", "lastSyncStartedAtTimestamp": stamp, "syncStartClock": "pod"})
     assert view.start_unknown and view.last_started_ms == stamp
-    corrected = _row_view({"status": "IDLE", "lastSyncStartedAtTimestamp": stamp, "syncStartClock": "store", "syncStartedAtStore": stamp + 300_000})
+    corrected = _row_view({"status": "IDLE", "lastSyncStartedAtTimestamp": stamp, "syncStartClock": "store", "syncStartedAtStore": stamp + 300_000, "syncStartedAtStoreFor": stamp})
     assert not corrected.start_unknown and corrected.last_started_ms == stamp + 300_000
     legacy = _row_view({"status": "IDLE", "lastSyncStartedAtTimestamp": stamp})
     assert not legacy.start_unknown and legacy.last_started_ms == stamp
@@ -170,7 +170,7 @@ async def test_the_start_clock_is_corrected_next_to_the_original_and_the_origina
     await _correct_pod_clock_starts([_Built("o", "c1", "s3", {}, MagicMock(), gp)], store, LOG)
     updates, expected = gp.update_node_fields_if_match.await_args.args[2:4]
     assert "lastSyncStartedAtTimestamp" not in updates, "the heartbeat is keyed on it"
-    assert updates == {"syncStartedAtStore": stamp + store.clock_offset_ms, "syncStartClock": "store"}
+    assert updates == {"syncStartedAtStore": stamp + store.clock_offset_ms, "syncStartedAtStoreFor": stamp, "syncStartClock": "store"}
     assert expected == {"lastSyncStartedAtTimestamp": stamp, "syncStartClock": "pod"}
     assert rc.uncorrected_pod_clock_start("c1") is None
 

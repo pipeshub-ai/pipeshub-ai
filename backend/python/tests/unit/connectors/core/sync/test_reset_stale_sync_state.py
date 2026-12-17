@@ -38,9 +38,10 @@ def _graph(stuck=(), locked=()) -> AsyncMock:
     return gp
 
 
-def _manager(*, live=(), reports_liveness=True, peek_raises=False) -> MagicMock:
+def _manager(*, live=(), reports_liveness=True, peek_raises=False, running_here=()) -> MagicMock:
     m = MagicMock()
     m.reports_liveness = reports_liveness
+    m.is_running_here = MagicMock(side_effect=lambda cid: cid in running_here)  # a run alive in this process (its lease or task)
     m.peek_many = AsyncMock(
         side_effect=RuntimeError("redis down") if peek_raises else None,
         return_value=set(live),

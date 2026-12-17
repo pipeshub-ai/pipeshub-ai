@@ -77,7 +77,7 @@ APPS_PINNED = {
     # Builds with the property sweep stamped 6 for their own rule (5 + propSweepEpoch, propSweep); 7 is above both.
     7: "f126a589f37741f194a8c265c4a163d255d2eb2107cda444064cda2276e94c7e",  # 6 + propSweepEpoch, propSweep
     8: "416aa83ffdeec758e5f44f469d735453043fc77e2632bfa8a2412c3c91042ae6",  # + bootResumeToken
-    9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore
+    9: "d4e2f2d70a476caed090b362f93b426ead3db0a74938fb7cbfe2533c22f15a09",  # + syncStartClock, syncStartedAtStore, syncStartedAtStoreFor
 }
 
 

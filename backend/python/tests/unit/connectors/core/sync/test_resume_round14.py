@@ -40,15 +40,16 @@ def _written(graph):
     return [n for call in graph.batch_upsert_nodes.await_args_list for n in call.args[0]]
 
 
-async def test_the_sweep_does_not_reset_a_run_this_process_started_while_the_sweep_waited_for_the_store() -> None:
+async def test_the_sweep_does_not_reset_a_run_that_is_alive_in_this_process_while_it_waited_for_the_store() -> None:
     """A single-replica install: the claim store opens late, the sweep is deferred behind it, and the drain has started a run in
-    this process meanwhile. OSS's coordinator reports no liveness, so the sweep cannot read the lease; it must still leave the run."""
+    this process meanwhile. OSS's coordinator reports no liveness, so the sweep cannot read the lease through ``peek_many``; the run
+    holds its lease in this process, and that is what it must leave alone."""
     coordinator = LocalSyncCoordinator(LOG)
     assert coordinator.reports_liveness is False
-    rc.run_start_stamp("c-live")  # the drain's (or a user's, or a schedule's) run began here
+    await coordinator.begin("c-live")  # the drain's (or a user's, or a schedule's) run holds its lease here
     graph = _graph(stuck=["c-live", "c-dead"])
     await _sweep(graph, coordinator)
-    assert [n["id"] for n in _written(graph)] == ["c-dead"], "only the row no run of this process owns is reset"
+    assert [n["id"] for n in _written(graph)] == ["c-dead"], "only the row no run of this process is alive on is reset"
 
 
 async def test_a_lease_read_of_oss_coordinator_is_unknown_not_dead() -> None:

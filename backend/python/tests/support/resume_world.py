@@ -131,6 +131,7 @@ class World:
         self.real_open = real_open
         self._local: Any = None
         self.local_coordinator = local_coordinator
+        self.stale_resets: list[str] = []  # rows the sweep reset from a running status to IDLE
         self.sweeps: list[tuple[int, int]] = []  # (pod, how far the pod's stamp clock is from the store's when the sweep ran)
         self.stamp_write_gap = stamp_write_gap
         self.start_stamps: dict[str, int] = {}  # the start time each run took, by connector
@@ -219,7 +220,28 @@ class World:
             row.update(updates)
             return True
 
+        async def get_nodes_by_field_in(collection: str, field: str, values: list, fields: list) -> list:
+            return [
+                {"id": c, "orgId": "o0", **{f: r.get(f) for f in fields if f not in ("id", "orgId")}}
+                for c, r in w.rows.items() if r.get(field) in values
+            ]
+
+        async def batch_upsert_nodes(payloads: list, collection: str) -> bool:
+            """What the product's writers (``write_app_status``, the stale-state sweep, the user-link pass) write the row with. A run's
+            start write can be slow to land (``stamp_write_gap``): the stamp is taken, the row shows it later."""
+            for p in payloads:
+                if "lastSyncStartedAtTimestamp" in p:
+                    w.start_stamps[p["id"]] = p["lastSyncStartedAtTimestamp"]
+                    await asyncio.sleep(w.stamp_write_gap)
+                row = w.rows[p["id"]]
+                if p.get("status") == "IDLE" and row.get("status") in ("SYNCING", "FULL_SYNCING"):
+                    w.stale_resets.append(p["id"])
+                row.update({k: v for k, v in p.items() if k != "id"})
+            return True
+
         g.get_document = get_document
+        g.get_nodes_by_field_in = get_nodes_by_field_in
+        g.batch_upsert_nodes = batch_upsert_nodes
         g.update_node_fields_if_match = update_node_fields_if_match
         g.update_node = update_node
         return g
@@ -289,6 +311,7 @@ class World:
 
     async def _handle(self, cid: str, event: tuple) -> None:
         req, by, token, pod, redelivered = event
+        lease = None
         if token is not None:
             verdict = None
             while verdict is None:
@@ -306,6 +329,8 @@ class World:
             # The consumer's init (OAuth, a live connection test) comes before the fence; a zombie spends long here.
             if not redelivered:
                 await asyncio.sleep(self.consumer_init)  # only the first delivery is the slow one (the zombie)
+            if self._local is not None and cid not in self.running:
+                _, lease = await self._local.begin(cid)  # the lease comes before the licence's first write, as in the consumer
             began = None
             while began is None:
                 began = await rc.begin_licence(self._graph_shared(), cid, token, "SYNCING")
@@ -313,17 +338,25 @@ class World:
                     await asyncio.sleep(5)
             if not began:
                 self.fenced += 1
+                if lease is not None:
+                    await self._local.end(lease)
                 return
         if cid in self.running:
+            if lease is not None:
+                await self._local.end(lease)
             if req <= self.running[cid]:
                 self.log["dropped_served"] += 1
             else:
                 self.resync_after.add(cid)
                 self.log["back_to_back"] += 1
             return
-        self._start_run(cid, by)
+        self._start_run(cid, by, lease)
 
-    def _start_run(self, cid: str, by: str) -> None:
+    def _start_run(self, cid: str, by: str, lease: Any = None) -> None:  # noqa: ANN401
+        """A run: its lease (the coordinator's), then the product's own start write (``write_app_status(run_started=True)``, which takes
+        the start stamp through ``run_start_stamp`` and marks the clock it is on), a body of ``run_seconds``, and its finish."""
+        from app.connectors.core.sync.sync_runner import write_app_status
+
         loop = asyncio.get_running_loop()
         t = loop.time()
         self.running[cid] = t
@@ -333,25 +366,25 @@ class World:
         pod_of_run = self.stamp_pod if by in ("drain", "user") and self.stamp_pod >= 0 else None
 
         async def run() -> None:
+            nonlocal lease
+            if self._local is not None and lease is None:
+                _, lease = await self._local.begin(cid)  # OSS's coordinator: the lease this process holds while the run is alive
             await asyncio.sleep(self.row_lag)
             if pod_of_run is not None:
                 _POD.set(pod_of_run)  # the run stamps its start on that pod's clock until its store is open (``run_start_stamp``)
                 if self.real_open:
                     rc._PROCESS_VAR.set(self.pods[pod_of_run].proc)
-                stamp = rc.run_start_stamp(cid)
-            else:
-                stamp = self.store_now_ms()
-            self.start_stamps[cid] = stamp
-            await asyncio.sleep(self.stamp_write_gap)
-            row["status"] = "SYNCING"
-            row["updatedAtTimestamp"] = self.store_now_ms()
-            row["lastSyncStartedAtTimestamp"] = stamp
-            row.update(rc.start_clock_fields(cid, stamp))
+            # A consumer belongs to no pod: with no pod to stamp on, its run starts at the store's clock (the clock is the model's input; the
+            # writer and the marks it adds are the product's).
+            at = None if pod_of_run is not None else self.store_now_ms()
+            await write_app_status(self._graph_shared(), LOG, cid, "SYNCING", run_started=True, raise_on_error=True, at_ms=at)
             row["pendingResync"] = False
             await asyncio.sleep(max(0.0, self.run_seconds - self.row_lag))
             row["status"] = "IDLE"
             row["lastSyncFinishedAtTimestamp"] = self.store_now_ms()
             del self.running[cid]
+            if lease is not None:
+                await self._local.end(lease)
             if cid in self.resync_after:
                 self.resync_after.discard(cid)
                 self.publish(cid, "resync_after", None, -1)
@@ -361,6 +394,8 @@ class World:
     # -- running ------------------------------------------------------------------------------------------------------------------
     @contextlib.contextmanager
     def patched(self) -> Any:  # noqa: ANN401
+        import app.connectors_main as cm
+
         w = self
         MagicMock()
 
@@ -392,8 +427,11 @@ class World:
                     RESUME_STATUS.store_shut_since = RESUME_STATUS.store_shut_since or asyncio.get_running_loop().time()
                     await asyncio.sleep(OPEN_RETRY_SECONDS)
 
-        async def reset_stale(graph_provider: Any, logger: Any) -> None:  # noqa: ANN401 - the sweep's own tests drive the real one
+        real_sweep = cm.reset_stale_sync_state
+
+        async def reset_stale(graph_provider: Any, logger: Any) -> None:  # noqa: ANN401 - the product's body, over the World's rows
             w.sweeps.append((_POD.get(), rc.coordination_now_ms() - w.store_now_ms()))
+            await real_sweep(graph_provider, logger)
 
         async def create_store(cls: Any, logger: Any) -> ResumeClaimStore:  # noqa: ANN401
             store = await w.open_store(_POD.get())
@@ -424,6 +462,7 @@ class World:
             ] if self.real_open else []),
             patch("app.connectors_main.start_kafka_consumers", start_consumers),
             patch("app.connectors_main.drain_queued_syncs", drain),
+            *([patch("app.connectors.core.sync.sync_coordinator._safe_limit", lambda logger: 10**6)] if self.local_coordinator else []),  # capacity is not under test
             patch("app.connectors_main.get_coordinator", (lambda: self._local) if self.local_coordinator else (lambda: self._Coordinator(w))),
             patch("app.core.org_context.spawn_detached", self._spawn),
             patch("app.connectors_main.connector_init_lock", self._init_lock),
@@ -451,6 +490,9 @@ class World:
             if self._world.leases_unreadable:
                 raise ConnectionError("the lease store is down")
             return {c for c in connector_ids if c in self._world.running}
+
+        def is_running_here(self, connector_id: str) -> bool:
+            return connector_id in self._world.running
 
     def _wall(self) -> float:
         pod = _POD.get()

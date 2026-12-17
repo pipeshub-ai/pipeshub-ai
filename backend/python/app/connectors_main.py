@@ -67,6 +67,7 @@ from app.connectors.core.sync.resume_claim import (  # noqa: E402 - after set_se
     OWED_ALWAYS,
     ROW_GONE,
     START_AT_STORE,
+    START_AT_STORE_FOR,
     START_CLOCK,
     STATUS,
     ResumeClaim,
@@ -82,7 +83,6 @@ from app.connectors.core.sync.resume_claim import (  # noqa: E402 - after set_se
     pod_clock_starts,
     publish_status_metrics,
     resume_without_claim,
-    run_started_here,
     store_clock_ready,
     store_decided,
     uncorrected_pod_clock_start,
@@ -270,6 +270,17 @@ async def reset_stale_sync_state(graph_provider, logger: logging.Logger) -> None
         logger.error(f"Startup sweep for stale sync state failed: {e}", exc_info=True)
 
 
+def _running_here(coordinator: Any, connector_id: str) -> bool:  # noqa: ANN401
+    """A sync of this connector is alive in this process: it holds the lease here, or its task is running."""
+    check = getattr(coordinator, "is_running_here", None)
+    if check is None:
+        return False
+    try:
+        return check(connector_id) is True
+    except Exception:
+        return True  # cannot say: leave the row (fail closed; the next boot or the stale repair frees it)
+
+
 async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: logging.Logger, org_id: str) -> None:
     """One org's part of ``reset_stale_sync_state``, called under that org."""
     try:
@@ -305,12 +316,14 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
         if not stuck_keys and not locked_only:
             return
 
-        # A run this process started is alive (or ended cleanly): a sweep deferred behind the claim store runs after the consumers and the
-        # drain have started, and must not mark their runs failed. This holds whatever the coordinator can say (the local one reports no
-        # liveness).
-        here = {k for k in (stuck_keys | set(locked_only)) if run_started_here(k)}
+        # A run this process is running right now holds a lease here (or its task is alive), whatever the coordinator can say about other
+        # processes (the local one reports no liveness): a sweep deferred behind the claim store runs after the consumers and the drain
+        # have started, and must not mark their runs failed. Only that: a run this process once started that is no longer alive, and a
+        # user-link pass (not a sync), leave a row that is reset like any other.
+        coordinator = get_coordinator()
+        here = {k for k in (stuck_keys | set(locked_only)) if _running_here(coordinator, k)}
         if here:
-            logger.info("Startup sweep skipping %d connector(s) this process started", len(here))
+            logger.info("Startup sweep skipping %d connector(s) running in this process", len(here))
             stuck_keys -= here
             locked_only = {k: v for k, v in locked_only.items() if k not in here}
             stuck = [doc for doc in stuck if doc.get("id") not in here]
@@ -318,7 +331,6 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 return
 
         # Skip anything genuinely running elsewhere.
-        coordinator = get_coordinator()
         if coordinator is not None and not getattr(
             coordinator, "reports_liveness", True
         ):
@@ -527,33 +539,69 @@ async def _sweep_stale_state(app_container: ConnectorAppContainer, graph_provide
         logger.error(f"❌ Stale sync-state sweep failed: {e}", exc_info=True)
 
 
-async def _correct_pod_clock_starts(built: "list[_Built]", store: ResumeClaimStore | None, logger: logging.Logger) -> None:
-    """Runs this process started before the claim store's clock was known wrote their start from the pod's clock and marked the row
-    ``syncStartClock=pod`` (every pod reads that as "started, time unknown"). Now the store's clock is known: the same moment on it is
-    written next to the original (the run's heartbeat is keyed on the original, which is left as it is), only while the row still
-    shows that run's start. An answer of False or an error leaves the mark: unknown stays unknown, which only ever covers."""
-    stamps = pod_clock_starts()
-    if not stamps or store is None:
-        return
-    for b in built:
-        got = stamps.get(b.connector_id)
-        if got is None:
-            continue
-        written, raw = got
-        try:
-            with for_org(str(b.org_id), job="resume_sync"):
-                applied = await b.graph_provider.update_node_fields_if_match(
-                    b.connector_id, CollectionNames.APPS.value,
-                    {START_AT_STORE: raw + store.clock_offset_ms, START_CLOCK: "store"},
-                    {ConnectorStateKeys.LAST_SYNC_STARTED_AT: written, START_CLOCK: "pod"},
-                )
-        except Exception as e:
-            error_class.log_failure(
-                logger, "resume_claim.start_clock_failed", e, level=logging.WARNING, include_error_text=False, connector_id=b.connector_id
+# Pauses between the attempts to put the store-clock time next to a pod-clock start (the last one repeats), and how long they go on.
+_CORRECTION_PAUSES = (2.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0)
+_CORRECTION_GIVE_UP_SECONDS = 3600.0
+
+
+async def _correct_one(b: "_Built", store: ResumeClaimStore, logger: logging.Logger) -> bool:
+    """One attempt for one connector. True: nothing is left to do for it (written, or the row no longer shows this run's start, or it
+    is gone); False: try again (the start write has not landed, the write failed)."""
+    got = pod_clock_starts().get(b.connector_id)
+    if got is None:
+        return True
+    written, raw = got
+    try:
+        with for_org(str(b.org_id), job="resume_sync"):
+            applied = await b.graph_provider.update_node_fields_if_match(
+                b.connector_id, CollectionNames.APPS.value,
+                {START_AT_STORE: raw + store.clock_offset_ms, START_AT_STORE_FOR: written, START_CLOCK: "store"},
+                {ConnectorStateKeys.LAST_SYNC_STARTED_AT: written, START_CLOCK: "pod"},
             )
-            continue
-        if applied:
-            forget_pod_clock_start(b.connector_id, written)
+            if applied:
+                forget_pod_clock_start(b.connector_id, written)
+                return True
+            doc = await b.graph_provider.get_document(b.connector_id, CollectionNames.APPS.value, raise_on_error=True)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        error_class.log_failure(
+            logger, "resume_claim.start_clock_failed", e, level=logging.WARNING, include_error_text=False, connector_id=b.connector_id
+        )
+        return False
+    shown = int((doc or {}).get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0) if isinstance(doc, dict) else None
+    if shown is None or shown >= written and (shown > written or (doc or {}).get(START_CLOCK) != "pod"):
+        # The row is gone, a later run's start is on it, or this start is already on the store's clock: the mark is not this process's to fix.
+        forget_pod_clock_start(b.connector_id, written)
+        return True
+    return False  # the row does not show this start yet (its write is still in flight), or the compare-and-set lost to a heartbeat
+
+
+async def _correct_pod_clock_starts(built: "list[_Built]", store: ResumeClaimStore | None, logger: logging.Logger) -> bool:
+    """Runs this process started before the claim store's clock was known wrote their start from the pod's clock and marked the row
+    ``syncStartClock=pod`` (every pod reads that as "about then", see ``UNKNOWN_START_SKEW_SECONDS``). Now the store's clock is known: the
+    same moment on it is written next to the original (the run's heartbeat is keyed on the original, which is left as it is), only while
+    the row still shows that run's start. Returns whether any connector is left to retry (``_retry_pod_clock_corrections`` does)."""
+    if store is None or not pod_clock_starts():
+        return False
+    left = False
+    for b in built:
+        if b.connector_id in pod_clock_starts() and not await _correct_one(b, store, logger):
+            left = True
+    return left
+
+
+async def _retry_pod_clock_corrections(built: "list[_Built]", store: ResumeClaimStore, logger: logging.Logger) -> None:
+    """The attempts after phase B's first: the writer's own start may land after it, or its write fail. Until every start is corrected or
+    gone, or an hour has passed (by then a pod-clock start no longer covers anything: ``UNKNOWN_START_SKEW_SECONDS``)."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + _CORRECTION_GIVE_UP_SECONDS
+    attempt = 0
+    while loop.time() < end:
+        await asyncio.sleep(_CORRECTION_PAUSES[min(attempt, len(_CORRECTION_PAUSES) - 1)])
+        attempt += 1
+        if not await _correct_pod_clock_starts(built, store, logger):
+            return
 
 
 async def _boot_resume_monitor(logger: logging.Logger) -> None:
@@ -681,9 +729,13 @@ def _row_view(app: dict | None) -> RowView:
     return RowView(
         status=str(app.get("status") or "IDLE"),
         flagged=bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC) or app.get(ConnectorStateKeys.PENDING_RESYNC)),
-        # A start written from a pod's clock is "started, time unknown" until the pod that wrote it puts the store-clock time next to it.
+        # A start written from a pod's clock only says "about then" until the pod that wrote it puts the store-clock time next to it. That
+        # time counts only for the start it was made for: an older pod's run start (one that knows nothing of it) leaves it behind.
         last_started_ms=int(
-            (app.get(START_AT_STORE) if app.get(START_CLOCK) == "store" and app.get(START_AT_STORE) else None)
+            (app.get(START_AT_STORE) if (
+                app.get(START_CLOCK) == "store" and app.get(START_AT_STORE)
+                and app.get(START_AT_STORE_FOR) == app.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)
+            ) else None)
             or app.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0
         ),
         start_unknown=app.get(START_CLOCK) == "pod",
@@ -833,7 +885,10 @@ async def _resume_phase(app_container: ConnectorAppContainer, built: list[_Built
         if store is not None:
             claim = ResumeClaim(logger, store)
             app_container.resume_claim = claim
-        await _correct_pod_clock_starts(built, store, logger)
+        if store is not None and await _correct_pod_clock_starts(built, store, logger):
+            _hold_takeover_task(
+                app_container, spawn_detached(_retry_pod_clock_corrections(built, store, logger), name="pod_clock_start_correction")
+            )
         owed_of = {b.connector_id: await _owed_since_ms(b.config_service, b.connector_id, b.app) for b in built}
         ordered = sorted(built, key=lambda b: _resume_order(owed_of[b.connector_id], b.app))
         slots = asyncio.Semaphore(32)
@@ -876,10 +931,11 @@ async def _resume_connector(
     async def _read_row() -> RowView:
         with _org():
             view = _row_view(await _current_app(b.graph_provider, logger, connector_id, b.app))
-        if uncorrected_pod_clock_start(connector_id) is not None:
+        written = uncorrected_pod_clock_start(connector_id)
+        if written is not None:
             # This process took a start stamp before the store's clock was known and the row may not show it (or its mark) yet:
-            # unknown means started, never started again.
-            view = replace(view, start_unknown=True)
+            # the start is "about then" (its pod-clock time), never started again within that.
+            view = replace(view, start_unknown=True, last_started_ms=max(view.last_started_ms, written[0]) if view.start_unknown else written[0])
         if view.status in ("SYNCING", "FULL_SYNCING"):
             view = replace(view, leased=await _lease_held(connector_id, logger))
         return view
