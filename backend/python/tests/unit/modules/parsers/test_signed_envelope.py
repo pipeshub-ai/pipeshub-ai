@@ -35,12 +35,16 @@ def signed(data: bytes, *, detached: bool = False, encoding: Encoding = Encoding
         signed(_DOCUMENT),
         signed(_DOCUMENT, encoding=Encoding.PEM),
         base64.encodebytes(signed(_DOCUMENT)),  # bare base64, with line breaks
+        # Mail headers, a blank line, then base64: what `openssl smime -sign -nodetach` writes by default.
+        b'MIME-Version: 1.0\nContent-Disposition: attachment; filename="smime.p7m"\n'
+        b'Content-Type: application/x-pkcs7-mime; smime-type=signed-data; name="smime.p7m"\n'
+        b"Content-Transfer-Encoding: base64\n\n" + base64.encodebytes(signed(_DOCUMENT)),
         signed(signed(_DOCUMENT)),  # signed again by a second person
         # The header OpenSSL writes when it streams (indefinite lengths, content in chunks), around a short document.
         bytes.fromhex("3080 06092a864886f70d010702 a080 3080 020101 3100 3080 06092a864886f70d010701 a080 2480"
                       "0403 616263 0403 646566 0000 0000 0000 3100 0000 0000 0000"),
     ],
-    ids=["der", "pem", "base64", "signed-twice", "streamed"],
+    ids=["der", "pem", "base64", "smime", "signed-twice", "streamed"],
 )
 def test_the_file_inside_an_envelope_comes_back_whole(envelope: bytes) -> None:
     assert signed_content(envelope) == (b"abcdef" if envelope[:2] == b"\x30\x80" else _DOCUMENT)
@@ -53,3 +57,19 @@ def test_the_file_inside_an_envelope_comes_back_whole(envelope: bytes) -> None:
 )
 def test_bytes_that_hold_no_file_give_none(data: bytes) -> None:
     assert signed_content(data) is None
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        b"how to read a key: -----BEGIN PRIVATE KEY----- and so on",
+        b"Subject: minutes\n\nof the meeting",
+        b"QUJD" * 100,
+        b"0 items",
+        _DOCUMENT + signed(b"another file", encoding=Encoding.PEM),  # a PDF with a signed attachment kept as PEM
+        base64.encodebytes(signed(b"another file")),  # a text file that is the base64 of an envelope
+    ],
+    ids=["pem-marker", "mail-headers", "base64-text", "der-first-byte", "pem-envelope-inside", "base64-of-an-envelope"],
+)
+def test_text_inside_the_signed_file_is_never_taken_for_the_wrapping(document: bytes) -> None:
+    assert signed_content(signed(document)) == document

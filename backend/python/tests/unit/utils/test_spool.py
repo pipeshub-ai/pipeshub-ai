@@ -87,6 +87,23 @@ def test_live_file_never_trimmed(root) -> None:
     spool.close()
 
 
+def test_replaced_content_keeps_the_file_its_handle_and_the_accounting(root) -> None:
+    spool = sp.RecordSpool(root)
+    handle = spool.open_handle(10)
+    handle.write(b"0123456789")
+    handle.close_writer()
+    handle.replace_content(b"abc")
+    assert (Path(handle.path).read_bytes(), handle.size) == (b"abc", 3)
+    with pytest.raises(ValueError, match="larger"):
+        handle.replace_content(b"longer than it was")
+    handle.release()
+    assert (spool.reserved_bytes, spool._written) == (0, 0)
+    with pytest.raises(FileNotFoundError):  # a released file is not made again
+        handle.replace_content(b"")
+    assert not os.path.exists(handle.path)
+    spool.close()
+
+
 def test_no_lockless_run(root, monkeypatch) -> None:
     import fcntl
 

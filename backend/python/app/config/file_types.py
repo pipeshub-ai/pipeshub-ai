@@ -1337,7 +1337,9 @@ def classifies(record_name: object) -> bool:
     """Whether the LLM classifies a record's content: not for a .log/.cfg, whose cost is bounded
     to its embeddings."""
     name = record_name if isinstance(record_name, str) else ""
-    return not is_bounded_text(name.rsplit(".", 1)[-1] if "." in name else None)
+    extension = name.rsplit(".", 1)[-1] if "." in name else None
+    held = inside_envelope(extension, name)  # a signed server.log.p7m is still a .log
+    return not is_bounded_text(held[0] if held is not None else extension)
 
 
 def is_bounded_text(extension: object) -> bool:

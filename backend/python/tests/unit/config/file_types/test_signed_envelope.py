@@ -94,3 +94,8 @@ def test_the_parser_of_an_envelope_is_the_parser_of_the_file_it_holds(service: b
     run = parser_identity.parser_key(_PDF, "pdf", "contract.pdf.p7m", "FILE", service=service)
     assert stored == run == parser_identity.parser_key(_PDF, "pdf", "contract.pdf", "FILE", service=service)
     assert stored is not None
+
+
+def test_a_signed_log_is_still_not_classified() -> None:
+    assert not file_types.classifies("server.log.p7m")
+    assert file_types.classifies("contract.pdf.p7m")

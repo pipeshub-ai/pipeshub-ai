@@ -3165,13 +3165,12 @@ class EventProcessor:
             if held is not None:
                 # A signed envelope (.p7m) is read as the file it holds, under that file's labels. `content_rev` stays
                 # the envelope's: it is what the source sent and what a same-bytes update is compared with.
-                if spool is not None:
-                    file_content = await asyncio.to_thread(spool.read_bytes)
-                    spool = None
+                envelope = await asyncio.to_thread(spool.read_bytes) if spool is not None else file_content
                 inner = (
-                    await asyncio.to_thread(signed_content, bytes(file_content))
-                    if isinstance(file_content, (bytes, bytearray)) else None
+                    await asyncio.to_thread(signed_content, bytes(envelope))
+                    if isinstance(envelope, (bytes, bytearray)) else None
                 )
+                del envelope
                 if inner is None:
                     await self.processor._mark_record(
                         record_id, ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason=signed_file_without_content()
@@ -3179,7 +3178,14 @@ class EventProcessor:
                     yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     return
-                file_content, (extension, mime_type) = inner, held
+                if spool is not None:
+                    # The held file takes the envelope's place in the spool: a large one is still parsed from the
+                    # file, on its reader's own memory estimate, like the same file unsigned.
+                    await asyncio.to_thread(spool.replace_content, inner)
+                else:
+                    file_content = inner
+                content_len, (extension, mime_type) = len(inner), held
+                del inner  # the parse below drops its own reference when it is done; this one would outlive it
             # What this run's parse will be recorded as: the type the event carries now, never the graph's at write time.
             parser_identity.begin_run_identity(None, path_decided=parser_identity.path_decides(
                 mime_type, extension, record_name, record_type, event_data.get("filePath"),
