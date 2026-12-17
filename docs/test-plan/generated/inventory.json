@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2153,
  "claimedTestFiles": 4585,
- "claimedTests": 50180,
+ "claimedTests": 50183,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -28706,14 +28706,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 397,
-   "tests": 2989,
+   "tests": 2992,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 381
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2933
+    "unit": 2936
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29266,7 +29266,7 @@
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/add-model-form-extras.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 8
     },
     {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/ai-mode-api.test.ts",
@@ -29386,7 +29386,7 @@
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/use-batch-add-models.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/use-model-discovery.test.ts",
