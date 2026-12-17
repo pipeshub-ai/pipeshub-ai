@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2154,
- "claimedTestFiles": 4586,
- "claimedTests": 50182,
+ "claimedTestFiles": 4588,
+ "claimedTests": 50214,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3807
+  "unit": 3809
  },
  "components": [
   {
@@ -24581,15 +24581,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 686,
-   "tests": 6596,
+   "files": 687,
+   "tests": 6617,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 605
+    "unit": 606
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6241
+    "unit": 6262
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -28082,10 +28082,16 @@
      "tests": 2
     },
     {
+     "path": "frontend/lib/store/__tests__/toast-store-onclose.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 20
+    },
+    {
      "path": "frontend/lib/store/__tests__/toast-store.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 41
+     "tests": 42
     },
     {
      "path": "frontend/lib/store/__tests__/upload-store.test.ts",
@@ -28717,15 +28723,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 396,
-   "tests": 2984,
+   "files": 397,
+   "tests": 2995,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 380
+    "unit": 381
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2928
+    "unit": 2939
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29275,6 +29281,12 @@
      "tests": 4
     },
     {
+     "path": "frontend/app/(main)/workspace/ai-models/__tests__/add-model-form-extras.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
+    },
+    {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/ai-mode-api.test.ts",
      "level": "unit",
      "markers": [],
@@ -29392,7 +29404,7 @@
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/use-batch-add-models.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/use-model-discovery.test.ts",
