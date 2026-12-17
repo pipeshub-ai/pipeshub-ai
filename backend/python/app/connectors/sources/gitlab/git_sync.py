@@ -61,6 +61,7 @@ from app.connectors.sources.github_teams.git_source import (
     ListingResult,
     off_loop,
 )
+from app.core.org_context import spawn_detached
 from app.utils import error_class
 from harness_core.repos import git_cli
 
@@ -583,7 +584,7 @@ class _Beat:
                     continue
 
     def __enter__(self) -> _Beat:
-        self._task = asyncio.ensure_future(self._loop())
+        self._task = spawn_detached(self._loop(), name="gitlab-git-heartbeat")
         return self
 
     def __exit__(self, *_: object) -> None:

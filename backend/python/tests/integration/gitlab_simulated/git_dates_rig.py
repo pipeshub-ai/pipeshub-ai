@@ -83,6 +83,16 @@ def import_history(bare: Path, commits: list[C], *, head_ref: str = "refs/heads/
     ).stdout.strip()
 
 
+class _AuthOnlyConfig:
+    """The connector's config as the cache gate reads it (its auth type); every other key is unset."""
+
+    async def get_config(self, key: str, *args: object, **kwargs: object) -> dict | None:
+        return {"auth": {"authType": "API_TOKEN"}} if key.endswith("/config") else None
+
+    async def set_config(self, key: str, value: object, *args: object, **kwargs: object) -> bool:
+        return True  # what the fetches learn is not kept between tests
+
+
 class DatesRig:
     def __init__(self, tmp: Path, world: World, host: GitLabGitHost, ca: str) -> None:
         self.tmp, self.world, self.host, self.ca = tmp, world, host, ca
@@ -106,7 +116,7 @@ class DatesRig:
             data_entities_processor=SimpleNamespace(org_id="org-1", data_store_provider=SimpleNamespace()),
             external_client=SimpleNamespace(get_client=lambda: SimpleNamespace(get_token=lambda: secret)),
             data_source=SimpleNamespace(token=secret), runtime=runtime or SimpleNamespace(),
-            config_service=None,
+            config_service=_AuthOnlyConfig(), _token_account_id="1000",  # the account and auth type the cache stamp is made of
         )
 
     def dates(self, *, runtime: object | None = None, token: str | None = None) -> GitLabDates:

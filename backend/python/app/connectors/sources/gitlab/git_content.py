@@ -21,8 +21,6 @@ API with a check of the size header.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import logging
 import os
 import shutil
@@ -42,6 +40,8 @@ from app.connectors.core.base.content_cache.size_budget import ChunkPlan
 from app.connectors.core.base.content_cache.types import Budget, RepoKey
 from app.connectors.core.code_file_limits import CODE_FILE_MAX_SIZE_BYTES
 from app.connectors.sources.github_teams.git_source import FetchResult, GitFetchRunner
+from app.core.org_context import spawn_in_request
+from harness_core.contracts.canonical_json import canonical_digest
 from harness_core.repos import git_cli
 
 from . import git_sync
@@ -142,10 +142,9 @@ def classify_blobs(
 def filter_digest(*, excludes: Iterable[str], branch: str | None, code_files: bool, test_files: bool) -> str:
     """What the code filters were when a content step ran. The keep-point stores it with the tip: a save of the filters carries no
     other signal, and a different digest means the next run does not trust the tip."""
-    text = json.dumps(
-        {"exclude": sorted(excludes), "branch": branch or "", "code": bool(code_files), "tests": bool(test_files)}, sort_keys=True
+    return canonical_digest(
+        {"exclude": sorted(excludes), "branch": branch or "", "code": bool(code_files), "tests": bool(test_files)}
     )
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def usable_tip(scheme: Mapping[str, Any], digest: str, *, current_path_matches: bool = True) -> str | None:
@@ -453,7 +452,7 @@ class MissBatcher:
             batch = _Batch()
             batch.lease, lease = lease, None
             self._batches[key] = batch
-            self._tasks.add(task := asyncio.ensure_future(self._run(batch, key, project_path, synced)))
+            self._tasks.add(task := spawn_in_request(self._run(batch, key, project_path, synced), name="gitlab-git-batch-fetch"))
             task.add_done_callback(self._tasks.discard)
             # A task cancelled before its first step never runs its own ``finally``: the lease goes back when the task is done, however it ended.
             task.add_done_callback(lambda _t, b=batch: b.lease.release() if b.lease is not None else None)
