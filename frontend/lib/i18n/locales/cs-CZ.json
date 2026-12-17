@@ -6269,6 +6269,7 @@
       "title": "Vlastní systémový prompt",
       "subtitle": "Nastavte vlastní systémový prompt pro odpovědi AI",
       "fieldLabel": "Vlastní systémový prompt",
+      "useDefault": "Použít výchozí prompt",
       "placeholder": "Sem zadejte svůj vlastní systémový prompt",
       "helperText": "Tento prompt se použije ve všech chatových interakcích s AI k řízení odpovědí asistenta. Změny se projeví okamžitě u nových konverzací.",
       "calloutHeading": "Konfigurace promptu",
@@ -6503,6 +6504,7 @@
         "label": "Zobrazovat ukázková data Acme Corp v mých odpovědích, vyhledávání a záznamech",
         "offForEveryone": "Správce ukázku vypnul pro všechny.",
         "title": "Ukázková data",
+        "useDefault": "Použít výchozí nastavení",
         "yourChoice": "Vaše vlastní volba."
       },
       "chatPanel": {

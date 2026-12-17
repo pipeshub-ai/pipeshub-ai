@@ -6107,6 +6107,7 @@
       "title": "Custom system prompt",
       "subtitle": "Configure the custom system prompt for AI responses",
       "fieldLabel": "Custom system prompt",
+      "useDefault": "Use default prompt",
       "placeholder": "Enter your custom system prompt here",
       "helperText": "This prompt will be used across all AI chat interactions to guide the assistant's responses. Changes take effect immediately for new conversations.",
       "calloutHeading": "Prompt configuration",
@@ -6341,6 +6342,7 @@
         "label": "Show Acme Corp demo data in my answers, search and records",
         "offForEveryone": "Turned off for everyone by an admin.",
         "title": "Demo data",
+        "useDefault": "Use the default",
         "yourChoice": "Your own choice."
       },
       "chatPanel": {

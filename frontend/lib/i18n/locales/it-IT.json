@@ -6185,6 +6185,7 @@
       "title": "Prompt di sistema personalizzato",
       "subtitle": "Configura il prompt di sistema personalizzato per le risposte dell'AI",
       "fieldLabel": "Prompt di sistema personalizzato",
+      "useDefault": "Usa prompt predefinito",
       "placeholder": "Inserisci qui il tuo prompt di sistema personalizzato",
       "helperText": "Questo prompt verrà usato in tutte le interazioni di chat con l'AI per guidare le risposte dell'assistente. Le modifiche hanno effetto immediato per le nuove conversazioni.",
       "calloutHeading": "Configurazione del prompt",
@@ -6419,6 +6420,7 @@
         "label": "Mostra i dati demo di Acme Corp nelle mie risposte, ricerche e record",
         "offForEveryone": "Disattivata per tutti da un amministratore.",
         "title": "Dati demo",
+        "useDefault": "Usa l'impostazione predefinita",
         "yourChoice": "Scelta personale."
       },
       "chatPanel": {

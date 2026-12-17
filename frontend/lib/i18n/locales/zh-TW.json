@@ -6063,6 +6063,7 @@
       "title": "自訂系統提示詞",
       "subtitle": "設定 AI 回應所使用的自訂系統提示詞",
       "fieldLabel": "自訂系統提示詞",
+      "useDefault": "使用預設提示詞",
       "placeholder": "在此輸入您的自訂系統提示詞",
       "helperText": "此提示詞將用於所有 AI 聊天互動，以引導助理的回應。變更會立即對新的對話生效。",
       "calloutHeading": "提示詞設定",
@@ -6295,6 +6296,7 @@
         "label": "在我的回覆、搜尋與記錄中顯示 Acme Corp 示範資料",
         "followingDefault": "遵循預設值：在您的組織擁有自己的資料之前會持續顯示，之後便隱藏。",
         "yourChoice": "您自己的選擇。",
+        "useDefault": "使用預設值",
         "offForEveryone": "管理員已為所有人關閉。",
         "everyoneLabel": "向所有人提供示範",
         "everyoneDescription": "關閉後，示範資料會從所有人的回覆、搜尋與記錄中隱藏，範例帳戶也無法登入。不會刪除任何資料。"

@@ -5806,6 +5806,7 @@
       "title": "Prompt del sistema personalizado",
       "subtitle": "Configura el prompt del sistema personalizado para las respuestas de la IA",
       "fieldLabel": "Prompt del sistema personalizado",
+      "useDefault": "Usar el prompt predeterminado",
       "placeholder": "Introduce aquí tu prompt del sistema personalizado",
       "helperText": "Este prompt se usará en todas las interacciones del chat de IA para guiar las respuestas del asistente. Los cambios se aplican de inmediato a las conversaciones nuevas.",
       "calloutHeading": "Configuración del prompt",
@@ -6038,6 +6039,7 @@
         "label": "Mostrar los datos de demostración de Acme Corp en mis respuestas, búsquedas y registros",
         "followingDefault": "Siguiendo el valor predeterminado: se muestran hasta que su organización tenga datos propios y después se ocultan.",
         "yourChoice": "Su propia elección.",
+        "useDefault": "Usar el valor predeterminado",
         "offForEveryone": "Un administrador los ha desactivado para todos.",
         "everyoneLabel": "Ofrecer la demostración a todo el mundo",
         "everyoneDescription": "Al desactivarla, la demostración desaparece de las respuestas, las búsquedas y los registros de todo el mundo, y las cuentas de ejemplo dejan de poder iniciar sesión. No se elimina nada."
