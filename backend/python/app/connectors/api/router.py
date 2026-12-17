@@ -3640,6 +3640,9 @@ async def reindex_single_record(
                 # A single file: clear any terminal status so the consumer's COMPLETED gate does not skip the event (promoted
                 # to QUEUED once published). Only after the checks above, so a refused reindex leaves the record as it was.
                 await graph_provider.update_indexing_status_for_record_ids([record_id], ProgressStatus.NOT_STARTED.value)
+                if isinstance(event_data.get("payload"), dict):
+                    # Someone asked for this one file: its indexing outcome is reported to registered listeners.
+                    event_data["payload"]["recordEvents"] = True
             event_published = False
             if event_data and request_body and request_body.get("force") is True:
                 mark_user_forced_reindex(event_data)

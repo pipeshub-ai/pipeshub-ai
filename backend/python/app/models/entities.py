@@ -421,6 +421,9 @@ class Record(StampedOnce):
     # store inserts first. ``_promotes_stub``: the stored row is a placeholder this record replaces, so its date is the earlier.
     _known_new: bool = PrivateAttr(default=False)
     _promotes_stub: bool = PrivateAttr(default=False)
+    # Set after the write's commit when a record change listener asked that the indexing outcome of this write be
+    # reported: its indexing request then carries ``recordEvents``. Never stored.
+    _record_events: bool = PrivateAttr(default=False)
 
     # Source information
     weburl: str | None = None
