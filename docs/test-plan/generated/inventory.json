@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2154,
- "claimedTestFiles": 4585,
- "claimedTests": 50177,
+ "harnessTestFiles": 2155,
+ "claimedTestFiles": 4587,
+ "claimedTests": 50189,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3806
+  "unit": 3808
  },
  "components": [
   {
@@ -9978,17 +9978,17 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 23,
-   "tests": 233,
+   "files": 24,
+   "tests": 243,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
-    "unit": 20
+    "unit": 21
    },
    "testsByLevel": {
-    "contract": 16,
-    "integration": 5,
-    "unit": 212
+    "contract": 20,
+    "integration": 9,
+    "unit": 214
    },
    "markers": {
     "memory_extraction": 1
@@ -10009,6 +10009,12 @@
      "level": "unit",
      "markers": [],
      "tests": 0
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-citing-limit.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts",
@@ -10056,7 +10062,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.pg.itest.ts",
      "level": "integration",
      "markers": [],
-     "tests": 5
+     "tests": 9
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.test.ts",
@@ -10080,7 +10086,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 16
+     "tests": 20
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
@@ -32109,28 +32115,36 @@
    "id": "ART",
    "name": "Artifacts and citations",
    "status": "built",
-   "files": 39,
-   "tests": 294,
+   "files": 40,
+   "tests": 296,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 3,
     "e2e-browser": 3,
     "integration-docker": 1,
-    "unit": 31
+    "unit": 32
    },
    "testsByLevel": {
     "cohesion": 5,
     "contract": 30,
     "e2e-browser": 8,
     "integration-docker": 3,
-    "unit": 248
+    "unit": 250
    },
    "markers": {
     "docker": 1
    },
-   "unmatchedTestGlobs": [],
+   "unmatchedTestGlobs": [
+    "backend/nodejs/apps/tests/stores/contract/citation-verification.contract.ts"
+   ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
+    {
+     "path": "backend/nodejs/apps/tests/libs/repositories/citation-verification-writers.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/citation-source.test.ts",
      "level": "unit",

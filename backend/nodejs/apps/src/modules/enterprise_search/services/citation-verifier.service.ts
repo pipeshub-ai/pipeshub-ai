@@ -1,0 +1,59 @@
+import {
+  getCitationVerificationWriter,
+  unverified,
+  type CitationVerification,
+  type CitationVerificationResult,
+  type CitationVerificationWriter,
+} from '../../../libs/repositories/citation-verification';
+
+/** How many times a decisive result is written again after another check moved only the row's attempt fields. */
+export const MAX_WRITE_ATTEMPTS = 4;
+
+export interface RecordedResults {
+  written: number;
+  /** Lost to a result another check recorded first, or not worth recording (`unreachable` that lost). */
+  dropped: number;
+}
+
+/** The part of a row a result is decided against: another check that changed it decided something else. */
+const decided = (row: CitationVerification): string =>
+  JSON.stringify([row.status, row.verifiedRevision]);
+
+/**
+ * Records the verifier's results (MEM-V2-CIT-3; the checks run in the Python verifier, which has the graph and the
+ * blocks). Each write lands only on the row as it was read. When it loses, the row is read again: if another check
+ * moved only the attempt fields (an `unreachable`, which bumps the version), the decisive result is written again on the
+ * new version; if another check recorded a result of its own, that result stands and this one is dropped.
+ */
+export async function recordVerificationResults(
+  orgId: string,
+  results: readonly CitationVerificationResult[],
+  writer: CitationVerificationWriter = getCitationVerificationWriter(),
+): Promise<RecordedResults> {
+  const ids = results.map((r) => r.citationId);
+  const rows = await writer.getVerifications(orgId, ids);
+  const rowOf = (
+    map: Map<string, CitationVerification>,
+    r: CitationVerificationResult,
+  ): CitationVerification =>
+    map.get(r.citationId) ?? unverified(r.citationId, r.policy.mode);
+  let written = 0;
+  for (const result of results) {
+    const first = rowOf(rows, result);
+    let read = first;
+    for (let attempt = 1; ; attempt += 1) {
+      if (await writer.recordVerification(orgId, result, read)) {
+        written += 1;
+        break;
+      }
+      if (result.status === 'unreachable' || attempt === MAX_WRITE_ATTEMPTS)
+        break;
+      read = rowOf(
+        await writer.getVerifications(orgId, [result.citationId]),
+        result,
+      );
+      if (decided(read) !== decided(first)) break;
+    }
+  }
+  return { written, dropped: results.length - written };
+}

@@ -1,0 +1,122 @@
+"""MEM-V2-CIT-3: the verifier's reads of a record through `IGraphDBProvider` and the record artifact reader."""
+
+from __future__ import annotations
+
+import hashlib
+
+from app.modules.citation_verifier.record_source import GraphRecordSource
+from app.modules.citation_verifier.verifier import verify_citations
+from app.utils.citation_fields import block_hash
+
+TEXT = "The quarterly budget review moved to the third week of March for every team."
+SHA = hashlib.sha256(TEXT.encode()).hexdigest()
+
+
+class FakeGraph:
+    """`get_document` as the providers behave: a failed read answers None unless `raise_on_error`."""
+
+    def __init__(self, nodes: dict[str, dict], *, down: bool = False) -> None:
+        self.nodes = nodes
+        self.down = down
+
+    async def get_document(
+        self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
+        assert collection == "records"
+        if self.down:
+            if raise_on_error:
+                raise ConnectionError("graph down")
+            return None
+        return self.nodes.get(document_key)
+
+
+class FakeReader:
+    def __init__(self, stored: dict[str, dict | None], *, down: bool = False) -> None:
+        self.stored = stored
+        self.down = down
+        self.reads: list[tuple[str, str]] = []
+
+    async def read_record(self, virtual_record_id: str, org_id: str, **_kw: object) -> dict | None:
+        self.reads.append((virtual_record_id, org_id))
+        if self.down:
+            raise TimeoutError("storage down")
+        return self.stored.get(virtual_record_id)
+
+
+def node(**fields) -> dict:
+    return {
+        "id": "rec-1", "orgId": "org-a", "virtualRecordId": "vr-1", "externalRecordId": "ext-1",
+        "indexingStatus": "COMPLETED", "isDeleted": False, "externalRevisionId": "etag-1",
+        "connectorName": "DRIVE", **fields,
+    }
+
+
+def stored(*blocks: dict) -> dict:
+    return {"block_containers": {"blocks": list(blocks), "block_groups": []}}
+
+
+CITATION = {"citationId": "c1", "recordId": "rec-1", "blockId": "b1", "blockHash": block_hash(SHA), "quote": {"exact": TEXT}}
+
+
+async def test_the_state_is_read_from_the_record_node() -> None:
+    source = GraphRecordSource(FakeGraph({"rec-1": node()}), FakeReader({}), "org-a")
+    state = await source.state("rec-1")
+    assert state is not None
+    assert (state.indexing_status, state.deleted, state.revision, state.connector) == (
+        "COMPLETED", False, "etag-1", "DRIVE",
+    )
+    assert state.placeholders == frozenset({"rec-1", "vr-1", "ext-1"})
+
+
+async def test_another_orgs_record_is_not_this_orgs() -> None:
+    source = GraphRecordSource(FakeGraph({"rec-1": node(orgId="org-b")}), FakeReader({}), "org-a")
+    assert await source.state("rec-1") is None
+
+
+async def test_a_graph_outage_is_unreachable_not_gone() -> None:
+    source = GraphRecordSource(FakeGraph({"rec-1": node()}, down=True), FakeReader({}), "org-a")
+    [result] = await verify_citations([CITATION], source)
+    assert result.status == "unreachable"
+
+
+async def test_the_blocks_are_the_stored_records() -> None:
+    reader = FakeReader({"vr-1": stored(
+        {"id": "b1", "type": "text", "data": TEXT, "content_hash": f"{SHA}:{'0' * 32}"},
+        {"id": "k1", "type": "code", "data": {"text": "def f(): pass"}, "content_hash": None},
+        {"id": "t1", "type": "table_row", "data": {"row_natural_language_text": "x"}},
+        {"type": "text", "data": "no id"},
+    )})
+    source = GraphRecordSource(FakeGraph({"rec-1": node()}), reader, "org-a")
+    await source.state("rec-1")
+    blocks = await source.blocks("rec-1")
+    assert [(b.id, b.type, b.hash, b.text) for b in blocks] == [
+        ("b1", "text", block_hash(SHA), TEXT), ("k1", "code", None, "def f(): pass"), ("t1", "table_row", None, None),
+    ]
+    assert reader.reads == [("vr-1", "org-a")]
+
+
+async def test_a_record_end_to_end_through_both_reads() -> None:
+    reader = FakeReader({"vr-1": stored({"id": "b9", "type": "text", "data": f"New intro. {TEXT}", "content_hash": SHA})})
+    source = GraphRecordSource(FakeGraph({"rec-1": node(externalRevisionId="etag-2")}), reader, "org-a")
+    [result] = await verify_citations([CITATION], source)
+    assert (result.status, result.verified_revision) == ("moved", "etag-2")
+
+
+async def test_missing_stored_content_is_unreachable_not_changed() -> None:
+    source = GraphRecordSource(FakeGraph({"rec-1": node()}), FakeReader({"vr-1": None}), "org-a")
+    [result] = await verify_citations([CITATION], source)
+    assert result.status == "unreachable"
+
+
+async def test_a_record_without_a_virtual_id_is_unreachable() -> None:
+    reader = FakeReader({})
+    source = GraphRecordSource(FakeGraph({"rec-1": node(virtualRecordId=None)}), reader, "org-a")
+    [result] = await verify_citations([CITATION], source)
+    assert result.status == "unreachable"
+    assert reader.reads == []
+
+
+async def test_a_storage_outage_is_unreachable() -> None:
+    source = GraphRecordSource(FakeGraph({"rec-1": node()}), FakeReader({}, down=True), "org-a")
+    [result] = await verify_citations([CITATION], source)
+    assert result.status == "unreachable"
