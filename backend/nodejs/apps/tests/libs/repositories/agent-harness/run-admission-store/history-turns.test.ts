@@ -26,17 +26,17 @@ const OTHER = 'cccccccccccccccccccccccc'
 const CARD = {
   name: 'ask_user_question',
   questions: [{
-    uuid: 'q-version',
+    uuid: 'q-pick',
     question: RECORD_CHOICE_QUESTION,
     multiSelect: false,
     options: [
-      { id: 'rec-2024', label: 'Option 1', recordId: 'rec-2024' },
-      { id: 'rec-2025', label: 'Option 2', recordId: 'rec-2025' },
+      { id: 'rec-a1', label: 'Option 1', recordId: 'rec-a1' },
+      { id: 'rec-a2', label: 'Option 2', recordId: 'rec-a2' },
     ],
   }],
 }
-const REPLY = 'User selections:\n1. "Which leave policy?" → the 2025 leave policy'
-const PICK = [{ questionUuid: 'q-version', optionIds: ['rec-2025'] }]
+const REPLY = 'User selections:\n1. "Which report?" → the second report'
+const PICK = [{ questionUuid: 'q-pick', optionIds: ['rec-a2'] }]
 
 const conversation = (sender?: string): any[] => [
   { seq: 1, messageType: 'user_query', content: 'How much leave do I get?', ...(sender ? { senderId: sender } : {}) },
@@ -57,7 +57,7 @@ const read = (messages: any[], access: CardOptionAccess) => ({
 describe('a durable reply to a card of records', () => {
   it('the run reads no option of a record: its history names none', () => {
     const turns = runHistoryTurns(read(conversation(), NO_RECORD_OPTIONS), null, false)
-    expect(JSON.stringify(turns)).to.not.include('rec-2025')
+    expect(JSON.stringify(turns)).to.not.include('rec-a2')
     expect(checkedHistoryCardAnswers(turns, PICK)).to.equal(undefined)
   })
 
@@ -72,7 +72,7 @@ describe('a durable reply to a card of records', () => {
 
   it('an id the stored card did not offer is kept nowhere, and the reply says only that a choice was made', () => {
     const turns = runHistoryTurns(read(conversation(), STORED_CARD_OPTIONS), null, false)
-    const forged = [{ questionUuid: 'q-version', optionIds: ['rec-secret'] }]
+    const forged = [{ questionUuid: 'q-pick', optionIds: ['rec-secret'] }]
     const kept = checkedHistoryCardAnswers(turns, forged)
     expect(kept).to.equal(undefined)
     expect(storedHistoryCardReply(turns, REPLY, forged, kept)).to.equal(
@@ -111,14 +111,14 @@ describe('a card reply admitted: the ids the run and the saved turn keep', () =>
 
   it('a regenerate whose stored ids no longer check keeps them on neither the run nor the regenerated turn', () => {
     // A regenerate restores the stored turn, ids and all, before they are checked against the cards as stored now.
-    const restored = [{ questionUuid: 'q-version', optionIds: ['rec-gone'] }]
+    const restored = [{ questionUuid: 'q-pick', optionIds: ['rec-gone'] }]
     const out = withCheckedCardAnswers({ query: REPLY, cardAnswers: restored }, turn(restored), stored(), true)
     expect(out.input).to.not.have.property('cardAnswers')
     expect(out.turn).to.not.have.property('answers')
   })
 
   it('ids beside a request of its own are kept on neither the run nor the turn, though they check', () => {
-    const typed = 'the 2025 one'
+    const typed = 'the second one'
     const out = withCheckedCardAnswers({ query: typed, cardAnswers: PICK }, turn(PICK), stored(), false)
     expect(out.input).to.not.have.property('cardAnswers')
     expect(out.turn).to.not.have.property('answers')
@@ -139,11 +139,11 @@ describe('whether ids sent with a message may answer a card', () => {
   })
 
   it('typed text may only while the card it follows is open', () => {
-    expect(idsMayAnswerACard('the 2025 one', true)).to.equal(true)
+    expect(idsMayAnswerACard('the second one', true)).to.equal(true)
     // Expired: a request of its own.
-    expect(idsMayAnswerACard('the 2025 one', false)).to.equal(false)
+    expect(idsMayAnswerACard('the second one', false)).to.equal(false)
     // After a turn that showed no card, or an approval's answer.
-    expect(idsMayAnswerACard('the 2025 one', undefined)).to.equal(false)
+    expect(idsMayAnswerACard('the second one', undefined)).to.equal(false)
     expect(idsMayAnswerACard('Tool approval: approve', undefined)).to.equal(false)
   })
 })

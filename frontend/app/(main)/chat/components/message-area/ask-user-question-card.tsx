@@ -144,7 +144,7 @@ export function mergeAskUserQuestionPayloads(
 }
 
 /** The question a card of records asks, as the server stores it: a reply never repeats a question's own text there. */
-const RECORD_CHOICE_QUESTION = 'Several versions match. Which one should I use?';
+const RECORD_CHOICE_QUESTION = 'Several documents match. Which one should I use?';
 
 /** An option that is a record is said by its place on the card ("Option N"), never by its label (a record's title). */
 function recordOptionText(q: AskUserQuestionItem, opt: AskUserQuestionOption): string {

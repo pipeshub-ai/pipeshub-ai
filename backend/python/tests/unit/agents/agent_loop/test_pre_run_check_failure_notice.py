@@ -55,7 +55,7 @@ def _request(**state: Any) -> AgentContext:  # noqa: ANN401
 
 def _card(*ids: str) -> list[dict[str, Any]]:
     return [{
-        "question": "Several versions match. Which one should I use?",
+        "question": "Several documents match. Which one should I use?",
         "options": [{"id": i, "label": f"Option {n}", "kind": "record"} for n, i in enumerate(ids, 1)],
     }]
 

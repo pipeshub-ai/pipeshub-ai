@@ -4216,7 +4216,6 @@
         "on": "開啟",
         "off": "關閉"
       },
-      "documentChoiceNotice": "辨識同一份文件的不同版本與副本，並詢問要使用哪一份，屬於 Enterprise Edition 的功能。",
       "durableNotice": {
         "title": "代理框架（Beta）現已可用",
         "body": "此伺服器可以在代理框架上執行代理聊天。此功能處於 Beta 階段，預設關閉：在管理員於 Labs 中開啟 Agent harness 之前，組織中的所有人都使用傳統聊天。開啟後，使用者會看到以下變化：",

@@ -221,7 +221,7 @@ def test_pre_run_options_must_be_admitted_and_name_themselves() -> None:
     )
 
     def q(*opts: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"question": "Several versions match. Which one should I use?", "options": list(opts)}]
+        return [{"question": "Several documents match. Which one should I use?", "options": list(opts)}]
 
     ok = validated_questions(q({"id": "r1", "label": "Option 1"}, {"id": "r2", "label": "Option 2"}), ["r1", "r2"])
     assert ok and all(o["recordId"] == o["id"] for o in ok[0]["options"])

@@ -63,7 +63,7 @@ CRASH = Raise(Crash)
 
 def _card(*ids: str) -> list[dict[str, Any]]:
     return [{
-        "question": "Several versions match. Which one should I use?",
+        "question": "Several documents match. Which one should I use?",
         # An option that is a record names it (``recordId``), as the check leaves it.
         "options": [{"id": i, "label": f"Option {n}", "kind": "record", "recordId": i} for n, i in enumerate(ids, 1)],
     }]
@@ -432,7 +432,7 @@ async def test_the_card_shows_the_question_once_with_the_option_ids_and_kinds_it
     assert [(o["id"], o["kind"], o["label"]) for o in question["options"]] == [
         ("r1", "record", "Option 1"), ("r2", "record", "Option 2"),
     ]
-    assert question["question"] == "Several versions match. Which one should I use?" and asked["toolData"]["userIntent"] == "the request"
+    assert question["question"] == "Several documents match. Which one should I use?" and asked["toolData"]["userIntent"] == "the request"
 
 
 async def test_the_intent_question_comes_before_a_pre_run_question() -> None:

@@ -12,7 +12,7 @@ vi.mock('react-i18next', () => ({
 
 const BLOCK = { id: 'blk-1', label: 'Pick another', options: [{ id: 'o1', recordId: 'rec-a' }, { id: 'o2', recordId: 'rec-b' }, { id: 'o3' }] };
 const MAPS = {
-  citations: { c1: { recordId: 'rec-a', recordName: 'Leave policy 2024' } },
+  citations: { c1: { recordId: 'rec-a', recordName: 'Travel policy' } },
   sources: { 'rec-a': 'c1' },
   sourcesOrder: ['rec-a'],
   citationsOrder: {},
@@ -32,7 +32,7 @@ describe('answer choices', () => {
     view();
     expect(screen.getAllByText('Pick another').length).toBeGreaterThan(0);
     const labels = screen.getAllByTestId('answer-choice').map((b) => b.textContent);
-    expect(labels).toEqual(['Leave policy 2024', 'Option 2', 'Option 3']);
+    expect(labels).toEqual(['Travel policy', 'Option 2', 'Option 3']);
   });
 
   it('shows no name for an option whose record is not among the readable citations', () => {
@@ -47,7 +47,7 @@ describe('answer choices', () => {
     expect(onChoose).toHaveBeenCalledWith('o2', 2);
     fireEvent.click(screen.getAllByTestId('answer-choice')[0]!);
     expect(onChoose).toHaveBeenLastCalledWith('o1', 1);
-    expect(JSON.stringify(onChoose.mock.calls)).not.toContain('Leave policy 2024');
+    expect(JSON.stringify(onChoose.mock.calls)).not.toContain('Travel policy');
   });
 
   it('cannot be picked while a run is going', () => {
@@ -76,7 +76,7 @@ describe('the block from a saved message', () => {
   });
 
   it('resolves a name only from the citations', () => {
-    expect(answerChoiceName({ id: 'o1', recordId: 'rec-a' }, MAPS)).toBe('Leave policy 2024');
+    expect(answerChoiceName({ id: 'o1', recordId: 'rec-a' }, MAPS)).toBe('Travel policy');
     expect(answerChoiceName({ id: 'o2', recordId: 'rec-b' }, MAPS)).toBeNull();
     expect(answerChoiceName({ id: 'o3' }, MAPS)).toBeNull();
     expect(answerChoiceMessage('Pick another', 'Option 2')).toBe('Pick another: Option 2');

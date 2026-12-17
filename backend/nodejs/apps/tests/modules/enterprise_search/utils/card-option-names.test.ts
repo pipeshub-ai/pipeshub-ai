@@ -19,7 +19,7 @@ const NAME_B = 'Plan for the south site'
 
 const card = storedCardForm({
   name: 'ask_user_question',
-  questions: [{ uuid: 'q-1', question: 'Several versions match. Which one should I use?', options: [
+  questions: [{ uuid: 'q-1', question: 'Several documents match. Which one should I use?', options: [
     { id: 'o1', label: 'Option 1', recordId: 'rec-a' },
     { id: 'o2', label: 'Option 2', recordId: 'rec-b' },
   ] }],

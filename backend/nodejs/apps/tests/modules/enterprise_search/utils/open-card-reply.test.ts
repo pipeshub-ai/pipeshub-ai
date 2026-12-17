@@ -62,7 +62,7 @@ describe('text typed after a card', () => {
   it('reads a card of records the run history withholds by the expiry it keeps', () => {
     const records = {
       ...card(EXPIRES),
-      questions: [{ uuid: 'q-1', question: 'Which version?', options: [{ id: 'r1', label: 'Option 1', recordId: 'rec-1' }] }],
+      questions: [{ uuid: 'q-1', question: 'Which one?', options: [{ id: 'r1', label: 'Option 1', recordId: 'rec-1' }] }],
     }
     for (const result of [records, JSON.stringify(records)]) {
       const rows = readableHistoryToolResults(
@@ -72,7 +72,7 @@ describe('text typed after a card', () => {
       expect(JSON.stringify(rows)).to.not.include('rec-1')
       const turns = [{ role: 'user_query', content: 'Find the plan' }, { role: 'bot_response', content: '', tool_results: rows }]
       expect(historyOpenCardReply(turns, 'Summarise the travel policy', AFTER)).to.equal(false)
-      expect(historyOpenCardReply(turns, 'the newer one', BEFORE)).to.equal(true)
+      expect(historyOpenCardReply(turns, 'the second one', BEFORE)).to.equal(true)
     }
   })
 

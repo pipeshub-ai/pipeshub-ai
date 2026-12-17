@@ -124,7 +124,7 @@ describe('agent-harness projection: RunProjector', () => {
       ...head,
       worker(at.seq + 1, 'x.pipeshub.question.asked', { callId: 'pre-run', status: 'success', toolData }),
       worker(at.seq + 2, 'x.pipeshub.answer.finalized', {
-        outcome: 'needs_input', answer: 'Several versions match. Which one should I use?', partTexts: [], citations: [],
+        outcome: 'needs_input', answer: 'Several documents match. Which one should I use?', partTexts: [], citations: [],
         confidence: null, answerMatchType: 'Clarification Needed',
       }),
       { ...at, seq: at.seq + 3, type: 'run.completed', writer: 'node', data: { outcome: 'needs_input' } },
@@ -134,7 +134,7 @@ describe('agent-harness projection: RunProjector', () => {
     const card = projector.project(events).map((f) => f.frame).find((f) => f.type === 'CUSTOM' && f['name'] === 'ask_user_question')
     const shown = (card!['value'] as Record<string, unknown>)['toolData'] as any
     expect(JSON.stringify(shown)).to.not.contain(title)
-    expect(shown.questions[0].question).to.equal('Several versions match. Which one should I use?')
+    expect(shown.questions[0].question).to.equal('Several documents match. Which one should I use?')
     expect(shown.questions[0].options.map((o: any) => [o.id, o.label, o.recordId])).to.deep.equal([
       ['rec-a', 'Option 1', 'rec-a'], ['rec-b', 'Option 2', 'rec-b'],
     ])

@@ -1822,7 +1822,7 @@ class RetrievalService:
         _chunk_sink: dict[str, Any] | None = None,
         _deadline: float | None = None,
     ) -> dict[str, Any]:
-        """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk).
+        """One search; ``_narrowing`` stands in for the one ``edition_services`` gives, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk).
         ``_deadline``: the chunked narrowing's, on ``review_clock``; a run under it ends its review before it."""
         call_id = call_id or uuid.uuid4().hex
         review: _ReviewRun | None = None

@@ -121,7 +121,7 @@ def test_the_default_offers_no_block() -> None:
     assert asyncio.run(edition_services.answer_choices(None, None)) is None  # type: ignore[arg-type]
 
 
-async def test_a_read_only_turn_is_offered_the_block_the_edition_supplies(offers: list[Any]) -> None:
+async def test_a_read_only_turn_is_offered_the_block_the_seam_supplies(offers: list[Any]) -> None:
     context = _watched()
     assert (await _call(context, SEARCH)).metadata["ran"]
     assert (await _call(context, FINAL)).metadata["ran"]

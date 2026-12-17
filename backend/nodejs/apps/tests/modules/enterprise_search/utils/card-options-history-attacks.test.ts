@@ -122,7 +122,7 @@ describe('card options that name a record, in model history and the reader view,
       const saved = turn(stamped(card))
       const stored = storedCardReply(saved, reply.content, reply.answers)
       expect(stored).to.not.contain(LOST_TITLE)
-      expect(stored).to.equal('User selections:\n1. "Several versions match. Which one should I use?" → Option 1')
+      expect(stored).to.equal('User selections:\n1. "Several documents match. Which one should I use?" → Option 1')
       const w = wire(durable([...saved, { ...reply, content: stored }]))
       expect(w, 'the durable import names the lost record').to.not.contain(LOST_TITLE)
       expect(w).to.not.contain(KEPT_TITLE)
@@ -130,7 +130,7 @@ describe('card options that name a record, in model history and the reader view,
     it('a stored reply whose ids did not check, after a record card, keeps no word of the client text', () => {
       const saved = turn(stamped(card))
       const stored = storedCardReply(saved, reply.content, undefined)
-      expect(stored).to.equal('User selections:\n1. "Several versions match. Which one should I use?" → a choice was made')
+      expect(stored).to.equal('User selections:\n1. "Several documents match. Which one should I use?" → a choice was made')
     })
     it('words the person typed after a record card, with no ids and no card prefix, are theirs and are kept', () => {
       expect(storedCardReply(turn(stamped(card)), 'neither, use last year', undefined)).to.equal('neither, use last year')
@@ -345,7 +345,7 @@ describe('card options that name a record, in model history and the reader view,
       )
       const w = wire(formatPreviousConversations(turn(stamped(c)) as any, recordOptionsReadableBy((id) => id === 'rec-ok')))
       expect(w, 'question-level text is not checked').to.not.contain(LOST_TITLE)
-      expect(w).to.contain('Several versions match. Which one should I use?')
+      expect(w).to.contain('Several documents match. Which one should I use?')
       const view = withReadableCardOptions({ messageType: 'bot_response', ...stamped(c) }, () => true)
       expect(wire(view), 'reader view').to.not.contain(LOST_TITLE)
     })

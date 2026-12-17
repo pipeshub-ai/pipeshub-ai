@@ -283,7 +283,7 @@ describe('card replies carry option ids', () => {
       const view = (await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, conversation() as any, () => OWNER)) as any[]
       expect(optionIdsOf(view)).to.deep.equal(['rec-b'])
       // The reply to a card of records reads as its ids say, never as the text sent: the option by its number.
-      expect(view[2].content).to.equal('User selections:\n1. "Several versions match. Which one should I use?" → Option 2')
+      expect(view[2].content).to.equal('User selections:\n1. "Several documents match. Which one should I use?" → Option 2')
       expect(view[2].answers).to.deep.equal(ANSWERS)
       expect(asked).to.have.length(1)
       expect(asked[0]).to.include.members(['rec-a', 'rec-b'])

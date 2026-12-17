@@ -2789,7 +2789,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       }
       return { body: req.body as Record<string, unknown>, error };
     };
-    const BLOCK = { id: 'blk-1', label: 'Other copies', options: [{ id: 'o1', recordId: 'rec-a' }, { id: 'o2' }] };
+    const BLOCK = { id: 'blk-1', label: 'More sources', options: [{ id: 'o1', recordId: 'rec-a' }, { id: 'o2' }] };
     const PICK = [{ questionUuid: 'blk-1', optionIds: ['o1'] }];
 
     it('re-answers the saved question with the picked option, and refuses the block once a later turn used it', async () => {

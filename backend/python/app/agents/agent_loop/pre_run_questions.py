@@ -39,7 +39,7 @@ from app.utils.logging_fields import log_event
 
 # Held here, not in ``card_answers``: the idle worker imports this module and must not load the agent loop.
 #: The one question a card of records asks, as it is stored and shown: it names no record.
-RECORD_CHOICE_QUESTION = "Several versions match. Which one should I use?"
+RECORD_CHOICE_QUESTION = "Several documents match. Which one should I use?"
 
 
 def record_option_label(number: int) -> str:

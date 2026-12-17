@@ -93,7 +93,7 @@ const card = (ids: string[], uuid = 'q-1') =>
     questions: [
       {
         uuid,
-        question: 'Several versions match. Which one should I use?',
+        question: 'Several documents match. Which one should I use?',
         options: ids.map((r, i) => ({
           id: `o${i + 1}`,
           label: `Option ${i + 1}`,
@@ -314,7 +314,7 @@ describe('card option names: each reader, each render', () => {
       expect(labelsOf(view)[0]).to.equal(title.trim());
       expect(JSON.stringify(stored)).to.equal(before);
       // An older client builds its reply from the label it was shown (the name), with or without ids.
-      const oldText = `User selections:\n1. "Several versions match. Which one should I use?" → ${title.trim()}`;
+      const oldText = `User selections:\n1. "Several documents match. Which one should I use?" → ${title.trim()}`;
       for (const kept of [
         [{ questionUuid: 'q-1', optionIds: ['o1'] }],
         undefined,
@@ -376,7 +376,7 @@ describe('card option names: each reader, each render', () => {
     acl[ALICE] = new Set(['rec-a', 'rec-b']);
     const stored = convo(['rec-a', 'rec-b']);
     // A newer web client shows the name, so an older client would send it back in the reply text.
-    const sent = `User selections:\n1. "Several versions match. Which one should I use?" → ${NAMES['rec-a']}`;
+    const sent = `User selections:\n1. "Several documents match. Which one should I use?" → ${NAMES['rec-a']}`;
     const answers = [{ questionUuid: 'q-1', optionIds: ['o1'] }];
     const reply = {
       _id: 'm3',

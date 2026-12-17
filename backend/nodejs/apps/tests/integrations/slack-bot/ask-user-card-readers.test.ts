@@ -62,7 +62,7 @@ const card = (uuid: string, ids: string[]) =>
     questions: [
       {
         uuid,
-        question: 'Several versions match. Which one should I use?',
+        question: 'Several documents match. Which one should I use?',
         options: ids.map((r, i) => ({
           id: `${uuid}-o${i + 1}`,
           label: `Option ${i + 1}`,

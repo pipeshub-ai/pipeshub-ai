@@ -51,15 +51,15 @@ def test_a_supplied_card_uses_its_ids_and_kinds_and_keeps_same_labels_apart() ->
     card = supplied_question_payload("find the policy", [{
         "question": "Which document should I use?", "header": "Document",
         "options": [
-            {"id": "rec-1", "kind": "record", "label": "Leave policy"},
-            {"id": "rec-2", "kind": "record", "label": "Leave policy", "description": "updated"},
-            {"id": "current", "label": "Use the newest"},
+            {"id": "rec-1", "kind": "record", "label": "Report"},
+            {"id": "rec-2", "kind": "record", "label": "Report", "description": "second"},
+            {"id": "other", "label": "Something else"},
         ],
     }])
     (question,) = card["questions"]
-    assert [o["id"] for o in question["options"]] == ["rec-1", "rec-2", "current"]
+    assert [o["id"] for o in question["options"]] == ["rec-1", "rec-2", "other"]
     assert [o.get("kind") for o in question["options"]] == ["record", "record", None]
-    assert question["options"][1]["description"] == "updated"
+    assert question["options"][1]["description"] == "second"
     assert card["name"] == "ask_user_question" and question["uuid"]
 
 
@@ -84,7 +84,7 @@ def test_a_supplied_card_outside_the_server_limits_is_refused(questions: list, w
 def test_a_supplied_option_that_is_a_record_names_it() -> None:
     card = supplied_question_payload("find the policy", [{
         "question": "Which document should I use?",
-        "options": [{"id": "rec-1", "kind": "record", "label": "Leave policy", "recordId": "rec-1"}, {"id": "current", "label": "Newest"}],
+        "options": [{"id": "rec-1", "kind": "record", "label": "Report", "recordId": "rec-1"}, {"id": "other", "label": "Something else"}],
     }])
     options = card["questions"][0]["options"]
     assert options[0]["recordId"] == "rec-1"

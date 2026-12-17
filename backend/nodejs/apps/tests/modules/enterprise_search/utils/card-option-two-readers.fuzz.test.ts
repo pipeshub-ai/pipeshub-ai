@@ -93,7 +93,7 @@ const world = (r: () => number) => {
       questions: [
         {
           uuid,
-          question: 'Several versions match. Which one should I use?',
+          question: 'Several documents match. Which one should I use?',
           options: recs.map((rec, i) => ({ id: `opt${i}-${t}`, label: TITLE(rec), recordId: rec })),
         },
       ],
@@ -109,7 +109,7 @@ const world = (r: () => number) => {
     }
     const chosen = Math.floor(r() * recs.length);
     const answers = [{ questionUuid: uuid, optionIds: [`opt${chosen}-${t}`] }];
-    const older = `User selections:\n1. "Several versions match. Which one should I use?" → ${TITLE(recs[chosen]!)}`;
+    const older = `User selections:\n1. "Several documents match. Which one should I use?" → ${TITLE(recs[chosen]!)}`;
     const content = r() < 0.3 ? older : storedCardReply(rows, older, answers);
     const replyId = id();
     picks.set(replyId, recs[chosen]!);

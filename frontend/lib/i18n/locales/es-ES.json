@@ -4190,7 +4190,6 @@
         "on": "activado",
         "off": "desactivado"
       },
-      "documentChoiceNotice": "Reconocer versiones y copias del mismo documento, y preguntar cuál usar, forma parte de la Enterprise Edition.",
       "durableNotice": {
         "title": "El arnés de agentes (beta) está disponible",
         "body": "Este servidor puede ejecutar los chats de agentes en el arnés de agentes. Está en beta y desactivado de forma predeterminada: todos en su organización usan el chat clásico hasta que un administrador active Agent harness en Labs. Activarlo cambia lo que ven las personas:",

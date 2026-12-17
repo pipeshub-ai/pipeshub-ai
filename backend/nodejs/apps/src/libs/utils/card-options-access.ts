@@ -77,7 +77,7 @@ export const answersACard = (row: {
 
 /** The one question a card of records asks, as it is stored and shown (the server's pre-run questions ask it). */
 export const RECORD_CHOICE_QUESTION =
-  'Several versions match. Which one should I use?';
+  'Several documents match. Which one should I use?';
 /** An option of a card of records, by its place on the card as stored. */
 export const recordOptionLabel = (number: number): string => `Option ${number}`;
 /** What a reply says of a picked option the reader cannot read, or of a pick that cannot be checked. */

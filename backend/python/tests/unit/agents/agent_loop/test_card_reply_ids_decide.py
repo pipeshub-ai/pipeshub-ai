@@ -56,8 +56,8 @@ class TestTheTextIsBuiltFromTheSavedCard:
     def test_several_ids_and_typed_words_are_joined_once(self) -> None:
         answers = (CardAnswer("q-1", ("rec-travel", "rec-expense"), "Travel policy"),)
         assert card_selections_text(_history(), answers, "fallback") == _text("Travel policy, Expense policy")
-        typed = (CardAnswer("q-1", ("rec-expense", SOMETHING_ELSE_ID), "and the 2025 one"),)
-        assert card_selections_text(_history(), typed, "fallback") == _text("Expense policy, and the 2025 one")
+        typed = (CardAnswer("q-1", ("rec-expense", SOMETHING_ELSE_ID), "and the second one"),)
+        assert card_selections_text(_history(), typed, "fallback") == _text("Expense policy, and the second one")
 
     def test_words_typed_beside_a_listed_option_cannot_name_another_option(self) -> None:
         answers = (CardAnswer("q-1", ("rec-travel",), "Expense policy"),)

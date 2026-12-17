@@ -4125,7 +4125,6 @@
         "on": "on",
         "off": "off"
       },
-      "documentChoiceNotice": "Recognising versions and copies of the same document, and asking which one to use, is part of the Enterprise Edition.",
       "durableNotice": {
         "title": "The agent harness (Beta) is available",
         "body": "This server can run agent chats on the agent harness. It is in beta and off by default, so everyone in your organisation uses the classic chat until an admin turns on Agent harness in Labs. Turning it on changes what people see:",

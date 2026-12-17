@@ -4379,7 +4379,6 @@
         "on": "zapnuto",
         "off": "vypnuto"
       },
-      "documentChoiceNotice": "Rozpoznávání verzí a kopií téhož dokumentu a dotazování, kterou z nich použít, je součástí Enterprise Edition.",
       "durableNotice": {
         "title": "Agent harness (beta) je k dispozici",
         "body": "Tento server umí spouštět chaty s agenty na agent harness. Je ve verzi beta a ve výchozím stavu vypnutý: všichni ve vaší organizaci používají klasický chat, dokud správce v Labs nezapne Agent harness. Zapnutí změní, co lidé uvidí:",

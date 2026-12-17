@@ -547,12 +547,12 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
       const RECORD_CARD = {
         name: 'ask_user_question',
         questions: [{
-          uuid: 'q-version',
+          uuid: 'q-pick',
           question: RECORD_CHOICE_QUESTION,
           multiSelect: false,
           options: [
-            { id: 'rec-2024', label: 'Option 1', recordId: 'rec-2024' },
-            { id: 'rec-2025', label: 'Option 2', recordId: 'rec-2025' },
+            { id: 'rec-a1', label: 'Option 1', recordId: 'rec-a1' },
+            { id: 'rec-a2', label: 'Option 2', recordId: 'rec-a2' },
           ],
         }],
         expiresAt: '2030-01-01T00:00:00.000Z',
@@ -560,26 +560,26 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
       const PICKED = `User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 2`;
 
       it('the pick reaches the run and the saved reply as its id, and is stored by its number', async () => {
-        const ids = [{ questionUuid: 'q-version', optionIds: ['rec-2025'] }];
+        const ids = [{ questionUuid: 'q-pick', optionIds: ['rec-a2'] }];
         const { reply, input } = await replied(ids, RECORD_CARD);
         expect(reply?.answers).to.deep.equal(ids);
         expect(reply?.content).to.equal(PICKED);
         expect(input?.cardAnswers).to.deep.equal(ids);
         expect(input?.query).to.equal(PICKED);
         // The run's own history still names no option of a record.
-        expect(JSON.stringify(input?.previousConversations ?? [])).to.not.include('rec-2025');
+        expect(JSON.stringify(input?.previousConversations ?? [])).to.not.include('rec-a2');
       });
 
       it('a regenerate of the pick\'s answer asks again with the stored ids, never the browser\'s', async () => {
-        const ids = [{ questionUuid: 'q-version', optionIds: ['rec-2025'] }];
+        const ids = [{ questionUuid: 'q-pick', optionIds: ['rec-a2'] }];
         const { session } = await replied(ids, RECORD_CARD);
-        const again = await session.regenerate([{ questionUuid: 'q-version', optionIds: ['rec-2024'] }]);
+        const again = await session.regenerate([{ questionUuid: 'q-pick', optionIds: ['rec-a1'] }]);
         expect(again.input?.cardAnswers).to.deep.equal(ids);
         expect(again.input?.query).to.equal(PICKED);
       });
 
       it('an id the card did not offer is refused: no ids anywhere, and the reply says only that a choice was made', async () => {
-        const { reply, input } = await replied([{ questionUuid: 'q-version', optionIds: ['rec-other'] }], RECORD_CARD);
+        const { reply, input } = await replied([{ questionUuid: 'q-pick', optionIds: ['rec-other'] }], RECORD_CARD);
         expect(reply?.answers).to.equal(undefined);
         expect(input).to.not.have.property('cardAnswers');
         expect(reply?.content).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → ${CHOICE_MADE}`);

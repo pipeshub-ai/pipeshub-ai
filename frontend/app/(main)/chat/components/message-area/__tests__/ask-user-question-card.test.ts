@@ -759,7 +759,7 @@ describe('the reply to a card whose options are records', () => {
 
   it('names the picked options by number and the question by the template, never by their text', () => {
     const message = buildAnswerMessage(card(), { 'q-1': { selectedOptionIds: ['rec-a', 'rec-b'] } });
-    expect(message).toBe('User selections:\n1. "Several versions match. Which one should I use?" → Option 1, Option 2');
+    expect(message).toBe('User selections:\n1. "Several documents match. Which one should I use?" → Option 1, Option 2');
     expect(message).not.toContain(TITLE);
     expect(buildResumeMessage(card(), { 'q-1': { selectedOptionIds: ['rec-b'] } })).not.toContain('Public plan');
   });
@@ -781,7 +781,7 @@ describe('the reply to a card whose options are records', () => {
     } as AskUserQuestionPayload;
     const sent = { 'q-0': { selectedOptionIds: ['f-1'] }, 'q-1': { selectedOptionIds: ['rec-a'] } };
     const text = buildResumeMessage(payload, { ...sent, 'q-1': { selectedOptionIds: ['rec-b'] } }, sent);
-    expect(text).toBe('User selections:\n1. "Several versions match. Which one should I use?" → Option 2');
+    expect(text).toBe('User selections:\n1. "Several documents match. Which one should I use?" → Option 2');
     expect(parseAnswerMessage(text, payload)).toEqual({
       'q-1': { questionUuid: 'q-1', selectedOptionIds: ['rec-b'], userInputs: {} },
     });

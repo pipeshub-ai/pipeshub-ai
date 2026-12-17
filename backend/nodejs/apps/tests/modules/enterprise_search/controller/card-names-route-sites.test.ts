@@ -48,7 +48,7 @@ const CARD_ROW = {
         questions: [
           {
             uuid: 'q-earlier',
-            question: 'Several versions match. Which one should I use?',
+            question: 'Several documents match. Which one should I use?',
             options: [
               { id: 'o1', label: 'Option 1', recordId: 'rec-a' },
               { id: 'o2', label: 'Option 2', recordId: 'rec-b' },
