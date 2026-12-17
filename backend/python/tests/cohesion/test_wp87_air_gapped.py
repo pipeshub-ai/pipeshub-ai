@@ -221,7 +221,8 @@ def test_ag4_the_offline_and_no_pull_settings_reach_what_reads_them() -> None:
         assert f"`{name}" in _guide(), name
     installer = (REPO_ROOT / "deployment/docker-compose/install.sh").read_text(encoding="utf-8")
     assert "--no-pull)" in installer and "PIPESHUB_NO_PULL" in installer
-    assert re.search(r'APP_IMAGE_REPO="\$\{PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai\}"', installer)
+    assert re.search(r'^DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"$', installer, re.M)
+    assert re.search(r'^APP_IMAGE_REPO="\$\{PIPESHUB_IMAGE:-\$DEFAULT_APP_IMAGE_REPO\}"$', installer, re.M)
     # The installer's own no-pull logic is exercised by deployment/docker-compose/tests/installer_test.sh.
     assert "should_pull_image" in (REPO_ROOT / "deployment/docker-compose/tests/installer_test.sh").read_text(encoding="utf-8")
 
