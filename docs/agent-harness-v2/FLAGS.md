@@ -300,7 +300,7 @@ Durable runs are given the facts and preferences their actor (or agent) kept, la
 | Needs | On when | Otherwise | Reason |
 |---|---|---|---|
 | feature `durable_chat` | true | absent | the legacy route has no memory |
-| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | absent: off (today's behaviour); unreadable or malformed: off (fail closed) |
+| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | absent: off (today's behaviour); malformed: off; unreadable (the store cannot be read): memory is unavailable for the run, never off: the run is pinned `unavailable` and says so, and nothing settles until it can be read |
 | condition `worker_feature_governed_memory` | true | waits | a run whose spec pins memory is routed only to workers advertising governed_memory |
 
 ### `collaborator_turns`

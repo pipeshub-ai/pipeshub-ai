@@ -9300,6 +9300,7 @@
       "title": "Recordar cosas sobre mí",
       "description": "Activado: los agentes usan tus recuerdos en tus chats y guardan otros nuevos. Desactivado: no hacen ninguna de las dos cosas. Los recuerdos de abajo se quedan hasta que los elimines.",
       "unavailable": "No se puede leer tu ajuste de memoria en este momento. Inténtalo de nuevo en un momento.",
+      "unknownState": "No se puede comprobar ahora",
       "failed": "No se ha guardado tu ajuste de memoria. Inténtalo de nuevo en un momento."
     },
     "filterLabel": "Mostrar",
@@ -9830,6 +9831,7 @@
       "credentialMissingMcp": "{{item}} no está conectado a tu cuenta, así que esta respuesta no pudo usarlo. Conéctalo en Servidores MCP y vuelve a preguntar.",
       "connectItem": "Conectar {{item}}",
       "signinUnavailable": "Tu cuenta de Claude aún no se puede usar en este servidor, así que esta tarea se ejecutó con la cuenta de tu organización.",
+      "memoryUnavailable": "No se pudo comprobar tu memoria al empezar esta respuesta, así que puede que no tenga en cuenta lo que le dijiste antes.",
       "resumed": "Esta tarea se interrumpió (se reinició un servidor) y continuó desde donde se había detenido.",
       "dryRun": "Esto fue una simulación: nada de esta respuesta se cambió, envió ni eliminó realmente.",
       "verified": "Comprobado: esta respuesta pasó sus comprobaciones.",

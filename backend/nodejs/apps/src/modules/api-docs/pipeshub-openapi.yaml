@@ -97431,7 +97431,7 @@ paths:
                 $ref: '#/components/schemas/MemoryChoice'
         '401': { description: Not authenticated }
         '403': { description: The token lacks user:read }
-        '503': { description: Memory is not configured on this deployment }
+        '503': { description: "Memory is not configured on this deployment, or the switch cannot be read right now" }
     put:
       tags: [Agent Harness Memory]
       summary: Turn the caller's own memory on or off

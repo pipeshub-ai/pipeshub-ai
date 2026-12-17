@@ -145,6 +145,8 @@ class MemoryPinRef(_Frozen):
 
     recalled: tuple[str, ...] = ()
     write_scopes: tuple[str, ...] = ()
+    # The policy or the person's switch could not be read at admission: memory is unavailable for the whole run.
+    unavailable: bool = False
 
 
 class Attachment(_Frozen):
@@ -475,6 +477,7 @@ class RunContext(_Frozen):
                 MemoryPinRef(
                     recalled=tuple(memory_id.root for memory_id in ext.memory.recalled),
                     write_scopes=tuple(ext.memory.write_scopes),
+                    unavailable=ext.memory.unavailable is True,
                 )
                 if ext.memory is not None
                 else None

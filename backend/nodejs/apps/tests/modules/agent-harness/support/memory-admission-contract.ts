@@ -21,10 +21,12 @@ import { HarnessRun, StoreClock } from '../../../../src/modules/agent-harness/do
 import {
   GOVERNED_MEMORY_FEATURE,
   MEMORY_OFF,
+  MEMORY_UNAVAILABLE_FEATURE,
   MAX_RECALLED_MEMORIES,
   MemoryEntry,
   MemoryPolicy,
 } from '../../../../src/modules/agent-harness/domain/memory';
+import { MemoryCheckUnavailableError } from '../../../../src/modules/agent-harness/domain/errors';
 import { ErasureJob } from '../../../../src/modules/agent-harness/domain/session-erasure';
 import { TurnLabel } from '../../../../src/modules/agent-harness/domain/turn-labels';
 import { ExecutionStore } from '../../../../src/modules/agent-harness/ports/execution-store';
@@ -106,6 +108,7 @@ export function describeMemoryAdmissionContract(
     let clock: ReturnType<typeof contractClock>;
     let store: MemoryStore & MemoryEraser;
     let current: MemoryPolicy;
+    let unreadable: boolean;
     let records: InMemoryRecordReadAccess;
     let memories: MemoryService;
     let settling: Array<Promise<void>>;
@@ -229,10 +232,16 @@ export function describeMemoryAdmissionContract(
       h.setRollout(V2);
       store = await createMemoryStore();
       current = MEMORY_OFF;
+      unreadable = false;
       records = new InMemoryRecordReadAccess();
       memories = new MemoryService({
         store,
-        settings: { read: async () => current },
+        settings: {
+          read: async () => {
+            if (unreadable) throw new Error('policy store down');
+            return current;
+          },
+        },
         access: new SharedCitationService(records),
         runs: backend.executionStore,
       });
@@ -262,6 +271,30 @@ export function describeMemoryAdmissionContract(
       expect(subject?.pinned?.spec.extensions?.['x.pipeshub']).to.not.have.property('memory');
       expect(records.queries).to.deep.equal([]);
       expect(await memories.recallForRun(orgId, admitted.run.runId)).to.deep.equal([]);
+    });
+
+    it('a policy that cannot be read at admission: the run is pinned "unavailable", needs a worker that says so, and the person is told', async () => {
+      await setPolicy({ mode: 'user', review: 'auto' });
+      await seed({ ownerId: alice });
+      unreadable = true;
+      const admitted = await send(alice);
+      expect(await pinOf(admitted)).to.deep.equal({ recalled: [], writeScopes: [], unavailable: true });
+      const claimed = await h.claim(admitted.run);
+      expect(claimed.requires?.features).to.include.members([GOVERNED_MEMORY_FEATURE, MEMORY_UNAVAILABLE_FEATURE]);
+      const subject = await backend.executionStore.readClaimSubject(orgId, admitted.run.runId);
+      expect((subject?.pinned?.spec.extensions?.['x.pipeshub'] as Record<string, unknown>)['memory']).to.deep.equal({
+        recalled: [],
+        writeScopes: [],
+        unavailable: true,
+      });
+      const notices = (await backend.journal.readStream(orgId, admitted.run.sessionId, 0, 100))
+        .filter((event) => event.type === 'x.pipeshub.run.notice')
+        .map((event) => event.data);
+      expect(notices).to.deep.equal([{ code: 'memory_unavailable' }]);
+      unreadable = false;
+      expect(await memories.recallForRun(orgId, admitted.run.runId).then(() => null, (error: unknown) => error)).to.be.instanceOf(
+        MemoryCheckUnavailableError,
+      );
     });
 
     it('AD-2: policy user, a personal conversation: the actor\'s passing memories are pinned and served', async () => {
@@ -346,13 +379,24 @@ export function describeMemoryAdmissionContract(
       expect(await pinOf(alicesTurn)).to.deep.equal({ recalled: [aliceHere.memoryId], writeScopes: ['session'] });
     });
 
-    it('a chat open to its project, shared with nobody: its owner\'s personal memories stay out, as in a shared one', async function () {
-      // Who else reads a chat is the conversation's to say: the in-memory stores keep none.
-      if (backend.openToProject === undefined) this.skip();
+    it('a chat open to its project, shared with nobody: its owner\'s personal memories stay out, as in a shared one', async () => {
+      const open = backend.openToProject;
+      if (open === undefined) expect.fail('every admission store decides "read by others"; this backend cannot open a chat');
       await setPolicy({ mode: 'user', review: 'auto' });
       const first = await send(alice);
       await cancel(first.run);
-      await backend.openToProject(orgId, first.sessionId);
+      await open(orgId, first.sessionId);
+      await seed({ ownerId: alice });
+      const here = await seed({ ownerId: alice, scope: 'session', sessionId: first.sessionId });
+      const next = await send(alice, { sessionId: first.sessionId });
+      expect(await pinOf(next)).to.deep.equal({ recalled: [here.memoryId], writeScopes: ['session'] });
+    });
+
+    it('a chat shared read-only with someone: its owner\'s personal memories stay out, and personal writes go to the chat', async () => {
+      await setPolicy({ mode: 'user', review: 'auto' });
+      const first = await send(alice);
+      await cancel(first.run);
+      await backend.share(orgId, first.sessionId, bob, 'read');
       await seed({ ownerId: alice });
       const here = await seed({ ownerId: alice, scope: 'session', sessionId: first.sessionId });
       const next = await send(alice, { sessionId: first.sessionId });
