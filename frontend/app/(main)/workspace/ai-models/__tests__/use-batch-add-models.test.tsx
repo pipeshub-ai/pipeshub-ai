@@ -73,4 +73,24 @@ describe('useBatchAddModels', () => {
     expect(api.batchAddModels.mock.calls[0][0]).toMatchObject({ extraField: { picked: true }, modelType: 'llm' });
     expect(api.batchAddModels.mock.calls[0][0]).not.toHaveProperty('extraFields');
   });
+
+  it('sends a retry in the same connection the extra fields its first run was sent with', async () => {
+    api.batchAddModels.mockImplementation(async (_body: unknown, options: SSEStreamingOptions) => {
+      options.onEvent({ event: 'done', data: { connectionId: 'conn-1', saved: 1, aborted: false } });
+    });
+    const { result } = renderHook(() => useBatchAddModels());
+    const request = {
+      modelType: 'llm',
+      provider: 'openAI',
+      configuration: { apiKey: 'sk' },
+      models: [picked('gpt-5.6-luna')],
+    };
+    await act(async () => {
+      await result.current.run({ ...request, extraFields: { extraField: 'first' } });
+    });
+    await act(async () => {
+      await result.current.run({ ...request, extraFields: { extraField: 'changed' } }, { merge: true });
+    });
+    expect(api.batchAddModels.mock.calls[1][0]).toMatchObject({ connectionId: 'conn-1', extraField: 'first' });
+  });
 });

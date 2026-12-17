@@ -33,9 +33,14 @@ vi.mock('@/config', async (importOriginal) => ({
   AddModelFormExtras: (props: ExtrasProps) => {
     extras.props.push(props);
     return (
-      <button type="button" onClick={() => props.onChange({ extraField: { picked: true } })}>
-        Set extra field
-      </button>
+      <>
+        <button type="button" onClick={() => props.onChange({ extraField: { picked: true } })}>
+          Set extra field
+        </button>
+        <button type="button" onClick={() => props.onChange({ extraField: { picked: false } })}>
+          Change extra field
+        </button>
+      </>
     );
   },
 }));
@@ -132,7 +137,7 @@ describe('AddModelFormExtras', () => {
     expect(api.addProvider.mock.calls[0][0]).not.toHaveProperty('extraField');
   });
 
-  it('sends its fields with a batch and with the retry of a failed model', async () => {
+  it('sends its fields with a batch, and the retry of a failed model with those of the first run', async () => {
     const connectionId = '7b7c4f62-2f5c-4c55-9a55-1f3f7c1d2f10';
     api.batchAddModels
       .mockImplementationOnce(async (_body: unknown, options: SSEStreamingOptions) => {
@@ -151,6 +156,8 @@ describe('AddModelFormExtras', () => {
     await screen.findByText(/not deployed/);
     expect(api.batchAddModels.mock.calls[0][0]).toMatchObject({ extraField: { picked: true } });
 
+    // The saved model was saved with the first choice; the retry joins it.
+    fireEvent.click(screen.getByRole('button', { name: 'Change extra field' }));
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(api.batchAddModels).toHaveBeenCalledTimes(2));
     expect(api.batchAddModels.mock.calls[1][0]).toMatchObject({ extraField: { picked: true }, connectionId });
