@@ -30,7 +30,7 @@ const REASON = 'memories';
 export const citingQuery = (after: boolean): string =>
   `/* pipeshub:harness.memories_citing */ SELECT m.doc FROM harness.memory_cited_records r
    JOIN harness.memories m ON m.org_id = r.org_id AND m.memory_id = r.memory_id
-   WHERE r.org_id = $1 AND r.record_id = $2${after ? ' AND r.memory_id > $4' : ''}
+   WHERE r.org_id = $1 AND r.record_id = $2${after ? ' AND r.memory_id > $4 AND m.memory_id > $4' : ''}
    ORDER BY r.memory_id LIMIT $3`;
 
 const entryOf = (doc: unknown): MemoryEntry => decodeDoc<MemoryEntry>(doc);

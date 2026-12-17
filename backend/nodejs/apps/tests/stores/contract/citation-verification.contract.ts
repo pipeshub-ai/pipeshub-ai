@@ -117,6 +117,18 @@ export function describeCitationVerificationContract(
     expect(row.lastAttemptStatus).to.equal('unreachable');
   });
 
+  it('failed reads racing from one read: exactly one lands; a stale one after a same-revision re-check is refused', async () => {
+    expect(await store.recordVerification(org, result('c1'), none('c1'))).to.equal(true);
+    const v1 = (await read(org, 'c1'))!;
+    const won = await Promise.all(Array.from({ length: 6 }, () => store.recordVerification(org, result('c1', { status: 'unreachable' }), v1)));
+    expect(won.filter(Boolean)).to.have.length(1);
+    const failed = (await read(org, 'c1'))!;
+    expect(await store.recordVerification(org, result('c1'), failed)).to.equal(true);
+    // read before the re-check, at the same revision: only the version tells it is stale
+    expect(await store.recordVerification(org, result('c1', { status: 'unreachable' }), failed)).to.equal(false);
+    expect((await read(org, 'c1'))!.lastAttemptStatus).to.equal('verified');
+  });
+
   it('a write that expects a row never creates one', async () => {
     expect(await store.recordVerification(org, result('c1'), { version: 1, verifiedRevision: 'etag-"1"' })).to.equal(false);
     expect(await read(org, 'c1')).to.equal(undefined);
@@ -135,8 +147,14 @@ export function describeCitationVerificationContract(
     }
   });
 
-  it('a status or policy outside the set is refused on every store', async () => {
-    for (const bad of [result('c1', { status: 'stale' as never }), result('c2', { policy: { mode: 'weekly' as never, maxAgeMs: null } })]) {
+  it('a status, check step, policy or max age outside the set is refused on every store', async () => {
+    for (const bad of [
+      result('c1', { status: 'stale' as never }),
+      result('c2', { policy: { mode: 'weekly' as never, maxAgeMs: null } }),
+      result('c3', { checks: [{ step: 'bogus' as never, passed: true }] }),
+      result('c4', { status: 'unverified' as never }),
+      result('c5', { policy: { mode: 'ttl', maxAgeMs: -1 } }),
+    ]) {
       const refused = await store.recordVerification(org, bad, none(bad.citationId)).then(() => false, () => true);
       expect(refused, bad.citationId).to.equal(true);
     }

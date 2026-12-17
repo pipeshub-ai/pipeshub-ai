@@ -223,6 +223,22 @@ for (const bin of pgBins()) {
           expect(await sideRows(orgId)).to.deep.equal([]);
         });
 
+        it("the index rows are written in the memory's unit: when they fail, the memory is not stored either (QA r2-4)", async () => {
+          const orgId = hexOrg();
+          const store = scopedStore(new PgMemoryStore(), ORG_ARGS);
+          await stack.admin((c) => c.query(`CREATE FUNCTION harness.test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'index write refused'; END$$;
+            CREATE TRIGGER test_refuse BEFORE INSERT ON harness.memory_cited_records FOR EACH ROW EXECUTE FUNCTION harness.test_refuse()`));
+          try {
+            const outcome = await store.propose(cited(orgId, 'm1', 'rec-a')).then(() => 'stored', (e: Error) => e.message);
+            expect(outcome).to.match(/index write refused/);
+            expect(await store.get(orgId, 'm1')).to.equal(null);
+            // a memory with no citation writes no index row
+            expect((await store.propose(memoryFixture({ orgId, memoryId: 'm2' }))).created).to.equal(true);
+          } finally {
+            await stack.admin((c) => c.query('DROP TRIGGER test_refuse ON harness.memory_cited_records; DROP FUNCTION harness.test_refuse()'));
+          }
+        });
+
         it("a read from a jobs unit (the role whose policy spans orgs) still answers only the org's memories", async () => {
           const a = hexOrg();
           const b = hexOrg();
@@ -237,35 +253,49 @@ for (const bin of pgBins()) {
           const org = hexOrg();
           const store = scopedStore(new PgMemoryStore(), ORG_ARGS);
           await store.propose(cited(org, 'seed', 'rec-hot'));
-          // 20 000 cited memories in this org and another, 1 in 200 citing rec-hot
+          // 20 000 cited memories in this org and another: 1 in 200 citing rec-hot, 1 in 10 of the rest rec-warm
           for (const target of [org, hexOrg()])
             await stack.admin((c) => c.query(
               `INSERT INTO harness.memories (org_id, memory_id, doc, region)
                SELECT $1, 'g' || g, jsonb_set(jsonb_set(m.doc, '{memoryId}', to_jsonb('g' || g)), '{citations}',
-                 jsonb_build_array(jsonb_build_object('citationId', 'c' || g, 'recordId', CASE WHEN g % 200 = 0 THEN 'rec-hot' ELSE 'rec-' || g END))), m.region
+                 jsonb_build_array(jsonb_build_object('citationId', 'c' || g, 'recordId', CASE WHEN g % 200 = 0 THEN 'rec-hot' WHEN g % 10 = 0 THEN 'rec-warm' ELSE 'rec-' || g END))), m.region
                FROM harness.memories m, generate_series(1, 10000) g WHERE m.memory_id = 'seed'`, [target]));
           // the index rows the store writes with each memory
           await stack.admin((c) => c.query(
             `INSERT INTO harness.memory_cited_records (org_id, record_id, memory_id, region)
              SELECT m.org_id, m.doc->'citations'->0->>'recordId', m.memory_id, m.region FROM harness.memories m WHERE m.memory_id LIKE 'g%'`));
           await stack.admin((c) => c.query('ANALYZE harness.memories; ANALYZE harness.memory_cited_records'));
-          const plan = await stack.admin(async (c) => {
-            await c.query('BEGIN');
-            try {
-              await c.query('SET LOCAL ROLE pipeshub_node');
-              await c.query(`SELECT set_config('app.org_id', $1, true)`, [org]);
-              // the store's own statement, as the node role runs it
-              const { rows } = await c.query<{ 'QUERY PLAN': string }>(
-                `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) ${citingQuery(false)}`, [org, 'rec-hot', 500]);
-              return rows.map((r) => r['QUERY PLAN']).join('\n');
-            } finally {
-              await c.query('ROLLBACK');
-            }
-          });
+          // the store's own statement, as the node role runs it
+          const explain = (sql: string, params: unknown[]): Promise<string> =>
+            stack.admin(async (c) => {
+              await c.query('BEGIN');
+              try {
+                await c.query('SET LOCAL ROLE pipeshub_node');
+                await c.query(`SELECT set_config('app.org_id', $1, true)`, [org]);
+                const { rows } = await c.query<{ 'QUERY PLAN': string }>(`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) ${sql}`, params);
+                return rows.map((r) => r['QUERY PLAN']).join('\n');
+              } finally {
+                await c.query('ROLLBACK');
+              }
+            });
+          const plan = await explain(citingQuery(false), [org, 'rec-hot', 500]);
           // an index or bitmap index scan of the btree, with the record in its index condition
           expect(plan, plan).to.match(/(Index (Only )?Scan using|Bitmap Index Scan on) memory_cited_records_pkey[^\n]*\n\s+Index Cond: [^\n]*record_id/);
           expect(plan, plan).to.not.match(/Rows Removed by Filter: [1-9]\d{2,}/);
           expect(await store.citing(org, 'rec-hot', { limit: 500 })).to.have.length(51);
+
+          // a page from a cursor in the middle reads about a page of index rows, not every row after the cursor (QA r2-1)
+          const hot = await stack.admin(async (c) => (await c.query<{ memory_id: string }>(
+            "SELECT memory_id FROM harness.memory_cited_records WHERE org_id = $1 AND record_id = 'rec-warm' ORDER BY memory_id", [org])).rows.map((r) => r.memory_id));
+          expect(hot).to.have.length(950);
+          const cursor = hot[400]!;
+          const paged = await explain(citingQuery(true), [org, 'rec-warm', 20, cursor]);
+          const scanned = /(?:Index (?:Only )?Scan using|Bitmap Heap Scan on|Bitmap Index Scan on) memory_cited_records(?:_pkey)?[^\n]*actual rows=(\d+)/.exec(paged);
+          expect(scanned, paged).to.not.equal(null);
+          expect(Number(scanned![1]), paged).to.be.at.most(40);
+          expect(paged, paged).to.match(/Index Cond: [^\n]*record_id[^\n]*memory_id > /);
+          const page = await store.citing(org, 'rec-warm', { limit: 20, after: cursor });
+          expect(page.map((m) => m.memoryId)).to.deep.equal(hot.slice(401, 421));
         });
       });
     },
