@@ -634,6 +634,14 @@ def _rejected_settings_message(
     )
 
 
+def _provider_answer(e: Exception) -> str:
+    """The body the server answered, without the SDK's ``Error code: 404 -`` prefix, which would match a model named ``code``."""
+    body = getattr(e, "body", None)
+    if body is None:
+        return str(e)
+    return json.dumps(body) if isinstance(body, (dict, list)) else str(body)
+
+
 async def _model_setup_failed_response(
     kind: str, model_config: dict, model: str, e: Exception,
 ) -> JSONResponse:
@@ -669,7 +677,7 @@ async def _model_setup_failed_response(
         v1 = (
             endpoint_with_v1(provider, configuration.get("endpoint"))
             if code == "model_not_found" and not isinstance(e, ModelNotListedError)
-            and (not model or model.lower() not in str(e).lower())
+            and (not model or model.lower() not in _provider_answer(e).lower())
             else None
         )
         return _config_error(
@@ -1211,11 +1219,13 @@ async def _with_v1_endpoint(
             f"server's OpenAI API base URL and that \"{model}\" is a model it serves, then try again."
         )
     else:
-        # The /v1 route exists, so its answer is the one that says what is wrong.
+        # The /v1 route exists, so its answer is the one that says what is wrong: keep its status and details.
+        content = _json_body(retried)
         message = (
             f"{called} answered \"Not Found\". With /v1 added ({v1}), it answered: "
-            f"{_json_body(retried).get('message') or 'an error'}"
+            f"{content.get('message') or 'an error'}"
         )
+        response = retried
     content["message"] = message
     return JSONResponse(status_code=response.status_code, content=content)
 
@@ -3059,8 +3069,11 @@ async def health_check(request: Request, model_type: str, model_config: dict = B
                 },
             )
         response = await checker(request, model_config, logger)
+        # An embedding check can rebuild empty vector collections for the model, so it is not rerun for a URL nobody saves.
+        recheck_has_effects = model_type == "embedding" and not save_corrected
         return await _with_v1_endpoint(
-            model_type, model_config, response, lambda config: checker(request, config, logger),
+            model_type, model_config, response,
+            None if recheck_has_effects else (lambda config: checker(request, config, logger)),
             save_corrected=save_corrected,
         )
 

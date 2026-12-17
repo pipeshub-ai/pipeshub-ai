@@ -102,6 +102,53 @@ async def test_the_v1_answer_is_shown_when_that_route_exists() -> None:
     assert "API key" in body["message"]
 
 
+async def test_a_model_named_like_the_sdks_error_prefix_is_still_retried_with_v1() -> None:
+    """``str(e)`` reads "Error code: 404 - ..."; a model named ``code`` must not read as the 404 naming the model."""
+    config = _config()
+    config["configuration"]["model"] = "code"
+    server = _Server(without_v1=_ROUTE_MISSING)
+
+    status, body = await _route(server, config, correct=True)
+
+    assert status == 200 and body["endpoint"] == f"{_BASE}/v1"
+
+
+async def test_a_failed_retry_keeps_its_own_status_and_details() -> None:
+    """A bare 404 then a 503 at /v1 is a provider failure (502), not the first answer's "model not found"."""
+    unavailable = _status_error(openai.InternalServerError, 503, {"error": {"message": "overloaded"}})
+    direct_status, direct = await _route(_Server(without_v1=unavailable, with_v1=unavailable), _config(f"{_BASE}/v1"), correct=True)
+
+    status, body = await _route(_Server(without_v1=_ROUTE_MISSING, with_v1=unavailable), _config(), correct=True)
+
+    assert direct_status >= 500 and (status, body.get("details")) == (direct_status, direct.get("details"))
+    assert f"With /v1 added ({_BASE}/v1), it answered:" in body["message"]
+
+
+@pytest.mark.parametrize(("correct", "calls"), [(False, 1), (True, 2)])
+async def test_an_embedding_check_is_rerun_with_v1_only_for_a_caller_that_saves_it(correct: bool, calls: int) -> None:
+    """The embedding check can rebuild empty vector collections for the model it checked: not for a URL nobody saves."""
+    from fastapi.responses import JSONResponse
+
+    endpoints: list[str] = []
+
+    async def check(_request: object, config: dict, _logger: object) -> JSONResponse:
+        endpoint = config["configuration"]["endpoint"]
+        endpoints.append(endpoint)
+        if endpoint.endswith("/v1"):
+            return JSONResponse(status_code=200, content={"status": "healthy"})
+        return JSONResponse(
+            status_code=400, content={"message": "x", "details": {"model": "gemma4", health._V1_ENDPOINT: f"{endpoint}/v1"}},
+        )
+
+    body = {**_config(), **({"correctEndpoint": True} if correct else {})}
+    with patch.dict(health._HEALTH_CHECKERS, {"embedding": check}), \
+         patch.object(health, "_settings_refusal", new_callable=AsyncMock, return_value=None):
+        response = await health.health_check(_request(), "embedding", body)
+
+    assert len(endpoints) == calls
+    assert response.status_code == (200 if correct else 400)
+
+
 @pytest.mark.parametrize(("config", "error"), [
     (_config(), _MODEL_MISSING),
     (_config(f"{_BASE}/v1"), _ROUTE_MISSING),
