@@ -3674,7 +3674,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ), patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ):
             result = await connected_provider.update_queued_duplicates_status(
                 "r1", "COMPLETED", virtual_record_id="vr1"
@@ -3691,7 +3691,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ) as mock_update, patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
             await connected_provider.update_queued_duplicates_status("r1", "EMPTY")
             # Verify extraction status is EMPTY
@@ -3716,7 +3716,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ) as mock_update, patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
             await connected_provider.update_queued_duplicates_status("r1", "FAILED")
             mock_update.assert_not_awaited()
@@ -3734,7 +3734,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ), patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
             await connected_provider.update_queued_duplicates_status(
                 "r1",

@@ -35,6 +35,7 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import DefaultEndpoints, config_node_constants
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -669,6 +670,8 @@ class WebConnector(BaseConnector):
         self.processed_urls: int = 0
         self.base_domain: Optional[str] = None
         self.session: Optional[aiohttp.ClientSession] = None
+        # WEB_CONNECTOR_ALLOWED_HOSTS opens internal hosts to an admin's (team) crawl, never a member's.
+        self._operator_hosts = not public_only_for_scope(self.scope)
         self.full_sync: bool = False
         self.use_headless_browser: bool = False
         self.respect_robots_txt: bool = True
@@ -727,6 +730,7 @@ class WebConnector(BaseConnector):
             timeout = aiohttp.ClientTimeout(total=30)
             self.session = create_guarded_session(
                 via_proxy=True,
+                operator_hosts=self._operator_hosts,
                 timeout=timeout,
                 headers=self._session_headers(),
             )
@@ -892,6 +896,7 @@ class WebConnector(BaseConnector):
 
         try:
             result = await fetch_url_with_fallback(
+                operator_hosts=self._operator_hosts,
                 browser_like=self.browser_like_identity,
                 url=self.url,
                 session=self.session,
@@ -1982,6 +1987,7 @@ class WebConnector(BaseConnector):
                     shared_host_gate.observe(host, raw_result.status_code if raw_result else None, now=self._monotonic())
                     return url, depth, referer, raw_result
                 raw_result = await fetch_url_with_fallback(
+                    operator_hosts=self._operator_hosts,
                     browser_like=self.browser_like_identity,
                     url=url,
                     session=self.session,  # type: ignore[arg-type]
@@ -2043,7 +2049,7 @@ class WebConnector(BaseConnector):
 
     async def _fetch_sitemap(self, url: str, limit: int) -> bytes | None:
         """A sitemap's body (at most ``limit`` bytes, a byte more marks it too large), or None."""
-        if self.session is None or await is_unsafe_url(url):
+        if self.session is None or await is_unsafe_url(url, operator_hosts=self._operator_hosts):
             return None
         if self.respect_robots_txt and not await self._robots_allows(url):
             return None
@@ -2455,13 +2461,14 @@ class WebConnector(BaseConnector):
         results from CSS-hidden elements.
         """
         # The browser opens file: and other non-http URLs itself, past the guard proxy.
-        if await is_unsafe_url(url):
+        if await is_unsafe_url(url, operator_hosts=self._operator_hosts):
             return False
         try:
             # The shared, governed browser: a private one per connector would sit outside every limit.
             async with shared_fetcher(browser_like=self.browser_like_identity) as probe:
                 rendered = await probe.fetch(
                     url, browser_like=self.browser_like_identity, context_key=f"{self.connector_id}:csr-probe",
+                    operator_hosts=self._operator_hosts,
                     js_code=CSR_PROBE_JS, js_code_before_wait=PRE_HYDRATION_CAPTURE_JS,
                 )
 
@@ -2520,6 +2527,7 @@ class WebConnector(BaseConnector):
             return None
         try:
             served = await fetch_url_with_fallback(
+                operator_hosts=self._operator_hosts,
                 browser_like=self.browser_like_identity, url=url, session=self.session, logger=self.logger,
                 timeout=15, max_size_mb=self.max_size_mb, allow_hop=self._hop_allowed,
             )
@@ -2651,6 +2659,7 @@ class WebConnector(BaseConnector):
         if self.session is None:
             return None
         return await fetch_url_with_fallback(
+            operator_hosts=self._operator_hosts,
             browser_like=self.browser_like_identity,
             url=url, session=self.session, logger=self.logger, timeout=15, max_size_mb=self.max_size_mb,
             validators_for=functools.partial(self._conditional_headers, links_needed=False),
@@ -2706,7 +2715,7 @@ class WebConnector(BaseConnector):
         if fetcher is None:
             return None
         # The browser opens file: and other non-http URLs itself, past the guard proxy.
-        if await is_unsafe_url(url):
+        if await is_unsafe_url(url, operator_hosts=self._operator_hosts):
             return unsafe_address_response(url)
         if self._is_document_url(url):
             return await self._fetch_linked_document(url)
@@ -2714,6 +2723,7 @@ class WebConnector(BaseConnector):
             return refused
         result = await fetcher.fetch(
             url, browser_like=self.browser_like_identity, context_key=self._browser_context_key,
+            operator_hosts=self._operator_hosts,
         )
         if result.crashed_browser:
             return FetchResponse(
@@ -2746,7 +2756,7 @@ class WebConnector(BaseConnector):
         if probed[1] == PROBE_UNENDING:
             return too_many_redirects_response(url)
         landing = probed[0]
-        if await is_unsafe_url(landing):
+        if await is_unsafe_url(landing, operator_hosts=self._operator_hosts):
             return unsafe_address_response(landing)
         return self._out_of_scope_response(landing) if self._outside_crawl(landing) else self._robots_skip_response(landing)
 
@@ -2842,7 +2852,7 @@ class WebConnector(BaseConnector):
         if self.session is None:
             return None
         for _ in range(MAX_PROBE_REDIRECTS + 1):
-            if await is_unsafe_url(url):
+            if await is_unsafe_url(url, operator_hosts=self._operator_hosts):
                 return url, 0, None  # never requested: not a public address
             try:
                 status, location, content_type = await self._probe_hop("HEAD", url)
@@ -3083,6 +3093,7 @@ class WebConnector(BaseConnector):
                     raw = await self._headless_fetch(url)
                 else:
                     raw = await fetch_url_with_fallback(
+                        operator_hosts=self._operator_hosts,
                         browser_like=self.browser_like_identity,
                         url=url,
                         session=self.session,
@@ -3129,6 +3140,7 @@ class WebConnector(BaseConnector):
                 # cleanup deals with the old record. Validated as the URL that was asked for, so a
                 # gone landing is filed with it as the source and the old record goes too.
                 refetched = await fetch_url_with_fallback(
+                    operator_hosts=self._operator_hosts,
                     browser_like=self.browser_like_identity,
                     url=moved_to, session=self.session, logger=self.logger, referer=referer,
                     timeout=15, max_size_mb=self.max_size_mb, allow_hop=self._hop_allowed,
@@ -3412,6 +3424,7 @@ class WebConnector(BaseConnector):
                     result = await self._headless_fetch(file_record.weburl)
                 else:
                     result = await fetch_url_with_fallback(
+                        operator_hosts=self._operator_hosts,
                         browser_like=self.browser_like_identity,
                         url=file_record.weburl,
                         session=self.session,
@@ -4668,6 +4681,7 @@ class WebConnector(BaseConnector):
                 return
 
             img_result = await fetch_url_with_fallback(
+                operator_hosts=self._operator_hosts,
                 browser_like=self.browser_like_identity,
                 url=absolute_url,
                 session=self.session,
@@ -5197,6 +5211,7 @@ class WebConnector(BaseConnector):
                     await asyncio.shield(release_shared_fetcher())
             else:
                 result = await fetch_url_with_fallback(
+                    operator_hosts=self._operator_hosts,
                     browser_like=self.browser_like_identity,
                     url=record.weburl,
                     session=self.session,

@@ -233,6 +233,21 @@ describe('AmazonS3Adapter stored object URLs', () => {
       expect(warn.callCount).to.equal(1)
     })
 
+    it('refuses a host longer than a DNS name, fast', () => {
+      const adapter = adapterFor({})
+      const host = `a.s3-${'-.s3--'.repeat(20000)}`
+      const started = Date.now()
+      expect(() => keyOf(adapter, `https://${host}/pipeshub/${KEY}`)).to.throw(StorageUrlParseError)
+      // wall-clock-ok: a capped host is refused in about a millisecond; one second only catches a regex that backtracks
+      expect(Date.now() - started).to.be.below(1000)
+    })
+
+    it('reads a 253-character host with a trailing root dot under another host', () => {
+      const host = `pipeshub.${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(52)}.`
+      expect(host.length).to.equal(254)
+      expect(keyOf(adapterFor({}), `https://${host}/pipeshub/${KEY}`)).to.equal(KEY)
+    })
+
     it('reads a path-style bucket segment before a host label', () => {
       const adapter = adapterFor({ endpoint: ENDPOINT, pathStyle: true })
       expect(keyOf(adapter, `http://pipeshub.oldhost.svc/pipeshub/${KEY}`)).to.equal(KEY)

@@ -62,8 +62,8 @@ async def test_a_reach_past_the_walk_bound_is_complete_when_the_search_reads_lit
 async def test_the_open_walk_reads_a_parent_with_more_than_a_page_of_children_whole(
     store: PgStore, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The walk down an app that opens everything (``opens=True``, the whole-app read) pages a parent's children by keyset: with a page of 20, the 61 records of a
-    space (ids of mixed case and punctuation, so a collation other than the keyset's would skip or repeat children) come back as with the default page."""
+    """The walk down an app that opens everything (``opens=True``, the whole-app read) pages a parent's children by keyset: with pages of 7 and of 20, the 205 records of
+    a space (ids of mixed case and punctuation, so a collation other than the keyset's would skip or repeat children) come back as with the default page."""
     from app.services.graph_db.postgres import access
     from tests.integration.graph_db import restricted_page_support as rp
     from tests.integration.graph_db.record_filter_driver_support import (
@@ -71,7 +71,7 @@ async def test_the_open_walk_reads_a_parent_with_more_than_a_page_of_children_wh
         _path_world,
     )
 
-    w = _path_world("space", 61, set(), 0, mixed_ids=True)
+    w = _path_world("space", 205, set(), 0, mixed_ids=True)
     await store.load(w)
     try:
         with store.scope(rp.ORG):
@@ -87,7 +87,8 @@ async def test_the_open_walk_reads_a_parent_with_more_than_a_page_of_children_wh
 
             whole = await below(100_000)
             assert whole == set(w.records), "the open walk misses records with the default page"
-            assert await below(20) == whole, "the open walk with a page of 20 differs from the whole read"
+            for page in (7, 20):
+                assert await below(page) == whole, f"the open walk with a page of {page} differs from the whole read"
     finally:
         await store.clear(w)
 
