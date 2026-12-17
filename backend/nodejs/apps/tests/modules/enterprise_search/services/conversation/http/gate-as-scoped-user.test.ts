@@ -9,7 +9,7 @@ describe('gateAsScopedUser', () => {
     const caller = { userId: 'u', orgId: 'o' }
     const req = { headers: { authorization: 'Bearer scoped' }, user: caller as unknown }
     const answered = new Promise<unknown>((resolve) => {
-      gateAsScopedUser(
+      void gateAsScopedUser(
         // Stands in for the hydration, which has nothing to add here.
         (_req, _res, done) => done(),
         (inner, _res, done) => {
