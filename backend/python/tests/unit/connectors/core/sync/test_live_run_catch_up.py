@@ -149,6 +149,13 @@ def test_the_catch_up_is_not_written_on_a_row_whose_run_ended_in_the_meantime() 
     assert "pendingResync" not in g.row
 
 
+def test_the_catch_up_is_not_written_on_another_run_of_the_same_connector() -> None:
+    """The flag is a compare-and-set on the run the row showed: a different run (another start) of the same running status is not it."""
+    g = Graph(_row(lastSyncStartedAtTimestamp=NOW - 1000))
+    assert asyncio.run(owe_catch_up_on_live_run(g, "c1", _row())) is False
+    assert "pendingResync" not in g.row
+
+
 # --- the finish hands the flag back --------------------------------------------------------------------------------------------
 def test_the_runs_finish_re_issues_the_catch_up_recorded_on_its_row_and_clears_it() -> None:
     from app.connectors.core.sync.sync_dispatcher import SubmitResult
