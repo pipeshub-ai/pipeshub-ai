@@ -11,7 +11,6 @@ import {
   RequestTimeoutError,
   ServiceUnavailableError,
 } from '../errors/http.errors';
-import { Logger } from '../services/logger.service';
 import {
   processUploadGuard,
   UploadGuard,
@@ -106,37 +105,36 @@ export interface RequestBounds {
 
 const RETRY_BUSY_AFTER_SECONDS = '30';
 
-const busyRefusal = (): Error =>
-  new ServiceUnavailableError(
-    'PipesHub is receiving other large uploads right now. Try again in a minute.',
-    { retryAfter: RETRY_BUSY_AFTER_SECONDS },
-  );
-
-const idleRefusal = (idleTimeoutMs: number): Error =>
-  new RequestTimeoutError(
-    `The upload stopped: nothing arrived for ${String(Math.round(idleTimeoutMs / 1000))} seconds. Check your connection and upload it again.`,
-  );
-
-const logger = Logger.getInstance({ service: 'UploadGuard' });
-
-/** One warn line per refusal, so a full budget can be told from a leak: the route pattern and sizes, no request data. */
-const logRefusal = (
-  req: Request,
+/**
+ * What the request's one failure line (`http.request.error`) carries about a refusal, so a full budget can be told
+ * from a leak: the sizes and the budget's state, no request data. Shown to the client only in development.
+ */
+const refusalDetails = (
   reason: 'upload_busy' | 'upload_idle',
   budget: UploadMemoryBudget | undefined,
   sizes: Record<string, number | undefined>,
-): void => {
-  const routePath = (req.route as { path?: unknown } | undefined)?.path;
-  logger.warn('upload.refused', {
-    reason,
-    method: req.method,
-    route: `${req.baseUrl}${typeof routePath === 'string' ? routePath : ''}`,
-    ...sizes,
-    budget_bytes_in_use: budget?.bytesInUse,
-    budget_holders: budget?.holderCount,
-    budget_limit_bytes: budget?.limitBytes,
-  });
-};
+): Record<string, unknown> => ({
+  reason,
+  ...sizes,
+  budget_bytes_in_use: budget?.bytesInUse,
+  budget_holders: budget?.holderCount,
+  budget_limit_bytes: budget?.limitBytes,
+});
+
+const busyRefusal = (details: Record<string, unknown>): Error =>
+  new ServiceUnavailableError(
+    'PipesHub is receiving other large uploads right now. Try again in a minute.',
+    { ...details, retryAfter: RETRY_BUSY_AFTER_SECONDS },
+  );
+
+const idleRefusal = (
+  idleTimeoutMs: number,
+  details: Record<string, unknown>,
+): Error =>
+  new RequestTimeoutError(
+    `The upload stopped: nothing arrived for ${String(Math.round(idleTimeoutMs / 1000))} seconds. Check your connection and upload it again.`,
+    details,
+  );
 
 /**
  * `upload` with the request's bytes counted as they arrive. Past `maxBytes` the request is refused at once, the
@@ -172,11 +170,14 @@ export function meterRequestBytes(
     if (bounds.budget) {
       share = bounds.budget.tryReserve(isDeclared ? declared : 0);
       if (share === null) {
-        logRefusal(req, 'upload_busy', bounds.budget, {
-          declared_bytes: isDeclared ? declared : undefined,
-        });
         res.setHeader('Connection', 'close');
-        next(busyRefusal());
+        next(
+          busyRefusal(
+            refusalDetails('upload_busy', bounds.budget, {
+              declared_bytes: isDeclared ? declared : undefined,
+            }),
+          ),
+        );
         return;
       }
       const taken = share;
@@ -210,10 +211,13 @@ export function meterRequestBytes(
         return;
       }
       if (share && !isDeclared && !share.grow(chunk.length)) {
-        logRefusal(req, 'upload_busy', bounds.budget, {
-          received_bytes: seen,
-        });
-        refuse(busyRefusal());
+        refuse(
+          busyRefusal(
+            refusalDetails('upload_busy', bounds.budget, {
+              received_bytes: seen,
+            }),
+          ),
+        );
       }
     };
     const { idleTimeoutMs } = bounds;
@@ -226,11 +230,15 @@ export function meterRequestBytes(
           idle.unref();
           return;
         }
-        logRefusal(req, 'upload_idle', bounds.budget, {
-          received_bytes: seen,
-          idle_timeout_ms: idleTimeoutMs,
-        });
-        refuse(idleRefusal(idleTimeoutMs));
+        refuse(
+          idleRefusal(
+            idleTimeoutMs,
+            refusalDetails('upload_idle', bounds.budget, {
+              received_bytes: seen,
+              idle_timeout_ms: idleTimeoutMs,
+            }),
+          ),
+        );
       }, idleTimeoutMs);
       idle.unref();
       res.once('close', () => {
