@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from typing import TYPE_CHECKING
@@ -9,7 +10,12 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.capacity import cgroup
-from app.capacity.baseline import REFRESH_S, STATE_KEY, BaselineTracker, compute_baseline
+from app.capacity.baseline import (
+    REFRESH_S,
+    STATE_KEY,
+    BaselineTracker,
+    compute_baseline,
+)
 from app.capacity.budget_policy import AdmissionPolicy, Demand, Family, plan_floors
 from app.capacity.controller import ElectedController
 from app.capacity.member_budget import MemberBudget
@@ -474,7 +480,7 @@ def test_a_unit_that_reserves_while_the_memory_is_read_cannot_make_the_reading_i
     assert tracker.floor == services
 
 
-def test_held_bytes_does_not_count_a_process_that_died(ledger: Path, other_process) -> None:  # noqa: ANN001
+def test_held_bytes_does_not_count_a_process_that_died(ledger: Path, other_process) -> None:
     import os
     import signal
 
@@ -486,7 +492,7 @@ def test_held_bytes_does_not_count_a_process_that_died(ledger: Path, other_proce
     assert budget.held_bytes() == 0  # its slot is returned, not subtracted from the baseline until a reservation fails
 
 
-def test_a_container_restart_onto_a_surviving_ledger_starts_clean_and_keeps_the_floor(ledger: Path, other_process) -> None:  # noqa: ANN001
+def test_a_container_restart_onto_a_surviving_ledger_starts_clean_and_keeps_the_floor(ledger: Path, other_process) -> None:
     """The ledger directory is an emptyDir: it outlives a container restart, not a pod replacement."""
     import os
     import signal
@@ -506,6 +512,32 @@ def test_a_container_restart_onto_a_surviving_ledger_starts_clean_and_keeps_the_
     control.tick(lambda s, d: {}, now_ms=now + 60_000)  # the old controller's beat is stale: this one takes the role
     assert control.is_controller and control.epoch is not None and control.epoch > 1
     assert control.baseline.floor == 5 * GIB and reborn.snapshot()["baseline_ws"] == 5 * GIB
+
+
+def test_a_controller_that_loses_the_role_mid_tick_is_fenced(ledger: Path) -> None:
+    """The controller passes its epoch to the baseline write: a write from a controller that has just lost the role does not land."""
+    a, b = open_budget(ledger, service="a"), open_budget(ledger, service="b")
+    now = int(time.time() * 1000)
+    successor = ElectedController(b, 15, BaselineTracker(b, lambda: 7 * GIB))
+
+    class StallingTracker(BaselineTracker):
+        stall = False
+
+        def update(self, epoch: int | None = None) -> int | None:
+            if self.stall:  # ``a`` stalls after its election: ``b`` takes the role before ``a`` writes
+                successor.tick(lambda s, d: {}, now_ms=now + 62_000)
+            return super().update(epoch)
+
+    tracker = StallingTracker(a, lambda: 5 * GIB)
+    first = ElectedController(a, 15, tracker)
+    first.tick(lambda s, d: {}, now_ms=now)
+    assert a.snapshot()["baseline_ws"] == 5 * GIB
+    tracker.stall = True
+    tracker._reader = lambda: 3 * GIB
+    first.tick(lambda s, d: {}, now_ms=now + 31_000)
+    assert successor.is_controller
+    assert b.snapshot()["baseline_ws"] == 7 * GIB, "a write from a controller that had lost the role landed"
+    assert not first.is_controller
 
 
 @pytest.mark.parametrize("call", ["held_bytes", "held_while"])
@@ -528,8 +560,6 @@ def test_a_forked_child_may_read_the_held_bytes_before_anything_else(ledger: Pat
     try:
         _, status = os.waitpid(pid, 0)
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.kill(pid, 9)
-        except OSError:
-            pass
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0

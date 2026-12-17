@@ -28,10 +28,12 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Mapping
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.capacity import cgroup
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
 
 _LOG = logging.getLogger(__name__)
 # A change smaller than this is not written: a write wakes the ledger's waiters.
@@ -121,8 +123,8 @@ class BaselineTracker:
         # they use, so ``resident - held`` falls under the services' memory and can reach 0. The reading stays whole until an idle one
         # arrives: the work is counted twice (safe) rather than the services read as smaller than they are.
         value = compute_baseline(resident, held if self.floor > 0 else 0, self.floor)
-        if not self._published or abs(value - self.baseline) >= MIN_STEP_BYTES:
-            if self._ledger.set_baseline(value, epoch=epoch):  # a write a newer controller fenced is not cached as published
-                self.baseline = value
-                self._published = True
+        needs_write = not self._published or abs(value - self.baseline) >= MIN_STEP_BYTES
+        if needs_write and self._ledger.set_baseline(value, epoch=epoch):  # a write a newer controller fenced is not cached as published
+            self.baseline = value
+            self._published = True
         return value
