@@ -34,10 +34,10 @@ vi.mock('@/config', async (importOriginal) => ({
     extras.props.push(props);
     return (
       <>
-        <button type="button" onClick={() => props.onChange({ extraField: { picked: true } })}>
+        <button type="button" disabled={props.disabled} onClick={() => props.onChange({ extraField: { picked: true } })}>
           Set extra field
         </button>
-        <button type="button" onClick={() => props.onChange({ extraField: { picked: false } })}>
+        <button type="button" disabled={props.disabled} onClick={() => props.onChange({ extraField: { picked: false } })}>
           Change extra field
         </button>
       </>
@@ -156,8 +156,9 @@ describe('AddModelFormExtras', () => {
     await screen.findByText(/not deployed/);
     expect(api.batchAddModels.mock.calls[0][0]).toMatchObject({ extraField: { picked: true } });
 
-    // The saved model was saved with the first choice; the retry joins it.
-    fireEvent.click(screen.getByRole('button', { name: 'Change extra field' }));
+    // The saved model was saved with the first choice; the retry joins it, so the choice can no longer change.
+    expect(lastProps()?.disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Change extra field' }).hasAttribute('disabled')).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(api.batchAddModels).toHaveBeenCalledTimes(2));
     expect(api.batchAddModels.mock.calls[1][0]).toMatchObject({ extraField: { picked: true }, connectionId });

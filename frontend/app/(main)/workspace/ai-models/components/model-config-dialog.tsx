@@ -1247,7 +1247,8 @@ export function ModelConfigDialog({
               modelType={CAPABILITY_TO_MODEL_TYPE[capability] ?? capability}
               becomesDefault={existingModelsCount === 0}
               modelCount={Math.max(1, picked.length)}
-              disabled={saving || batch.running}
+              // Once models of this batch are saved, a retry sends what they were saved with: shown, not changed.
+              disabled={saving || batch.running || batch.rows.some((row) => row.status === 'healthy')}
               onChange={setAddFields}
             />
           ) : undefined
