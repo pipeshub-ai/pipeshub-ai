@@ -239,7 +239,10 @@ import {
 import { ArtifactCopier, ArtifactCopyOutcome } from '../utils/fork-artifacts';
 import { withForeignRunsDetached } from '../utils/copied-runs';
 import { executeConnectorCommand } from '../../tokens_manager/utils/connector.utils';
-import { resolveCallerTeamIds, resolveTeamUserIds } from '../../projects/utils/team-membership';
+import {
+  resolveCallerTeamIds,
+  resolveTeamUserIds,
+} from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
 import { ProjectService } from '../../projects/services/project.service';
 import {
@@ -697,7 +700,12 @@ export {
   createAgentConversation,
   createConversation,
 } from './non-streaming-chat.controller';
-import { AGENT_DELETED, SEARCH_SHARED, SEARCH_UNSHARED, notifyAccess } from '../../notification/registry/access-events';
+import {
+  AGENT_DELETED,
+  SEARCH_SHARED,
+  SEARCH_UNSHARED,
+  notifyAccess,
+} from '../../notification/registry/access-events';
 import { tellSharedUsersOfArchive } from '../services/conversation/sharing/shared-chat-archive-notice';
 
 export { startAIStream };
@@ -5662,7 +5670,9 @@ export const shareSearch =
       notifyAccess(
         SEARCH_SHARED,
         orgId,
-        validUsers.map((u) => u.userId).filter((id) => !existingUserMap.has(String(id))),
+        validUsers
+          .map((u: { userId: string }) => u.userId)
+          .filter((id) => !existingUserMap.has(id)),
         userId,
         { subjectId: String(searchId) },
       );
@@ -5768,7 +5778,9 @@ export const unshareSearch =
       notifyAccess(
         SEARCH_UNSHARED,
         orgId,
-        userIds.filter((id: string) => existingSharedWith.some((share) => idOf(share.userId) === id)),
+        userIds.filter((id: string) =>
+          existingSharedWith.some((share) => idOf(share.userId) === id),
+        ),
         userId,
         { subjectId: String(searchId) },
       );
@@ -6462,8 +6474,12 @@ export const deleteAgent =
       if (aiResponse.statusCode !== 200) {
         throw handleBackendError(aiResponse, 'Delete Agent');
       }
-      const { notifyUsers, notifyTeams, name, ...agent } = (aiResponse.data ?? {}) as Record<string, unknown>;
-      const told = { subjectId: agentKey, name: typeof name === 'string' ? name : undefined };
+      const { notifyUsers, notifyTeams, name, ...agent } = (aiResponse.data ??
+        {}) as Record<string, unknown>;
+      const told = {
+        subjectId: agentKey,
+        name: typeof name === 'string' ? name : undefined,
+      };
       notifyAccess(AGENT_DELETED, getCurrentOrgId(), notifyUsers, userId, told);
       void resolveTeamUserIds(req, appConfig, notifyTeams).then((members) => {
         notifyAccess(AGENT_DELETED, getCurrentOrgId(), members, userId, told);

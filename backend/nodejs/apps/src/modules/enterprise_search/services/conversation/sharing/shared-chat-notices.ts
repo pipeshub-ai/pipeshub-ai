@@ -16,9 +16,11 @@ export interface SharedChat {
 
 /** The users a chat is shared with by name; rows without a user (such as team rows) are left out. */
 export const sharedUserIds = (chat: Pick<SharedChat, 'sharedWith'>): string[] =>
-  ((chat.sharedWith ?? []) as Array<{ userId?: { toString(): string } | null } | null>).flatMap((row) =>
-    row?.userId ? [row.userId.toString()] : [],
-  );
+  (
+    (chat.sharedWith ?? []) as Array<{
+      userId?: { toString(): string } | null;
+    } | null>
+  ).flatMap((row) => (row?.userId ? [row.userId.toString()] : []));
 
 /** `chat` is as it was before the unshare, so only people who really had access are told. */
 export function tellRemovedFromChat(
@@ -26,16 +28,30 @@ export function tellRemovedFromChat(
   identity: { orgId: string; userId: string },
   userIds: readonly string[],
 ): void {
-  const lost = sharedUserIds(chat).filter((id) => userIds.includes(id.toLowerCase()));
-  notifyAccess(SHARED_CHAT_ACCESS_REMOVED, identity.orgId, lost, identity.userId, {
-    subjectId: chat._id.toString(),
-    name: chat.title,
-  });
+  const lost = sharedUserIds(chat).filter((id) =>
+    userIds.includes(id.toLowerCase()),
+  );
+  notifyAccess(
+    SHARED_CHAT_ACCESS_REMOVED,
+    identity.orgId,
+    lost,
+    identity.userId,
+    {
+      subjectId: chat._id.toString(),
+      name: chat.title,
+    },
+  );
 }
 
 /** Called inside the delete, so the notice waits for the response: a delete that fails tells nobody. */
 export function tellSharedUsersOnceDeleted(
-  req: { res?: { statusCode: number; once?: (event: 'finish', listener: () => void) => unknown }; user?: Record<string, any> },
+  req: {
+    res?: {
+      statusCode: number;
+      once?: (event: 'finish', listener: () => void) => unknown;
+    };
+    user?: Record<string, unknown>;
+  },
   chat: SharedChat,
 ): void {
   const res = req.res;

@@ -18,9 +18,14 @@ export function tellSharedUsersOfArchive(
   try {
     if (!chat) return;
     const userId = `${req.user?.userId}`;
-    const { decide } = conversationExtensions().archives;
+    const { archives } = conversationExtensions();
     // A write of its own means the chat was (un)archived for this member only.
-    const own = decide(conversationContextOf(req), chat as unknown as Parameters<typeof decide>[1], userId, action) as {
+    const own = archives.decide(
+      conversationContextOf(req),
+      chat as unknown as Parameters<typeof archives.decide>[1],
+      userId,
+      action,
+    ) as {
       patch?: unknown;
       update?: unknown;
     };

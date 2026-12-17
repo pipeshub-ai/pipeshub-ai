@@ -68,17 +68,26 @@ describe('notices for people reached through a team, and for another person’s 
   });
 
   it('does not tell a removed team’s member who still belongs to the project', async () => {
-    sinon.stub(AIServiceCommand.prototype, 'execute').resolves(page([MEMBER, OWNER]) as any);
+    sinon
+      .stub(AIServiceCommand.prototype, 'execute')
+      .resolves(page([MEMBER, OWNER]) as any);
     sinon.stub(ProjectService, 'removeMember').resolves({
-      project: { _id: 'p1', name: 'Launch', members: [{ principalId: OWNER, principalType: 'user' }] },
+      project: {
+        _id: 'p1',
+        name: 'Launch',
+        members: [{ principalId: OWNER, principalType: 'user' }],
+      },
       removed: true,
     } as any);
     sinon.stub(ProjectService, 'withMemberNames').resolves([] as any);
 
     await removeProjectMember({} as any)(
-      req({ params: { projectId: 'p1', memberUserId: 'team-1' }, query: { principalType: 'team' } }),
+      req({
+        params: { projectId: 'p1', memberUserId: 'team-1' },
+        query: { principalType: 'team' },
+      }),
       { status: sinon.stub().returnsThis(), json: sinon.stub() } as any,
-      sinon.stub(),
+      sinon.stub() as any,
     );
     await settle();
 
@@ -88,37 +97,60 @@ describe('notices for people reached through a team, and for another person’s 
 
   const removeTeam = async (project: Record<string, unknown>) => {
     sinon.stub(ProjectService, 'removeMember').resolves({
-      project: { _id: 'p1', name: 'Launch', userId: OWNER, members: [], ...project },
+      project: {
+        _id: 'p1',
+        name: 'Launch',
+        userId: OWNER,
+        members: [],
+        ...project,
+      },
       removed: true,
     } as any);
     sinon.stub(ProjectService, 'withMemberNames').resolves([] as any);
     await removeProjectMember({} as any)(
-      req({ params: { projectId: 'p1', memberUserId: 'team-1' }, query: { principalType: 'team' } }),
+      req({
+        params: { projectId: 'p1', memberUserId: 'team-1' },
+        query: { principalType: 'team' },
+      }),
       { status: sinon.stub().returnsThis(), json: sinon.stub() } as any,
-      sinon.stub(),
+      sinon.stub() as any,
     );
     await settle();
   };
-  const stillTeam = { members: [{ principalId: 'team-2', principalType: 'team' }] };
+  const stillTeam = {
+    members: [{ principalId: 'team-2', principalType: 'team' }],
+  };
 
   it('does not tell someone who still reaches the project through another team', async () => {
-    sinon.stub(AIServiceCommand.prototype, 'execute').resolves(page([MEMBER]) as any);
+    sinon
+      .stub(AIServiceCommand.prototype, 'execute')
+      .resolves(page([MEMBER]) as any);
     await removeTeam(stillTeam);
     expect(emit.called).to.equal(false);
   });
 
   it('says nothing when a remaining team cannot be listed', async () => {
     // By address: the request also lists the caller's own teams.
-    const execute = sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
-      return (this.uri.includes('/team/team-2/') ? { statusCode: 403 } : page([MEMBER])) as any;
-    });
+    const execute = sinon
+      .stub(AIServiceCommand.prototype, 'execute')
+      .callsFake(async function (this: any) {
+        return (
+          this.uri.includes('/team/team-2/')
+            ? { statusCode: 403 }
+            : page([MEMBER])
+        ) as any;
+      });
     await removeTeam(stillTeam);
-    expect(execute.thisValues.some((c: any) => c.uri.includes('/team/team-2/'))).to.equal(true);
+    expect(
+      execute.thisValues.some((c: any) => c.uri.includes('/team/team-2/')),
+    ).to.equal(true);
     expect(emit.called).to.equal(false);
   });
 
   it('does tell them when the remaining team is listed and they are not in it', async () => {
-    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (
+      this: any,
+    ) {
       return page(this.uri.includes('/team/team-2/') ? [] : [MEMBER]) as any;
     });
     await removeTeam(stillTeam);
@@ -126,7 +158,9 @@ describe('notices for people reached through a team, and for another person’s 
   });
 
   it('says nothing for a project the whole org can still read', async () => {
-    sinon.stub(AIServiceCommand.prototype, 'execute').resolves(page([MEMBER]) as any);
+    sinon
+      .stub(AIServiceCommand.prototype, 'execute')
+      .resolves(page([MEMBER]) as any);
     await removeTeam({ visibility: 'org' });
     expect(emit.called).to.equal(false);
   });
@@ -148,7 +182,7 @@ describe('notices for people reached through a team, and for another person’s 
         }),
         req({ params: { tokenId: 't1' } }),
         res as any,
-        sinon.stub(),
+        sinon.stub() as any,
       );
 
     await run();

@@ -15,7 +15,8 @@ export interface ProjectEventData {
   bucket: number;
 }
 
-const key = (type: string) => (d: ProjectEventData) => `${type}:${d.projectId}:${d.bucket}`;
+const key = (type: string) => (d: ProjectEventData) =>
+  `${type}:${d.projectId}:${d.bucket}`;
 
 const event = (
   type: string,
@@ -31,13 +32,35 @@ const event = (
   ...(mail ? { mail: { template: type } } : {}),
 });
 
-export const PROJECT_EVENTS: readonly NotificationEventDefinition<ProjectEventData>[] = [
-  event(PROJECT_MEMBER_ADDED, 'Project shared with you', (n) => `You now have access to the project "${n}".`),
-  event(PROJECT_MEMBER_REMOVED, 'Project access removed', (n) => `You no longer have access to the project "${n}".`),
-  event(PROJECT_ARCHIVED, 'Project archived', (n) => `The project "${n}" was archived.`),
-  event(PROJECT_UNARCHIVED, 'Project restored', (n) => `The project "${n}" was taken out of the archive.`),
-  event(PROJECT_DELETED, 'Project deleted', (n) => `The project "${n}", which was shared with you, was deleted.`, true),
-];
+export const PROJECT_EVENTS: readonly NotificationEventDefinition<ProjectEventData>[] =
+  [
+    event(
+      PROJECT_MEMBER_ADDED,
+      'Project shared with you',
+      (n) => `You now have access to the project "${n}".`,
+    ),
+    event(
+      PROJECT_MEMBER_REMOVED,
+      'Project access removed',
+      (n) => `You no longer have access to the project "${n}".`,
+    ),
+    event(
+      PROJECT_ARCHIVED,
+      'Project archived',
+      (n) => `The project "${n}" was archived.`,
+    ),
+    event(
+      PROJECT_UNARCHIVED,
+      'Project restored',
+      (n) => `The project "${n}" was taken out of the archive.`,
+    ),
+    event(
+      PROJECT_DELETED,
+      'Project deleted',
+      (n) => `The project "${n}", which was shared with you, was deleted.`,
+      true,
+    ),
+  ];
 
 /** The project's members who are people: a team's members are not listed on the project itself. */
 export function projectUserIds(project: {
@@ -69,6 +92,10 @@ export async function notifyProjectUsers(
   await notify(type, {
     orgId,
     recipientUserIds: recipients,
-    data: { projectId: String(project._id), projectName: project.name ?? '', bucket: minuteBucket() },
+    data: {
+      projectId: String(project._id),
+      projectName: project.name ?? '',
+      bucket: minuteBucket(),
+    },
   });
 }
