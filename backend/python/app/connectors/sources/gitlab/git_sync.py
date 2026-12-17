@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import inspect
 import logging
 import os
 import shutil
@@ -32,15 +33,19 @@ from urllib.parse import quote
 
 from app.connectors.core.base.content_cache import layout, lifecycle
 from app.connectors.core.base.content_cache import owner as owner_mod
+from app.connectors.core.base.content_cache.access import CacheAccess, access_stamp
 from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
 from app.connectors.core.base.content_cache.git_host import (
     AUTH_FORBIDDEN,
     EMPTY_TREE,
     classify_git_failure,
+    is_forbidden_or_missing,
+    is_unauthorized,
 )
 from app.connectors.core.base.content_cache.git_spawn import (
     DEFAULT_BASIC_USER as _DEFAULT_USER,  # noqa: F401
 )
+from app.connectors.core.base.content_cache.owner import HeartbeatWatcher
 from app.connectors.core.base.content_cache.probe import probe_git_mode
 from app.connectors.core.base.content_cache.size_budget import ChunkPlan
 from app.connectors.core.base.content_cache.tombstone import (
@@ -56,6 +61,7 @@ from app.connectors.sources.github_teams.git_source import (
     ListingResult,
     off_loop,
 )
+from app.utils import error_class
 from harness_core.repos import git_cli
 
 from .code_scheme import read_code_scheme, write_code_scheme
@@ -63,9 +69,11 @@ from .code_scheme import read_code_scheme, write_code_scheme
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Sequence
 
+    from app.connectors.core.base.content_cache.access import Lease
     from app.connectors.sources.gitlab.repos import ReposSync
 
 logger = logging.getLogger(__name__)
+_HEARTBEATS = HeartbeatWatcher()
 
 MODE_ENV: Final = "GITLAB_GIT_MODE"  # "auto" (the default), "git" (never the API path for listing; tests), "api" (git off)
 GITLAB_BASIC_USER: Final = "oauth2"
@@ -82,6 +90,7 @@ RATE_LIMIT_BLOCK_S: Final = 60.0  # after a refused rate limit no project tries 
 TRANSIENT_RUNS_LASTING: Final = 3  # the same transient cause on this many runs in a row counts as lasting
 MAX_SKIP_EXPONENT: Final = 5  # git-off spacing: 1, 3, 7, 15, 31 runs skipped, then 31 again
 MIN_FREE_BYTES: Final = 256 * 1024 * 1024
+ACCESS_RECHECK_S: Final = 30.0  # the account is looked at again at most this often (index-time reads come one per file)
 LISTING_LIMITS: Final = (180.0, 1800.0)  # first-byte wait, whole-fetch deadline (seconds)
 
 _BLOB_MODE_TYPES: Final = (0o10, 0o12)  # regular file, symlink
@@ -603,6 +612,14 @@ class GitLabGit:
         self._blocked_until = 0.0  # monotonic: the account's git rate limit was refused until then
         self._content: ContentCache | None = None
         self._last_sweep = 0.0
+        self._paths: dict[RepoKey, str] = {}  # project id -> its path, for the cache's remote
+        self._account_lock = asyncio.Lock()
+        self._account_tried = -ACCESS_RECHECK_S
+        self._access_warned = False
+        self._auth_memo: tuple[float, str] | None = None
+        self._closed = False
+        self._run_without_git = False  # ``start_run`` failed: the API path serves this run
+        self._held: dict[RepoKey, list[Lease]] = {}  # project -> the leases of its open listings (one per open)
         self.stats: dict[str, int] = {"fetches": 0, "bytes": 0, "listings": 0}
 
     def configure(self, *, cache_root: Path | None = None, ca_file: str | None = None, base_url: str | None = None) -> None:
@@ -639,6 +656,171 @@ class GitLabGit:
 
     def key_of(self, project_id: int) -> RepoKey:
         return RepoKey(str(self.c.data_entities_processor.org_id), str(self.c.connector_id), str(project_id))
+
+    def remember_path(self, key: RepoKey, project_path: str) -> None:
+        """The path the cache fetches ``key`` from (its remote is built from it)."""
+        self._paths[key] = project_path
+
+    def path_of(self, key: RepoKey) -> str | None:
+        return self._paths.get(key)
+
+    def rate_limit_wait(self) -> float:
+        """Seconds left of the account's refused git rate limit (0 when none)."""
+        return max(0.0, self._blocked_until - time.monotonic())
+
+    def block_after_rate_limit(self) -> None:
+        """A refused rate limit: no project tries git for a minute, it is deferred at once."""
+        self._blocked_until = time.monotonic() + RATE_LIMIT_BLOCK_S
+
+    def content_runner(self, project_path: str, beat: _Beat, *, filter_spec: str, tip: str | None) -> Any:  # noqa: ANN401
+        """A fetch with a size filter of its own (and a negotiation tip) for the content step."""
+        from .git_content import FilteredFetch
+        return FilteredFetch(
+            self.git_bin, self.host.url_for(project_path), self._token, self.cache_root / ".git-home",
+            on_spawn=beat.on_spawn, ca_file=self.ca_file, user=self.host.basic_user, classify=self.host.classify,
+            refresh_token=self.host.refresh_token, fsize_bytes=self._fsize, limits=lambda: LISTING_LIMITS,
+            filter_spec=filter_spec, tip=tip,
+        )
+
+    # -- who the cache belongs to -----------------------------------------------------------------------------------
+    async def _auth_type(self) -> str | None:
+        """The auth configuration's type; ``None`` when it cannot be read (the cache is then neither judged nor used this run)."""
+        try:
+            config = await self.c.config_service.get_config(f"/services/connectors/{self.c.connector_id}/config", raise_on_error=True)
+        except Exception:
+            return None
+        # The service answers None for a store it could not read as well as for a key nobody wrote: neither says what the type is.
+        auth = config.get("auth") if isinstance(config, dict) else None
+        kind = auth.get("authType") if isinstance(auth, dict) else None
+        return kind if isinstance(kind, str) and kind.strip() else None
+
+    def start_run(self) -> None:
+        """A sync begins: a failing check warns again (once per run), and a repository that cannot be removed is named again."""
+        self._access_warned = False
+        self._run_without_git = False
+        try:
+            CacheAccess.start_run()
+        except Exception as e:  # nothing here may fail a sync: no git this run, the API path serves it
+            self._run_without_git = True
+            error_class.log_failure(logger, "gitlab.git_sync.start_run_failed", e, level=logging.WARNING, include_error_text=False)
+
+    def _unusable(self, why: str) -> bool:
+        """The check could not be made (an error in it fails closed): the git cache is skipped for this run, the API path serves it, one
+        warning says so, and nothing is dropped. The next run tries again."""
+        if not self._access_warned:
+            self._access_warned = True
+            logger.warning("gitlab.git_sync.cache_unchecked why=%s: the git cache is not used this run", why)
+        return False
+
+    async def lease(self, key: RepoKey) -> Lease | None:
+        """The one gate in front of every way into git for this repository (listing, content fetch, queued fetch, blob read, eviction):
+        a lease on its copy, or ``None`` (the API serves it). The caller holds the lease until its git operation, a queued fetch
+        included, has ended, and releases it in a ``finally``; while it is held another account's check finds the repository in use and
+        neither drops nor settles with it. The answer is asked of the disk each time, never remembered.
+        - No resolved account (``GET /user`` failed, asked again at most every ``ACCESS_RECHECK_S``): no git, one warning per run,
+          nothing dropped.
+        - Claim first, then ask: settled for this account (``owns``) means go.
+        - Otherwise the claim is given back and ``check`` runs (it drops every copy nobody uses). A repository still in use is not
+          used; otherwise it is claimed again and must still be this account's state, or another account took over in between.
+        - The auth configuration cannot be read, or anything raises: no git, one warning per run, nothing dropped."""
+        if self._run_without_git or self._closed:
+            return None
+        held: Lease | None = None
+        try:
+            held = await self._lease(key)
+            if self._closed:  # close() ran while the gate checked: nothing starts after it
+                return None
+            lease, held = held, None
+            return lease
+        except Exception as e:
+            self._unusable(f"error:{type(e).__name__}")
+            return None
+        finally:
+            if held is not None:
+                held.release()
+
+    async def _lease(self, key: RepoKey) -> Lease | None:
+        c = self.c
+        if getattr(c, "_token_account_id", None) is None:
+            await self._resolve_account()
+            if getattr(c, "_token_account_id", None) is None:
+                self._unusable("account")
+                return None
+        auth = await self._auth_type_recent()
+        if auth is None:
+            self._unusable("auth_config")
+            return None
+        account = account_key(self._base(), getattr(c, "_token_account_id", None), str(c.connector_id))
+        stamp = access_stamp(account, auth)
+        org, connector = str(c.data_entities_processor.org_id), str(c.connector_id)
+        access = CacheAccess(self.cache_root, _HEARTBEATS)
+        lease: Lease | None = None
+        try:
+            with contextlib.suppress(OSError):  # a directory nobody can write into cannot be claimed: the check handles it
+                lease = access.claim(key)  # claim, then ask: the two are one step
+            if lease is not None and access.owns(org, connector, stamp):  # one small file, read in place: this runs on every blob read
+                held, lease = lease, None
+                return held
+            if lease is not None:
+                lease.release()
+                lease = None
+            result = await asyncio.to_thread(access.check, org, connector, stamp)
+            if result.contended or layout.repo_dir(self.cache_root, key).name in result.busy:
+                return None  # another check of this connector is running, or a process uses this repository: no git this time
+            lease = access.claim(key)
+            if access.current(org, connector, stamp):  # what is not this account's was just dropped; the claim holds others off
+                held, lease = lease, None
+                return held
+            return None
+        finally:
+            if lease is not None:
+                lease.release()
+
+    def release_held(self, key: RepoKey) -> None:
+        """Gives back every lease the open listings of this project hold (the run is done with the repository)."""
+        for lease in self._held.pop(key, ()):
+            lease.release()
+
+    def _release_own(self, key: RepoKey, lease: Lease) -> None:
+        """Gives back one open's lease and leaves the ones other opens of the project still hold."""
+        held = self._held.get(key)
+        if held is not None and lease in held:
+            held.remove(lease)
+            if not held:
+                del self._held[key]
+        lease.release()
+
+    async def _auth_type_recent(self) -> str | None:
+        """The auth type (an input of the stamp, not an answer about access), read again at most once per recheck window."""
+        now = time.monotonic()
+        if self._auth_memo is not None and now - self._auth_memo[0] < ACCESS_RECHECK_S:
+            return self._auth_memo[1]
+        auth = await self._auth_type()
+        self._auth_memo = (now, auth) if auth is not None else None
+        return auth
+
+    async def _resolve_account(self) -> None:
+        """The account the token signs in as, read when it is not known (a restart, before any sync; a sync whose read failed), at most
+        once in the recheck window: no account is not a change of account."""
+        async with self._account_lock:
+            c = self.c
+            if getattr(c, "_token_account_id", None) is not None or time.monotonic() - self._account_tried < ACCESS_RECHECK_S:
+                return
+            self._account_tried = time.monotonic()
+            with contextlib.suppress(Exception):
+                read = getattr(c, "_read_token_account", None)
+                result = read() if callable(read) else None
+                if inspect.isawaitable(result):
+                    await result
+
+    async def drop_if_refused(self, key: RepoKey, failure: git_cli.GitFailure | None) -> None:
+        """The host refused this account for this project (403, 404, or a 401 that a renewal did not cure): its local copy goes.
+        Nothing is removed from the graph: only the API says a project is gone."""
+        if failure is None or not (is_forbidden_or_missing(failure) or is_unauthorized(failure)):
+            return
+        logger.warning("gitlab.git_sync.cache_dropped kind=%s", failure.kind)
+        self.release_held(key)  # the copy is dropped only when nothing, this run included, uses it
+        await asyncio.to_thread(CacheAccess(self.cache_root, _HEARTBEATS).drop_repo, key)
 
     async def enabled(self) -> bool:
         """False under the kill switch or when a startup probe fails: git then fails closed to the API path."""
@@ -695,6 +877,21 @@ class GitLabGit:
         """The listing of ``head_sha`` for the project, or what the run does instead (the table of "when git cannot be used")."""
         if not await self.enabled():
             return GitApi("disabled")
+        key = self.key_of(project_id)
+        lease = await self.lease(key)
+        if lease is None:
+            return GitApi("access_unsettled")
+        self._held.setdefault(key, []).append(lease)  # held until the run is done with the repository (``repos`` gives it back)
+        try:
+            opened = await self._open(project_id, project_path, head_sha, key)
+        except BaseException:
+            self._release_own(key, lease)
+            raise
+        if not isinstance(opened, GitReady):
+            self._release_own(key, lease)
+        return opened
+
+    async def _open(self, project_id: int, project_path: str, head_sha: str, key: RepoKey) -> GitOpen:
         try:
             scheme = await self._scheme(project_id)
         except Exception as e:
@@ -706,7 +903,6 @@ class GitLabGit:
             return GitApi("spaced", spaced=True)
         if time.monotonic() < self._blocked_until:
             return GitDefer("rate_limit")
-        key = self.key_of(project_id)
         failure: git_cli.GitFailure | None = None
         verdict = Verdict(Action.DEFER, "other", transient=True)
         waits = TRANSIENT_WAITS
@@ -729,6 +925,7 @@ class GitLabGit:
             await _sleep(waits[attempt])
             attempt += 1
         logger.warning("gitlab.git_sync.listing_failed project=%s kind=%s cause=%s", project_id, failure.kind, verdict.cause)
+        await self.drop_if_refused(key, failure)
         if verdict.rate_limited:
             self._blocked_until = time.monotonic() + RATE_LIMIT_BLOCK_S
             return GitDefer("rate_limit")
@@ -802,10 +999,8 @@ class GitLabGit:
     def content(self) -> ContentCache:
         if self._content is None:
             async def remote_for(key: RepoKey) -> GitRemote:
-                path = getattr(self, "_paths", {}).get(key)
-                return GitRemote(self.host.url_for(path or ""), self._token(), self.host.basic_user)
+                return GitRemote(self.host.url_for(self._paths.get(key) or ""), self._token(), self.host.basic_user)
 
-            self._paths: dict[RepoKey, str] = {}
             self._content = ContentCache(
                 self.cache_root, remote_for, git_bin=self.git_bin, ca_file=self.ca_file,
                 classify=self.host.classify, refresh_token=self.host.refresh_token,
@@ -834,6 +1029,7 @@ class GitLabGit:
             await self.close()  # the per-project object server is not kept between projects or runs
 
     async def close(self) -> None:
+        self._closed = True  # no use of git starts from here on
         if self._content is not None:
             await self._content.close()
 

@@ -14,10 +14,10 @@ from app.connectors.core.base.error.stream_errors import SOURCE_REFUSAL_HEADER
 CODE_FILE_MAX_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 
 
-def too_large_reason(size: int | None) -> str:
+def too_large_reason(size: int | None = None) -> str:
     """The reason a file over the content limit is not indexed: the same words whether the size was known at sync or only
-    at download. Shown to people, so it holds no path or repository name. ``None``: the source gave no size and the
-    download was stopped past the limit, so the file is only known to be larger than it."""
+    at download. Shown to people, so it holds no path or repository name. ``None``: the size is not known, only that the
+    file is larger than the limit (a download stopped past it, or a file the host left out of a size-filtered fetch)."""
     if size is None:
         return (
             f"File is over {CODE_FILE_MAX_SIZE_BYTES} bytes, above the {CODE_FILE_MAX_SIZE_BYTES}-byte "
@@ -29,7 +29,7 @@ def too_large_reason(size: int | None) -> str:
     )
 
 
-def oversized_file(size: int | None) -> HTTPException:
+def oversized_file(size: int | None = None) -> HTTPException:
     """413 for a file over the limit, found at download.
 
     Marked as the source's refusal so indexing stores this detail as the reason: the record ends AUTO_INDEX_OFF, as it

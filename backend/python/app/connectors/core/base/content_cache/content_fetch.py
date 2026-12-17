@@ -25,6 +25,7 @@ from collections.abc import (
     AsyncGenerator,
     Awaitable,
     Callable,
+    Collection,
     Iterable,
     Mapping,
     Sequence,
@@ -494,6 +495,72 @@ class ContentCache:
                 yield Resolved("admission", retry.shas, {}, retry, "not_admitted", failure)
                 continue
             yield Resolved("rest", retry.shas, {}, retry, "failed", failure)
+
+    # -- a commit fetched with a size filter ---------------------------------------------------------------------
+    async def present_sizes(self, key: RepoKey, shas: Iterable[str]) -> dict[str, int]:
+        """The size of each of ``shas`` that ``content.git`` holds as a blob (``cat-file --batch-check``, never a promisor
+        repository); a sha it does not hold is not in the answer. A failed check raises: absent is not "unknown"."""
+        wanted = tuple(dict.fromkeys(s for s in shas if is_sha(s)))
+        content = self.content_dir(key)
+        if not wanted or not (content / "HEAD").exists():
+            return {}
+        checked = await self._read(
+            content, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
+            stdin=("\n".join(wanted) + "\n").encode(),
+        )
+        if checked.returncode != 0:
+            raise OSError("batch_check")
+        sizes: dict[str, int] = {}
+        for line in checked.stdout.decode("ascii", "replace").splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[1] == "blob":
+                sizes[parts[0]] = int(parts[2])
+        return sizes
+
+    async def admit_staged(
+        self, key: RepoKey, staging: Path, *, members: Mapping[str, Sequence[str]] | None = None,
+        skip_packs: Collection[str] = (),
+    ) -> tuple[frozenset[str], tuple[str, ...], int]:
+        """Moves the packs a size-filtered fetch wrote in ``staging`` (a promisor repository: it is only ever read by file) into
+        ``content.git``, with a ``.members`` manifest each (the sha to its files), and returns ``(shas of every object in them,
+        the pack names, bytes)``. The packs in ``skip_packs`` (an earlier, tree-only fetch into the same staging directory)
+        stay. Only ``.pack``, ``.rev`` and ``.idx`` move: ``content.git`` stays a repository that never fetches lazily."""
+        pack_dir = staging / "objects" / "pack"
+        indexes = sorted(
+            p for p in os.listdir(pack_dir) if p.endswith(".idx") and p[: -len(".idx")] not in skip_packs
+        ) if pack_dir.is_dir() else []
+        if any(len(name) == 2 for name in os.listdir(staging / "objects")):
+            raise OSError("loose_objects")
+        content = self.content_dir(key)
+        await self._init(content)
+        target = content / "objects" / "pack"
+        try:
+            target.mkdir(exist_ok=True)
+        except FileNotFoundError:
+            raise OSError("content_gone") from None
+        arrived: set[str] = set()
+        moved: list[str] = []
+        received = 0
+        for idx in indexes:
+            listed = await run_git(
+                ["show-index"], env=git_env(self._home, reads=True), stdin=(pack_dir / idx).read_bytes(), git_bin=self._git
+            )
+            if listed.returncode != 0:
+                raise OSError("show_index")
+            shas = [line.split()[1] for line in listed.stdout.decode("ascii", "replace").splitlines() if line.strip()]
+            arrived.update(shas)
+            base = idx[: -len(".idx")]
+            received += (pack_dir / f"{base}.pack").stat().st_size
+            manifest = {s: list((members or {}).get(s, ())) for s in shas if s in (members or {})}
+            manifest_path = target / f"{base}{MEMBERS_SUFFIX}"
+            _write_json(manifest_path, {"version": 1, "members": merged_members(manifest_path, manifest)})
+            for suffix in _PACK_PARTS:  # the index last: git sees a pack only through it
+                part = pack_dir / f"{base}{suffix}"
+                if part.exists():
+                    os.replace(part, target / part.name)
+            moved.append(base)
+        return frozenset(arrived), tuple(moved), received
+
 
     # -- eviction -----------------------------------------------------------------------------------------------
     def pack_members(self, key: RepoKey) -> list[PackMembers]:

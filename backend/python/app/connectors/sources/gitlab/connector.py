@@ -518,6 +518,7 @@ class GitLabConnector(BaseConnector):
             # Who is linked and granted may change between runs (a re-authentication).
             self.creator_email = await self.authenticator_email()
             await self._read_token_account()
+            self.repos.git.start_run()
             self.logger.info("Starting sync of GitLab users")
             # Decides the creator's token view too (_decide_creator_token_view), once its listing is finished.
             # A failed user step still removes the link of an authenticator a page of its listing named.

@@ -20,12 +20,13 @@ import contextlib
 import json
 import math
 import mimetypes
+import os
 import re
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from urllib.parse import unquote
 
 from fastapi import HTTPException
@@ -40,10 +41,16 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
-from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
+from app.connectors.core.base.content_cache.content_fetch import BlobTooLarge
+from app.connectors.core.base.error.stream_errors import (
+    map_source_status,
+    mark_connector_paused,
+    raise_for_stream_fetch,
+)
 from app.connectors.core.code_file_limits import (
     CODE_FILE_MAX_SIZE_BYTES,
     oversized_file,
+    too_large_reason,
 )
 from app.connectors.core.registry.code_indexing_flags import (
     code_branch,
@@ -97,8 +104,20 @@ from .constants import (
     GITLAB_COMPARE_DIFF_LIMIT,
     PREVIEW_RENDERABLE_EXTENSIONS,
 )
+from .git_content import (
+    FIELD_TIP,
+    FIELD_TIP_DIGEST,
+    LIMIT,
+    ContentRequest,
+    GitContent,
+    Holder,
+    clear_tip,
+    filter_digest,
+    usable_tip,
+)
 from .git_dates import FALLBACK_PAGE_CAP, GitLabDates
 from .git_sync import (
+    EMPTY_BLOB,
     GITATTRIBUTES,
     STAMP_VERSION,
     GitApi,
@@ -116,6 +135,7 @@ from .git_sync import (
     resolve_names,
     stamp_valid,
     unresolved_keep_ids,
+    verdict_for,
 )
 from .models import GitlabLiterals, RecordUpdate
 from .pins import PinError, PinResolver, Target
@@ -124,6 +144,7 @@ from .runtime import is_rate_limited
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from app.connectors.core.base.content_cache.types import RepoKey
     from app.connectors.sources.gitlab.connector import GitLabConnector
 
 
@@ -153,6 +174,26 @@ class LinguistRead(NamedTuple):
     rules: LinguistExclusions = LinguistExclusions()
 
 
+PENDING_STATUSES: Final = frozenset({"NOT_STARTED", "QUEUED", "IN_PROGRESS", "PAUSED"})
+KEEP_SETTLED_PACKS: Final = 8  # at most this many indexed packs of blobs still current stay in content.git as delta bases for the next incremental
+SETTLED_DISK_FACTOR: Final = 1.5  # ... and together with the packs still queued they stay within this many times the largest pack (about the head)
+
+
+class ContentDeferred(Exception):
+    """The content step met a git rate limit: this project's code waits for the next run (nothing was written)."""
+
+    def __init__(self, cause: str) -> None:
+        super().__init__(cause)
+        self.cause = cause
+
+
+class BlobFact(NamedTuple):
+    """What the content step learned of one blob id: its size, or that it is over the download limit."""
+
+    size: int | None = None
+    over: bool = False
+
+
 class WalkOutcome(Enum):
     COMPLETE = "complete"
     FAILED = "failed"
@@ -180,6 +221,17 @@ class ReposSync:
         # Lists and diffs a repository with git; the API path below is its fallback.
         self.git = GitLabGit(self)
         self._git_off_pending: dict[int, str] = {}  # project -> the cause git is unusable for, recorded once the API path has worked
+        # The contents of code files through git (a size-filtered fetch per project at sync, batched fetches at index time).
+        self.content = GitContent(self.git)
+        # What this run's content step learned, by blob id; records built in the run store it. Per run of one project.
+        self._facts: dict[str, BlobFact] = {}
+        # Per project: (commit, blobs in its tree, filter digest) of a finished content step, written as the tip once the checkpoint is.
+        self._content_done: dict[int, tuple[str, int, str]] = {}
+        self._totals: dict[int, int] = {}
+        self._fact_shas: dict[int, set[str]] = {}
+        self._backfill_due: set[int] = set()
+        self._evidence: dict[int, frozenset[str]] = {}  # the blobs a no-tip fetch sent: every other blob of that head is over the limit
+        self._unsized: dict[int, int] = {}  # records queued this run with no size and no marker: each is read raw at index time
 
     # ------------------------------------------------------------------
     # Entry point
@@ -291,6 +343,27 @@ class ReposSync:
     async def run(
         self, project_id: int, project_path: str, default_branch: str | None
     ) -> None:
+        """Sync one project's code (see ``_run_project``); what the content step learned lives only as long as the run."""
+        try:
+            await self._run_project(project_id, project_path, default_branch)
+        finally:
+            for sha in self._fact_shas.pop(project_id, ()):
+                self._facts.pop(sha, None)
+            self._content_done.pop(project_id, None)
+            self._backfill_due.discard(project_id)
+            self._evidence.pop(project_id, None)
+            self._unsized.pop(project_id, None)
+
+    async def _run_project(self, project_id: int, project_path: str, default_branch: str | None) -> None:
+        """One project's code: the listing opened for it (and the lease on its copy) is given back when the project is done."""
+        try:
+            await self._run_project_leased(project_id, project_path, default_branch)
+        finally:
+            self.git.release_held(self.git.key_of(project_id))
+
+    async def _run_project_leased(
+        self, project_id: int, project_path: str, default_branch: str | None
+    ) -> None:
         """Sync code repository using incremental compare when a checkpoint exists,
         falling back to a full sync when the compare fails."""
         c = self.c
@@ -378,6 +451,7 @@ class ReposSync:
                 project_id, project_path, last_path,
             )
             last_sha = None
+            await self._drop_tip(project_id)
         exclude_globs = code_exclude_globs(c.sync_filters)
         # A pin or branch edit keeps the checkpoint (it is not a reason to walk everything), but a difference sync carries no guard: with Include or
         # Exclude entries set, a commit that lacks the included path would have its records deleted (a full listing refuses that). So the move is one
@@ -455,8 +529,7 @@ class ReposSync:
                 # The walk removed every folder the rules do not keep, so what is stored is current.
                 if rules_known:
                     await self._note_folder_policy(project_id)
-                if session is None:
-                    await self._note_owed_calls(project_id)
+                await self._note_owed_calls(project_id, git=session is not None, authoritative=True)
             else:
                 self.logger.warning(
                     "Full sync for project %s completed with errors; "
@@ -522,6 +595,9 @@ class ReposSync:
                 incremental_ok = await self._sync_repo_incremental_git(session, project_id, project_path, last_sha, current_sha)
             else:
                 incremental_ok = await self._sync_repo_incremental(project_id, project_path, last_sha, current_sha)
+        except ContentDeferred as deferred:
+            await self._defer_code(project_id, project_path, deferred.cause, known_delta=True)
+            return
         except Exception as e:
             # e.g. a graph error in folder cleanup: fall back rather than fail every remaining project
             self.logger.warning(
@@ -559,8 +635,7 @@ class ReposSync:
             c.note_sync_problem(f"code of project {project_path}: changes since {last_sha[:8]} are pending")
         else:
             await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch, stamp=True)
-            if session is None:
-                await self._note_owed_calls(project_id)
+            await self._note_owed_calls(project_id, git=session is not None, authoritative=False)
 
     async def _branch_head(self, project_id: int, project_path: str, default_branch: str | None) -> tuple[str, str] | None:
         """``(branch, head commit)`` of the branch the project follows; None (stored code kept, a problem noted where it is one) when it cannot be read."""
@@ -731,6 +806,12 @@ class ReposSync:
             await self._keep_stored_code(project_id, project_path)
             self.c.note_sync_problem(f"code of project {project_path}: {why}")
             return WalkOutcome.FAILED_NOTED
+        blobs = [i for i in listing.items if i.kind == "blob" and self._content_wanted(i.path, i.name)]
+        try:
+            await self._content_step(session, project_id, project_path, {i.sha for i in blobs}, total=len(blobs))
+        except ContentDeferred as deferred:
+            await self._defer_code(project_id, project_path, deferred.cause, known_delta=True)
+            return WalkOutcome.FAILED_NOTED
         return await self._sync_repo_full(project_id, project_path, walk_ref, listing=listing)
 
     async def _sync_repo_incremental_git(
@@ -783,6 +864,10 @@ class ReposSync:
             "Incremental git sync for project %s: %s deletes, %s adds, %s modifies, %s renames",
             project_id, len(deletes), len(adds), len(modifies), len(renames),
         )
+        # The sizes of what is about to be written (a moved file keeps its blob, so its size too): before any record is.
+        await self._content_step(
+            session, project_id, project_path, {*adds.values(), *modifies.values(), *moved_new.values()}, total=None,
+        )
 
         all_ok = True
         if deletes:
@@ -816,7 +901,188 @@ class ReposSync:
         found = _classify_compare_diffs(diffs, self._policy)[3]
         return [(old, new) for old, new in found if old in deletes and new in adds]
 
-    async def _note_owed_calls(self, project_id: int) -> None:
+    # ------------------------------------------------------------------
+    # Contents through git
+    # ------------------------------------------------------------------
+
+    def _content_wanted(self, path: str, name: str) -> bool:
+        """A blob a record is built for (the same two tests ``build_code_file_records`` applies)."""
+        return not name.startswith(".") and self._policy.keeps_file(path, name)
+
+    def _filter_digest(self) -> str:
+        c = self.c
+        code_files, test_files = code_indexing_flags(c.indexing_filters)
+        return filter_digest(
+            excludes=code_exclude_globs(c.sync_filters), branch=code_branch(c.sync_filters), code_files=code_files, test_files=test_files,
+        )
+
+    async def _content_step(
+        self, session: GitSession, project_id: int, project_path: str, shas: set[str], *, total: int | None,
+    ) -> None:
+        """Reads the size of each blob about to be written (and has its bytes in the cache): one filtered fetch of the head, with the last
+        completed content step's commit as the negotiation tip when there is one. What it learns goes to ``_facts``, which
+        ``_build_blob_record`` stores on the record. A git rate limit raises ``ContentDeferred`` before anything is written; any other
+        failure leaves the records without a size (the raw read decides each file at index time)."""
+        if self.git.mode == "api":
+            return
+        try:
+            scheme = await read_code_scheme(self.c.record_sync_point, project_id)
+        except Exception as e:
+            self.logger.warning("Could not read the content tip of project %s: %s", project_id, e)
+            scheme = {}
+        digest = self._filter_digest()
+        known_total = scheme.get("contentTotal")
+        tree_total = total if total is not None else (known_total if isinstance(known_total, int) and known_total > 0 else 1000)
+        if not shas:
+            # Nothing to size: the step is finished for this head, so it becomes the tip with the checkpoint.
+            self._content_done[project_id] = (session.head_sha, tree_total, digest)
+            return
+        key = self.git.key_of(project_id)
+        request = ContentRequest(
+            key, project_path, session.head_sha, frozenset(shas), tree_total, tip=usable_tip(scheme, digest),
+            members={sha: [sha] for sha in shas}, holders=self._holders,
+        )
+        lease = await self.git.lease(key)
+        if lease is None:
+            return  # the cache is not known to be this account's, or another process uses it: each file is read when it is indexed
+        try:
+            result = await self.content.get(request)
+        finally:
+            lease.release()  # before any drop of the copy: a drop leaves what is in use
+        self.git.stats["fetches"] += result.fetches
+        self.git.stats["bytes"] += result.bytes_received
+        if result.tip_failure is not None:
+            self.logger.warning(
+                "gitlab.git_content.tip_failed project=%s kind=%s: the head was fetched with no tip (the attempt and the fallback are counted in the stats)",
+                project_id, result.tip_failure,
+            )
+        if result.rate_limited:
+            raise ContentDeferred("rate_limit")
+        if result.failure is not None:
+            self.logger.warning(
+                "Contents of project %s could not be read through git (%s); each file is read when it is indexed",
+                project_id, result.failure.kind,
+            )
+            await self.git.drop_if_refused(key, result.failure)
+            return
+        facts = {sha: BlobFact(size=size) for sha, size in result.sizes.items()}
+        facts.update({sha: BlobFact(over=True) for sha in result.over})
+        self._facts.update(facts)
+        self._fact_shas.setdefault(project_id, set()).update(facts)
+        self._content_done[project_id] = (session.head_sha, tree_total, digest)
+        self.logger.info(
+            "Contents of project %s: %s sized, %s over the limit, %s unknown (%s fetches, %s bytes, %s)",
+            project_id, len(result.sizes), len(result.over), len(result.unknown | result.uncached) if result.unknown else len(result.uncached),
+            result.fetches, result.bytes_received, "no tip" if result.full else "tip",
+        )
+        if result.full:
+            self._backfill_due.add(project_id)
+            self._evidence[project_id] = result.arrived
+
+    async def _holders(self, shas: set[str]) -> dict[str, Holder]:
+        """Stored records with these blob ids that carry a size or the over-limit marker: what the host's omission of a blob already in
+        the tip's tree is read against. A read that fails answers nothing (an unknown blob is fetched again, never guessed)."""
+        c = self.c
+        found: dict[str, Holder] = {}
+        ordered = sorted(shas)
+        try:
+            async with c.data_store_provider.transaction() as tx_store:
+                for start in range(0, len(ordered), 500):
+                    chunk = ordered[start:start + 500]
+                    for node in await tx_store.get_nodes_by_field_in(
+                        CollectionNames.RECORDS.value, "externalRevisionId", chunk,
+                        ["externalRevisionId", "sizeInBytes", "connectorId", "isDeleted"], raise_on_error=True,
+                    ) or []:
+                        size = node.get("sizeInBytes")
+                        sha = node.get("externalRevisionId")
+                        if node.get("connectorId") == c.connector_id and isinstance(size, int) and not isinstance(size, bool) and sha:
+                            found[str(sha)] = Holder(size=size)
+                    for node in await tx_store.get_nodes_by_field_in(
+                        CollectionNames.CODE_FILES.value, "fileHash", chunk, ["fileHash", "sourceOverSizeLimit", "connectorId"],
+                        raise_on_error=True,
+                    ) or []:
+                        if node.get("connectorId") == c.connector_id and node.get("sourceOverSizeLimit") is True and node.get("fileHash"):
+                            found[str(node["fileHash"])] = Holder(over=True)
+        except Exception as e:
+            self.logger.warning("Could not read the stored sizes of %s blobs: %s", len(shas), e)
+            return {}
+        return found
+
+    async def _backfill_sizes(self, project_id: int) -> None:
+        """After a fetch that ran with no tip every blob of the limit or less of the head is in the cache, so a stored record that has
+        no size (written before sizes were kept) learns it from there, and one whose blob is not there is over the limit: metadata only,
+        nothing is queued for indexing. Run once the run's records and checkpoint are stored, so a record the run replaced is not marked."""
+        c = self.c
+        try:
+            async with c.data_store_provider.transaction() as tx_store:
+                nodes = await tx_store.get_nodes_by_filters(
+                    collection=CollectionNames.RECORDS.value,
+                    filters={"connectorId": c.connector_id, "externalGroupId": f"{project_id}-code-repository"},
+                    return_fields=["_key", "externalRevisionId", "sizeInBytes", "recordType", "isDeleted"],
+                    raise_on_error=True,
+                )
+                lacking = [
+                    n for n in nodes
+                    if not n.get("isDeleted") and n.get("recordType") == RecordType.CODE_FILE.value and n.get("sizeInBytes") is None
+                    and n.get("externalRevisionId") and (n.get("id") or n.get("_key"))
+                ]
+                if not lacking:
+                    return
+                # Only what the fetch itself showed: a no-tip fetch sends every blob of the limit or less, so one it sent has a size
+                # (read from the cache; unreadable when the cache is gone, and then left alone) and one it did not send is over the limit.
+                # "Not in the cache now" is not evidence: the cache may be gone.
+                arrived = self._evidence.get(project_id)
+                if arrived is None:
+                    return
+                held = await self.git.content.present_sizes(
+                    self.git.key_of(project_id), {str(n["externalRevisionId"]) for n in lacking} & arrived,
+                )
+                sized: list[dict[str, Any]] = []
+                marked: list[dict[str, Any]] = []
+                for node in lacking:
+                    sha, key = str(node["externalRevisionId"]), node.get("id") or node.get("_key")
+                    if sha == EMPTY_BLOB:
+                        sized.append({"_key": key, "sizeInBytes": 0})
+                    elif sha in arrived:
+                        if sha in held and held[sha] <= LIMIT:
+                            sized.append({"_key": key, "sizeInBytes": held[sha]})
+                    else:
+                        marked.append({"_key": key, "sourceOverSizeLimit": True})
+                if sized:
+                    await tx_store.batch_update_nodes(sized, CollectionNames.RECORDS.value)
+                    await tx_store.batch_update_nodes(
+                        [{"_key": n["_key"], "sourceOverSizeLimit": False} for n in sized], CollectionNames.CODE_FILES.value,
+                    )
+                if marked:
+                    await tx_store.batch_update_nodes(marked, CollectionNames.CODE_FILES.value)
+            self.logger.info("Project %s: %s stored sizes and %s over-limit marks added to existing records", project_id, len(sized), len(marked))
+        except Exception as e:
+            self.logger.warning("Could not add the stored sizes to the records of project %s: %s", project_id, e)
+
+    async def _write_tip(self, project_id: int, commit_sha: str) -> None:
+        """The content step of ``commit_sha`` finished and its records and checkpoint are stored: it is the tip for the next one."""
+        done = self._content_done.get(project_id)
+        if done is None or done[0] != commit_sha:
+            return
+        try:
+            await write_code_scheme(
+                self.c.record_sync_point, project_id, **{FIELD_TIP: commit_sha, FIELD_TIP_DIGEST: done[2], "contentTotal": done[1]},
+            )
+        except Exception as e:
+            self.logger.warning("Could not keep the content tip of project %s: %s", project_id, e)
+
+    async def _drop_tip(self, project_id: int) -> None:
+        """The records the tip described are gone or re-keyed: the next content step starts with no tip (a refused write is not
+        ignored: a tip that outlives its records would make blobs look held)."""
+        try:
+            scheme = await read_code_scheme(self.c.record_sync_point, project_id)
+            if scheme.get(FIELD_TIP):
+                await write_code_scheme(self.c.record_sync_point, project_id, **clear_tip())
+        except Exception as e:
+            self.logger.warning("Could not drop the content tip of project %s: %s", project_id, e)
+            self.c.note_sync_problem(f"code of project {project_id}: its content tip could not be dropped")
+
+    async def _note_owed_calls(self, project_id: int, *, git: bool = False, authoritative: bool = True) -> None:
         """After a full sync through the API: the code records queued for indexing are calls owed on this account (one per file read at
         index time). One snapshot per project, deleted when nothing is pending; every GitLab connector on the account counts them."""
         from app.connectors.core.base.content_cache.source_choice import OwedLedger
@@ -826,13 +1092,20 @@ class ReposSync:
         c = self.c
         try:
             graph = getattr(c.data_entities_processor.data_store_provider, "graph_provider", None)
-            if graph is None:
+            if graph is None and not git:
                 return
-            group = await graph.get_record_group_by_external_id(c.connector_id, f"{project_id}-code-repository")
-            pending = 0 if group is None else int(await graph.count_nodes_by_filters(
-                CollectionNames.RECORDS.value, {"recordGroupId": group.id, "orgId": c.data_entities_processor.org_id},
-                {"indexingStatus": ["NOT_STARTED", "QUEUED"]},
-            ))
+            if git:
+                # By git a file is read raw only when its size was not learned: the records this run queued with no size and no
+                # marker. An incremental run that queued none leaves an earlier snapshot to be clamped by the graph count.
+                pending = self._unsized.get(project_id, 0)
+                if not pending and not authoritative:
+                    return
+            else:
+                group = await graph.get_record_group_by_external_id(c.connector_id, f"{project_id}-code-repository")
+                pending = 0 if group is None else int(await graph.count_nodes_by_filters(
+                    CollectionNames.RECORDS.value, {"recordGroupId": group.id, "orgId": c.data_entities_processor.org_id},
+                    {"indexingStatus": ["NOT_STARTED", "QUEUED"]},
+                ))
             org = str(c.data_entities_processor.org_id)
             ledger = OwedLedger(c.config_service, org_id=org, connector_id=str(c.connector_id), connector_type="gitlab")
             account = account_key(c._gitlab_base_url, c._token_account_id, str(c.connector_id))
@@ -907,6 +1180,121 @@ class ReposSync:
         cause = self._git_off_pending.pop(project_id, None)
         if cause:
             await self.git.record_lasting(project_id, cause)
+        if project_id in self._backfill_due and project_id in self._content_done:
+            self._backfill_due.discard(project_id)
+            await self._backfill_sizes(project_id)
+        # Last: the tip is written only once the records and the checkpoint are stored (a crash before leaves the older tip, still true).
+        await self._write_tip(project_id, commit_sha)
+        await self._evict_settled_packs(project_id)
+
+    async def _evict_settled_packs(self, project_id: int) -> None:
+        """Every run adds a pack to ``content.git`` (the head's blobs, or the changed ones); without this the directory grows by a pack
+        per run. A pack goes once no record still waiting to be indexed has one of its blobs (the member ids of a pack are blob ids) and
+        either none of its blobs is a stored record's content any more (an edit, a delete) or the packs held are more than the bounds allow
+        (``KEEP_SETTLED_PACKS``, ``SETTLED_DISK_FACTOR``): the packs are kept by the current blobs they add. The packs of blobs still current stay while they are few: they are the delta bases the next
+        incremental fetch needs (a base the cache lacks makes that fetch go on with no tip). A blob read later is fetched again by id."""
+        git = self.git
+        if git.mode == "api":
+            return
+        try:
+            cache = git.content
+            key = git.key_of(project_id)
+            # A run that served this project from the API (the cache unchecked, unsettled, another process using the repository) leaves
+            # the directory alone: nothing is read from it or removed. The lease is held until the packs are gone.
+            lease = await git.lease(key)
+            if lease is None:
+                return
+            try:
+                await self._evict_under_lease(project_id, key, cache)
+            finally:
+                lease.release()
+        except Exception as e:
+            self.logger.warning("Could not evict the settled packs of project %s: %s", project_id, e)
+
+    async def _evict_under_lease(self, project_id: int, key: RepoKey, cache: Any) -> None:  # noqa: ANN401
+        git = self.git
+        packs = cache.pack_members(key)
+        if not packs:
+            return
+        state = await self._blob_state({sha for pack in packs for sha in pack.record_ids})
+        if state is None:
+            return
+        pending, live = state
+        settled = [pack for pack in packs if not pending.intersection(pack.record_ids)]
+        gone = [pack.pack for pack in settled if not live.intersection(pack.record_ids)]
+        kept = [pack for pack in settled if live.intersection(pack.record_ids)]
+        pack_dir = cache.content_dir(key) / "objects" / "pack"
+
+        def stat_of(pack: Any) -> tuple[float, int]:  # noqa: ANN401
+            """The pack's mtime and its bytes (pack, index and the rest)."""
+            stamp, size = 0.0, 0
+            try:
+                for entry in os.scandir(pack_dir):
+                    if entry.name.startswith(f"{pack.pack}."):
+                        info = entry.stat()
+                        size += info.st_size
+                        if entry.name.endswith(".pack"):
+                            stamp = info.st_mtime
+            except OSError:
+                pass
+            return stamp, size
+
+        # Packs are kept by what they add: the one holding the most current blobs no kept pack holds first (the newest on a tie), so
+        # a pack whose current blobs are all held elsewhere (the older whole-head pack after a newer one) goes, and every current blob
+        # stays in a pack, each being the delta base of its next edit, for as long as the bound allows. The bound is the disk:
+        # the packs together stay within SETTLED_DISK_FACTOR of the largest pack (about the head), and within KEEP_SETTLED_PACKS.
+        stats = {pack.pack: stat_of(pack) for pack in packs}
+        held = {sha for pack in packs if pack not in settled for sha in live.intersection(pack.record_ids)}
+        budget = SETTLED_DISK_FACTOR * max((size for _, size in stats.values()), default=0) - sum(
+            stats[pack.pack][1] for pack in packs if pack not in settled
+        )
+        chosen: list[Any] = []
+        rest = list(kept)
+        skipped: list[Any] = []
+        while rest and len(chosen) < KEEP_SETTLED_PACKS:
+            best = max(rest, key=lambda pk: (len(live.intersection(pk.record_ids) - held), stats[pk.pack][0]))
+            rest.remove(best)
+            if not live.intersection(best.record_ids) - held:
+                skipped.append(best)
+                break
+            if stats[best.pack][1] > budget and chosen:
+                skipped.append(best)  # it does not fit beside what is kept; a smaller one may
+                continue
+            chosen.append(best)
+            budget -= stats[best.pack][1]
+            held |= live.intersection(best.record_ids)
+        rest.extend(skipped)
+        extra = rest
+        names = [*gone, *(pack.pack for pack in extra)]
+        if names:
+            await cache.evict_packs(key, names)
+            git.stats["packs_evicted"] = git.stats.get("packs_evicted", 0) + len(names)
+
+    async def _blob_state(self, shas: set[str]) -> tuple[set[str], set[str]] | None:
+        """Of these blob ids: those of a stored record of this connector that is not yet past indexing, and those that are any stored
+        record's content. ``None`` when the store cannot be read (nothing is evicted on a guess)."""
+        c = self.c
+        ordered = sorted(shas)
+        pending: set[str] = set()
+        live: set[str] = set()
+        try:
+            async with c.data_store_provider.transaction() as tx_store:
+                for start in range(0, len(ordered), 500):
+                    for node in await tx_store.get_nodes_by_field_in(
+                        CollectionNames.RECORDS.value, "externalRevisionId", ordered[start:start + 500],
+                        ["externalRevisionId", "indexingStatus", "connectorId", "isDeleted"], raise_on_error=True,
+                    ) or []:
+                        if node.get("connectorId") != c.connector_id or node.get("isDeleted"):
+                            continue
+                        sha = str(node["externalRevisionId"])
+                        live.add(sha)
+                        status = node.get("indexingStatus")
+                        if getattr(status, "value", status) in PENDING_STATUSES:
+                            pending.add(sha)
+        except Exception as e:
+            self.logger.warning("Could not read which blobs are waiting to be indexed: %s", e)
+            return None
+        return pending, live
 
     async def _get_code_sync_point(self, project_id: int) -> dict[str, Any]:
         """The project's code sync point as stored; empty when it is missing or cannot be read."""
@@ -1226,6 +1614,7 @@ class ReposSync:
         await before_removing(len(live))
         for node in live:
             await c.data_entities_processor.on_record_deleted(node.get("id") or node.get("_key"))
+        await self._drop_tip(project_id)
         return len(live)
 
     async def _remove_unwalked(self, project_id: int, seen: set[str]) -> bool:
@@ -2121,6 +2510,30 @@ class ReposSync:
                 record.indexing_status = ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
                 record.extraction_status = ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
                 record.reason = refused
+        fact = self._facts.get(str(blob_sha)) if blob_sha else None
+        if fact is not None:
+            # Stored whatever the status: a record can be switched off or refused by type and over the limit at once.
+            if fact.over:
+                record.source_over_size_limit = True
+                if record.indexing_status not in (
+                    ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value,
+                ):
+                    record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+                    record.reason = too_large_reason()
+            else:
+                record.source_over_size_limit = False
+                record.size_in_bytes = fact.size
+        else:
+            # No fact: the stores merge a code-file write, so an earlier marker would stay on a file rewritten without one. The field is
+            # written explicitly (cleared), and the size with it (``size_in_bytes`` None is written as null).
+            record.source_over_size_limit = None
+            record.size_in_bytes = None
+            if self.git.mode != "api" and external_group_id and record.indexing_status not in (
+                ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value,
+            ):
+                pid = external_group_id.split("-")[0]
+                if pid.isdigit():
+                    self._unsized[int(pid)] = self._unsized.get(int(pid), 0) + 1
         return record
 
     async def build_code_file_records(
@@ -2188,6 +2601,74 @@ class ReposSync:
     # Content streaming
     # ------------------------------------------------------------------
 
+    def _git_paused(self, wait: float) -> HTTPException:
+        """A git rate limit at index time holds the whole connector's indexing for ``wait`` seconds; it never becomes raw API calls."""
+        return mark_connector_paused(map_source_status(
+            HttpStatusCode.TOO_MANY_REQUESTS.value, connector=self.c.display_name, retry_after=str(max(1, math.ceil(wait))),
+        ))
+
+    async def _synced_info(self, project_id: int) -> tuple[str | None, int]:
+        """The commit the stored records were built from (the checkpoint's) and the size of its tree, for a batch of misses."""
+        sha = (await self._get_code_repo_checkpoint(project_id))[0]
+        total = self._totals.get(project_id)
+        if total is None:
+            try:
+                kept = (await read_code_scheme(self.c.record_sync_point, project_id)).get("contentTotal")
+            except Exception:
+                kept = None
+            total = kept if isinstance(kept, int) and kept > 0 else 1000
+        return sha, total
+
+    async def _code_from_git(self, record: CodeFileRecord, project_id: str) -> bytes | None:
+        """The file's bytes from the cache; on a miss, fetched by id in a batch when its stored size says that is safe. ``None``: the
+        raw read decides (no stored size, git off or refusing)."""
+        git = self.git
+        sha = getattr(record, "file_hash", None)
+        if git.mode == "api" or not sha or not await git.enabled():
+            return None
+        try:
+            pid = int(project_id)
+        except ValueError:
+            return None
+        key = git.key_of(pid)
+        project_path = git.path_of(key) or await self.synced_project_path(pid)
+        if not project_path:
+            return None
+        wait = git.rate_limit_wait()
+        if wait > 0:
+            raise self._git_paused(wait)
+        try:
+            data = await self._read_leased(key, project_path, sha)
+            if data is not None:
+                return data
+            size = getattr(record, "size_in_bytes", None)
+            if not isinstance(size, int) or isinstance(size, bool) or not 0 <= size <= LIMIT:
+                return None  # no recorded size: an explicit want of it could be any size
+            lease = await git.lease(key)
+            if lease is None:
+                return None  # the cache is not known to be this account's (or another process uses it): the raw read decides
+            # The batch owns the lease from here: it holds it until its last chunk is fetched, whether or not this caller still waits.
+            if not await self.content.batcher.want(key, project_path, sha, size=size, synced=lambda: self._synced_info(pid), lease=lease):
+                failure = self.content.batcher.failures.pop(key, None)
+                if failure is not None:
+                    await git.drop_if_refused(key, failure)
+                    if verdict_for(failure).rate_limited:
+                        raise self._git_paused(max(git.rate_limit_wait(), 1.0))
+                return None
+            return await self._read_leased(key, project_path, sha)
+        except BlobTooLarge as e:
+            raise oversized_file(e.size) from None
+
+    async def _read_leased(self, key: RepoKey, project_path: str, sha: str) -> bytes | None:
+        """One read of a blob from the cache, with a lease on the copy held for the read (``None``: no lease, or not in the cache)."""
+        lease = await self.git.lease(key)
+        if lease is None:
+            return None
+        try:
+            return await self.content.read(key, project_path, sha)
+        finally:
+            lease.release()
+
     async def _fetch_code_file_content(
         self, record: CodeFileRecord
     ) -> AsyncGenerator[bytes, None]:
@@ -2207,10 +2688,20 @@ class ReposSync:
         if not external_group_id:
             raise HTTPException(HttpStatusCode.BAD_REQUEST.value, "Project id not found.")
         project_id = external_group_id.split("-")[0]
+        # The size limit is indexing's: a person opening a file gets it whole, through the raw read below.
+        for_indexing = is_streaming_for_indexing()
+        if for_indexing and getattr(record, "source_over_size_limit", None) is True:
+            # Found over the limit at sync without being downloaded: never fetched (the marker, not the status, decides).
+            raise oversized_file()
+        held = await self._code_from_git(record, project_id) if for_indexing else None
+        if held is not None:
+            yield held
+            return
+        # No size recorded, or git cannot serve it: the raw read, which stops at the size header above the limit.
+        self.git.stats["raw_reads"] = self.git.stats.get("raw_reads", 0) + 1
         # At the synced commit when the record has one, so the content indexed
         # is the content the record describes (P-8).
-        # The size limit is indexing's: a person opening a file gets it whole, as before.
-        limit = CODE_FILE_MAX_SIZE_BYTES if is_streaming_for_indexing() else None
+        limit = CODE_FILE_MAX_SIZE_BYTES if for_indexing else None
         file_res = await c.runtime.ds_call_async(
             c.data_source.get_raw_file, project_id=project_id, file_path=file_path,
             ref=getattr(record, "commit_sha", None) or "HEAD", max_bytes=limit,

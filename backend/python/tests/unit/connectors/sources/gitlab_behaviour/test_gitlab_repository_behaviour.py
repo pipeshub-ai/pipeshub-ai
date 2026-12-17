@@ -44,6 +44,21 @@ async def test_a_full_walk_follows_every_tree_page_and_skips_ignored_files(harne
     assert helpers.external_revision_id == blob_sha(b"def helper():\n    return 1\n")
 
 
+async def test_a_failing_cache_access_start_does_not_fail_the_sync(harness, gitlab, db, monkeypatch) -> None:
+    """The cache gate announces the run before anything is read; when that fails the sync carries on through the API."""
+    from app.connectors.core.base.content_cache.access import CacheAccess
+
+    def broken() -> None:
+        raise OSError("the cache directory cannot be written")
+
+    monkeypatch.setattr(CacheAccess, "start_run", staticmethod(broken))
+    build_acme(gitlab)
+
+    await harness.sync()
+
+    assert web_code(db) == WEB_CODE
+
+
 def tree_walks(gitlab) -> list:
     """The repository tree reads (by ``fullPath``); the work-item reads of the deletion check go by project ``ids``."""
     return [r for r in gitlab.calls("POST", r"^/api/graphql$") if b'"fullPath"' in r.body]
