@@ -5623,6 +5623,7 @@ class IGraphDBProvider(ABC):
         reason: str | None = None,
         *,
         entities_owed: bool = False,
+        promoted_ids: list[str] | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -5641,6 +5642,8 @@ class IGraphDBProvider(ABC):
             virtual_record_id (Optional[str]): Optional virtual record ID to set
             transaction (Optional[str]): Optional transaction ID
             reason (Optional[str]): Optional failure/status reason to set on duplicates
+            promoted_ids (Optional[list[str]]): When given, the ids of the duplicates this call
+                updated are appended to it (the reference record is never among them)
 
         When at least one duplicate is promoted to COMPLETED or EMPTY, the
         reference record is marked ``duplicateReconcilePending`` in the same

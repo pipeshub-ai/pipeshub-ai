@@ -14311,7 +14311,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -14787,7 +14786,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -15206,7 +15204,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -15487,7 +15484,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -17524,7 +17520,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -17733,7 +17728,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
