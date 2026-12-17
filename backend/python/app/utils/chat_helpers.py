@@ -4225,6 +4225,9 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
         if record:
+            # A stored copy's source fields are never this record's: the content is one copy for every record with the
+            # same bytes. They come from the record's own graph document below, or the record holds none.
+            record.pop("edition_fields", None)
             graphDb_record = (virtual_to_record_map or {}).get(virtual_record_id)
             if graphDb_record:
                 record_type = graphDb_record.get("recordType")
