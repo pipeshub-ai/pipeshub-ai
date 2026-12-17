@@ -59,10 +59,15 @@ PINNED = {
     # fc10b3075e801b428070680689a08960ef3f11802e5f6ba9b144c4328aabf778), which collides with main's 16 above and is recorded
     # here only; 17 is above both.
     17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
+    # The Taskade connector branch first took 16 for its own rule (15 + TASKADE connectorName:
+    # 67cc8eb7d90481789d269fce389d30a8d82e3639e84710d67c5cd79808b89e71), which collides with main's 16 above and is recorded
+    # here only; 18 is above both.
+    18: "ef70cc922095c9538dadbccff39db9a82e9fc4b7f2bbac7ff9bab3dc52d6fe9d",  # 17 + TASKADE connectorName
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
+    2: "cfd5d7daf38bd91bdba7ffc36f576cc4dab55e31f32db2c13be1e90b7c985346",  # + TASKADE connectorName
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
