@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2154,
- "claimedTestFiles": 4590,
- "claimedTests": 50219,
+ "harnessTestFiles": 2155,
+ "claimedTestFiles": 4592,
+ "claimedTests": 50229,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3811
+  "unit": 3813
  },
  "components": [
   {
@@ -7340,19 +7340,19 @@
    "id": "TGW",
    "name": "Tool gateway, effects and invoker",
    "status": "built",
-   "files": 99,
-   "tests": 746,
+   "files": 100,
+   "tests": 749,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 7,
     "integration-docker": 2,
-    "unit": 89
+    "unit": 90
    },
    "testsByLevel": {
     "cohesion": 8,
     "contract": 85,
     "integration-docker": 18,
-    "unit": 635
+    "unit": 638
    },
    "markers": {
     "docker": 2
@@ -7887,6 +7887,12 @@
     },
     {
      "path": "backend/python/tests/unit/harness_core/tools/test_registry_restricted.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/tools/test_schema_caps.py",
      "level": "unit",
      "markers": [],
      "tests": 3
@@ -17443,19 +17449,19 @@
    "id": "LAB",
    "name": "Labs, flags and rollout",
    "status": "built",
-   "files": 44,
-   "tests": 390,
+   "files": 45,
+   "tests": 395,
    "filesByLevel": {
     "cohesion": 4,
     "e2e-browser": 1,
     "integration": 1,
-    "unit": 38
+    "unit": 39
    },
    "testsByLevel": {
     "cohesion": 53,
     "e2e-browser": 3,
     "integration": 5,
-    "unit": 329
+    "unit": 334
    },
    "markers": {
     "mcp_hub_default": 2
@@ -17700,6 +17706,12 @@
      "level": "unit",
      "markers": [],
      "tests": 9
+    },
+    {
+     "path": "frontend/app/(main)/workspace/labs/__tests__/labs-save-warnings.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/workspace/labs/__tests__/page.test.tsx",
@@ -18041,7 +18053,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 974,
-   "tests": 20814,
+   "tests": 20816,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18056,7 +18068,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20633
+    "unit": 20635
    },
    "markers": {
     "ai_agents": 6,
@@ -20079,7 +20091,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_record_query_tool.py",
      "level": "unit",
      "markers": [],
-     "tests": 26
+     "tests": 27
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_resolver_placeholders.py",
@@ -20175,7 +20187,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_tool_people_param.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 17
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_tools.py",
@@ -28735,15 +28747,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 397,
-   "tests": 2995,
+   "files": 398,
+   "tests": 3000,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 381
+    "unit": 382
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2939
+    "unit": 2944
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30251,6 +30263,12 @@
      "level": "unit",
      "markers": [],
      "tests": 9
+    },
+    {
+     "path": "frontend/app/(main)/workspace/labs/__tests__/labs-save-warnings.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/workspace/labs/__tests__/page.test.tsx",

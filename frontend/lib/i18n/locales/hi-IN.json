@@ -4099,6 +4099,7 @@
         "saveSuccessDescription": "आप बाद में सीमा बदल सकते हैं",
         "languageSaveSuccess": "उत्तर की भाषा सहेजी गई",
         "languageSaveSuccessDescription": "नए उत्तर अगले संदेश से इसी भाषा में होंगे",
+        "saveWarning": "सहेजा गया, एक चेतावनी के साथ",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "बदलाव छोड़े गए",
         "discardSuccessDescription": "आपके बदलाव वापस कर दिए गए हैं"
