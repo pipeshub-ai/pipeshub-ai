@@ -238,6 +238,8 @@ class Project:
     mrs: dict[int, MergeRequest] = field(default_factory=dict)
     commits: dict[str, Commit] = field(default_factory=dict)
     branches: dict[str, str] = field(default_factory=dict)
+    tags: dict[str, str] = field(default_factory=dict)  # tags: name -> the commit they point at
+    tag_objects: dict[str, str] = field(default_factory=dict)  # annotated tags only: name -> the id of the tag object (never a commit id)
     uploads: dict[tuple[str, str], bytes] = field(default_factory=dict)
     old_paths: list[str] = field(default_factory=list)  # redirect routes after a rename or transfer
     milestones: dict[int, Milestone] = field(default_factory=dict)
@@ -392,6 +394,24 @@ class World:
         if self.git_mirror is not None:
             self.git_mirror.point(p, name, sha)
         return sha
+
+    def add_tag(self, p: Project, name: str, *, ref: str | None = None, annotated: bool = False) -> str:
+        """A tag at ``ref`` (a branch, a tag or a commit; the default branch's head when None), as a push of a tag makes one. Its commit.
+        Pointing an existing name elsewhere is a tag moved by a forced push. An ``annotated`` tag is a tag object of its own: GitLab names that
+        object as the tag's ``target`` and the commit it peels to as the tag's ``commit``."""
+        ref = ref or p.default_branch
+        sha = p.branches.get(ref) or p.tags.get(ref) or ref
+        assert sha in p.commits, f"no branch, tag or commit {ref!r}"
+        p.tags[name] = sha
+        if annotated:
+            p.tag_objects[name] = hashlib.sha1(f"tag {name} {sha} {len(p.tag_objects)}".encode()).hexdigest()
+        else:
+            p.tag_objects.pop(name, None)
+        return sha
+
+    def delete_tag(self, p: Project, name: str) -> None:
+        p.tags.pop(name, None)
+        p.tag_objects.pop(name, None)
 
     def add_issue(self, p: Project, title: str, *, author: User, description: str = "", **kw: Any) -> Issue:  # noqa: ANN401
         t = self.clock.tick()

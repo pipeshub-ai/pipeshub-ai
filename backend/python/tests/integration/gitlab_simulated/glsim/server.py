@@ -312,6 +312,9 @@ class Api:
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/commits", self.mr_commits, {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/branches", self.branches, {"search", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/branches/(?P<branch>[^/]+)", self.branch, set())
+        add("GET", rf"/api/v4/projects/{P}/repository/tags/(?P<tag>[^/]+)", self.tag, set())
+        add("GET", rf"/api/v4/projects/{P}/repository/commits/(?P<sha>[^/]+)", self.commit_by_sha, set())
+        add("GET", rf"/api/v4/projects/{P}/repository/merge_base", self.merge_base, {"refs"})
         add("GET", rf"/api/v4/projects/{P}/repository/compare", self.compare, {"from", "to", "straight"})
         add("GET", rf"/api/v4/projects/{P}/repository/tree", self.tree, {"path", "ref", "recursive", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/files/(?P<fp>[^/]+)/raw", self.file_raw, {"ref"})
@@ -623,6 +626,8 @@ class Api:
             ref = p.default_branch
         if ref in p.branches:
             return p.branches[ref]
+        if ref in p.tags:
+            return p.tags[ref]
         if ref in p.commits:
             return ref
         raise not_found("404 Commit Not Found")
@@ -652,6 +657,42 @@ class Api:
         if name not in p.branches:
             raise not_found("404 Branch Not Found")
         return self._branch(p, name)
+
+    def tag(self, me: User, q: dict[str, str], id: str, tag: str) -> Any:  # noqa: A002, ANN401
+        p = self.code_project(me, id)
+        name = unquote(tag)
+        if name not in p.tags:
+            raise not_found("404 Tag Not Found")
+        sha = p.tags[name]
+        obj = p.tag_objects.get(name)  # an annotated tag: ``target`` is the tag object, ``commit`` the commit it peels to
+        return spec.make("API_Entities_Tag", name=name, message="annotated" if obj else None, target=obj or sha, commit=self.r.commit(p, sha), protected=False,
+                         created_at=None)
+
+    def commit_by_sha(self, me: User, q: dict[str, str], id: str, sha: str) -> Any:  # noqa: A002, ANN401
+        p = self.code_project(me, id)
+        return self.r.commit(p, self._resolve_ref(p, sha))
+
+    def merge_base(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
+        p = self.code_project(me, id)
+        refs = q.get("refs") or ""
+        parts = [r for r in refs.split(",") if r]
+        if len(parts) != 2:
+            raise Reply(400, {"error": "refs must contain at least two items"})
+        a, b = (self._resolve_ref(p, r) for r in parts)
+
+        def ancestors(sha: str) -> list[str]:
+            out: list[str] = []
+            while sha and sha in p.commits and sha not in out:
+                out.append(sha)
+                parents = p.commits[sha].parents
+                sha = parents[0] if parents else ""
+            return out
+
+        from_b = set(ancestors(b))
+        base = next((s for s in ancestors(a) if s in from_b), None)
+        if base is None:
+            raise not_found("404 Merge base cannot be determined")
+        return self.r.commit(p, base)
 
     def compare(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
         p = self.code_project(me, id)
@@ -876,6 +917,9 @@ class Server:
         repeated = [v for k, v in pairs if k == "iids[]"]
         if repeated:
             query["iids"] = ",".join(repeated)  # an array parameter arrives as repeated iids[]; handlers read the joined list
+        merge_refs = [v for k, v in pairs if k == "refs[]"]
+        if merge_refs:
+            query["refs"] = ",".join(merge_refs)
         length = int(h.headers.get("Content-Length") or 0)
         body = h.rfile.read(length) if length else b""
         token = h.headers.get("PRIVATE-TOKEN")

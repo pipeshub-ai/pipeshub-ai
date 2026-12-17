@@ -174,6 +174,7 @@ class TestCodeRepoCheckpoints:
         assert data.pop("nonce")  # a fresh one on every write: the scheme stamp is checked against it
         assert data == {
             "last_commit_sha": "new-sha", "project_path": "acme/project", "branch": "release/2.x", "exclude_meaning": EXCLUDE_MEANING_VERSION,
+            "included": [], "applying": False,
         }
 
 

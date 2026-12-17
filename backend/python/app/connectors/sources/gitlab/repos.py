@@ -50,6 +50,12 @@ from app.connectors.core.registry.code_indexing_flags import (
     code_exclude_globs,
     code_indexing_flags,
 )
+from app.connectors.core.registry.code_repo_entries import (
+    code_include_for,
+    code_pin_for,
+    stored_entry_problem,
+)
+from app.connectors.core.registry.filters import SyncFilterKey
 from app.connectors.sources.github_teams.prune_guard import FilterTally
 from app.models.entities import (
     CodeFileRecord,
@@ -112,6 +118,7 @@ from .git_sync import (
     unresolved_keep_ids,
 )
 from .models import GitlabLiterals, RecordUpdate
+from .pins import PinError, PinResolver, Target
 from .runtime import is_rate_limited
 
 if TYPE_CHECKING:
@@ -164,6 +171,12 @@ class ReposSync:
         self._policy = _BUILT_IN_POLICY
         # False while a project's .gitattributes could not be read: its folders are then kept as stored.
         self._rules_known = True
+        # What each project syncs this run (its pin's commit or its branch's head), and the include specs and the ref its links name.
+        self._targets: dict[int, Target] = {}
+        self._project_paths: dict[int, str] = {}
+        self._run_include: tuple[str, ...] = ()
+        self._run_link_ref: str | None = None
+        self.pins = PinResolver(connector)
         # Lists and diffs a repository with git; the API path below is its fallback.
         self.git = GitLabGit(self)
         self._git_off_pending: dict[int, str] = {}  # project -> the cause git is unusable for, recorded once the API path has worked
@@ -204,8 +217,76 @@ class ReposSync:
         return LinguistRead("rules", parse_linguist_exclusions(text))
 
     def _link_ref(self) -> str:
-        """The ref links and listings name: the admin's branch, else HEAD (the default branch)."""
+        """The ref links and listings name: the pinned revision of the project being synced, else the admin's branch, else HEAD."""
+        return self._run_link_ref or code_branch(self.c.sync_filters) or "HEAD"
+
+    def forget_targets(self) -> None:
+        """The saved pins apply from the next run: no earlier run's target may answer a read before each project runs."""
+        self._targets.clear()
+        self._run_include = ()
+        self._run_link_ref = None
+
+    def ref_for_reads(self, project_id: int, project_path: str) -> str | None:
+        """The ref to read a project's history at outside its run (the timestamp backfill), or None when it must not be read.
+
+        A pinned project is read at the commit its run synced, never at the moving branch; a pin that was not resolved this run reads nothing."""
+        target = self._targets.get(project_id)
+        if target is not None:
+            return target.sha if target.pinned else self._link_ref_for_branch()
+        if code_pin_for(self.c.sync_filters, project_id, project_path, nested=True) is not None or stored_entry_problem(
+            self.c.sync_filters, project_id, project_path, only=SyncFilterKey.PINNED_REVISIONS, nested=True,
+        ):
+            return None
+        return self._link_ref_for_branch()
+
+    def _link_ref_for_branch(self) -> str:
         return code_branch(self.c.sync_filters) or "HEAD"
+
+    def _pin_check_key(self, project_id: int) -> str:
+        from app.config.constants.arangodb import Connectors
+        from app.connectors.core.base.sync_point.sync_point import (
+            generate_record_sync_point_key,
+        )
+        return generate_record_sync_point_key(Connectors.GITLAB.value, f"{project_id}-pin-check", "")
+
+    async def _pinned_target(self, project_id: int, project_path: str, default_branch: str | None, entry: Any) -> Target | None:  # noqa: ANN401
+        """Resolve a project's pin; None (nothing read or written, records kept, the run incomplete) when it cannot be applied."""
+        c = self.c
+        key = self._pin_check_key(project_id)
+        try:
+            verified = await c.record_sync_point.read_sync_point(key)
+        except Exception:
+            verified = None
+        try:
+            target = await self.pins.resolve(project_id, project_path, default_branch, entry, verified=verified)
+        except PinError as why:
+            self.logger.error("Pin %r of %s not applied, existing records kept: %s", entry.revision, project_path, why)
+            c.note_sync_problem(f"code of project {project_path}: pin {entry.revision!r} not applied ({why}); existing records kept")
+            # The proof of an earlier run is no longer one (the commit may have been force-pushed off its ref).
+            try:
+                await c.record_sync_point.delete_sync_point(key)
+            except Exception:
+                self.logger.warning("Could not clear the pin proof of %s; overwriting it", project_path, exc_info=True)
+                with contextlib.suppress(Exception):
+                    await c.record_sync_point.update_sync_point(key, {"sha": "", "ref": "", "tip": ""})
+            return None
+        if target.ref_tip is not None and (
+            (verified or {}).get("tip") != target.ref_tip
+            or (verified or {}).get("sha") != target.sha
+            or (verified or {}).get("ref") != target.ref
+        ):
+            await c.record_sync_point.update_sync_point(key, {"sha": target.sha, "ref": target.ref, "tip": target.ref_tip})
+        return target
+
+    async def _mark_applying(self, project_id: int) -> bool:
+        """A difference sync leaves records of two commits behind one checkpoint until it ends: the marker says so, and the checkpoint
+        write that ends it clears it. False when the marker could not be written (the caller then stops: nothing is half-applied unmarked)."""
+        try:
+            await self.c.record_sync_point.update_sync_point(_code_sync_point_key(project_id), {"applying": True})
+        except Exception as e:
+            self.logger.error("Could not mark the code sync of project %s as applying: %s", project_id, e)
+            return False
+        return True
 
     async def run(
         self, project_id: int, project_path: str, default_branch: str | None
@@ -229,52 +310,33 @@ class ReposSync:
             )
             await self._keep_stored_code(project_id, project_path)
             return
-        chosen_branch = code_branch(c.sync_filters)
-        branch = chosen_branch or default_branch
-        if branch is None:
-            # A project whose payload carries a null default branch has no commits to read. A repository
-            # that is turned off never gets here: the project's feature check removes its code first and
-            # skips this step, and a payload with no default branch key at all is kept as stored.
-            self.logger.info("Project %s (%s) has an empty repository; no code to sync", project_id, project_path)
-            return
-        branch_res = await c.runtime.ds_call(
-            c.data_source.get_branch, project_id=project_id, branch=branch,
-        )
-        if not branch_res.success or not branch_res.data:
-            not_found = getattr(branch_res, "status_code", None) == HttpStatusCode.NOT_FOUND.value
-            if not_found and not chosen_branch:
-                # An empty repository names a default branch that has no commits, and a rename answers the
-                # same: neither is an error, so it is a debug line, not one ERROR per run.
-                self.logger.debug(
-                    "Default branch %s of project %s (%s) not found", branch, project_id, project_path,
-                )
-            else:
-                self.logger.error(
-                    "Failed to fetch branch %s for project %s (%s): %s",
-                    branch, project_id, project_path, branch_res.error,
-                )
-            if chosen_branch and getattr(branch_res, "status_code", None) == HttpStatusCode.NOT_FOUND.value:
-                # Never fall back to the default branch: its files would replace the
-                # chosen branch's in the index without the admin asking for it.
-                c.note_sync_problem(
-                    f"code of project {project_path}: branch {chosen_branch!r} chosen in the "
-                    "connector's filters does not exist; existing records kept"
-                )
-            elif getattr(branch_res, "status_code", None) == HttpStatusCode.NOT_FOUND.value:
-                # Empty, renamed or removed since the listing named it: the code is not known to be gone.
-                await self._keep_stored_code(project_id, project_path)
-            else:
-                c.note_failed_read(f"branch {branch} of project {project_path}", branch_res)
-            return
-
-        current_sha = _branch_head_commit_sha(branch_res.data)
-        if not current_sha:
-            self.logger.error(
-                "No commit SHA on branch %s for project %s (%s)",
-                branch, project_id, project_path,
-            )
+        self._targets.pop(project_id, None)
+        self._project_paths[project_id] = project_path
+        self._run_link_ref = None
+        self._run_include = ()
+        broken = stored_entry_problem(c.sync_filters, project_id, project_path, nested=True)
+        if broken is not None:
+            # Skipped: an entry that does not parse would sync its project unpinned or whole.
+            self.logger.error("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", project_path, broken)
+            c.note_sync_problem(f"code of project {project_path}: a stored pin or include entry cannot be read ({broken}); existing records kept")
             await self._keep_stored_code(project_id, project_path)
             return
+        pin = code_pin_for(c.sync_filters, project_id, project_path, nested=True)
+        include = code_include_for(c.sync_filters, project_id, project_path, nested=True)
+        if pin is not None:
+            target = await self._pinned_target(project_id, project_path, default_branch, pin)
+            if target is None:
+                await self._keep_stored_code(project_id, project_path)
+                return
+            self._run_link_ref = pin.revision
+        else:
+            head = await self._branch_head(project_id, project_path, default_branch)
+            if head is None:
+                return
+            target = Target(label=head[0], sha=head[1])
+        branch, current_sha = target.label, target.sha
+        self._targets[project_id] = target
+        self._run_include = include
         # Every walk reads the branch's head commit, so the walk, the empty-tree check and the
         # checkpoint describe one commit, and walked records are pinned to it like incremental ones.
         walk_ref = current_sha
@@ -283,6 +345,24 @@ class ReposSync:
         # A checkpoint from before branch selection was taken on the default branch.
         last_branch = last_branch or default_branch
         branch_changed = last_sha is not None and last_branch != branch
+        stored_point = await self._get_code_sync_point(project_id) if last_sha is not None else {}
+        if last_sha is not None and stored_point.get("included") and not include:
+            # Normally saving the filters deleted the checkpoint; reaching here means the include entries vanished some other way.
+            # Widening to the whole project would be a surprise.
+            self.logger.error(
+                "Code of %s not synced, existing records kept: it was synced under Include paths %s and none is set now. "
+                "Re-save the filters to index the whole project.", project_path, stored_point["included"],
+            )
+            c.note_sync_problem(
+                f"code of project {project_path}: it was synced under Include paths and none is set now; existing records kept. "
+                "Re-save the filters to index the whole project"
+            )
+            await self._keep_stored_code(project_id, project_path)
+            return
+        # A difference sync that did not finish leaves records of two commits behind one checkpoint: the next run lists the whole tree.
+        dirty = last_sha is not None and bool(stored_point.get("applying"))
+        if dirty:
+            self.logger.warning("Code sync of project %s was interrupted before; syncing it in full at %s", project_id, current_sha[:8])
         if branch_changed:
             # The compare is straight (from one head to the other, not from their
             # merge base), so it is the exact delta between the two branches.
@@ -299,6 +379,24 @@ class ReposSync:
             )
             last_sha = None
         exclude_globs = code_exclude_globs(c.sync_filters)
+        # A pin or branch edit keeps the checkpoint (it is not a reason to walk everything), but a difference sync carries no guard: with Include or
+        # Exclude entries set, a commit that lacks the included path would have its records deleted (a full listing refuses that). So the move is one
+        # guarded listing, as a first sync is. A pinned tag moved upstream keeps its label and changes its commit: the same unguarded delete.
+        # A followed branch that moves upstream is the source's doing and keeps its difference sync.
+        marker_needed = False
+        if (
+            last_sha is not None and last_sha != current_sha and (include or exclude_globs)
+            and ((branch_changed) or target.pinned)
+        ):
+            self.logger.info(
+                "Synced ref of project %s changed (%s -> %s) under path filters; checking the filters on a full listing",
+                project_id, last_branch, branch,
+            )
+            last_sha = None
+            marker_needed = True
+        if dirty:
+            last_sha = None
+            marker_needed = True
         if last_sha is not None and exclude_globs and exclude_meaning_stale(exclude_globs, await self._get_exclude_meaning(project_id)):
             # Saved Exclude entries are read differently than when this project was last synced: only a walk removes what they now exclude.
             self.logger.info("Exclude Paths of project %s are read differently now; walking the whole tree", project_id)
@@ -338,6 +436,7 @@ class ReposSync:
         self._policy = PathPolicy(
             linguist=getattr(linguist_read, "rules", None) or LinguistExclusions(),
             exclude_globs=code_exclude_globs(c.sync_filters),
+            include_specs=include,
         )
         # An unknown read (a mock, or a failure) never lets a folder go: only a known answer judges them.
         rules_known = getattr(linguist_read, "state", "failed") != "failed"
@@ -346,6 +445,10 @@ class ReposSync:
             await self._clean_skipped_folders(project_id, project_path, rules_known=rules_known)
         if last_sha is None:
             self.logger.info("No code-repo checkpoint for project %s; running full sync", project_id)
+            if marker_needed and not await self._mark_applying(project_id):
+                c.note_sync_problem(f"code of project {project_path}: the sync could not be marked as started; existing records kept")
+                await self._keep_stored_code(project_id, project_path)
+                return
             outcome = await self._full_walk(project_id, project_path, walk_ref, session)
             if outcome is WalkOutcome.COMPLETE:
                 await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch, stamp=True)
@@ -409,6 +512,11 @@ class ReposSync:
             return
 
         incremental_raised = False
+        # Two commits' records sit behind one checkpoint until this ends: a failure part-way must leave the marker.
+        if (branch_changed or target.pinned) and not await self._mark_applying(project_id):
+            c.note_sync_problem(f"code of project {project_path}: the sync could not be marked as started; existing records kept")
+            await self._keep_stored_code(project_id, project_path)
+            return
         try:
             if session is not None:
                 incremental_ok = await self._sync_repo_incremental_git(session, project_id, project_path, last_sha, current_sha)
@@ -453,6 +561,57 @@ class ReposSync:
             await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch, stamp=True)
             if session is None:
                 await self._note_owed_calls(project_id)
+
+    async def _branch_head(self, project_id: int, project_path: str, default_branch: str | None) -> tuple[str, str] | None:
+        """``(branch, head commit)`` of the branch the project follows; None (stored code kept, a problem noted where it is one) when it cannot be read."""
+        c = self.c
+        chosen_branch = code_branch(c.sync_filters)
+        branch = chosen_branch or default_branch
+        if branch is None:
+            # A project whose payload carries a null default branch has no commits to read. A repository
+            # that is turned off never gets here: the project's feature check removes its code first and
+            # skips this step, and a payload with no default branch key at all is kept as stored.
+            self.logger.info("Project %s (%s) has an empty repository; no code to sync", project_id, project_path)
+            return None
+        branch_res = await c.runtime.ds_call(
+            c.data_source.get_branch, project_id=project_id, branch=branch,
+        )
+        if not branch_res.success or not branch_res.data:
+            not_found = getattr(branch_res, "status_code", None) == HttpStatusCode.NOT_FOUND.value
+            if not_found and not chosen_branch:
+                # An empty repository names a default branch that has no commits, and a rename answers the
+                # same: neither is an error, so it is a debug line, not one ERROR per run.
+                self.logger.debug(
+                    "Default branch %s of project %s (%s) not found", branch, project_id, project_path,
+                )
+            else:
+                self.logger.error(
+                    "Failed to fetch branch %s for project %s (%s): %s",
+                    branch, project_id, project_path, branch_res.error,
+                )
+            if chosen_branch and getattr(branch_res, "status_code", None) == HttpStatusCode.NOT_FOUND.value:
+                # Never fall back to the default branch: its files would replace the
+                # chosen branch's in the index without the admin asking for it.
+                c.note_sync_problem(
+                    f"code of project {project_path}: branch {chosen_branch!r} chosen in the "
+                    "connector's filters does not exist; existing records kept"
+                )
+            elif getattr(branch_res, "status_code", None) == HttpStatusCode.NOT_FOUND.value:
+                # Empty, renamed or removed since the listing named it: the code is not known to be gone.
+                await self._keep_stored_code(project_id, project_path)
+            else:
+                c.note_failed_read(f"branch {branch} of project {project_path}", branch_res)
+            return None
+
+        current_sha = _branch_head_commit_sha(branch_res.data)
+        if not current_sha:
+            self.logger.error(
+                "No commit SHA on branch %s for project %s (%s)",
+                branch, project_id, project_path,
+            )
+            await self._keep_stored_code(project_id, project_path)
+            return None
+        return branch, current_sha
 
     # ------------------------------------------------------------------
     # Git
@@ -735,6 +894,7 @@ class ReposSync:
         data: dict[str, Any] = {
             GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch,
             "exclude_meaning": EXCLUDE_MEANING_VERSION, "nonce": nonce,
+            "included": list(self._run_include), "applying": False,
         }
         if stamp:
             data |= {"idScheme": _id_scheme_stamp(commit_sha, project_path), "idSchemeEncoded": False}
@@ -899,6 +1059,8 @@ class ReposSync:
         # or their folder's id holds another record. And every old id a walked entry asked for.
         deferred: list[tuple[str | None, RecordUpdate]] = []
         claimed: set[str] = set()
+        # The listing path judged its tree before it got here (``_full_walk``); the API walk meets the tree page by page.
+        walk_tally = FilterTally(self._policy) if listing is None else None
 
         async def handle(page_trees: list[dict[str, Any]], page_blobs: list[dict[str, Any]]) -> None:
             nonlocal all_ok, folders_walked, blobs_walked
@@ -910,6 +1072,8 @@ class ReposSync:
             # A folder inside a skipped tree gets no record, and one stored earlier is removed with the rest;
             # with the rules unknown every folder stays (a failed read must not drop what it may force in).
             folders_walked += len(page_trees)
+            if walk_tally is not None and walk_tally.active:
+                walk_tally.add(str(n.get("path") or "") for n in page_blobs)
             if self._rules_known:
                 page_trees = [n for n in page_trees if self._policy.keeps_folder(str(n.get("path") or ""))]
             seen.update(str(n["webPath"]) for n in page_trees if n.get("webPath"))
@@ -990,6 +1154,12 @@ class ReposSync:
             project_id, folders_walked, blobs_walked,
             "" if all_ok else " (INCOMPLETE - checkpoint withheld)",
         )
+        # Checked before anything is removed: the unresolved-name pruning below removes records too.
+        if all_ok and walk_tally is not None and (why := walk_tally.refusal(project_path, walk_ref)) is not None:
+            self.logger.error("%s", why)
+            await self._keep_stored_code(project_id, project_path)
+            c.note_sync_problem(f"code of project {project_path}: {why}")
+            return WalkOutcome.FAILED_NOTED
         if all_ok and listing is not None and listing.unresolved:
             # A name GitLab's listing could not be matched to may have a stored record under a spelling this run does not know: those
             # records (and their folders) are kept, everything else is pruned as usual. The checkpoint stays, so the next run looks again.
@@ -2323,7 +2493,11 @@ class ReposSync:
         """Fetch commit-history timestamps for many paths (bounded concurrency, under the per-file call budget)."""
         semaphore = asyncio.Semaphore(_GITLAB_BACKFILL_CONCURRENCY)
         results: dict[str, tuple[int | None, int | None]] = {}
-        ref = self._link_ref()
+        ref = self.ref_for_reads(project_id, self._project_paths.get(project_id, "")) or None
+        if ref is None:
+            # A pinned project's dates are read at the pinned commit or not at all, never from the moving branch.
+            self.logger.warning("Commit dates of project %s not backfilled: its pin was not applied this run", project_id)
+            return {}
         budget = self.dates.budget
         spent = asyncio.Event()
 

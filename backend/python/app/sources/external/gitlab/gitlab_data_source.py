@@ -1000,6 +1000,36 @@ class GitLabDataSource:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
     # Used by:
+    #   gitlab/pins.py - PinResolver (a pinned tag)
+    def get_tag(self, project_id: int | str, tag: str) -> GitLabResponse:
+        """One tag by its exact name. ``data.commit`` is the commit the tag names (GitLab peels an annotated tag)."""
+        try:
+            return GitLabResponse(success=True, data=self._project(project_id).tags.get(tag))
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
+    #   gitlab/pins.py - PinResolver (a pinned commit)
+    def get_commit(self, project_id: int | str, sha: str) -> GitLabResponse:
+        """One commit by its full id (404 when the project's repository does not hold it)."""
+        try:
+            return GitLabResponse(success=True, data=self._project(project_id).commits.get(sha))
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
+    #   gitlab/pins.py - PinResolver (a pinned commit is an ancestor of its ref)
+    def get_merge_base(self, project_id: int | str, ref_a: str, ref_b: str) -> GitLabResponse:
+        """``GET /projects/:id/repository/merge_base``: the best common ancestor of two commits. A commit is an ancestor of
+        another exactly when it is their merge base."""
+        try:
+            return GitLabResponse(
+                success=True, data=self._project(project_id).repository_merge_base(refs=[ref_a, ref_b]),
+            )
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
     #   gitlab/filters.py - FiltersHelper._branch_filter_options
     def list_branches(
         self,

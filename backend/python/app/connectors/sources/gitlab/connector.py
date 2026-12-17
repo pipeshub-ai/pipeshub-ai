@@ -56,6 +56,8 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -96,6 +98,7 @@ from .models import GitlabLiterals
 from .projects import ProjectsSync
 from .removed_projects import RemovedProjects
 from .repos import ReposSync
+from .pins import EntryLookup
 from .runtime import RuntimeHelper, is_rate_limited
 from .scope import ScopeHelper
 from .streaming import StreamingHelper
@@ -249,6 +252,8 @@ class GitLabSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
         ))
         .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field(nested=True))
+        .add_filter_field(pinned_revisions_filter_field(nested=True))
         .add_filter_field(FilterField(
             name=IndexingFilterKey.CODE_FILES.value,
             display_name="Index Code Files",
@@ -345,6 +350,8 @@ class GitLabConnector(BaseConnector):
         self.users = UsersSync(self)
         self.projects = ProjectsSync(self)
         self.repos = ReposSync(self)
+        # Pinned revisions and Include paths name projects by path: they are looked up here when the filters are saved.
+        self.entry_lookup = EntryLookup(self)
         self.issues = IssuesSync(self)
         self.work_periods = WorkPeriodsSync(self)
         self.merge_requests = MergeRequestsSync(self)
@@ -506,6 +513,7 @@ class GitLabConnector(BaseConnector):
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "gitlab", self.connector_id, self.logger
             )
+            self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each project runs
             self._gitlab_included_group_paths = None
             # Who is linked and granted may change between runs (a re-authentication).
             self.creator_email = await self.authenticator_email()

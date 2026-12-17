@@ -155,6 +155,7 @@ from app.connectors.core.registry.code_indexing_flags import (
 )
 from app.connectors.core.registry.code_repo_entries import (
     entries_awaiting_lookup,
+    entries_nested,
     entry_problems,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
@@ -1918,7 +1919,8 @@ async def _validate_sync_filter_selections(
     # Exclude entries are checked whatever the metadata says: a connector the registry does not know cannot be the reason a
     # pattern git reads differently is stored (and stored values are never judged again).
     path_problems = (
-        exclude_path_problems(sync_values, stored_sync_values) + entry_problems(sync_values, stored_sync_values)
+        exclude_path_problems(sync_values, stored_sync_values)
+        + entry_problems(sync_values, stored_sync_values, nested=entries_nested(connector_type))
         if new_folder_rules and isinstance(sync_values, dict) else []
     )
     metadata = await connector_registry.get_connector_metadata(connector_type)
@@ -6022,7 +6024,9 @@ async def create_connector_instance(
         # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
         # has no stored value, so every entry is judged).
         if isinstance(config, dict):
-            create_problems = exclude_path_problems(_saved_sync_values(config), {}) + entry_problems(_saved_sync_values(config), {})
+            create_problems = exclude_path_problems(_saved_sync_values(config), {}) + entry_problems(
+                _saved_sync_values(config), {}, nested=entries_nested(connector_type),
+            )
             if create_problems:
                 raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=create_problems[0])
             if entries_awaiting_lookup(_saved_sync_values(config)):

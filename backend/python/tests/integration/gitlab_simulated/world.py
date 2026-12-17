@@ -234,6 +234,9 @@ class World:
         self.check_offset_ms = 0           # the deletion check's wall clock runs this far ahead (sync_confirmed)
         self.scope: int | None = None  # the selected project id
         self.branch: str | None = None  # the branch filter; None = the project's default branch
+        self.pin: str | None = None  # the pinned revision (a tag name or a commit id); None = follow the branch
+        self.include: list[str] = []  # the include specs of the scoped project
+        self.exclude: list[str] = []  # the Exclude Paths entries
         self.synced_once = False
         self.pending_full_sync = False
         self.absent_reads: list[str] = []
@@ -365,6 +368,7 @@ class World:
             self.pending_full_sync = True
         self.scope = project.id
         self.branch = None
+        self.pin, self.include, self.exclude = None, [], []
         self.config.clear()
         # The product's default per-request timeout; a busy test machine needs all of it.
         auth: dict[str, Any] = {"authType": "API_TOKEN", "token": token.value, "instanceUrl": self.gl.base_url,
@@ -393,6 +397,33 @@ class World:
         else:
             values["branch"] = {"operator": "in", "type": "select", "value": [name]}
         self.branch = name
+
+    def set_pin(self, project: Project, revision: str | None, *, ref: str | None = None) -> None:
+        """The admin pins the project to a tag or commit (None clears it), written as the save route stores it (``path#id@revision``).
+        A pin alone asks for no full sync (``sync_filters_changed_beyond_branch``): the next sync syncs the difference."""
+        values = self.config["filters"]["sync"]["values"]
+        if revision is None:
+            values.pop("pinned_revisions", None)
+        else:
+            entry = f"{project.path_with_namespace}#{project.id}@{revision}" + (f"~{ref}" if ref else "")
+            values["pinned_revisions"] = {"operator": "in", "type": "list", "value": [entry]}
+        self.pin = revision
+
+    def set_include(self, project: Project, *specs: str) -> None:
+        """The admin lists the paths to sync (none clears them). A change of the include list is a full resync."""
+        values = self.config["filters"]["sync"]["values"]
+        if specs:
+            values["include_paths"] = {"operator": "in", "type": "list",
+                                       "value": [f"{project.path_with_namespace}#{project.id}:{spec}" for spec in specs]}
+        else:
+            values.pop("include_paths", None)
+        self.include = list(specs)
+        if self.synced_once:
+            self.pending_full_sync = True
+
+    def set_exclude(self, *globs: str) -> None:
+        self.set_sync_filter("exclude_paths", list(globs))
+        self.exclude = list(globs)
 
     def select(self, project: Project, path: str | None = None) -> None:
         """The admin picks a different repository: the next sync is a full one."""
@@ -581,8 +612,17 @@ class World:
         return p if p and not p.deleted else None
 
     def code_tree(self, p: Project) -> dict[str, bytes]:
-        """The files GitLab has on the synced branch: the chosen one, else the default."""
-        return p.tree(self.branch)
+        """The files GitLab has at what is synced (the pinned revision, else the chosen branch, else the default) that the
+        Include and Exclude entries keep."""
+        if self.pin is not None:
+            sha = p.tags.get(self.pin, self.pin)
+            tree = dict(p.commits[sha].tree) if sha in p.commits else {}
+        else:
+            tree = p.tree(self.branch)
+        if self.include or self.exclude:
+            policy = PathPolicy(include_specs=tuple(self.include), exclude_globs=tuple(self.exclude))
+            tree = {path: data for path, data in tree.items() if policy.keeps_file(path)}
+        return tree
 
     def _items(self, p: Project) -> list[Any]:
         return [*p.issues.values(), *p.mrs.values()]
@@ -664,7 +704,7 @@ class World:
             for m in p.mrs.values():
                 if not m.deleted and self.gl.can_read_mr(token_user, m) and str(m.id) not in docs:
                     out.missing.append(f"mr !{m.iid} {m.title}")
-            policy = PathPolicy()
+            policy = PathPolicy(include_specs=tuple(self.include), exclude_globs=tuple(self.exclude))
             for path in self.code_tree(p) if self.gl.can_read_code(token_user, p) else ():
                 name = path.rsplit("/", 1)[-1]
                 if name.startswith(".") or not policy.keeps_file(path, name):
