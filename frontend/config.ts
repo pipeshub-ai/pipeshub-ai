@@ -143,6 +143,8 @@ export type { ModelUnavailableReasons } from '@/app/(main)/chat/utils/model-unav
 export { ModelSelectorExtraOptions } from '@/app/(main)/chat/components/chat-panel/expansion-panels/model-selector/model-selector-extra-options';
 export { aiModelFormOptions } from '@/app/(main)/workspace/ai-models/ai-model-form-options';
 export { PickedModelExtraFields } from '@/app/(main)/workspace/ai-models/components/picked-model-extra-fields';
+// Fields an edition adds to the add-model form and its requests (OSS: none)
+export { AddModelFormExtras } from '@/app/(main)/workspace/ai-models/components/add-model-form-extras';
 // What the chat's "Clone not available" card offers an org admin (OSS: the card's own line)
 export { CloneUnavailableAdminAction } from '@/app/(main)/chat/components/message-area/clone-unavailable-admin-action';
 export type { CloneUnavailableAdminActionProps } from '@/app/(main)/chat/components/message-area/clone-unavailable-admin-action';
