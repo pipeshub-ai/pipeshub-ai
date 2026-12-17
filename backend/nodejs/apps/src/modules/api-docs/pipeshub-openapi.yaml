@@ -14206,7 +14206,6 @@ components:
             Record ids (UUIDs) to limit this turn to, with everything under
             them. The same as listing them in `filters.records`; both lists
             are merged.
-          example: ["9c65ca7d-feef-4612-910c-d8acf2e9fcc6"]
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
