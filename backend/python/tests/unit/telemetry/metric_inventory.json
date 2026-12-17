@@ -1064,6 +1064,12 @@
   ],
   "type": "counter"
  },
+ "pipeshub_paid_cache_storage_calls_failed": {
+  "labels": [
+   "reason"
+  ],
+  "type": "counter"
+ },
  "pipeshub_paid_orphan_check": {
   "labels": [
    "source",
