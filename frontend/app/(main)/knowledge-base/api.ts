@@ -30,9 +30,11 @@ import type { ReindexStage } from '../workspace/connectors/types';
 const BASE_URL = '/api/v1/knowledgeBase';
 
 /** A 422 (view too large to list) and a 503 (busy, retried by the page) are explained in the All Records table, not in a toast. */
-function quietListingRefusals(cursor: string | null | undefined) {
+function quietListingRefusals(cursor: string | null | undefined, quietBadRequest = false) {
   const quietCursor = quietRejectedCursor(cursor);
-  return (error: ProcessedError) => error.statusCode === 422 || error.statusCode === 503 || quietCursor(error);
+  // A listing narrowed by an edition's extra parameters explains its refusals itself, so its 400 is quiet too.
+  return (error: ProcessedError) =>
+    error.statusCode === 422 || error.statusCode === 503 || (quietBadRequest && error.statusCode === 400) || quietCursor(error);
 }
 
 /** How often a listing answered 503 (the database briefly unavailable or busy) is asked again before the failure is shown. */
@@ -198,7 +200,7 @@ export const KnowledgeHubApi = {
     nodeType: NodeType,
     nodeId: string,
     params?: Partial<KnowledgeHubQueryParams>,
-    options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; signal?: AbortSignal }
+    options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; quietBadRequest?: boolean; signal?: AbortSignal }
   ) {
     const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
@@ -212,7 +214,7 @@ export const KnowledgeHubApi = {
         signal: options?.signal,
         suppressErrorToast:
           options?.suppressErrorToast ||
-          (options?.quietRefusals ? quietListingRefusals : quietRejectedCursor)(params?.cursor),
+          options?.quietRefusals ? quietListingRefusals(params?.cursor, options.quietBadRequest) : quietRejectedCursor(params?.cursor),
       },
       // The All Records table counts a 503 down on screen and asks again itself.
       options?.quietRefusals ? 0 : BUSY_RETRIES
@@ -424,7 +426,7 @@ export const KnowledgeHubApi = {
    */
   async getAllRootItems(
     params?: Partial<KnowledgeHubQueryParams>,
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; quietBadRequest?: boolean }
   ) {
     const { data } = await apiClient.get<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
@@ -436,7 +438,7 @@ export const KnowledgeHubApi = {
           ...params,
         },
         signal: options?.signal,
-        suppressErrorToast: quietListingRefusals(params?.cursor),
+        suppressErrorToast: quietListingRefusals(params?.cursor, options?.quietBadRequest),
       }
     );
     return data;

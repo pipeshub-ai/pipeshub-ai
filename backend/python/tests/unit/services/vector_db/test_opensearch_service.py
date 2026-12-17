@@ -981,7 +981,7 @@ class TestQueryNearestPoints:
         assert len(results) == 1
         assert len(results[0]) == 1
         assert results[0][0].id == "doc-1"
-        assert results[0][0].score == 0.95
+        assert results[0][0].score == pytest.approx(2 / 61)    # first on both legs: RRF with the constant 60
         assert results[0][0].payload["page_content"] == "hello"
 
     @pytest.mark.asyncio
@@ -1396,6 +1396,7 @@ def _make_os_service():
     client.indices.create = AsyncMock()
     client.indices.refresh = AsyncMock()
     client.search = AsyncMock(return_value={"hits": {"hits": []}})
+    client.indices.get_mapping = AsyncMock(return_value={})
     client.delete_by_query = AsyncMock()
     client.update_by_query = AsyncMock()
     svc.client = client
@@ -1423,8 +1424,9 @@ class TestOpenSearchPipelineGating:
         )
 
     @pytest.mark.asyncio
-    async def test_hybrid_query_uses_search_pipeline(self):
-        """Dense + text_query request must pass search_pipeline to client.search."""
+    async def test_hybrid_query_searches_each_leg_and_fuses_them_here(self) -> None:
+        """Dense + text_query: one search per leg, none through the RRF pipeline (it ranks a tie inside a leg by where the index holds
+        the points, which moves the fused scores)."""
         from app.services.vector_db.models import HybridSearchRequest, FilterExpression
         svc = _make_os_service()
 
@@ -1436,9 +1438,10 @@ class TestOpenSearchPipelineGating:
         )
         await svc.query_nearest_points("records", [req])
 
-        call_kwargs = svc.client.search.call_args.kwargs
-        params = call_kwargs.get("params", {})
-        assert "search_pipeline" in params, "Hybrid query must use search_pipeline"
+        calls = svc.client.search.call_args_list
+        assert len(calls) == 2
+        assert all("search_pipeline" not in (c.kwargs.get("params") or {}) for c in calls)
+        assert sorted("knn" in c.kwargs["body"]["query"] for c in calls) == [False, True]
 
 
 class TestOpenSearchAuthSeam:

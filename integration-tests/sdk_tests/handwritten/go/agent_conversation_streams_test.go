@@ -26,17 +26,21 @@ func TestHandwritten_AgentConversationStreams(t *testing.T) {
 
 	chat, err := s.Agents.StreamAgentConversation(ctx, agentKey, components.AgentStreamCreateConversationRequest{
 		Query:    "Reply with the single word OK.",
-		ChatMode: components.AgentStreamCreateConversationRequestChatModeQuick,
-	}, nil)
+		ChatMode: components.AgentStreamCreateConversationRequestChatModeQuick.ToPointer(),
+	}, nil, nil)
 	require.NoError(t, err)
 	events := readAll(t, chat.AgentStreamSSEEvent)
 	requireFinishedRun(t, events)
 	conversationID := createdConversationID(t, events)
 
-	followUp, err := s.Agents.StreamAgentConversationMessage(ctx, agentKey, conversationID, components.AgentAddMessageStreamRequest{
-		Query:    "Reply with the single word YES.",
-		ChatMode: components.AgentAddMessageStreamRequestChatModeQuick,
-	}, nil)
+	followUp, err := s.Agents.StreamAgentConversationMessage(ctx, operations.StreamAgentConversationMessageRequest{
+		AgentKey:       agentKey,
+		ConversationID: conversationID,
+		Body: components.AgentAddMessageStreamRequest{
+			Query:    "Reply with the single word YES.",
+			ChatMode: components.AgentAddMessageStreamRequestChatModeQuick.ToPointer(),
+		},
+	})
 	require.NoError(t, err)
 	requireFinishedRun(t, readAll(t, followUp.AgentMessageStreamSSEEvent))
 

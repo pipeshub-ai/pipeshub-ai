@@ -28,6 +28,8 @@ const ADDED_SINCE_MAIN: Record<string, string> = {
   // A coding engine's fix written as a .patch/.diff artifact: stored as text instead of refused.
   diff: 'text/plain',
   patch: 'text/plain',
+  // A signed envelope: uploaded as it is, indexed as the file it holds.
+  p7m: 'application/pkcs7-mime',
 }
 
 // Extensions stored under another mime since the fixture: a new .log upload is read as capped

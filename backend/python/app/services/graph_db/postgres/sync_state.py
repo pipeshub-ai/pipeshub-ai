@@ -190,9 +190,11 @@ class SyncStateMixin(PgBase):
         except Exception:
             raise
 
-    async def _promote_queued_copies(self, updates: list[dict], transaction: str | None) -> int:
+    async def _promote_queued_copies(self, updates: list[dict], transaction: str | None,
+                                     promoted_ids: list[str] | None = None) -> int:
         """Write each copy's new status only while it is still QUEUED and holds no Force reindex request, in the statement that
-        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written."""
+        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written;
+        ``promoted_ids``, when given, gets their ids."""
         org = current_org_id()
         items = [{"id": u["id"], "doc": {f: v for f, v in u.items() if f != "id"}} for u in updates]
         for it in items:
@@ -203,14 +205,18 @@ class SyncStateMixin(PgBase):
             FROM jsonb_to_recordset($2::jsonb) AS x(id text, doc jsonb)
             WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = x.id AND n.doc->>'indexingStatus' = 'QUEUED' AND n.doc->>'refreshIntentId' IS NULL
             RETURNING n.id""", org, _j(items)), transaction, write=True)
-        return len(rows or [])
+        written = rows or []
+        if promoted_ids is not None:
+            promoted_ids.extend(r["id"] for r in written)
+        return len(written)
 
     async def update_queued_duplicates_status(self, record_id: str, new_indexing_status: str, virtual_record_id: str | None = None,
-                                              transaction: str | None = None, reason: str | None = None, *, entities_owed: bool = False) -> int:
+                                              transaction: str | None = None, reason: str | None = None, *, entities_owed: bool = False,
+                                              promoted_ids: list[str] | None = None) -> int:
         """Give the QUEUED live records of the same org with the reference record's md5 (and size, when it has one) its new status. One statement
         writes the status, the vrid and ``copy_enrichment_fields`` (the owed markers and due times) of every promoted copy, so a copy never holds
         COMPLETED without the markers of the enrichment it still owes. The count updated; -1 on a failure; 0 when the reference record has no md5
-        or org."""
+        or org. ``promoted_ids``, when given, gets the ids of the records updated."""
         org = current_org_id()
         try:
             ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2"
@@ -248,7 +254,7 @@ class SyncStateMixin(PgBase):
                                                                  DUPLICATE_RECONCILE_DUE_AT_FIELD: now + DUPLICATE_RECONCILE_GRACE_MS}], "records", transaction)
                 if not bookkeeping_ok:
                     return -1
-            return await self._promote_queued_copies(updates, transaction)
+            return await self._promote_queued_copies(updates, transaction, promoted_ids)
         except SchemaValidationError:
             raise
         except Exception as e:
