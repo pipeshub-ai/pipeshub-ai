@@ -3601,7 +3601,7 @@ class RecordEventHandler(BaseEventService):
                 reason = (
                     file_too_large_to_read(decision.limited_as)
                     if decision.refusal == "too_large"
-                    else unsupported_file_type(decision.judged_extension)
+                    else unsupported_file_type(decision.judged_extension, envelope=decision.envelope)
                 )
                 await self.__update_document_status(
                     record_id=record_id,
