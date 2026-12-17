@@ -26504,6 +26504,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             """
         else:
             # Without a total only the page is read: a row of it the check refuses is dropped and the page read again (the caller's loop).
+            # The sorted rows are collected and cut as a list, as the counted page does, never ended by `LIMIT`: the planner turns ORDER BY + LIMIT
+            # into a Top operator, which on a connector of tens of thousands of rows runs past the per-query memory cap (a sort holds a small fraction of it).
             sort = self._kh_v2_sort_cypher(
                 sort_field, sort_dir, carry=probe_carry, where=keyset, reverse=direction == "prev",
                 lowered=state,
@@ -26511,8 +26513,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             tail = f"""
         {filter_clause}
         {sort}
-        LIMIT $kh_limit
-        WITH collect({{id: node.id, sortKey: sortKey, nullRank: nullRank{probe_field}}}) AS page
+        WITH collect({{id: node.id, sortKey: sortKey, nullRank: nullRank{probe_field}}}) AS rows
+        WITH rows[0..$kh_limit] AS page
         WITH page, null AS total, null AS nRecord, null AS nFolder, null AS nGroup, {probes_of.format("page")} AS khProbes
             """
         enrich = f"""
