@@ -711,6 +711,7 @@ eval "$(extract_fn opt_in_profiles "$INNER_INSTALLER")"
 _saved_env_val() { :; }
 eval "$(extract_fn _unquote "$INNER_INSTALLER")"
 eval "$(extract_fn env_assignments "$INNER_INSTALLER")"
+eval "$(extract_fn env_copy_left "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
 eval "$(extract_fn env_file_set "$INNER_INSTALLER")"
 
@@ -806,6 +807,40 @@ echo "== In-tree installer: a save put back after a failed write leaves the engi
   check "the app is restarted after the failed save" "$(cat "$LOG")" "compose up -d --no-deps pipeshub-ai"
   check_exact "with engines off in .env" "$(grep -E '^(HARNESS_ENGINE_RUNS|PIPESHUB_ENGINES)=' "$ENV_FILE" | tr '\n' ' ')" "HARNESS_ENGINE_RUNS=false PIPESHUB_ENGINES=off "
   check_exact "and no copy is left" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+  # The write and its put-back both fail: .env is partial and the copy is the only whole file. The recovery neither
+  # saves (which would copy the partial .env over it) nor restarts the app on the partial .env; it says what to do.
+  printf '%s\n' 'SANDBOX_MODE=broker' 'HARNESS_ENGINE_RUNS=true' 'SECRET_KEY=s3cr3t' >"$ENV_FILE"; chmod 644 "$ENV_FILE"
+  cp "$ENV_FILE" "$TMP_ROOT/env_recover_before"; : >"$LOG"
+  out="$(
+    info() { :; }; warn() { :; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }
+    engines_compose() { echo "compose $*" >>"$LOG"; }
+    cat() { printf 'PARTIAL'; return 1; }
+    trap engines_recover_after_move EXIT
+    persist_env_var SANDBOX_MODE broker
+  )"; rc=$?
+  check_exact "a put-back that fails ends the run non-zero" "$([[ "$rc" != 0 ]] && echo failed)" "failed"
+  check_exact "the copy keeps the whole .env" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
+  check_exact "and stays private" "$(stat -c %a "$ENV_FILE.pipeshub-previous" 2>/dev/null)" "600"
+  check_exact "the recovery writes nothing to .env" "$(command cat "$ENV_FILE")" "PARTIAL"
+  check_exact "and starts nothing" "$(command cat "$LOG")" ""
+  check "it says to compare the two files" "$out" "Compare the two files"
+  check "and how to go on" "$out" "--disable-engines"
+  check_exact "never with a value" "$(grep -c 's3cr3t' <<<"$out")" "0"
+  # A copy that cannot be made inside the recovery's save must not take the existing copy with it.
+  : >"$LOG"
+  (
+    info() { :; }; warn() { :; }; error() { :; }; die() { exit 1; }
+    engines_compose() { echo "compose $*" >>"$LOG"; }
+    cp() { return 1; }
+    trap engines_recover_after_move EXIT
+    exit 1
+  ) >/dev/null 2>&1
+  check_exact "a failing copy in the recovery keeps the existing copy" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
+  check_exact "and starts nothing" "$(command cat "$LOG")" ""
+  out="$(die() { echo "DIE $*"; exit 1; }; cp() { return 1; }; persist_env_var SANDBOX_MODE broker)"; rc=$?
+  check_exact "a save with a copy present stops" "$rc" "1"
+  check "before touching it, saying what to do" "$out" "Compare the two files"
+  check_exact "and the copy is kept" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
 )
 
 echo "== In-tree installer: a copy left by a save that could not be put back stops the run before .env is read =="

@@ -124,10 +124,15 @@ INVOKED_DIR="$(pwd)"
 cd "$SCRIPT_DIR" || exit 1
 ENV_FILE="${SCRIPT_DIR}/.env"
 # A save of .env that failed and could not be put back leaves its copy (persist_env_var): either file may be the whole
-# one, so nothing reads or writes .env until a person has settled it.
-if [[ -e "${ENV_FILE}.pipeshub-previous" || -L "${ENV_FILE}.pipeshub-previous" ]]; then
-  die "${ENV_FILE}.pipeshub-previous is left from a save of ${ENV_FILE} that could not be finished. Compare the two files, keep the whole one as ${ENV_FILE}, delete ${ENV_FILE}.pipeshub-previous, then run again."
-fi
+# one, so nothing reads or writes .env until a person has settled it. Prints what to do and succeeds when the copy is
+# there. args: [what to run afterwards]
+env_copy_left() {
+  local copy="${ENV_FILE}.pipeshub-previous"
+  [[ -e "$copy" || -L "$copy" ]] || return 1
+  printf '%s is left from a save of %s that could not be finished. Compare the two files, keep the whole one as %s, delete %s, then %s.' \
+    "$copy" "$ENV_FILE" "$ENV_FILE" "$copy" "${1:-run again}"
+}
+if _copy_steps="$(env_copy_left)"; then die "$_copy_steps"; fi
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
@@ -1297,8 +1302,10 @@ derive_compose_profiles() {
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
 # without sed/awk so it works identically on macOS and Linux.
 persist_env_var() {
-  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last bak="${ENV_FILE}.pipeshub-previous"
+  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last bak="${ENV_FILE}.pipeshub-previous" steps
   local -a ends=()
+  # A copy left by a save that could not be put back may be the only whole .env (an EXIT trap saving after it): kept.
+  if steps="$(env_copy_left)"; then die "$steps"; fi
   [[ -f "$ENV_FILE" ]] || return 0
   # A line inside a quoted value is that value's text (env_assignments), whatever it looks like: never replaced. A
   # replaced assignment goes whole, with the later lines of its value. Checked before anything is written.
@@ -2140,9 +2147,14 @@ engines_env_differs() { # args: service key value
 # fails) restarts the app the way .env now says, with coding engines explicitly off, so an app still running as
 # SANDBOX_MODE=docker does not lose code execution. A successful run clears the trap first.
 engines_recover_after_move() {
-  local status=$?
+  local status=$? steps
   trap - EXIT
   (( status == 0 )) && exit 0
+  # After a save that could not be put back, .env may be partial: neither saved over the copy nor started from.
+  if steps="$(env_copy_left "run ./install.sh --upgrade (or --disable-engines) again")"; then
+    error "$steps"
+    exit "$status"
+  fi
   warn "Code execution has moved to the sandbox broker (SANDBOX_MODE=broker in ${ENV_FILE}); restarting the app that way, with coding engines off..."
   # Written and exported: Compose prefers an exported value to .env, and .env may not name the key yet.
   engines_set_env HARNESS_ENGINE_RUNS false
