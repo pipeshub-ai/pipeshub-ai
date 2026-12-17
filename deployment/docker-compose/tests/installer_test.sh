@@ -1253,6 +1253,36 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     check_exact "the rewritten .env sources to the exported repository (${saved})" \
       "$(env -i bash -c 'set -a; . "$1"; printf %s "${PIPESHUB_IMAGE:-}"' _ "$work/.env" 2>/dev/null)" "registry.internal:5000/old/app"
   done
+  # A line inside a quoted value is no assignment to `. .env`, Compose or env_assignments: never the repository.
+  for mode in --reconfigure --upgrade; do
+    printf '%s\n' "${exported[@]}" 'HAND_NOTE="first line' 'PIPESHUB_IMAGE=decoy.example/app' 'last line"' >"$work/.env"
+    : >"$work/docker.log"
+    args=(--upgrade --print-env-only); [[ "$mode" == --reconfigure ]] && args=(--reconfigure --yes --print-env-only)
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "${args[@]}" </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "$mode over a decoy line in a quoted value exits 0" "$rc" "0"
+    check "$mode checks the saved repository, not the decoy" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:"
+    check_exact "$mode never checks the decoy" "$(grep -c 'decoy.example' "$work/docker.log")" "0"
+    check_exact "after $mode .env sources to the saved repository" \
+      "$(env -i bash -c 'set -a; . "$1"; printf %s "${PIPESHUB_IMAGE:-}"' _ "$work/.env" 2>/dev/null)" "registry.internal:5000/old/app"
+  done
+  # A repository built from another .env value is checked as `. .env` and Compose expand it.
+  printf '%s\n' "${exported[@]:0:7}" "REGISTRY=registry.internal:5000" 'export PIPESHUB_IMAGE=${REGISTRY}/old/app' >"$work/.env"
+  : >"$work/docker.log"
+  (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade over a repository built from \${REGISTRY} exits 0" "$rc" "0"
+  check "--upgrade checks the expanded repository" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:0.6.0-slim "
+  check_exact "--upgrade never checks the unexpanded name" "$(grep -cF '${REGISTRY}' "$work/docker.log")" "0"
+  # --reconfigure cannot write that line back so that it means the same: it stops, pulling nothing, with .env as it was.
+  cp "$work/.env" "$work/env.before"
+  : >"$work/docker.log"
+  (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--reconfigure over a repository built from \${REGISTRY} is refused" "$rc" "1"
+  check "and names the key" "$(cat "$work/out.txt")" "PIPESHUB_IMAGE cannot be written to"
+  check_exact "and pulls or starts nothing" "$(grep -cE ' (pull|up) ' "$work/docker.log")" "0"
+  check_exact "and leaves .env as it was" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" "same"
   # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
   (
     for fn in env_file_set persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
@@ -1346,7 +1376,7 @@ check "and PIPESHUB_IMAGE replaces the default" "$inner" 'APP_IMAGE_REPO="${PIPE
 check "compose app image follows PIPESHUB_IMAGE" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}'
 check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
 check "image and overrides are saved in .env" "$inner" 'printf '"'"'PIPESHUB_COMPOSE_OVERRIDES=%s\n'"'"' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$ENV_FILE"'
-check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$({ [[ -f "$ENV_FILE" ]] && sed -nE '"'"'s/^(export[[:space:]]+)?PIPESHUB_IMAGE=//p'"'"' "$ENV_FILE" | tail -1; } || true)")}"'
+check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"'
 check "an extra env file may not repeat an installer key" "$inner" 'which the installer already writes'
 if grep -Eq -- 'docker compose .*-f "\$COMPOSE_FILE"|^ *-f "\$COMPOSE_FILE" \\$' "$INNER_INSTALLER"; then
   fail "every compose call passes the override files too"
