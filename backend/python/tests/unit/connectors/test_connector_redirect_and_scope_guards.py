@@ -101,7 +101,7 @@ def _is_redirector(value: object) -> bool:
 
 @pytest.fixture
 def servers(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Servers]:
-    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
     # The modelled public host: its name answers 127.0.0.1, and only its own verdict is "public".
     monkeypatch.setattr(
@@ -677,6 +677,19 @@ class TestAzureTeamBehindProxy:
             assert proxy.reached, "the team client never got through its proxy"
         finally:
             proxy.close()
+
+    async def test_a_direct_hop_to_the_proxy_host_is_checked(
+        self, servers: _Servers, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """NO_PROXY sends a request for the proxy's own host directly; the resolver trusts that host,
+        so the hop check must still refuse it when it answers a blocked address."""
+        monkeypatch.setenv("HTTP_PROXY", "http://proxy.test:3128")
+        monkeypatch.setenv("NO_PROXY", "proxy.test")
+        monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
+        _answer(monkeypatch, "proxy.test", "127.0.0.1")
+        with pytest.raises(web_guard.UnsafeAddressError):
+            await self._get(False, f"http://proxy.test:{servers.marker_port}/latest/meta-data/iam")
+        assert servers.marker_hits == []
 
 
 class TestMinIOTeamBehindProxy:

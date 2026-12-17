@@ -46,6 +46,7 @@ from app.utils.url_fetcher import (
 )
 from app.utils.web_fetch_proxy import (
     WebFetchProxy,
+    env_proxy_hosts,
     proxy_ca_file,
     proxy_hosts,
     web_fetch_proxy,
@@ -268,10 +269,12 @@ async def _check_proxied_hop(
 ) -> aiohttp.ClientResponse:
     """A request sent through HTTP(S)_PROXY names its host to the proxy, so the session's resolver
     never sees it: check that host here, by the endpoint's own rule, on every hop, redirects included.
+    A hop sent directly to a proxy host (``NO_PROXY``) is checked too: the resolver trusts that host.
 
     shortcut: the proxy looks the name up again (not pinned), as ``check_url_allowed`` says.
     """
-    if request.proxy is not None:
+    host = (request.url.host or "").lower().removesuffix(".")
+    if request.proxy is not None or host in env_proxy_hosts():
         try:
             await asyncio.to_thread(check_url_allowed, str(request.url), allow_private=False if public_only else None)
         except AddressNotAllowedError as e:
