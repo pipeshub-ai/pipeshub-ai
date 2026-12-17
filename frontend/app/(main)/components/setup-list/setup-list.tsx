@@ -66,9 +66,14 @@ export function SetupList() {
   const complete = doneCount === steps.length;
   if (complete && hidden) return null;
   const next = steps.find((s) => !s.done);
-  const go = (step: SetupStepSpec & { done: boolean }) => {
+  const go = (step: SetupStepSpec & { done: boolean; locked?: boolean }) => {
     endSpotlight();
     if (step.id === 'storage' && step.done) return;
+    // Nothing to open: the card says who can do it.
+    if (step.locked) {
+      if (!step.done) useSetupRequiredStore.getState().show(['embedding'], undefined, ['embedding']);
+      return;
+    }
     if (step.panel === 'invite') useUsersStore.getState().openInvitePanel();
     if (step.panel) useSetupRequiredStore.getState().openPanel(step.panel);
     else if (step.route) router.push(step.route);

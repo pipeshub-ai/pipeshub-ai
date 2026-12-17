@@ -19,10 +19,15 @@ vi.mock('@/lib/store/user-store', () => ({
 import { readSetupDone } from '../setup-status';
 import { SetupList } from '../setup-list';
 
-type Server = { llm?: unknown[]; embedding?: unknown[]; storage?: string | 400; unconfirmed?: boolean; smtp?: boolean; apps?: number; users?: number };
+type Server = { llm?: unknown[]; embedding?: unknown[]; storage?: string | 400; unconfirmed?: boolean; smtp?: boolean; apps?: number; users?: number; lockedEmbedding?: boolean };
 function serve(s: Server) {
   get.mockImplementation(async (url: string) => {
-    if (url.endsWith('/ai-models')) return { data: { models: { llm: s.llm ?? [], embedding: s.embedding ?? [] } } };
+    if (url.endsWith('/ai-models')) return {
+      data: {
+        models: { llm: s.llm ?? [], embedding: s.embedding ?? [] },
+        ...(s.lockedEmbedding !== undefined && { lockedModels: { embedding: { configured: s.lockedEmbedding } } }),
+      },
+    };
     if (url.endsWith('/storageConfig')) {
       if (s.storage === 400) throw { type: 'VALIDATION_ERROR', message: 'no storage', statusCode: 400 };
       return { data: { storageType: s.storage, confirmPending: s.unconfirmed } };
@@ -128,5 +133,22 @@ describe('SetupList', () => {
     renderList();
     fireEvent.click(await screen.findByRole('button', { name: 'Let’s start' }));
     expect(useSetupRequiredStore.getState().panel).toBeTruthy();
+  });
+});
+
+describe('an embedding model set by someone else', () => {
+  it('counts as done from what the server says, not from the caller\'s own list', async () => {
+    serve({ lockedEmbedding: true });
+    expect(await readSetupDone()).toMatchObject({ embeddings: true, locked: ['embeddings'] });
+    serve({ embedding: [{}], lockedEmbedding: false });
+    expect((await readSetupDone()).embeddings).toBe(false);
+  });
+
+  it('shows the card that says who can, instead of a setup panel', async () => {
+    useSetupRequiredStore.setState({ missing: [], locked: [], panel: null });
+    serve({ llm: [{}], lockedEmbedding: false });
+    renderList();
+    fireEvent.click(await screen.findByRole('button', { name: /embedding/i }));
+    expect(useSetupRequiredStore.getState()).toMatchObject({ missing: ['embedding'], locked: ['embedding'], panel: null });
   });
 });

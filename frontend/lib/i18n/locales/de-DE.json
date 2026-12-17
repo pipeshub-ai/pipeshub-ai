@@ -11854,7 +11854,9 @@
     "embedding": {
       "title": "Bestätigen Sie das Embedding-Modell, um fortzufahren",
       "body": "Es macht Ihre Dateien durchsuchbar. Das integrierte Modell braucht keinen Schlüssel und lässt sich nach der Indexierung nur schwer ändern.",
-      "action": "Embeddings prüfen"
+      "action": "Embeddings prüfen",
+      "lockedTitle": "Embedding-Modell ist nicht eingerichtet",
+      "lockedBody": "Es wird einmal für die gesamte Installation festgelegt. Bitten Sie den Administrator der Installation, eines hinzuzufügen."
     },
     "storage": {
       "title": "Wählen Sie einen Dateispeicher, um fortzufahren",

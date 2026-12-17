@@ -2,10 +2,13 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import * as orgRepo from '../../../../src/libs/repositories/org';
+import * as userAdmin from '../../../../src/modules/user_management/services/user-admin.service';
 import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error';
 import {
   requireConfirmedStorage,
   requireConfirmedStorageIn,
+  setupRequired,
+  useSetupLockedReader,
 } from '../../../../src/modules/configuration_manager/utils/require-confirmed-storage';
 
 const BARE = JSON.stringify({ storageType: 'local' });
@@ -68,5 +71,48 @@ describe('requireConfirmedStorageIn', () => {
       next,
     );
     expect(next.calledOnceWithExactly()).to.equal(true);
+  });
+});
+
+describe('setupRequired', () => {
+  const req = { user: { userId: 'u1', orgId: 'o1' } };
+  const admin = () => sinon.stub(userAdmin, 'isUserOrgAdmin').resolves(true);
+
+  afterEach(() => {
+    useSetupLockedReader(async () => []);
+    sinon.restore();
+  });
+
+  it('names nothing as locked unless the build says so', async () => {
+    admin();
+    const error = await setupRequired(req, ['embedding']);
+    expect(error.publicDetails).to.deep.equal({ missing: ['embedding'], canFix: true });
+  });
+
+  it('does not tell an admin they can fix what is locked for them', async () => {
+    admin();
+    useSetupLockedReader(async () => ['embedding']);
+    const error = await setupRequired(req, ['embedding']);
+    expect(error.publicDetails).to.deep.equal({ missing: ['embedding'], locked: ['embedding'] });
+  });
+
+  it('keeps canFix when something else missing is theirs to set', async () => {
+    admin();
+    useSetupLockedReader(async () => ['embedding', 'smtp']);
+    const error = await setupRequired(req, ['embedding', 'storage']);
+    expect(error.publicDetails).to.deep.equal({
+      missing: ['embedding', 'storage'],
+      canFix: true,
+      locked: ['embedding'],
+    });
+  });
+
+  it('still refuses when what is locked cannot be read', async () => {
+    admin();
+    useSetupLockedReader(async () => {
+      throw new Error('store down');
+    });
+    const error = await setupRequired(req, ['embedding']);
+    expect(error.publicDetails).to.deep.equal({ missing: ['embedding'], canFix: true });
   });
 });

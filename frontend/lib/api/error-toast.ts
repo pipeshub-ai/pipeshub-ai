@@ -9,6 +9,7 @@ import {
   markApiErrorToast,
   markErrorToasted,
 } from './error-description';
+import { missingSetupOf } from './setup-required';
 
 export { asSentence };
 
@@ -97,7 +98,8 @@ export function showErrorToast(error: ProcessedError): void {
  * Returns the id of the toast that shows the failure, if one does.
  */
 export function toastApiFailure(error: unknown, title: string, fallback?: string): string | undefined {
-  if (isUntoldFailure(error)) return undefined;
+  // The setup card already says what is wrong.
+  if (isUntoldFailure(error) || missingSetupOf(error)) return undefined;
   const shownId = errorToastIdOf(error);
   if (shownId && isToastActive(shownId)) {
     toast.update(shownId, { title });

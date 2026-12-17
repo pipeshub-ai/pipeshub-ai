@@ -12064,7 +12064,9 @@
     "embedding": {
       "title": "Confirma el modelo de embeddings para continuar",
       "body": "Hace que tus archivos se puedan buscar. El modelo integrado no necesita clave y es difícil de cambiar una vez indexados los archivos.",
-      "action": "Revisar embeddings"
+      "action": "Revisar embeddings",
+      "lockedTitle": "El modelo de embeddings no está configurado",
+      "lockedBody": "Se configura una sola vez para toda la instalación. Pide al administrador de la instalación que añada uno."
     },
     "storage": {
       "title": "Elige el almacenamiento de archivos para continuar",

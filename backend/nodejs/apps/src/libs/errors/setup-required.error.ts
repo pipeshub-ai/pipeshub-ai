@@ -17,13 +17,24 @@ const MESSAGES: Record<SetupKind, string> = {
 
 /** The action needs settings an admin has not saved yet; the client shows its setup card for `missing`. */
 export class SetupRequiredError extends DomainHttpError {
-  /** `canFix`: the caller is a workspace admin, so a surface without the setup card may link the settings. */
-  constructor(missing: readonly SetupKind[], canFix = false) {
+  /**
+   * `canFix`: the caller is a workspace admin, so a surface without the setup card may link the settings.
+   * `locked`: kinds in `missing` that the caller cannot set, admin or not.
+   */
+  constructor(
+    missing: readonly SetupKind[],
+    canFix = false,
+    locked: readonly SetupKind[] = [],
+  ) {
     super(
       SETUP_REQUIRED,
       missing.map((kind) => MESSAGES[kind]).join(' '),
       424,
-      canFix ? { missing, canFix } : { missing },
+      {
+        missing,
+        ...(canFix && { canFix }),
+        ...(locked.length > 0 && { locked }),
+      },
     );
   }
 }

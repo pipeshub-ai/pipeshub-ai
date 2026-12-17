@@ -27,6 +27,7 @@ export function SetupRequiredCard({
 }) {
   const { t } = useTranslation();
   const missing = useSetupRequiredStore((s) => s.missing);
+  const locked = useSetupRequiredStore((s) => s.locked);
   const held = useSetupRequiredStore((s) => s.held);
   const composers = useSetupRequiredStore((s) => s.composers);
   const fromChat = useSetupRequiredStore((s) => s.fromChat);
@@ -34,7 +35,8 @@ export function SetupRequiredCard({
   const panel = useSetupRequiredStore((s) => s.panel);
   const openPanel = useSetupRequiredStore((s) => s.openPanel);
   const isAdmin = useUserStore(selectIsAdmin) === true;
-  const kind = missing[0];
+  // What this person can set up comes first.
+  const kind = missing.find((k) => !locked.includes(k)) ?? missing[0];
   // The card would sit on top of the panel it opened.
   if (panel) return null;
   // A held question is its chat's: other pages and other chats don't show it.
@@ -44,7 +46,9 @@ export function SetupRequiredCard({
   const asking = floating || elsewhere ? null : held;
   // Nothing left to set up: only the question is left to ask.
   if (!kind && !asking) return null;
-  const opens = isAdmin ? kind : undefined;
+  // Only the embedding model can be out of an admin's hands.
+  const isLocked = isAdmin && kind === 'embedding' && locked.includes(kind);
+  const opens = isAdmin && !isLocked ? kind : undefined;
   // A member cannot set anything up, and is not told which settings are missing.
   const forMember = !isAdmin && kind !== undefined;
   const heldLine = asking
@@ -53,7 +57,16 @@ export function SetupRequiredCard({
       })
     : '';
   const memberLine = forMember ? t('setupRequired.member.body') : '';
-  const body = forMember ? [heldLine, memberLine].filter(Boolean).join(' ') : heldLine || t(`setupRequired.${kind}.body`);
+  const title = forMember
+    ? t('setupRequired.member.title')
+    : isLocked
+      ? t('setupRequired.embedding.lockedTitle')
+      : kind
+        ? t(`setupRequired.${kind}.title`)
+        : t('setupRequired.ready');
+  const body = forMember
+    ? [heldLine, memberLine].filter(Boolean).join(' ')
+    : heldLine || (isLocked ? t('setupRequired.embedding.lockedBody') : t(`setupRequired.${kind}.body`));
 
   const node = (
     <Box
@@ -82,7 +95,7 @@ export function SetupRequiredCard({
         </Flex>
         <Flex direction="column" gap="1" style={{ flex: '1 1 240px', minWidth: 0 }}>
           <Text size="2" weight="medium">
-            {forMember ? t('setupRequired.member.title') : kind ? t(`setupRequired.${kind}.title`) : t('setupRequired.ready')}
+            {title}
           </Text>
           <Text size="1" color="gray">
             {body}
