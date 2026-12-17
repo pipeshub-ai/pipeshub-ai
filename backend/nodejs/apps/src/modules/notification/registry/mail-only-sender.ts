@@ -26,7 +26,10 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
   const resolve = deps.resolveRecipients ?? resolveNotificationRecipientUserIds;
   const local = new TtlCache<true>(SENT_TTL_MS, 10_000);
 
-  const firstTime = async (userId: string, dedupeKey: string): Promise<boolean> => {
+  const firstTime = async (
+    userId: string,
+    dedupeKey: string,
+  ): Promise<boolean> => {
     const key = `email:v1:mail-only:${userId}:${dedupeKey}`;
     const shared = cache();
     if (shared) {

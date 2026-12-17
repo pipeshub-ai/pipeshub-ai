@@ -10,7 +10,10 @@ import pytest
 
 from app.agent_loop_lib.core.exceptions import TransportError
 from app.agents.agent_loop.hooks import provider_failures as module
-from app.agents.agent_loop.hooks.provider_failures import FAILURES_BEFORE_NOTICE, provider_failures
+from app.agents.agent_loop.hooks.provider_failures import (
+    FAILURES_BEFORE_NOTICE,
+    provider_failures,
+)
 from app.services.notification.types import NotificationRecipientRole, NotificationType
 
 
@@ -19,7 +22,7 @@ def _fresh_counts() -> None:
     module._failures.clear()
 
 
-async def _fail(middleware, exc: Exception) -> None:  # noqa: ANN001
+async def _fail(middleware, exc: Exception) -> None:
     async def call() -> None:
         raise exc
 

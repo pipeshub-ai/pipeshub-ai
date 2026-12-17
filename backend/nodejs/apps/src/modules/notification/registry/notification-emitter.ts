@@ -12,8 +12,12 @@ export const DISABLED_EVENTS_ENV = 'NOTIFICATION_EVENTS_DISABLED';
 export const LIVE_EVENTS_ENV = 'NOTIFICATION_EVENTS_LIVE';
 
 /** For a send that does not go through the emitter: on, unless `NOTIFICATION_EVENTS_DISABLED` names it. */
-export function eventIsLive(type: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const listed = (name: string) => (env[name] ?? '').split(',').some((t) => t.trim() === type);
+export function eventIsLive(
+  type: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const listed = (name: string): boolean =>
+    (env[name] ?? '').split(',').some((t) => t.trim() === type);
   return !listed(DISABLED_EVENTS_ENV);
 }
 
@@ -71,7 +75,9 @@ export class NotificationEmitter {
   async emit(type: string, input: EmitInput): Promise<boolean> {
     try {
       // Signing and org-scoped reads follow the bound org, and the caller may be acting on another org or on none.
-      return await forEnumeratedOrg(input.orgId, 'notify', () => this.send(type, input));
+      return await forEnumeratedOrg(input.orgId, 'notify', () =>
+        this.send(type, input),
+      );
     } catch (error) {
       this.logger.error('Failed to emit notification event', { type, error });
       return false;
@@ -91,9 +97,9 @@ export class NotificationEmitter {
       this.logger.info('Notification event in shadow mode: not sent', {
         type,
         orgId: input.orgId,
-        recipients: input.recipientUserIds?.length ?? 0,
+        recipientCount: input.recipientUserIds?.length ?? 0,
         roles: input.recipientRoles ?? [],
-        mail: def.mail !== undefined,
+        hasMail: def.mail !== undefined,
       });
       return false;
     }
@@ -102,8 +108,16 @@ export class NotificationEmitter {
     const title = def.title(data);
     const message = def.message(data);
     let emailIntent: Record<string, unknown> | undefined;
-    if (def.mail && (await this.mailGate({ type, template: def.mail.template }, input))) {
-      emailIntent = { ...input.mailData, template: def.mail.template, title, message };
+    if (
+      def.mail &&
+      (await this.mailGate({ type, template: def.mail.template }, input))
+    ) {
+      emailIntent = {
+        ...input.mailData,
+        template: def.mail.template,
+        title,
+        message,
+      };
     }
 
     if (def.inbox === false) {

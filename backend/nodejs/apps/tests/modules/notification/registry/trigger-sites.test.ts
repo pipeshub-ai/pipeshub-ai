@@ -14,8 +14,6 @@ const ORG = '64b000000000000000000001';
 const ACTOR = '64b000000000000000000002';
 const MEMBER = '64b000000000000000000003';
 
-const settle = () => new Promise((resolve) => setImmediate(resolve));
-
 describe('handlers that trigger a notification', () => {
   let emit: sinon.SinonStub;
   let res: any;
@@ -65,5 +63,4 @@ describe('handlers that trigger a notification', () => {
     expect(emit.called).to.equal(false);
     expect(next.calledOnce).to.equal(true);
   });
-
 });

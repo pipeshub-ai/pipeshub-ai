@@ -178,7 +178,10 @@ import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
-import { AUTH_ACCOUNT_UNLOCKED, USER_REMOVED } from '../../notification/registry/security-events';
+import {
+  AUTH_ACCOUNT_UNLOCKED,
+  USER_REMOVED,
+} from '../../notification/registry/security-events';
 import {
   USER_ROLE_CHANGED,
   USER_ROLE_CHANGED_ADMINS,
@@ -644,9 +647,9 @@ export class UserController {
         reason: 'admin',
       });
       void notify(AUTH_ACCOUNT_UNLOCKED, {
-        orgId: String(orgId),
-        recipientUserIds: [String(userId)],
-        data: { userId: String(userId), bucket: minuteBucket() },
+        orgId: orgId as string,
+        recipientUserIds: [userId],
+        data: { userId, bucket: minuteBucket() },
       });
       res.status(200).json({
         message: 'User unblocked successfully',
@@ -1657,9 +1660,18 @@ export class UserController {
       // Role change: same as password change — invalidate every workspace
       // session for this email, then push force_logout to each connected tab.
       if (roleChanging && id && orgId) {
-        const change = { subjectId: String(id), previousRole, role: String(updateFields.role) };
-        notifyOwner(USER_ROLE_CHANGED, String(orgId), String(id), change);
-        void notifyConfigChanged(USER_ROLE_CHANGED_ADMINS, String(orgId), req.user?.userId, change);
+        const change = {
+          subjectId: id,
+          previousRole,
+          role: String(updateFields.role),
+        };
+        notifyOwner(USER_ROLE_CHANGED, orgId as string, id, change);
+        void notifyConfigChanged(
+          USER_ROLE_CHANGED_ADMINS,
+          String(orgId),
+          req.user.userId as string,
+          change,
+        );
       }
 
       if (roleChanging && id && orgId) {
@@ -2195,9 +2207,9 @@ export class UserController {
       auditUserChange('user.delete', userId);
       emitPlatformEvent('user.removed', { orgId, userId });
       void notify(USER_REMOVED, {
-        orgId: String(orgId),
-        recipientUserIds: [String(userId)],
-        data: { userId: String(userId), bucket: minuteBucket() },
+        orgId,
+        recipientUserIds: [userId],
+        data: { userId, bucket: minuteBucket() },
         mailData: { toEmail: user.email },
       });
       await getSeatGuard().afterChange();

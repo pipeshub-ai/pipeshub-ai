@@ -39,7 +39,9 @@ export function bindNotificationEmitter(
           dispatcher: {
             dispatch: (input) =>
               container
-                .get<INotificationEmailDispatcher>(NOTIFICATION_EMAIL_DISPATCHER)
+                .get<INotificationEmailDispatcher>(
+                  NOTIFICATION_EMAIL_DISPATCHER,
+                )
                 .dispatch(input),
           },
         }),
