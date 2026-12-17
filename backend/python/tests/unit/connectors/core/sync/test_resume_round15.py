@@ -42,7 +42,7 @@ def _clean():
 
 # --- QA-79: the unknown start is bounded, liveness is the lease or the heartbeat ---------------------------------------------------------
 def _decide(owed: int, started_rel_boot_s: float, *, unknown: bool = True, status: str = "IDLE", leased: bool | None = None,
-            wait_s: float = 300.0, heartbeat_age_s: float = 10.0) -> list:
+            wait_s: float = 300.0, heartbeat_age_s: float = 10.0, heartbeat_pod: bool = False, hb_seen_age_s: float | None = None) -> list:
     """What a pod that booted ``wait_s`` ago does with a row whose start (pod clock when ``unknown``) was ``started_rel_boot_s`` after its boot."""
     from app.connectors_main import _row_view
 
@@ -58,6 +58,11 @@ def _decide(owed: int, started_rel_boot_s: float, *, unknown: bool = True, statu
         now = pg.now_ms()
         row = {"status": status, "lastSyncStartedAtTimestamp": store.boot_ms + int(started_rel_boot_s * 1000),
                "updatedAtTimestamp": now - int(heartbeat_age_s * 1000), "syncStartClock": "pod" if unknown else "store"}
+        if heartbeat_pod:
+            row["syncHeartbeatClock"] = "pod"
+            if hb_seen_age_s is not None:
+                row["syncHeartbeatSeen"] = row["updatedAtTimestamp"]
+                row["syncHeartbeatSeenAt"] = now - int(hb_seen_age_s * 1000)
         published: list = []
 
         async def read_row():
@@ -536,50 +541,51 @@ async def test_the_correction_task_stops_cleanly_when_cancelled_and_never_blocks
     assert task.cancelled()
 
 
-# --- a pod clock further from the store's than the resume tolerates is an operator signal --------------------------------------------------
-@pytest.mark.parametrize(("skew", "alarm"), [(300.0, False), (600.0, False), (900.0, True), (-900.0, True), (86400.0, True)])
-async def test_a_clock_further_than_the_tolerance_from_the_store_is_logged_exported_and_degrades_the_boot_resume_health(skew, alarm, caplog) -> None:
+# --- a pod clock outside the supported envelope (300 s) is an operator signal, measured per pod ------------------------------------------------
+class _ClockShim:
+    """A virtual clock for ``resume_claim.time``: nothing reads the wall clock, so an offset measured against it is exact."""
+
+    def __init__(self, now_s: float = 1_000_000.0) -> None:
+        self.now = now_s
+
+    def time(self) -> float:
+        return self.now
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.mark.parametrize(("skew", "alarm"), [(0.0, False), (299.0, False), (300.0, False), (301.0, True), (-301.0, True), (900.0, True), (-86400.0, True)])
+async def test_a_pod_whose_clock_is_more_than_the_envelope_from_the_stores_alarms(skew, alarm, caplog) -> None:
+    """Absolute, per pod: each pod measures its own offset to the store's clock (at the store's open and at every later measure) and
+    alarms beyond 300 s. The clock is a virtual one, so the offset is exactly the skew."""
     from app.connectors_main import component_health
 
-    pg = FakePg(0.0)
-    store = PgResumeClaimStore(logging.getLogger("skew"), pg.client(0), 3)
-    # this pod's clock reads the store's less the skew: the store's clock is ahead of the pod's by ``skew``
-    shim = SimpleNamespace(time=lambda: (pg.now_ms() - skew * 1000) / 1000, monotonic=lambda: asyncio.get_running_loop().time())
-    patcher = patch.object(rc, "time", shim)
-    patcher.start()
-    with caplog.at_level(logging.ERROR):
-        await store.open_check()
-    errors = [r for r in caplog.records if "boot_resume.clock_skew" in r.getMessage()]
-    assert bool(errors) is alarm
+    clock = _ClockShim()
+    store = PgResumeClaimStore(logging.getLogger("skew"), FakePg(0.0).client(0), 3)
+    with patch.object(rc, "time", clock), caplog.at_level(logging.ERROR):
+        store._sent_ms = clock.now * 1000
+        store._observe(int(clock.now * 1000 + skew * 1000))  # the store's clock reads ``skew`` s ahead of this pod's
+    assert store.clock_offset_ms == int(skew * 1000)
+    assert bool([r for r in caplog.records if "boot_resume.clock_skew" in r.getMessage()]) is alarm
     assert rc.STATUS.skewed() is alarm
     rc.publish_status_metrics()
     health = component_health().get("boot_resume")
     if alarm:
-        assert health["state"] == "degraded" and "clock_skew" in health["reason"] and str(int(abs(skew))) in health["reason"]
-        gauges = rc._METRICS["skew"]
-        assert gauges[1] is not None
+        assert health["state"] == "degraded" and health["reason"].startswith("clock_skew") and f"{int(abs(skew))} s" in health["reason"]
     else:
         assert health is None
-    # a later measure that is back in tolerance clears it
-    shim.time = lambda: pg.now_ms() / 1000
-    await store.open_check()
-    patcher.stop()
+    with patch.object(rc, "time", clock):  # a later measure that is back inside the envelope clears it
+        store._observe(int(clock.now * 1000))
     assert rc.STATUS.skewed() is False
     assert component_health().get("boot_resume") is None
 
 
-@pytest.mark.parametrize("configured", [None, "1", "600", "100000"])
-async def test_the_skew_alarm_threshold_is_below_every_skew_at_which_the_residual_can_happen(configured, monkeypatch) -> None:
-    """The residual (one extra sequential incremental catch-up) needs a pod clock more than UNKNOWN_START_SKEW_SECONDS behind for an
-    always-owed connector, and more than the marker window less that allowance for a plain one. The alarm fires beyond
-    UNKNOWN_START_SKEW_SECONDS, so every residual case is preceded by it, whatever window an operator configures."""
-    if configured is not None:
-        monkeypatch.setenv("CONNECTOR_RESUME_WINDOW_SECONDS", configured)
-    store = PgResumeClaimStore(LOG, FakePg(0.0).client(0), 3)
-    always_owed_threshold = rc.UNKNOWN_START_SKEW_SECONDS
-    plain_threshold = store.window_seconds - rc.UNKNOWN_START_SKEW_SECONDS
-    assert rc.UNKNOWN_START_SKEW_SECONDS <= always_owed_threshold
-    assert rc.UNKNOWN_START_SKEW_SECONDS <= plain_threshold, "the alarm must fire before a plain connector can be run again"
+def test_the_alarm_is_not_relative_two_pods_inside_the_envelope_do_not_alarm() -> None:
+    """The alarm is each pod's own measure against the store: pods at -299 s and +299 s (597 s apart) are each inside it. Their start
+    stamps are still ordered (the allowance for two pods inside the envelope is 600 s)."""
+    assert rc.CLOCK_ENVELOPE_SECONDS == 300
+    assert 2 * rc.CLOCK_ENVELOPE_SECONDS <= rc.UNKNOWN_START_SKEW_SECONDS
 
 
 @pytest.mark.parametrize(("offset_s", "rel", "visible"), [(400, -900, True), (0, -900, False), (-400, -300, False), (-400, 0, True)])
@@ -596,3 +602,86 @@ def test_a_takeover_sees_a_run_in_flight_behind_a_pod_clock_start_whatever_the_c
     claim = _claim_at()
     assert claim._start_visible(OWED_ALWAYS, 0, _view(-86400, status=status)) is True
     assert claim._start_visible(OWED_ALWAYS, 0, _view(-86400)) is False
+
+
+# --- heartbeats written from a pod clock are marked, and judged by observation on the store's clock (no pod's clock decides) --------------------
+def test_a_heartbeat_is_marked_with_the_clock_it_is_on() -> None:
+    rc.expect_store()
+    assert rc.heartbeat_fields() == {"syncHeartbeatClock": "pod"}
+    rc.store_decided()
+    assert rc.heartbeat_fields() == {"syncHeartbeatClock": "store", "syncHeartbeatSeen": None, "syncHeartbeatSeenAt": None}
+
+
+async def test_the_runs_heartbeat_write_carries_the_clock_mark() -> None:
+    from app.connectors.core.sync.sync_runner import _touch_while_running
+
+    graph = _Graph({"c1": {"orgId": "o1", "status": "SYNCING", "lastSyncStartedAtTimestamp": 7}})
+    done = asyncio.Event()
+    rc.expect_store()
+    with patch("app.connectors.core.sync.sync_runner.SYNC_HEARTBEAT_SECONDS", 0.01):
+        task = asyncio.get_running_loop().create_task(_touch_while_running(graph, "c1", 7, "SYNCING", done, lambda: None, LOG))
+        await asyncio.sleep(0.05)
+        assert graph.rows["c1"]["syncHeartbeatClock"] == "pod", "written before the store's clock is known"
+        rc.store_decided()
+        await asyncio.sleep(0.05)
+        assert graph.rows["c1"]["syncHeartbeatClock"] == "store" and graph.rows["c1"]["syncHeartbeatSeen"] is None, "the next beat is on the store's clock and clears the note"
+        done.set()
+        await task
+
+
+def test_a_pod_clock_heartbeat_is_dead_only_by_a_note_a_whole_stale_window_old_on_the_store_clock() -> None:
+    from app.connectors.core.sync.sync_runner import (
+        stale_sync_after_ms,
+        sync_progress_is_stale,
+    )
+
+    stale = stale_sync_after_ms()
+    base = {"status": "SYNCING", "updatedAtTimestamp": 5, "syncHeartbeatClock": "pod"}
+    now = 10_000_000_000
+    assert not sync_progress_is_stale(base, now), "a heartbeat on a pod clock is not read by its timestamp, however old it looks"
+    assert not sync_progress_is_stale({**base, "syncHeartbeatSeen": 5, "syncHeartbeatSeenAt": now - stale + 1}, now)
+    assert sync_progress_is_stale({**base, "syncHeartbeatSeen": 5, "syncHeartbeatSeenAt": now - stale - 1}, now)
+    assert not sync_progress_is_stale({**base, "syncHeartbeatSeen": 4, "syncHeartbeatSeenAt": now - stale - 1}, now), "the heartbeat moved since the note"
+    assert sync_progress_is_stale({**base, "syncHeartbeatClock": "store"}, now), "a store-clock heartbeat is read by its timestamp"
+    assert sync_progress_is_stale({"status": "SYNCING", "updatedAtTimestamp": 5}, now), "a row written before the mark existed is read as before"
+
+
+async def test_a_reader_notes_a_pod_clock_heartbeat_on_the_row_once_and_only_while_the_row_still_shows_it() -> None:
+    from app.connectors.core.sync.sync_runner import observe_pod_heartbeat
+
+    graph = _Graph({"c1": {"orgId": "o1", "status": "SYNCING", "updatedAtTimestamp": 5, "syncHeartbeatClock": "pod"}})
+    doc = await graph.get_document("c1", "apps")
+    assert await observe_pod_heartbeat(graph, "c1", doc, 1000) is True
+    assert graph.rows["c1"]["syncHeartbeatSeen"] == 5 and graph.rows["c1"]["syncHeartbeatSeenAt"] == 1000
+    assert await observe_pod_heartbeat(graph, "c1", await graph.get_document("c1", "apps"), 2000) is False, "the first note stands"
+    graph.rows["c1"]["updatedAtTimestamp"] = 9  # the run beat since
+    assert await observe_pod_heartbeat(graph, "c1", doc, 3000) is False, "a stale read does not note a heartbeat that has moved"
+    assert await observe_pod_heartbeat(graph, "c1", {**doc, "syncHeartbeatClock": "store"}, 3000) is False
+
+
+@pytest.mark.parametrize("age_s", [10, 1800, 86400, -86400])
+def test_a_running_row_with_a_pod_clock_heartbeat_and_no_lease_answer_is_alive_whatever_its_timestamp_says(age_s) -> None:
+    """Never begin a licence on it: fail closed."""
+    assert _decide(OWED_ALWAYS, -300, status="SYNCING", leased=None, heartbeat_age_s=age_s, heartbeat_pod=True) == []
+    assert _decide(0, -300, status="FULL_SYNCING", leased=None, heartbeat_age_s=age_s, heartbeat_pod=True) == []
+
+
+def test_a_pod_clock_heartbeat_noted_a_stale_window_ago_and_not_moved_is_a_dead_run_and_is_resumed() -> None:
+    from app.connectors.core.sync.sync_runner import stale_sync_after_ms
+
+    stale_s = stale_sync_after_ms() / 1000
+    assert len(_decide(OWED_ALWAYS, -300, status="SYNCING", leased=None, heartbeat_pod=True, hb_seen_age_s=stale_s + 60)) == 1
+    assert _decide(OWED_ALWAYS, -300, status="SYNCING", leased=None, heartbeat_pod=True, hb_seen_age_s=stale_s - 60) == []
+    assert len(_decide(OWED_ALWAYS, -300, status="SYNCING", leased=False, heartbeat_pod=True)) == 1, "a lapsed lease is still the word for a dead run"
+    assert _decide(OWED_ALWAYS, -300, status="SYNCING", leased=True, heartbeat_pod=True, hb_seen_age_s=stale_s + 60) == [], "a held lease is alive"
+
+
+# --- locked-only rows (a stuck prep lock with no running status) follow the same rule: skipped while a run is alive here, reset otherwise -----
+async def test_a_locked_row_of_a_run_alive_in_this_process_is_left_and_one_that_is_not_is_reset() -> None:
+    async def locked(graph, coordinator):
+        graph.rows["lk-alive"] = {"orgId": "o1", "status": "IDLE", "isLocked": True}
+        graph.rows["lk-dead"] = {"orgId": "o1", "status": "IDLE", "isLocked": True}
+        await coordinator.begin("lk-alive")  # a licensed full sync in its prep: the lease is held, the row is locked
+
+    graph = await _deferred(locked)
+    assert [p["id"] for p in graph.written if p.get("isLocked") is False] == ["crashed", "lk-dead"]

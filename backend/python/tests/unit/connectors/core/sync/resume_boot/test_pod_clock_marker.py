@@ -20,7 +20,7 @@ LOG = logging.getLogger("pod_clock_marker")
 
 
 def _world(*, n=20, pods=2, skews=None, open_after=None, reply=0.3, stagger=0.0, kind="queued", limit=9000.0, crash=None,
-           users=None, stamp_write_gap=0.0, run_seconds=5.0, local_coordinator=False, restamp=None, snap_at=None):
+           users=None, stamp_write_gap=0.0, run_seconds=5.0, local_coordinator=False, restamp=None, snap_at=None, setup=None, leases_unreadable=False):
     ids = [f"c{i:03d}" for i in range(n)]
     always = kind in ("queued", "webhook")
 
@@ -38,6 +38,11 @@ def _world(*, n=20, pods=2, skews=None, open_after=None, reply=0.3, stagger=0.0,
             return PgResumeClaimStore(LOG, pg.client(i), 3)
 
         world.open_store = open_store
+        world.leases_unreadable = leases_unreadable
+        if setup is not None:
+            world.make_rows()
+            setup(world, pg)
+            world.make_rows = lambda: None
         with world.patched():
             world.start()
             loop = asyncio.get_running_loop()
@@ -219,6 +224,7 @@ def test_the_residual_is_one_sequential_incremental_run_of_a_row_whose_earlier_r
         assert by >= 0, "the second run is a boot resume's (a pod's publish), not a back-to-back resync of a live run"
         assert not rows[cid].get("pendingFullSync")
     assert rep["unstarted"] == 0
+    assert rep["live_licences"] == 0, "never a licence begun on a live row: the consumer would have started a second run beside the first"
 
 
 @pytest.mark.parametrize("skew", [-900.0, -2500.0, 900.0, 86400.0, pytest.param(-86400.0, marks=_BOUND)])
@@ -229,3 +235,101 @@ def test_plain_rows_run_on_a_far_off_pod_clock_are_not_run_again_by_a_peer_withi
     runs, rep, *_ = _world(pods=2, skews=[skew, 0.0], open_after=[25.0, 20.0], stagger=1.0, kind="plain", users=users)
     assert not _twice(runs)
     assert rep["unstarted"] == 0
+
+
+# --- QA-85 / the coordinator's rule: no licence is ever begun on a live run, and a dead row is resumed within the stated bound -----------------
+LIVENESS = ["leases", "oss_local", "leases_unreadable"]
+OPENS_TOGETHER = [25.0, 20.0]
+WRITER_NEVER = [10**6, 20.0]
+
+
+def _oss_replicas():
+    """OSS with more than one replica: the start-up sweep judges a running row by its heartbeat (the local coordinator reports no liveness)."""
+    from unittest.mock import patch
+
+    return patch("app.connectors_main.max_connector_workers", return_value=2)
+
+
+def _live(w, opens, liveness):
+    with _oss_replicas():
+        return _live_cell(w, opens, liveness)
+
+
+def _live_cell(w, opens, liveness):
+    return _world(pods=2, skews=[w, 0.0], open_after=OPENS_TOGETHER if opens == "together" else WRITER_NEVER, kind="webhook", run_seconds=900.0,
+                  local_coordinator=(liveness == "oss_local"), leases_unreadable=(liveness == "leases_unreadable"), limit=3000.0)
+
+
+@pytest.mark.parametrize("liveness", LIVENESS)
+@pytest.mark.parametrize("opens", ["together", "never"])
+@pytest.mark.parametrize("w", [-299.0, 299.0, -301.0, 301.0, -3600.0, -86400.0, 86400.0])
+def test_a_live_run_is_never_given_a_second_licence_whatever_the_writers_clock_and_the_liveness_source(w, opens, liveness) -> None:
+    """Runs of 900 s are alive when the peer decides (its store open at 20 s). Inside the envelope (+-300 s) and outside it: 0 licences begun
+    on a row whose run is alive (a concurrent start), with leases, with OSS's coordinator (heartbeat liveness) and with unreadable leases."""
+    runs, rep, *_ = _live(w, opens, liveness)
+    assert rep["live_licences"] == 0, f"{rep['live_licences']} licences begun on rows whose run was alive"
+    assert not _twice(runs), f"{len(_twice(runs))} rows ran twice: {list(_twice(runs).items())[:2]}"
+
+
+def _dead_rows(w):
+    def setup(world, pg):
+        now = pg.now_ms()
+        for c in world.ids:
+            at = now + int(w * 1000) - 60_000  # the writer's clock, a minute ago
+            world.rows[c].update(status="SYNCING", pendingResync=False, lastSyncStartedAtTimestamp=at, updatedAtTimestamp=at,
+                                 syncStartClock="pod", syncHeartbeatClock="pod")
+    return setup
+
+
+@pytest.mark.parametrize("liveness", ["oss_local", "leases_unreadable"])
+@pytest.mark.parametrize("w", [-299.0, 299.0, -301.0, 301.0, -3600.0, -86400.0])
+def test_a_dead_row_with_a_pod_clock_heartbeat_is_resumed_by_the_first_boot_a_stale_window_after_a_peer_noted_it(w, liveness) -> None:
+    """The writer (a pod whose store never opened, its clock ``w`` s off) was killed with its run on the row. A peer that boots at 1900 s notes the
+    heartbeat (it cannot judge a pod-clock heartbeat) and starts nothing; a pod that boots 31 minutes later (3800 s) finds the note a stale window old and
+    the heartbeat unmoved: the run is dead, and each connector is resumed once (the stated bound: the first boot 30 minutes after a peer's note)."""
+    with _oss_replicas():
+        runs, rep, rows, *_ = _world(pods=3, skews=[w, 0.0, 0.0], open_after=[10**6, 0.0, 0.0], kind="webhook", stagger=1900.0, crash={0: 0.0},
+                                     local_coordinator=(liveness == "oss_local"), leases_unreadable=(liveness == "leases_unreadable"),
+                                     setup=_dead_rows(w), limit=9000.0)
+    first = dict(runs)
+    assert rep["live_licences"] == 0
+    assert all(len(r) == 1 for r in first.values()), f"each dead row is resumed exactly once: {list(first.items())[:2]}"
+    assert all(r[0][0] >= 3800.0 for r in first.values()), "nothing started before a stale window had passed since the note"
+
+
+@pytest.mark.parametrize("w", [3600.0, 86400.0])
+def test_a_dead_row_written_by_a_clock_far_ahead_is_never_resumed_twice_or_beside_a_live_run(w) -> None:
+    """Outside the envelope, ahead: the pod-clock start reads as in the future, so the catch-up is delayed by the writer's skew (stated); never a
+    licence on a live row and never twice."""
+    with _oss_replicas():
+        runs, rep, *_ = _world(pods=3, skews=[w, 0.0, 0.0], open_after=[10**6, 0.0, 0.0], kind="webhook", stagger=1900.0, crash={0: 0.0},
+                               local_coordinator=True, setup=_dead_rows(w), limit=9000.0)
+    assert rep["live_licences"] == 0
+    assert all(len(r) <= 1 for r in runs.values())
+
+
+def test_the_correction_retry_is_held_by_the_container_so_that_shutdown_cancels_it() -> None:
+    """The retry of the store-clock correction is a task of the container's ``resume_takeover_tasks`` (shutdown cancels that set first and
+    joins it): while a start write is still in flight after the first correction, the pod holds such a task."""
+    ids = [f"c{i:03d}" for i in range(3)]
+    seen: dict = {}
+
+    async def go():
+        pg = FakePg(0.3)
+        world = World(ids, pods=1, flagged=set(ids), queued=set(ids), no_stamp=set(ids), webhook=set(ids), store_now_ms=lambda: pg.now_ms(),
+                      run_seconds=5.0, stamp_pod=0, real_open=True, stamp_write_gap=90.0)
+
+        async def open_store(i):
+            await asyncio.sleep(60.0)
+            return PgResumeClaimStore(LOG, pg.client(i), 3)
+
+        world.open_store = open_store
+        with world.patched():
+            world.start()
+            asyncio.get_running_loop().call_later(
+                75.0, lambda: seen.update(names=sorted(t.get_name() for t in world.pods[0].container.resume_takeover_tasks)))
+            await world.settle(3000.0)
+            await world.close()
+
+    run_virtual(go)
+    assert "pod_clock_start_correction" in seen["names"], seen

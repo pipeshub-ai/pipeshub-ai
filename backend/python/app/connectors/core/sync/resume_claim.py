@@ -120,6 +120,9 @@ class RowView:
     last_started_ms: int = 0  # lastSyncStartedAtTimestamp: on the store's clock, or (``start_unknown``) on the pod clock that wrote it
     updated_ms: int = 0  # updatedAtTimestamp: a running sync's heartbeat (the store's clock)
     leased: bool | None = None  # a sync lease is held for it (the coordinator's word); None: the coordinator cannot say
+    heartbeat_pod: bool = False  # ``updated_ms`` was written from a pod clock (the writer did not know the store's clock): not comparable
+    hb_seen_value: int = 0  # the heartbeat value a reader recorded on the row ...
+    hb_seen_at_ms: int = 0  # ... and when, on the store's clock (the observation that declares a pod-clock heartbeat dead)
     start_unknown: bool = False  # ``last_started_ms`` was written from a pod clock: it only says "about then" (see ``UNKNOWN_START_SKEW_SECONDS``)
 
 
@@ -230,11 +233,17 @@ def store_clock_ready() -> bool:
 
 START_CLOCK = "syncStartClock"  # "pod": lastSyncStartedAtTimestamp was written before this process knew the store's clock; "store": on it
 START_AT_STORE = "syncStartedAtStore"  # the same start time on the store's clock, written next to the original once it is known
+HB_CLOCK = "syncHeartbeatClock"  # "pod": updatedAtTimestamp of a running row was written before its writer knew the store's clock; "store": on it
+HB_SEEN_VALUE = "syncHeartbeatSeen"  # a reader's note: the pod-clock heartbeat value it saw ...
+HB_SEEN_AT = "syncHeartbeatSeenAt"  # ... and the store's time then. A heartbeat that is still that value a stale window later is dead, on no pod's clock.
 START_AT_STORE_FOR = "syncStartedAtStoreFor"  # the ``lastSyncStartedAtTimestamp`` that ``syncStartedAtStore`` belongs to (a later run's start is not it)
 # A start written from a pod clock says "about then": another pod's clock may differ from the writer's by this much and the decision
 # still holds (a start that is no later than this before a boot counts as since that boot). The mark only says that; whether the run
 # is alive is the lease or the heartbeat, as for any row. Pods whose clocks are further apart than this are outside the contract.
 UNKNOWN_START_SKEW_SECONDS = 600
+# The supported envelope: every pod's clock within this of the claim store's (NTP-synced hosts). Two pods inside it are within twice of each other,
+# which is what ``UNKNOWN_START_SKEW_SECONDS`` allows. A pod that measures more logs an ERROR, exports a gauge and degrades ``boot_resume`` health.
+CLOCK_ENVELOPE_SECONDS = 300
 
 
 def run_start_stamp(connector_id: str) -> int:
@@ -253,7 +262,21 @@ def run_start_stamp(connector_id: str) -> int:
 def start_clock_fields(connector_id: str, stamp: int) -> dict[str, Any]:
     """The row fields that say which clock ``stamp`` (a start time written now) is on."""
     got = _p().pod_clock_starts.get(connector_id)
-    return {START_CLOCK: "pod" if got is not None and got[0] == stamp else "store", START_AT_STORE: None, START_AT_STORE_FOR: None}
+    clock = "pod" if got is not None and got[0] == stamp else "store"
+    return {START_CLOCK: clock, START_AT_STORE: None, START_AT_STORE_FOR: None, HB_CLOCK: clock, HB_SEEN_VALUE: None, HB_SEEN_AT: None}
+
+
+def heartbeat_fields() -> dict[str, Any]:
+    """The row fields for a heartbeat written now: which clock it is on (the pod's while this process does not know the store's)."""
+    if _p().pending:
+        return {HB_CLOCK: "pod"}
+    return {HB_CLOCK: "store", HB_SEEN_VALUE: None, HB_SEEN_AT: None}
+
+
+def heartbeat_observed_dead(updated_ms: int, seen_value: int, seen_at_ms: int, store_now_ms: int, stale_ms: int) -> bool:
+    """A pod-clock heartbeat is dead when a reader noted this same value on the store's clock a whole stale window ago and it has not moved:
+    a local observation on the store's clock, so no pod's clock decides."""
+    return bool(seen_at_ms) and seen_value == updated_ms and store_now_ms - seen_at_ms > stale_ms
 
 
 def uncorrected_pod_clock_start(connector_id: str) -> tuple[int, int] | None:
@@ -320,6 +343,7 @@ async def begin_licence(graph_provider: Any, connector_id: str, token: str, stat
             {
                 "status": status, ConnectorStateKeys.LAST_SYNC_STARTED_AT: now, "updatedAtTimestamp": now, BOOT_RESUME_TOKEN: token,
                 START_CLOCK: "store", START_AT_STORE: None, START_AT_STORE_FOR: None,
+                HB_CLOCK: "store", HB_SEEN_VALUE: None, HB_SEEN_AT: None,
             },
             {BOOT_RESUME_TOKEN: current},
         )
@@ -355,23 +379,26 @@ class BootResumeStatus:
         self.reset()
 
     def note_clock_skew(self, offset_ms: int, logger: logging.Logger | None = None) -> None:
-        """Called at every measure of the store's clock. Beyond ``UNKNOWN_START_SKEW_SECONDS`` a pod-clock start can no longer be ordered
+        """Called at every measure of the store's clock. Beyond ``CLOCK_ENVELOPE_SECONDS`` a pod-clock start can no longer be ordered
         (it can delay or skip a resume, and rarely cost one extra incremental catch-up of a finished webhook run): an ERROR (now, and
         every ``ERROR_EVERY_SECONDS`` while it lasts), a gauge, and a degraded ``boot_resume`` health with the reason."""
         self.clock_skew_s = abs(offset_ms) / 1000.0
-        if self.clock_skew_s <= UNKNOWN_START_SKEW_SECONDS:
+        if self.clock_skew_s <= CLOCK_ENVELOPE_SECONDS:
             self._skew_logged_at = None
             return
         now = time.monotonic()
         if self._skew_logged_at is None or now - self._skew_logged_at >= ERROR_EVERY_SECONDS:
             self._skew_logged_at = now
             (logger or logging.getLogger(__name__)).error(
-                "boot_resume.clock_skew: this pod's clock differs from the claim store's by %d s (limit %d s); starts written from this pod "
-                "before the store opened cannot be ordered reliably", int(self.clock_skew_s), UNKNOWN_START_SKEW_SECONDS,
+                "boot_resume.clock_skew: this pod's clock differs from the claim store's by %d s (supported: %d s); starts and heartbeats written from "
+                "this pod before its store opened cannot be ordered reliably", int(self.clock_skew_s), CLOCK_ENVELOPE_SECONDS,
             )
 
+    def skew_reason(self) -> str:
+        return f"clock_skew: this pod's clock is {int(self.clock_skew_s or 0)} s from the claim store's (supported: {CLOCK_ENVELOPE_SECONDS} s)"
+
     def skewed(self) -> bool:
-        return self.clock_skew_s is not None and self.clock_skew_s > UNKNOWN_START_SKEW_SECONDS
+        return self.clock_skew_s is not None and self.clock_skew_s > CLOCK_ENVELOPE_SECONDS
 
     def reset(self) -> None:
         self.active = False
@@ -397,7 +424,7 @@ class BootResumeStatus:
         if self.skewed():
             return {
                 "state": "degraded", "remaining": self.remaining, "waiting": self.waiters,
-                "reason": f"clock_skew: this pod's clock is {int(self.clock_skew_s or 0)} s from the claim store's (limit {UNKNOWN_START_SKEW_SECONDS} s)",
+                "reason": self.skew_reason(),
             }
         if state is None:
             return None
@@ -1385,6 +1412,10 @@ class ResumeClaim:
             return row.leased
         from app.connectors.core.sync.sync_runner import stale_sync_after_ms
 
+        if row.heartbeat_pod:
+            # A heartbeat written from a pod clock cannot be compared with the store's: the run is alive (never begin a licence on it) until a
+            # reader's own note of this value, on the store's clock, is a whole stale window old and the value has not moved.
+            return not heartbeat_observed_dead(row.updated_ms, row.hb_seen_value, row.hb_seen_at_ms, self.store.now_ms(), stale_sync_after_ms())
         return row.updated_ms > self.store.now_ms() - stale_sync_after_ms()
 
     async def resume_one(self, job: ResumeJob) -> bool:

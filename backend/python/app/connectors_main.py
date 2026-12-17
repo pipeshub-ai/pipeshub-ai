@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import functools
 import gc
 import logging
@@ -63,6 +64,9 @@ from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.sync.resume_claim import (  # noqa: E402 - after set_service_suffix(), like the imports around it
     ERROR_AFTER_SECONDS,
     ERROR_EVERY_SECONDS,
+    HB_CLOCK,
+    HB_SEEN_AT,
+    HB_SEEN_VALUE,
     OPEN_RETRY_SECONDS,
     OWED_ALWAYS,
     ROW_GONE,
@@ -104,6 +108,7 @@ from app.connectors.core.sync.sync_runner import (
     STALE_SYNC_REPAIR_INTERVAL_SEC,
     drain_queued_syncs,
     join_cleanup_tasks,
+    observe_pod_heartbeat,
     repair_stale_sync,
     resumes_interrupted_full_sync,
     sync_progress_is_stale,
@@ -341,6 +346,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
             if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
                 # A running sync moves its heartbeat every minute; only one that has not for the whole stale window is
                 # repaired, and only while its document still shows that run (a sync that started since keeps it).
+                await _note_pod_heartbeats(graph_provider, stuck, coordination_now_ms())
                 repaired = await _repair_stale(graph_provider, logger, stuck)
                 logger.warning(
                     "Startup sweep: sync leases are unavailable, so only syncs with no progress for the stale window "
@@ -410,7 +416,15 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
 
 
 _RUNNING_STATUSES = [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value]
-_STALE_CHECK_FIELDS = ["id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT]
+_STALE_CHECK_FIELDS = ["id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT, HB_CLOCK, HB_SEEN_VALUE, HB_SEEN_AT]
+
+
+async def _note_pod_heartbeats(graph_provider: IGraphDBProvider, docs: list[dict], now_ms: int) -> None:
+    """A heartbeat written from a pod clock is judged by observation, on the store's clock: note it now, decide in a later pass."""
+    for doc in docs:
+        if doc.get("id") and doc.get(HB_CLOCK) == "pod":
+            with contextlib.suppress(Exception):
+                await observe_pod_heartbeat(graph_provider, doc["id"], doc, now_ms)
 
 
 async def _repair_stale(graph_provider: IGraphDBProvider, logger: logging.Logger, docs: list[dict]) -> list[str]:
@@ -428,6 +442,7 @@ async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logg
         CollectionNames.APPS.value, "status", _RUNNING_STATUSES, _STALE_CHECK_FIELDS,
     ), org_id)
     now = coordination_now_ms()
+    await _note_pod_heartbeats(graph_provider, docs, now)
     docs = [doc for doc in docs if doc.get("id") and sync_progress_is_stale(doc, now, logger)]
     coordinator = get_coordinator()
     if docs and coordinator is not None and getattr(coordinator, "reports_liveness", True):
@@ -740,6 +755,9 @@ def _row_view(app: dict | None) -> RowView:
         ),
         start_unknown=app.get(START_CLOCK) == "pod",
         updated_ms=int(app.get("updatedAtTimestamp") or 0),
+        heartbeat_pod=app.get(HB_CLOCK) == "pod",
+        hb_seen_value=int(app.get(HB_SEEN_VALUE) or 0),
+        hb_seen_at_ms=int(app.get(HB_SEEN_AT) or 0),
     )
 
 
@@ -930,7 +948,8 @@ async def _resume_connector(
 
     async def _read_row() -> RowView:
         with _org():
-            view = _row_view(await _current_app(b.graph_provider, logger, connector_id, b.app))
+            app = await _current_app(b.graph_provider, logger, connector_id, b.app)
+            view = _row_view(app)
         written = uncorrected_pod_clock_start(connector_id)
         if written is not None:
             # This process took a start stamp before the store's clock was known and the row may not show it (or its mark) yet:
@@ -938,6 +957,15 @@ async def _resume_connector(
             view = replace(view, start_unknown=True, last_started_ms=max(view.last_started_ms, written[0]) if view.start_unknown else written[0])
         if view.status in ("SYNCING", "FULL_SYNCING"):
             view = replace(view, leased=await _lease_held(connector_id, logger))
+            if view.leased is None and view.heartbeat_pod and app is not None:
+                # No lease answer and a heartbeat written from a pod clock: note it (on the store's clock) so that a later reader can tell,
+                # from this note alone, whether it has stopped. Until then the run is taken as alive.
+                try:
+                    with _org():
+                        if await observe_pod_heartbeat(b.graph_provider, connector_id, app, coordination_now_ms()):
+                            view = replace(view, hb_seen_value=view.updated_ms, hb_seen_at_ms=coordination_now_ms())
+                except Exception as e:
+                    error_class.log_failure(logger, "resume_claim.heartbeat_note_failed", e, level=logging.WARNING, include_error_text=False, connector_id=connector_id)
         return view
 
     async def _publish(token: str | None) -> StartOutcome:

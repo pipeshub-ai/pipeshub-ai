@@ -41,7 +41,10 @@ def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, b
             client = pg.client(i)
             client.gate = lambda i=i: world.frozen_pod(i, kill=False)
             store = PgResumeClaimStore(logging.getLogger("t"), client, pool)
-            store.boot_ms = await store.open_check()
+            # the product's boot reference (``ResumeClaimStore.open``): the store's time less the process's age, the process starting after its stagger
+            pod = world.pods[i]
+            age = asyncio.get_running_loop().time() - (pod.started_at + pod.boot_at)
+            store.boot_ms = rc.boot_reference_ms(await store.open_check(), age_seconds=age)
             rc.set_active_store(store)
             return store
 

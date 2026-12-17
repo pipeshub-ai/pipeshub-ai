@@ -238,6 +238,11 @@ app_schema = {
             "syncStartClock": {"type": ["string", "null"]},
             "syncStartedAtStore": {"type": ["number", "null"]},
             "syncStartedAtStoreFor": {"type": ["number", "null"]},
+            # Which clock the running row's heartbeat (updatedAtTimestamp) is on, and a reader's note of a pod-clock heartbeat and the store's time then
+            # (app.connectors.core.sync.resume_claim).
+            "syncHeartbeatClock": {"type": ["string", "null"]},
+            "syncHeartbeatSeen": {"type": ["number", "null"]},
+            "syncHeartbeatSeenAt": {"type": ["number", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
@@ -374,9 +379,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore, syncStartedAtStoreFor); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 9
+APP_SCHEMA_GENERATION = 10
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB

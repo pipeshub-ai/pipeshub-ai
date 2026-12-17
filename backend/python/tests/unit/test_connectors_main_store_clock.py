@@ -144,11 +144,11 @@ async def test_a_start_this_process_stamped_before_the_store_clock_was_known_is_
     pg = FakePg(0.0)
     rc.expect_store()
     stamp = rc.run_start_stamp("c1")  # the store is not open: the pod's clock
-    assert rc.start_clock_fields("c1", stamp) == {"syncStartClock": "pod", "syncStartedAtStore": None, "syncStartedAtStoreFor": None}
+    assert rc.start_clock_fields("c1", stamp) == {"syncStartClock": "pod", "syncStartedAtStore": None, "syncStartedAtStoreFor": None, "syncHeartbeatClock": "pod", "syncHeartbeatSeen": None, "syncHeartbeatSeenAt": None}
     store = await _open_skewed_store(pg)
     rc.store_decided()
     from app.connectors_main import _row_view
-    assert rc.start_clock_fields("c1", stamp + 1) == {"syncStartClock": "store", "syncStartedAtStore": None, "syncStartedAtStoreFor": None}, "another write is another stamp"
+    assert rc.start_clock_fields("c1", stamp + 1) == {"syncStartClock": "store", "syncStartedAtStore": None, "syncStartedAtStoreFor": None, "syncHeartbeatClock": "store", "syncHeartbeatSeen": None, "syncHeartbeatSeenAt": None}, "another write is another stamp"
     view = _row_view({"status": "IDLE", "lastSyncStartedAtTimestamp": stamp, "syncStartClock": "pod"})
     assert view.start_unknown and view.last_started_ms == stamp
     corrected = _row_view({"status": "IDLE", "lastSyncStartedAtTimestamp": stamp, "syncStartClock": "store", "syncStartedAtStore": stamp + 300_000, "syncStartedAtStoreFor": stamp})

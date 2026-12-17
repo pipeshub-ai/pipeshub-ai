@@ -43,7 +43,12 @@ from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.resume_claim import (
+    HB_CLOCK,
+    HB_SEEN_AT,
+    HB_SEEN_VALUE,
     coordination_now_ms,
+    heartbeat_fields,
+    heartbeat_observed_dead,
     run_start_stamp,
     start_clock_fields,
 )
@@ -115,7 +120,28 @@ def stale_sync_after_ms(logger: logging.Logger | None = None) -> int:
 
 def sync_progress_is_stale(doc: dict[str, Any], now_ms: int, logger: logging.Logger | None = None) -> bool:
     """A running status whose last heartbeat (updatedAtTimestamp) is older than ``stale_sync_after_ms``."""
-    return doc.get("status") in _RUNNING_STATUSES and int(doc.get("updatedAtTimestamp") or 0) < now_ms - stale_sync_after_ms(logger)
+    if doc.get("status") not in _RUNNING_STATUSES:
+        return False
+    updated = int(doc.get("updatedAtTimestamp") or 0)
+    if doc.get(HB_CLOCK) == "pod":
+        # Written from a pod clock: only a reader's note of this very value, a stale window old on the store's clock, says it stopped.
+        return heartbeat_observed_dead(updated, int(doc.get(HB_SEEN_VALUE) or 0), int(doc.get(HB_SEEN_AT) or 0), now_ms, stale_sync_after_ms(logger))
+    return updated < now_ms - stale_sync_after_ms(logger)
+
+
+async def observe_pod_heartbeat(graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int) -> bool:
+    """Note, on the row, the pod-clock heartbeat a reader sees now and the store's time: the start of the observation that
+    ``sync_progress_is_stale`` and the boot resume use to declare it dead. Only while the row still shows that heartbeat (a run
+    that moves it keeps its row; the note then goes stale and a new one is made). True when written."""
+    if doc.get("status") not in _RUNNING_STATUSES or doc.get(HB_CLOCK) != "pod":
+        return False
+    updated = doc.get("updatedAtTimestamp")
+    if doc.get(HB_SEEN_VALUE) == updated and doc.get(HB_SEEN_AT):
+        return False
+    return bool(await graph_provider.update_node_fields_if_match(
+        connector_id, CollectionNames.APPS.value, {HB_SEEN_VALUE: updated, HB_SEEN_AT: now_ms},
+        {"updatedAtTimestamp": updated, "status": doc.get("status"), HB_CLOCK: "pod"},
+    ))
 
 
 async def repair_stale_sync(
@@ -167,7 +193,7 @@ async def _touch_while_running(
             pass
         try:
             touched = await graph_provider.update_node_fields_if_match(
-                connector_id, CollectionNames.APPS.value, {"updatedAtTimestamp": coordination_now_ms()},
+                connector_id, CollectionNames.APPS.value, {"updatedAtTimestamp": coordination_now_ms(), **heartbeat_fields()},
                 {ConnectorStateKeys.LAST_SYNC_STARTED_AT: started_at, "status": status},
             )
         except Exception as e:
@@ -268,6 +294,8 @@ async def write_app_status(
     if run_started:
         payload[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = payload["updatedAtTimestamp"]
         payload.update(start_clock_fields(connector_id, payload["updatedAtTimestamp"]))
+    elif status in _RUNNING_STATUSES:
+        payload.update(heartbeat_fields())
     try:
         # The interface lets a store answer False instead of raising; that write did not land either.
         ensure_written(await graph_provider.batch_upsert_nodes([payload], CollectionNames.APPS.value), f"the {status} status")

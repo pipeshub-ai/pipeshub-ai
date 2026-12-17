@@ -131,6 +131,7 @@ class World:
         self.real_open = real_open
         self._local: Any = None
         self.local_coordinator = local_coordinator
+        self.live_licences: list[tuple[str, float]] = []  # licences the consumer began while the connector's run was alive (the concurrent start)
         self.stale_resets: list[str] = []  # rows the sweep reset from a running status to IDLE
         self.sweeps: list[tuple[int, int]] = []  # (pod, how far the pod's stamp clock is from the store's when the sweep ran)
         self.stamp_write_gap = stamp_write_gap
@@ -329,6 +330,8 @@ class World:
             # The consumer's init (OAuth, a live connection test) comes before the fence; a zombie spends long here.
             if not redelivered:
                 await asyncio.sleep(self.consumer_init)  # only the first delivery is the slow one (the zombie)
+            if cid in self.running:
+                self.live_licences.append((cid, round(asyncio.get_running_loop().time(), 1)))  # a licence begun on a row whose run is alive: two runs at once
             if self._local is not None and cid not in self.running:
                 _, lease = await self._local.begin(cid)  # the lease comes before the licence's first write, as in the consumer
             began = None
@@ -627,6 +630,7 @@ class World:
             "unstarted": sum(1 for c in self.ids if not self.runs[c]),
             "webhook_missed": sum(1 for c in self.webhook if not any(t >= last_boot for t, _ in self.runs[c])),
             "consumers_up": [(p.consumers_up_at - p.started_at - p.boot_at) if p.consumers_up_at is not None else None for p in self.pods],
+            "live_licences": len(self.live_licences),
             "dropped_licences": self.dropped_licences,
             "fenced": self.fenced,
             "returned": [p.returned_at for p in self.pods],
