@@ -4,7 +4,7 @@
  */
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/i18n';
 import { SetupRequiredCard } from '../setup-required-card';
@@ -27,7 +27,7 @@ const card = (props: React.ComponentProps<typeof SetupRequiredCard> = {}) =>
 describe('SetupRequiredCard', () => {
   beforeEach(() => {
     who.isAdmin = true;
-    useSetupRequiredStore.setState({ missing: [], held: null, composers: 0 });
+    useSetupRequiredStore.setState({ missing: [], held: null, composers: 0, panel: null });
   });
   afterEach(cleanup);
 
@@ -36,11 +36,14 @@ describe('SetupRequiredCard', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('SC-02 sends an admin to the page that fixes it', () => {
+  it('SC-02 opens the setup panel over the page, and hides itself behind it', () => {
     useSetupRequiredStore.getState().show(['llm']);
     card();
     expect(screen.getByText('Connect an AI model to continue')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Connect a model' }).getAttribute('href')).toBe('/workspace/ai-models');
+    expect(screen.queryByRole('link')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Connect a model' }));
+    expect(useSetupRequiredStore.getState().panel).toBe('llm');
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   it('SC-03 tells a member, or a role not yet known, who can set it up', () => {
@@ -58,6 +61,8 @@ describe('SetupRequiredCard', () => {
     const askAgain = vi.fn(() => true);
     useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'What is our leave policy?' });
     card({ onAskAgain: askAgain });
+    expect(screen.queryByRole('button', { name: 'Ask it now' })).toBeNull();
+    act(() => useSetupRequiredStore.getState().resolve(['llm']));
     expect(screen.getByText(/Your question is saved: “What is our leave policy\?”/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Ask it now' }));
     expect(askAgain).toHaveBeenCalledWith({ slotId: 's1', question: 'What is our leave policy?' });
@@ -74,13 +79,6 @@ describe('SetupRequiredCard', () => {
     expect(screen.getByText('Ready to ask')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Ask it now' })).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
-  });
-
-  it('goes once its settings link is followed', () => {
-    useSetupRequiredStore.getState().show(['smtp']);
-    card({ floating: true });
-    fireEvent.click(screen.getByRole('link'));
-    expect(useSetupRequiredStore.getState().missing).toEqual([]);
   });
 
   it('SC-05 dismisses', () => {
@@ -101,9 +99,11 @@ describe('SetupRequiredCard', () => {
     expect(screen.getByRole('status')).toBeTruthy();
   });
 
-  it('SC-07 sends an admin to the Storage settings page for storage', () => {
-    useSetupRequiredStore.getState().show(['storage']);
+  it('SC-07 opens email in the panel too, never another page', () => {
+    useSetupRequiredStore.getState().show(['smtp']);
     card();
-    expect(screen.getByRole('link').getAttribute('href')).toBe('/workspace/storage');
+    expect(screen.queryByRole('link')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /mail|email/i }));
+    expect(useSetupRequiredStore.getState().panel).toBe('smtp');
   });
 });

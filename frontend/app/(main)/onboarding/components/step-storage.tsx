@@ -32,7 +32,7 @@ const selectStyle: React.CSSProperties = {
 
 interface StepStorageProps {
   onSuccess: (nextStep: OnboardingStepId | null) => void;
-  /** Shown on the Storage settings page: no wizard heading. */
+  /** Shown in the setup side panel: no wizard heading. */
   inSettings?: boolean;
 }
 
@@ -69,7 +69,8 @@ export function StepStorage({
         setS3KeysStored(config.storageType === 's3' && config.useIamRole === false);
         setForm((prev) => ({
           ...prev,
-          providerType: config.storageType || prev.providerType,
+          // Unconfirmed: the stored `local` is the boot default, not a choice.
+          providerType: (!config.confirmPending && config.storageType) || prev.providerType,
           s3AccessKeyId: config.s3AccessKeyId,
           s3SecretAccessKey: config.s3SecretAccessKey,
           s3Region: config.s3Region,
@@ -211,7 +212,8 @@ export function StepStorage({
       {/* Scrollable fields */}
       <Box style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '24px' }}>
         <Flex direction="column" gap="6">
-        <InfoBanner message={t('onboarding.stepStorage.infoBanner')} />
+        {/* The wizard's banner says storage can be skipped; here it cannot. */}
+        {!inSettings && <InfoBanner message={t('onboarding.stepStorage.infoBanner')} />}
 
         {saveError && (
           <Text size="2" style={{ color: 'var(--red-11)' }}>

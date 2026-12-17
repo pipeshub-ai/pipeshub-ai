@@ -2,8 +2,6 @@ export const configPaths = {
   secretKeys: '/services/secretKeys',
   metricsCollection: '/services/metricsCollection',
   storageService: '/services/storage',
-  // Written once, on the first boot of a new install.
-  freshInstall: '/services/freshInstall',
   connectors: {
     googleWorkspace: {
       base: '/services/connectors/googleWorkspace/',

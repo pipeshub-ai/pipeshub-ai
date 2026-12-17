@@ -85745,7 +85745,7 @@ paths:
                     description: Local only.
                   confirmPending:
                     type: boolean
-                    description: Local only. True until an admin saves the storage settings on a new install.
+                    description: Local only. True while no admin has saved the storage settings or finished the setup wizard.
               example:
                 storageType: s3
                 useIamRole: false

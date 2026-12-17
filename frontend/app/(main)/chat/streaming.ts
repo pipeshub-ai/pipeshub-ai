@@ -127,6 +127,7 @@ import {
 } from './utils/follow-dropped-run';
 import {
   holdQueue,
+  keepHeldQuestion,
   queuedItemOf,
   refusedQueuedSend,
   requeueFirst,
@@ -2168,6 +2169,8 @@ export async function streamMessageForSlot(
           const queued = queuedItemOf(request);
           const attachments = request.attachments;
           const mentionIds = mentionedNodes(request.appliedFilters).map((node) => node.id);
+          const { held } = useSetupRequiredStore.getState();
+          if (held && (held.slotId !== slotId || held.question !== query)) keepHeldQuestion(held);
           useSetupRequiredStore.getState().show(
             missing,
             queued || (query === ATTACHMENT_ONLY_STREAM_QUERY && !attachments?.length)

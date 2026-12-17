@@ -343,7 +343,7 @@ function UsersPageContent() {
 
   // Still unknown (not answered yet, or the check failed): ask again rather than leave the button dead.
   const onInviteClick = async () => {
-    const configured = isSmtpConfigured ?? (await checkSmtp());
+    const configured = isSmtpConfigured || (await checkSmtp());
     if (configured) navigateToInvitePanel();
     else if (configured === false) askForEmailSetup();
     else addToast({ variant: 'error', title: t('common.errorOccurred') });

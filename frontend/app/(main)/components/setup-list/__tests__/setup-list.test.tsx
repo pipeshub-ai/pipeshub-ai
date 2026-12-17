@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { Theme } from '@radix-ui/themes';
 import { SWRConfig } from 'swr';
 import '@/lib/i18n';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 
 const get = vi.fn();
 vi.mock('@/lib/api', () => ({ apiClient: { get: (...args: unknown[]) => get(...args) } }));
@@ -83,7 +84,7 @@ describe('SetupList', () => {
     // The next step is the only one with its hint.
     expect(screen.getByText('What makes your records searchable.')).toBeTruthy();
     fireEvent.click(screen.getByText('Choose embeddings'));
-    expect(push).toHaveBeenCalledWith('/workspace/ai-models');
+    expect(useSetupRequiredStore.getState().panel).toBe('embedding');
   });
 
   it('says invite waits on email while email is off', async () => {
@@ -126,6 +127,6 @@ describe('SetupList', () => {
     serve({ llm: [{}] });
     renderList();
     fireEvent.click(await screen.findByRole('button', { name: 'Let’s start' }));
-    expect(push).toHaveBeenCalledWith('/workspace/ai-models');
+    expect(useSetupRequiredStore.getState().panel).toBeTruthy();
   });
 });

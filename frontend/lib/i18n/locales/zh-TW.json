@@ -6063,7 +6063,6 @@
       "title": "自訂系統提示詞",
       "subtitle": "設定 AI 回應所使用的自訂系統提示詞",
       "fieldLabel": "自訂系統提示詞",
-      "useDefault": "使用預設提示詞",
       "placeholder": "在此輸入您的自訂系統提示詞",
       "helperText": "此提示詞將用於所有 AI 聊天互動，以引導助理的回應。變更會立即對新的對話生效。",
       "calloutHeading": "提示詞設定",
@@ -6296,7 +6295,6 @@
         "label": "在我的回覆、搜尋與記錄中顯示 Acme Corp 示範資料",
         "followingDefault": "遵循預設值：在您的組織擁有自己的資料之前會持續顯示，之後便隱藏。",
         "yourChoice": "您自己的選擇。",
-        "useDefault": "使用預設值",
         "offForEveryone": "管理員已為所有人關閉。",
         "everyoneLabel": "向所有人提供示範",
         "everyoneDescription": "關閉後，示範資料會從所有人的回覆、搜尋與記錄中隱藏，範例帳戶也無法登入。不會刪除任何資料。"
@@ -11728,9 +11726,9 @@
   },
   "setupRequired": {
     "emailOff": {
-        "title": "電子郵件尚未設定",
-        "body": "此伺服器還無法寄送電子郵件，因此無法寄出連結或驗證碼。請請你的 PipesHub 管理員開啟電子郵件。"
-      },
+      "title": "電子郵件尚未設定",
+      "body": "此伺服器還無法寄送電子郵件，因此無法寄出連結或驗證碼。請請你的 PipesHub 管理員開啟電子郵件。"
+    },
     "llm": {
       "title": "連接 AI 模型以繼續",
       "body": "PipesHub 需要先有 AI 模型，才能回答問題或執行代理程式。",
@@ -11758,9 +11756,7 @@
     "dismiss": "關閉"
   },
   "storageSettings": {
-    "nav": "儲存空間",
     "title": "儲存空間",
-    "subtitle": "上傳檔案的存放位置。本伺服器的磁碟可直接使用；也可以改用你的雲端儲存。",
     "keysSaved": "金鑰已儲存但不會顯示。要儲存變更，請重新輸入。"
   },
   "setupList": {
@@ -11859,9 +11855,13 @@
       },
       "storage": {
         "question": "檔案存放在哪裡？",
-        "hint": "之後可以在「設定 > 儲存空間」中改用你的雲端。",
+        "hint": "設定後無法變更。",
         "local": "本伺服器（本機）",
-        "s3": "Amazon S3"
+        "s3": "Amazon S3",
+        "localNote": "儲存在本伺服器，無需設定",
+        "s3Note": "您 AWS 帳戶中的儲存貯體",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "您 Azure 帳戶中的容器"
       },
       "app": {
         "question": "我先讀取哪個應用程式？",

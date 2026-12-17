@@ -20,28 +20,26 @@ const run = async (values: Record<string, string>) => {
   return next.firstCall.args[0] as SetupRequiredError | undefined;
 };
 
-const PENDING = JSON.stringify({ storageType: 'local', confirmPending: true });
+const BARE = JSON.stringify({ storageType: 'local' });
+const SAVED = JSON.stringify({ storageType: 'local', local: '{}' });
 
 describe('requireFileSetup', () => {
-  beforeEach(noModels);
   afterEach(() => sinon.restore());
 
-  it('asks a new install for both', async () => {
-    const error = await run({
-      [configPaths.storageService]: PENDING,
-      [configPaths.freshInstall]: 'true',
-    });
+  it('asks for both while neither was chosen', async () => {
+    noModels();
+    const error = await run({ [configPaths.storageService]: BARE });
     expect(error).to.be.instanceOf(SetupRequiredError);
     expect(error?.publicDetails).to.deep.equal({
       missing: ['embedding', 'storage'],
     });
   });
 
-  it('asks an upgraded install for nothing', async () => {
-    const error = await run({
-      [configPaths.storageService]: JSON.stringify({ storageType: 'local' }),
-    });
-    expect(error).to.equal(undefined);
+  it('asks for nothing once both were chosen', async () => {
+    sinon
+      .stub(configUtil, 'readStoredAiModelsConfig')
+      .resolves({ embedding: [{ provider: 'default' }] } as never);
+    expect(await run({ [configPaths.storageService]: SAVED })).to.equal(undefined);
   });
 });
 

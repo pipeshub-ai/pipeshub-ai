@@ -197,7 +197,6 @@ vi.mock('../setup-chat/use-setup-chat', () => ({
 }));
 vi.mock('../setup-chat/setup-conversation', () => ({ SetupConversation: () => <div>Setup conversation</div> }));
 vi.mock('../setup-chat/setup-step-card', () => ({ SetupStepCard: () => <div>Setup step card</div> }));
-vi.mock('../setup-chat/setup-panels', () => ({ SetupPanels: () => null }));
 
 const toastError = vi.fn();
 vi.mock('@/lib/store/toast-store', () => ({

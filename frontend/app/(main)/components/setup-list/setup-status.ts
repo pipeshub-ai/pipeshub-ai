@@ -7,19 +7,22 @@ export type SetupStepId = 'model' | 'embeddings' | 'storage' | 'app' | 'mail' | 
 
 export interface SetupStepSpec {
   id: SetupStepId;
-  /** The Settings page that sets it up. */
-  route: string;
+  /** The panel that sets it up. */
+  panel?: 'llm' | 'embedding' | 'storage' | 'smtp' | 'invite';
+  /** A step with no panel goes to its page. */
+  route?: string;
   /** A step that cannot be finished before another one. */
   after?: SetupStepId;
 }
 
 export const SETUP_STEPS: readonly SetupStepSpec[] = [
-  { id: 'model', route: '/workspace/ai-models' },
-  { id: 'embeddings', route: '/workspace/ai-models' },
-  { id: 'storage', route: '/workspace/storage' },
+  { id: 'model', panel: 'llm' },
+  { id: 'embeddings', panel: 'embedding' },
+  // Once chosen, storage is not changed: a done step opens nothing.
+  { id: 'storage', panel: 'storage' },
   { id: 'app', route: '/workspace/connectors/team' },
-  { id: 'mail', route: '/workspace/mail' },
-  { id: 'invite', route: '/workspace/users', after: 'mail' },
+  { id: 'mail', panel: 'smtp' },
+  { id: 'invite', panel: 'invite', after: 'mail' },
 ];
 
 export type SetupDone = Record<SetupStepId, boolean>;

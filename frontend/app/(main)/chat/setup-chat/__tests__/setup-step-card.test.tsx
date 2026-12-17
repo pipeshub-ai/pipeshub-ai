@@ -21,7 +21,6 @@ vi.mock('@/app/(main)/workspace/ai-models/hooks/use-ai-models-manager', () => ({
 
 import { SetupStepCard } from '../setup-step-card';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
-import { useSetupChatStore } from '@/lib/store/setup-chat-store';
 import { useUsersStore } from '@/app/(main)/workspace/users/store';
 import type { SetupStepId } from '@/app/(main)/components/setup-list/setup-status';
 
@@ -38,7 +37,7 @@ beforeEach(() => {
   openAdd.mockReset();
   onSkip.mockReset();
   useSetupRequiredStore.setState({ missing: [], held: null, composers: 0 });
-  useSetupChatStore.setState({ skipped: {}, panel: null });
+  useSetupRequiredStore.setState({ panel: null });
   useUsersStore.getState().closeInvitePanel();
 });
 afterEach(() => cleanup());
@@ -61,11 +60,12 @@ describe('SetupStepCard', () => {
   it('opens the storage and mail forms as panels', () => {
     card('storage');
     fireEvent.click(screen.getByRole('button', { name: 'Amazon S3' }));
-    expect(useSetupChatStore.getState().panel).toBe('storage');
+    expect(useSetupRequiredStore.getState().panel).toBe('storage');
     cleanup();
+    useSetupRequiredStore.setState({ panel: null });
     card('mail');
     fireEvent.click(screen.getByRole('button', { name: 'Set up email' }));
-    expect(useSetupChatStore.getState().panel).toBe('mail');
+    expect(useSetupRequiredStore.getState().panel).toBe('smtp');
   });
 
   it('sends an app to Connectors and opens the invite form', () => {
@@ -76,6 +76,16 @@ describe('SetupStepCard', () => {
     card('invite');
     fireEvent.click(screen.getByRole('button', { name: 'Invite people' }));
     expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
+  });
+
+  it('picks a row by its number, but not while something is being typed', () => {
+    card('model');
+    const field = document.body.appendChild(document.createElement('textarea'));
+    fireEvent.keyDown(field, { key: '1' });
+    expect(openAdd).not.toHaveBeenCalled();
+    field.remove();
+    fireEvent.keyDown(document.body, { key: '1' });
+    expect(openAdd).toHaveBeenCalledWith({ providerId: 'anthropic', name: 'Anthropic' }, 'text_generation');
   });
 
   it('"Not now" puts the step off', () => {

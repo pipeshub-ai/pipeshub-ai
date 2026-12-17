@@ -45,7 +45,7 @@ beforeEach(() => {
   api.getOnboardingStatus.mockReset().mockResolvedValue({ status: 'notConfigured' });
   api.updateOnboardingStatus.mockReset().mockResolvedValue(undefined);
   toastApiFailure.mockReset();
-  useSetupChatStore.setState({ skipped: {}, panel: null });
+  useSetupChatStore.setState({ skipped: {} });
 });
 afterEach(() => cleanup());
 

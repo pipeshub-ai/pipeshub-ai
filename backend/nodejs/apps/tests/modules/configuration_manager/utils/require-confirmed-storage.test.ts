@@ -1,16 +1,19 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import * as orgRepo from '../../../../src/libs/repositories/org';
 import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error';
 import {
   requireConfirmedStorage,
   requireConfirmedStorageIn,
 } from '../../../../src/modules/configuration_manager/utils/require-confirmed-storage';
 
-const run = async (get: () => Promise<string | null>) => {
+const BARE = JSON.stringify({ storageType: 'local' });
+
+const run = async (get: () => Promise<string | null>, orgId?: string) => {
   const next = sinon.spy();
   await requireConfirmedStorage({ get } as never)(
-    {} as never,
+    { user: orgId ? { orgId } : undefined } as never,
     {} as never,
     next,
   );
@@ -18,17 +21,29 @@ const run = async (get: () => Promise<string | null>) => {
 };
 
 describe('requireConfirmedStorage', () => {
-  it('refuses while a new install has not confirmed its storage', async () => {
-    const error = await run(async () =>
-      JSON.stringify({ storageType: 'local', confirmPending: true }),
-    );
-    expect(error).to.be.instanceOf(SetupRequiredError);
+  const wizard = (onBoardingStatus?: string) =>
+    sinon.stub(orgRepo, 'getOrgRepository').returns({
+      getOnboardingStatus: async () => ({ onBoardingStatus }),
+    } as never);
+  afterEach(() => sinon.restore());
+
+  it('refuses while nobody has chosen the storage, on a new or an older install', async () => {
+    for (const status of ['notConfigured', 'skipped', undefined]) {
+      wizard(status);
+      expect(await run(async () => BARE, 'o1')).to.be.instanceOf(SetupRequiredError);
+      sinon.restore();
+    }
   });
 
-  it('lets an upgraded or saved install through', async () => {
+  it('lets through an org that finished the setup wizard', async () => {
+    wizard('configured');
+    expect(await run(async () => BARE, 'o1')).to.equal(undefined);
+  });
+
+  it('lets through a storage that was saved', async () => {
     for (const stored of [
-      JSON.stringify({ storageType: 'local' }),
       JSON.stringify({ storageType: 'local', local: '{}' }),
+      JSON.stringify({ storageType: 's3', s3: 'x' }),
       null,
     ]) {
       expect(await run(async () => stored)).to.equal(undefined);
