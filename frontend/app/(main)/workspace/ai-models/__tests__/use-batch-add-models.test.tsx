@@ -57,4 +57,20 @@ describe('useBatchAddModels', () => {
       ['gpt-5.6-terra', 'failed', 'interrupted'],
     ]);
   });
+
+  it('sends the extra fields an edition adds with the request', async () => {
+    api.batchAddModels.mockResolvedValue(undefined);
+    const { result } = renderHook(() => useBatchAddModels());
+    await act(async () => {
+      await result.current.run({
+        modelType: 'llm',
+        provider: 'openAI',
+        configuration: { apiKey: 'sk' },
+        models: [picked('gpt-5.6-luna')],
+        extraFields: { extraField: { picked: true } },
+      });
+    });
+    expect(api.batchAddModels.mock.calls[0][0]).toMatchObject({ extraField: { picked: true }, modelType: 'llm' });
+    expect(api.batchAddModels.mock.calls[0][0]).not.toHaveProperty('extraFields');
+  });
 });

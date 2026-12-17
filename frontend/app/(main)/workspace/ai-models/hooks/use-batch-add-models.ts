@@ -59,6 +59,8 @@ export interface BatchAddRequest {
   defaultModel?: string;
   /** Declares every model of this connection as running on this network. */
   locality?: 'local';
+  /** Fields an edition adds to the request (see AddModelFormExtras); sent with every run, retries included. */
+  extraFields?: Record<string, unknown>;
 }
 
 function connectionFingerprint(request: BatchAddRequest): string {
@@ -106,6 +108,7 @@ export function useBatchAddModels() {
     try {
       await AIModelsApi.batchAddModels(
         {
+          ...request.extraFields,
           modelType: request.modelType,
           provider: request.provider,
           configuration: request.configuration,
