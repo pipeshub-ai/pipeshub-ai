@@ -66,9 +66,13 @@ export const isStoragePending = async (
   orgId: string | undefined,
 ): Promise<boolean> => {
   const config = stored
-    ? (parseKvObject(stored) as { storageType?: unknown; local?: unknown } | null)
+    ? (parseKvObject(stored) as {
+        storageType?: unknown;
+        local?: unknown;
+      } | null)
     : null;
-  if (config?.storageType !== 'local' || config.local !== undefined) return false;
+  if (config?.storageType !== 'local' || config.local !== undefined)
+    return false;
   if (!orgId) return true;
   const org = await getOrgRepository().getOnboardingStatus(orgId);
   return org?.onBoardingStatus !== 'configured';
