@@ -154,6 +154,14 @@ describe('McpServerIcon', () => {
     expect(logo(<McpServerIcon typeId={null} name="Hugging Face" />)).toBe('huggingface icon');
   });
 
+  it("shows Square's logo, also for a custom server named after it, without matching Squarespace", () => {
+    expect(logo(<McpServerIcon typeId="square" name="Square" />)).toBe('square icon');
+    expect(logo(<McpServerIcon typeId={null} name="Square" />)).toBe('square icon');
+    expect(logoPath(<McpServerIcon typeId="square" name="Square" />)).toBe('/icons/connectors/square.svg');
+    expect(logoPath(<McpServerIcon typeId={null} name="Square MCP" />)).toBe('/icons/connectors/square.svg');
+    expect(logo(<McpServerIcon typeId={null} name="Squarespace" />)).toBeNull();
+  });
+
   it('shows the logo uploaded for a custom server, over the one its name would find', async () => {
     const { container } = render(<McpServerIcon instanceId="custom-1" name="Notion" size={18} />);
     await act(() => ensureMcpLogosLoaded());

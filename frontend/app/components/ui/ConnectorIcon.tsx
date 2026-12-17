@@ -101,6 +101,7 @@ export type ConnectorType =
   // A repository the run fetched (ADR-RUN-01 D3): its files are cited as sources
   | 'repository'
   | 'stripe'
+  | 'square'
   | 'paypal'
   | 'vercel'
   | 'docusign'
@@ -226,6 +227,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'brave': { svg: svg('brave'), fallback: 'travel_explore' },
   'repository': { svg: null, fallback: 'code' },
   'stripe': { svg: svg('stripe'), fallback: 'payments' },
+  'square': { svg: svg('square'), fallback: 'store', needDarkModeInvert: true },
   'paypal': { svg: svg('paypal'), fallback: 'payments' },
   'vercel': { svg: svg('vercel'), fallback: 'code' },
   'docusign': { svg: svg('docusign'), fallback: 'draw' },
@@ -315,6 +317,8 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['brave', 'brave'],
   ['stripe', 'stripe'],
   ['paypal', 'paypal'],
+  ['squareup', 'square', true],
+  ['square', 'square', true],
   ['vercel', 'vercel'],
   ['docusign', 'docusign'], ['okta', 'okta'],
   ['hubspot', 'hubspot'],
