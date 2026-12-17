@@ -204,7 +204,10 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
             current = None if data is None or data.is_expired() else self._raw_of(data.value)
             if current != expected_raw:
                 return False
-            self.store[key] = KeyData(new_value, None)
+            swapped = KeyData(new_value, None)
+            if current is not None:
+                swapped.expiry = data.expiry  # kept, as Redis KEEPTTL does
+            self.store[key] = swapped
             self._notify_watchers(key, new_value)
             return True
 

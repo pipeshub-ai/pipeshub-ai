@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.config.providers.in_memory_store import InMemoryKeyValueStore, KeyData
+from tests.support.edition_defaults import compare_and_set_value
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +250,25 @@ class TestUpdateValue:
         await store.update_value("/u", "v2", ttl=7200)
         assert store.store["/u"].expiry is not None
         assert (await store.get_key("/u")) == "v2"
+
+
+# =========================================================================
+# compare_and_set
+# =========================================================================
+class TestCompareAndSet:
+    @pytest.mark.asyncio
+    async def test_a_swap_keeps_the_key_s_expiry(self, store) -> None:
+        """A swap changes the value, not how long the key lives, as Redis KEEPTTL does."""
+        await store.create_key("/ttl", {"n": 1}, ttl=100)
+        await store.create_key("/plain", {"n": 1})
+        expiry = store.store["/ttl"].expiry
+
+        assert await compare_and_set_value(store, "/ttl", {"n": 1}, {"n": 2}) is True
+        assert await compare_and_set_value(store, "/plain", {"n": 1}, {"n": 2}) is True
+
+        assert store.store["/ttl"].expiry == expiry
+        assert store.store["/plain"].expiry is None
+        assert await store.get_key("/ttl") == {"n": 2}
 
 
 # =========================================================================

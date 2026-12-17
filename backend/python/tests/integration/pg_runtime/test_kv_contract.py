@@ -195,16 +195,23 @@ async def test_compare_and_set_semantics(make_store) -> None:
     assert await _cas(s, make_store.p + "absent", {"n": 1}, {"n": 2}) is False
 
 
-async def test_compare_and_set_treats_an_expired_key_as_absent_and_writes_no_ttl(make_store) -> None:
-    s, k = make_store(), make_store.p + "cas-ttl"
+async def test_compare_and_set_keeps_the_expiry_and_treats_an_expired_key_as_absent(make_store) -> None:
+    """A swap changes the value, not how long the key lives (Redis KEEPTTL): a key written with a TTL still expires when it
+    would have, and one written without a TTL stays without."""
+    s, k, lasting = make_store(), make_store.p + "cas-ttl", make_store.p + "cas-no-ttl"
     await s.create_key(k, "old", ttl=1)
+    await s.create_key(lasting, "old")
     assert await _cas(s, k, "old", "new") is True
+    assert await _cas(s, lasting, "old", "new") is True
+    assert await s.get_key(k) == "new"
     await asyncio.sleep(1.3)
-    assert await s.get_key(k) == "new"  # the swap dropped the TTL, as an overwrite does
+    assert await s.get_key(k) is None
+    assert await s.get_key(lasting) == "new"
     await s.create_key(k, "dead", ttl=1)
     await asyncio.sleep(1.3)
     assert await _cas(s, k, "dead", "x") is False
-    assert await _cas(s, k, None, "fresh") is True
+    assert await _cas(s, k, None, "fresh") is True  # a write over an expired key carries no TTL
+    await asyncio.sleep(1.3)
     assert await s.get_key(k) == "fresh"
 
 
