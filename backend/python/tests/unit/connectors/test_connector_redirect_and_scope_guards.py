@@ -973,6 +973,8 @@ class TestSmallAddressRules:
 
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")
         monkeypatch.setenv("PIPESHUB_PROXY_ALLOWED_HOSTS", "only-the-proxy.test")
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
         monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
 
         def unresolvable(*_a: object, **_k: object) -> list:
