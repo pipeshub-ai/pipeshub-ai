@@ -12360,7 +12360,8 @@
       },
       "embeddings": {
         "ask": "Dále embeddingový model. Díky němu mohu vaše dokumenty prohledávat podle významu, nejen podle shodných slov. Ten od systému běží na tomto serveru a nepotřebuje klíč.",
-        "done": "Hotovo. Vyhledávání je nastavené."
+        "done": "Hotovo. Vyhledávání je nastavené.",
+        "skip": "Dobře. Zůstane v seznamu, dokud nebude přidán model pro embeddingy."
       },
       "storage": {
         "ask": "Pak úložiště: kde jsou uloženy soubory, které indexuji. Disk tohoto serveru funguje hned, nebo mi zadejte svůj bucket S3.",

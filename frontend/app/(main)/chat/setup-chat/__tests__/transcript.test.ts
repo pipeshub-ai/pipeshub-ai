@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SETUP_STEPS, type SetupStepId } from '@/app/(main)/components/setup-list/setup-status';
 import { currentSetupStep, setupTranscript } from '../transcript';
+import i18n from '@/lib/i18n/config';
 
 const progress = (...done: SetupStepId[]) => SETUP_STEPS.map((s) => ({ ...s, done: done.includes(s.id) }));
 const ids = (lines: { id: string }[]) => lines.map((l) => l.id);
@@ -46,5 +47,13 @@ describe('setupTranscript', () => {
     expect(lines[lines.length - 1].id).toBe('end');
     expect(currentSetupStep(steps, ['app', 'invite'])).toBeNull();
     expect(ids(setupTranscript(progress(...SETUP_STEPS.map((s) => s.id)), [])).at(-1)).toBe('end');
+  });
+});
+
+describe('a skipped embeddings step', () => {
+  it('has words to answer with', () => {
+    const steps = SETUP_STEPS.map((spec) => ({ ...spec, done: spec.id !== 'embeddings' }));
+    const line = setupTranscript(steps, ['embeddings']).find((l) => l.id === 'embeddings-skip');
+    expect(i18n.exists(line!.key)).toBe(true);
   });
 });

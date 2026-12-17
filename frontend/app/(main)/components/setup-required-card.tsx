@@ -41,8 +41,9 @@ export function SetupRequiredCard({
   if (panel) return null;
   // A held question is its chat's: other pages and other chats don't show it.
   if (floating && (composers > 0 || fromChat)) return null;
-  if (fromChat && held && shownSlotId && held.slotId !== shownSlotId) return null;
-  const elsewhere = Boolean(held && shownSlotId && held.slotId !== shownSlotId);
+  // A composer passes the chat it shows, null on a new one; the floating card passes nothing.
+  const elsewhere = Boolean(held && shownSlotId !== undefined && held.slotId !== shownSlotId);
+  if (fromChat && elsewhere) return null;
   const asking = floating || elsewhere ? null : held;
   // Nothing left to set up: only the question is left to ask.
   if (!kind && !asking) return null;
@@ -66,7 +67,9 @@ export function SetupRequiredCard({
         : t('setupRequired.ready');
   const body = forMember
     ? [heldLine, memberLine].filter(Boolean).join(' ')
-    : heldLine || (isLocked ? t('setupRequired.embedding.lockedBody') : t(`setupRequired.${kind}.body`));
+    : isLocked
+      ? [heldLine, t('setupRequired.embedding.lockedBody')].filter(Boolean).join(' ')
+      : heldLine || t(`setupRequired.${kind}.body`);
 
   const node = (
     <Box
