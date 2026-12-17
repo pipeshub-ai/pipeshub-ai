@@ -1054,7 +1054,7 @@ class TestOneGateForConcurrentAsks:
         class Together(Listing):
             async def named_nodes(self, prepared: object, gate: Any) -> NamedSet:  # noqa: ANN401
                 first, second = await asyncio.gather(gate(), gate())
-                assert first is second
+                assert first == second and first is not second    # one read; each hook gets its own copy
                 return self.named
 
         with _with_listing(Together(NamedSet([NODES[0]]))):

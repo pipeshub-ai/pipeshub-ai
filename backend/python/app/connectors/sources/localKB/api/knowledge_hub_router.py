@@ -1,6 +1,7 @@
 """Knowledge Hub Unified Browse API Router"""
 
 import contextlib
+import copy
 import logging
 import re
 import time
@@ -1149,9 +1150,14 @@ async def _named_set(
         return NO_NAMED                          # a listing written before this hook existed names nothing
 
     async def gate() -> RootGate | None:
-        return await _shared_gate(request, service, query, org_id, limited=limited, held=held if held is not None else {})
+        return _hook_view(await _shared_gate(request, service, query, org_id, limited=limited, held=held if held is not None else {}))
 
     return await hook(prepared, gate)
+
+
+def _hook_view(gate: RootGate | None) -> RootGate | None:
+    """A listing hook's own copy of the root gate: whatever the hook does to it, the server keeps deciding access from its snapshot."""
+    return copy.deepcopy(gate)
 
 
 async def _shared_gate(
@@ -1327,7 +1333,7 @@ async def _leading_apps(
         return [], False
 
     async def read_gate() -> RootGate | None:
-        return gate
+        return _hook_view(gate)
 
     ids = sorted(await app_ids(prepared, read_gate))
     capped = len(ids) > LEADING_APPS_MAX

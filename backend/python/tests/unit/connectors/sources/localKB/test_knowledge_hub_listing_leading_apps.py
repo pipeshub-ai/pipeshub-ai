@@ -263,6 +263,29 @@ class TestTheViewersGate:
         await ask(world, listing)
         assert listing.asked == [["app0"]]
 
+    async def test_a_listing_that_writes_into_its_gate_does_not_widen_what_the_server_reads(self) -> None:
+        world = apps_world(2, gated=["app0"])
+
+        class Writes(Listing):
+            async def app_ids(self, prepared: object, gate: Any) -> list[str]:  # noqa: ANN401
+                (await gate()).access["gated_app_ids"].append("app1")    # a hook must not be able to grant itself access
+                return ["app0", "app1"]
+
+        ids, _ = await walk(world, Writes([]))
+        assert "app1" not in ids and world.root_calls[0]["user_app_ids"] == ["app0"]
+
+    async def test_a_named_hook_that_writes_into_its_gate_leaves_the_next_hooks_view_as_the_server_read_it(self) -> None:
+        world = apps_world(2, gated=["app0"])
+
+        class Writes(NamedListing):
+            async def named_nodes(self, prepared: object, gate: Any) -> NamedSet:  # noqa: ANN401
+                (await gate()).access["gated_app_ids"].append("app1")
+                return NamedSet(self.nodes, False)
+
+        listing = Writes([], [_named(1)])
+        await ask(world, listing)
+        assert listing.asked == [["app0"]]
+
 
 class TestTheConnectionLimit:
     def _limited(self, monkeypatch: pytest.MonkeyPatch, whole: set[str], partial: set[str]) -> None:
@@ -558,7 +581,7 @@ class TestOneGateForTheHooks:
 
         with patch.object(KnowledgeHubService, "named_gate", counted):
             await ask(world, Both(["app0", "app1"], [_named(0)]), node_types="app,record")
-        assert reads == 1 and len(seen) == 2 and seen[0] is seen[1]
+        assert reads == 1 and len(seen) == 2 and seen[0] == seen[1] and seen[0] is not seen[1]    # one read; each hook gets its own copy
 
     async def test_a_gate_that_is_none_is_a_completed_answer_too(self) -> None:
         reads = 0
