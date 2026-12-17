@@ -1837,12 +1837,21 @@ def _saved_sync_values(config: object) -> dict[str, Any]:
     return copy.deepcopy(values) if isinstance(values, dict) else {}
 
 
-def _require_valid_auth_config(connector_type: str, auth_config: dict[str, Any]) -> None:
-    """400 when the connector rejects the auth settings a save would store."""
+def _require_valid_auth_config(
+    connector_type: str, auth_config: dict[str, Any], *, scope: object = None, auth_type: object = None,
+) -> None:
+    """400 when the connector rejects the auth settings a save would store.
+
+    ``scope`` is the instance's, from the server's record or the validated create request,
+    never a field of the settings: it decides which addresses the settings may name. None
+    gets the strict rule. ``auth_type`` is the one the instance gets (the create request's),
+    never a field of the settings: it picks which checks run."""
     connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
     if connector_cls is None:
         return
-    problems = connector_cls.auth_config_problems(auth_config)
+    if isinstance(auth_type, str) and auth_type.strip():
+        auth_config = {**auth_config, "authType": auth_type}
+    problems = connector_cls.auth_config_problems(auth_config, public_only=public_only_for_scope(scope))
     if problems:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
 
@@ -6003,12 +6012,12 @@ async def create_connector_instance(
             )
 
         if config and isinstance(config.get(OAuthConfigKeys.AUTH), dict):
-            _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH])
+            _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH], scope=scope, auth_type=selected_auth_type)
         # Before the instance exists, so a refused save leaves nothing behind.
         # The auth type the instance gets is the body's, not a field of its auth section.
         create_auth = _auth_section(config)
         _reject_auth_the_connector_refuses(
-            connector_type, {**create_auth, "authType": selected_auth_type} if create_auth else None, None,
+            connector_type, {**create_auth, "authType": selected_auth_type} if create_auth else None, None, scope=scope,
         )
         # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
         # has no stored value, so every entry is judged).
@@ -6703,6 +6712,7 @@ async def update_connector_instance_auth_config(
         )
         _reject_auth_the_connector_refuses(
             connector_type, auth_config_raw, _auth_section(cast(object, existing_config)), instance.get("authType"),
+            scope=instance.get("scope"),
         )
         _refuse_kept_secret_for_new_address(
             auth_config_raw, _auth_section(cast(object, existing_config)), secret_auth_fields,
@@ -6778,7 +6788,7 @@ async def update_connector_instance_auth_config(
         if auth_type:
             merged_auth_config["authType"] = auth_type
 
-        _require_valid_auth_config(connector_type, merged_auth_config)
+        _require_valid_auth_config(connector_type, merged_auth_config, scope=instance.get("scope"))
         new_config[OAuthConfigKeys.AUTH] = merged_auth_config
         if connector_type:
             merged_auth_config["connectorType"] = connector_type
@@ -7237,7 +7247,7 @@ async def update_connector_instance_config(
         if auth_updated:
             _reject_auth_the_connector_refuses(
                 connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)),
-                instance.get("authType"),
+                instance.get("authType"), scope=instance.get("scope"),
             )
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         if isinstance((body.get("filters") or {}).get("sync"), dict):
@@ -7251,7 +7261,7 @@ async def update_connector_instance_config(
         )
 
         if auth_updated and isinstance(new_config.get(OAuthConfigKeys.AUTH), dict):
-            _require_valid_auth_config(connector_type, new_config[OAuthConfigKeys.AUTH])
+            _require_valid_auth_config(connector_type, new_config[OAuthConfigKeys.AUTH], scope=instance.get("scope"))
         if auth_updated and connector_type and isinstance(new_config.get(OAuthConfigKeys.AUTH), dict):
             new_config[OAuthConfigKeys.AUTH]["connectorType"] = connector_type
         if auth_updated and instance.get("scope") and isinstance(new_config.get(OAuthConfigKeys.AUTH), dict):
@@ -10438,7 +10448,8 @@ def _auth_section(config: object) -> dict[str, Any]:
 
 
 def _auth_save_problem(
-    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None
+    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None,
+    *, scope: object = None,
 ) -> str | None:
     """What the connector has against saving ``auth`` over ``stored_auth`` (None while creating).
 
@@ -10453,7 +10464,7 @@ def _auth_save_problem(
     merged = {**(stored_auth or {}), **cast(dict[str, Any], auth)}
     if isinstance(auth_type, str) and auth_type.strip():
         merged["authType"] = auth_type
-    return connector_cls.auth_save_problem(merged, stored_auth)
+    return connector_cls.auth_save_problem(merged, stored_auth, public_only=public_only_for_scope(scope))
 
 
 async def _store_config_action_items(
@@ -10480,9 +10491,10 @@ async def _store_config_action_items(
 
 
 def _reject_auth_the_connector_refuses(
-    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None
+    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None,
+    *, scope: object = None,
 ) -> None:
-    problem = _auth_save_problem(connector_type, auth, stored_auth, auth_type)
+    problem = _auth_save_problem(connector_type, auth, stored_auth, auth_type, scope=scope)
     if problem:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problem)
 
@@ -10580,7 +10592,7 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
     ):
         return ConnectionCheckResult(success=False, message=CREDENTIAL_REENTRY_MESSAGE).model_dump()
     # The save would refuse these settings anyway; the form says why before it tries.
-    problem = _auth_save_problem(connector_type, auth, stored_auth)
+    problem = _auth_save_problem(connector_type, auth, stored_auth, scope=scope)
     if problem:
         return ConnectionCheckResult(success=False, message=problem).model_dump()
     auth = {**(stored_auth or {}), **auth}

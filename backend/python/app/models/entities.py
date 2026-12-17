@@ -1596,6 +1596,7 @@ class TicketRecord(Record):
         frontend_url: str | None = None,
         config_service: Any = None,
         readable_issue_ids: Callable[[str, set[str]], Awaitable[set[str]]] | None = None,
+        public_only_for: Callable[[str], Awaitable[bool]] | None = None,
     ) -> str:
         """Return ticket LLM context with live Jira fields when connector is Jira Cloud/DC.
 
@@ -1611,7 +1612,9 @@ class TicketRecord(Record):
             )
             if not is_jira_connector(self.connector_name):
                 return base
-            return await enrich_ticket_llm_context(base, self, config_service, readable_issue_ids)
+            return await enrich_ticket_llm_context(
+                base, self, config_service, readable_issue_ids, public_only_for
+            )
         except Exception:
             return base
 
