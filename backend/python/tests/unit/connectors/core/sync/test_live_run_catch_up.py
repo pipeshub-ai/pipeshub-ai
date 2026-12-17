@@ -177,7 +177,7 @@ def _decide(row, *, owed=OWED_ALWAYS, leased=None, owe=True, wait_s=300.0):
     """Phase B on one connector whose row is ``row``; what was published and what was recorded."""
     from app.connectors_main import _row_view
 
-    seen = SimpleNamespace(published=[], owed_calls=0, judged=[], finished=[])
+    seen = SimpleNamespace(published=[], owed_calls=0, judged=[], finished=[], waits=None)
 
     async def go():
         pg = FakePg(0.05)
@@ -206,7 +206,7 @@ def _decide(row, *, owed=OWED_ALWAYS, leased=None, owe=True, wait_s=300.0):
                 raise AssertionError
 
             claim = ResumeClaim(LOG, store)
-            await claim.resume_one(ResumeJob("c1", owed, read_row, publish, never, owe_catch_up))
+            seen.waits = await claim.resume_one(ResumeJob("c1", owed, read_row, publish, never, owe_catch_up))
             await asyncio.sleep(5)
             await claim.close()
             seen.row = r
@@ -218,7 +218,7 @@ def _decide(row, *, owed=OWED_ALWAYS, leased=None, owe=True, wait_s=300.0):
 @pytest.mark.parametrize("leased", [True, None])
 def test_an_always_owed_connector_whose_run_is_alive_publishes_nothing_and_records_the_catch_up(leased) -> None:
     seen = _decide({"status": "SYNCING"}, leased=leased)
-    assert seen.published == [] and seen.owed_calls == 1
+    assert seen.published == [] and seen.owed_calls == 1 and seen.waits is False  # served: the claim is finished as started
 
 
 def test_an_always_owed_connector_whose_run_is_dead_is_resumed_over_exactly_that_run() -> None:
@@ -234,7 +234,7 @@ def test_a_connector_that_is_not_running_is_published_with_no_judged_run() -> No
 
 def test_when_the_row_moved_before_the_catch_up_was_recorded_the_claim_is_given_back_and_decided_again() -> None:
     seen = _decide({"status": "SYNCING"}, leased=True, owe=False)
-    assert seen.published == [] and seen.owed_calls >= 1  # the waiter asks again; nothing was started
+    assert seen.published == [] and seen.owed_calls >= 1 and seen.waits is True  # the claim is given back unstarted and the connector waits for a new decision
 
 
 def test_a_job_with_no_way_to_record_the_catch_up_publishes_nothing_behind_a_live_run() -> None:
@@ -286,3 +286,36 @@ def test_a_heartbeat_note_that_fails_is_logged_once_per_connector_per_window(cap
         with patch.object(cm.time, "monotonic", lambda: 10**9):
             asyncio.run(cm._note_pod_heartbeats(G(), LOG, [doc], NOW))
     assert sum("heartbeat_note_failed" in r.getMessage() or "heartbeat_note_failed" in str(getattr(r, "event", "")) for r in caplog.records) == 3
+
+
+# --- the event carries the verdict's row, not a later read -----------------------------------------------------------------------
+def _publish_spec(app, judged):
+    import app.connectors_main as cm
+    from app.connectors.core.factory.connector_factory import ConnectorFactory
+
+    got = []
+
+    class Disp:
+        async def submit(self, spec):
+            got.append(spec)
+            from app.connectors.core.sync.sync_dispatcher import SubmitResult
+            return SubmitResult.ACCEPTED
+
+    async def go():
+        token = JUDGED_RUN.set(judged)
+        try:
+            with patch.object(ConnectorFactory, "is_manual_sync_strategy", return_value=False), patch("app.connectors_main.get_dispatcher", lambda: Disp()):
+                await cm._publish_startup_resync(SimpleNamespace(), SimpleNamespace(), LOG, connector_name="s3", connector_id="c1", org_id="o",
+                                                 app=app, graph_provider=None, resume_token="tok")
+        finally:
+            JUDGED_RUN.reset(token)
+
+    asyncio.run(go())
+    return got[0]
+
+
+def test_the_licence_carries_the_run_the_decision_judged_and_not_a_later_read_of_the_row() -> None:
+    later = {"status": "SYNCING", "lastSyncStartedAtTimestamp": 7, "updatedAtTimestamp": 8}
+    assert _publish_spec(later, (1, 2)).resume_over_run == (1, 2)
+    assert _publish_spec(later, None).resume_over_run is None, "a row that was not running when the decision was made is begun over nothing"
+    assert _publish_spec({"status": "IDLE"}, None).resume_over_run is None

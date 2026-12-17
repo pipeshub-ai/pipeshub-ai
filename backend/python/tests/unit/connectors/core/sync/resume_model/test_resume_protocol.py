@@ -108,6 +108,25 @@ async def test_a_delivery_that_loses_the_race_for_the_row_is_dropped(service) ->
     assert result is True and calls == [], "a zombie consumer and its successor race on one row: one wins"
 
 
+async def test_a_licence_for_a_connector_whose_run_is_alive_begins_nothing_and_records_the_catch_up(service) -> None:
+    """The coordinator of this process admitted the event (it cannot see another process's run); the row says the run is alive."""
+    import time
+
+    now = int(time.time() * 1000)
+    doc = {"_key": "c1", "status": "SYNCING", "lastSyncStartedAtTimestamp": now - 600_000, "updatedAtTimestamp": now - 5_000, "syncHeartbeatClock": "store"}
+
+    async def cas(key, collection, updates, expected, *a, **k):
+        if any(doc.get(f) != v for f, v in expected.items()):
+            return False
+        doc.update(updates)
+        return True
+
+    result, calls = await _licensed(service, doc, update=AsyncMock(side_effect=cas))
+    assert result is True, "acked: a redelivery would only find the same live run"
+    assert calls == [], "no prep, no spawn"
+    assert doc["pendingResync"] is True and "bootResumeToken" not in doc and doc["status"] == "SYNCING"
+
+
 async def test_a_row_that_cannot_be_written_redelivers_the_event(service) -> None:
     result, calls = await _licensed(service, {"_key": "c1", "status": "IDLE"}, update=AsyncMock(side_effect=RuntimeError("graph down")))
     assert result is False and calls == []
@@ -129,10 +148,24 @@ def test_the_dispatcher_carries_the_licence_in_the_event() -> None:
         with patch("app.connectors.core.sync.sync_dispatcher.get_coordinator", return_value=None):
             await d.submit(SyncSpec("c", "s3", "o", resume_licence="tok"))
             await d.submit(SyncSpec("c", "s3", "o"))
+            await d.submit(SyncSpec("c", "s3", "o", resume_licence="tok", resume_over_run=(1000, 2000)))
+            await d.submit(SyncSpec("c", "s3", "o", resume_over_run=(1000, 2000)))
 
     asyncio.run(go())
-    first, second = (c.kwargs["message"]["payload"] for c in producer.send_message.await_args_list)
+    first, second, judged, unlicensed = (c.kwargs["message"]["payload"] for c in producer.send_message.await_args_list)
     assert first["resumeLicence"] == "tok" and "resumeLicence" not in second
+    assert "resumeOverRun" not in first and "resumeOverRun" not in second
+    assert judged["resumeOverRun"] == [1000, 2000], "the run the publisher judged dead travels with the licence"
+    assert "resumeOverRun" not in unlicensed, "no licence, nothing to begin over"
+
+
+def test_the_start_handler_reads_the_judged_run_from_the_event() -> None:
+    from app.connectors.services.event_service import _over_run
+
+    assert _over_run({"resumeOverRun": [1000, 2000]}) == (1000, 2000)
+    for bad in (None, [1], [1, 2, 3], ["a", 2], [True, 2], "12", {"a": 1}):
+        assert _over_run({"resumeOverRun": bad}) is None
+    assert _over_run({}) is None
 
 
 # --- the store ----------------------------------------------------------------------------------------------------------------
