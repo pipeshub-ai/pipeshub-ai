@@ -759,6 +759,33 @@ echo "== In-tree installer: persist_env_var replaces in place =="
   check_exact "a quoted value that never closes stops the save" "$rc" "1"
   check "and says why" "$out" "a quoted value that never closes"
   check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$ENV_FILE.before" && echo same)" "same"
+  # A save writes in place (same inode) and leaves no copy of .env behind.
+  printf '%s\n' 'SECRET_KEY=s3cr3t' 'COMPOSE_PROFILES=x' >"$ENV_FILE"; chmod 644 "$ENV_FILE"; inode="$(stat -c %i "$ENV_FILE")"
+  persist_env_var COMPOSE_PROFILES y
+  check_exact "a save keeps the file's inode" "$(stat -c %i "$ENV_FILE")" "$inode"
+  check_exact "and leaves no copy beside it" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+  # A write cut short (a full disk, an interrupt): .env is put back from the private copy kept beside it, and the run
+  # stops naming that copy, never a value.
+  cp -p "$ENV_FILE" "$TMP_ROOT/env_persist_before"
+  out="$(die() { echo "DIE $*"; exit 1; }
+    cat() { if [[ "${1:-}" == "$ENV_FILE.pipeshub-previous" ]]; then command cat "$@"; else printf 'PARTIAL'; return 1; fi; }
+    persist_env_var COMPOSE_PROFILES z)"; rc=$?
+  check_exact "a write cut short stops the save" "$rc" "1"
+  check "and names the copy" "$out" "$ENV_FILE.pipeshub-previous"
+  check_exact "but no value" "$(grep -c 's3cr3t' <<<"$out")" "0"
+  check_exact "and .env is put back as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_persist_before" && echo same)" "same"
+  check_exact "and the copy is kept, private" "$(stat -c %a "$ENV_FILE.pipeshub-previous" 2>/dev/null)" "600"
+  # A copy left by a save that did not finish may be the only whole .env: the next save stops before writing over it.
+  out="$(die() { echo "DIE $*"; exit 1; }; persist_env_var COMPOSE_PROFILES z)"; rc=$?
+  check_exact "a copy left by an earlier save stops the next one" "$rc" "1"
+  check "and names it" "$out" "$ENV_FILE.pipeshub-previous"
+  check_exact "before any write" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_persist_before" && echo same)" "same"
+  rm -f "${ENV_FILE:?}.pipeshub-previous"
+  # The copy cannot be made (a full disk): the save stops before .env is touched, and no partial copy is left.
+  out="$(die() { echo "DIE $*"; exit 1; }; cp() { return 1; }; persist_env_var COMPOSE_PROFILES z)"; rc=$?
+  check_exact "a copy that cannot be made stops the save" "$rc" "1"
+  check_exact "before .env is touched" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_persist_before" && echo same)" "same"
+  check_exact "and no copy is left" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
 )
 
 echo "== In-tree installer: env_file_set replaces only a real assignment =="
@@ -790,6 +817,19 @@ echo "== In-tree installer: env_file_set replaces only a real assignment =="
   printf 'A=1\r\nPIPESHUB_APP_PINNED=old\r\nB=2\r\n' >"$ENV_FILE"
   env_file_set PIPESHUB_APP_PINNED new
   check_exact "a CRLF pin line is replaced" "$(od -An -c "$ENV_FILE" | tr -s ' \n' ' ')" "$(printf 'A=1\r\nPIPESHUB_APP_PINNED=new\nB=2\r\n' | od -An -c | tr -s ' \n' ' ')"
+  # An indented assignment is one to `. .env` and Compose too: every copy takes the new pin, and none wins stale.
+  printf '%s\n' 'PIPESHUB_APP_PINNED=old' '  PIPESHUB_APP_PINNED=older' $'\texport PIPESHUB_APP_PINNED=oldest' >"$ENV_FILE"
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  check_exact "an indented assignment is read as \`. .env\` reads it, the last one winning" "$(get_existing_val PIPESHUB_APP_PINNED x)" "oldest"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "an indented older pin does not win when .env is sourced" \
+    "$(env -i bash -c 'set -a; . "$1"; printf %s "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE")" "new"
+  check_exact "and no copy keeps an old value" "$(grep -c 'old' "$ENV_FILE")" "0"
+  # An indented line that opens a quoted value: the lines inside it are its text, never the pin.
+  printf '%s\n' '  NOTE="a' 'PIPESHUB_APP_PINNED=inside"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a value opened on an indented line keeps its lines" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' '  NOTE="a' 'PIPESHUB_APP_PINNED=inside"' 'PIPESHUB_APP_PINNED=new')"
   # A symlinked .env stays a symlink: the pin is written to its target, which is private.
   printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=old' >"$TMP_ROOT/env_pin_target"; chmod 644 "$TMP_ROOT/env_pin_target"
   ln -sfn "$TMP_ROOT/env_pin_target" "$TMP_ROOT/env_pin_link"

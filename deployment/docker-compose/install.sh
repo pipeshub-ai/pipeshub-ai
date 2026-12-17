@@ -704,14 +704,15 @@ pg_password_ok() {
   [[ "$1" != *[!A-Za-z0-9._~-]* ]]
 }
 
-# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
-# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+# The KEY=value assignments of an env file, one per line, the blanks and an `export ` in front dropped (`. .env` and
+# Compose both read an indented line as an assignment). The lines inside a quoted value that runs over several lines
+# (Compose allows it) are that value's text, not assignments, and are left out.
 # With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
 # runs over several lines spans to the line that closes it. A value that never closes fails that mode. args: file [lines]
 env_assignments() {
   awk -v lines="${2:-}" '
     q != "" { if (index($0, q)) { q = ""; if (lines != "") print s, NR }; next }
-    { sub(/^export[ \t]+/, "") }
+    { sub(/^[ \t]+/, ""); sub(/^export[ \t]+/, "") }
     /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
       if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) { q = c; s = NR; next } }
     lines != "" { print NR, NR }
@@ -1281,9 +1282,11 @@ derive_compose_profiles() {
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
 # without sed/awk so it works identically on macOS and Linux.
 persist_env_var() {
-  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last
+  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last bak="${ENV_FILE}.pipeshub-previous"
   local -a ends=()
   [[ -f "$ENV_FILE" ]] || return 0
+  # A copy left by a save that did not finish may be the only whole .env: never written over.
+  [[ ! -e "$bak" && ! -L "$bak" ]] || die "${bak} is left from a save of ${ENV_FILE} that did not finish, so ${key} cannot be saved. Check ${ENV_FILE} against it, then delete ${bak} and run again."
   # A line inside a quoted value is that value's text (env_assignments), whatever it looks like: never replaced. A
   # replaced assignment goes whole, with the later lines of its value. Checked before anything is written.
   spans="$(env_assignments "$ENV_FILE" lines)" || die "${ENV_FILE} has a quoted value that never closes, so ${key} cannot be saved in it. Close the quote, then run again."
@@ -1294,8 +1297,9 @@ persist_env_var() {
     (( n > skip )) || continue
     # Also match the commented placeholder form ("# KEY=hint") so turning a
     # documented knob on replaces its hint instead of leaving both lines.
-    # An `export KEY=` line is the key's assignment too (`. .env` and Compose read it): replaced, not joined by a second.
-    if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "${key}="* || "$line" == "# ${key}="* || "$line" =~ ^export[[:space:]]+${key}= ]]; then
+    # An `export KEY=` line, indented or not, is the key's assignment too (`. .env` and Compose read it): replaced, not
+    # left to win over the new value.
+    if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "# ${key}="* || "$line" =~ ^[[:blank:]]*(export[[:blank:]]+)?${key}= ]]; then
       printf '%s=%s\n' "$key" "$val"; found=true; skip="${ends[n]}"
     else
       printf '%s\n' "$line"
@@ -1303,8 +1307,18 @@ persist_env_var() {
   done < "$ENV_FILE" > "$tmp"
   $found || printf '%s=%s\n' "$key" "$val" >> "$tmp"
   # Overwrite contents rather than `mv` so the file keeps its inode, ownership,
-  # chmod 600, and any symlinks pointing at it.
-  cat "$tmp" > "$ENV_FILE" && rm -f "$tmp"
+  # chmod 600, and any symlinks pointing at it. A write cut short would leave .env partial, its secrets gone: a private
+  # copy beside it is made first and put back on a failure, and a copy that cannot be made stops the save untouched.
+  if ! (umask 077 && cp "$ENV_FILE" "$bak"); then
+    rm -f "${tmp:?}" "${bak:?}"
+    die "Could not copy ${ENV_FILE} to ${bak} before saving ${key} (is the disk full?). ${ENV_FILE} was not changed."
+  fi
+  if ! cat "$tmp" > "$ENV_FILE"; then
+    rm -f "${tmp:?}"
+    cat "$bak" > "$ENV_FILE" || die "Saving ${key} in ${ENV_FILE} failed partway, and it could not be put back: copy ${bak} over it."
+    die "Saving ${key} in ${ENV_FILE} failed; it was put back from ${bak}, which is kept. Fix the cause (is the disk full?), delete ${bak} and run again."
+  fi
+  rm -f "${tmp:?}" "${bak:?}"
 }
 
 # Docker Desktop VM memory in MB, or 0 when unknown. Guards against docker info
