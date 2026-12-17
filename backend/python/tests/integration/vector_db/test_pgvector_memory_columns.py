@@ -1,4 +1,4 @@
-"""A memory point's owner and item on pgvector: promoted to columns of its row (retrieval_0012), filtered, read back and deleted by them.
+"""A memory point's owner and item on pgvector: promoted to columns of its row (retrieval_0013), filtered, read back and deleted by them.
 
 Run: KERNEL_TEST_PG_BINS=<pg bin> KERNEL_TEST_PGBOUNCER=<pgbouncer> pytest tests/integration/vector_db/test_pgvector_memory_columns.py -m integration
 """

@@ -3,8 +3,8 @@ from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 from db.lib.run_sql import run_sql
 
-revision = "retrieval_0012"
-down_revision = "retrieval_0011"
+revision = "retrieval_0013"
+down_revision = "retrieval_0012"
 branch_labels = None
 depends_on = None
 older_code_compatible = ("adds four nullable columns and a partial index on them; older writers never name the columns, which stay NULL on their "
