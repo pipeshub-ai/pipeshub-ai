@@ -1064,16 +1064,14 @@ def detect_hallucinated_citation_urls(
     return hallucinated
 
 
-_REF_LINK_TARGET_RE = re.compile(r"\]\((ref\d+)\)")
-
-
-def _log_unresolved_refs(answer_text: str, ref_to_url: Mapping[str, str] | None) -> None:
-    """One warning when the answer cites ``refN`` ids the turn's ref map does not hold: those citations cannot be
-    resolved and the answer is saved without them. Counts only, no text."""
-    cited = _REF_LINK_TARGET_RE.findall(answer_text)
-    unresolved = [ref for ref in cited if ref not in (ref_to_url or {})]
+def _log_unresolved_refs(answer_text: str, ref_to_url: dict[str, str] | None) -> None:
+    """One warning when a finished answer cites refs (``[x](refN)``, ``[x](https://refN.xyz)``, after
+    `normalize_malformed_citations`) that the turn's ref map does not hold: those citations are dropped from the saved
+    answer. Counts only, no text."""
+    targets = [m.group(0)[m.group(0).index("](") + 2:-1] for m in _UNRESOLVED_REF_LINK_RE.finditer(answer_text)]
+    unresolved = [t for t in targets if _resolve_ref(t, ref_to_url) == t]
     if unresolved:
-        log_event(logger, "citations.unresolved_refs", level=logging.WARNING, cited=len(cited),
+        log_event(logger, "citations.unresolved_refs", level=logging.WARNING, cited=len(targets),
                   unresolved=len(unresolved), has_ref_map=ref_to_url is not None)
 
 
@@ -1084,6 +1082,8 @@ def normalize_citations_and_chunks(
     ref_to_url: dict[str, str] | None = None,
     virtual_record_id_to_result: dict[str, dict[str, Any]] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    *,
+    report_unresolved: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """
     Normalize citation numbers in answer text to be sequential (1,2,3...)
@@ -1097,8 +1097,10 @@ def normalize_citations_and_chunks(
     if virtual_record_id_to_result is None:
         virtual_record_id_to_result = {}
 
-    _log_unresolved_refs(answer_text, ref_to_url)
     answer_text = normalize_malformed_citations(answer_text)
+    if report_unresolved:
+        # Only where an answer is finished: live refreshes normalize the same growing text many times.
+        _log_unresolved_refs(answer_text, ref_to_url)
     answer_text = _clean_duplicate_citation_links(answer_text, ref_to_url)
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
@@ -1324,6 +1326,8 @@ def normalize_citations_and_chunks_for_agent(
     records: list[dict[str, Any]] | None = None,
     ref_to_url: dict[str, str] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    *,
+    report_unresolved: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """
     Normalize citation numbers in answer text to be sequential (1,2,3...)
@@ -1336,8 +1340,10 @@ def normalize_citations_and_chunks_for_agent(
     if virtual_record_id_to_result is None:
         virtual_record_id_to_result = {}
 
-    _log_unresolved_refs(answer_text, ref_to_url)
     answer_text = normalize_malformed_citations(answer_text)
+    if report_unresolved:
+        # Only where an answer is finished: live refreshes normalize the same growing text many times.
+        _log_unresolved_refs(answer_text, ref_to_url)
     answer_text = _clean_duplicate_citation_links(answer_text, ref_to_url)
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 

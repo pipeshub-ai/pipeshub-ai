@@ -1,5 +1,6 @@
-"""An answer that cites ``refN`` ids the turn's ref map lacks is saved without those citations: the normalizers log one
-``citations.unresolved_refs`` warning with counts, so it can be counted on a running stack."""
+"""An answer that cites ``refN`` ids the turn's ref map lacks is saved without those citations: a finished answer's
+normalization (``report_unresolved=True``) logs one ``citations.unresolved_refs`` warning with counts, so it can be
+counted on a running stack. Live refreshes normalize the same growing text many times and log nothing."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ SECRET = "Quillmarsh passphrase ZEPHYR"
 def test_refs_the_map_lacks_are_logged_with_counts_only(normalize, caplog: pytest.LogCaptureFixture) -> None:
     text = f"{SECRET} [source](ref1), and more [source](ref8) and [source](ref22)."
     with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
-        normalize(text, [], ref_to_url={"ref1": URL})
+        normalize(text, [], ref_to_url={"ref1": URL}, report_unresolved=True)
     line = logged_line(caplog.records, logging.WARNING, "citations.unresolved_refs")
     assert (line.cited, line.unresolved, line.has_ref_map) == (3, 2, True)
     assert SECRET not in caplog.text
@@ -30,8 +31,8 @@ def test_refs_the_map_lacks_are_logged_with_counts_only(normalize, caplog: pytes
 @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
 def test_resolved_refs_log_nothing(normalize, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
-        normalize("A fact [source](ref1).", [], ref_to_url={"ref1": URL})
-        normalize("No citations at all.", [], ref_to_url={})
+        normalize("A fact [source](ref1).", [], ref_to_url={"ref1": URL}, report_unresolved=True)
+        normalize("No citations at all.", [], ref_to_url={}, report_unresolved=True)
     assert "citations.unresolved_refs" not in caplog.text
 
 
@@ -53,3 +54,25 @@ def test_a_missing_ref_map_is_said() -> None:
         logger.removeHandler(handler)
     line = logged_line(records, logging.WARNING, "citations.unresolved_refs")
     assert (line.cited, line.unresolved, line.has_ref_map) == (1, 1, False)
+
+
+@pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+def test_a_live_refresh_logs_nothing(normalize, caplog: pytest.LogCaptureFixture) -> None:
+    # The streamer re-normalizes the growing answer every refresh: only the finished answer reports.
+    with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
+        for _ in range(5):
+            normalize("A fact [source](ref8).", [], ref_to_url={"ref1": URL})
+    assert "citations.unresolved_refs" not in caplog.text
+
+
+@pytest.mark.parametrize("text", [
+    "A fact [ref8].",                       # bracketed id
+    "A fact [source](ref1, ref8).",         # grouped ids, one known
+    "A fact [source](https://ref8.xyz).",   # the tiny URL the model is shown
+])
+def test_every_citation_form_the_normalizer_reads_is_counted(text: str, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
+        normalize_citations_and_chunks(text, [], ref_to_url={"ref1": URL}, report_unresolved=True)
+    line = logged_line(caplog.records, logging.WARNING, "citations.unresolved_refs")
+    assert line.unresolved == 1
+

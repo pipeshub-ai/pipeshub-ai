@@ -305,6 +305,7 @@ class AnswerFinalizer:
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_id_to_result,
                 web_records=web_records,
+                report_unresolved=True,
             )
             parts[idx]["content"] = normalized
             return normalized, citations
@@ -317,6 +318,7 @@ class AnswerFinalizer:
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
+            report_unresolved=True,
         )
 
         segments = normalized_combined.split(delimiter)
@@ -464,6 +466,7 @@ class AnswerFinalizer:
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_map,
                 web_records=prior_web_records,
+                report_unresolved=True,
             )
 
         if self._context.conversation_id:
@@ -606,6 +609,7 @@ class AnswerFinalizer:
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_map,
                 web_records=prior_web_records,
+                report_unresolved=True,
             )
 
         for evt in self._context.formatter.answer_delta(
@@ -743,6 +747,7 @@ class AnswerFinalizer:
             ref_to_url=ref_mapper.ref_to_url if ref_mapper is not None else None,
             virtual_record_id_to_result=self._collector.virtual_records,
             web_records=self._collector.web_records,
+            report_unresolved=True,
         )
 
 

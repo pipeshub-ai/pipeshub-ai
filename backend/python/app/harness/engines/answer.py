@@ -75,6 +75,7 @@ class EngineAnswer:
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=collector.virtual_records,
             web_records=collector.web_records,
+            report_unresolved=True,
         )
         return text, list(citations)
 
