@@ -20,6 +20,12 @@ export interface MemoryFilter {
   limit: number;
 }
 
+/** A page of `citing`. */
+export interface CitingPage {
+  limit: number;
+  after?: string;
+}
+
 export interface MemoryChange {
   content?: string;
   origin?: MemoryOrigin;
@@ -51,13 +57,14 @@ export interface MemoryStore {
   get(orgId: string, memoryId: string): Promise<MemoryEntry | null>;
   byIds(orgId: string, memoryIds: readonly string[]): Promise<MemoryEntry[]>;
   /**
-   * The org's memories whose citations name `recordId`, by id, at most `limit`: memory's own reverse index, so a
-   * record's change reaches the memories resting on it without reading any other store.
+   * The org's memories whose citations name `recordId`, by id, after `page.after` when given, at most `page.limit`
+   * (clamped to `MAX_CITING_MEMORIES`; none for a limit below 1): memory's own reverse index, so a record's change
+   * reaches the memories resting on it without reading any other store. Page on with the last id answered.
    */
   citing(
     orgId: string,
     recordId: string,
-    limit: number,
+    page: CitingPage,
   ): Promise<MemoryEntry[]>;
   /** Newest first (ties by id), at most `filter.limit`. */
   list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]>;

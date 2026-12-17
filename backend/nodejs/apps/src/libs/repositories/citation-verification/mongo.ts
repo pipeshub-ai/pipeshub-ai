@@ -1,8 +1,13 @@
+import type { UpdateQuery } from 'mongoose';
 import {
   CitationVerificationModel,
   type ICitationVerification,
 } from '../../../modules/enterprise_search/schema/citation.verification.schema';
-import type { CitationVerification, CitationVerificationWriter } from './types';
+import type {
+  CitationVerification,
+  CitationVerificationResult,
+  CitationVerificationWriter,
+} from './types';
 
 const DUPLICATE_KEY = 11000;
 
@@ -22,6 +27,10 @@ const verificationOf = (doc: ICitationVerification): CitationVerification => ({
     mode: doc.policy.mode as CitationVerification['policy']['mode'],
     maxAgeMs: doc.policy.maxAgeMs ?? null,
   },
+  lastAttemptAt: doc.lastAttemptAt ?? null,
+  lastAttemptStatus: (doc.lastAttemptStatus ??
+    null) as CitationVerification['lastAttemptStatus'],
+  version: doc.version,
 });
 
 /** `citationVerifications`, by `<orgId>:<citationId>`. */
@@ -40,41 +49,68 @@ export class MongoCitationVerificationStore implements CitationVerificationWrite
 
   async recordVerification(
     orgId: string,
-    result: CitationVerification,
-    previousRevision: string | null,
+    result: CitationVerificationResult,
+    read: Pick<CitationVerification, 'version' | 'verifiedRevision'>,
   ): Promise<boolean> {
-    const at = result.lastVerifiedAt;
-    const filter = {
-      _id: rowId(orgId, result.citationId),
-      orgId,
-      // null also matches a row not written yet: the upsert then creates it
-      verifiedRevision: previousRevision,
-      // a check that read its source before the stored one is the slower: it loses
-      ...(at === null
-        ? { lastVerifiedAt: null }
-        : {
-            $or: [{ lastVerifiedAt: null }, { lastVerifiedAt: { $lte: at } }],
-          }),
-    };
-    const set = {
-      orgId,
-      citationId: result.citationId,
+    const first = read.version === 0;
+    const failed = result.status === 'unreachable';
+    const attempt = { lastAttemptStatus: result.status };
+    const outcome = {
       status: result.status,
-      lastVerifiedAt: at,
       verifiedRevision: result.verifiedRevision,
       checks: result.checks.map(({ step, passed }) => ({ step, passed })),
       policy: { mode: result.policy.mode, maxAgeMs: result.policy.maxAgeMs },
     };
+    // Times are the store's clock ($currentDate), the order is the row's version: no verifier host clock decides.
+    const update: UpdateQuery<ICitationVerification> = first
+      ? {
+          $set: {
+            orgId,
+            citationId: result.citationId,
+            version: 1,
+            ...attempt,
+            ...(failed
+              ? {
+                  status: 'unverified',
+                  verifiedRevision: null,
+                  checks: [],
+                  policy: outcome.policy,
+                  lastVerifiedAt: null,
+                }
+              : outcome),
+          },
+          $currentDate: failed
+            ? { lastAttemptAt: true }
+            : { lastAttemptAt: true, lastVerifiedAt: true },
+        }
+      : {
+          $set: failed ? attempt : { ...outcome, ...attempt },
+          $inc: { version: 1 },
+          $currentDate: failed
+            ? { lastAttemptAt: true }
+            : { lastAttemptAt: true, lastVerifiedAt: true },
+        };
     try {
       const written = await CitationVerificationModel.updateOne(
-        filter,
-        { $set: set },
-        // a row the verifier expected at a revision is never created anew
-        { upsert: previousRevision === null, runValidators: true },
+        first
+          ? {
+              _id: rowId(orgId, result.citationId),
+              orgId,
+              version: { $exists: false },
+            }
+          : {
+              _id: rowId(orgId, result.citationId),
+              orgId,
+              version: read.version,
+              verifiedRevision: read.verifiedRevision,
+            },
+        update,
+        // only a first check creates the row; one that read a row never resurrects it
+        { upsert: first, runValidators: true },
       );
       return written.matchedCount + written.upsertedCount === 1;
     } catch (error) {
-      // the row is there, at another revision or newer: the upsert's insert collides with it
+      // the row is there already: the first check's insert collides with it
       if ((error as { code?: unknown }).code === DUPLICATE_KEY) return false;
       throw error;
     }

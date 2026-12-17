@@ -40,18 +40,33 @@ export interface VerificationCheck {
   passed: boolean;
 }
 
-export interface CitationVerification {
+export interface CitationVerificationResult {
   citationId: string;
-  status: CitationVerificationStatus;
-  /** When the check that set this row read its source; null while it never has. */
-  lastVerifiedAt: Date | null;
+  /** What the check found; `unreachable` (the read failed) is recorded as an attempt and changes nothing else. */
+  status: Exclude<CitationVerificationStatus, 'unverified'>;
   /** The source revision the result holds for; null when none is known. */
   verifiedRevision: string | null;
   checks: VerificationCheck[];
   policy: { mode: VerificationPolicyMode; maxAgeMs: number | null };
 }
 
-/** What a citation reads as before any check. */
+export interface CitationVerification {
+  citationId: string;
+  /** The last real result (never `unreachable`), or `unverified` while there is none. */
+  status: CitationVerificationStatus;
+  /** When the store recorded that result (the store's clock); null while there is none. */
+  lastVerifiedAt: Date | null;
+  verifiedRevision: string | null;
+  checks: VerificationCheck[];
+  policy: { mode: VerificationPolicyMode; maxAgeMs: number | null };
+  /** The latest check of any outcome, `unreachable` included (the store's clock); null while none ran. */
+  lastAttemptAt: Date | null;
+  lastAttemptStatus: CitationVerificationResult['status'] | null;
+  /** The row's version, set by the store: 1 on the first write, one more on each; 0 when there is no row. */
+  version: number;
+}
+
+/** What a citation reads as before any check: no row. */
 export const unverified = (
   citationId: string,
   mode: VerificationPolicyMode,
@@ -62,6 +77,9 @@ export const unverified = (
   verifiedRevision: null,
   checks: [],
   policy: { mode, maxAgeMs: null },
+  lastAttemptAt: null,
+  lastAttemptStatus: null,
+  version: 0,
 });
 
 export interface CitationVerificationReader {
@@ -77,13 +95,14 @@ export interface CitationVerificationReader {
  */
 export interface CitationVerificationWriter extends CitationVerificationReader {
   /**
-   * Stores `result` only while the row is as the verifier read it: its `verifiedRevision` is `previousRevision` (null:
-   * no row, or a row with no revision) and it was not set by a check that read its source after this one. False when a
-   * newer result is stored: the slower check is dropped, never written over it.
+   * Stores `result` only while the row is as the verifier read it (`read`: the row, or `unverified(...)` when there was
+   * none): the same `version` and `verifiedRevision`. The version is the store's, so a check that read the row before
+   * another write landed loses whatever clocks its host keeps. False when the row moved on: the slower check is dropped.
+   * An `unreachable` result moves only the attempt fields.
    */
   recordVerification(
     orgId: string,
-    result: CitationVerification,
-    previousRevision: string | null,
+    result: CitationVerificationResult,
+    read: Pick<CitationVerification, 'version' | 'verifiedRevision'>,
   ): Promise<boolean>;
 }

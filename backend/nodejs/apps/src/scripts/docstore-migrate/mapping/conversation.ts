@@ -451,6 +451,19 @@ export const citationVerifications: CollectionMapping = {
       type: 'bigint',
       presence: 'null',
     },
+    {
+      col: 'last_attempt_at',
+      path: 'lastAttemptAt',
+      type: 'date',
+      presence: 'null',
+    },
+    {
+      col: 'last_attempt_status',
+      path: 'lastAttemptStatus',
+      type: 'text',
+      presence: 'null',
+    },
+    { col: 'version', path: 'version', type: 'bigint' },
   ],
   derived: [],
 };

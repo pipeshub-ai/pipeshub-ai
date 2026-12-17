@@ -13,7 +13,7 @@ const MODEL = 'modules/enterprise_search/schema/citation.verification.schema.ts'
 const VERIFIERS: readonly string[] = [];
 
 const WRITE_PATHS =
-  /\b(getCitationVerificationWriter|MongoCitationVerificationStore|PgCitationVerificationStore|CitationVerificationModel|recordVerification)\b|citation_verifications|citationVerifications|citation\.verification\.schema/;
+  /\b(getCitationVerificationWriter|MongoCitationVerificationStore|PgCitationVerificationStore|CitationVerificationModel|recordVerification)\b|citation_verifications|citationVerifications|citation\.verification\.schema|['"`]CitationVerification['"`]/;
 /** Name the collection or table only to copy the rows as stored (the docstore migration, its table types), to delete them with the org, or to say a backup leaves them out. */
 const COPIES = new Set([
   'scripts/docstore-migrate/mapping/conversation.ts',
@@ -51,8 +51,9 @@ describe('CIT-03: only the verifier writes citation verification rows', () => {
         { path: 'modules/x/b.ts', text: "await db.collection('citationVerifications').updateOne(f, u);" },
         { path: 'modules/x/c.ts', text: "await k.query('UPDATE conversation.citation_verifications SET status = $1');" },
         { path: 'modules/x/d.ts', text: "import { getCitationVerificationReader } from '../../libs/repositories/citation-verification';" },
+        { path: 'modules/x/e.ts', text: "await mongoose.model('CitationVerification').updateOne(f, u);" },
         { path: `${REPOSITORY}pg.ts`, text: 'recordVerification(' },
       ]),
-    ).to.deep.equal(['modules/x/a.ts', 'modules/x/b.ts', 'modules/x/c.ts']);
+    ).to.deep.equal(['modules/x/a.ts', 'modules/x/b.ts', 'modules/x/c.ts', 'modules/x/e.ts']);
   });
 });

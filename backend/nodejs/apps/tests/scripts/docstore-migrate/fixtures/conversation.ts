@@ -181,13 +181,15 @@ const build = (): Record<string, unknown[]> => {
       _id: `${String(ORG1)}:${String(C1)}`, orgId: String(ORG1), citationId: String(C1), status: 'moved',
       lastVerifiedAt: at('2026-03-02T10:00:00.000Z'), verifiedRevision: 'etag-"7"',
       checks: [{ step: 'revision', passed: false }, { step: 'quote', passed: true }], policy: { mode: 'on_event', maxAgeMs: null },
+      lastAttemptAt: at('2026-03-03T10:00:00.000Z'), lastAttemptStatus: 'unreachable', version: 3,
     },
     {
-      _id: `${String(ORG1)}:cit-web`, orgId: String(ORG1), citationId: 'cit-web', status: 'unreachable',
+      _id: `${String(ORG1)}:cit-web`, orgId: String(ORG1), citationId: 'cit-web', status: 'unverified',
       lastVerifiedAt: null, verifiedRevision: null, checks: [], policy: { mode: 'ttl', maxAgeMs: 86400000 },
+      lastAttemptAt: at('2026-03-03T10:00:00.000Z'), lastAttemptStatus: 'unreachable', version: 1,
     },
     // its id is not its <org>:<citation>: not copied
-    { _id: 'stray', orgId: String(ORG1), citationId: 'cit-x', status: 'verified', lastVerifiedAt: null, verifiedRevision: null, checks: [], policy: { mode: 'immutable', maxAgeMs: null } },
+    { _id: 'stray', orgId: String(ORG1), citationId: 'cit-x', status: 'verified', lastVerifiedAt: null, verifiedRevision: null, checks: [], policy: { mode: 'immutable', maxAgeMs: null }, lastAttemptAt: null, lastAttemptStatus: null, version: 1 },
   ],
   };
 };

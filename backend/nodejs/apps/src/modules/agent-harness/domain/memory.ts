@@ -65,6 +65,12 @@ export interface MemoryCitation {
 /** Memories one `citing` read answers at most. */
 export const MAX_CITING_MEMORIES = 500;
 
+/** How many memories a `citing` page answers: none below 1, at most `MAX_CITING_MEMORIES`. */
+export const citingLimit = (limit: number): number =>
+  Number.isNaN(limit)
+    ? 0
+    : Math.max(0, Math.min(Math.floor(limit), MAX_CITING_MEMORIES));
+
 export interface MemoryEntry {
   memoryId: string;
   orgId: string;

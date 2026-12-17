@@ -68,6 +68,12 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       store: new MongoCitationVerificationStore(),
       newOrg: () => new mongoose.Types.ObjectId().toHexString(),
       countRows: (orgId) => CitationVerificationModel.countDocuments({ orgId }),
+      plantRow: async (orgId, citationId, asOrg) => {
+        await CitationVerificationModel.collection.insertOne({
+          _id: `${orgId}:${citationId}`, orgId: asOrg, citationId, status: 'verified', lastVerifiedAt: null, verifiedRevision: null,
+          checks: [], policy: { mode: 'on_event', maxAgeMs: null }, lastAttemptAt: null, lastAttemptStatus: null, version: 1,
+        } as never);
+      },
     });
   });
 

@@ -1,7 +1,11 @@
 import { idOperator } from '../../id-filter-guard/mongo';
 import type { QueryFilter } from 'mongoose';
-import { MemoryEntry } from '../../../../modules/agent-harness/domain/memory';
 import {
+  MemoryEntry,
+  citingLimit,
+} from '../../../../modules/agent-harness/domain/memory';
+import {
+  CitingPage,
   MemoryChange,
   MemoryEraser,
   MemoryFilter,
@@ -62,15 +66,20 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
   async citing(
     orgId: string,
     recordId: string,
-    limit: number,
+    page: CitingPage,
   ): Promise<MemoryEntry[]> {
+    const limit = citingLimit(page.limit);
+    if (limit === 0) return [];
     const stored = await AgentMemoryModel.find({
       orgId,
       citations: { $exists: true },
       'citations.recordId': recordId,
+      ...(page.after !== undefined
+        ? { memoryId: idOperator({ $gt: page.after }) }
+        : {}),
     })
       .sort({ memoryId: 1 })
-      .limit(Math.max(limit, 1))
+      .limit(limit)
       .lean();
     return stored.map((document) => entryOf(document as MemoryDocument));
   }

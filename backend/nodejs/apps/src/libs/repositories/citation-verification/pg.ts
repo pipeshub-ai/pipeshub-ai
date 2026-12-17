@@ -11,7 +11,11 @@ import {
   type NeutralDoc,
   type Row,
 } from '../import';
-import type { CitationVerification, CitationVerificationWriter } from './types';
+import type {
+  CitationVerification,
+  CitationVerificationResult,
+  CitationVerificationWriter,
+} from './types';
 
 interface StoredRow {
   citation_id: string;
@@ -21,6 +25,9 @@ interface StoredRow {
   checks: CitationVerification['checks'];
   policy_mode: string;
   policy_max_age_ms: string | number | null;
+  last_attempt_at: Date | null;
+  last_attempt_status: string | null;
+  version: string | number;
 }
 
 const rowId = (orgId: string, citationId: string): string =>
@@ -36,6 +43,10 @@ const verificationOf = (r: StoredRow): CitationVerification => ({
     mode: r.policy_mode as CitationVerification['policy']['mode'],
     maxAgeMs: r.policy_max_age_ms === null ? null : Number(r.policy_max_age_ms),
   },
+  lastAttemptAt: r.last_attempt_at,
+  lastAttemptStatus:
+    r.last_attempt_status as CitationVerification['lastAttemptStatus'],
+  version: Number(r.version),
 });
 
 export class PgCitationVerificationStore
@@ -51,7 +62,7 @@ export class PgCitationVerificationStore
       inUnit(undefined, { write: false }, async (k) => {
         const { rows } = await k.query<StoredRow>(
           `/* pipeshub:conversation.citation_verifications_get */ SELECT citation_id, status, last_verified_at, verified_revision,
-             checks, policy_mode, policy_max_age_ms
+             checks, policy_mode, policy_max_age_ms, last_attempt_at, last_attempt_status, version
            FROM conversation.citation_verifications WHERE org_id = $1 AND id = ANY($2::text[])`,
           [k.orgId, [...new Set(citationIds)].map((id) => rowId(orgId, id))],
         );
@@ -62,48 +73,60 @@ export class PgCitationVerificationStore
 
   recordVerification(
     orgId: string,
-    result: CitationVerification,
-    previousRevision: string | null,
+    result: CitationVerificationResult,
+    read: Pick<CitationVerification, 'version' | 'verifiedRevision'>,
   ): Promise<boolean> {
+    const failed = result.status === 'unreachable';
     const values = [
       orgId,
       rowId(orgId, result.citationId),
       result.citationId,
       result.status,
-      result.lastVerifiedAt,
       result.verifiedRevision,
       JSON.stringify(
         result.checks.map(({ step, passed }) => ({ step, passed })),
       ),
       result.policy.mode,
       result.policy.maxAgeMs,
-      previousRevision,
     ];
-    // a check that read its source before the stored one is the slower: it loses
-    const current = (v: string): string =>
-      `${v}.verified_revision IS NOT DISTINCT FROM $10::text
-       AND (${v}.last_verified_at IS NULL OR ${v}.last_verified_at <= $5::timestamptz)`;
+    // Times are the server's clock (now()), the order is the row's version: no verifier host clock decides.
     return asOrg(orgId, () =>
       inUnit(undefined, { write: true }, async (k) => {
         const { rowCount } =
-          previousRevision === null
+          read.version === 0
             ? await k.query(
-                `/* pipeshub:conversation.citation_verifications_record_first */ INSERT INTO conversation.citation_verifications AS v
-                   (org_id, id, citation_id, status, last_verified_at, verified_revision, checks, policy_mode, policy_max_age_ms)
-                 VALUES ($1, $2, $3, $4, $5::timestamptz, $6, $7::jsonb, $8, $9)
-                 ON CONFLICT (org_id, id) DO UPDATE SET status = EXCLUDED.status, last_verified_at = EXCLUDED.last_verified_at,
-                   verified_revision = EXCLUDED.verified_revision, checks = EXCLUDED.checks, policy_mode = EXCLUDED.policy_mode,
-                   policy_max_age_ms = EXCLUDED.policy_max_age_ms
-                 WHERE ${current('v')}`,
-                values,
+                `/* pipeshub:conversation.citation_verifications_record_first */ INSERT INTO conversation.citation_verifications
+                   (org_id, id, citation_id, status, last_verified_at, verified_revision, checks, policy_mode, policy_max_age_ms,
+                    last_attempt_at, last_attempt_status, version)
+                 SELECT $1, $2, $3, CASE WHEN $9::boolean THEN 'unverified' ELSE $4 END, CASE WHEN $9::boolean THEN NULL ELSE now() END,
+                   CASE WHEN $9::boolean THEN NULL ELSE $5 END, CASE WHEN $9::boolean THEN '[]'::jsonb ELSE $6::jsonb END, $7, $8::bigint,
+                   now(), $4, 1
+                 ON CONFLICT (org_id, id) DO NOTHING`,
+                [...values, failed],
               )
-            : await k.query(
-                `/* pipeshub:conversation.citation_verifications_record */ UPDATE conversation.citation_verifications AS v
-                 SET status = $4, last_verified_at = $5, verified_revision = $6, checks = $7::jsonb, policy_mode = $8,
-                   policy_max_age_ms = $9
-                 WHERE v.org_id = $1 AND v.id = $2 AND v.citation_id = $3 AND ${current('v')}`,
-                values,
-              );
+            : failed
+              ? await k.query(
+                  `/* pipeshub:conversation.citation_verifications_record_attempt */ UPDATE conversation.citation_verifications
+                   SET last_attempt_at = now(), last_attempt_status = $4, version = version + 1
+                   WHERE org_id = $1 AND id = $2 AND citation_id = $3 AND version = $5::bigint
+                     AND verified_revision IS NOT DISTINCT FROM $6::text`,
+                  [
+                    orgId,
+                    values[1],
+                    result.citationId,
+                    result.status,
+                    read.version,
+                    read.verifiedRevision,
+                  ],
+                )
+              : await k.query(
+                  `/* pipeshub:conversation.citation_verifications_record */ UPDATE conversation.citation_verifications
+                   SET status = $4, last_verified_at = now(), verified_revision = $5, checks = $6::jsonb, policy_mode = $7,
+                     policy_max_age_ms = $8::bigint, last_attempt_at = now(), last_attempt_status = $4, version = version + 1
+                   WHERE org_id = $1 AND id = $2 AND citation_id = $3 AND version = $9::bigint
+                     AND verified_revision IS NOT DISTINCT FROM $10::text`,
+                  [...values, read.version, read.verifiedRevision],
+                );
         return (rowCount ?? 0) === 1;
       }),
     );
@@ -152,6 +175,7 @@ export function citationVerificationRow(d: NeutralDoc): Row | null {
     citationId === null ||
     d._id !== rowId(org, citationId) ||
     typeof d.status !== 'string' ||
+    typeof d.version !== 'number' ||
     typeof policy.mode !== 'string'
   )
     return null;
@@ -165,5 +189,8 @@ export function citationVerificationRow(d: NeutralDoc): Row | null {
     checks: d.checks ?? [],
     policy_mode: policy.mode,
     policy_max_age_ms: policy.maxAgeMs ?? null,
+    last_attempt_at: d.lastAttemptAt ?? null,
+    last_attempt_status: d.lastAttemptStatus ?? null,
+    version: d.version,
   };
 }

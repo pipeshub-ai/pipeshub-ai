@@ -203,12 +203,15 @@ column conversation.chat_sessions.version type=integer notnull=true identity= ge
 column conversation.citation_verifications.checks type=jsonb notnull=true identity= generated= default='[]'::jsonb
 column conversation.citation_verifications.citation_id type=text notnull=true identity= generated= default=-
 column conversation.citation_verifications.id type=text notnull=true identity= generated= default=-
+column conversation.citation_verifications.last_attempt_at type=timestamp with time zone notnull=false identity= generated= default=-
+column conversation.citation_verifications.last_attempt_status type=text notnull=false identity= generated= default=-
 column conversation.citation_verifications.last_verified_at type=timestamp with time zone notnull=false identity= generated= default=-
 column conversation.citation_verifications.org_id type=text notnull=true identity= generated= default=-
 column conversation.citation_verifications.policy_max_age_ms type=bigint notnull=false identity= generated= default=-
 column conversation.citation_verifications.policy_mode type=text notnull=true identity= generated= default=-
 column conversation.citation_verifications.status type=text notnull=true identity= generated= default=-
 column conversation.citation_verifications.verified_revision type=text notnull=false identity= generated= default=-
+column conversation.citation_verifications.version type=bigint notnull=true identity= generated= default=-
 column conversation.citations.chunk_index type=integer notnull=true identity= generated= default=-
 column conversation.citations.citation_type type=text notnull=true identity= generated= default=-
 column conversation.citations.content type=text notnull=true identity= generated= default=-
@@ -498,6 +501,10 @@ column harness.memories.scope type=text notnull=false identity= generated=s defa
 column harness.memories.session_id type=text notnull=false identity= generated=s default=(doc ->> 'sessionId'::text)
 column harness.memories.status type=text notnull=false identity= generated=s default=(doc ->> 'status'::text)
 column harness.memories.superseded_by type=text notnull=false identity= generated=s default=(doc ->> 'supersededBy'::text)
+column harness.memory_cited_records.memory_id type=text notnull=true identity= generated= default=-
+column harness.memory_cited_records.org_id type=text notnull=true identity= generated= default=-
+column harness.memory_cited_records.record_id type=text notnull=true identity= generated= default=-
+column harness.memory_cited_records.region type=text notnull=true identity= generated= default=-
 column harness.memory_tombstones.buried_at type=bigint notnull=true identity= generated= default=-
 column harness.memory_tombstones.memory_ids type=text[] notnull=true identity= generated= default='{}'::text[]
 column harness.memory_tombstones.org_id type=text notnull=true identity= generated= default=-
@@ -1512,10 +1519,12 @@ constraint conversation.chat_sessions chat_sessions_project_visibility_check c d
 constraint conversation.chat_sessions chat_sessions_session_type_check c def=02a48b4f866312ee9caa03563ad65bb1
 constraint conversation.chat_sessions org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint conversation.chat_sessions org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint conversation.citation_verifications citation_verifications_last_attempt_status_check c def=0eb68df2b8546897c26a0c317ff00cfb
 constraint conversation.citation_verifications citation_verifications_pkey p def=655795516b9ce4f89b9340bd560bea63
 constraint conversation.citation_verifications citation_verifications_policy_max_age_ms_check c def=0004be5606e176c442bbd8d9511a0f1d
 constraint conversation.citation_verifications citation_verifications_policy_mode_check c def=3e92bfeac4eaa96077fa64eaca07666d
 constraint conversation.citation_verifications citation_verifications_status_check c def=46697fe9239a042f5b4ac708b7190bad
+constraint conversation.citation_verifications citation_verifications_version_check c def=3e5843bf80ef107834bb748fbe091642
 constraint conversation.citation_verifications org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint conversation.citation_verifications org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint conversation.citations citations_pkey p def=655795516b9ce4f89b9340bd560bea63
@@ -1667,6 +1676,10 @@ constraint harness.liveness liveness_pkey p def=4c6419b3704337bbfe50f018842a9ad3
 constraint harness.memories memories_pkey p def=a7f5f4fe2c3a090847f5b9b4780b965e
 constraint harness.memories org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint harness.memories org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint harness.memory_cited_records memory_cited_records_org_id_memory_id_fkey f def=7ee13e4c7f6b9fd293d7fe4e48d9f6c8
+constraint harness.memory_cited_records memory_cited_records_pkey p def=788536f0b75442e9aba96f4618de8d47
+constraint harness.memory_cited_records org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint harness.memory_cited_records org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint harness.memory_tombstones memory_tombstones_pkey p def=71cf3a422be3a1ff5b798e229f686751
 constraint harness.memory_tombstones memory_tombstones_scope_check c def=ff9a5a42766feeb73f1f8ee424e95020
 constraint harness.memory_tombstones org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
@@ -2670,13 +2683,14 @@ index harness.journal_record_refs_pkey on harness.journal_record_refs unique=tru
 index harness.leases_pkey on harness.leases unique=true exclusion=false valid=true def=354cd0c6a30368397a0cfb99e36a777e
 index harness.liveness_pkey on harness.liveness unique=true exclusion=false valid=true def=e0a1aef89a648d72bdce7d848732f29b
 index harness.memories_by_agent on harness.memories unique=false exclusion=false valid=true def=4e2fd928801623d78dabb2f4e20eef6b
-index harness.memories_by_cited_record on harness.memories unique=false exclusion=false valid=true def=58428b677d537a0711a3a26bae6ac0c4
 index harness.memories_by_owner on harness.memories unique=false exclusion=false valid=true def=7019a2193dea9cd82a366d10a9d23035
 index harness.memories_by_run on harness.memories unique=false exclusion=false valid=true def=acf34b107335785f544e804a5becf126
 index harness.memories_by_session on harness.memories unique=false exclusion=false valid=true def=f077e9ac078f952fb76d9881940990c9
 index harness.memories_by_superseded on harness.memories unique=false exclusion=false valid=true def=bf3ea86d3e232b17ef3c3b8102a68011
 index harness.memories_pending on harness.memories unique=false exclusion=false valid=true def=34765262920d3bdeb5dc993919607f99
 index harness.memories_pkey on harness.memories unique=true exclusion=false valid=true def=e6a8c4723f891a755bb61decc6fddc83
+index harness.memory_cited_records_by_memory on harness.memory_cited_records unique=false exclusion=false valid=true def=09018eb22ce211cbf30bf555bfc99e2d
+index harness.memory_cited_records_pkey on harness.memory_cited_records unique=true exclusion=false valid=true def=649dc01f4f54f8d3b020488f053c38ac
 index harness.memory_tombstones_by_owner on harness.memory_tombstones unique=false exclusion=false valid=true def=aab386bd64c862720e8184ab2868ddbe
 index harness.memory_tombstones_by_session on harness.memory_tombstones unique=false exclusion=false valid=true def=4044c9fd79cf9d80848c6b6b70ef3399
 index harness.memory_tombstones_pkey on harness.memory_tombstones unique=true exclusion=false valid=true def=762faee0e01b7227c5c7579bd9265cad
@@ -3356,6 +3370,11 @@ policy harness.memories jobs_all cmd=* permissive=true roles=pipeshub_jobs using
 policy harness.memories org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.memories org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.memories restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy harness.memory_cited_records backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy harness.memory_cited_records jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.memory_cited_records org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy harness.memory_cited_records org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy harness.memory_cited_records restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.memory_tombstones backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.memory_tombstones import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.memory_tombstones jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
@@ -3864,6 +3883,7 @@ rel harness.journal_record_refs kind=r owner=pipeshub_owner rls=true force=true 
 rel harness.leases kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel harness.liveness kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel harness.memories kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel harness.memory_cited_records kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.memory_tombstones kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.next_runs kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.personal_choices kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
@@ -4626,6 +4646,16 @@ relacl harness.memories pipeshub_node INSERT grantable=false
 relacl harness.memories pipeshub_node SELECT grantable=false
 relacl harness.memories pipeshub_node UPDATE grantable=false
 relacl harness.memories pipeshub_restore INSERT grantable=false
+relacl harness.memory_cited_records pipeshub_backup SELECT grantable=false
+relacl harness.memory_cited_records pipeshub_jobs DELETE grantable=false
+relacl harness.memory_cited_records pipeshub_jobs INSERT grantable=false
+relacl harness.memory_cited_records pipeshub_jobs SELECT grantable=false
+relacl harness.memory_cited_records pipeshub_jobs UPDATE grantable=false
+relacl harness.memory_cited_records pipeshub_node DELETE grantable=false
+relacl harness.memory_cited_records pipeshub_node INSERT grantable=false
+relacl harness.memory_cited_records pipeshub_node SELECT grantable=false
+relacl harness.memory_cited_records pipeshub_node UPDATE grantable=false
+relacl harness.memory_cited_records pipeshub_restore INSERT grantable=false
 relacl harness.memory_tombstones pipeshub_backup SELECT grantable=false
 relacl harness.memory_tombstones pipeshub_import DELETE grantable=false
 relacl harness.memory_tombstones pipeshub_import INSERT grantable=false

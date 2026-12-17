@@ -212,6 +212,9 @@ export interface ConversationCitationVerifications {
   checks: Generated<unknown>;
   policy_mode: string;
   policy_max_age_ms: string | null;
+  last_attempt_at: Date | null;
+  last_attempt_status: string | null;
+  version: string;
 }
 
 export interface ConversationCitations {

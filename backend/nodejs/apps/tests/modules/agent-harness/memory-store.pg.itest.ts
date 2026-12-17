@@ -8,7 +8,8 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
-import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
+import { PgMemoryStore, citingQuery } from '../../../src/libs/repositories/agent-harness/memory/pg';
+import { crossOrgUnit } from '../../../src/libs/repositories/agent-harness/pg-documents/ambient';
 import { inMemoryCollaborators } from './support/in-memory-collaborators';
 import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
 import {
@@ -195,6 +196,76 @@ for (const bin of pgBins()) {
             await store.propose(entry);
           expect(await store.eraseSession(orgId, 'ses-x')).to.equal(3);
           expect(await store.list(orgId, { limit: 10 })).to.deep.equal([]);
+        });
+      });
+
+      describe("CIT-2: memory's reverse index of cited records (QA-CIT2-1, QA-CIT2-6)", () => {
+        beforeEach(() => resetHarnessPg(stack));
+        const cited = (orgId: string, memoryId: string, ...records: string[]) =>
+          memoryFixture({ orgId, memoryId, citations: records.map((recordId, i) => ({ citationId: `${memoryId}-${i}`, recordId })) });
+        const sideRows = (orgId: string) =>
+          stack.admin(async (c) =>
+            (await c.query<{ record_id: string; memory_id: string }>(
+              'SELECT record_id, memory_id FROM harness.memory_cited_records WHERE org_id = $1 ORDER BY record_id, memory_id', [orgId])).rows);
+
+        it('the index follows the memory: written with it, gone with it by every erasure', async () => {
+          const orgId = hexOrg();
+          const store = scopedStore(new PgMemoryStore(), ORG_ARGS);
+          await store.propose(cited(orgId, 'm1', 'rec-a', 'rec-b', 'rec-a'));
+          await store.propose(memoryFixture({ orgId, memoryId: 'm2' }));
+          expect(await sideRows(orgId)).to.deep.equal([{ record_id: 'rec-a', memory_id: 'm1' }, { record_id: 'rec-b', memory_id: 'm1' }]);
+          await store.propose(cited(orgId, 'm3', 'rec-b'));
+          await store.propose({ ...cited(orgId, 'm1', 'rec-z'), content: 'a repeat proposal of m1 changes nothing' });
+          expect((await store.citing(orgId, 'rec-b', { limit: 10 })).map((m) => m.memoryId)).to.deep.equal(['m1', 'm3']);
+          expect(await store.delete(orgId, 'm1')).to.equal(true);
+          expect(await sideRows(orgId)).to.deep.equal([{ record_id: 'rec-b', memory_id: 'm3' }]);
+          expect(await store.eraseOrg(orgId)).to.be.greaterThan(0);
+          expect(await sideRows(orgId)).to.deep.equal([]);
+        });
+
+        it("a read from a jobs unit (the role whose policy spans orgs) still answers only the org's memories", async () => {
+          const a = hexOrg();
+          const b = hexOrg();
+          const store = scopedStore(new PgMemoryStore(), ORG_ARGS);
+          await store.propose(cited(a, 'ma', 'rec-shared'));
+          await store.propose(cited(b, 'mb', 'rec-shared'));
+          const seen = await crossOrgUnit('test', { write: false }, () => new PgMemoryStore().citing(a, 'rec-shared', { limit: 10 }));
+          expect(seen.map((m) => m.memoryId)).to.deep.equal(['ma']);
+        });
+
+        it('run as the node role under row security, the read is an index lookup on the record, not a walk of cited memories', async () => {
+          const org = hexOrg();
+          const store = scopedStore(new PgMemoryStore(), ORG_ARGS);
+          await store.propose(cited(org, 'seed', 'rec-hot'));
+          // 20 000 cited memories in this org and another, 1 in 200 citing rec-hot
+          for (const target of [org, hexOrg()])
+            await stack.admin((c) => c.query(
+              `INSERT INTO harness.memories (org_id, memory_id, doc, region)
+               SELECT $1, 'g' || g, jsonb_set(jsonb_set(m.doc, '{memoryId}', to_jsonb('g' || g)), '{citations}',
+                 jsonb_build_array(jsonb_build_object('citationId', 'c' || g, 'recordId', CASE WHEN g % 200 = 0 THEN 'rec-hot' ELSE 'rec-' || g END))), m.region
+               FROM harness.memories m, generate_series(1, 10000) g WHERE m.memory_id = 'seed'`, [target]));
+          // the index rows the store writes with each memory
+          await stack.admin((c) => c.query(
+            `INSERT INTO harness.memory_cited_records (org_id, record_id, memory_id, region)
+             SELECT m.org_id, m.doc->'citations'->0->>'recordId', m.memory_id, m.region FROM harness.memories m WHERE m.memory_id LIKE 'g%'`));
+          await stack.admin((c) => c.query('ANALYZE harness.memories; ANALYZE harness.memory_cited_records'));
+          const plan = await stack.admin(async (c) => {
+            await c.query('BEGIN');
+            try {
+              await c.query('SET LOCAL ROLE pipeshub_node');
+              await c.query(`SELECT set_config('app.org_id', $1, true)`, [org]);
+              // the store's own statement, as the node role runs it
+              const { rows } = await c.query<{ 'QUERY PLAN': string }>(
+                `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) ${citingQuery(false)}`, [org, 'rec-hot', 500]);
+              return rows.map((r) => r['QUERY PLAN']).join('\n');
+            } finally {
+              await c.query('ROLLBACK');
+            }
+          });
+          // an index or bitmap index scan of the btree, with the record in its index condition
+          expect(plan, plan).to.match(/(Index (Only )?Scan using|Bitmap Index Scan on) memory_cited_records_pkey[^\n]*\n\s+Index Cond: [^\n]*record_id/);
+          expect(plan, plan).to.not.match(/Rows Removed by Filter: [1-9]\d{2,}/);
+          expect(await store.citing(org, 'rec-hot', { limit: 500 })).to.have.length(51);
         });
       });
     },
