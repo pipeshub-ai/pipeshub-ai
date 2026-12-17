@@ -16,6 +16,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     NOT_REINDEXED,
     SharePointConnector,
@@ -174,6 +175,7 @@ class TestStreamRecord:
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=connector.display_name,
+                public_only=public_only_for_scope(connector.scope),
             )
 
     @pytest.mark.asyncio

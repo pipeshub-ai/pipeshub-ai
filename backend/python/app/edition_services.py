@@ -99,6 +99,12 @@ def sa_forces_org_sharing() -> bool:
     """Service-account agents are always shared with the whole org."""
     return True
 
+
+def skill_internet_import_default() -> bool:
+    """Whether skills may be fetched from npm, GitHub, the skill catalog or a URL when SKILL_IMPORT_FROM_INTERNET is
+    unset. OSS: yes."""
+    return True
+
 # The edition's services, each imported when first read: a process that asks this module only for its harness hooks
 # (the sandbox broker's image check) loaded the Neo4j driver, pandas and the connectors' token services with them,
 # about 110 MiB of the idle broker (R25OPS-FU-1).
