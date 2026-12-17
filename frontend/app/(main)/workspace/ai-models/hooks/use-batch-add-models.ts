@@ -59,6 +59,8 @@ export interface BatchAddRequest {
   defaultModel?: string;
   /** Declares every model of this connection as running on this network. */
   locality?: 'local';
+  /** Fields an edition adds to the request (see AddModelFormExtras); sent with every run, retries included. */
+  extraFields?: Record<string, unknown>;
 }
 
 function connectionFingerprint(request: BatchAddRequest): string {
@@ -71,10 +73,13 @@ function connectionFingerprint(request: BatchAddRequest): string {
 export function useBatchAddModels() {
   const abortRef = useRef<AbortController | null>(null);
   const rowsRef = useRef<BatchRow[]>([]);
-  // Retries join the connection a previous run created, as long as the shared settings are unchanged.
-  const connectionRef = useRef<{ id: string; fingerprint: string } | null>(null);
+  // Retries join the connection a previous run created, as long as the shared settings are unchanged, and send the
+  // extra fields that run was sent with: the models already saved were saved with those.
+  const connectionRef = useRef<{ id: string; fingerprint: string; extraFields?: Record<string, unknown> } | null>(null);
   const [rows, setRowsState] = useState<BatchRow[]>([]);
   const [running, setRunning] = useState(false);
+  // A connection with saved models is kept until reset: a retry joins it and sends its first run's extra fields.
+  const [savedConnection, setSavedConnection] = useState(false);
 
   const rememberRows = useCallback((next: BatchRow[]) => {
     rowsRef.current = next;
@@ -97,8 +102,9 @@ export function useBatchAddModels() {
     let aborted = false;
     let refusalCode: string | undefined;
     const fingerprint = connectionFingerprint(request);
-    const joinConnection =
-      connectionRef.current?.fingerprint === fingerprint ? connectionRef.current.id : undefined;
+    const joined = connectionRef.current?.fingerprint === fingerprint ? connectionRef.current : null;
+    const joinConnection = joined?.id;
+    const extraFields = joined ? joined.extraFields : request.extraFields;
     const remember = (next: BatchRow[]) => {
       current = next;
       rememberRows(next);
@@ -106,6 +112,7 @@ export function useBatchAddModels() {
     try {
       await AIModelsApi.batchAddModels(
         {
+          ...extraFields,
           modelType: request.modelType,
           provider: request.provider,
           configuration: request.configuration,
@@ -139,7 +146,8 @@ export function useBatchAddModels() {
               saved = data.saved ?? saved;
               aborted = Boolean(data.aborted);
               if (saved > 0 && data.connectionId) {
-                connectionRef.current = { id: data.connectionId, fingerprint };
+                connectionRef.current = { id: data.connectionId, fingerprint, extraFields };
+                setSavedConnection(true);
               }
             }
             remember(applyBatchEvent(current, event.event, (event.data ?? {}) as BatchProgressEvent));
@@ -162,9 +170,10 @@ export function useBatchAddModels() {
     abortRef.current?.abort();
     abortRef.current = null;
     connectionRef.current = null;
+    setSavedConnection(false);
     rememberRows([]);
     setRunning(false);
   }, [rememberRows]);
 
-  return { rows, setRows, running, run, abort, reset };
+  return { rows, setRows, running, savedConnection, run, abort, reset };
 }
