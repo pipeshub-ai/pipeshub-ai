@@ -1180,17 +1180,22 @@ class TestAReadOnlyWhereItFits:
         with patch("app.utils.fetch_full_record.RecordReadGate", _RecordingGate):
             yield
 
-    async def test_passages_that_must_stay_and_do_not_fit_mean_no_read(self) -> None:
+    async def test_passages_that_must_stay_and_do_not_fit_mean_no_read(self, caplog: pytest.LogCaptureFixture) -> None:
         from app.agents.chat_modes.setup import WHOLE_DOCUMENT_HINT
+        from tests.support.log_capture import logged_line
 
         # 470-token passages; A 60 %, the plan's best two lead an ordinary turn; B and C hold 20 % each and must stay
         # beside a read: three passages, more than the ordinary share holds.
         specs = "AAAAAABBCC"
         model = _Model()
-        await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
-                    prefetch=_sized_prefetch_three(specs, 260))
+        with caplog.at_level(logging.INFO):
+            await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
+                        prefetch=_sized_prefetch_three(specs, 260))
         human = _humans(model.calls[0])[-1]
         assert _RecordingGate.asked == [] and human.endswith(WHOLE_DOCUMENT_HINT)
+        # The record was chosen, then did not fit: the decision line says nothing was read.
+        line = logged_line(caplog.records, logging.INFO, "private.whole_read_target")
+        assert (line.target_record_id, line.read) == ("rec-plan-0009", False)
 
     async def test_no_room_for_a_useful_read_even_with_the_least_history_means_no_read(self) -> None:
         from app.agents.chat_modes.setup import WHOLE_DOCUMENT_HINT
@@ -1368,8 +1373,8 @@ class TestThePartialAnswerNote:
             await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
                         prefetch=_sized_prefetch("AAAAAAAB", 70, items=6))
         line = logged_line(caplog.records, logging.INFO, "private.whole_read_target")
-        assert (line.reason, line.target_record_id, line.passages, line.records, line.target_passages) == (
-            "named", "rec-plan-0009", 8, 2, 7,
+        assert (line.reason, line.target_record_id, line.read, line.passages, line.records, line.target_passages) == (
+            "named", "rec-plan-0009", True, 8, 2, 7,
         )
         rendered = line.getMessage() + " " + " ".join(str(v) for v in vars(line).values())
         assert "Management Action Plan" not in rendered and self.SUMMARY not in rendered

@@ -1318,12 +1318,7 @@ def _apply_private_prefetch(
             # Judged on the whole retrieval, before the evidence gives way to the read.
             unit_records = _unit_records(units)
             target, reason = _whole_read_decision(goal.request_text(), unit_records, titles)
-            # Ids and counts only: titles and the request are content.
-            log_event(
-                log, "private.whole_read_target", reason=reason, target_record_id=target,
-                passages=len(unit_records), records=len(set(unit_records)),
-                target_passages=unit_records.count(target) if target else 0,
-            )
+            decided = target
         ordered, lead = units, 1
         if target:
             ordinary_count = len(passages_from_units(
@@ -1336,6 +1331,14 @@ def _apply_private_prefetch(
                 target, ordered, lead = None, units, 1
             elif isinstance(fits, tuple):
                 history_plan = fits
+        if fixed_tools and context.needs_whole_document:
+            # After the room check: `read` is false when the record chosen does not fit and nothing is read. Ids and
+            # counts only: titles and the request are content.
+            log_event(
+                log, "private.whole_read_target", reason=reason, target_record_id=decided, read=target is not None,
+                passages=len(unit_records), records=len(set(unit_records)),
+                target_passages=unit_records.count(decided) if decided else 0,
+            )
         share = evidence_share(context, goal.request_text(), whole_read=True) if target else ordinary
         # The passages that must show (at least one; beside a read, the best of every large record) fit first; the
         # read takes what is left.
