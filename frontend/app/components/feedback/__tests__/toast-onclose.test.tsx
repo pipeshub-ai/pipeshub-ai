@@ -36,6 +36,19 @@ describe('toast onClose through the host: what the reader pressed is the reason'
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('an action that dismisses its own toast still ends it as `action`, once, after the action', async () => {
+    const order: string[] = [];
+    const onClose = vi.fn((reason: string) => order.push(`close:${reason}`));
+    render(<ToastContainer />);
+    let id = '';
+    act(() => {
+      id = toast.success('Removed', { onClose, action: { label: 'Undo', onClick: () => { order.push('undo'); toast.dismiss(id); } } });
+    });
+    await screen.findByText('Removed');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(order).toEqual(['undo', 'close:action']);
+  });
+
   it('a press on the card text closes it as `close`', async () => {
     const onClose = vi.fn();
     render(<ToastContainer />);

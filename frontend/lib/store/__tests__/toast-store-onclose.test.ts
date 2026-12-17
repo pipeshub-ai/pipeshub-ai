@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { toast, useToastStore, type ToastCloseReason } from '../toast-store';
+import { runToastAction, toast, useToastStore, type ToastCloseReason } from '../toast-store';
 
 const find = (id: string) => useToastStore.getState().toasts.find((t) => t.id === id);
 const undoable = (title: string, onClose: (reason: ToastCloseReason) => void) =>
@@ -39,6 +39,48 @@ describe('toast onClose: once, with its reason, on every way a toast can end', (
     const id = toast.info('Working', { onClose });
     toast.dismiss(id);
     expect(onClose.mock.calls).toEqual([['dismissed']]);
+  });
+
+  it('an action that dismisses its own toast ends it as `action`, once, and the action still runs first', () => {
+    const order: string[] = [];
+    const onClose = vi.fn((reason: ToastCloseReason) => order.push(`close:${reason}`));
+    const id: string = toast.success('Removed', {
+      onClose,
+      action: { label: 'Undo', onClick: () => { order.push('undo'); toast.dismiss(id); } },
+    });
+    runToastAction(id, () => useToastStore.getState().toasts[0].action?.onClick?.());
+    useToastStore.getState().removeToast(id, 'action');
+    expect(order).toEqual(['undo', 'close:action']);
+  });
+
+  it('a dismissal made outside an action is still `dismissed`', () => {
+    const onClose = vi.fn();
+    const id = toast.success('Removed', { onClose });
+    runToastAction('another-toast', () => undefined);
+    toast.dismiss(id);
+    expect(onClose.mock.calls).toEqual([['dismissed']]);
+  });
+
+  it('replacement is complete before the replaced toast hears of it: a toast its handler raises is the one that shows, and B is not left beside it', () => {
+    const closed: string[] = [];
+    toast.info('A', {
+      onClose: (reason) => {
+        closed.push(`A:${reason}`);
+        toast.success('C', { action: { label: 'Undo', onClick: () => undefined }, onClose: (r) => closed.push(`C:${r}`) });
+      },
+    });
+    toast.info('B', { onClose: (r) => closed.push(`B:${r}`) });
+    const showing = useToastStore.getState().toasts.filter((t) => !t.isExiting && !t.isWaiting);
+    expect(showing.map((t) => t.title)).toEqual(['C']);
+    expect(closed).toEqual(['A:replaced', 'B:replaced']);
+  });
+
+  it('a handler that clears everything closes the toast that replaced it, with that toast\'s own handler', () => {
+    const onB = vi.fn();
+    toast.info('A', { onClose: () => useToastStore.getState().clearAll() });
+    toast.info('B', { onClose: onB });
+    expect(onB.mock.calls).toEqual([['cleared']]);
+    expect(useToastStore.getState().toasts.filter((t) => !t.isExiting)).toEqual([]);
   });
 
   it('a toast with a longer life than the others is not ended early, and its handler is not called while it shows', () => {

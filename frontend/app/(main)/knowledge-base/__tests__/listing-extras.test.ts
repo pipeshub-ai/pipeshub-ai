@@ -73,4 +73,10 @@ describe('T-B3-BAG: the extra parameters an edition registers', () => {
     expect(extrasKey({ groupMode: 'direct', groupIds: 'a' })).toBe(extrasKey({ groupIds: 'a', groupMode: 'direct' }));
     expect(extrasKey({})).toBe('');
   });
+
+  it('never give one key to two different bags', () => {
+    expect(extrasKey({ groupIds: 'a&groupMode=b' })).not.toBe(extrasKey({ groupIds: 'a', groupMode: 'b' }));
+    expect(extrasKey({ groupIds: 'a', groupMode: 'b' })).toBe(extrasKey({ groupMode: 'b', groupIds: 'a' }));
+    expect(extrasKey({ a: '', b: 5 })).toBe('');
+  });
 });

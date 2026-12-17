@@ -28,7 +28,7 @@ import type { MentionNode } from '@/chat/utils/node-mentions';
 import { CollectionStatsPanel } from './components/collection-stats-panel';
 import type { UploadFileItem } from './components';
 import { SelectionActionBar, useKbUploadExtras, useListingExtraKeys, normalizeListingExtras, interpretExtraListing } from '@/config';
-import { extrasKey, pickExtras } from './listing-extras';
+import { extrasKey, pickExtras, usableExtraKeys } from './listing-extras';
 import { useUploadStore, generateUploadId } from '@/lib/store/upload-store';
 import { notifyUploadFailures } from '@/lib/utils/upload-failure-feedback';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
@@ -373,12 +373,19 @@ function KnowledgeBasePageContent() {
   const extraKeysRef = useRef(extraKeys);
   extraKeysRef.current = extraKeys;
 
-  // Read URL → Store: Always apply URL params to store when URL changes
-  useEffect(() => {
+  // The names an extra may have right now. While it is not known which are in use, every well-formed name the link (or the filter) carries is kept as it is: dropping one
+  // here would lose it from the filter and the link before the answer comes. Once known, only the registered names stand.
+  const namesInUse = (carried: Iterable<string>): readonly string[] =>
+    extraKeysKnownRef.current ? extraKeysRef.current : [...new Set([...extraKeysRef.current, ...usableExtraKeys([...carried])])];
+
+  // Whether the link was last read while it was unknown which extras are in use: it is read again once known.
+  const hydratedBeforeKnown = useRef(false);
+
+  const hydrateFromUrl = (force: boolean) => {
     const currentUrl = searchParams.toString();
 
     // Skip if we already processed this exact URL (prevents echo from the write-effect below)
-    if (currentUrl === lastHydratedUrl.current) return;
+    if (!force && currentUrl === lastHydratedUrl.current) return;
 
     // On initial mount, Next.js may have empty searchParams while location has the real query
     const locationSearch = typeof window !== 'undefined' ? window.location.search.replace(/^\?/, '') : '';
@@ -388,11 +395,13 @@ function KnowledgeBasePageContent() {
 
     const store = useKnowledgeBaseStore.getState();
     const allRecords = getIsAllRecordsMode(searchParams);
+    hydratedBeforeKnown.current = allRecords && !extraKeysKnownRef.current;
 
     if (allRecords) {
-      const parsed = parseAllRecordsParams(searchParams, extraKeys);
+      const parsed = parseAllRecordsParams(searchParams, namesInUse(searchParams.keys()));
       if (parsed.filter.extra) {
-        const normal = normalizeListingExtras(parsed.filter.extra);
+        // The edition's rules for the values wait for the names to be known too.
+        const normal = extraKeysKnownRef.current ? normalizeListingExtras(parsed.filter.extra) : parsed.filter.extra;
         if (normal) parsed.filter.extra = normal;
         else delete parsed.filter.extra;
       }
@@ -413,7 +422,17 @@ function KnowledgeBasePageContent() {
       store.setCollectionsCursor(parsed.cursor);
       setIsSearchOpen(!!parsed.searchQuery);
     }
+  };
+
+  // Read URL → Store: Always apply URL params to store when URL changes
+  useEffect(() => {
+    hydrateFromUrl(false);
   }, [searchParams]);
+
+  // The link was read before it was known which extras are in use: read it again now, even though the URL itself has not changed.
+  useEffect(() => {
+    if (extraKeysKnown && hydratedBeforeKnown.current) hydrateFromUrl(true);
+  }, [extraKeysKnown, extraKeysKey]);
 
   // Parameters that turned out not to be in use leave the filter, and the URL follows.
   useEffect(() => {
@@ -445,7 +464,7 @@ function KnowledgeBasePageContent() {
           store.allRecordsSort,
           { cursor: store.allRecordsPagination.cursor, limit: store.allRecordsPagination.limit },
           debouncedAllRecordsSearchQuery,
-          extraKeys
+          namesInUse(Object.keys(store.allRecordsFilter.extra ?? {}))
         )
       : serializeCollectionsParams(
           store.filter,
@@ -469,6 +488,7 @@ function KnowledgeBasePageContent() {
     isAllRecordsMode,
     searchParams,
     extraKeysKey,
+    extraKeysKnown,
   ]);
 
   // Check if any filters are active (for empty state messaging)
@@ -687,6 +707,9 @@ function KnowledgeBasePageContent() {
         setAllRecordsTableError(t('kb.filtersUnread'));
         setIsLoadingAllRecordsTable(false);
       }
+      // The request that is held is the one that counts: one still out for the earlier filter is ended, so its rows or its error are never read against this one.
+      allRecordsFetchRef.current?.abort();
+      allRecordsFetchGeneration += 1;
       return;
     }
     // A retry of a source being prepared carries the generation of the answer that scheduled it: once a newer All Records request has started (a search,

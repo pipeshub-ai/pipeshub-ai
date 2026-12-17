@@ -65,7 +65,8 @@ export function extraRequestParams(bag: unknown, keys?: readonly string[]): List
 export function extrasKey(bag: unknown): string {
   if (!bag || typeof bag !== 'object') return '';
   const entries = Object.entries(bag as Record<string, unknown>).filter(([, v]) => typeof v === 'string' && v !== '');
-  return entries.sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}=${v as string}`).join('&');
+  // Each key and value is escaped by the encoding, so two different bags never give one string (`a&b=c` is not two entries).
+  return entries.length === 0 ? '' : JSON.stringify(entries.sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
 /** What a listing says about the extras that were active when it failed or answered, or null to say nothing. */

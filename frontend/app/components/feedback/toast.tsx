@@ -15,7 +15,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
 import type { Toast as ToastType, ToastCloseReason, ToastVariant } from '@/lib/store/toast-store';
-import { getToastRenderDescription } from '@/lib/store/toast-store';
+import { getToastRenderDescription, runToastAction } from '@/lib/store/toast-store';
 import { Link } from '@/lib/navigation';
 
 // ========================================
@@ -197,7 +197,8 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
                 onClick={() => {
                   // A card that is already leaving has ended: what it stood for is done, so its action has nothing left to do.
                   if (toast.isExiting) return;
-                  toast.action?.onClick?.();
+                  // A handler that dismisses its own toast still ends it as the action's.
+                  runToastAction(toast.id, () => toast.action?.onClick?.());
                   onDismiss(toast.id, 'action');
                 }}
               >

@@ -3341,6 +3341,71 @@ describe('Knowledge base page — an edition\'s extra listing parameters', () =>
     await waitFor(() => expect(useKnowledgeBaseStore.getState().allRecordsFilter.extra).toBeUndefined());
   });
 
+  it('keeps a link\'s extras while the edition has not said which names it uses, and reads the link again when it does', async () => {
+    // No name is registered yet (the edition's flags are still loading): the value is neither dropped from the filter nor rewritten out of the link, and nothing is asked unfiltered.
+    extraEdition.set({ keys: [], known: false });
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(api.hub.getAllRootItems).not.toHaveBeenCalled();
+    expect(urlNow()).toContain(`groupIds=${ID}`);
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter.extra).toEqual({ groupIds: ID });
+
+    act(() => extraEdition.set(ON));
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    expect(lastParams()).toMatchObject({ groupIds: ID });
+    expect(urlNow()).toContain(`groupIds=${ID}`);
+  });
+
+  it('applies the edition\'s rules for the values to a link read before the names were known', async () => {
+    extraEdition.set({ keys: [], known: false });
+    extraEdition.normalize = (bag) => (bag?.groupIds ? { ...bag, groupIds: bag.groupIds.split(',').slice(0, 2).join(',') } : bag);
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt('/knowledge-base?view=all-records&groupIds=a1,a2,a3');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter.extra).toEqual({ groupIds: 'a1,a2,a3' });
+
+    act(() => extraEdition.set(ON));
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    expect(lastParams()).toMatchObject({ groupIds: 'a1,a2' });
+    expect(urlNow()).not.toContain('a3');
+  });
+
+  it('ends the request still out for the earlier extras when a new one is held until the names are known', async () => {
+    extraEdition.set(ON);
+    withCollections();
+    const out: { resolve: (value: unknown) => void; signal?: AbortSignal; params: Record<string, unknown> }[] = [];
+    api.hub.getAllRootItems.mockImplementation(
+      (params: Record<string, unknown>, options?: { signal?: AbortSignal }) =>
+        new Promise((resolve) => {
+          out.push({ resolve, signal: options?.signal, params });
+        }),
+    );
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+    await waitFor(() => expect(out.length).toBeGreaterThan(0));
+    const sent = out.length;
+    const earlier = out[sent - 1];
+
+    act(() => extraEdition.set({ keys: ['groupIds', 'groupMode'], known: false }));
+    act(() => useKnowledgeBaseStore.getState().setAllRecordsFilter({ extra: { groupIds: 'other-value' } }));
+    await waitFor(() => expect(earlier.signal?.aborted).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(out).toHaveLength(sent);                                          // the replacement is held
+
+    await act(async () => earlier.resolve(hubResponse([hubNode({ id: 'stale', name: 'Stale.docx', origin: 'CONNECTOR', connector: 'GOOGLE_DRIVE' })])));
+    expect(screen.queryByRole('row', { name: 'Stale.docx' })).toBeNull();
+
+    act(() => extraEdition.set(ON));
+    await waitFor(() => expect(out.length).toBeGreaterThan(sent));
+    const last = out[out.length - 1];
+    expect(last.params).toMatchObject({ groupIds: 'other-value' });
+    await act(async () => last.resolve(hubResponse([ROW])));
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+  });
+
   it('R2-B: the edition\'s normalizing is wired in: a link of 6 ids is asked for with 5', async () => {
     extraEdition.set(ON);
     extraEdition.normalize = (bag) => (bag?.groupIds ? { ...bag, groupIds: bag.groupIds.split(',').slice(0, 5).join(',') } : bag);

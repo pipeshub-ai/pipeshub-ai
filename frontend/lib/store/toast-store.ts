@@ -93,6 +93,30 @@ function fireClose(id: string, reason: ToastCloseReason): void {
     console.error('Toast onClose failed:', error);
   }
 }
+/** While a replacement is under way, the `onClose` calls it owes: they run once the new toast is in place (see `presentToast`). */
+let deferredCloses: [string, ToastCloseReason][] | null = null;
+function closeOrDefer(id: string, reason: ToastCloseReason): void {
+  if (deferredCloses) deferredCloses.push([id, reason]);
+  else fireClose(id, reason);
+}
+
+/** The toast whose action is running now: a `dismiss` it makes of its own toast is the action's doing, not a dismissal. */
+let actingOn: string | null = null;
+
+/**
+ * Runs a toast's action. A handler that closes its own toast (`toast.dismiss(id)`) makes the toast end as `action`, as
+ * if the button had closed it; the action still runs before `onClose`.
+ */
+export function runToastAction(id: string, run: () => void): void {
+  const before = actingOn;
+  actingOn = resolveToastId(id);
+  try {
+    run();
+  } finally {
+    actingOn = before;
+  }
+}
+
 // One auto-dismiss timer per toast, so a variant change replaces the old one instead of racing it.
 // A timer pauses while the reader points at or focuses the toast, and resumes with the time it had left.
 interface RemovalTimer {
@@ -345,15 +369,24 @@ export const useToastStore = create<ToastStore>()(
         if (get().isHovered) get().setHovered(false);
         // One toast at a time: the one showing makes way for the new one. A
         // loading toast is remembered so its outcome can still be shown.
-        get()
-          .toasts.filter(isShowing)
-          .forEach((t) => {
-            if (t.variant === 'loading') {
-              const { id: replacedId, createdAt: _createdAt, isExiting: _isExiting, isWaiting: _isWaiting, ...fields } = t;
-              replacedLoading.set(replacedId, { ...fields, renderDescription: renderDescriptionByToastId.get(replacedId) });
-            }
-            get().removeToast(t.id, 'replaced');
-          });
+        // The replaced toasts' `onClose` calls wait until the new one is in place: a handler that raises a toast of its own, or clears them all,
+        // then meets the new toast like any other, not a store that is about to get one.
+        const outer = deferredCloses;
+        const owed: [string, ToastCloseReason][] = [];
+        deferredCloses = owed;
+        try {
+          get()
+            .toasts.filter(isShowing)
+            .forEach((t) => {
+              if (t.variant === 'loading') {
+                const { id: replacedId, createdAt: _createdAt, isExiting: _isExiting, isWaiting: _isWaiting, ...fields } = t;
+                replacedLoading.set(replacedId, { ...fields, renderDescription: renderDescriptionByToastId.get(replacedId) });
+              }
+              get().removeToast(t.id, 'replaced');
+            });
+        } finally {
+          deferredCloses = outer;
+        }
 
         set((state) => {
           // Add new toast to the beginning (newest first); a waiting one moves up from the queue.
@@ -362,10 +395,13 @@ export const useToastStore = create<ToastStore>()(
         });
 
         scheduleRemoval(id, duration, (toastId) => get().removeToast(toastId, 'timeout'));
+        for (const [closedId, reason] of owed) closeOrDefer(closedId, reason);
       },
 
-      removeToast: (requestedId, reason = 'dismissed') => {
+      removeToast: (requestedId, requestedReason = 'dismissed') => {
         const id = resolveToastId(requestedId);
+        // A toast that closes itself from its own action ends as that action.
+        const reason = requestedReason === 'dismissed' && actingOn === id ? 'action' : requestedReason;
         // Dismissing a replaced loading toast means its outcome is no longer wanted.
         if (!get().toasts.some((t) => t.id === id && isShowing(t))) {
           replacedLoading.delete(requestedId);
@@ -377,7 +413,7 @@ export const useToastStore = create<ToastStore>()(
           set((state) => {
             state.toasts = state.toasts.filter((t) => t.id !== id);
           });
-          fireClose(id, 'dropped');
+          closeOrDefer(id, 'dropped');
           return;
         }
         // Check if toast exists and isn't already exiting
@@ -396,7 +432,7 @@ export const useToastStore = create<ToastStore>()(
         const next = get().toasts.find((t) => t.isWaiting);
         if (next) get().presentToast({ ...next, createdAt: Date.now() });
         // After the next one is up, so a handler that raises a toast of its own queues behind it instead of cutting in.
-        fireClose(id, reason);
+        closeOrDefer(id, reason);
 
         // Remove after the exit transition
         setTimeout(() => {
