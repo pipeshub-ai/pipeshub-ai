@@ -27,6 +27,7 @@ from app.agents.actions.knowledge_graph.ops import search as search_ops
 from app.modules.retrieval.allowed_scope import ScopeFlights
 from app.modules.retrieval.entity_permissions import get_entity_access_context
 from app.modules.retrieval.title_hits import TitleScope, find_title_matches
+from app.utils.citations import _ANY_REF_TARGET
 from harness_core.knowledge.publications import ReadGrant
 from tests.integration.graph_db.search_under_filters_support import (
     Publications,
@@ -256,7 +257,9 @@ def listed(world: World, text: str) -> set[str]:
     return found
 
 
-_CITATION_REF = re.compile(r"\bref[0-9a-f]*[0-9][0-9a-f]*\b")
+# The ref the product matches in an answer (``app.utils.citations``): ``ref`` then hex and dashes, at least one digit, so
+# a dashed id is one token. The leading word boundary leaves ``pref1`` and ``refund-policy`` alone.
+_CITATION_REF = re.compile(rf"\b{_ANY_REF_TARGET}")
 
 
 def refs_by_position(text: str) -> str:
