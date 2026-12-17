@@ -73,7 +73,12 @@ describe('handlers that trigger an access notification', () => {
     } as any);
     const controller = new TeamsController(
       { connectorBackend: 'http://c' } as any,
-      { debug: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), info: sinon.stub() } as any,
+      {
+        debug: sinon.stub(),
+        warn: sinon.stub(),
+        error: sinon.stub(),
+        info: sinon.stub(),
+      } as any,
     );
 
     await withRequestOrg(controller).updateTeam(
@@ -95,5 +100,4 @@ describe('handlers that trigger an access notification', () => {
       ['team.memberRemoved', [OTHER]],
     ]);
   });
-
 });

@@ -377,7 +377,9 @@ export class TeamsController {
       const aiResponse = await aiCommand.execute();
       if (isSuccess(aiResponse.statusCode)) {
         await this.cleanupDeletedTeam(String(orgId), teamId);
-        notifyAccess(TEAM_DELETED, orgId, members, userId, { subjectId: teamId });
+        notifyAccess(TEAM_DELETED, orgId, members, userId, {
+          subjectId: teamId,
+        });
       }
       handleAIServiceResponse(
         aiResponse,
@@ -541,9 +543,16 @@ export class TeamsController {
    * The success lines of a team PUT, in the order the team service writes:
    * name and description, removals, role changes, additions.
    */
-  private notifyTeamUpdate(req: AuthenticatedUserRequest, teamId: string, name: unknown): void {
+  private notifyTeamUpdate(
+    req: AuthenticatedUserRequest,
+    teamId: string,
+    name: unknown,
+  ): void {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const team = { subjectId: teamId, name: typeof name === 'string' ? name : undefined };
+    const team = {
+      subjectId: teamId,
+      name: typeof name === 'string' ? name : undefined,
+    };
     for (const [type, userIds] of [
       [TEAM_MEMBER_ADDED, userIdsOf(body.addUserRoles)],
       [TEAM_MEMBER_REMOVED, asArray(body.removeUserIds)],

@@ -85,7 +85,11 @@ import { hardenedProfile } from '../../../libs/utils/security-profile';
 import { erasureOnDelete } from '../../agent-harness/config';
 import { orgLifecycleService } from '../services/org-lifecycle.service';
 import { notifyConfigChanged } from '../../notification/registry/config-events';
-import { ORG_DETAILS_CHANGED, mailAdminsWhenDeleted, orgDetailsDiffer } from '../../notification/registry/org-events';
+import {
+  ORG_DETAILS_CHANGED,
+  mailAdminsWhenDeleted,
+  orgDetailsDiffer,
+} from '../../notification/registry/org-events';
 
 /**
  * How many pages of the query service's org erase one delete asks for. Each
@@ -469,7 +473,11 @@ export class OrgController {
       );
       audit('org.update', { outcome: 'success' });
       if (orgDetailsDiffer(org, updateData)) {
-        void notifyConfigChanged(ORG_DETAILS_CHANGED, String(orgId), req.user?.userId);
+        void notifyConfigChanged(
+          ORG_DETAILS_CHANGED,
+          String(orgId),
+          req.user?.userId as string | undefined,
+        );
       }
 
       await this.eventService.start();

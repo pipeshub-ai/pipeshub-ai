@@ -1043,7 +1043,10 @@ export class OAuthAppService {
       org_id: orgId,
     });
 
-    notifyOwner(OAUTH_APP_SECRET_REGENERATED, orgId, userId, { subjectId: appId, name: app.name });
+    notifyOwner(OAUTH_APP_SECRET_REGENERATED, orgId, userId, {
+      subjectId: appId,
+      name: app.name,
+    });
     return {
       ...this.toAppResponse(app),
       clientSecret,
@@ -1080,7 +1083,10 @@ export class OAuthAppService {
       org_id: orgId,
     });
 
-    notifyOwner(OAUTH_APP_SUSPENDED, orgId, String(app.createdBy), { subjectId: appId, name: app.name });
+    notifyOwner(OAUTH_APP_SUSPENDED, orgId, app.createdBy, {
+      subjectId: appId,
+      name: app.name,
+    });
     return this.toAppResponse(updated);
   }
 

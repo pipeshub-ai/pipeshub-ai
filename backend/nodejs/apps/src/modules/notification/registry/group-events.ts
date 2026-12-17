@@ -14,32 +14,35 @@ export interface GroupEventData {
   bucket: number;
 }
 
-const key = (type: string) => (d: GroupEventData) => `${type}:${d.groupId}:${d.bucket}`;
+const key = (type: string) => (d: GroupEventData) =>
+  `${type}:${d.groupId}:${d.bucket}`;
 
 /** Members of a user group are told about changes to it. */
-export const GROUP_EVENTS: readonly NotificationEventDefinition<GroupEventData>[] = [
-  {
-    type: GROUP_MEMBER_ADDED,
-    severity: 'info',
-    title: (d) => `You were added to ${d.groupName}`,
-    message: (d) => `An admin added you to the group "${d.groupName}".`,
-    dedupeKey: key(GROUP_MEMBER_ADDED),
-  },
-  {
-    type: GROUP_MEMBER_REMOVED,
-    severity: 'warning',
-    title: (d) => `You were removed from ${d.groupName}`,
-    message: (d) => `An admin removed you from the group "${d.groupName}".`,
-    dedupeKey: key(GROUP_MEMBER_REMOVED),
-  },
-  {
-    type: GROUP_DELETED,
-    severity: 'warning',
-    title: (d) => `${d.groupName} was deleted`,
-    message: (d) => `An admin deleted the group "${d.groupName}", which you were a member of.`,
-    dedupeKey: key(GROUP_DELETED),
-  },
-];
+export const GROUP_EVENTS: readonly NotificationEventDefinition<GroupEventData>[] =
+  [
+    {
+      type: GROUP_MEMBER_ADDED,
+      severity: 'info',
+      title: (d) => `You were added to ${d.groupName}`,
+      message: (d) => `An admin added you to the group "${d.groupName}".`,
+      dedupeKey: key(GROUP_MEMBER_ADDED),
+    },
+    {
+      type: GROUP_MEMBER_REMOVED,
+      severity: 'warning',
+      title: (d) => `You were removed from ${d.groupName}`,
+      message: (d) => `An admin removed you from the group "${d.groupName}".`,
+      dedupeKey: key(GROUP_MEMBER_REMOVED),
+    },
+    {
+      type: GROUP_DELETED,
+      severity: 'warning',
+      title: (d) => `${d.groupName} was deleted`,
+      message: (d) =>
+        `An admin deleted the group "${d.groupName}", which you were a member of.`,
+      dedupeKey: key(GROUP_DELETED),
+    },
+  ];
 
 /** Tells these users about a change to one group, except the admin who made it. Never throws. */
 export async function notifyGroupUsers(
@@ -49,12 +52,18 @@ export async function notifyGroupUsers(
   group: { id: unknown; name: string },
   actorId?: string,
 ): Promise<void> {
-  const recipients = [...new Set(userIds.map(String))].filter((id) => id !== actorId);
+  const recipients = [...new Set(userIds.map(String))].filter(
+    (id) => id !== actorId,
+  );
   if (recipients.length === 0) return;
   await notify(type, {
-    orgId: String(orgId),
+    orgId,
     recipientUserIds: recipients,
-    data: { groupId: String(group.id), groupName: group.name, bucket: minuteBucket() },
+    data: {
+      groupId: String(group.id),
+      groupName: group.name,
+      bucket: minuteBucket(),
+    },
   });
 }
 
@@ -65,13 +74,21 @@ export interface GroupBeforeChange {
 }
 
 /** These groups and who is in them, read before a membership change. Never throws: a failed read tells nobody. */
-export async function groupsBeforeChange(orgId: string, groupIds: string[]): Promise<GroupBeforeChange[]> {
+export async function groupsBeforeChange(
+  orgId: string,
+  groupIds: string[],
+): Promise<GroupBeforeChange[]> {
   try {
     const groups = getGroupRepository();
     const found: GroupBeforeChange[] = [];
     for (const groupId of groupIds) {
       const group = await groups.getLive(orgId, groupId);
-      if (group) found.push({ id: String(group._id), name: group.name, users: (group.users ?? []).map(String) });
+      if (group)
+        found.push({
+          id: group._id,
+          name: group.name,
+          users: group.users.map(String),
+        });
     }
     return found;
   } catch {
@@ -90,7 +107,7 @@ export async function notifyGroupMembership(
   const adding = type === GROUP_MEMBER_ADDED;
   for (const group of before) {
     const members = new Set(group.users);
-    const changed = userIds.filter((id) => members.has(String(id)) !== adding);
+    const changed = userIds.filter((id) => members.has(id) !== adding);
     await notifyGroupUsers(type, orgId, changed, group, actorId);
   }
 }

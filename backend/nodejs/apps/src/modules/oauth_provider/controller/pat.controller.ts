@@ -12,8 +12,11 @@ import {
   emailDomain,
   requestClient,
 } from '../../../libs/utils/request-client.utils'
-} from '../../../libs/utils/request-client.utils'
-import { TOKEN_CREATED, TOKEN_REVOKED, notifyOwner } from '../../notification/registry/account-events';
+import {
+  TOKEN_CREATED,
+  TOKEN_REVOKED,
+  notifyOwner,
+} from '../../notification/registry/account-events';
 
 @injectable()
 export class PatController {
@@ -61,7 +64,10 @@ export class PatController {
         ...requestClient(req.headers),
       })
 
-      notifyOwner(TOKEN_CREATED, orgId, userId, { subjectId: token.id, name: data.name });
+      notifyOwner(TOKEN_CREATED, orgId as string, userId as string, {
+        subjectId: token.id,
+        name: data.name,
+      });
 
       res.status(201).json({
         message: 'Personal access token created successfully',
@@ -113,7 +119,9 @@ export class PatController {
         userId: String(userId),
         byAdmin: false,
       });
-      notifyOwner(TOKEN_REVOKED, orgId, userId, { subjectId: tokenId });
+      notifyOwner(TOKEN_REVOKED, orgId as string, userId as string, {
+        subjectId: tokenId,
+      });
 
       res.json({ message: 'Personal access token revoked successfully' })
     } catch (error) {
@@ -211,18 +219,25 @@ export class PatController {
   }
 
   // shortcut: pages through the org's live tokens (first 1000), a repository lookup by id if orgs outgrow it.
-  private async tokenOwner(orgId: string, tokenId: string): Promise<string | undefined> {
+  private async tokenOwner(
+    orgId: string,
+    tokenId: string,
+  ): Promise<string | undefined> {
     try {
       for (let page = 1; page <= 10; page += 1) {
-        const { data, pagination } = await this.patService.listAllTokens(orgId, page, 100)
-        const found = data.find((t) => t.id === tokenId)
-        if (found) return found.userId || undefined
-        if (page >= pagination.totalPages) break
+        const { data, pagination } = await this.patService.listAllTokens(
+          orgId,
+          page,
+          100,
+        );
+        const found = data.find((t) => t.id === tokenId);
+        if (found) return found.userId || undefined;
+        if (page >= pagination.totalPages) break;
       }
     } catch {
       // The revoke goes ahead without a notice.
     }
-    return undefined
+    return undefined;
   }
 
   /**
@@ -242,7 +257,7 @@ export class PatController {
         typeof req.body?.reason === 'string' ? req.body.reason : undefined
 
       // Looked up first: a revoked token is no longer listed.
-      const owner = await this.tokenOwner(orgId, tokenId)
+      const owner = await this.tokenOwner(orgId as string, tokenId);
 
       await this.patService.adminRevokeToken(orgId, adminUserId, tokenId, reason)
       emitPlatformEvent('personal_access_token.revoked', {
@@ -250,7 +265,10 @@ export class PatController {
         userId: String(adminUserId),
         byAdmin: true,
       });
-      if (owner) notifyOwner(TOKEN_REVOKED, orgId, owner, { subjectId: tokenId })
+      if (owner)      if (owner)
+        notifyOwner(TOKEN_REVOKED, orgId as string, owner, {
+          subjectId: tokenId,
+        });
 
       res.json({ message: 'Personal access token revoked successfully' })
     } catch (error) {

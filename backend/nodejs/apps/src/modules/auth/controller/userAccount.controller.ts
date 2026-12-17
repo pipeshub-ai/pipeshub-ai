@@ -144,7 +144,10 @@ import {
   executeConnectorCommand,
   handleBackendError,
 } from '../../tokens_manager/utils/connector.utils';
-import { CONFIG_AUTH_METHOD_CHANGED, notifyConfigChanged } from '../../notification/registry/config-events';
+import {
+  CONFIG_AUTH_METHOD_CHANGED,
+  notifyConfigChanged,
+} from '../../notification/registry/config-events';
 import { signInStepsDiffer } from '../../notification/registry/settings-change';
 import {
   AUTH_PASSWORD_CHANGED,

@@ -328,7 +328,13 @@ export class UserGroupController {
 
     const deleted = await groups.softDelete(orgId, groupId, userId as string);
     audit('group.delete', { target: groupId, outcome: 'success' });
-    void notifyGroupUsers(GROUP_DELETED, orgId, group.users ?? [], { id: group._id, name: group.name }, userId);
+    void notifyGroupUsers(
+      GROUP_DELETED,
+      orgId,
+      group.users,
+      { id: group._id, name: group.name },
+      userId as string | undefined,
+    );
 
     res.status(200).json(deleted);
   }
@@ -370,7 +376,13 @@ export class UserGroupController {
       throw new BadRequestError('No groups found or updated');
     }
 
-    void notifyGroupMembership(GROUP_MEMBER_ADDED, orgId, before, userIds as string[], req.user?.userId);
+    void notifyGroupMembership(
+      GROUP_MEMBER_ADDED,
+      orgId,
+      before,
+      userIds as string[],
+      req.user?.userId as string | undefined,
+    );
 
     res.status(200).json({ message: 'Users added to groups successfully' });
   }
@@ -412,7 +424,13 @@ export class UserGroupController {
       throw new BadRequestError('No groups found or updated');
     }
 
-    void notifyGroupMembership(GROUP_MEMBER_REMOVED, orgId, before, userIds as string[], req.user?.userId);
+    void notifyGroupMembership(
+      GROUP_MEMBER_REMOVED,
+      orgId,
+      before,
+      userIds as string[],
+      req.user?.userId as string | undefined,
+    );
 
     res.status(200).json({ message: 'Users removed from groups successfully' });
   }

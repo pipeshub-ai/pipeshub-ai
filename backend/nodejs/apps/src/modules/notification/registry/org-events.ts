@@ -10,14 +10,19 @@ export const ORG_DETAILS_CHANGED = 'org.detailsChanged';
 export const ORG_DELETED = 'org.deleted';
 
 /** True when the patch holds a value the org does not have yet, so saving the form unchanged tells nobody. */
-export function orgDetailsDiffer(org: unknown, patch: Record<string, unknown>): boolean {
+export function orgDetailsDiffer(
+  org: unknown,
+  patch: Record<string, unknown>,
+): boolean {
   const doc = org as { toObject?: () => Record<string, unknown> };
   const plain = doc.toObject?.() ?? (org as Record<string, unknown>);
   return Object.entries(patch).some(([key, value]) => {
     const current = plain[key];
     if (value !== null && typeof value === 'object') {
       const saved = (current ?? {}) as Record<string, unknown>;
-      return Object.entries(value as Record<string, unknown>).some(([field, part]) => saved[field] !== part);
+      return Object.entries(value as Record<string, unknown>).some(
+        ([field, part]) => saved[field] !== part,
+      );
     }
     return current !== value;
   });
@@ -28,32 +33,36 @@ export interface OrgEventData {
   bucket?: number;
 }
 
-export const ORG_EVENTS: readonly NotificationEventDefinition<OrgEventData>[] = [
-  {
-    type: ORG_DETAILS_CHANGED,
-    severity: 'info',
-    title: () => 'Organization details changed',
-    message: () => 'An admin changed the details of this organization.',
-    dedupeKey: (d) => `${ORG_DETAILS_CHANGED}:${d.orgId}:${d.bucket}`,
-    mail: { template: ORG_DETAILS_CHANGED },
-  },
-  {
-    type: ORG_DELETED,
-    severity: 'warning',
-    title: () => 'Organization deleted',
-    message: () => 'An organization you administer was deleted.',
-    dedupeKey: (d) => `${ORG_DELETED}:${d.orgId}`,
-    mail: { template: ORG_DELETED },
-    // Nobody can open the inbox of a deleted organization.
-    inbox: false,
-  },
-];
+export const ORG_EVENTS: readonly NotificationEventDefinition<OrgEventData>[] =
+  [
+    {
+      type: ORG_DETAILS_CHANGED,
+      severity: 'info',
+      title: () => 'Organization details changed',
+      message: () => 'An admin changed the details of this organization.',
+      dedupeKey: (d) => `${ORG_DETAILS_CHANGED}:${d.orgId}:${d.bucket}`,
+      mail: { template: ORG_DETAILS_CHANGED },
+    },
+    {
+      type: ORG_DELETED,
+      severity: 'warning',
+      title: () => 'Organization deleted',
+      message: () => 'An organization you administer was deleted.',
+      dedupeKey: (d) => `${ORG_DELETED}:${d.orgId}`,
+      mail: { template: ORG_DELETED },
+      // Nobody can open the inbox of a deleted organization.
+      inbox: false,
+    },
+  ];
 
 /**
  * Call before deleting an organization: reads its admins' addresses while they can still be read, and mails them if
  * the request then succeeds. Never throws, so a notice can never stop or fail the delete.
  */
-export async function mailAdminsWhenDeleted(res: Response, orgId: unknown): Promise<void> {
+export async function mailAdminsWhenDeleted(
+  res: Response,
+  orgId: unknown,
+): Promise<void> {
   try {
     const id = String(orgId);
     // The org being deleted is not always the caller's own.

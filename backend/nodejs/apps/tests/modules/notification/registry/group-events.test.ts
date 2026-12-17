@@ -19,7 +19,9 @@ describe('notification/group-events', () => {
       const d = { groupId: 'g1', groupName: 'Sales', bucket: 7 };
       expect(def.title(d) + def.message(d)).to.contain('Sales');
       expect(def.dedupeKey!(d)).to.equal(def.dedupeKey!({ ...d }));
-      expect(def.dedupeKey!(d)).to.not.equal(def.dedupeKey!({ ...d, groupId: 'g2' }));
+      expect(def.dedupeKey!(d)).to.not.equal(
+        def.dedupeKey!({ ...d, groupId: 'g2' }),
+      );
     }
   });
 });
