@@ -1026,7 +1026,9 @@ class GitLabGit:
             logger.warning("gitlab.git_sync.gitattributes_unreadable error_class=%s", type(e).__name__)
             return None
         finally:
-            await self.close()  # the per-project object server is not kept between projects or runs
+            # The per-project object server is not kept between projects or runs. Only it: close() would end git for the process.
+            if self._content is not None:
+                await self._content.close()
 
     async def close(self) -> None:
         self._closed = True  # no use of git starts from here on

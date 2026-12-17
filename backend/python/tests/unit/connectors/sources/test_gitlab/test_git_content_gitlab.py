@@ -992,6 +992,18 @@ async def test_a_pack_whose_current_blobs_are_all_held_by_a_kept_pack_goes(tmp_p
     assert sorted(evicted) == ["pack-dead", "pack-oldfull"]
 
 
+async def test_include_paths_fetch_no_head() -> None:
+    """Include paths select part of a repository: the whole-head fetch would bring all of it, so nothing is fetched at sync."""
+    repos, _sp = _with_sync_point()
+    repos.content = SimpleNamespace(get=AsyncMock())  # type: ignore[assignment]
+    repos.git.mode = "auto"
+    repos.git.lease = AsyncMock(return_value=_FakeLease())  # type: ignore[method-assign]
+    repos._run_include = ("src/**",)
+    await repos._content_step(SimpleNamespace(head_sha="h" * 40), 7, "g/p", {A}, total=1)
+    repos.content.get.assert_not_awaited()
+    assert 7 not in repos._content_done, "no step ran: no tip"
+
+
 async def test_a_refusal_on_the_content_fetch_drops_the_cache_of_the_project() -> None:
     """Access lost between the listing and the content fetch: the project's local copy goes, the files are read when indexed."""
     repos, _sp = _with_sync_point()

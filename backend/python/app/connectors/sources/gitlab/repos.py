@@ -925,6 +925,10 @@ class ReposSync:
         failure leaves the records without a size (the raw read decides each file at index time)."""
         if self.git.mode == "api":
             return
+        if self._run_include:
+            # The fetch takes the whole head (a size filter, not a path one): under Include that is the repository the selection
+            # leaves out. The included files are read one by one when they are indexed instead.
+            return
         try:
             scheme = await read_code_scheme(self.c.record_sync_point, project_id)
         except Exception as e:

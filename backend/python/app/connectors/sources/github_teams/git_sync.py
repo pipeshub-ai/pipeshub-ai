@@ -574,7 +574,10 @@ class GitSync:
                 logger.warning("github.git_sync.account_unresolved")
             return None
         self._warned_unresolved = False
-        stamp = access_stamp(self._account_key(), str(getattr(self.c, "auth_type", "") or ""))
+        auth = await self._stamp_auth()
+        if auth is None:
+            return None  # what signs in is not known: the cache is neither judged nor used
+        stamp = access_stamp(self._account_key(), auth)
         org, connector = str(self.c.data_entities_processor.org_id), str(self.c.connector_id)
         access = CacheAccess(self.cache_root, _HEARTBEATS)
         lease: Lease | None = None
@@ -1412,6 +1415,10 @@ class GitSync:
     def _account_resolved(self) -> bool:
         login = getattr(self.c, "_github_login", None)
         return isinstance(login, str) and bool(login)
+
+    async def _stamp_auth(self) -> str | None:
+        """The auth part of the cache's access stamp; ``None``: it cannot be read now (no git)."""
+        return str(getattr(self.c, "auth_type", "") or "")
 
     def _account_key(self) -> str:
         """The account the REST pool and the owed calls belong to: the GitHub login the connector resolved at init

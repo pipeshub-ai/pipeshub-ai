@@ -81,7 +81,7 @@ async def test_bytes_equal_base(world, org) -> None:
         body = content if isinstance(content, bytes) else content.encode()
         if path == "empty/__init__.py":
             continue  # an empty file is never streamed by the indexer (its record may have no stream)
-        assert await world.stream(blob(p, path)) == body == tree[path], path
+        assert await world.index_read(blob(p, path)) == body == tree[path], path
         assert stored[blob(p, path)]["sizeInBytes"] == len(body), path
     assert stored[blob(p, "empty/__init__.py")]["sizeInBytes"] == 0
     assert raw_calls(world, since) == [], "reading the files back made no API call"
@@ -108,7 +108,7 @@ async def test_size_boundary(world, org) -> None:
         assert marks[name]["sourceOverSizeLimit"] is True, name
     assert git.stats["bytes"] < LIMIT + 1024 * 1024, f"only the 5 MiB file was downloaded ({git.stats['bytes']} bytes)"
     assert raw_calls(world, since) == [], "no raw read, so no API call to learn that a file is large"
-    assert await world.stream(blob(p, "exact.bin.txt")) == exact
+    assert await world.index_read(blob(p, "exact.bin.txt")) == exact
 
 
 async def test_incremental_with_tip(world, org) -> None:
@@ -138,7 +138,7 @@ async def test_incremental_with_tip(world, org) -> None:
     stored, marks = await docs(world), await code_file_docs(world, p)
     for path, content in {"old.py": readd, "copy/a_copy.py": shared, "fresh.py": "fresh = 'new'\n" * 10}.items():
         assert stored[blob(p, path)]["sizeInBytes"] == len(content.encode()), path
-        assert await world.stream(blob(p, path)) == content.encode(), path
+        assert await world.index_read(blob(p, path)) == content.encode(), path
         assert marks[path].get("sourceOverSizeLimit") is False, f"{path} is small, not over the limit"
     assert stored[blob(p, "other/__init__.py")]["sizeInBytes"] == 0, "an empty file is small"
     assert stored[blob(p, "big/new.bin.txt")]["indexingStatus"] == "AUTO_INDEX_OFF"
@@ -182,7 +182,7 @@ async def test_reindex_batched(world, org) -> None:
     await cache.restart_server(key)
     since, before = len(gl.calls), len(world.git_host.bodies)
     ids = [blob(p, path) for path in files]
-    bodies = await asyncio.gather(*(world.stream(i) for i in ids))
+    bodies = await asyncio.gather(*(world.index_read(i) for i in ids))
     assert bodies == [files[path].encode() for path in files]
     assert raw_calls(world, since) == []
     posts = sum(1 for b in world.git_host.bodies[before:] if b"want " in b)
@@ -270,14 +270,14 @@ async def test_content_rate_limited(world, org, instant) -> None:
     world.git_host.fault = None
     git._blocked_until = 0.0
     await world.sync()
-    assert await world.stream(blob(p, "c.py")) == b"c = 3\n"
+    assert await world.index_read(blob(p, "c.py")) == b"c = 3\n"
     # Index time: the bytes are gone from the cache and the host refuses.
     shutil.rmtree(git.content.content_dir(git.key_of(p.id)))
     await git.content.restart_server(git.key_of(p.id))
     world.git_host.fault = "rate_limited"
     since = len(gl.calls)
     with pytest.raises(Exception) as paused:
-        await world.stream(blob(p, "a.py"))
+        await world.index_read(blob(p, "a.py"))
     assert getattr(paused.value, "status_code", None) == 429
     assert (paused.value.headers or {}).get("X-Source-Paused-Scope") == "connector"
     assert raw_calls(world, since) == [], "a git rate limit at index time never becomes a raw API call"
@@ -334,7 +334,7 @@ async def test_marker_cleared_when_rewritten_without_git(world, org) -> None:
     await world.sync()
     marks = await code_file_docs(world, p)
     assert marks["big.txt"].get("sourceOverSizeLimit") is not True, "stale over-limit marker kept on a now-small file"
-    assert await world.stream(blob(p, "big.txt")) == b"now small\n"
+    assert await world.index_read(blob(p, "big.txt")) == b"now small\n"
 
 
 async def test_incremental_edit_uses_the_tip(world, org) -> None:
@@ -349,7 +349,7 @@ async def test_incremental_edit_uses_the_tip(world, org) -> None:
     await world.sync()
     spent = git.stats["bytes"] - before
     messages = "\n".join(r.getMessage() for r in world.logs.records[mark:])
-    assert await world.stream(blob(p, "edit_me.py")) == ("# edited\n" + body).encode()
+    assert await world.index_read(blob(p, "edit_me.py")) == ("# edited\n" + body).encode()
     assert ", tip)" in messages, "the edit fell back to a fetch with no tip"
     assert spent <= len(body) + 64 * 1024, f"one-file edit cost {spent} bytes"
 
@@ -385,7 +385,7 @@ async def test_packs_of_records_not_yet_indexed_are_kept(world, org) -> None:
     assert len(_packs(world, p)) == 4, "a pack of a record still queued was evicted"
     since = len(gl.calls)
     for i in range(1, 4):
-        assert await world.stream(blob(p, f"f{i}.py")) == (f"v = {i}\n" * 500).encode()
+        assert await world.index_read(blob(p, f"f{i}.py")) == (f"v = {i}\n" * 500).encode()
     assert raw_calls(world, since) == []
 
 
@@ -400,7 +400,7 @@ async def test_no_pack_of_a_queued_record_is_evicted_however_many_there_are(worl
     assert len(_packs(world, p)) >= runs, "a pack of a record still queued was evicted"
     before, since = len(world.git_host.bodies), len(gl.calls)
     for i in range(runs):
-        assert await world.stream(blob(p, f"n{i}.py")) == (f"n = {i}\n" * 400).encode()
+        assert await world.index_read(blob(p, f"n{i}.py")) == (f"n = {i}\n" * 400).encode()
     assert len(world.git_host.bodies) == before and raw_calls(world, since) == [], "a file was fetched again at index time"
 
 
@@ -414,7 +414,7 @@ async def test_read_after_restart_keeps_the_cache(world, org) -> None:
     await world.restart()  # a connector service restart: the account is read only by the next sync
     git = world.connector.repos.git
     before, since = len(world.git_host.bodies), len(gl.calls)
-    assert await world.stream(blob(p, "a.py")) == b"a = 1\n" * 10
+    assert await world.index_read(blob(p, "a.py")) == b"a = 1\n" * 10
     wants = sum(1 for b in world.git_host.bodies[before:] if b"want " in b)
     raws = raw_calls(world, since)
     assert raws == [], "a read after a restart went to the API"
@@ -434,12 +434,12 @@ async def test_evicted_cache_never_downloads_oversize(world, org) -> None:
     before_bytes, since = git.stats["bytes"], len(gl.calls)
     ids = [blob(p, x) for x in files]
     # two waves 1 s apart: the second is inside the storm window (whole-commit fetch)
-    await asyncio.gather(*(world.stream(i) for i in ids[:5]))
+    await asyncio.gather(*(world.index_read(i) for i in ids[:5]))
     await asyncio.sleep(1)
-    await asyncio.gather(*(world.stream(i) for i in ids[5:]))
-    assert await world.stream(blob(p, "exact.txt")) is not None
+    await asyncio.gather(*(world.index_read(i) for i in ids[5:]))
+    assert await world.index_read(blob(p, "exact.txt")) is not None
     with pytest.raises(Exception) as over:
-        await world.stream(blob(p, "big.txt"))
+        await world.index_read(blob(p, "big.txt"))
     spent = git.stats["bytes"] - before_bytes
     assert getattr(over.value, "status_code", None) == 413
     assert spent < 2 * LIMIT + 1024 * 1024, f"{spent} bytes: the > 5 MiB blob was downloaded"
@@ -526,7 +526,7 @@ async def test_rename_with_an_edit_uses_the_tip(world, org) -> None:
     messages = "\n".join(r.getMessage() for r in world.logs.records[mark:])
     assert ", tip)" in messages and git.stats.get("tip_fallbacks", 0) == 0, "the rename with an edit fell back to a fetch with no tip"
     assert spent <= len(body) + 64 * 1024, f"{spent} bytes for one edited file"
-    assert await world.stream(blob(p, "new/home.py")) == ("# edited and moved\n" + body).encode()
+    assert await world.index_read(blob(p, "new/home.py")) == ("# edited and moved\n" + body).encode()
     assert raw_calls(world, since) == []
 
 
@@ -546,7 +546,7 @@ async def test_a_base_the_cache_lacks_is_a_logged_and_counted_fallback_not_a_fai
     before, mark, since = git.stats["bytes"], len(world.logs.records), len(gl.calls)
     await world.sync()
     messages = "\n".join(r.getMessage() for r in world.logs.records[mark:])
-    assert await world.stream(blob(p, "edit_me.py")) == ("# edited\n" + body).encode()
+    assert await world.index_read(blob(p, "edit_me.py")) == ("# edited\n" + body).encode()
     assert (await docs(world))[blob(p, "edit_me.py")]["sizeInBytes"] == len(("# edited\n" + body).encode())
     assert raw_calls(world, since) == []
     assert git.stats.get("tip_fallbacks") == 1, "the delta base is not in the cache: the tip attempt fails once, and is not retried"

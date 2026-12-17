@@ -450,7 +450,7 @@ async def test_the_size_is_asked_once_per_project_for_a_while() -> None:
     assert c.runtime.ds_call.await_count == 1
 
 
-# -- round 2: one record per path, nothing read at a walked head, the memory price, stalls, events --------------------------------
+# -- one record per path, nothing read at a walked head, the memory price, stalls, events --------------------------------
 async def test_every_record_of_a_path_is_compared_and_dated() -> None:
     from app.connectors.sources.gitlab.git_dates import DateOutcome
 
@@ -605,3 +605,24 @@ async def test_a_walk_that_dated_the_files_clears_the_stall() -> None:
         await dates.dates_for(7, "g/p", SHA, ["a.py"])
     assert (await dates.dates_for(7, "g/p", SHA, ["a.py"])).action == "git"
     assert (await dates.dates_for(7, "g/p", SHA, ["a.py"])).action == "defer", "the count started again after the run that dated the files"
+
+
+async def test_the_history_signs_in_to_the_cache_as_the_listing_does(tmp_path) -> None:
+    """The history and the listing share one cache: the same account key and auth type, or each would take it from the other."""
+    from app.connectors.sources.gitlab import git_sync as gl
+
+    c = MagicMock(connector_id="conn-1", _gitlab_base_url="https://gitlab.example.com/", _token_account_id=None)
+    c.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})
+    read = AsyncMock(side_effect=lambda: setattr(c, "_token_account_id", "42"))
+    c._read_token_account = read
+    dates = GitLabDates(SimpleNamespace(c=c), cache_root=tmp_path)  # type: ignore[arg-type]
+    git = dates.git
+
+    assert not git._account_resolved()
+    await git._retry_login()
+    read.assert_awaited_once()
+    assert git._account_resolved()
+    assert git._account_key() == gl.account_key("https://gitlab.example.com", "42", "conn-1")
+    assert await git._stamp_auth() == "API_TOKEN"
+    c.config_service.get_config = AsyncMock(side_effect=ConnectionError("down"))
+    assert await git._stamp_auth() is None, "an unreadable auth type means no git, not a different account"

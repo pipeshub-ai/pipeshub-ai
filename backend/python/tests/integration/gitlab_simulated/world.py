@@ -30,6 +30,7 @@ import gitlab.base
 import gitlab.utils
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -477,9 +478,10 @@ class World:
             if getattr(record, "mime_type", None) == "text/directory" or getattr(record, "is_file", True) is False:
                 continue
             try:
-                response = await self.connector.stream_record(record)
-                async for _ in response.body_iterator:
-                    pass
+                with streaming_for_indexing():  # as the indexing service reads (connectors router)
+                    response = await self.connector.stream_record(record)
+                    async for _ in response.body_iterator:
+                        pass
             except Exception as e:
                 self.index_failures.append((rid, repr(e)[:200]))
                 continue
@@ -746,11 +748,17 @@ class World:
         return record
 
     async def stream(self, external_id: str) -> bytes:
+        """The file as a person opening it reads it."""
         assert self.connector is not None
         record = await self.typed(external_id)
         response = await self.connector.stream_record(record)
         chunks = [chunk async for chunk in response.body_iterator]
         return b"".join(c if isinstance(c, bytes) else c.encode() for c in chunks)
+
+    async def index_read(self, external_id: str) -> bytes:
+        """The file as the indexing service reads it (held to the content limit; served from git when it can be)."""
+        with streaming_for_indexing():
+            return await self.stream(external_id)
 
     async def stream_text(self, external_id: str) -> str:
         body = await self.stream(external_id)

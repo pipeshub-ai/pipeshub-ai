@@ -128,6 +128,43 @@ class DatesHost:
         return fresh if fresh and fresh != token_at_entry else None
 
 
+def gitlab_history_sync(base: type[GitSync], gitlab_base: Callable[[], str]) -> type[GitSync]:
+    """The shared git machinery, signed in as GitLab's listing is: the same account and auth type make the same access stamp, so the
+    history and the listing share the cache instead of each taking it from the other as a new account."""
+    from app.connectors.sources.gitlab import git_sync as gl
+
+    class GitLabHistorySync(base):  # type: ignore[valid-type,misc]
+        _login_tried = 0.0
+
+        def _account_resolved(self) -> bool:
+            return getattr(self.c, "_token_account_id", None) is not None
+
+        def _account_key(self) -> str:
+            return gl.account_key(gitlab_base(), getattr(self.c, "_token_account_id", None), str(self.c.connector_id))
+
+        async def _retry_login(self) -> None:
+            read = getattr(self.c, "_read_token_account", None)
+            now = time.monotonic()
+            if not callable(read) or now - self._login_tried < gl.ACCESS_RECHECK_S:
+                return
+            self._login_tried = now
+            with contextlib.suppress(Exception):
+                result = read()
+                if asyncio.iscoroutine(result):
+                    await result
+
+        async def _stamp_auth(self) -> str | None:
+            try:
+                config = await self.c.config_service.get_config(f"/services/connectors/{self.c.connector_id}/config", raise_on_error=True)
+            except Exception:
+                return None
+            auth = config.get("auth") if isinstance(config, dict) else None
+            kind = auth.get("authType") if isinstance(auth, dict) else None
+            return kind if isinstance(kind, str) and kind.strip() else None
+
+    return GitLabHistorySync
+
+
 # -- the history -----------------------------------------------------------------------------------------------------------
 _TO_STORED: contextvars.ContextVar[Callable[[bytes], str | None] | None] = contextvars.ContextVar("gitlab_dates_to_stored", default=None)
 
@@ -347,7 +384,7 @@ class GitLabDates:
 
             env = dict(self._environ)
             env[gs.MODE_ENV] = (env.get(MODE_ENV) or "auto").strip().lower()
-            self._git = gs.GitSync(
+            self._git = gitlab_history_sync(gs.GitSync, self._base)(
                 self.r, cache_root=self._cache_root or default_cache_root(), git_bin=self._git_bin, ca_file=self._ca_file, environ=env,
                 remote_for=lambda r: GitRemote(self.host.url_for(r.full_name), self._token(), self.host.basic_user), host=self.host,
             )
