@@ -13,7 +13,7 @@ from app.utils.chat_helpers import (
     is_base64_image,
     valid_group_labels,
 )
-from app.utils.citation_fields import finish_answer_citations
+from app.utils.citation_fields import QuoteMemo, finish_answer_citations
 from app.utils.logger import create_logger
 from app.utils.text_fragments import SourceFormat, split_fragment_directive
 from app.web.url import display_domain
@@ -1070,12 +1070,14 @@ def normalize_citations_and_chunks(
     ref_to_url: dict[str, str] | None = None,
     virtual_record_id_to_result: dict[str, dict[str, Any]] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    quote_memo: QuoteMemo | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """
     Normalize citation numbers in answer text to be sequential (1,2,3...)
     and create corresponding citation chunks with correct mapping.
 
     Supports tiny refs (ref1, ref2), legacy full URL citations, and web citations (#wcite=).
+    A caller that resolves one answer again as it streams passes the same `quote_memo` each time.
     """
 
     if records is None:
@@ -1094,7 +1096,7 @@ def normalize_citations_and_chunks(
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
         )
-        return answer_text, finish_answer_citations(citations)
+        return answer_text, finish_answer_citations(citations, quote_memo)
 
     return _strip_unresolved_ref_citations(answer_text), []
 
@@ -1310,6 +1312,7 @@ def normalize_citations_and_chunks_for_agent(
     records: list[dict[str, Any]] | None = None,
     ref_to_url: dict[str, str] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    quote_memo: QuoteMemo | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """
     Normalize citation numbers in answer text to be sequential (1,2,3...)
@@ -1331,7 +1334,7 @@ def normalize_citations_and_chunks_for_agent(
             answer_text, md_matches, final_results, virtual_record_id_to_result, records,
             ref_to_url=ref_to_url, web_records=web_records,
         )
-        return answer_text, finish_answer_citations(citations)
+        return answer_text, finish_answer_citations(citations, quote_memo)
 
     return _strip_unresolved_ref_citations(answer_text), []
 

@@ -466,3 +466,111 @@ class TestHashes:
     def test_quote_hash_ignores_whitespace_alone(self) -> None:
         assert quote_hash("ships  in\nMay") == quote_hash(" ships in May ")
         assert quote_hash("ships in May") != quote_hash("ships in June")
+
+
+class TestQuoteOncePerAnswer:
+    """A streamed answer resolves its citations again on every chunk; each cited block's quote is worked out once."""
+
+    CHUNKS = 30
+
+    @staticmethod
+    def _count(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+        from app.utils import citation_fields
+
+        counts: dict[str, int] = {}
+        real = citation_fields._quote_of
+
+        def counting(text: str) -> dict[str, Any]:
+            counts[text] = counts.get(text, 0) + 1
+            return real(text)
+
+        monkeypatch.setattr(citation_fields, "_quote_of", counting)
+        return counts
+
+    @staticmethod
+    def _pieces(record: dict[str, Any], n: int) -> list[str]:
+        return [_answer([record]), *(f" w{i}" for i in range(n))]
+
+    @pytest.mark.asyncio
+    async def test_the_simple_stream_quotes_each_block_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.utils import streaming
+
+        counts = self._count(monkeypatch)
+        record = _stored_record("rec-1")
+        pieces = self._pieces(record, self.CHUNKS)
+
+        async def tokens(_llm: object, _messages: object, _parts: object = None):  # noqa: ANN202
+            for piece in pieces:
+                yield piece
+
+        monkeypatch.setattr(streaming, "aiter_llm_stream", tokens)
+        events = [e async for e in streaming.call_aiter_llm_stream_simple(None, [], [], records=[record])]  # type: ignore[arg-type]
+        chunks = [e for e in events if e["event"] == "answer_chunk" and e["data"]["citations"]]
+        assert len(chunks) >= self.CHUNKS
+        assert all(c["data"]["citations"][0]["metadata"]["quote"] == {"exact": NORMALISED} for c in chunks)
+        assert counts == {TEXT: 1}
+
+    @pytest.mark.asyncio
+    async def test_the_agent_stream_quotes_each_block_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agent_loop_lib.events.base import AgentEvent, EventType, RunContext
+        from app.agents.agent_loop.answer_streamer import TerminalAnswerStreamer
+        from app.agents.agent_loop.hooks.citations import CitationCollector
+        from tests.unit.agents.adapter.conftest import make_context
+
+        counts = self._count(monkeypatch)
+        record = _stored_record("rec-1")
+        context = make_context()
+        context.tool_state["tool_records"] = [record]
+
+        class Sink:
+            def __init__(self) -> None:
+                self.events: list[dict[str, Any]] = []
+
+            async def write(self, event: dict[str, Any]) -> bool:
+                self.events.append(event)
+                return True
+
+        sink = Sink()
+        streamer = TerminalAnswerStreamer(context, CitationCollector(context), sink)  # type: ignore[arg-type]
+        streamer._emit_interval = 0.0
+        run = RunContext(role_name="pipeshub-agent", model="m")
+        await streamer.on_event(AgentEvent(event_type=EventType.TEXT_MESSAGE_START, run_context=run, payload={}))
+        for piece in self._pieces(record, self.CHUNKS):
+            await streamer.on_event(AgentEvent(event_type=EventType.TEXT_MESSAGE_CONTENT, run_context=run, payload={"delta": piece}))
+        cited = [e for e in sink.events if (e.get("data") or {}).get("citations")]
+        assert len(cited) >= self.CHUNKS
+        assert counts == {TEXT: 1}
+
+    @pytest.mark.asyncio
+    async def test_the_durable_runs_live_frames_quote_each_block_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.harness.live_citations import CitedLiveSink
+        from harness_core.journal.types import LiveFrame
+        from tests.unit.agents.adapter.conftest import make_context
+
+        counts = self._count(monkeypatch)
+        record = _stored_record("rec-1")
+        context = make_context()
+        context.tool_state["tool_records"] = [record]
+
+        class Bus:
+            def __init__(self) -> None:
+                self.frames: list[LiveFrame] = []
+
+            async def publish(self, frame: LiveFrame) -> None:
+                self.frames.append(frame)
+
+        bus = Bus()
+        sink = CitedLiveSink(bus, context, interval_s=0.0, clock=lambda: 100.0)  # type: ignore[arg-type]
+        for n, piece in enumerate(self._pieces(record, self.CHUNKS), start=1):
+            await sink.publish(LiveFrame("run_1", 1, 1, n, "text_delta", {"text": piece}))  # type: ignore[arg-type]
+        assert sum(1 for f in bus.frames if "answer" in f.data) >= self.CHUNKS
+        assert counts == {TEXT: 1}
+
+    def test_a_block_read_again_with_other_words_gets_its_new_quote(self) -> None:
+        memo: dict[tuple[Any, ...], dict[str, Any]] = {}
+        first = _stored_record("rec-1")
+        _, [before] = normalize_citations_and_chunks(_answer([first]), [], records=[first], quote_memo=memo)
+        changed = _with_block(_stored_record("rec-1"), data="Now it ships in June.")
+        _, [after] = normalize_citations_and_chunks(_answer([changed]), [], records=[changed], quote_memo=memo)
+        assert before["metadata"]["quote"] == {"exact": NORMALISED}
+        assert after["metadata"]["quote"] == {"exact": "Now it ships in June."}

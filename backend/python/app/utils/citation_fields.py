@@ -99,11 +99,25 @@ def citation_fields(record: dict[str, Any], block: dict[str, Any] | None, *, rec
     return {k: v for k, v in fields.items() if v is not None}
 
 
-def _quote_fields(metadata: dict[str, Any]) -> dict[str, Any]:
-    """The quote of a cited block: its normalised text, the span of it, and its hash."""
+QuoteMemo = dict[tuple[Any, ...], dict[str, Any]]
+
+
+def _quote_fields(metadata: dict[str, Any], memo: QuoteMemo | None = None) -> dict[str, Any]:
+    """The quote of a cited block: its normalised text, the span of it, and its hash. With `memo`, each block's are
+    worked out once: a streamed answer resolves its citations again on every chunk."""
     text = metadata.get("blockText")
     if "blockId" not in metadata or metadata.get("blockType") not in _QUOTED_BLOCK_TYPES or not isinstance(text, str):
         return {}
+    if memo is None:
+        return _quote_of(text)
+    # The text is in the key: a block read again with other words mid-answer is not served the old quote.
+    key = (metadata.get("recordId"), metadata["blockId"], text)
+    if key not in memo:
+        memo[key] = _quote_of(text)
+    return memo[key]
+
+
+def _quote_of(text: str) -> dict[str, Any]:
     exact = _normalizer.normalize(text)
     if not exact:
         return {}
@@ -126,10 +140,11 @@ def chat_citation_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     return {**kept, "sourceKind": CHAT_SOURCE_KIND, "mimeType": "text/plain", "origin": CHAT_SOURCE_KIND}
 
 
-def finish_answer_citations(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def finish_answer_citations(citations: list[dict[str, Any]], memo: QuoteMemo | None = None) -> list[dict[str, Any]]:
     """The answer's resolved citations with their quotes, and every chat citation text-free (content emptied).
 
-    Metadata is copied, never changed in place: it may be a search result's, shared with later calls.
+    Metadata is copied, never changed in place: it may be a search result's, shared with later calls. `memo` belongs
+    to one answer (its stream): never share it across answers.
     """
     finished = []
     for citation in citations:
@@ -137,7 +152,7 @@ def finish_answer_citations(citations: list[dict[str, Any]]) -> list[dict[str, A
         if not isinstance(metadata, dict):
             finished.append(citation)
             continue
-        metadata = {**metadata, **_quote_fields(metadata)}
+        metadata = {**metadata, **_quote_fields(metadata, memo)}
         if metadata.get("sourceKind") == CHAT_SOURCE_KIND:
             finished.append({**citation, "content": "", "metadata": chat_citation_metadata(metadata)})
         else:
@@ -148,6 +163,7 @@ def finish_answer_citations(citations: list[dict[str, Any]]) -> list[dict[str, A
 __all__ = [
     "CHAT_RECORD_ID_PREFIX",
     "CHAT_SOURCE_KIND",
+    "QuoteMemo",
     "block_hash",
     "chat_citation_metadata",
     "citation_fields",
