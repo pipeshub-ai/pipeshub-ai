@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import logging
 import re
 from pathlib import Path
 
 import pytest
 
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.connectors.core.registry import revision as registry
 from app.connectors.core.registry.revision import REVISION, Revision, revision_of
 from app.modules.citation_verifier import verifier as v
@@ -41,9 +43,12 @@ class FakeSource:
     def __init__(self) -> None:
         self.records: dict[str, RecordState] = {}
         self.contents: dict[str, list[SourceBlock]] = {}
+        self.indexes: dict[str, dict[str, str | None]] = {}
         self.fail_state = False
         self.fail_blocks = False
+        self.missing_content = False
         self.state_reads = 0
+        self.index_reads = 0
         self.block_reads = 0
 
     def put(self, record_id: str, blocks: list[SourceBlock], *, revision: str | None = "etag-2",
@@ -58,11 +63,23 @@ class FakeSource:
             raise ConnectionError(SECRET)
         return self.records.get(record_id)
 
+    async def block_hashes(self, record_id: str) -> dict[str, str | None] | None:
+        self.index_reads += 1
+        if self.fail_blocks:
+            raise TimeoutError(SECRET)
+        return self.indexes.get(record_id)
+
     async def blocks(self, record_id: str) -> list[SourceBlock]:
         self.block_reads += 1
         if self.fail_blocks:
             raise TimeoutError(SECRET)
+        if self.missing_content:
+            raise v.ContentUnavailable
         return self.contents[record_id]
+
+    def index(self, record_id: str) -> None:
+        """Gives the record a block index (its reconciliation metadata), as stored."""
+        self.indexes[record_id] = {b.id: b.hash for b in self.contents[record_id]}
 
 
 def cite(**fields: object) -> dict[str, object]:
@@ -291,16 +308,41 @@ class TestReady:
         source.put("rec-1", [block("b1", OTHER)], revision="etag-new")
         assert (await one(cite(externalRevisionId="etag-old"), source)).status == "changed"
 
-    @pytest.mark.parametrize("status", ["QUEUED", "NOT_STARTED", "FAILED", "AUTO_INDEX_OFF", None])
-    async def test_a_record_not_indexed_to_the_end_is_unreachable(self, status) -> None:
+    @pytest.mark.parametrize("status", ["QUEUED", "NOT_STARTED", "IN_PROGRESS", "PAUSED", None, "SOMETHING_NEW"])
+    async def test_indexing_still_pending_is_unreachable(self, status) -> None:
         source = FakeSource()
         source.put("rec-1", [block("b1", LONG)], status=status)
-        assert (await one(cite(), source)).status == "unreachable"
+        result = await one(cite(), source)
+        assert (result.status, steps(result)[-1]) == ("unreachable", ("ready", False))
+        assert source.block_reads == source.index_reads == 0
 
-    async def test_an_empty_record_is_read(self) -> None:
+    @pytest.mark.parametrize("status", sorted(v.TERMINAL))
+    async def test_a_terminal_status_cannot_be_checked(self, status: str) -> None:
+        # Nothing re-indexes it until the source changes: not "try again later".
         source = FakeSource()
-        source.put("rec-1", [], status="EMPTY")
-        assert (await one(cite(), source)).status == "changed"
+        source.put("rec-1", [block("b1", LONG)], status=status)
+        result = await one(cite(), source)
+        assert (result.status, result.verified_revision, steps(result)) == (
+            "unverifiable", None, [("exists", True), ("ready", False)],
+        )
+        assert source.block_reads == source.index_reads == 0
+
+    async def test_an_empty_record_says_nothing_now_and_its_stored_blocks_are_not_read(self) -> None:
+        # The node may still name the stored copy from before the record was emptied, which holds the quote.
+        source = FakeSource()
+        source.put("rec-1", [block("b1", LONG)], status="EMPTY", revision="etag-1")
+        result = await one(cite(externalRevisionId="etag-1"), source)
+        assert (result.status, result.verified_revision) == ("changed", "etag-1")
+        assert steps(result) == [("exists", True), ("ready", True), ("quote", False)]
+        assert source.block_reads == source.index_reads == 0
+        assert (await one(cite(quote=None), source)).status == "unverifiable"
+
+
+def test_every_indexing_status_is_classified() -> None:
+    sets = [v.PENDING, v.READY, v.EMPTY, v.TERMINAL]
+    members = {status.value for status in ProgressStatus}
+    assert set().union(*sets) == members
+    assert sum(len(s) for s in sets) == len(members)
 
 
 class TestScope:
@@ -338,8 +380,9 @@ class TestScope:
         indexed, attached = await verify_citations([cite(), cite(sourceKind="attachment")], source, content)
         assert (indexed.policy_mode, attached.policy_mode) == ("on_event", "immutable")
 
-    async def test_a_citation_without_a_record_is_unverifiable(self) -> None:
-        assert (await one(cite(recordId=None), FakeSource())).status == "unverifiable"
+    @pytest.mark.parametrize("record_id", [None, ""])
+    async def test_a_citation_without_a_record_gets_no_result(self, record_id) -> None:
+        assert await verify_citations([cite(recordId=record_id)], FakeSource(), content) == []
 
     async def test_the_result_is_the_rows_shape(self) -> None:
         source = FakeSource()
@@ -382,7 +425,8 @@ class TestRegistry:
 
     @pytest.mark.parametrize(("name", "declared"), [
         ("DRIVE", Revision.SUPERSET), ("DROPBOX", Revision.CONTENT), ("CONFLUENCE", Revision.NONE),
-        ("S3", Revision.NONE), ("JIRA", Revision.NONE),
+        ("S3", Revision.NONE), ("JIRA", Revision.NONE), ("SERVICENOW", Revision.NONE),
+        ("CONFLUENCE DATA CENTER", Revision.NONE),
     ])
     def test_a_records_connector_name_finds_its_declaration(self, name, declared) -> None:
         assert revision_of(name) is declared
@@ -390,3 +434,178 @@ class TestRegistry:
     @pytest.mark.parametrize("name", [None, "", "NOT A CONNECTOR"])
     def test_an_unknown_connector_is_none(self, name) -> None:
         assert revision_of(name) is Revision.NONE
+
+
+_VECTORS = Path(__file__).resolve().parents[6] / "contracts/harness/vectors/citation-graph-record.json"
+
+
+class TestWhatNamesARecord:
+    """QA-CIT3-1: the rule is Node's `namesGraphRecord`, over vectors both languages read."""
+
+    @pytest.mark.parametrize("case", json.loads(_VECTORS.read_text())["cases"], ids=lambda c: c["name"])
+    def test_the_shared_vectors(self, case: dict) -> None:
+        citation = {**case["metadata"], **({"citationType": case["citationType"]} if "citationType" in case else {})}
+        assert v.names_graph_record(citation) is case["namesGraphRecord"]
+
+    @pytest.mark.parametrize("citation", [
+        {"citationType": "web|search", "origin": "WEB_SEARCH"},
+        {"citationType": "web|url"},
+        {"origin": "WEB_SEARCH"},
+        {"origin": "REPOSITORY"},
+    ])
+    async def test_a_web_citation_gets_no_result_and_no_graph_read(self, citation: dict) -> None:
+        source = FakeSource()
+        found = await verify_citations([cite(recordId="https://example.com/page", **citation)], source, content)
+        assert found == []
+        assert source.state_reads == 0
+
+
+class TestBlockIndex:
+    """QA-CIT3-5/11: the revision and block-hash steps read the block index; only the quote step downloads blocks."""
+
+    async def test_the_revision_step_reads_only_the_index(self) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block("b1", OTHER)], revision="etag-1")
+        source.index("rec-1")
+        assert (await one(cite(externalRevisionId="etag-1"), source)).status == "verified"
+        assert (source.index_reads, source.block_reads) == (1, 0)
+
+    async def test_the_block_hash_step_reads_only_the_index(self) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block("b1", LONG)], revision="etag-9")
+        source.index("rec-1")
+        assert (await one(cite(), source)).status == "verified"
+        assert source.block_reads == 0
+
+    async def test_the_quote_step_downloads_the_blocks(self) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block("n1", f"x {LONG}")])
+        source.index("rec-1")
+        assert (await one(cite(), source)).status == "moved"
+        assert (source.index_reads, source.block_reads) == (1, 1)
+
+    async def test_without_an_index_the_blocks_are_read_once(self) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block("b1", LONG)], revision="etag-9")
+        assert (await one(cite(), source)).status == "verified"
+        assert (source.index_reads, source.block_reads) == (1, 1)
+
+    async def test_a_record_is_normalised_once_however_many_citations_quote_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block(f"n{i}", f"{i} {LONG}") for i in range(20)])
+        calls = 0
+        real = v._normalizer.normalize
+
+        def counted(text: str) -> str:
+            nonlocal calls
+            calls += 1
+            return real(text)
+
+        monkeypatch.setattr(v._normalizer, "normalize", counted)
+        results = await verify_citations([cite(citationId=f"c{i}") for i in range(10)], source, content)
+        assert {r.status for r in results} == {"moved"}
+        # 20 blocks once, plus the quote, prefix and suffix of each citation
+        assert calls == 20 + 10 * 3
+
+    async def test_records_are_read_four_at_a_time(self) -> None:
+        release = asyncio.Event()
+        in_flight = 0
+
+        class Held(FakeSource):
+            async def state(self, record_id: str) -> RecordState | None:
+                nonlocal in_flight
+                in_flight += 1
+                await release.wait()
+                in_flight -= 1
+                return await super().state(record_id)
+
+        source = Held()
+        for i in range(10):
+            source.put(f"rec-{i}", [block("b1", LONG)], placeholders=frozenset({f"rec-{i}"}))
+        task = asyncio.create_task(
+            verify_citations([cite(citationId=f"c{i}", recordId=f"rec-{i}") for i in range(10)], source, content),
+        )
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert in_flight == 4 == v.READ_CONCURRENCY
+        release.set()
+        results = await task
+        assert [r.citation_id for r in results] == [f"c{i}" for i in range(10)]
+
+    async def test_missing_content_is_one_warning_without_a_stack(self, caplog: pytest.LogCaptureFixture) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block("b1", LONG)])
+        source.missing_content = True
+        with caplog.at_level(logging.DEBUG):
+            results = await verify_citations([cite(citationId="a", blockHash="x"), cite(citationId="b", blockHash="x")],
+                                             source, content)
+        assert [r.status for r in results] == ["unreachable", "unreachable"]
+        failure_line(caplog.records, "citation_verify.blocks_read_failed", "unavailable", logging.WARNING)
+        assert not any(r.exc_text or r.exc_info for r in caplog.records)
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == ["citation_verify.blocks_read_failed"]
+
+
+class TestEdges:
+    """QA-CIT3-6 and QA-CIT3-8."""
+
+    async def test_a_short_whole_block_is_its_own_context(self) -> None:
+        short = "Revenue grew 12% in Q3."
+        source = FakeSource()
+        source.put("rec-1", [block("new", short), block("n2", OTHER)])
+        assert (await one(cite(quote={"exact": short}), source)).status == "moved"
+
+    async def test_a_short_part_of_a_block_still_needs_its_context(self) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block("new", "Revenue grew 12% in Q3. Costs fell.")])
+        assert (await one(cite(quote={"exact": "Revenue grew 12% in Q3."}), source)).status == "unverifiable"
+
+    async def test_a_quote_running_past_the_cited_block_is_moved(self) -> None:
+        words = LONG.split(" ")
+        source = FakeSource()
+        source.put("rec-1", [block("b1", " ".join(words[:5])), block("b2", " ".join(words[5:]))])
+        assert (await one(cite(externalRevisionId="etag-1"), source)).status == "moved"
+
+    async def test_the_suffix_picks_among_matches(self) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block("b0", f"{LONG} Elsewhere."), block("b1", f"{LONG} Minutes.", hashed="re-saved")])
+        assert (await one(cite(externalRevisionId="etag-1", quote={"exact": LONG, "suffix": "Minutes."}), source)).status == "verified"
+        assert (await one(cite(externalRevisionId="etag-1", quote={"exact": LONG, "suffix": "Elsewhere."}), source)).status == "moved"
+
+    @pytest.mark.parametrize(("length", "status"), [(39, "unverifiable"), (40, "moved"), (41, "moved")])
+    async def test_the_context_free_bound(self, length: int, status: str) -> None:
+        quote = ("abcdefghij" * 5)[:length]
+        assert len(quote) == length
+        source = FakeSource()
+        source.put("rec-1", [block("n1", f"lead {quote} tail")])
+        assert (await one(cite(quote={"exact": quote}), source)).status == status
+
+    @pytest.mark.parametrize(("length", "verified"), [(1024, True), (1025, False)])
+    async def test_a_token_is_at_most_1024_characters(self, length: int, verified: bool) -> None:
+        token = "t" * length
+        source = FakeSource()
+        source.put("rec-1", [block("b1", OTHER)], revision=token)
+        result = await one(cite(externalRevisionId=token), source)
+        assert (result.status == "verified") is verified
+
+    async def test_no_hash_on_either_side_never_verifies(self) -> None:
+        source = FakeSource()
+        source.contents["rec-1"] = [SourceBlock(id="b1", type="text", hash=None, text=OTHER)]
+        source.records["rec-1"] = RecordState("COMPLETED", False, None, "DRIVE", frozenset())
+        source.index("rec-1")
+        result = await one(cite(blockHash=None), source)
+        assert (result.status, ("block_hash", False) in steps(result)) == ("changed", True)
+
+
+def test_every_declaration_is_pinned() -> None:
+    """A flip of any declaration fails here (QA-CIT3-8): content and superset are claims, each reviewed."""
+    c, s = Revision.CONTENT, Revision.SUPERSET
+    claims = {
+        Connectors.DROPBOX: c, Connectors.DROPBOX_PERSONAL: c, Connectors.RSS: c, Connectors.LOCAL_FS: c,
+        Connectors.DEMO: c,
+        Connectors.GOOGLE_DRIVE: s, Connectors.GOOGLE_DRIVE_WORKSPACE: s, Connectors.ONEDRIVE: s,
+        Connectors.SLACK_WORKSPACE: s, Connectors.KNOWLEDGE_BASE: s, Connectors.BOX: s, Connectors.NEXTCLOUD: s,
+        Connectors.DRUPAL_WIKI: s, Connectors.GCS: s, Connectors.AZURE_BLOB: s, Connectors.AZURE_FILES: s,
+        Connectors.ZENDESK: s, Connectors.SNOWFLAKE: s, Connectors.POSTGRESQL: s, Connectors.LOCAL_REPO: s,
+        Connectors.SMB: s, Connectors.CIFS: s,
+    }
+    assert {k: d for k, d in REVISION.items() if d is not Revision.NONE} == claims

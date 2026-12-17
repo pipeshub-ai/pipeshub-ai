@@ -3,22 +3,25 @@
 Cheapest step first, stopping at the first decisive one, and no model call:
 
 1. exists: the record is in the org and not deleted, or the citation is `source_gone`;
-2. ready: the record's indexing is done, or `unreachable` (a connector's update lands before its blocks do, and
-   checking then would compare the new token with the old blocks);
+2. ready: indexing still pending is `unreachable` (a connector's update lands before its blocks do, and checking then
+   would compare the new token with the old blocks); a terminal status that indexed nothing is `unverifiable`; an
+   EMPTY record has no text now, so a quote is `changed` and nothing stored is read;
 3. revision: only for a connector that declares its token `content` or `superset`, only on a real token on both
    sides, and only if the cited block still resolves (a parser upgrade changes block ids at the same token);
 4. block hash: the cited block's hash is the one cited;
 5. quote: the quote is re-located in the record's concatenated normalised text, prefix and suffix choosing among
-   matches. Found in the cited block is `verified`, elsewhere `moved`; a short quote that only matches without its
-   context is not accepted (`unverifiable`);
+   matches. Found in the cited block is `verified`, elsewhere `moved`; a short sub-block quote that only matches
+   without its context is not accepted (`unverifiable`);
 6. otherwise `changed`: the quote is gone. A new revision, a re-index or whitespace alone is never a change.
 
-A read that fails is `unreachable` and nothing else: the row's store keeps the last real result. Each record is read
-at most once per call, whatever the number of citations of it.
+Steps 3 and 4 read the record's block index (its reconciliation metadata) when it has one; only step 5 downloads the
+blocks. A read that fails is `unreachable` and nothing else: the row's store keeps the last real result. Each record
+is read at most once per call, whatever the number of citations of it, and records are read a few at a time.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -42,10 +45,19 @@ POLICY_BY_KIND = {"indexed": "on_event", "attachment": "immutable"}
 # source is re-read through the platform web path; a generated one has no source to compare.
 CHECKED_KINDS = frozenset(POLICY_BY_KIND)
 
-# The statuses that mean the record's content was read to the end: EMPTY is a finished index with no text.
-_READY = frozenset({ProgressStatus.COMPLETED.value, ProgressStatus.EMPTY.value})
-# Below this many code points a quote that matches without its prefix or suffix could be anyone's words.
+_S = ProgressStatus
+# What each indexing status lets the verifier do. Every member is classified (`test_every_indexing_status_is_classified`).
+PENDING = frozenset({_S.NOT_STARTED.value, _S.PAUSED.value, _S.QUEUED.value, _S.IN_PROGRESS.value})
+READY = frozenset({_S.COMPLETED.value})
+EMPTY = frozenset({_S.EMPTY.value})
+# Nothing will index these until the source changes again: the citation cannot be checked, not "try again later".
+TERMINAL = frozenset({
+    _S.FAILED.value, _S.FILE_TYPE_NOT_SUPPORTED.value, _S.AUTO_INDEX_OFF.value, _S.ENABLE_MULTIMODAL_MODELS.value,
+    _S.SKIPPED.value, _S.PASSWORD_PROTECTED.value,
+})
+# Below this many code points a part of a block that matches without its prefix or suffix could be anyone's words.
 MIN_CONTEXT_FREE_QUOTE = 40
+READ_CONCURRENCY = 4
 _TOKEN_MAX = 1024
 _QUOTED_BLOCK_TYPES = frozenset({"text", "code"})
 _normalizer = TextNormalizer()
@@ -71,9 +83,18 @@ class SourceBlock:
     text: str | None
 
 
+class ContentUnavailable(Exception):
+    """The record's stored content cannot be read as blocks: unread, never empty."""
+
+
 class RecordSource(Protocol):
     async def state(self, record_id: str) -> RecordState | None:
         """The record in the bound org; None when it is not there. Raises when the read fails."""
+        ...
+
+    async def block_hashes(self, record_id: str) -> dict[str, str | None] | None:
+        """Each block's (and block group's) `blockHash` by id, from the record's index; None when it has no index.
+        Raises when the read fails."""
         ...
 
     async def blocks(self, record_id: str) -> list[SourceBlock]:
@@ -100,14 +121,36 @@ class Verification:
         }
 
 
-def source_kind(citation: Mapping[str, Any]) -> str:
+def _kind(citation: Mapping[str, Any]) -> str | None:
     kind = citation.get("sourceKind")
-    if isinstance(kind, str) and kind:
-        return kind
+    return kind.strip().lower() if isinstance(kind, str) else None
+
+
+def names_graph_record(citation: Mapping[str, Any]) -> bool:
+    """Node's `namesGraphRecord` (`record-redaction.ts`), over the shared vectors
+    (`contracts/harness/vectors/citation-graph-record.json`): a web page, a public repository file, a live item and a
+    chat name no graph record."""
     record_id = citation.get("recordId")
-    if isinstance(record_id, str) and record_id.startswith(("chat:", "live:")):
-        return record_id.split(":", 1)[0]
-    return "indexed"
+    if not isinstance(record_id, str) or not record_id:
+        return False
+    citation_type = citation.get("citationType")
+    if isinstance(citation_type, str) and citation_type.startswith("web"):
+        return False
+    if citation.get("origin") in ("WEB_SEARCH", "REPOSITORY"):
+        return False
+    if _kind(citation) in ("web", "live", "chat"):
+        return False
+    return not record_id.startswith("live:")
+
+
+def source_kind(citation: Mapping[str, Any]) -> str | None:
+    """The kind of source a citation names; `indexed` when it names a graph record and says nothing more."""
+    record_id = citation.get("recordId")
+    if _kind(citation) == "chat" or (isinstance(record_id, str) and record_id.startswith("chat:")):
+        return "chat"
+    if not names_graph_record(citation):
+        return _kind(citation) if _kind(citation) in ("web", "live") else None
+    return _kind(citation) or "indexed"
 
 
 def real_token(token: object, placeholders: frozenset[str]) -> str | None:
@@ -117,19 +160,34 @@ def real_token(token: object, placeholders: frozenset[str]) -> str | None:
     return token
 
 
-def _block_text(block: SourceBlock) -> str:
-    return _normalizer.normalize(block.text) if block.type in _QUOTED_BLOCK_TYPES and block.text else ""
+@dataclass(frozen=True)
+class _Text:
+    """A record's quotable text: its text and code blocks normalised and joined by one space, and where each sits."""
+
+    text: str
+    spans: tuple[tuple[int, int, str], ...]
+
+    @classmethod
+    def of(cls, blocks: list[SourceBlock]) -> _Text:
+        parts: list[str] = []
+        spans: list[tuple[int, int, str]] = []
+        offset = 0
+        for block in blocks:
+            text = _normalizer.normalize(block.text) if block.type in _QUOTED_BLOCK_TYPES and block.text else ""
+            if text:
+                spans.append((offset, offset + len(text), block.id))
+                parts.append(text)
+                offset += len(text) + 1
+        return cls(" ".join(parts), tuple(spans))
 
 
 @dataclass
 class _Located:
-    """Where a quote sits in the record's text: the blocks' normalised texts joined by one space."""
-
     block_id: str
     inside_block: bool
 
 
-def _locate(quote: Mapping[str, Any], blocks: list[SourceBlock]) -> _Located | None | bool:
+def _locate(quote: Mapping[str, Any], record: _Text) -> _Located | None | bool:
     """The match the quote's context picks; None when the quote is not in the text; False when it is, but too short
     to be told from the same words elsewhere without the context it was cut with."""
     exact = _normalizer.normalize(quote.get("exact") or "")
@@ -137,17 +195,7 @@ def _locate(quote: Mapping[str, Any], blocks: list[SourceBlock]) -> _Located | N
     suffix = _normalizer.normalize(quote.get("suffix") or "")
     if not exact:
         return False
-    starts: list[tuple[int, int, str]] = []
-    parts: list[str] = []
-    offset = 0
-    for block in blocks:
-        text = _block_text(block)
-        if not text:
-            continue
-        starts.append((offset, offset + len(text), block.id))
-        parts.append(text)
-        offset += len(text) + 1
-    text = " ".join(parts)
+    text = record.text
     matches = []
     at = text.find(exact)
     while at >= 0:
@@ -156,28 +204,39 @@ def _locate(quote: Mapping[str, Any], blocks: list[SourceBlock]) -> _Located | N
     if not matches:
         return None
 
+    def span_of(at: int) -> tuple[int, int, str] | None:
+        return next((s for s in record.spans if s[0] <= at < s[1]), None)
+
     def in_context(at: int) -> bool:
+        span = span_of(at)
+        # A whole block quoted (the answer path quotes whole blocks, with no prefix or suffix): its bounds are its context.
+        if span is not None and span[0] == at and span[1] == at + len(exact):
+            return True
+        if not (prefix or suffix):
+            return False
         before, after = text[:at].rstrip(), text[at + len(exact):].lstrip()
         return (not prefix or before.endswith(prefix)) and (not suffix or after.startswith(suffix))
 
-    chosen = next((m for m in matches if (prefix or suffix) and in_context(m)), None)
+    chosen = next((m for m in matches if in_context(m)), None)
     if chosen is None:
         if len(exact) < MIN_CONTEXT_FREE_QUOTE:
             return False
         chosen = matches[0]
-    for start, end, block_id in starts:
-        if start <= chosen < end:
-            return _Located(block_id=block_id, inside_block=chosen + len(exact) <= end)
-    return None
+    span = span_of(chosen)
+    if span is None:
+        return None
+    return _Located(block_id=span[2], inside_block=chosen + len(exact) <= span[1])
 
 
 @dataclass
 class _Reads:
-    """Each record's state and blocks, read once per call; a failed read is kept as its exception."""
+    """Each record's state, block index, blocks and text, read once per call; a failed read is kept as its exception."""
 
     source: RecordSource
     states: dict[str, RecordState | None | BaseException] = field(default_factory=dict)
+    indexes: dict[str, dict[str, str | None] | BaseException] = field(default_factory=dict)
     blocks: dict[str, list[SourceBlock] | BaseException] = field(default_factory=dict)
+    texts: dict[str, _Text] = field(default_factory=dict)
 
     async def _once(
         self, memo: dict[str, _T | BaseException], record_id: str, read: Callable[[str], Awaitable[_T]], event: str,
@@ -185,6 +244,15 @@ class _Reads:
         if record_id not in memo:
             try:
                 memo[record_id] = await read(record_id)
+            except _Unreadable as exc:  # an inner read of this record failed and was logged there
+                memo[record_id] = exc
+            except ContentUnavailable as exc:
+                # Expected for a record whose stored copy is gone or of another shape: no stack, no alarm.
+                error_class.log_failure(
+                    logger, event, exc, level=logging.WARNING, error_class="unavailable", include_error_text=False,
+                    record_id=record_id,
+                )
+                memo[record_id] = exc
             except Exception as exc:  # any failed read is "could not check", never an answer
                 error_class.log_failure(logger, event, exc, include_error_text=False, record_id=record_id)
                 memo[record_id] = exc
@@ -199,9 +267,36 @@ class _Reads:
     async def blocks_of(self, record_id: str) -> list[SourceBlock]:
         return await self._once(self.blocks, record_id, self.source.blocks, "citation_verify.blocks_read_failed")
 
+    async def index_of(self, record_id: str) -> dict[str, str | None]:
+        async def read(rid: str) -> dict[str, str | None]:
+            index = await self.source.block_hashes(rid)
+            if index is not None:
+                return index
+            return {b.id: b.hash for b in await self.blocks_of(rid)}
+
+        return await self._once(self.indexes, record_id, read, "citation_verify.index_read_failed")
+
+    def forget(self, record_id: str) -> None:
+        """Drops a record's content once its citations are checked: a call holds at most a few records' blocks."""
+        self.indexes.pop(record_id, None)
+        self.blocks.pop(record_id, None)
+        self.texts.pop(record_id, None)
+
+    async def text_of(self, record_id: str) -> _Text:
+        if record_id not in self.texts:
+            self.texts[record_id] = _Text.of(await self.blocks_of(record_id))
+        return self.texts[record_id]
+
 
 class _Unreadable(Exception):
     pass
+
+
+def _quote_of(citation: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    quote = citation.get("quote")
+    if not isinstance(quote, Mapping) or not isinstance(quote.get("exact"), str) or not quote["exact"].strip():
+        return None
+    return quote
 
 
 async def _verify(citation: Mapping[str, Any], reads: _Reads, revision: Callable[[str | None], Revision]) -> Verification | None:
@@ -209,51 +304,59 @@ async def _verify(citation: Mapping[str, Any], reads: _Reads, revision: Callable
     if kind not in CHECKED_KINDS:
         return None
     citation_id = str(citation.get("citationId") or "")
-    record_id = citation.get("recordId")
+    record_id: str = citation["recordId"]
     mode = POLICY_BY_KIND[kind]
     checks: list[tuple[str, bool]] = []
 
     def result(status: str, rev: str | None = None) -> Verification:
         return Verification(citation_id, status, rev, tuple(checks), mode)
 
-    if not isinstance(record_id, str) or not record_id:
-        return result(UNVERIFIABLE)
     try:
         state = await reads.state(record_id)
         if state is None or state.deleted:
             checks.append(("exists", False))
             return result(SOURCE_GONE)
         checks.append(("exists", True))
-        if state.indexing_status not in _READY:
+        status = state.indexing_status
+        token = real_token(state.revision, state.placeholders)
+        quote = _quote_of(citation)
+        if status in EMPTY:
+            checks.append(("ready", True))
+            if quote is None:
+                return result(UNVERIFIABLE, token)
+            checks.append(("quote", False))
+            return result(CHANGED, token)
+        if status in TERMINAL:
+            checks.append(("ready", False))
+            return result(UNVERIFIABLE)
+        if status not in READY:
             checks.append(("ready", False))
             return result(UNREACHABLE)
         checks.append(("ready", True))
 
-        token = real_token(state.revision, state.placeholders)
         cited_block = citation.get("blockId")
         if (
             revision(state.connector) is not Revision.NONE
             and token is not None
             and real_token(citation.get("externalRevisionId"), state.placeholders) == token
             and isinstance(cited_block, str)
-            and any(b.id == cited_block for b in await reads.blocks_of(record_id))
+            and cited_block in await reads.index_of(record_id)
         ):
             checks.append(("revision", True))
             return result(VERIFIED, token)
         checks.append(("revision", False))
 
-        blocks = await reads.blocks_of(record_id)
-        block = next((b for b in blocks if b.id == cited_block), None) if isinstance(cited_block, str) else None
         cited_hash = citation.get("blockHash")
-        if block is not None and isinstance(cited_hash, str) and block.hash == cited_hash:
-            checks.append(("block_hash", True))
-            return result(VERIFIED, token)
+        if isinstance(cited_block, str) and isinstance(cited_hash, str):
+            index = await reads.index_of(record_id)
+            if cited_block in index and index[cited_block] == cited_hash:
+                checks.append(("block_hash", True))
+                return result(VERIFIED, token)
         checks.append(("block_hash", False))
 
-        quote = citation.get("quote")
-        if not isinstance(quote, Mapping) or not isinstance(quote.get("exact"), str) or not quote["exact"].strip():
+        if quote is None:
             return result(UNVERIFIABLE, token)
-        located = _locate(quote, blocks)
+        located = _locate(quote, await reads.text_of(record_id))
         if located is False:
             checks.append(("quote", False))
             return result(UNVERIFIABLE, token)
@@ -271,25 +374,42 @@ async def verify_citations(
     source: RecordSource,
     revision: Callable[[str | None], Revision] = revision_of,
 ) -> list[Verification]:
-    """One result per citation this verifier checks (indexed and attachment kinds), in the given order."""
+    """One result per citation this verifier checks (indexed and attachment kinds), in the given order. The citations
+    of one record are checked in turn; up to `READ_CONCURRENCY` records at once."""
     reads = _Reads(source)
-    results = []
-    for citation in citations:
-        verification = await _verify(citation, reads, revision)
-        if verification is not None:
-            results.append(verification)
-    return results
+    items = list(citations)
+    results: list[Verification | None] = [None] * len(items)
+    by_record: dict[object, list[int]] = {}
+    for i, citation in enumerate(items):
+        by_record.setdefault(citation.get("recordId"), []).append(i)
+    gate = asyncio.Semaphore(READ_CONCURRENCY)
+
+    async def check(record_id: object, indices: list[int]) -> None:
+        async with gate:
+            for i in indices:
+                results[i] = await _verify(items[i], reads, revision)
+            if isinstance(record_id, str):
+                reads.forget(record_id)
+
+    await asyncio.gather(*(check(record_id, indices) for record_id, indices in by_record.items()))
+    return [r for r in results if r is not None]
 
 
 __all__ = [
     "CHECKED_KINDS",
+    "EMPTY",
     "MIN_CONTEXT_FREE_QUOTE",
+    "PENDING",
+    "READY",
     "STATUSES",
     "STEPS",
+    "TERMINAL",
+    "ContentUnavailable",
     "RecordSource",
     "RecordState",
     "SourceBlock",
     "Verification",
+    "names_graph_record",
     "real_token",
     "source_kind",
     "verify_citations",

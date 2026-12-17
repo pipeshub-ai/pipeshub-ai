@@ -5,6 +5,10 @@ import {
   type CitationVerificationResult,
   type CitationVerificationWriter,
 } from '../../../libs/repositories/citation-verification';
+import { Logger } from '../../../libs/services/logger.service';
+import { classifyError } from '../../../libs/utils/error-class';
+
+const logger = Logger.getInstance({ service: 'Citation Verifier' });
 
 /** How many times a decisive result is written again after another check moved only the row's attempt fields. */
 export const MAX_WRITE_ATTEMPTS = 4;
@@ -13,6 +17,8 @@ export interface RecordedResults {
   written: number;
   /** Lost to a result another check recorded first, or not worth recording (`unreachable` that lost). */
   dropped: number;
+  /** The store failed on them; the others were still written. */
+  failed: number;
 }
 
 /** The part of a row a result is decided against: another check that changed it decided something else. */
@@ -37,23 +43,35 @@ export async function recordVerificationResults(
     r: CitationVerificationResult,
   ): CitationVerification =>
     map.get(r.citationId) ?? unverified(r.citationId, r.policy.mode);
-  let written = 0;
-  for (const result of results) {
+  const record = async (
+    result: CitationVerificationResult,
+  ): Promise<boolean> => {
     const first = rowOf(rows, result);
     let read = first;
     for (let attempt = 1; ; attempt += 1) {
-      if (await writer.recordVerification(orgId, result, read)) {
-        written += 1;
-        break;
-      }
+      if (await writer.recordVerification(orgId, result, read)) return true;
       if (result.status === 'unreachable' || attempt === MAX_WRITE_ATTEMPTS)
-        break;
+        return false;
       read = rowOf(
         await writer.getVerifications(orgId, [result.citationId]),
         result,
       );
-      if (decided(read) !== decided(first)) break;
+      if (decided(read) !== decided(first)) return false;
+    }
+  };
+  let written = 0;
+  let failed = 0;
+  for (const result of results) {
+    try {
+      if (await record(result)) written += 1;
+    } catch (error) {
+      // One row the store would not take must not cost the others theirs; this is where the failure is handled.
+      failed += 1;
+      logger.warn('citation_verify.write_failed', {
+        citation_id: result.citationId,
+        error_class: classifyError(error),
+      });
     }
   }
-  return { written, dropped: results.length - written };
+  return { written, dropped: results.length - written - failed, failed };
 }

@@ -1,21 +1,25 @@
-"""The verifier's reads of an indexed record: its graph node and its stored blocks, for one org."""
+"""The verifier's reads of an indexed record: its graph node, its block index and its stored blocks, for one org."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import org_of
-from app.modules.citation_verifier.verifier import RecordState, SourceBlock
+from app.modules.citation_verifier.verifier import (
+    ContentUnavailable,
+    RecordState,
+    SourceBlock,
+)
 from app.utils.citation_fields import block_hash
 
 if TYPE_CHECKING:
     from app.modules.artifacts.reader import RecordArtifactReader
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-
-class StoredContentMissing(Exception):
-    """A record the graph says is indexed has no stored content: unread, not empty."""
+# `BlobStorage.get_reconciliation_metadata(vrid, org, raise_on_error=True)`: None when the record has none.
+MetadataReader = Callable[[str, str], Awaitable[dict[str, Any] | None]]
 
 
 def _text(block: dict[str, Any]) -> str | None:
@@ -27,11 +31,15 @@ def _text(block: dict[str, Any]) -> str | None:
 
 
 class GraphRecordSource:
-    """`RecordSource` over `IGraphDBProvider` and the record artifact reader. Call under `org_context.for_org`."""
+    """`RecordSource` over `IGraphDBProvider`, the record artifact reader and the reconciliation metadata. Call under
+    `org_context.for_org`, and `state` before the other reads of a record (they need its virtual record id)."""
 
-    def __init__(self, graph: IGraphDBProvider, reader: RecordArtifactReader, org_id: str) -> None:
+    def __init__(
+        self, graph: IGraphDBProvider, reader: RecordArtifactReader, org_id: str, *, metadata: MetadataReader | None = None,
+    ) -> None:
         self._graph = graph
         self._reader = reader
+        self._metadata = metadata
         self._org_id = org_id
         self._virtual_ids: dict[str, str | None] = {}
 
@@ -51,17 +59,38 @@ class GraphRecordSource:
             placeholders=frozenset(i for i in ids if isinstance(i, str) and i),
         )
 
+    async def block_hashes(self, record_id: str) -> dict[str, str | None] | None:
+        virtual_id = self._virtual_ids.get(record_id)
+        if self._metadata is None or not virtual_id:
+            return None
+        metadata = await self._metadata(virtual_id, self._org_id)
+        hashes = metadata.get("hash_to_block_ids") if isinstance(metadata, dict) else None
+        if not isinstance(hashes, dict):
+            return None
+        return {
+            block_id: block_hash(content_hash)
+            for content_hash, block_ids in hashes.items() if isinstance(block_ids, list)
+            for block_id in block_ids if isinstance(block_id, str)
+        }
+
     async def blocks(self, record_id: str) -> list[SourceBlock]:
         virtual_id = self._virtual_ids.get(record_id)
         stored = await self._reader.read_record(virtual_id, self._org_id) if virtual_id else None
-        if not stored:
-            raise StoredContentMissing
-        containers = stored.get("block_containers") or {}
+        containers = stored.get("block_containers") if isinstance(stored, dict) else None
+        # A read of another shape (a head, a format this version cannot parse) is unread, not an empty record.
+        if not isinstance(containers, dict) or not isinstance(containers.get("blocks"), list):
+            raise ContentUnavailable
+        groups = containers.get("block_groups")
+        # A block group (a table, a container) is citable by id and hash; its words are its children's.
         return [
+            SourceBlock(id=group["id"], type="group", hash=block_hash(group.get("content_hash")), text=None)
+            for group in (groups if isinstance(groups, list) else [])
+            if isinstance(group, dict) and isinstance(group.get("id"), str)
+        ] + [
             SourceBlock(
                 id=block["id"], type=str(block.get("type") or ""), hash=block_hash(block.get("content_hash")),
                 text=_text(block),
             )
-            for block in (containers.get("blocks") or [])
+            for block in containers["blocks"]
             if isinstance(block, dict) and isinstance(block.get("id"), str)
         ]

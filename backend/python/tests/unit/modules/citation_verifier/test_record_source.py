@@ -120,3 +120,60 @@ async def test_a_storage_outage_is_unreachable() -> None:
     source = GraphRecordSource(FakeGraph({"rec-1": node()}), FakeReader({}, down=True), "org-a")
     [result] = await verify_citations([CITATION], source)
     assert result.status == "unreachable"
+
+
+async def test_a_deleted_node_is_gone() -> None:
+    source = GraphRecordSource(FakeGraph({"rec-1": node(isDeleted=True)}), FakeReader({}), "org-a")
+    [result] = await verify_citations([CITATION], source)
+    assert result.status == "source_gone"
+
+
+async def test_a_stored_record_of_another_shape_is_unreachable_not_changed() -> None:
+    # QA-CIT3-4: a head-only read, or a format this version cannot parse, is not an empty record.
+    for shape in ({"record": {"id": "x"}}, {"block_containers": None}, {"block_containers": {"blocks": None}}):
+        source = GraphRecordSource(FakeGraph({"rec-1": node(externalRevisionId="etag-2")}), FakeReader({"vr-1": shape}), "org-a")
+        [result] = await verify_citations([CITATION], source)
+        assert result.status == "unreachable", shape
+
+
+async def test_the_block_index_is_the_reconciliation_metadata() -> None:
+    reads: list[tuple[str, str]] = []
+
+    async def metadata(vrid: str, org_id: str) -> dict:
+        reads.append((vrid, org_id))
+        return {"hash_to_block_ids": {f"{SHA}:{'0' * 32}": ["b1", "g1"], "bad": "not a list"}, "block_id_to_index": {}}
+
+    reader = FakeReader({})
+    source = GraphRecordSource(FakeGraph({"rec-1": node(externalRevisionId="etag-2")}), reader, "org-a", metadata=metadata)
+    [result] = await verify_citations([CITATION], source)
+    assert result.status == "verified"
+    assert reads == [("vr-1", "org-a")] and reader.reads == []
+    assert await source.block_hashes("rec-1") == {"b1": block_hash(SHA), "g1": block_hash(SHA)}
+
+
+async def test_no_metadata_reads_the_blocks() -> None:
+    async def metadata(vrid: str, org_id: str) -> None:
+        return None
+
+    reader = FakeReader({"vr-1": stored({"id": "b1", "type": "text", "data": TEXT, "content_hash": SHA})})
+    source = GraphRecordSource(FakeGraph({"rec-1": node(externalRevisionId="etag-2")}), reader, "org-a", metadata=metadata)
+    [result] = await verify_citations([CITATION], source)
+    assert result.status == "verified" and len(reader.reads) == 1
+
+
+async def test_a_metadata_outage_is_unreachable() -> None:
+    async def metadata(vrid: str, org_id: str) -> dict:
+        raise ConnectionError("storage down")
+
+    source = GraphRecordSource(FakeGraph({"rec-1": node()}), FakeReader({}), "org-a", metadata=metadata)
+    [result] = await verify_citations([CITATION], source)
+    assert result.status == "unreachable"
+
+
+async def test_a_block_group_is_citable_by_its_hash() -> None:
+    reader = FakeReader({"vr-1": {"block_containers": {
+        "blocks": [], "block_groups": [{"id": "g1", "type": "table", "content_hash": SHA}],
+    }}})
+    source = GraphRecordSource(FakeGraph({"rec-1": node(externalRevisionId="etag-2")}), reader, "org-a")
+    [result] = await verify_citations([{**CITATION, "blockId": "g1"}], source)
+    assert result.status == "verified"

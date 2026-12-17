@@ -1,0 +1,18 @@
+{
+  "description": "Whether a stored citation names a graph record (indexed, uploaded or generated), shared by Node's namesGraphRecord (libs/repositories/conversation/record-redaction.ts) and Python's citation verifier (app/modules/citation_verifier/verifier.py, source_kind). A web page, a public repository file, a live item and a chat name no graph record: a lookup would read them as deleted.",
+  "cases": [
+    {"name": "an indexed record", "citationType": "vectordb|document", "metadata": {"recordId": "rec-1"}, "namesGraphRecord": true},
+    {"name": "an attachment", "citationType": "vectordb|document", "metadata": {"recordId": "rec-1", "sourceKind": "attachment"}, "namesGraphRecord": true},
+    {"name": "a web search hit", "citationType": "web|search", "metadata": {"recordId": "https://example.com/page", "origin": "WEB_SEARCH"}, "namesGraphRecord": false},
+    {"name": "a web url citation", "citationType": "web|url", "metadata": {"recordId": "https://example.com/page"}, "namesGraphRecord": false},
+    {"name": "a web search origin without a type", "metadata": {"recordId": "https://example.com/page", "origin": "WEB_SEARCH"}, "namesGraphRecord": false},
+    {"name": "a public repository file", "citationType": "vectordb|document", "metadata": {"recordId": "repo:file", "origin": "REPOSITORY"}, "namesGraphRecord": false},
+    {"name": "web by kind", "metadata": {"recordId": "https://example.com/a", "sourceKind": "web"}, "namesGraphRecord": false},
+    {"name": "live by kind", "metadata": {"recordId": "x1", "sourceKind": "live"}, "namesGraphRecord": false},
+    {"name": "live by id", "metadata": {"recordId": "live:drive:abc"}, "namesGraphRecord": false},
+    {"name": "chat by kind", "metadata": {"recordId": "s1", "sourceKind": "chat"}, "namesGraphRecord": false},
+    {"name": "chat by kind, spelled loosely", "metadata": {"recordId": "s1", "sourceKind": " Chat "}, "namesGraphRecord": false},
+    {"name": "no record id", "metadata": {}, "namesGraphRecord": false},
+    {"name": "an empty record id", "metadata": {"recordId": ""}, "namesGraphRecord": false}
+  ]
+}

@@ -6,6 +6,8 @@
 
 The citation verifier may stop at an equal token only for the first two. A connector is `none` until its token is
 shown to be one of them: a wrong `content` would read changed text as verified, a wrong `none` only costs a read.
+Block ids derived from content (`reconciliation/block_identity.py`) make a resolving block mean an unchanged block,
+which limits the harm of a wrong claim; a declaration must still hold without that, for records with older ids.
 """
 
 from __future__ import annotations
@@ -36,9 +38,6 @@ _DECLARED: dict[Connectors, Revision] = {
     Connectors.SLACK_WORKSPACE: _S,
     # An upload has none; a replace writes the clock; a push writes the request and content digests.
     Connectors.KNOWLEDGE_BASE: _S,
-    # Page and comment `version.number` (comments are records of their own here); attachments' version.
-    Connectors.CONFLUENCE_DATA_CENTER: _S,
-    Connectors.CONFLUENCE_DATA_CENTER_PERSONAL: _S,
     # sha1, else the file version id, else the etag.
     Connectors.BOX: _S,
     # WebDAV etag: moves on content and on moves.
@@ -50,8 +49,6 @@ _DECLARED: dict[Connectors, Revision] = {
     Connectors.RSS: _C,
     # lastModified.
     Connectors.DRUPAL_WIKI: _S,
-    # sha256 of the article body and its feedback rows; an attachment's own hash.
-    Connectors.SERVICENOW: _C,
     # md5Hash, else generation:metageneration (blank, read as no token, for neither).
     Connectors.GCS: _S,
     # content_md5, else the etag.
@@ -84,6 +81,10 @@ _NONE = frozenset({
     Connectors.NOTION, Connectors.NOTION_PERSONAL,  # stub records carry the constants "minimal" and "temporary"
     Connectors.SLACK,  # a hash of the messages' timestamps: an edit keeps them
     Connectors.CONFLUENCE,  # comments are indexed into the page; a new comment does not move its version
+    # The page indexes its rendered export view: an included page, an excerpt or a Jira macro changes it, not its version.
+    Connectors.CONFLUENCE_DATA_CENTER,
+    Connectors.CONFLUENCE_DATA_CENTER_PERSONAL,  # its records carry CONFLUENCE DATA CENTER; none names this one
+    Connectors.SERVICENOW,  # the indexed article starts with its title, which the token leaves out
     Connectors.JIRA, Connectors.JIRA_PERSONAL, Connectors.JIRA_CLOUD_PERSONAL,  # comments indexed into the issue,
     Connectors.JIRA_DATA_CENTER, Connectors.JIRA_DATA_CENTER_PERSONAL,  # `updated` not shown to move on a comment edit
     Connectors.GITHUB, Connectors.GITHUB_TEAMS, Connectors.GITLAB, Connectors.GITLAB_PERSONAL,  # the same for issues

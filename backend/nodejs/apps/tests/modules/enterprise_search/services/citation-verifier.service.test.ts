@@ -1,5 +1,7 @@
 /** MEM-V2-CIT-3: the verifier's write path gives up after a bounded number of writes that keep losing. */
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { Logger } from '../../../../src/libs/services/logger.service';
 import type {
   CitationVerification,
   CitationVerificationResult,
@@ -31,8 +33,32 @@ describe('CIT-3: recording the verifier results', () => {
         return false;
       },
     };
-    expect(await recordVerificationResults('o1', [result], writer)).to.deep.equal({ written: 0, dropped: 1 });
+    expect(await recordVerificationResults('o1', [result], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
     expect(writes).to.equal(MAX_WRITE_ATTEMPTS);
     expect(version).to.equal(MAX_WRITE_ATTEMPTS);
+  });
+
+  it('a write the store refuses costs no other result its write; the failure is counted and logged once, without its text', async () => {
+    const warn = sinon.stub(Logger.prototype, 'warn');
+    try {
+      const written: string[] = [];
+      const writer: CitationVerificationWriter = {
+        getVerifications: async () => new Map<string, CitationVerification>(),
+        recordVerification: async (_o, r) => {
+          if (r.citationId === 'c2') throw new Error('driver said: host db-7 secret-value');
+          written.push(r.citationId);
+          return true;
+        },
+      };
+      const batch = ['c1', 'c2', 'c3'].map((citationId) => ({ ...result, citationId }));
+      expect(await recordVerificationResults('o1', batch, writer)).to.deep.equal({ written: 2, dropped: 0, failed: 1 });
+      expect(written).to.deep.equal(['c1', 'c3']);
+      const lines = warn.getCalls().filter((c) => c.args[0] === 'citation_verify.write_failed');
+      expect(lines).to.have.length(1);
+      expect(lines[0]!.args[1]).to.deep.include({ citation_id: 'c2' });
+      expect(JSON.stringify(lines[0]!.args)).to.not.include('secret-value');
+    } finally {
+      warn.restore();
+    }
   });
 });
