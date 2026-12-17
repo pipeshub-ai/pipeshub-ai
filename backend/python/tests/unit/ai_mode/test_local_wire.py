@@ -1308,15 +1308,21 @@ async def test_an_answer_that_never_starts_still_ends_at_the_time_limit(monkeypa
     assert lease_for("http://llm.internal:8080", 1).held() == 0
 
 
-@pytest.mark.parametrize(("body", "thinking", "seconds"), [
-    ({"max_tokens": 500}, None, 125.0),
-    ({"max_completion_tokens": 300, "max_tokens": 500}, None, 75.0),
-    ({"max_tokens": 400}, 256, 164.0),
-    ({"options": {"num_predict": 200}}, None, 50.0),
-    ({"options": {"num_predict": -1}}, None, None),  # unlimited: the time limit alone applies
-    ({}, None, None),
+@pytest.mark.parametrize(("body", "seconds"), [
+    ({"max_tokens": 500}, 125.0),
+    ({"max_completion_tokens": 300, "max_tokens": 500}, 75.0),
+    ({"options": {"num_predict": 200}}, 50.0),
+    ({"options": {"num_predict": -1}}, None),  # unlimited: the time limit alone applies
+    ({}, None),
 ])
-def test_an_answers_time_is_its_output_limit_at_the_floor_rate(
-    body: dict[str, Any], thinking: int | None, seconds: float | None,
-) -> None:
-    assert local_wire._answer_time(body, thinking) == seconds
+def test_an_answers_time_is_its_output_limit_at_the_floor_rate(body: dict[str, Any], seconds: float | None) -> None:
+    assert local_wire._answer_time(body) == seconds
+
+
+@pytest.mark.parametrize("field", cache_params.OUTPUT_FIELDS)
+def test_a_thinking_calls_cap_counts_once_in_its_answer_time(field: str) -> None:
+    # As `_send_planned` sends it: `_apply_thinking` has already added the cap to the output limit.
+    body: dict[str, Any] = {field: 500, "reasoning_effort": "low"}
+    cap = local_wire._apply_thinking(body, EndpointBudget(4000, 1200, 1200, 500, 90.0, thinking_tokens=256), llama=True)
+    assert cap == 256 and body[field] == 756
+    assert local_wire._answer_time(body) == 756 / local_wire.ANSWER_FLOOR_TOKENS_PER_S

@@ -257,14 +257,15 @@ def _timings_from(chunk: bytes) -> dict[str, Any] | None:
     return timings if isinstance(timings, dict) else None
 
 
-def _answer_time(body: Mapping[str, Any], thinking: int | None) -> float | None:
-    """Seconds an answer that has started may take: its output limit (and thinking, which streams too) written at
-    `ANSWER_FLOOR_TOKENS_PER_S`. None when the request sets no output limit."""
+def _answer_time(body: Mapping[str, Any]) -> float | None:
+    """Seconds an answer that has started may take: the output limit the request is sent with, written at
+    `ANSWER_FLOOR_TOKENS_PER_S`. That limit already holds a thinking call's cap (`_apply_thinking` adds it). None when
+    the request sets no output limit."""
     options = body.get("options")
     limits = [body.get(name) for name in cache_params.OUTPUT_FIELDS]
     limits.append(options.get("num_predict") if isinstance(options, Mapping) else None)
     known = [limit for limit in limits if isinstance(limit, int) and limit > 0]
-    return (min(known) + (thinking or 0)) / ANSWER_FLOOR_TOKENS_PER_S if known else None
+    return min(known) / ANSWER_FLOOR_TOKENS_PER_S if known else None
 
 
 class _CallStream(httpx.AsyncByteStream):
@@ -488,7 +489,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             renew = functools.partial(lease_pool.renew, lease, LEASE_TTL_WITHOUT_TIMEOUT_S)
         hold = functools.partial(lease_pool.renew, lease) if lease_pool is not None and lease is not None else None
         response.stream = _CallStream(
-            response.stream, done, deadline, renew, answer_s=_answer_time(body, thinking), hold=hold, idle_s=timeout,
+            response.stream, done, deadline, renew, answer_s=_answer_time(body), hold=hold, idle_s=timeout,
         )
         return response
 
