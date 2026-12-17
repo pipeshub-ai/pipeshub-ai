@@ -78,6 +78,8 @@ export function useBatchAddModels() {
   const connectionRef = useRef<{ id: string; fingerprint: string; extraFields?: Record<string, unknown> } | null>(null);
   const [rows, setRowsState] = useState<BatchRow[]>([]);
   const [running, setRunning] = useState(false);
+  // A connection with saved models is kept until reset: a retry joins it and sends its first run's extra fields.
+  const [savedConnection, setSavedConnection] = useState(false);
 
   const rememberRows = useCallback((next: BatchRow[]) => {
     rowsRef.current = next;
@@ -145,6 +147,7 @@ export function useBatchAddModels() {
               aborted = Boolean(data.aborted);
               if (saved > 0 && data.connectionId) {
                 connectionRef.current = { id: data.connectionId, fingerprint, extraFields };
+                setSavedConnection(true);
               }
             }
             remember(applyBatchEvent(current, event.event, (event.data ?? {}) as BatchProgressEvent));
@@ -167,9 +170,10 @@ export function useBatchAddModels() {
     abortRef.current?.abort();
     abortRef.current = null;
     connectionRef.current = null;
+    setSavedConnection(false);
     rememberRows([]);
     setRunning(false);
   }, [rememberRows]);
 
-  return { rows, setRows, running, run, abort, reset };
+  return { rows, setRows, running, savedConnection, run, abort, reset };
 }

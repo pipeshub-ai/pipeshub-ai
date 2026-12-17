@@ -1248,7 +1248,7 @@ export function ModelConfigDialog({
               becomesDefault={existingModelsCount === 0}
               modelCount={Math.max(1, picked.length)}
               // Once models of this batch are saved, a retry sends what they were saved with: shown, not changed.
-              disabled={saving || batch.running || batch.rows.some((row) => row.status === 'healthy')}
+              disabled={saving || batch.running || batch.savedConnection}
               onChange={setAddFields}
             />
           ) : undefined
@@ -1413,7 +1413,7 @@ function ModelConfigFormBody({
               </Text>
             </Callout.Text>
           </Callout.Root>
-        
+        {extrasSlot}
         <ConfigSaveError error={error} />
       </Flex>
     );

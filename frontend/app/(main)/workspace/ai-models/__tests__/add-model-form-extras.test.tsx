@@ -164,6 +164,43 @@ describe('AddModelFormExtras', () => {
     expect(api.batchAddModels.mock.calls[1][0]).toMatchObject({ extraField: { picked: true }, connectionId });
   });
 
+  it('stays locked while the saved connection is kept, even once every row has failed', async () => {
+    const connectionId = '7b7c4f62-2f5c-4c55-9a55-1f3f7c1d2f10';
+    api.batchAddModels
+      .mockImplementationOnce(async (_body: unknown, options: SSEStreamingOptions) => {
+        options.onEvent({ event: 'progress', data: { model: 'qwen', status: 'healthy' } });
+        options.onEvent({ event: 'progress', data: { model: 'llama', status: 'failed', message: 'not deployed' } });
+        options.onEvent({ event: 'done', data: { connectionId, saved: 1, aborted: false } });
+      })
+      .mockImplementationOnce(async (_body: unknown, options: SSEStreamingOptions) => {
+        options.onError(new Error('network down'));
+      });
+    renderDialog();
+    fillForm(['qwen', 'llama']);
+    fireEvent.click(screen.getByRole('button', { name: 'Set extra field' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+    await screen.findByText(/not deployed/);
+    // qwen is added again beside the failed llama, and the whole run fails on the network.
+    fillForm(['qwen']);
+    fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+    await waitFor(() => expect(api.batchAddModels).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(lastProps()?.disabled).toBe(true));
+    expect(screen.getByRole('button', { name: 'Change extra field' }).hasAttribute('disabled')).toBe(true);
+    expect(api.batchAddModels.mock.calls[1][0]).toMatchObject({ connectionId, extraField: { picked: true } });
+  });
+
+  it('is shown for a provider that needs no settings', () => {
+    const noSettings = {
+      ...PROVIDER,
+      providerId: 'default',
+      modelName: 'built-in',
+      fields: { text_generation: [] },
+    } as unknown as AIModelProvider;
+    renderDialog({ provider: noSettings });
+    expect(screen.getByRole('button', { name: 'Set extra field' })).toBeTruthy();
+    expect(lastProps()).toMatchObject({ modelType: 'llm' });
+  });
+
   it('is not shown on edit, and an edit sends nothing extra', async () => {
     api.updateProvider.mockResolvedValue({});
     renderDialog({ mode: 'edit', editModel: EDIT_MODEL });

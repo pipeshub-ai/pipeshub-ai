@@ -93,4 +93,28 @@ describe('useBatchAddModels', () => {
     });
     expect(api.batchAddModels.mock.calls[1][0]).toMatchObject({ connectionId: 'conn-1', extraField: 'first' });
   });
+
+  it('says it keeps a saved connection until reset, whatever its rows say later', async () => {
+    api.batchAddModels.mockImplementationOnce(async (_body: unknown, options: SSEStreamingOptions) => {
+      options.onEvent({ event: 'progress', data: { model: 'gpt-5.6-luna', status: 'healthy' } });
+      options.onEvent({ event: 'done', data: { connectionId: 'conn-1', saved: 1, aborted: false } });
+    });
+    api.batchAddModels.mockImplementationOnce(async (_body: unknown, options: SSEStreamingOptions) => {
+      options.onError(new Error('network down'));
+    });
+    const { result } = renderHook(() => useBatchAddModels());
+    const request = { modelType: 'llm', provider: 'openAI', configuration: { apiKey: 'sk' }, models: [picked('gpt-5.6-luna')] };
+    expect(result.current.savedConnection).toBe(false);
+    await act(async () => {
+      await result.current.run(request);
+    });
+    expect(result.current.savedConnection).toBe(true);
+    await act(async () => {
+      await result.current.run(request, { merge: true });
+    });
+    expect(result.current.rows.every((row) => row.status === 'failed')).toBe(true);
+    expect(result.current.savedConnection).toBe(true);
+    act(() => result.current.reset());
+    expect(result.current.savedConnection).toBe(false);
+  });
 });
