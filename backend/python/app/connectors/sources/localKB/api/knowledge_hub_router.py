@@ -597,7 +597,7 @@ async def _handle_get_nodes(
                         named = NO_NAMED
                         held: dict[str, Any] = {}
                         leads = _leads_with_apps(query)
-                        _refuse_phase(bounded, leads, query["sort_by"])
+                        _refuse_phase(bounded, query["sort_by"], leads=leads)
                         leading: list[NodeItem] | None = None
                         capped = False
                         if leads and (bounded is None or bounded.mode in ("named", "apps")):
@@ -1264,7 +1264,7 @@ def _key_fits(key: tuple[object, str], sort_by: str) -> bool:
     return isinstance(value, str)
 
 
-def _refuse_phase(bounded: BoundedCursor | None, leads: bool, sort_by: str) -> None:
+def _refuse_phase(bounded: BoundedCursor | None, sort_by: str, *, leads: bool) -> None:
     """The cursor must be the kind this request reads: a page of the leading apps, or a search page that says they were all handed out, when apps lead; neither when not."""
     if bounded is None:
         return

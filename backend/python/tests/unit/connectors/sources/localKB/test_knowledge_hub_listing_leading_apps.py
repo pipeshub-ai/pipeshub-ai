@@ -205,7 +205,7 @@ class TestTheApps:
         cursor = body(first.pagination.nextCursor)
         assert cursor["m"] == "search" and cursor["ph"] == 1 and cursor.get("c") is None
         second = await ask(world, Listing(["app0", "app1", "app2"]), cursor=first.pagination.nextCursor)
-        assert [i.id for i in second.items][0] == "r000"
+        assert second.items[0].id == "r000"
 
     async def test_no_tagged_apps_is_the_search_alone_with_the_marker_on_its_cursors(self) -> None:
         world = World({}, ["app0"])
@@ -368,10 +368,10 @@ class TestWhenAppsDoNotLead:
         service = make_service(world)
         with patch.object(edition_services, "knowledge_hub_listing", AsyncMock(return_value=NO_LISTING)):
             page = await R._handle_get_nodes(request=req(), knowledge_hub_service=service, **{**ARGS, "node_types": "app"})
-        direct = await make_service(world).get_nodes(**{k: v for k, v in dict(
+        direct = await make_service(world).get_nodes(
             user_id="u1", org_id=ORG, parent_id=None, parent_type=None, only_containers=False, page=1, limit=3, sort_by="name", sort_order="asc",
             q=None, node_types=["app"], record_types=None, origins=None, connector_ids=None, indexing_status=None, created_at=None, updated_at=None,
-            size=None, flattened=None, include=None, cursor=None, author_ids=None, is_org_admin=False).items()})
+            size=None, flattened=None, include=None, cursor=None, author_ids=None, is_org_admin=False)
         assert [i.id for i in page.items] == [i.id for i in direct.items]
         assert not any("app_ids" in str(c) for c in world.root_calls)
 
