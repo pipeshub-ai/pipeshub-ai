@@ -58,6 +58,10 @@ async def mail_failing_streak(
         if isinstance(prepared, NotificationOutcome):
             return
         service, notice = prepared
+        # The mail sender only makes a button of a root-relative link.
+        link = notice.get("redirect_link")
+        if link and not link.startswith(("/", "http")):
+            notice["redirect_link"] = f"/{link}"
         day = (now_ms if now_ms is not None else get_epoch_timestamp_in_ms()) // _DAY_MS
         notice["dedupe_key"] = f"connectorSyncFailing:{connector.connector_id}:{day}"
         if event_is_live(_EMAIL, shadow=False):

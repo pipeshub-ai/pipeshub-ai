@@ -20,7 +20,7 @@ async def tell_owner_of_toggle(
     instance: dict[str, Any],
     *,
     actor_id: str,
-    org_id: str,
+    org_id: str | None,
     toggle_type: str,
     enabled: bool,
 ) -> None:
@@ -28,7 +28,7 @@ async def tell_owner_of_toggle(
     try:
         owner = instance.get("createdBy")
         kind = NotificationType.CONNECTOR_TOGGLED_BY_ADMIN
-        if not owner or owner == actor_id or not event_is_live(kind.value, shadow=False):
+        if not org_id or not owner or owner == actor_id or not event_is_live(kind.value, shadow=False):
             return
         what = "sync" if toggle_type == "sync" else "agent access"
         state = "on" if enabled else "off"

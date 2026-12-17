@@ -10145,7 +10145,7 @@ async def toggle_connector_instance(
                 await evict_cached_connector(container, connector_id, logger)
 
         await tell_owner_of_toggle(
-            container, instance, actor_id=user_id, org_id=user_info.get("orgId"),
+            container, instance, actor_id=user_id, org_id=bound_org_id(),
             toggle_type=toggle_type, enabled=target_status,
         )
 

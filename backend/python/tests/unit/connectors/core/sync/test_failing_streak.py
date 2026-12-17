@@ -14,6 +14,7 @@ from app.connectors.core.sync.failing_streak import (
     mail_failing_streak,
     next_streak,
 )
+from app.schema.arango.documents import app_schema
 from app.services.notification.types import NotificationOutcome, NotificationType
 
 LOG = logging.getLogger("test")
@@ -156,3 +157,31 @@ async def test_a_streak_that_cannot_be_read_is_not_written_and_the_run_still_end
     assert written["status"] == "IDLE"
     assert ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW not in written
     mail.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_connector_the_run_does_not_dispose_still_mails() -> None:
+    connector = MagicMock()
+    with (
+        patch.object(sync_runner, "mail_failing_streak", AsyncMock()) as mail,
+        patch.object(sync_runner, "dispose_connector", AsyncMock()) as dispose,
+    ):
+        await sync_runner._finalize(
+            _graph({ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW: 2}), LOG, "c1", None, None, None,
+            outcome=SyncRunOutcome.FAILED, notice_connector=connector,
+        )
+
+    mail.assert_awaited_once_with(connector, 3, LOG)
+    dispose.assert_not_awaited()
+
+
+def test_the_app_schema_holds_the_streak() -> None:
+    assert ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW in app_schema["rule"]["properties"]
+
+
+@pytest.mark.asyncio
+async def test_the_mail_gets_a_root_relative_link() -> None:
+    service = AsyncMock()
+    connector = _connector((service, {"redirect_link": "workspace/connectors/team/"}))
+    await mail_failing_streak(connector, 3, LOG)
+    assert service.publish_notification.await_args.kwargs["redirect_link"] == "/workspace/connectors/team/"
