@@ -37,6 +37,7 @@ from app.config.constants.arangodb import (
     normalize_file_extension,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -820,7 +821,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     @classmethod
     def auth_save_problem(
-        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
+        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None, *, public_only: bool = True
     ) -> str | None:
         """The site check ``init`` makes for a client that sends credentials to the site URL itself."""
         if str(auth_config.get("authType") or "").strip().upper() not in ("API_TOKEN", "BASIC_AUTH"):
@@ -841,6 +842,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             config_service=self.config_service,
             connector_instance_id=self.connector_id,
             connector_type=self.connector_name.value,
+            public_only=public_only_for_scope(self.scope),
         )
 
     async def init(self) -> bool:

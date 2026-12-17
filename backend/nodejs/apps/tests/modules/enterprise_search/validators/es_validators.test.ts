@@ -368,7 +368,10 @@ describe('enterprise_search/validators/es_validators', () => {
         'AgentAddMessageRequest', 'SemanticSearchRequest', 'RetrieveRequest',
       ]) {
         const field = spec.components.schemas[name].properties.codeVectorScope
-        expect(field, name).to.include({ type: 'string', default: 'units' })
+        expect(field, name).to.include({ type: 'string' })
+        // The SDKs send a declared default with every request, so the description states it instead.
+        expect(field, name).to.not.have.property('default')
+        expect(field.description, name).to.include('`units` (the default')
         expect(field.enum, name).to.deep.equal(['units', 'summary'])
       }
     })
