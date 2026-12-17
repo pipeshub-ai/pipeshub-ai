@@ -90,5 +90,6 @@ async def test_a_folder_page_costs_its_own_rows_right_after_a_bulk_load(w: World
     # every node by its id and every edge by its source (a range of one value): a read bounded by the org alone is what grew with the org per file
     unkeyed = {key: plan_gate.violations(p, {"nodes": r"\bid = ", "edges": r"\bfrom_id >= "}) for key, p in plans.items()}
     assert unkeyed == {1: [], 4: []}, unkeyed
-    assert max(took) < 3.0, took                    # 36 s for the first page before
+    # The page time is printed, not gated: a wall-clock bound fails on a busy runner with the right plan. The buffers the
+    # statement reads are the same cost counted without the clock (36 s for the first page before, on 17 million buffers).
     assert all(v <= 40 * FILES for v in read.values()), read      # about 15 a file by name, 21 by size; 17 million before
