@@ -89,12 +89,20 @@ describe('enterprise_search/utils/default-chat-model', () => {
     })
 
     it('leaves a chat that names its model alone', async () => {
-      const read = sinon.stub(configUtil, 'readStoredAiModelsConfig')
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [llm({ modelKey: 'other', isDefault: true })] })
 
       const body = await run({ query: 'hi', modelKey: 'picked' })
 
-      expect(read.called).to.be.false
       expect(body).to.deep.equal({ query: 'hi', modelKey: 'picked' })
+    })
+
+    it('refuses a chat that names a model when none is set up', async () => {
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [] })
+      const next = sinon.spy()
+
+      await fillDefaultChatModel(kv)({ body: { query: 'hi', modelKey: 'gone' } } as never, {} as never, next)
+
+      expect(next.firstCall.args[0]).to.have.property('statusCode', 424)
     })
 
     it('still lets the chat through when the model settings cannot be read', async () => {

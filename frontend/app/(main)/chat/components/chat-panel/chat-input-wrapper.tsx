@@ -33,7 +33,7 @@ import type { HeldQuestion } from '@/lib/store/setup-required-store';
 import { settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
 import { useSetupCardComposer } from '@/lib/store/setup-required-store';
 import { streamMessageForSlot } from '../../streaming';
-import { buildStreamChatRequestForSlot } from '../../runtime';
+import { ATTACHMENT_ONLY_STREAM_QUERY, buildStreamChatRequestForSlot } from '../../runtime';
 
 // Module-level abort controller for cancelling in-flight searches
 let currentSearchAbort: AbortController | null = null;
@@ -259,7 +259,9 @@ export function ChatInputWrapper() {
       void settling.then(() => askHeldAgain(held));
       return true;
     }
-    const request = buildStreamChatRequestForSlot(slotId, question, undefined, undefined, mentionIds ? { mentionIds } : undefined);
+    // Files with no text go out as they first did: the server refuses an empty query.
+    const query = question || (attachments?.length ? ATTACHMENT_ONLY_STREAM_QUERY : '');
+    const request = buildStreamChatRequestForSlot(slotId, query, undefined, undefined, mentionIds ? { mentionIds } : undefined);
     if (!request) return false;
     if (attachments?.length) request.attachments = attachments;
     void streamMessageForSlot(slotId, question, request);

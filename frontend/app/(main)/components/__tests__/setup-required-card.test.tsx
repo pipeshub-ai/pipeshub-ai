@@ -52,7 +52,8 @@ describe('SetupRequiredCard', () => {
       useSetupRequiredStore.getState().show(['smtp']);
       card();
       expect(screen.queryByRole('link')).toBeNull();
-      expect(screen.getByText(/Only a workspace admin can set this up\./)).toBeTruthy();
+      expect(screen.getByText("Workspace setup isn't finished")).toBeTruthy();
+      expect(screen.getByText('Ask your workspace admin to finish setting up the workspace.')).toBeTruthy();
       cleanup();
     }
   });
@@ -79,6 +80,13 @@ describe('SetupRequiredCard', () => {
     expect(screen.getByText('Ready to ask')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Ask it now' })).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('tells a member the same, whatever is missing', () => {
+    who.isAdmin = false;
+    useSetupRequiredStore.getState().show(['embedding', 'storage']);
+    card();
+    expect(screen.getByText('Ask your workspace admin to finish setting up the workspace.')).toBeTruthy();
   });
 
   it('SC-05 dismisses', () => {

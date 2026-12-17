@@ -71,7 +71,8 @@ function ModelChoices({ kind, onSaved }: { kind: 'llm' | 'embedding'; onSaved: (
 
 function MailPanel({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const [config, setConfig] = useState<SmtpConfig | null>(null);
+  // Undefined until read: the form takes its starting values once, so it opens after them.
+  const [config, setConfig] = useState<SmtpConfig | null | undefined>(undefined);
 
   useEffect(() => {
     let live = true;
@@ -80,12 +81,15 @@ function MailPanel({ onClose }: { onClose: () => void }) {
         if (live) setConfig(stored);
       })
       // Nothing stored yet: the form starts empty.
-      .catch(() => undefined);
+      .catch(() => {
+        if (live) setConfig(null);
+      });
     return () => {
       live = false;
     };
   }, []);
 
+  if (config === undefined) return null;
   return (
     <SmtpConfigurePanel
       open

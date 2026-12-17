@@ -244,7 +244,10 @@ import { guardPathParams } from '../../../libs/middlewares/safe-path-params.midd
 import { CONVERSATION_TYPES } from '../services/conversation/conversation.types';
 import { IConversationGuards } from '../services/conversation/http/conversation-guards';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
-import { hydrateScopedUser } from '../services/conversation/http/hydrate-scoped-user.middleware';
+import {
+  gateAsScopedUser,
+  hydrateScopedUser,
+} from '../services/conversation/http/hydrate-scoped-user.middleware';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 
 /** Resolved at router build so a container without the binding fails at boot, not on the first request. */
@@ -506,8 +509,7 @@ export function createConversationalRouter(container: Container): Router {
   router.post(
     '/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
-    hydrateScopedUser(appConfig),
-    storageGate,
+    gateAsScopedUser(hydrateScopedUser(appConfig), storageGate),
     internalAttachmentUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig),
@@ -1475,8 +1477,10 @@ export function createAgentConversationalRouter(container: Container): Router {
   router.post(
     '/:agentKey/conversations/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
-    hydrateScopedUser(appConfig, keyValueStoreService),
-    requireConfirmedStorage(keyValueStoreService),
+    gateAsScopedUser(
+      hydrateScopedUser(appConfig, keyValueStoreService),
+      requireConfirmedStorage(keyValueStoreService),
+    ),
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig, keyValueStoreService),

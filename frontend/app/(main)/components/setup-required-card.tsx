@@ -40,11 +40,20 @@ export function SetupRequiredCard({
   // A held question is its chat's: other pages and other chats don't show it.
   if (floating && (composers > 0 || fromChat)) return null;
   if (fromChat && held && shownSlotId && held.slotId !== shownSlotId) return null;
-  const asking = floating ? null : held;
+  const elsewhere = Boolean(held && shownSlotId && held.slotId !== shownSlotId);
+  const asking = floating || elsewhere ? null : held;
   // Nothing left to set up: only the question is left to ask.
   if (!kind && !asking) return null;
   const opens = isAdmin ? kind : undefined;
-  const body = asking ? t('setupRequired.held', { question: asking.question }) : t(`setupRequired.${kind}.body`);
+  // A member cannot set anything up, and is not told which settings are missing.
+  const forMember = !isAdmin && kind !== undefined;
+  const heldLine = asking
+    ? t('setupRequired.held', {
+        question: asking.question || (asking.attachments ?? []).map((a) => a.recordName).join(', '),
+      })
+    : '';
+  const memberLine = forMember ? t('setupRequired.member.body') : '';
+  const body = forMember ? [heldLine, memberLine].filter(Boolean).join(' ') : heldLine || t(`setupRequired.${kind}.body`);
 
   const node = (
     <Box
@@ -73,11 +82,10 @@ export function SetupRequiredCard({
         </Flex>
         <Flex direction="column" gap="1" style={{ flex: '1 1 240px', minWidth: 0 }}>
           <Text size="2" weight="medium">
-            {kind ? t(`setupRequired.${kind}.title`) : t('setupRequired.ready')}
+            {forMember ? t('setupRequired.member.title') : kind ? t(`setupRequired.${kind}.title`) : t('setupRequired.ready')}
           </Text>
           <Text size="1" color="gray">
             {body}
-            {isAdmin || !kind ? null : ` ${t('setupRequired.askAdmin')}`}
           </Text>
         </Flex>
         <Flex gap="2" wrap="wrap">

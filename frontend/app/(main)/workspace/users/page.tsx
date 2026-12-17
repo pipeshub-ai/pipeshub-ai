@@ -121,14 +121,17 @@ function UsersPageContent() {
   // SMTP is required to send invite emails — the invite APIs 500 without it.
   // `null` = not yet checked; block new invite sends until status is known.
   const [isSmtpConfigured, setIsSmtpConfigured] = useState<boolean | null>(null);
+  const smtpCheck = useRef(0);
   const checkSmtp = useCallback(async () => {
+    const check = ++smtpCheck.current;
     let unknown = false;
     const configured = await SmtpApi.isConfigured(() => {
       unknown = true;
     });
     // A check that failed is not "no email": it stays unknown, and no setup card is offered.
     const status = unknown ? null : configured;
-    setIsSmtpConfigured(status);
+    // An older check that answers late must not undo a newer one.
+    if (check === smtpCheck.current) setIsSmtpConfigured(status);
     return status;
   }, []);
   useEffect(() => {

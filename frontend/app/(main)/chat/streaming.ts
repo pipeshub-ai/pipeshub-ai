@@ -2170,7 +2170,12 @@ export async function streamMessageForSlot(
           const attachments = request.attachments;
           const mentionIds = mentionedNodes(request.appliedFilters).map((node) => node.id);
           const { held } = useSetupRequiredStore.getState();
-          if (held && (held.slotId !== slotId || held.question !== query)) keepHeldQuestion(held);
+          // The same words with other files or sources are another question.
+          const sameAsHeld =
+            held &&
+            JSON.stringify([held.slotId, held.question, held.attachments ?? [], held.mentionIds ?? []]) ===
+              JSON.stringify([slotId, query, attachments ?? [], mentionIds]);
+          if (held && !sameAsHeld) keepHeldQuestion(held);
           useSetupRequiredStore.getState().show(
             missing,
             queued || (query === ATTACHMENT_ONLY_STREAM_QUERY && !attachments?.length)

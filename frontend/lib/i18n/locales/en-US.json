@@ -11868,7 +11868,10 @@
     },
     "held": "Your question is saved: “{{question}}”",
     "ready": "Ready to ask",
-    "askAdmin": "Only a workspace admin can set this up.",
+    "member": {
+      "title": "Workspace setup isn't finished",
+      "body": "Ask your workspace admin to finish setting up the workspace."
+    },
     "askAgain": "Ask it now",
     "dismiss": "Dismiss"
   },
