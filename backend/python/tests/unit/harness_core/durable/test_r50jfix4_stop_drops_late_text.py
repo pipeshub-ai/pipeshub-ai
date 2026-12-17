@@ -140,3 +140,33 @@ async def test_r50jfix4_2_a_check_that_finds_no_cancel_lets_the_finished_reply_s
     [ending] = presenter.endings
     assert ending.outcome == "answered" and LATE in "".join(ending.texts)
     assert len(world.events("model.response")) == 1
+
+
+async def test_r50jfix4_3_a_stop_after_the_last_check_ends_cancelled_keeping_the_answer() -> None:
+    """The stop lands after the worker's last cancel check, before its Complete: Node refuses that commit
+    (SL-05), and the run still ends ``cancelled``, never ``failed`` with the answer lost."""
+    world = World()
+    world.admit()
+    _, port = scripted(reply("The Q3 plan"))
+    presenter = _Recorder()
+    commit = world.journal.commit
+    asked = False
+
+    async def late_stop(request: Any) -> Any:  # noqa: ANN401
+        nonlocal asked
+        if getattr(request.transition, "kind", None) == "complete" and not asked:
+            asked = True
+            world.journal.request_cancel(RUN)
+        return await commit(request)
+
+    world.journal.commit = late_stop  # type: ignore[method-assign]
+    done = await asyncio.wait_for(world.run(world.kernel(port, presenter=presenter)), SAFETY_S)  # type: ignore[arg-type]
+    assert asked
+    assert done.status == "cancelled"
+    assert world.events("run.failed") == []
+    assert "commit_rejected" not in str(world.events())
+    # The first ending rode the Complete that Node refused, so nothing of it was journaled; the stopped one is kept.
+    assert [e.outcome for e in presenter.endings] == ["answered", "stopped"]
+    assert "The Q3 plan" in "".join(presenter.endings[-1].texts)
+    # Saved as the stopped reply's final answer, as a mid-call stop saves its streamed text, never an empty one.
+    assert presenter.endings[-1].answer == "The Q3 plan"
