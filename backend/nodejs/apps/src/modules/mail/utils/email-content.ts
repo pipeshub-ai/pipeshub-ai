@@ -99,6 +99,7 @@ export function getEmailContent(
 
     case EmailTemplateType.LicenseGraceReminder as string:
       return licenseGraceReminder(templateData);
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison -- like every other case here
     case EmailTemplateType.Notification:
       return notification(templateData);
 

@@ -193,7 +193,9 @@ from app.connectors.services.connector_delete_request import request_connector_d
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.reindex_events import build_reindex_event
+from app.connectors.services.removal_notice import removal_audience, tell_of_removal
 from app.connectors.services.storage_release import read_pending_storage_release
+from app.connectors.services.toggle_notice import tell_owner_of_toggle
 from app.connectors.services.vector_cleanup_events import (
     build_stored_document_cleanup_events,
 )
@@ -212,8 +214,6 @@ from app.connectors.services.vector_store_rebuild import (
 from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
 )
-from app.connectors.services.removal_notice import removal_audience, tell_of_removal
-from app.connectors.services.toggle_notice import tell_owner_of_toggle
 from app.core.org_context import bound_org_id, current_org_id, system
 from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler

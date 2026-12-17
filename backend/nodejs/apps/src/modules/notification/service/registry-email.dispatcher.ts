@@ -17,7 +17,10 @@ export const userRepositoryEmails: RecipientEmails = {
   async findEmail(orgId, userId) {
     const user = await getUserRepository().getLive(orgId, userId);
     // A disabled account or a service account gets no email.
-    const email = user && user.isDisabled !== true && user.kind !== 'service' ? user.email : undefined;
+    const email =
+      user && user.isDisabled !== true && user.kind !== 'service'
+        ? user.email
+        : undefined;
     return typeof email === 'string' && email !== '' ? email : null;
   },
 };
@@ -45,8 +48,8 @@ export class RegistryEmailDispatcher implements INotificationEmailDispatcher {
 
   /** Never throws. */
   async dispatch(input: EmailDispatchInput): Promise<void> {
-    const orgId = String(input.orgId);
-    const userId = String(input.assignedTo);
+    const orgId = input.orgId;
+    const userId = input.assignedTo;
     const intent = input.emailIntent as unknown as Record<string, unknown>;
     try {
       const title = intent['title'];
@@ -66,17 +69,22 @@ export class RegistryEmailDispatcher implements INotificationEmailDispatcher {
           ? captured
           : await this.recipients.findEmail(orgId, userId);
       if (email === null) {
-        this.logger.info('Notification email skipped: recipient not found or has no email', {
-          orgId,
-          userId,
-          type: input.notification?.type,
-        });
+        this.logger.info(
+          'Notification email skipped: recipient not found or has no email',
+          {
+            orgId,
+            userId,
+            type: input.notification?.type,
+          },
+        );
         return;
       }
       const base = this.frontendUrl.replace(/\/+$/, '');
       const link = input.redirectLink;
       const openUrl =
-        typeof link === 'string' && link.startsWith('/') && !link.startsWith('//')
+        typeof link === 'string' &&
+        link.startsWith('/') &&
+        !link.startsWith('//')
           ? `${base}${link}`
           : undefined;
       await this.mailProducer.publishEvent({
@@ -91,9 +99,17 @@ export class RegistryEmailDispatcher implements INotificationEmailDispatcher {
             isAutoEmail: false,
             sendEmailTo: [email],
             subject: title,
-            ...(this.options.productName !== undefined && { productName: this.options.productName }),
-            ...(this.options.fromEmailDomain !== undefined && { fromEmailDomain: this.options.fromEmailDomain }),
-            templateData: { title, message, ...(openUrl !== undefined && { openUrl }) },
+            ...(this.options.productName !== undefined && {
+              productName: this.options.productName,
+            }),
+            ...(this.options.fromEmailDomain !== undefined && {
+              fromEmailDomain: this.options.fromEmailDomain,
+            }),
+            templateData: {
+              title,
+              message,
+              ...(openUrl !== undefined && { openUrl }),
+            },
           },
         },
       });

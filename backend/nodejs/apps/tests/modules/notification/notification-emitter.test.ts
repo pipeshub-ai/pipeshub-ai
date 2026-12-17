@@ -89,7 +89,9 @@ describe('notification/notification-emitter', () => {
     const { emitter, published } = setup({
       [DISABLED_EVENTS_ENV]: ' other , thing.created',
     });
-    expect(await emitter.emit('thing.created', { orgId, data: { name: 'a' } })).to.equal(false);
+    expect(
+      await emitter.emit('thing.created', { orgId, data: { name: 'a' } }),
+    ).to.equal(false);
     expect(published).to.have.length(0);
   });
 
@@ -137,7 +139,10 @@ describe('notification/notification-emitter', () => {
       });
       const emitter = new NotificationEmitter(
         registry,
-        { start: async () => undefined, publishEvent: async (e: any) => void published.push(e.payload) },
+        {
+          start: async () => undefined,
+          publishEvent: async (e: any) => void published.push(e.payload),
+        },
         { warn: () => undefined, error: () => undefined } as any,
         gate,
         {},
@@ -148,11 +153,25 @@ describe('notification/notification-emitter', () => {
 
     it('goes only to the mail-only sender, never to the inbox topic', async () => {
       const { emitter, published, sent } = mailOnlySetup();
-      expect(await emitter.emit('thing.mailed', { orgId, recipientUserIds: [userId] })).to.equal(true);
+      expect(
+        await emitter.emit('thing.mailed', {
+          orgId,
+          recipientUserIds: [userId],
+        }),
+      ).to.equal(true);
       expect(published).to.have.length(0);
       expect(sent).to.have.length(1);
-      expect(sent[0]).to.include({ type: 'thing.mailed', orgId, dedupeKey: 'k1', redirectLink: '/things' });
-      expect(sent[0].emailIntent).to.include({ template: 'thingMailed', title: 'Mailed', message: 'Only an email' });
+      expect(sent[0]).to.include({
+        type: 'thing.mailed',
+        orgId,
+        dedupeKey: 'k1',
+        redirectLink: '/things',
+      });
+      expect(sent[0].emailIntent).to.include({
+        template: 'thingMailed',
+        title: 'Mailed',
+        message: 'Only an email',
+      });
     });
 
     it('sends nothing when the mail gate refuses', async () => {
@@ -172,11 +191,21 @@ describe('notification/notification-emitter', () => {
     const shadowSetup = (env: NodeJS.ProcessEnv = {}) => {
       const published: any[] = [];
       const logs: any[] = [];
-      const registry = new NotificationEventRegistry().register({ ...entry('thing.new'), shadow: true });
+      const registry = new NotificationEventRegistry().register({
+        ...entry('thing.new'),
+        shadow: true,
+      });
       const emitter = new NotificationEmitter(
         registry,
-        { start: async () => undefined, publishEvent: async (e: any) => void published.push(e.payload) },
-        { warn: () => undefined, error: () => undefined, info: (m: string, meta: any) => logs.push([m, meta]) } as any,
+        {
+          start: async () => undefined,
+          publishEvent: async (e: any) => void published.push(e.payload),
+        },
+        {
+          warn: () => undefined,
+          error: () => undefined,
+          info: (m: string, meta: any) => logs.push([m, meta]),
+        } as any,
         undefined,
         env,
       );
@@ -185,20 +214,31 @@ describe('notification/notification-emitter', () => {
 
     it('is decided and logged, and nothing is sent', async () => {
       const { emitter, published, logs } = shadowSetup();
-      expect(await emitter.emit('thing.new', { orgId, recipientUserIds: [userId] })).to.equal(false);
+      expect(
+        await emitter.emit('thing.new', { orgId, recipientUserIds: [userId] }),
+      ).to.equal(false);
       expect(published).to.have.length(0);
       expect(logs).to.have.length(1);
-      expect(logs[0][1]).to.include({ type: 'thing.new', orgId, recipients: 1 });
+      expect(logs[0][1]).to.include({
+        type: 'thing.new',
+        orgId,
+        recipientCount: 1,
+      });
     });
 
     it('goes live when its type is listed, with no code change', async () => {
-      const { emitter, published } = shadowSetup({ [LIVE_EVENTS_ENV]: 'other, thing.new' });
+      const { emitter, published } = shadowSetup({
+        [LIVE_EVENTS_ENV]: 'other, thing.new',
+      });
       expect(await emitter.emit('thing.new', { orgId })).to.equal(true);
       expect(published).to.have.length(1);
     });
 
     it('stays off when the disabled list names it, even if it is listed live', async () => {
-      const { emitter, published } = shadowSetup({ [LIVE_EVENTS_ENV]: 'thing.new', [DISABLED_EVENTS_ENV]: 'thing.new' });
+      const { emitter, published } = shadowSetup({
+        [LIVE_EVENTS_ENV]: 'thing.new',
+        [DISABLED_EVENTS_ENV]: 'thing.new',
+      });
       expect(await emitter.emit('thing.new', { orgId })).to.equal(false);
       expect(published).to.have.length(0);
     });

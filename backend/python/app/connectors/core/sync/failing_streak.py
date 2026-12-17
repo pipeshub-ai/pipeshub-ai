@@ -6,15 +6,20 @@ makes the notification service store, and so mail, one notice per person and day
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING
 
 from app.connectors.core.constants import SyncRunOutcome
 from app.services.notification.notification_service import event_is_live
-from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
+from app.services.notification.types import (
+    NotificationOutcome,
+    NotificationSeverity,
+    NotificationType,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    import logging
+
     from app.connectors.core.base.connector.connector_service import BaseConnector
 
 MAIL_AFTER_FAILED_SYNCS = 3

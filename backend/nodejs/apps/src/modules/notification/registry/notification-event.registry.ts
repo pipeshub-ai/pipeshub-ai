@@ -1,9 +1,5 @@
 export type NotificationSeverity =
-  | 'info'
-  | 'warning'
-  | 'error'
-  | 'critical'
-  | 'success';
+  'info' | 'warning' | 'error' | 'critical' | 'success';
 
 /**
  * One kind of notification. Everything that decides who is told, how and with what words lives here, so adding,
@@ -40,9 +36,14 @@ export class NotificationEventRegistry {
 
   register<D>(definition: NotificationEventDefinition<D>): this {
     if (this.entries.has(definition.type)) {
-      throw new Error(`Notification event already registered: ${definition.type}`);
+      throw new Error(
+        `Notification event already registered: ${definition.type}`,
+      );
     }
-    this.entries.set(definition.type, definition as unknown as NotificationEventDefinition);
+    this.entries.set(
+      definition.type,
+      definition as unknown as NotificationEventDefinition,
+    );
     return this;
   }
 

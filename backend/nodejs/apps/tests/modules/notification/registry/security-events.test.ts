@@ -11,7 +11,11 @@ import {
 describe('notification/security-events', () => {
   it('registers every security event, mail only and live by default', () => {
     const registry = buildNotificationRegistry();
-    for (const type of [AUTH_PASSWORD_CHANGED, AUTH_PASSWORD_RESET, AUTH_ACCOUNT_UNLOCKED]) {
+    for (const type of [
+      AUTH_PASSWORD_CHANGED,
+      AUTH_PASSWORD_RESET,
+      AUTH_ACCOUNT_UNLOCKED,
+    ]) {
       const def = registry.get(type);
       expect(def, type).to.not.equal(undefined);
       expect(def!.inbox).to.equal(false);

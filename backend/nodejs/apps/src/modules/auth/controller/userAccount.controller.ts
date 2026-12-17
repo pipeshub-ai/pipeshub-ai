@@ -1164,7 +1164,10 @@ export class UserAccountController {
         }
         await this.updatePassword(userId, orgId, password, req.ip!, () => {
           passwordSaved = true;
-          notifyEachMembership(userFindResult.data.email, AUTH_PASSWORD_RESET);
+          notifyEachMembership(
+            (userFindResult.data as { email: string }).email,
+            AUTH_PASSWORD_RESET,
+          );
         });
         audit('auth.password_reset.complete', { outcome: 'success' });
       } catch (error) {
@@ -1329,7 +1332,10 @@ export class UserAccountController {
       );
       // The password is changed now, whatever happens to the new token below.
       audit('auth.password.change', { outcome: 'success' });
-      notifyEachMembership(String(req.user?.email ?? ''), AUTH_PASSWORD_CHANGED);
+      notifyEachMembership(
+        String(req.user?.email ?? ''),
+        AUTH_PASSWORD_CHANGED,
+      );
 
       const userFindResult = await this.iamService.getUserById(
         req.user?.userId,

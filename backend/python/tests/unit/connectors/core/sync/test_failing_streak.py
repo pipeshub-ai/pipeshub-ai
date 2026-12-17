@@ -9,7 +9,11 @@ import pytest
 
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync import sync_runner
-from app.connectors.core.sync.failing_streak import MAIL_AFTER_FAILED_SYNCS, mail_failing_streak, next_streak
+from app.connectors.core.sync.failing_streak import (
+    MAIL_AFTER_FAILED_SYNCS,
+    mail_failing_streak,
+    next_streak,
+)
 from app.services.notification.types import NotificationOutcome, NotificationType
 
 LOG = logging.getLogger("test")

@@ -18,47 +18,48 @@ export interface SecurityEventData {
  * Security mails: the person is told by email only, because an inbox row they may never open is no warning.
  * `NOTIFICATION_EVENTS_DISABLED` switches one off.
  */
-export const SECURITY_EVENTS: readonly NotificationEventDefinition<SecurityEventData>[] = [
-  {
-    type: AUTH_PASSWORD_CHANGED,
-    severity: 'warning',
-    title: () => 'Your password was changed',
-    message: () =>
-      'The password of your account was just changed. If this was not you, reset your password and contact your admin.',
-    dedupeKey: (d) => `${AUTH_PASSWORD_CHANGED}:${d.userId}:${d.bucket}`,
-    mail: { template: AUTH_PASSWORD_CHANGED },
-    inbox: false,
-  },
-  {
-    type: AUTH_PASSWORD_RESET,
-    severity: 'warning',
-    title: () => 'Your password was reset',
-    message: () =>
-      'The password of your account was just reset with an emailed link. If this was not you, contact your admin at once.',
-    dedupeKey: (d) => `${AUTH_PASSWORD_RESET}:${d.userId}:${d.bucket}`,
-    mail: { template: AUTH_PASSWORD_RESET },
-    inbox: false,
-  },
-  {
-    type: AUTH_ACCOUNT_UNLOCKED,
-    severity: 'info',
-    title: () => 'Your account was unlocked',
-    message: () => 'An admin unlocked your account. You can sign in again.',
-    dedupeKey: (d) => `${AUTH_ACCOUNT_UNLOCKED}:${d.userId}:${d.bucket}`,
-    mail: { template: AUTH_ACCOUNT_UNLOCKED },
-    inbox: false,
-  },
-  {
-    type: USER_REMOVED,
-    severity: 'warning',
-    title: () => 'Your access was removed',
-    message: () =>
-      'An admin removed your account from the workspace, so you can no longer sign in to it.',
-    dedupeKey: (d) => `${USER_REMOVED}:${d.userId}:${d.bucket}`,
-    mail: { template: USER_REMOVED },
-    inbox: false,
-  },
-];
+export const SECURITY_EVENTS: readonly NotificationEventDefinition<SecurityEventData>[] =
+  [
+    {
+      type: AUTH_PASSWORD_CHANGED,
+      severity: 'warning',
+      title: () => 'Your password was changed',
+      message: () =>
+        'The password of your account was just changed. If this was not you, reset your password and contact your admin.',
+      dedupeKey: (d) => `${AUTH_PASSWORD_CHANGED}:${d.userId}:${d.bucket}`,
+      mail: { template: AUTH_PASSWORD_CHANGED },
+      inbox: false,
+    },
+    {
+      type: AUTH_PASSWORD_RESET,
+      severity: 'warning',
+      title: () => 'Your password was reset',
+      message: () =>
+        'The password of your account was just reset with an emailed link. If this was not you, contact your admin at once.',
+      dedupeKey: (d) => `${AUTH_PASSWORD_RESET}:${d.userId}:${d.bucket}`,
+      mail: { template: AUTH_PASSWORD_RESET },
+      inbox: false,
+    },
+    {
+      type: AUTH_ACCOUNT_UNLOCKED,
+      severity: 'info',
+      title: () => 'Your account was unlocked',
+      message: () => 'An admin unlocked your account. You can sign in again.',
+      dedupeKey: (d) => `${AUTH_ACCOUNT_UNLOCKED}:${d.userId}:${d.bucket}`,
+      mail: { template: AUTH_ACCOUNT_UNLOCKED },
+      inbox: false,
+    },
+    {
+      type: USER_REMOVED,
+      severity: 'warning',
+      title: () => 'Your access was removed',
+      message: () =>
+        'An admin removed your account from the workspace, so you can no longer sign in to it.',
+      dedupeKey: (d) => `${USER_REMOVED}:${d.userId}:${d.bucket}`,
+      mail: { template: USER_REMOVED },
+      inbox: false,
+    },
+  ];
 
 /** Tells the person at this address, in every org they belong to. Never throws and never waits for the caller. */
 export function notifyEachMembership(email: string, type: string): void {
@@ -66,7 +67,11 @@ export function notifyEachMembership(email: string, type: string): void {
   membershipsOf(email).then(
     (memberships) => {
       for (const { orgId, userId } of memberships) {
-        void notify(type, { orgId, recipientUserIds: [userId], data: { userId, bucket } });
+        void notify(type, {
+          orgId,
+          recipientUserIds: [userId],
+          data: { userId, bucket },
+        });
       }
     },
     () => undefined,

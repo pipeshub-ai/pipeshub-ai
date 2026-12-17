@@ -17,7 +17,9 @@ export async function notifyConfigChanged(
   try {
     if (!orgId) return;
     // Whoever the change is about has a notice of their own, even when it just made them an admin.
-    const admins = (await otherOrgAdminIds(orgId, String(actorId ?? ''))).filter((id) => id !== extra['subjectId']);
+    const admins = (await otherOrgAdminIds(orgId, actorId ?? '')).filter(
+      (id) => id !== extra['subjectId'],
+    );
     if (admins.length === 0) return;
     await notify(type, {
       orgId,
