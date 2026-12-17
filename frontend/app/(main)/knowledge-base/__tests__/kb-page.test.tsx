@@ -2166,6 +2166,18 @@ describe('Knowledge base page — All Records', () => {
     release(hubResponse([CONNECTOR_FILE]));
   });
 
+  it('an Author filter that finds nothing says nothing by those authors is in what you can access', async () => {
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(emptyPage(null));
+    openAt('/knowledge-base?view=all-records&authorIds=u-bo');
+    expect(await screen.findByText(
+      'Nothing by the chosen authors matches these filters. Choose other authors or clear the filters.')).toBeTruthy();
+    cleanup();
+    openAt('/knowledge-base?view=all-records&recordTypes=FILE');
+    expect(await screen.findByText('Select a different source or adjust your filters')).toBeTruthy();
+    expect(screen.queryByText(/Nothing by the chosen authors/)).toBeNull();
+  });
+
   it('offers Next on the empty state once it stops going on from empty pages, and Next goes on', async () => {
     withCollections();
     const later = hubNode({ id: 'rec-later', name: 'Later.xlsx', origin: 'CONNECTOR', connector: 'GOOGLE_DRIVE' });
@@ -2967,12 +2979,13 @@ describe('Knowledge base sidebar — folders stay usable after the collection li
   });
 
   it.each([
-    { sharing: 'private', engineering: ENGINEERING },
-    { sharing: 'shared', engineering: collection('kb-eng', 'Engineering', { sharingStatus: 'shared' }) },
-  ])('opens folders at any depth before and after "load more" ($sharing collection)', async ({ engineering }) => {
+    { sharing: 'private', engineering: ENGINEERING, other: collection('kb-other', 'Other', { sharingStatus: 'shared' }) },
+    { sharing: 'shared', engineering: collection('kb-eng', 'Engineering', { sharingStatus: 'shared' }), other: collection('kb-other', 'Other') },
+  ])('opens folders at any depth before and after "load more" ($sharing collection)', async ({ engineering, other }) => {
+    // Both sections have a collection on the first page, so the sidebar leaves the second page to "load more".
     api.hub.getNavigationNodes.mockImplementation(async ({ page }: { page?: number }) =>
       (page ?? 1) === 1
-        ? hubResponse([engineering], {
+        ? hubResponse([engineering, other], {
             pagination: { page: 1, limit: 20, totalItems: 21, totalPages: 2, hasNext: true, hasPrev: false },
           })
         : hubResponse([SALES], {
@@ -3008,7 +3021,7 @@ describe('Knowledge base sidebar — folders stay usable after the collection li
     await act(async () => {
       await loadMoreRootAppList();
     });
-    expect(sidebarIds().sort()).toEqual(['kb-eng', 'kb-sales']);
+    expect(sidebarIds().sort()).toEqual(['kb-eng', 'kb-other', 'kb-sales']);
     expect(childIdsOf('folder-designs')).toEqual(['folder-mockups']);
     expect(within(sidebar).getByText('Mockups')).toBeTruthy();
     expect(useKnowledgeBaseStore.getState().nodes.map((n) => n.id)).toContain('folder-designs');

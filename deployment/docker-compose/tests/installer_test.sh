@@ -393,7 +393,7 @@ else
   pass "installer does not write empty MAX_CONCURRENT_PARSING="
 fi
 check "wizard port scan skips this project's own port" "$inner" 'port_in_use "$APP_PORT" 2>/dev/null && ! port_owned_by_project "$APP_PORT"'
-check "reconfigure seeds port from existing .env" "$inner" 'get_existing_val APP_PORT "$DEFAULT_APP_PORT"'
+check "reconfigure seeds port from existing .env" "$inner" 'env_unquoted APP_PORT "$DEFAULT_APP_PORT"'
 check "reconfigure keeps the private-address switch" "$inner" 'get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
 check "the private-address switch is written to .env" "$inner" 'optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
 check "reconfigure keeps the page-fetch proxy switch" "$inner" 'get_existing_val PIPESHUB_WEB_FETCH_VIA_PROXY'
@@ -709,6 +709,8 @@ echo "== In-tree installer: COMPOSE_PROFILES derivation (real functions) =="
 eval "$(extract_fn derive_compose_profiles "$INNER_INSTALLER")"
 eval "$(extract_fn opt_in_profiles "$INNER_INSTALLER")"
 _saved_env_val() { :; }
+eval "$(extract_fn _unquote "$INNER_INSTALLER")"
+eval "$(extract_fn env_assignments "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
 
 # The sandbox profile pairs with SANDBOX_MODE (broker, or docker while it
@@ -741,6 +743,21 @@ echo "== In-tree installer: persist_env_var replaces in place =="
   printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
   persist_env_var COMPOSE_PROFILES "graph-neo4j"
   check "missing key appended" "$(cat "$ENV_FILE")" "COMPOSE_PROFILES=graph-neo4j"
+  # Lines inside a quoted value are its text: only the hint outside it is replaced, and the value still sources.
+  printf '%s\n' 'NOTE="a' '# COMPOSE_PROFILES=x' 'COMPOSE_PROFILES=y' 'export COMPOSE_PROFILES=z"' '# COMPOSE_PROFILES=hint' >"$ENV_FILE"
+  persist_env_var COMPOSE_PROFILES "graph-neo4j"
+  check_exact "only the hint outside a quoted value is replaced" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' 'NOTE="a' '# COMPOSE_PROFILES=x' 'COMPOSE_PROFILES=y' 'export COMPOSE_PROFILES=z"' 'COMPOSE_PROFILES=graph-neo4j')"
+  # A value over several lines is replaced whole: none of its later lines is left behind.
+  printf '%s\n' 'A=1' 'export COMPOSE_PROFILES="x' 'y"' 'B=2' >"$ENV_FILE"
+  persist_env_var COMPOSE_PROFILES "graph-neo4j"
+  check_exact "a value over several lines is replaced whole" "$(cat "$ENV_FILE")" "$(printf '%s\n' 'A=1' 'COMPOSE_PROFILES=graph-neo4j' 'B=2')"
+  # A quoted value that never closes: the run stops and nothing is written.
+  printf '%s\n' 'A=1' 'COMPOSE_PROFILES="x' 'y' >"$ENV_FILE"; cp "$ENV_FILE" "$ENV_FILE.before"
+  out="$(die() { echo "DIE $*"; exit 1; }; persist_env_var COMPOSE_PROFILES "graph-neo4j")"; rc=$?
+  check_exact "a quoted value that never closes stops the save" "$rc" "1"
+  check "and says why" "$out" "a quoted value that never closes"
+  check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$ENV_FILE.before" && echo same)" "same"
 )
 
 echo "== In-tree installer: the opt-in postgres profiles =="
@@ -899,6 +916,17 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   else
     pass "Compose starts both exporters, bound to 127.0.0.1 (skipped: no docker compose here)"
   fi
+  # Compose reads a quoted value without its quotes; so does the installer.
+  for q in '"' "'"; do
+    printf "${base}PIPESHUB_PG_METRICS=${q}off${q}\n" >"$work/.env"
+    status=0; (cd "$work" && env -u PIPESHUB_PG_METRICS bash ./install.sh --yes --print-env-only >/dev/null 2>&1) || status=$?
+    check_exact "a saved PIPESHUB_PG_METRICS=${q}off${q} is off (exit 0)" "$status" "0"
+    [[ "$(profiles)" != *",postgres-metrics,"* ]] && pass "and keeps the exporters off (${q})" || fail "and keeps the exporters off (${q})"
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=%spostgres,graph-neo4j%s\n' "$q" "$q" >"$work/.env"
+    (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
+    check "a ${q}-quoted COMPOSE_PROFILES keeps postgres across --reconfigure" "$(profiles)" ",postgres,"
+    check "and postgres-metrics (${q})" "$(profiles)" ",postgres-metrics,"
+  done
   status=0; out="$(cd "$work" && PIPESHUB_PG_METRICS=maybe bash ./install.sh --yes --print-env-only 2>&1)" || status=$?
   [[ $status -ne 0 ]] && pass "a value other than on or off is refused" || fail "a value other than on or off is refused"
   check "the refusal names the variable" "$out" "PIPESHUB_PG_METRICS must be on or off"
@@ -928,16 +956,33 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   check_exact "a taken exporter port moves to the next one free or ours, past pg-backup's 9188" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
   check_exact "a free exporter port writes nothing" "$(grep -c '^PGBOUNCER_EXPORTER_PORT=' "$ENV_FILE")" "0"
   port_in_use() { [[ "$1" == 9187 || "$1" == 9188 ]]; }; port_owned_by_project() { false; }
-  printf 'PG_BACKUP_EXPORTER_PORT="9189"\n' >"$ENV_FILE"; eval "$port_block"
+  # The block runs once per install; it exports the port it saves, so each run here starts without one.
+  unset PG_EXPORTER_PORT; printf 'PG_BACKUP_EXPORTER_PORT="9189"\n' >"$ENV_FILE"; eval "$port_block"
   check_exact "the search skips the pg-backup port saved in .env" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9190"
   port_in_use() { [[ "$1" == 9187 ]]; }
-  printf 'PG_BACKUP_EXPORTER_PORT=9189\n' >"$ENV_FILE"; PG_BACKUP_EXPORTER_PORT=9188; eval "$port_block"; unset PG_BACKUP_EXPORTER_PORT
+  unset PG_EXPORTER_PORT; printf 'PG_BACKUP_EXPORTER_PORT=9189\n' >"$ENV_FILE"; PG_BACKUP_EXPORTER_PORT=9188; eval "$port_block"; unset PG_BACKUP_EXPORTER_PORT
   check_exact "the pg-backup port set in the environment wins over .env" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
   port_in_use() { true; }; port_owned_by_project() { false; }
-  printf 'PG_EXPORTER_PORT=9300\n' >"$ENV_FILE"; eval "$port_block"
+  unset PG_EXPORTER_PORT; printf 'PG_EXPORTER_PORT=9300\n' >"$ENV_FILE"; eval "$port_block"
   check_exact "a saved exporter port is kept" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9300"
+  # A saved "" is no port. The sourced .env exported it empty, so the port chosen must reach this run's Compose too.
+  port_in_use() { [[ "$1" == 9187 ]]; }; port_owned_by_project() { false; }
+  printf 'PG_EXPORTER_PORT=""\n' >"$ENV_FILE"; export PG_EXPORTER_PORT=""; eval "$port_block"
+  check_exact "a saved \"\" exporter port gets a free one" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
+  check_exact "and Compose, started by this run, reads it" "$(bash -c 'printf %s "$PG_EXPORTER_PORT"')" "9189"
+  unset PG_EXPORTER_PORT
   : >"$ENV_FILE"; COMPOSE_PROFILES=postgres; eval "$port_block"
   check_exact "no exporter ports without the metrics profile" "$(cat "$ENV_FILE")" ""
+)
+# The rseq repair reaches the retry in this run, not only .env: a sourced MONGO_GLIBC_TUNABLES="" was exported empty.
+(
+  for fn in env_assignments get_existing_val _unquote env_unquoted apply_mongo_rseq_tunable; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
+  ENV_FILE="$TMP_ROOT/env_rseq"; printf 'MONGO_GLIBC_TUNABLES=""\n' >"$ENV_FILE"; export MONGO_GLIBC_TUNABLES=""
+  MONGO_RSEQ_HEAL_TRIED=false; mongo_rseq_crashed() { true; }; warn() { :; }; info() { :; }
+  apply_mongo_rseq_tunable && pass "a crash loop with MONGO_GLIBC_TUNABLES=\"\" applies the rseq tunable" \
+    || fail "a crash loop with MONGO_GLIBC_TUNABLES=\"\" applies the rseq tunable"
+  check_exact "it is written to .env" "$(grep '^MONGO_GLIBC_TUNABLES=' "$ENV_FILE")" "MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1"
+  check_exact "and the retry's Compose reads it" "$(bash -c 'printf %s "$MONGO_GLIBC_TUNABLES"')" "glibc.pthread.rseq=1"
 )
 
 # docker-compose.postgres-only.yml as the override: the installer writes every PostgreSQL password, the project renders with no other
@@ -1099,6 +1144,255 @@ check_exact "the sudo re-exec list covers every setting the installer reads" "$(
 check "the guard finds settings without the PIPESHUB_ prefix" "$_read" "HEALTH_WAIT_SECS"
 check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONITOR_PASSWORD"
 
+# A saved PIPESHUB_COMPOSE_OVERRIDES or PIPESHUB_IMAGE in quotes reaches Compose and Docker without them (recording docker).
+(
+  work="$TMP_ROOT/quoted-overrides"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.postgres-docstore.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/usr/bin/env bash\necho "docker $*" >>"$DOCKER_LOG"\nexit 0\n' >"$work/bin/docker"; chmod +x "$work/bin/docker"
+  run_logged() { : >"$work/docker.log"; (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_IMAGE_CAPABILITIES \
+    PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" bash ./install.sh "$@" </dev/null >"$work/out.txt" 2>&1); }
+  for q in '"' "'"; do
+    printf 'COMPOSE_PROJECT_NAME=testproj\nPIPESHUB_COMPOSE_OVERRIDES=%sdocker-compose.postgres-docstore.yml%s\nCOMPOSE_PROFILES=graph-neo4j\n' "$q" "$q" >"$work/.env"
+    run_logged --stop; rc=$?
+    check_exact "--stop with a ${q}-quoted PIPESHUB_COMPOSE_OVERRIDES exits 0" "$rc" "0"
+    log="$(grep ' compose ' "$work/docker.log")"
+    check "the override reaches Compose as -f <file> (${q})" "$log" " -f docker-compose.postgres-docstore.yml -p testproj down"
+    [[ -n "$log" && "$log" != *"$q"* ]] && pass "with no quote characters (${q})" || fail "with no quote characters (${q})"
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+      "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+      "PIPESHUB_IMAGE=${q}registry.internal:5000/pipeshubai/pipeshub-ai${q}" >"$work/.env"
+    run_logged --upgrade --print-env-only; rc=$?
+    check_exact "--upgrade with a ${q}-quoted PIPESHUB_IMAGE exits 0" "$rc" "0"
+    check "the app image is read without quotes (${q})" "$(cat "$work/docker.log")" " registry.internal:5000/pipeshubai/pipeshub-ai:0.6.0-slim "
+  done
+  # A repository given to a run that reuses .env is the one checked and saved; re-reading .env does not swap the saved one back.
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+    "PIPESHUB_IMAGE=registry.internal:5000/old/app" >"$work/.env"
+  : >"$work/docker.log"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade with a newly given PIPESHUB_IMAGE exits 0" "$rc" "0"
+  check "the new repository is the image checked" "$(cat "$work/docker.log")" " registry.internal:5000/new/app:0.6.0-slim "
+  check_exact "the old repository is not used" "$(grep -c 'old/app' "$work/docker.log")" "0"
+  check_exact "the new repository is saved in .env" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/new/app"
+  # A digest pinned in the old repository would still be the image Compose starts, so it goes with the repository.
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+    "PIPESHUB_IMAGE=registry.internal:5000/old/app" "PIPESHUB_APP_PINNED=registry.internal:5000/old/app@sha256:$(printf 'a%.0s' {1..64})" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade with a new repository over a pinned old one exits 0" "$rc" "0"
+  check_exact "the old repository's pin is cleared" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED="
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1)
+  check_exact "the same repository given again changes nothing more" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+  # An engine-only command restarts the app and exits before the save: a new repository there is refused, not run unsaved.
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+    "PIPESHUB_IMAGE=registry.internal:5000/old/app" >"$work/.env"
+  for flag in --disable-engines --enable-engines; do
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "$flag with a new repository is refused" "$rc" "1"
+    check "$flag names the way to change both" "$(cat "$work/out.txt")" "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app"
+    check_exact "$flag leaves the saved repository" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/old/app"
+  done
+  # A .env with no PIPESHUB_IMAGE line runs the default repository: naming that one is no change, so nothing is refused or cleared.
+  default_repo="$(sed -n 's/^DEFAULT_APP_IMAGE_REPO="\(.*\)"$/\1/p' "$work/install.sh")"
+  default_pin="${default_repo}@sha256:$(printf 'c%.0s' {1..64})"
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "PIPESHUB_APP_PINNED=$default_pin" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade naming the default repository over no saved line exits 0" "$rc" "0"
+  check_exact "the default repository named is not a change" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+  check_exact "and its pin is kept" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED=$default_pin"
+  for flag in --disable-engines --enable-engines; do
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1)
+    check_exact "$flag naming the default repository is not refused as a change" "$(grep -c 'Changing the app image' "$work/out.txt")" "0"
+  done
+  # An `export` line is the saved repository too (`. .env` and Compose read it): naming it again is no change.
+  old_pin="registry.internal:5000/old/app@sha256:$(printf 'a%.0s' {1..64})"
+  for saved in 'export PIPESHUB_IMAGE=registry.internal:5000/old/app' 'export PIPESHUB_IMAGE="registry.internal:5000/old/app"'; do
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+      "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "$saved" "PIPESHUB_APP_PINNED=$old_pin" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--upgrade naming the exported repository again exits 0 (${saved})" "$rc" "0"
+    check_exact "the exported repository named again is not a change (${saved})" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+    check_exact "and its pin is kept (${saved})" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED=$old_pin"
+    for flag in --disable-engines --enable-engines; do
+      # A fresh .env each run, so an earlier run's save cannot have rewritten the `export` line as a plain one.
+      printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+        "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "$saved" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1)
+      check_exact "$flag naming the exported repository is not refused (${saved})" "$(grep -c 'Changing the app image' "$work/out.txt")" "0"
+    done
+  done
+  # The default repository named over an exported mirror is a change: refused where it cannot be saved, and the pin goes.
+  exported=("IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "export PIPESHUB_IMAGE=registry.internal:5000/old/app")
+  for flag in --disable-engines --enable-engines; do
+    printf '%s\n' "${exported[@]}" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "$flag naming the default over an exported mirror is refused" "$rc" "1"
+    check "$flag over an exported mirror names the way to change both" "$(cat "$work/out.txt")" "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app"
+  done
+  printf '%s\n' "${exported[@]}" "PIPESHUB_APP_PINNED=$old_pin" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade naming the default over an exported mirror exits 0" "$rc" "0"
+  check "the default over an exported mirror is a change" "$(cat "$work/out.txt")" "Image repository: registry.internal:5000/old/app -> ${default_repo}"
+  check_exact "and the mirror's pin is cleared" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED="
+  # A run given no repository checks the one an `export` line saved, the one `. .env` and Compose use.
+  for saved in 'export PIPESHUB_IMAGE=registry.internal:5000/old/app' 'export PIPESHUB_IMAGE="registry.internal:5000/old/app"'; do
+    printf '%s\n' "${exported[@]:0:7}" "$saved" >"$work/.env"
+    : >"$work/docker.log"
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--upgrade over an exported repository exits 0 (${saved})" "$rc" "0"
+    check "the exported repository is the image checked (${saved})" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:0.6.0-slim "
+    check_exact "the default repository is not checked (${saved})" "$(grep -c "${default_repo}:" "$work/docker.log")" "0"
+    # --reconfigure rewrites .env from the start-up value, so that read must see the `export` line too, or the mirror is lost.
+    printf '%s\n' "${exported[@]:0:7}" "$saved" >"$work/.env"
+    : >"$work/docker.log"
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--reconfigure over an exported repository exits 0 (${saved})" "$rc" "0"
+    check "--reconfigure checks the exported repository (${saved})" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:"
+    check_exact "--reconfigure does not check the default repository (${saved})" "$(grep -c "${default_repo}:" "$work/docker.log")" "0"
+    check_exact "the rewritten .env sources to the exported repository (${saved})" \
+      "$(env -i bash -c 'set -a; . "$1"; printf %s "${PIPESHUB_IMAGE:-}"' _ "$work/.env" 2>/dev/null)" "registry.internal:5000/old/app"
+  done
+  # A line inside a quoted value is no assignment to `. .env`, Compose or env_assignments: never the repository.
+  for mode in --reconfigure --upgrade; do
+    printf '%s\n' "${exported[@]}" 'HAND_NOTE="first line' 'PIPESHUB_IMAGE=decoy.example/app' 'last line"' >"$work/.env"
+    : >"$work/docker.log"
+    args=(--upgrade --print-env-only); [[ "$mode" == --reconfigure ]] && args=(--reconfigure --yes --print-env-only)
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "${args[@]}" </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "$mode over a decoy line in a quoted value exits 0" "$rc" "0"
+    check "$mode checks the saved repository, not the decoy" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:"
+    check_exact "$mode never checks the decoy" "$(grep -c 'decoy.example' "$work/docker.log")" "0"
+    check_exact "after $mode .env sources to the saved repository" \
+      "$(env -i bash -c 'set -a; . "$1"; printf %s "${PIPESHUB_IMAGE:-}"' _ "$work/.env" 2>/dev/null)" "registry.internal:5000/old/app"
+  done
+  # A repository built from another .env value is checked as `. .env` and Compose expand it.
+  printf '%s\n' "${exported[@]:0:7}" "REGISTRY=registry.internal:5000" 'export PIPESHUB_IMAGE=${REGISTRY}/old/app' >"$work/.env"
+  : >"$work/docker.log"
+  (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade over a repository built from \${REGISTRY} exits 0" "$rc" "0"
+  check "--upgrade checks the expanded repository" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:0.6.0-slim "
+  check_exact "--upgrade never checks the unexpanded name" "$(grep -cF '${REGISTRY}' "$work/docker.log")" "0"
+  # --reconfigure cannot write that line back so that it means the same: it stops, pulling nothing, with .env as it was.
+  cp "$work/.env" "$work/env.before"
+  : >"$work/docker.log"
+  (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--reconfigure over a repository built from \${REGISTRY} is refused" "$rc" "1"
+  check "and names the key" "$(cat "$work/out.txt")" "PIPESHUB_IMAGE cannot be written to"
+  check_exact "and pulls or starts nothing" "$(grep -cE ' (pull|up) ' "$work/docker.log")" "0"
+  check_exact "and leaves .env as it was" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" "same"
+  # The saved repository is compared as `. .env` expands it, which is what Compose runs: that one given again, in its
+  # expanded form, is no change; another one still is, and its save replaces the `export` line.
+  image_lines() { grep -cE '^(export[[:space:]]+)?PIPESHUB_IMAGE=' "$work/.env"; }
+  for saved in 'export PIPESHUB_IMAGE=${REGISTRY}/old/app' 'export PIPESHUB_IMAGE="${REGISTRY}/old/app"'; do
+    reg_env=("${exported[@]:0:7}" "REGISTRY=registry.internal:5000" "$saved" "PIPESHUB_APP_PINNED=$old_pin")
+    for args in "--upgrade --print-env-only" "--yes --print-env-only"; do
+      printf '%s\n' "${reg_env[@]}" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh $args </dev/null >"$work/out.txt" 2>&1); rc=$?
+      check_exact "$args naming the expanded saved repository exits 0 (${saved})" "$rc" "0"
+      check_exact "$args naming the expanded saved repository is no change (${saved})" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+      check_exact "$args keeps the pin (${saved})" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED=$old_pin"
+      check_exact "$args writes no second repository line (${saved})" "$(image_lines)" "1"
+    done
+    for flag in --disable-engines --enable-engines; do
+      printf '%s\n' "${reg_env[@]}" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1)
+      check_exact "$flag naming the expanded saved repository is not refused (${saved})" "$(grep -c 'Changing the app image' "$work/out.txt")" "0"
+      printf '%s\n' "${reg_env[@]}" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1); rc=$?
+      check_exact "$flag naming another repository over \${REGISTRY} is refused (${saved})" "$rc" "1"
+      check "$flag over \${REGISTRY} names the way to change both (${saved})" "$(cat "$work/out.txt")" "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app"
+    done
+    printf '%s\n' "${reg_env[@]}" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--upgrade naming another repository over \${REGISTRY} exits 0 (${saved})" "$rc" "0"
+    check "the change names the expanded repositories (${saved})" "$(cat "$work/out.txt")" "Image repository: registry.internal:5000/old/app -> registry.internal:5000/new/app"
+    check_exact "and the pin is cleared (${saved})" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED="
+    check_exact "and the export line is replaced, not joined by a second (${saved})" "$(image_lines):$(grep -E '^(export[[:space:]]+)?PIPESHUB_IMAGE=' "$work/.env")" \
+      "1:PIPESHUB_IMAGE=registry.internal:5000/new/app"
+  done
+  # A line inside a quoted value is that value's text, whatever it looks like: a save leaves it, or .env no longer sources.
+  sourced() { env -i bash -c 'set -a; . "$1" || exit 1; printf "%s|%s|%s" "${COMPOSE_PROJECT_NAME:-}" "${PIPESHUB_IMAGE:-}" "$HAND_NOTE"' _ "$work/.env" 2>/dev/null; }
+  for closing in 'export COMPOSE_PROJECT_NAME=inside"' 'COMPOSE_PROJECT_NAME=inside"'; do
+    printf '%s\n' "${exported[@]:0:7}" 'HAND_NOTE="first line' "$closing" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "a reuse over a quoted value ending in '${closing}' exits 0" "$rc" "0"
+    check_exact "and .env still sources, the value intact (${closing})" "$(sourced)" "testproj||first line"$'\n'"${closing%\"}"
+    check_exact "and the project name is written once (${closing})" "$(grep -c '^COMPOSE_PROJECT_NAME=testproj$' "$work/.env")" "1"
+  done
+  printf '%s\n' "${exported[@]:0:7}" "PIPESHUB_IMAGE=registry.internal:5000/old/app" 'HAND_NOTE="first line' 'export PIPESHUB_IMAGE=evil"' >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade changing the repository beside a quoted value ending in 'export PIPESHUB_IMAGE=evil\"' exits 0" "$rc" "0"
+  check_exact "and .env still sources, with the new repository and the value intact" "$(sourced)" "testproj|registry.internal:5000/new/app|first line"$'\nexport PIPESHUB_IMAGE=evil'
+  check_exact "and the real repository line is the one replaced" "$(grep -c '^PIPESHUB_IMAGE=registry.internal:5000/new/app$' "$work/.env"):$(grep -c 'old/app' "$work/.env")" "1:0"
+  check_exact "and the closing line is untouched" "$(grep -cx 'export PIPESHUB_IMAGE=evil"' "$work/.env")" "1"
+  # A saved line whose quoted value runs over several lines is replaced whole, its later lines with it.
+  printf '%s\n' "${exported[@]:0:7}" 'export PIPESHUB_IMAGE="registry.internal:5000/old/app' 'note"' "PIPESHUB_APP_PINNED=$old_pin" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade over a repository line quoted over two lines exits 0" "$rc" "0"
+  check_exact "and .env still sources to the new repository" "$(sourced)" "testproj|registry.internal:5000/new/app|"
+  check_exact "and holds one repository line, none of the old value left" \
+    "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_IMAGE=' "$work/.env"):$(grep -cx 'note"' "$work/.env")" "1:0"
+  printf '%s\n' "${exported[@]:0:5}" "${exported[6]}" 'export COMPOSE_PROFILES="graph-neo4j' 'sandbox"' >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "a reuse over profiles quoted over two lines exits 0" "$rc" "0"
+  check_exact "and .env still sources" "$(env -i bash -c 'set -a; . "$1" && echo ok' _ "$work/.env" 2>/dev/null)" "ok"
+  check_exact "and the profiles are written once, none of the old value left" \
+    "$(grep -cE '^(export[[:space:]]+)?COMPOSE_PROFILES=' "$work/.env"):$(grep -cx 'sandbox"' "$work/.env")" "1:0"
+  # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
+  (
+    for fn in env_file_set env_assignments persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
+    . "$work/pin-fns.sh"
+    image_verify_mode() { echo off; }; warn() { :; }
+    pin_release_image() { printf '%s@sha256:%s' "$2" "$(printf 'd%.0s' {1..64})"; }
+    ENV_FILE="$work/.env"; _APP_IMAGE="registry.internal:5000/new/app:0.6.0-slim"; _SANDBOX_IMAGE=""
+    printf '%s\n' "PIPESHUB_IMAGE=registry.internal:5000/old/app" "PIPESHUB_APP_PINNED=registry.internal:5000/old/app@sha256:$(printf 'a%.0s' {1..64})" >"$ENV_FILE"
+    _REQUESTED_SOURCE_VARS=("PIPESHUB_IMAGE=registry.internal:5000/new/app" PIPESHUB_APP_PINNED=)
+    pin_release_images true false >/dev/null 2>&1
+    persist_requested_image_source
+  )
+  check_exact "a launch that changes the repository saves the new digest" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" \
+    "PIPESHUB_APP_PINNED=registry.internal:5000/new/app:0.6.0-slim@sha256:$(printf 'd%.0s' {1..64})"
+  check_exact "and the new repository with it" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/new/app"
+  # The command printed to start PipesHub, pasted into a shell, hands Compose an overrides path with a space as one file.
+  printf 'services: {}\n' >"$work/my extra.yml"
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "PIPESHUB_COMPOSE_OVERRIDES='my extra.yml'" >"$work/.env"
+  run_logged --upgrade --print-env-only; rc=$?
+  check_exact "--upgrade with an overrides path holding a space exits 0" "$rc" "0"
+  printed="$(grep -E '^ +docker compose .* up -d' "$work/out.txt" | head -1)"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"$DOCKER_LOG"\n' >"$work/bin/docker"
+  (cd "$TMP_ROOT" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/args.log" bash -c "$printed") \
+    && pass "the printed start command runs" || fail "the printed start command runs: $printed"
+  check_exact "it passes the overrides path as one argument" "$(grep -cFx 'my extra.yml' "$work/args.log" 2>/dev/null)" "1"
+)
+
 # --uninstall keeps the PostgreSQL volume unless --delete-postgres is given, also with --yes (checked with a recording docker).
 (
   work="$TMP_ROOT/uninstall-pg"; mkdir -p "$work/bin"
@@ -1159,11 +1453,12 @@ check "PIPESHUB_NO_PULL=yes skips the refresh" "$(should_pull_image false false 
 check "refresh target honours the pinned tag" "$inner" '_APP_IMAGE="${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}"'
 
 # Downstream builds: image repository and extra compose files.
-check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'APP_IMAGE_REPO="${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}"'
+check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"'
+check "and PIPESHUB_IMAGE replaces the default" "$inner" 'APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"'
 check "compose app image follows PIPESHUB_IMAGE" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}'
 check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
 check "image and overrides are saved in .env" "$inner" 'printf '"'"'PIPESHUB_COMPOSE_OVERRIDES=%s\n'"'"' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$ENV_FILE"'
-check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_saved_env_val PIPESHUB_IMAGE)}"'
+check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"'
 check "an extra env file may not repeat an installer key" "$inner" 'which the installer already writes'
 if grep -Eq -- 'docker compose .*-f "\$COMPOSE_FILE"|^ *-f "\$COMPOSE_FILE" \\$' "$INNER_INSTALLER"; then
   fail "every compose call passes the override files too"
@@ -1259,6 +1554,7 @@ fi
 
 echo "== In-tree installer: Compose project name helpers (real functions) =="
 eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+eval "$(extract_fn _unquote "$INNER_INSTALLER")"; eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
 eval "$(extract_fn resolve_project_name "$INNER_INSTALLER")"
 eval "$(extract_fn valid_compose_project_name "$INNER_INSTALLER")"
 eval "$(extract_fn sanitize_compose_project_name "$INNER_INSTALLER")"
@@ -1599,12 +1895,13 @@ echo "== SEC-D-08 / SEC-D-06: an .env from an older installer, reused (--print-e
     printf 'DEPLOY_TYPE=slim\nIMAGE_TAG=0.9.0\nSECRET_KEY=%s\nAPP_PORT=3000\nDATA_STORE=neo4j\nNEO4J_PASSWORD=n\nKV_STORE_TYPE=redis\nMESSAGE_BROKER=redis\nREDIS_PASSWORD=keep\nCOMPOSE_PROFILES=graph-neo4j\nSANDBOX_MODE=\n' \
       "$(head -c 48 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$work/.env"
     [[ "$case" == public ]] && echo "FRONTEND_PUBLIC_URL=https://pipeshub.example.com" >>"$work/.env"
-    # The hardened profile (opted in): an .env from before SEC-D-08 gets the rule a fresh install follows.
+    # The hardened profile (opted in): an .env from before SEC-D-08 published on every interface and keeps doing so (a
+    # public URL may live in the admin settings, not .env); only a fresh install binds 127.0.0.1.
     out="$(cd "$work" && PIPESHUB_HARDENED=true PATH="$nodocker:$PATH" bash ./install.sh --print-env-only </dev/null 2>&1)"
     env_now="$(cat "$work/.env")"
     if [[ "$case" == local ]]; then
-      check "an old .env with no public URL is closed to this machine" "$env_now" "APP_BIND_ADDRESS=127.0.0.1"
-      check "and the installer says how to open it again" "$out" "set APP_BIND_ADDRESS=0.0.0.0"
+      check "an old .env with no public URL keeps every interface, written down" "$env_now" "APP_BIND_ADDRESS=0.0.0.0"
+      check "and the summary says it was kept and how to close it" "$out" "127.0.0.1 keeps it on this machine"
     else
       check "an old .env with a public URL keeps every interface" "$env_now" "APP_BIND_ADDRESS=0.0.0.0"
     fi
@@ -1673,6 +1970,7 @@ echo "== Image signatures: a distribution names its own signer, never a wider on
 echo "== Agent harness switch: on by default, an upgrade keeps a named choice (ADR-OPS-06 as amended 2026-11-20) =="
 (
   eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn _unquote "$INNER_INSTALLER")"; eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
   eval "$(extract_fn agent_harness_switch "$INNER_INSTALLER")"
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
   unset PIPESHUB_AGENT_HARNESS
@@ -1685,6 +1983,10 @@ echo "== Agent harness switch: on by default, an upgrade keeps a named choice (A
   check "an .env that turned it off keeps it off" "$(agent_harness_switch)" "false"
   printf 'AGENT_HARNESS_WORKER_ENABLED=true\n' >"$ENV_FILE"
   check "an .env that turned it on keeps it on" "$(agent_harness_switch)" "true"
+  for q in '"' "'"; do
+    printf 'AGENT_HARNESS_WORKER_ENABLED=%sfalse%s\n' "$q" "$q" >"$ENV_FILE"
+    check_exact "an .env that turned it off as ${q}false${q} keeps it off" "$(agent_harness_switch)" "false"
+  done
   check "PIPESHUB_AGENT_HARNESS=off decides" "$(PIPESHUB_AGENT_HARNESS=off agent_harness_switch)" "false"
   rm -f "$ENV_FILE"
   check "PIPESHUB_AGENT_HARNESS=OFF decides on a fresh install, any case" "$(PIPESHUB_AGENT_HARNESS=OFF agent_harness_switch)" "false"
@@ -1703,8 +2005,8 @@ echo "== Agent harness switch: on by default, an upgrade keeps a named choice (A
 
 echo "== Security profile: unit (ADR-OPS-07, R51-COMPAT) =="
 (
-  for fn in get_existing_val persist_env_var gen_secret weak_secret_reason security_profile_choice sandbox_plan \
-            sync_docker_proxy_app_token secure_secret_key; do
+  for fn in _unquote env_unquoted get_existing_val persist_env_var gen_secret weak_secret_reason security_profile_choice \
+            sandbox_plan sync_docker_proxy_app_token secure_secret_key; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
@@ -1753,6 +2055,135 @@ echo "== Security profile: unit (ADR-OPS-07, R51-COMPAT) =="
   secure_secret_key true >/dev/null
   check "hardened moves the weak key to SECRET_KEY_PREVIOUS" "$SECRET_KEY_PREVIOUS" "your_random_encryption_secret_key"
   [[ "$SECRET_KEY" =~ ^[a-f0-9]{64}$ ]] && pass "and generates a random key" || fail "and generates a random key"
+
+  # An upgrade on the compatibility profile offers the hardened one; only a person at a terminal is asked.
+  eval "$(extract_fn offer_hardened_profile "$INNER_INSTALLER")"
+  BOLD="" RESET=""
+  FLAG_YES=false PIPESHUB_HARDENED_REQUESTED=""
+  offer_hardened_profile </dev/null >/dev/null && r=switch || r=keep
+  check_exact "a run nobody can answer keeps the profile" "$r" "keep"
+  FLAG_YES=true
+  offer_hardened_profile </dev/null >/dev/null && r=switch || r=keep
+  check_exact "--yes keeps the profile" "$r" "keep"
+  check "the upgrade asks only on the compatibility profile" "$(grep -c '\$FLAG_UPGRADE && \[\[ "\$_profile" == false \]\] && offer_hardened_profile; then _profile=true; fi' "$INNER_INSTALLER")" "1"
+  if command -v script >/dev/null 2>&1; then
+    offer="$TMP_ROOT/offer.sh"
+    {
+      extract_fn offer_hardened_profile "$INNER_INSTALLER"
+      printf 'info() { :; }\nBOLD="" RESET="" FLAG_YES=false PIPESHUB_HARDENED_REQUESTED="${REQ:-}"\n'
+      printf 'if offer_hardened_profile; then echo SWITCH; else echo KEEP; fi\n'
+    } >"$offer"
+    check "Enter at the prompt switches (default yes)" "$(printf '\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "SWITCH"
+    check "y switches" "$(printf 'y\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "SWITCH"
+    check "n keeps the profile" "$(printf 'n\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "KEEP"
+    check "PIPESHUB_HARDENED=false given to the installer is not asked again" \
+      "$(printf '\n' | REQ=false script -qec "bash '$offer'" /dev/null 2>&1)" "KEEP"
+  fi
+  check "a hardened upgrade refuses a MongoDB user without its password before starting it" \
+    "$(grep -c '! mongo_auth_enforced "${PIPESHUB_HARDENED:-false}" || die "MongoDB already has a user' "$INNER_INSTALLER")" "1"
+  check "and an unreadable count is never read as a user" "$(grep -c 'if \[\[ ! "\$count" =~ \^\[0-9\]+\$ \]\]; then' "$INNER_INSTALLER")" "2"
+)
+
+# Compose and a sourced .env read X="" and X='' as empty and X="v" as v; the installer's decisions must read them alike.
+echo "== .env values with quotes are read as Compose reads them (unit) =="
+(
+  for fn in _unquote env_unquoted get_existing_val persist_env_var gen_secret security_profile_choice \
+            sync_docker_proxy_app_token heal_regenerable_credentials; do
+    eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
+  done
+  eval "$(sed -n '/^REGENERABLE_CREDENTIALS=(/,/^)/p' "$INNER_INSTALLER")"
+  die() { printf 'x %s\n' "$*" >&2; exit 1; }
+  info() { :; }; warn() { :; }
+  ENV_FILE="$TMP_ROOT/quotes.env"; PIPESHUB_HARDENED_REQUESTED=""
+  for q in '"' "'"; do
+    printf 'PIPESHUB_HARDENED=%strue%s\n' "$q" "$q" >"$ENV_FILE"
+    check_exact "PIPESHUB_HARDENED=${q}true${q} is hardened" "$(security_profile_choice true)" "true"
+    printf 'PIPESHUB_HARDENED=%sfalse%s\nAPP_BIND_ADDRESS=127.0.0.1\n' "$q" "$q" >"$ENV_FILE"
+    check_exact "PIPESHUB_HARDENED=${q}false${q} keeps compatibility" "$(security_profile_choice true)" "false"
+    printf 'DATA_STORE=neo4j\nAPP_BIND_ADDRESS=%s%s\nSANDBOX_BROKER_COMPONENT_KEY=%s%s\n' "$q" "$q" "$q" "$q" >"$ENV_FILE"
+    check_exact "an empty ${q}${q} bind address or key is no hardened mark" "$(security_profile_choice true)" "false"
+    printf 'DOCKER_PROXY_TOKEN=%s%s\n' "$q" "$q" >"$ENV_FILE"
+    sync_docker_proxy_app_token docker >/dev/null
+    [[ "$(get_existing_val DOCKER_PROXY_TOKEN "")" =~ ^[a-f0-9]{64}$ ]] && pass "DOCKER_PROXY_TOKEN=${q}${q} is missing: docker mode generates it" \
+      || fail "DOCKER_PROXY_TOKEN=${q}${q} is missing: docker mode generates it"
+    printf 'DOCKER_PROXY_TOKEN=%stok%s\n' "$q" "$q" >"$ENV_FILE"
+    sync_docker_proxy_app_token docker >/dev/null
+    check_exact "a quoted DOCKER_PROXY_TOKEN is kept" "$(cat "$ENV_FILE")" "DOCKER_PROXY_TOKEN=${q}tok${q}"
+    printf 'REDIS_PASSWORD=%s%s\nQDRANT_API_KEY=%skeep q%s\n' "$q" "$q" "$q" "$q" >"$ENV_FILE"
+    ( heal_regenerable_credentials >/dev/null )
+    [[ "$(get_existing_val REDIS_PASSWORD "")" =~ ^[a-f0-9]{32}$ ]] && pass "REDIS_PASSWORD=${q}${q} is healed" \
+      || fail "REDIS_PASSWORD=${q}${q} is healed"
+    check_exact "a quoted QDRANT_API_KEY is kept as written" "$(get_existing_val QDRANT_API_KEY "")" "${q}keep q${q}"
+  done
+)
+
+echo "== --reconfigure reads .env values with quotes as Compose reads them (--print-env-only) =="
+(
+  export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
+  work="$TMP_ROOT/reconfigure-quotes"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  # No Docker: every volume is absent unless SHIM_VOLUMES=1.
+  nodocker="$work/nodocker"; mkdir -p "$nodocker"
+  printf '#!/bin/sh\n[ "$1" = volume ] && [ "${SHIM_VOLUMES:-0}" != 1 ] && exit 1\nexit 0\n' >"$nodocker/docker"
+  chmod +x "$nodocker/docker"
+  reconfigure() { (cd "$work" && env "$@" PATH="$nodocker:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1); }
+  # The value as Compose and the installer's own `. .env` read it.
+  reads() { (set -a; . "$work/.env" >/dev/null 2>&1; printf '%s' "${!1-}"); }
+  for q in '"' "'"; do
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "COMPOSE_PROFILES=graph-neo4j" "PIPESHUB_HARDENED=${q}true${q}" "MONGO_PASSWORD=${q}${q}" \
+      "APP_BIND_ADDRESS=${q}${q}" "REDIS_PASSWORD=${q}keep r${q}" "QDRANT_API_KEY=${q}${q}" \
+      "SANDBOX_MODE=${q}docker${q}" "DOCKER_PROXY_TOKEN=${q}${q}" >"$work/.env"
+    out="$(reconfigure)"; rc=$?
+    check_exact "--reconfigure with ${q}-quoted values exits 0" "$rc" "0"
+    check_exact "PIPESHUB_HARDENED=${q}true${q} stays hardened" "$(reads PIPESHUB_HARDENED)" "true"
+    [[ "$(reads MONGO_PASSWORD)" =~ ^[0-9a-f]{32}$ ]] && pass "MONGO_PASSWORD=${q}${q} gets a fresh 32-hex secret" \
+      || fail "MONGO_PASSWORD=${q}${q} gets a fresh 32-hex secret"
+    [[ "$(reads QDRANT_API_KEY)" =~ ^[0-9a-f]{40}$ ]] && pass "QDRANT_API_KEY=${q}${q} gets a fresh secret" \
+      || fail "QDRANT_API_KEY=${q}${q} gets a fresh secret"
+    check_exact "APP_BIND_ADDRESS=${q}${q} falls back as absent (hardened, no public URL)" "$(reads APP_BIND_ADDRESS)" "127.0.0.1"
+    check_exact "a quoted REDIS_PASSWORD keeps its value" "$(reads REDIS_PASSWORD)" "keep r"
+    check_exact "SANDBOX_MODE=${q}docker${q} is docker" "$(reads SANDBOX_MODE)" "docker"
+    [[ "$(reads DOCKER_PROXY_TOKEN)" =~ ^[0-9a-f]{64}$ ]] && pass "DOCKER_PROXY_TOKEN=${q}${q} gets a fresh token in docker mode" \
+      || fail "DOCKER_PROXY_TOKEN=${q}${q} gets a fresh token in docker mode"
+    # On an existing MongoDB volume an empty password is left to ensure_mongo_root_user, which adds the root user.
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "COMPOSE_PROFILES=graph-neo4j" "MONGO_PASSWORD=${q}${q}" "PIPESHUB_HARDENED=false" >"$work/.env"
+    reconfigure SHIM_VOLUMES=1 >/dev/null
+    check_exact "MONGO_PASSWORD=${q}${q} on an existing volume stays empty for its root user" "$(grep '^MONGO_PASSWORD=' "$work/.env")" "MONGO_PASSWORD="
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "COMPOSE_PROFILES=graph-neo4j" "APP_PORT=${q}3210${q}" "COMPOSE_PROJECT_NAME=${q}pxh-quoted${q}" >"$work/.env"
+    out="$(reconfigure)"; rc=$?
+    check_exact "a quoted APP_PORT and project name are accepted (exit 0)" "$rc" "0"
+    check_exact "the quoted project name is the project" "$(reads COMPOSE_PROJECT_NAME)" "pxh-quoted"
+    # A value read without its quotes goes back in a form `. .env` and Compose read the same: here a space in it.
+    printf 'services: {}\n' >"$work/my extra.yml"
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "APP_MEMORY_LIMIT=${q}12 G${q}" \
+      "PIPESHUB_COMPOSE_OVERRIDES=${q}my extra.yml${q}" >"$work/.env"
+    out="$(reconfigure)"; rc=$?
+    check_exact "--reconfigure with ${q}-quoted values that hold a space exits 0" "$rc" "0"
+    (set -e; . "$work/.env") >/dev/null 2>&1 && pass "the rewritten .env sources cleanly (${q})" || fail "the rewritten .env sources cleanly (${q})"
+    check_exact "APP_MEMORY_LIMIT reads back the same (${q})" "$(reads APP_MEMORY_LIMIT)" "12 G"
+    check_exact "PIPESHUB_COMPOSE_OVERRIDES reads back the same (${q})" "$(reads PIPESHUB_COMPOSE_OVERRIDES)" "my extra.yml"
+    # A leading space is part of the value (the file is found with it), so it is written back, not trimmed.
+    printf 'services: {}\n' >"$work/ extra.yml"
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "PIPESHUB_COMPOSE_OVERRIDES=${q} extra.yml${q}" >"$work/.env"
+    out="$(reconfigure)"; rc=$?
+    check_exact "--reconfigure with a ${q}-quoted leading space exits 0" "$rc" "0"
+    check_exact "the leading space reads back exactly (${q})" "$(reads PIPESHUB_COMPOSE_OVERRIDES)" " extra.yml"
+    # SECRET_KEY_PREVIOUS=${q}${q} is no rotation under way: a hardened install moves the weak key there and makes a new one.
+    for mode in --reconfigure --upgrade; do
+      printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=your_random_encryption_secret_key" "SECRET_KEY_PREVIOUS=${q}${q}" \
+        "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "PIPESHUB_HARDENED=true" >"$work/.env"
+      out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh $mode --yes --print-env-only </dev/null 2>&1)"; rc=$?
+      check_exact "SECRET_KEY_PREVIOUS=${q}${q} with a weak key rotates on $mode (exit 0)" "$rc" "0"
+      check_exact "the weak key becomes SECRET_KEY_PREVIOUS ($mode, ${q})" "$(reads SECRET_KEY_PREVIOUS)" "your_random_encryption_secret_key"
+      [[ "$(reads SECRET_KEY)" =~ ^[0-9a-f]{64}$ ]] && pass "and SECRET_KEY is new ($mode, ${q})" || fail "and SECRET_KEY is new ($mode, ${q})"
+    done
+  done
 )
 
 echo "== Security profile: an upstream .env upgraded, opted in, a fresh install (--print-env-only, R51-COMPAT) =="
@@ -1831,9 +2262,151 @@ print(a["ports"][0]["host_ip"], a["environment"]["PIPESHUB_HARDENED"], a["enviro
     && pass "and nothing else" || fail "and nothing else ($changed)"
   check "hardened" "$(val PIPESHUB_HARDENED)" "true"
   check "the weak key is retired to SECRET_KEY_PREVIOUS" "$(val SECRET_KEY_PREVIOUS)" "your_random_encryption_secret_key"
-  check "the app port binds this machine" "$(val APP_BIND_ADDRESS)" "127.0.0.1"
+  check "the app port stays on every interface, as it was, now written down" "$(val APP_BIND_ADDRESS)" "0.0.0.0"
+  check "and the summary says it was kept" "$out" "kept as before the hardened profile (APP_BIND_ADDRESS=0.0.0.0"
   check "the broker's profile starts for the move" "$(val COMPOSE_PROFILES)" "graph-neo4j,sandbox,sandbox-broker"
   check "code execution moves to the broker once it is healthy" "$out" "moving to the sandbox broker"
+  cp "$work/env.compat" "$work/.env"
+  out="$(cd "$work" && PIPESHUB_HARDENED=true PIPESHUB_BIND_ADDRESS=127.0.0.1 PATH="$nodocker:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)"
+  check "PIPESHUB_BIND_ADDRESS still decides the bind when switching" "$(val APP_BIND_ADDRESS)" "127.0.0.1"
+  if [[ "$out" == *"kept as before the hardened profile"* ]]; then fail "and nothing is said to be kept"; else pass "and nothing is said to be kept"; fi
+
+  # MongoDB's volume holds the root user but .env has no MONGO_PASSWORD: the hardened MongoDB could not start. The switch
+  # stops before it writes .env or stops anything. The stub logs every docker call. RUNNING is what `docker ps -q` lists
+  # (running containers), ALL what `docker ps -aq` lists; COUNT is what mongosh answers (unset: mongosh fails).
+  mongobin="$work/mongobin"; mkdir -p "$mongobin"
+  cat >"$mongobin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$DOCKER_LOG"
+case "$1 $2" in
+  "volume inspect") [[ "$3" == *_mongodb_data && -z "${NOVOL:-}" ]] && exit 0; exit 1 ;;
+  "ps -q") [[ "$*" == *service=mongodb* ]] && printf '%s' "${RUNNING:-}"; exit 0 ;;
+  "ps -aq") [[ "$*" == *service=mongodb* ]] && printf '%s' "${ALL:-}"; exit 0 ;;
+  "inspect --format") printf 'PATH=/usr/bin\nMONGO_INITDB_ROOT_PASSWORD=%s\n' "${ROOTPW:-}"; exit 0 ;;
+esac
+[[ "$1" == compose && "$*" == *"--images mongodb"* ]] && { echo mongo:8; exit 0; }
+if [[ "$1" == exec && "$*" == *mongosh* ]]; then
+  [[ "$*" == *ping* ]] && exit 0
+  [[ -n "${COUNT+set}" ]] || exit 1
+  # Compose strips .env's quotes, so a quoted name (MONGO_USERNAME="admin") is a user no volume holds.
+  [[ "$*" == *'PXH_MONGO_USER="'* ]] && { echo 0; exit 0; }
+  echo "$COUNT"; exit 0
+fi
+exit 0
+STUB
+  chmod +x "$mongobin/docker"
+  cp "$work/env.compat" "$work/.env"; sed -i 's/^MONGO_PASSWORD=.*/MONGO_PASSWORD=/' "$work/.env"; cp "$work/.env" "$work/env.nomongo"
+  export DOCKER_LOG="$work/docker.log"
+  switch() { : >"$DOCKER_LOG"; rc=0; out="$(cd "$work" && PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade "$@" --print-env-only </dev/null 2>&1)" || rc=$?; }
+  launched() { grep -E '(^| )(stop|down|rm|run|up|start)( |$)' "$DOCKER_LOG" | tr '\n' ';'; }
+
+  export RUNNING=$'mongo-1\n' ALL=$'mongo-1\n' COUNT=1; switch
+  check "a MongoDB user without MONGO_PASSWORD stops the switch" "$rc:$out" "MongoDB already has a user 'admin' but MONGO_PASSWORD"
+  check "and says nothing was changed" "$out" "Nothing was changed"
+  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was ($(diff "$work/env.nomongo" "$work/.env" | tr '\n' ' '))"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+  [[ "$rc" -ne 0 ]] && pass "and it exits non-zero" || fail "and it exits non-zero"
+
+  # A new --version is saved only once the switch goes ahead: refused here, a later plain --upgrade must not pull it.
+  switch --version 9.9.9
+  check "--upgrade --version: a MongoDB user without MONGO_PASSWORD stops the switch" "$rc:$out" "MongoDB already has a user 'admin'"
+  cmp -s "$work/env.nomongo" "$work/.env" && pass "and .env is byte-identical, the new tag unsaved" \
+    || fail "and .env is byte-identical, the new tag unsaved ($(diff "$work/env.nomongo" "$work/.env" | tr '\n' ' '))"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+
+  # A quoted MONGO_USERNAME is the user Compose starts MongoDB with, unquoted: the preflight asks for that user.
+  sed -i 's/^MONGO_USERNAME=.*/MONGO_USERNAME="admin"/' "$work/.env"; cp "$work/.env" "$work/env.quoted"; switch
+  check "a quoted MONGO_USERNAME whose user exists stops the switch" "$rc:$out" "MongoDB already has a user 'admin' but"
+  cmp -s "$work/env.quoted" "$work/.env" && pass "and .env is as it was" || fail "and .env is as it was"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+  cp "$work/env.nomongo" "$work/.env"
+
+  # A read that fails is not "a user exists": no password advice (it would keep the root user from ever being added).
+  unset COUNT; switch
+  check "an unreadable MongoDB volume stops the switch" "$rc:$out" "Could not read the MongoDB volume"
+  [[ "$out" != *"Set that user's password"* && "$out" != *"as MONGO_PASSWORD"* ]] && pass "and gives no password advice" \
+    || fail "and gives no password advice"
+  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+  [[ "$rc" -ne 0 ]] && pass "and it exits non-zero" || fail "and it exits non-zero"
+
+  # The newest container is stopped while an older one runs: the running one answers, and no probe opens the volume it holds.
+  export RUNNING=$'mongo-old\n' ALL=$'mongo-new\nmongo-old\n' COUNT=1; switch
+  check "the running MongoDB is the one asked" "$(grep mongosh "$DOCKER_LOG")" "exec -e PXH_MONGO_USER=admin mongo-old mongosh"
+  [[ "$(grep -c 'mongo-new' "$DOCKER_LOG")" == 0 ]] && pass "not the stopped newer one" || fail "not the stopped newer one"
+  check_exact "and no probe was started" "$(launched)" ""
+
+  # A MongoDB still running from a start that had MONGO_PASSWORD refuses the anonymous count, and has its root user: the
+  # operator is told to set the password, not to retry. The password is tested, never printed.
+  export RUNNING=$'mongo-1\n' ALL=$'mongo-1\n' ROOTPW=s3cret-root-pw; unset COUNT; switch
+  check "a running MongoDB with a root password is a user, not unreadable" "$rc:$out" "MongoDB already has a user 'admin'"
+  [[ "$out" != *"s3cret-root-pw"* ]] && pass "and its password is not printed" || fail "and its password is not printed"
+  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was"
+  export ROOTPW=""
+
+  # --print-env-only starts no container: with none running, the check waits for the launch and says so.
+  export RUNNING="" ALL=$'mongo-1\n' COUNT=2; switch
+  check "print-only, nothing running: it switches (exit 0)" "$rc" "0"
+  check_exact "and starts no container" "$(launched)" ""
+  check "and says the check runs at launch" "$out" "checked when PipesHub is launched"
+  # A plain `docker compose up` would skip that check, and the hardened MongoDB would refuse to start.
+  check "and starts it with install.sh, which runs the check" "$out" "&& ./install.sh --upgrade"
+  check "saying why" "$out" "which docker compose up does not"
+  [[ "$out" != *" up -d"* ]] && pass "not with a plain docker compose up" || fail "not with a plain docker compose up"
+  check "hardened then" "$(val PIPESHUB_HARDENED)" "true"
+  cp "$work/env.nomongo" "$work/.env"
+
+  # A running MongoDB without a user answers none, and the switch goes ahead: its root user is still to be added, which
+  # only install.sh does, so that is what print-only tells the operator to run.
+  export RUNNING=$'mongo-1\n' ALL=$'mongo-1\n' COUNT=0; switch
+  check "print-only, a running MongoDB with no user: it switches (exit 0)" "$rc" "0"
+  check_exact "and starts no container" "$(launched)" ""
+  check "and starts it with install.sh, which adds the root user" "$out" "&& ./install.sh --upgrade"
+  [[ "$out" != *" up -d"* ]] && pass "not with a plain docker compose up" || fail "not with a plain docker compose up"
+  # The printed directory is quoted for the shell, so a path with a space can be pasted as it is.
+  cp "$work/env.nomongo" "$work/.env"; spaced="$TMP_ROOT/pipeshub dir"; ln -s "$work" "$spaced"
+  export RUNNING=""; : >"$DOCKER_LOG"; rc=0
+  out="$(cd "$spaced" && PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  check "a directory with a space is printed quoted for the shell" "$rc:$out" "0:"
+  check "as cd $(printf '%q' "$spaced")" "$out" "cd $(printf '%q' "$spaced") && ./install.sh --upgrade"
+  rm -f "$spaced"
+  cp "$work/env.nomongo" "$work/.env"
+
+  # No MongoDB volume yet: a fresh data directory creates its root user from MONGO_PASSWORD, so print-only writes one
+  # into .env (32 hex characters, as the wizard does, never shown) and prints the usual compose command.
+  export NOVOL=1 RUNNING=""; switch
+  check "print-only, no MongoDB volume: it switches (exit 0)" "$rc" "0"
+  [[ "$(val MONGO_PASSWORD)" =~ ^[a-f0-9]{32}$ ]] && pass "and writes a MONGO_PASSWORD for the new volume" \
+    || fail "and writes a MONGO_PASSWORD for the new volume"
+  [[ "$out" != *"$(val MONGO_PASSWORD)"* ]] && pass "without printing it" || fail "without printing it"
+  check "and prints the compose command" "$out" " up -d"
+  [[ "$out" != *"&& ./install.sh --upgrade"* ]] && pass "not install.sh" || fail "not install.sh"
+  check_exact "and starts no container" "$(launched)" ""
+  unset NOVOL; cp "$work/env.nomongo" "$work/.env"
+
+  # STORE_AUTH_CHECK=warn starts MongoDB without a password: nothing is pending, so the compose command stays.
+  printf 'STORE_AUTH_CHECK="warn"\n' >>"$work/.env"
+  export RUNNING=$'mongo-1\n' COUNT=0; switch
+  check "print-only with STORE_AUTH_CHECK=warn prints the compose command" "$rc:$out" "0:"
+  check "as docker compose up" "$out" " up -d"
+  [[ "$out" != *"&& ./install.sh --upgrade"* ]] && pass "not install.sh" || fail "not install.sh"
+  check_exact "and writes no MONGO_PASSWORD" "$(val MONGO_PASSWORD)" ""
+  cp "$work/env.nomongo" "$work/.env"
+
+  # STORE_AUTH_CHECK=warn starts the hardened MongoDB without authentication (the compose entrypoint), so the switch warns
+  # and goes on, as the app and the container do.
+  printf 'STORE_AUTH_CHECK=warn\n' >>"$work/.env"; cp "$work/.env" "$work/env.warn"
+  export RUNNING=$'mongo-1\n' COUNT=1; switch
+  check "STORE_AUTH_CHECK=warn: a user without MONGO_PASSWORD does not stop the switch (exit 0)" "$rc" "0"
+  check "and says it starts without authentication" "$out" "STORE_AUTH_CHECK=warn starts it without"
+  check "hardened then" "$(val PIPESHUB_HARDENED)" "true"
+  cp "$work/env.warn" "$work/.env"; unset COUNT; switch
+  check "STORE_AUTH_CHECK=warn: an unreadable volume does not stop it either (exit 0)" "$rc" "0"
+  cp "$work/env.nomongo" "$work/.env"
+  export RUNNING=$'mongo-1\n' COUNT=1
+  rc=0; out="$(cd "$work" && PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  check "the compatibility profile is not stopped by it (exit 0)" "$rc" "0"
+  unset DOCKER_LOG RUNNING ALL COUNT
 
   # An .env this branch's installer wrote before the switch: it ran hardened, and keeps doing so.
   { upstream_env | grep -v '^SECRET_KEY='; echo "SECRET_KEY=$(rnd 32)"; echo "SANDBOX_MODE=broker"
@@ -1981,8 +2554,9 @@ STUB
 
 echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root user (mocked docker) =="
 (
-  for fn in get_existing_val persist_env_var gen_secret volume_exists mongo_container_ids mongo_probe_name \
-            stop_mongo_probe start_mongo_probe ensure_mongo_root_user; do
+  for fn in get_existing_val _unquote env_unquoted persist_env_var gen_secret generate_mongo_password volume_exists mongo_container_ids \
+            mongo_probe_name stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced \
+            mongo_root_user_state ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
@@ -1993,7 +2567,7 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   docker() {
     printf '%s\n' "$*" >>"$calls"
     case "$*" in
-      "volume inspect pxh-r51_mongodb_data") return 0 ;;
+      "volume inspect pxh-r51_mongodb_data") [[ -z "${NOVOL:-}" ]]; return ;;
       ps*) return 0 ;;
       *"config --images mongodb") echo mongo:8.0.17 ;;
       *countDocuments*) echo "$MOCK_USERS" ;;
@@ -2017,6 +2591,72 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   check "a volume that already has the user is left without authentication" "$(cat "$ENV_FILE")" "MONGO_PASSWORD="
   [[ "$(grep -c createUser "$calls")" == 0 ]] && pass "and no user is created" || fail "and no user is created"
   check "and the operator is told" "$out" "keeps running without"
+
+  : >"$calls"; printf 'MONGO_PASSWORD=\nSTORE_AUTH_CHECK=warn\n' >"$ENV_FILE"; MOCK_USERS=1
+  out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+  check "hardened with STORE_AUTH_CHECK=warn: an existing user is warned about, not refused (rc 0)" "$rc:$out" "0:"
+  check "and the operator is told" "$out" "keeps running without"
+  printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"
+  out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+  check "hardened without it: refused" "$rc:$out" "1:"; check "with the password advice" "$out" "x MongoDB already has a user"
+  MOCK_USERS=""; out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+  check "an unreadable count stops a hardened launch" "$rc:$out" "1:"; check "as unreadable, with no password advice" "$out" "x Could not read the users"
+
+  # Nothing running and a launch (not --print-env-only): a throwaway mongod reads the volume.
+  : >"$calls"; printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MOCK_USERS=0; FLAG_PRINT_ENV_ONLY=false
+  check_exact "a launch reads the volume through a probe: no user" "$(mongo_root_user_state)" "none"
+  check "with a throwaway mongod" "$(cat "$calls")" "run -d --name pxh-r51-mongodb-rs-migrate"
+  MOCK_USERS=3; check_exact "a user" "$(mongo_root_user_state)" "user"
+  : >"$calls"; FLAG_PRINT_ENV_ONLY=true
+  check_exact "--print-env-only does not start one" "$(mongo_root_user_state)" "unchecked"
+  [[ "$(grep -c '^run ' "$calls")" == 0 ]] && pass "no container started" || fail "no container started"
+
+  # Compose reads .env's quotes away, so a quoted empty password (or STORE_AUTH_CHECK) is read as Compose reads it.
+  for empty in '""' "''"; do
+    FLAG_PRINT_ENV_ONLY=false; MOCK_USERS=0
+    : >"$calls"; printf 'MONGO_PASSWORD=%s\n' "$empty" >"$ENV_FILE"
+    check_exact "MONGO_PASSWORD=${empty} is no password to the preflight" "$(mongo_root_user_state)" "none"
+    check "and it reads the volume" "$(cat "$calls")" "countDocuments"
+    : >"$calls"; out="$(ensure_mongo_root_user 2>&1)"
+    [[ "$(grep '^MONGO_PASSWORD=' "$ENV_FILE" | cut -d= -f2)" =~ ^[a-f0-9]{48}$ ]] \
+      && pass "MONGO_PASSWORD=${empty}: the launch generates one, as for an absent password" \
+      || fail "MONGO_PASSWORD=${empty}: the launch generates one, as for an absent password"
+    check "and creates the root user" "$(cat "$calls")" "createUser"
+    printf 'MONGO_PASSWORD=%s\n' "$empty" >"$ENV_FILE"; MOCK_USERS=1
+    check_exact "MONGO_PASSWORD=${empty} with a user: the preflight sees the user" "$(mongo_root_user_state)" "user"
+    out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+    check "and a hardened launch refuses it, as for an absent password" "$rc:$out" "1:"
+    for q in '"warn"' "'warn'"; do
+      printf 'MONGO_PASSWORD=%s\nSTORE_AUTH_CHECK=%s\n' "$empty" "$q" >"$ENV_FILE"
+      if mongo_auth_enforced true; then fail "STORE_AUTH_CHECK=${q} is warn"; else pass "STORE_AUTH_CHECK=${q} is warn"; fi
+      out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+      check "and with it a hardened launch warns instead (rc 0)" "$rc:$out" "0:"
+    done
+  done
+  printf 'STORE_AUTH_CHECK="enforce"\n' >"$ENV_FILE"
+  mongo_auth_enforced true && pass "a quoted enforce still enforces" || fail "a quoted enforce still enforces"
+
+  # No volume yet, on the hardened profile: MongoDB's first start creates its root user from MONGO_PASSWORD, so the
+  # launch writes one (32 hex characters, never printed) before it starts MongoDB; with warn, or on the compatibility
+  # profile, MongoDB starts without one, as before.
+  export NOVOL=1
+  : >"$calls"; printf 'MONGO_PASSWORD=\nOTHER=1\n' >"$ENV_FILE"; MONGO_PASSWORD=""
+  out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1; echo "PW=$MONGO_PASSWORD")"; rc=$?
+  written="$(grep '^MONGO_PASSWORD=' "$ENV_FILE" | cut -d= -f2)"
+  [[ "$written" =~ ^[a-f0-9]{32}$ ]] && pass "no volume, hardened: the launch writes a MONGO_PASSWORD" \
+    || fail "no volume, hardened: the launch writes a MONGO_PASSWORD"
+  check "and Compose gets it from the shell" "$out" "PW=$written"
+  [[ "$(sed "s/PW=$written//" <<<"$out")" != *"$written"* ]] && pass "without printing it" || fail "without printing it"
+  [[ "$(grep -c '^run ' "$calls")" == 0 ]] && pass "and opens no volume" || fail "and opens no volume"
+  for setting in 'STORE_AUTH_CHECK=warn' "STORE_AUTH_CHECK='warn'"; do
+    printf 'MONGO_PASSWORD=\n%s\n' "$setting" >"$ENV_FILE"; MONGO_PASSWORD=""
+    PIPESHUB_HARDENED=true ensure_mongo_root_user >/dev/null 2>&1
+    check_exact "no volume, ${setting}: no password is written" "$(grep '^MONGO_PASSWORD=' "$ENV_FILE")" "MONGO_PASSWORD="
+  done
+  printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MONGO_PASSWORD=""
+  PIPESHUB_HARDENED=false ensure_mongo_root_user >/dev/null 2>&1
+  check_exact "no volume, compatibility profile: no password is written" "$(grep '^MONGO_PASSWORD=' "$ENV_FILE")" "MONGO_PASSWORD="
+  unset NOVOL
 
   : >"$calls"; printf 'MONGO_PASSWORD=set\n' >"$ENV_FILE"
   ensure_mongo_root_user >/dev/null 2>&1

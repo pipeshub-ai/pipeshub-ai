@@ -30,7 +30,7 @@ flowchart LR
 
   | Error | Means | What the caller does |
   | --- | --- | --- |
-  | `DoclingNotServing` | Docling never received the file: refused or timed-out connection, open circuit, load shed before any attempt reached it (`_docling_never_saw_it`) | Fallback parser first; if that fails too, the record is handed back every `HANDBACK_DELAY_S` (60 s) without counting an attempt (`RequeueWithoutAttempt`), logged at INFO |
+  | `DoclingNotServing` | Docling never received the file: refused or timed-out connection, open circuit, load shed before any attempt reached it (`_docling_never_saw_it`) | Fallback parser first; if that fails too, the record handler hands it back (`DependencyUnavailableRequeue`, the same class as an unavailable parsing service: `dependency_outage`) without counting an attempt, from 60 s growing to 1 h, bounded by `RATE_LIMIT_MAX_WAIT_S` since the outage began |
   | `DoclingUnavailableError` | Docling was not serving but may have seen the file: a 5xx other than 501, a 429 without `Retry-After`, a 401/403, a connection dropped mid-answer (`_docling_unavailable`) | Fallback parser; if that fails too, an ordinary counted retry (it is an `IndexingError`) |
   | `DoclingParseError` | Docling had no document for this file: its `errorCode`, bad input, or an API mismatch | Read the PDF another way; `mark_error` sets `bad_request` for the file's fault, `misconfigured` for ours |
 

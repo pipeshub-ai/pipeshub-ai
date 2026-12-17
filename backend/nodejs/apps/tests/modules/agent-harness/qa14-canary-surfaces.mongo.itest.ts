@@ -432,9 +432,11 @@ describe('QA-14 canary scan of the Node surfaces (QA14-N2..N4)', function () {
     // The approvals queue left this tree with WP-130: the owner's waiting timeline is where the held call shows.
     expect(text('timeline (owner, waiting)'), 'the owner sees the held call').to.include('ix.approve.t1.0').and.include(PRIVATE);
     expect(text('validation refusal'), 'a pasted secret is masked in the refusal').to.include(VECTOR_MASK);
-    for (const name of ['SSE stream (owner)', 'SSE stream (participant)', 'activity snapshot (owner)', 'follow-ups (owner)', 'timeline (owner, done)']) {
+    for (const name of ['SSE stream (owner)', 'activity snapshot (owner)', 'follow-ups (owner)', 'timeline (owner, done)']) {
       expect(text(name), name).to.include(PRIVATE);
     }
+    // A participant's stream names no title: their view of it can differ from the owner's, and their page has it.
+    expect(text('SSE stream (participant)'), 'the participant watched to the end').to.include('RUN_FINISHED');
     expect(text('SSE stream (owner)'), 'the owner sees what they pasted').to.include(PASTED);
     expect(text('exported spans')).to.include('pipeshub.run.admit');
     expect(text('metrics')).to.include('pipeshub_agent_chat_turns_total');

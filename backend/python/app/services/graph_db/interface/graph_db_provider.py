@@ -873,8 +873,8 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def _fetch_existing_file_names_in_parent(self, kb_id: str, parent_folder_id: str | None, transaction: str | None=None, *, raise_on_error: bool=False) -> set[tuple[str, str]]:
-        """Return (name_lower, mime_type_str) tuples for all non-deleted file"""
+    async def _fetch_existing_file_names_in_parent(self, kb_id: str, parent_folder_id: str | None, transaction: str | None=None, *, raise_on_error: bool=False) -> set[tuple[str, str, str]]:
+        """Return (name_lower, mime_type_str, extension_lower) tuples for all non-deleted file"""
         pass
 
     @abstractmethod
@@ -3696,10 +3696,18 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def compare_and_set_record_fields(
-        self, record_ids: list[str], content_rev: str, fields: dict[str, Any]
+        self,
+        record_ids: list[str],
+        content_rev: str,
+        fields: dict[str, Any],
+        *,
+        if_searchable: dict[str, Any] | None = None,
     ) -> list[str]:
         """Write ``fields`` on each record whose ``contentRev`` equals ``content_rev``, in one statement.
 
+        ``if_searchable`` is written in the same statement, but only on a record whose
+        ``indexingStatus`` is COMPLETED: an enrichment outcome's ``reason`` must not replace
+        the reason a record could not be indexed.
         Returns the ids updated; a record that moved to another revision is left alone.
         Raises on infrastructure errors.
         """
@@ -5614,6 +5622,7 @@ class IGraphDBProvider(ABC):
         reason: str | None = None,
         *,
         entities_owed: bool = False,
+        promoted_ids: list[str] | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -5632,6 +5641,8 @@ class IGraphDBProvider(ABC):
             virtual_record_id (Optional[str]): Optional virtual record ID to set
             transaction (Optional[str]): Optional transaction ID
             reason (Optional[str]): Optional failure/status reason to set on duplicates
+            promoted_ids (Optional[list[str]]): When given, the ids of the duplicates this call
+                updated are appended to it (the reference record is never among them)
 
         When at least one duplicate is promoted to COMPLETED or EMPTY, the
         reference record is marked ``duplicateReconcilePending`` in the same

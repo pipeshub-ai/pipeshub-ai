@@ -43,6 +43,11 @@ import {
 } from '../constants/constants';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import {
+  embeddingServerKey,
+  secretKeyConfigured,
+  secretKeyRing,
+} from '../../../libs/encryptor/secret-key-ring';
+import {
   COLLECTION_NEEDS_CONSENT,
   RENAMED_SIGN_IN_METHODS,
 } from '../../../edition';
@@ -137,7 +142,7 @@ import {
   canSearch,
 } from '../types/web-search.types';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
-import { localStorageReplicaProblem } from '../../storage/utils/replicas';
+import { localStorageSaveRefusal } from '../../storage/utils/replicas';
 import {
   CONFIG_SECRET_PLACEHOLDER,
   SMTP_SECRET_KEYS,
@@ -148,6 +153,9 @@ import {
   maskConnectorSecrets,
   maskSmtpConfig,
   mergeSmtpConfigPlaceholders,
+  smtpHostMovedWithSavedLogin,
+  webSearchBaseUrlMovedWithSavedKey,
+  CREDENTIAL_REENTRY_REQUIRED,
   stripAiModelsStoredConfig,
   stripAiModelSecrets,
   mergeAiModelCredentials,
@@ -417,7 +425,7 @@ export const createStorageConfig =
         }
 
         case storageTypes.LOCAL.toLowerCase(): {
-          const replicaProblem = localStorageReplicaProblem();
+          const replicaProblem = localStorageSaveRefusal();
           if (replicaProblem) {
             throw new BadRequestError(replicaProblem);
           }
@@ -591,6 +599,10 @@ export const createSmtpConfig =
         ? await getParsedSmtpConfig(keyValueStoreService)
         : await getParsedSmtpConfig(keyValueStoreService).catch(() => null);
       if (hasPlaceholder && existing) {
+        if (smtpHostMovedWithSavedLogin(smtpConfig, existing)) {
+          res.status(HTTP_STATUS.BAD_REQUEST).json(CREDENTIAL_REENTRY_REQUIRED);
+          return;
+        }
         smtpConfig = mergeSmtpConfigPlaceholders(smtpConfig, existing);
       }
       // Editing the settings must not quietly turn email back on.
@@ -3618,6 +3630,13 @@ export const getAvailableModelsByType =
 // Node.js instead of reaching the Python service or the filesystem cache.
 const MODEL_NAME_PATTERN = /^[\w.-]+(\/[\w.-]+)?$/;
 
+// The embedding server takes only the key every process derives from SECRET_KEY; without one, it refuses the call.
+function embeddingServerHeaders(): Record<string, string> {
+  return secretKeyConfigured()
+    ? { Authorization: `Bearer ${embeddingServerKey(secretKeyRing().current)}` }
+    : {};
+}
+
 function resolveEmbeddingServerUrl(): string {
   return (process.env.EMBEDDING_SERVER_URL || 'http://localhost:8002').replace(
     /\/v1\/?$/,
@@ -3648,13 +3667,23 @@ export const prepareEmbeddingModel =
       const response = await axios.post(
         `${embeddingServerUrl}/prepare-model`,
         { model, trust_remote_code: Boolean(trustRemoteCode) },
-        { timeout: 5000 },
+        { timeout: 5000, headers: embeddingServerHeaders() },
       );
 
       res.status(response.status).json(response.data);
     } catch (error: any) {
       // The embedding server's refusal in the error envelope, like every other relayed failure.
-      next(handleBackendError(error, 'prepare the embedding model'));
+      // Only the server's key check answers 401, and it refuses the key Node derives, not the admin's session: our
+      // 502. A 403 is the server's own model policy (allowlist, remote code) and stays the admin's answer.
+      const refusedKey =
+        axios.isAxiosError(error) && error.response?.status === 401;
+      next(
+        handleBackendError(
+          error,
+          'prepare the embedding model',
+          refusedKey ? { credential: 'service' } : {},
+        ),
+      );
     }
   };
 
@@ -3692,7 +3721,7 @@ export const streamEmbeddingDownloadProgress =
       try {
         const response = await axios.get(
           `${embeddingServerUrl}/download-progress/${encodedModel}`,
-          { timeout: 5000 },
+          { timeout: 5000, headers: embeddingServerHeaders() },
         );
         const payload = { ...response.data, timestamp: Date.now() };
         if (!closed) {
@@ -5504,6 +5533,23 @@ export const updateWebSearchProvider =
           status: 'error',
           message: `Provider with key '${providerKey}' not found`,
         });
+        return;
+      }
+
+      // A saved key must not follow a changed server address.
+      const savedProvider = targetProvider as {
+        configuration?: Record<string, unknown>;
+        provider?: unknown;
+      };
+      if (
+        webSearchBaseUrlMovedWithSavedKey(
+          configuration as Record<string, unknown>,
+          savedProvider.configuration ?? {},
+          provider,
+          savedProvider.provider,
+        )
+      ) {
+        res.status(400).json(CREDENTIAL_REENTRY_REQUIRED);
         return;
       }
 

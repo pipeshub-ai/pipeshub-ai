@@ -67,11 +67,18 @@ def _tier(price: ModelPrice, prompt_tokens: int) -> Tier:
     return price.short
 
 
+def model_price(model: str | None) -> ModelPrice | None:
+    """The table's row for ``model``, also when an LLM gateway names it under a route (``azure/gpt-6-luna``): missing
+    it there charged such a run the default Sonnet-class price, 30 times the model's own."""
+    name = model or ""
+    return MODEL_PRICES.get(name) or MODEL_PRICES.get(name.rsplit("/", 1)[-1])
+
+
 def get_pricing(model: str | None, *, prompt_tokens: int = 0) -> ModelPricing:
     """Look up per-model pricing, falling back to Sonnet-class defaults for
     unknown/local/mock models so cost math never raises for an unrecognised name.
     ``prompt_tokens`` (input and cached input) picks a long-context tier where one exists."""
-    price = MODEL_PRICES.get(model or "")
+    price = model_price(model)
     if price is None:
         input_price, output_price = _DEFAULT_PRICING
         return ModelPricing(input_price_per_mtok=input_price, output_price_per_mtok=output_price)
@@ -86,7 +93,7 @@ def get_pricing(model: str | None, *, prompt_tokens: int = 0) -> ModelPricing:
 
 def max_output_tokens(model: str | None) -> int | None:
     """The model's published maximum output, or None when the table does not know it."""
-    price = MODEL_PRICES.get(model or "")
+    price = model_price(model)
     return price.max_output_tokens if price is not None else None
 
 

@@ -6,12 +6,14 @@ missed some spelling GitHub accepts. The rest is pattern-based.
 """
 
 import hashlib
+import json
 import os
 import re
 import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import yaml
@@ -423,9 +425,35 @@ PRIVILEGED_TRIGGER_ALLOWLIST = {"post-release-probe.yml"}
 # it and pins the new hash. A pinned file that is not in the tree has nothing to
 # check. dco.yml is a sign-off check: it reads a pull request's commits through
 # the API and fetches or checks out nothing of it.
+# A downstream copy of this repository signs off its own privileged workflows in an optional
+# .github/workflow-trust-pins.json, so this file stays the same in every copy:
+#   {"privileged": {"<file>.yml": "<sha256>"}, "pr_data_readers": {"<file>.yml": "<sha256>"}}
+# Both maps take the same security sign-off as the pins below. A malformed file fails the checks.
+EXTRA_PINS_FILE = REPO / ".github" / "workflow-trust-pins.json"
+
+
+def _extra_pins(path: Path, kind: str) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    pins = data.get(kind, {}) if isinstance(data, dict) else None
+    if not isinstance(pins, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for k, v in pins.items()
+    ):
+        raise ValueError(f"{path.name}: '{kind}' must map workflow file names to SHA-256 digests")
+    return dict(pins)
+
+
 PINNED_PRIVILEGED_WORKFLOWS = {
     "dco.yml": "4d2ad49edd32c642d57e6e997fa5cb6d1cf3ee7f59a46b3b609b7d6102169310",
+    **_extra_pins(EXTRA_PINS_FILE, "privileged"),
 }
+
+# Reusable workflows that a pinned privileged caller may call although they check out the PR: each reads the PR as
+# data only (every command is the base branch's own script, the PR is never on a path or imported, the token is
+# read-only, no secret is read and no checkout keeps credentials). Pinned by the SHA-256 of the file's raw bytes, so
+# any edit fails until a security reviewer reads it and pins the new hash.
+PINNED_PR_DATA_READERS: dict[str, str] = _extra_pins(EXTRA_PINS_FILE, "pr_data_readers")
 
 _FORK_GUARDS = {
     "github.event.pull_request.head.repo.full_name == github.repository",
@@ -492,6 +520,58 @@ def _unsigned_privileged_workflows(
                 "a security reviewer must read it and pin the new hash"
             )
     return offenders
+
+
+# The keys a job calling a PR-data reader may have. `secrets` (even `inherit`), `with` (inputs could carry an event
+# field such as the head SHA into the reader) and `runs-on`/`steps` are refused, and `permissions` is required: job
+# permissions are the ceiling the callee can only lower, and an omitted block would hand it the default token.
+# `cache-mode` is required too, as `read` or `none`: with no explicit mode on the calling job the callee may declare
+# `write` and poison the default-branch cache that trusted `push` runs restore. A job value overrides a workflow-level
+# one, so only the job's own value counts.
+_DATA_READER_CALL_KEYS = frozenset({"name", "uses", "permissions", "cache-mode", "concurrency"})
+_READ_ONLY_CACHE_MODES = frozenset({"read", "none"})
+
+
+def _read_only(permissions: Any) -> bool:
+    """A permissions block that is present and grants no write: `{}`, `read-all`, or scopes set to read or none."""
+    if permissions == "read-all":
+        return True
+    return isinstance(permissions, dict) and all(v in ("read", "none") for v in permissions.values())
+
+
+def _calls_only_pinned_data_readers(
+    path: Path,
+    pinned: dict[str, str] | None = None,
+    readers: dict[str, str] | None = None,
+) -> bool:
+    """A pinned privileged caller whose every job only calls a pinned PR-data reader in this repository, by hash."""
+    pinned = PINNED_PRIVILEGED_WORKFLOWS if pinned is None else pinned
+    readers = PINNED_PR_DATA_READERS if readers is None else readers
+    if pinned.get(path.name) != hashlib.sha256(path.read_bytes()).hexdigest():
+        return False
+    if _SECRET.search(_text(path)):
+        return False  # the caller hands the callee nothing but GITHUB_TOKEN
+    workflow = _parsed(path)
+    jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
+    if not isinstance(jobs, dict) or not jobs:
+        return False
+    prefix = "./.github/workflows/"
+    for job in jobs.values():
+        if not isinstance(job, dict) or set(job) - _DATA_READER_CALL_KEYS or not _read_only(job.get("permissions")):
+            return False
+        cache_mode = job.get("cache-mode")
+        if not isinstance(cache_mode, str) or cache_mode not in _READ_ONLY_CACHE_MODES:
+            return False
+        uses = job.get("uses")
+        if not isinstance(uses, str) or not uses.startswith(prefix) or "@" in uses:
+            return False
+        name = uses[len(prefix):]
+        called = path.parent / name
+        if called.name != name or name not in readers or not called.is_file():
+            return False
+        if hashlib.sha256(called.read_bytes()).hexdigest() != readers[name]:
+            return False
+    return True
 
 
 def _split_top_level(expr: str, op: str) -> list[str]:
@@ -620,6 +700,11 @@ def _secret_jobs(text: str) -> list[tuple[str, Any]]:
         return [("<not a mapping>", None)]
     if not _triggers(workflow) & UNTRUSTED_PULL_REQUEST_EVENTS:
         return []
+    return _secret_jobs_in(workflow)
+
+
+def _secret_jobs_in(workflow: dict[Any, Any]) -> list[tuple[str, Any]]:
+    """(job id, job) for each job of a parsed workflow that can reach secrets, whatever starts it."""
     jobs = workflow.get("jobs")
     if not isinstance(jobs, dict):
         return [("<jobs is not a mapping>", None)] if _reads_secrets(workflow) else []
@@ -647,16 +732,56 @@ def _untrusted_triggers(text: str) -> frozenset[str]:
     return frozenset(_triggers(workflow)) & UNTRUSTED_PULL_REQUEST_EVENTS
 
 
-def _unguarded_secret_jobs(text: str) -> list[str]:
+_LOCAL_CALL = re.compile(r"\./\.github/workflows/[\w.-]+\.ya?ml")
+
+
+def _local_call(job: Any) -> str | None:
+    """The workflow of this repository a job calls (`uses: ./.github/workflows/x.yml`), when passing it
+    secrets is the job's only way to them; else None."""
+    if not isinstance(job, dict) or not isinstance(job.get("uses"), str) or not _LOCAL_CALL.fullmatch(job["uses"]):
+        return None
+    return None if _reads_secrets({k: v for k, v in job.items() if k != "secrets"}) else job["uses"]
+
+
+def _call_admits(uses: str, root: Path, flagged: Callable[[Any], bool], seen: frozenset[str] = frozenset()) -> bool:
+    """Whether a called workflow has a secret job `flagged` holds against, or cannot be read. A called
+    workflow's jobs run in the caller's event with the secrets it passes, so the call is as guarded as the
+    jobs it starts. A job of the called workflow that calls another is judged by that one the same way, unless
+    `flagged` already clears the calling job itself (its own fork guard keeps the call from starting)."""
+    if uses in seen:
+        return False
+    try:
+        workflow = yaml.load((root / uses).read_text(encoding="utf-8"), Loader=_StrictLoader)
+    except (OSError, yaml.YAMLError):
+        return True
+    if not isinstance(workflow, dict):
+        return True
+    for _job_id, job in _secret_jobs_in(workflow):
+        nested = _local_call(job)
+        if nested is not None:
+            if flagged(job) and _call_admits(nested, root, flagged, seen | {uses}):
+                return True
+        elif flagged(job):
+            return True
+    return False
+
+
+def _admits_forks(job: Any, untrusted: frozenset[str]) -> bool:
+    condition = job.get("if") if isinstance(job, dict) else None
+    return condition is None or _admits_fork_pull_requests(_normalize_condition(str(condition)), untrusted)
+
+
+def _unguarded_secret_jobs(text: str, root: Path = REPO) -> list[str]:
     """Jobs of an untrusted pull-request workflow that read secrets without their own
-    fork guard."""
+    fork guard. A job that only passes secrets to a workflow of this repository may
+    instead rely on the guard of every job it starts there."""
     untrusted = _untrusted_triggers(text)
     offenders = []
     for job_id, job in _secret_jobs(text):
-        condition = job.get("if") if isinstance(job, dict) else None
-        if condition is None or _admits_fork_pull_requests(
-            _normalize_condition(str(condition)), untrusted,
-        ):
+        if not _admits_forks(job, untrusted):
+            continue
+        uses = _local_call(job)
+        if uses is None or _call_admits(uses, root, lambda called: _admits_forks(called, untrusted)):
             offenders.append(job_id)
     return offenders
 
@@ -676,13 +801,20 @@ def _job_environment(job: Any) -> Any:
     return environment.get("name") if isinstance(environment, dict) else environment
 
 
-def _ungated_secret_jobs(text: str) -> list[str]:
-    """Jobs of a pull_request workflow that read secrets without waiting for an approval."""
-    return [
-        job_id
-        for job_id, job in _secret_jobs(text)
-        if not isinstance(_job_environment(job), str) or _job_environment(job) not in APPROVAL_GATED_ENVIRONMENTS
-    ]
+def _ungated(job: Any) -> bool:
+    return not isinstance(_job_environment(job), str) or _job_environment(job) not in APPROVAL_GATED_ENVIRONMENTS
+
+
+def _ungated_secret_jobs(text: str, root: Path = REPO) -> list[str]:
+    """Jobs of a pull_request workflow that read secrets without waiting for an approval. A job that calls a
+    workflow cannot name an environment, so one that only passes secrets to a workflow of this repository
+    is gated when every job it starts there that can reach them waits for an approval."""
+    offenders = []
+    for job_id, job in _secret_jobs(text):
+        uses = _local_call(job)
+        if (_call_admits(uses, root, _ungated) if uses is not None else _ungated(job)):
+            offenders.append(job_id)
+    return offenders
 
 
 class TestWorkflowTrust(unittest.TestCase):
@@ -701,7 +833,7 @@ class TestWorkflowTrust(unittest.TestCase):
         offenders = [
             p.name
             for p in WORKFLOWS
-            if _privileged(_text(p)) and _references_pr_head(_text(p))
+            if _privileged(_text(p)) and _references_pr_head(_text(p)) and not _calls_only_pinned_data_readers(p)
         ]
         unreviewed = {p.name: _unreviewed_scripts(_parsed(p)) for p in WORKFLOWS if p.name in offenders}
         parts = {p.name: _unreviewed_parts(_parsed(p)) for p in WORKFLOWS if p.name in offenders}
@@ -1122,6 +1254,88 @@ class TestUngatedSecretJobs(unittest.TestCase):
         self.assertEqual(_unreviewed_parts(_parsed(probe)), [])
 
 
+class TestCallsToWorkflowsOfThisRepository(unittest.TestCase):
+    """A job that calls a workflow of this repository cannot name an environment; it is
+    judged by the jobs it starts there, which run in its event with the secrets it passes."""
+
+    CALLER = (
+        "on:\n"
+        "  pull_request:\n"
+        "jobs:\n"
+        "  call:\n"
+        "    uses: ./.github/workflows/called.yml\n"
+        "    secrets: inherit\n"
+    )
+    GUARDED = (
+        "on:\n"
+        "  workflow_call:\n"
+        "jobs:\n"
+        "  run:\n"
+        "    if: github.event.pull_request.head.repo.full_name == github.repository\n"
+        "    environment:\n"
+        "      name: ${{ github.event_name == 'schedule' && 'integration-test-daily' || 'integration-test-dev' }}\n"
+        "    steps:\n"
+        "      - run: echo ${{ secrets.API_KEY }}\n"
+    )
+
+    def repo(self, **workflows: str) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / ".github" / "workflows").mkdir(parents=True)
+        for name, text in workflows.items():
+            (root / ".github" / "workflows" / f"{name}.yml").write_text(text, encoding="utf-8")
+        return root
+
+    def test_a_call_to_guarded_gated_jobs_is_both(self) -> None:
+        root = self.repo(called=self.GUARDED)
+        self.assertEqual(_unguarded_secret_jobs(self.CALLER, root), [])
+        self.assertEqual(_ungated_secret_jobs(self.CALLER, root), [])
+
+    def test_a_called_job_with_no_environment_makes_the_call_ungated(self) -> None:
+        ungated = self.GUARDED.replace("    environment:\n", "    env-not:\n")
+        root = self.repo(called=ungated)
+        self.assertEqual(_ungated_secret_jobs(self.CALLER, root), ["call"])
+        self.assertEqual(_unguarded_secret_jobs(self.CALLER, root), [])
+
+    def test_a_called_job_with_no_fork_guard_makes_the_call_unguarded(self) -> None:
+        unguarded = self.GUARDED.replace("    if: github.event.pull_request.head.repo.full_name == github.repository\n", "")
+        root = self.repo(called=unguarded)
+        self.assertEqual(_unguarded_secret_jobs(self.CALLER, root), ["call"])
+        guarded_caller = self.CALLER.replace(
+            "    uses:", "    if: github.event.pull_request.head.repo.full_name == github.repository\n    uses:"
+        )
+        self.assertEqual(_unguarded_secret_jobs(guarded_caller, root), [])
+
+    def test_a_missing_or_unreadable_called_workflow_fails_closed(self) -> None:
+        self.assertEqual(_ungated_secret_jobs(self.CALLER, self.repo()), ["call"])
+        self.assertEqual(_unguarded_secret_jobs(self.CALLER, self.repo(called="jobs: [\n")), ["call"])
+
+    def test_a_call_whose_job_reads_a_secret_itself_is_judged_as_any_job(self) -> None:
+        reads = self.CALLER.replace("    secrets: inherit\n", "    with:\n      token: ${{ secrets.API_KEY }}\n")
+        self.assertEqual(_ungated_secret_jobs(reads, self.repo(called=self.GUARDED)), ["call"])
+
+    def test_a_fork_guard_on_an_intermediate_call_clears_the_calls_below_it(self) -> None:
+        unguarded = self.GUARDED.replace("    if: github.event.pull_request.head.repo.full_name == github.repository\n", "")
+        middle = "on:\n  workflow_call:\njobs:\n  inner:\n    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"
+        guarded_middle = middle.replace(
+            "    uses:", "    if: github.event.pull_request.head.repo.full_name == github.repository\n    uses:"
+        )
+        caller = self.CALLER.replace("called.yml", "middle.yml")
+        self.assertEqual(_unguarded_secret_jobs(caller, self.repo(middle=middle, called=unguarded)), ["call"])
+        self.assertEqual(_unguarded_secret_jobs(caller, self.repo(middle=guarded_middle, called=unguarded)), [])
+        # An environment cannot sit on a calling job, so the approval check still looks below it.
+        ungated = self.GUARDED.replace("    environment:\n", "    env-not:\n")
+        self.assertEqual(_ungated_secret_jobs(caller, self.repo(middle=guarded_middle, called=ungated)), ["call"])
+
+    def test_a_call_two_levels_down_is_followed(self) -> None:
+        middle = "on:\n  workflow_call:\njobs:\n  inner:\n    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"
+        caller = self.CALLER.replace("called.yml", "middle.yml")
+        self.assertEqual(_ungated_secret_jobs(caller, self.repo(middle=middle, called=self.GUARDED)), [])
+        ungated = self.GUARDED.replace("    environment:\n", "    env-not:\n")
+        self.assertEqual(_ungated_secret_jobs(caller, self.repo(middle=middle, called=ungated)), ["call"])
+
+
 class TestPrivilegedWorkflowsFailClosed(unittest.TestCase):
     """Reviewed bodies and pins stay byte for byte the same in each case below,
     while the job runs code nobody reviewed."""
@@ -1441,6 +1655,97 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
     def test_the_name_allowlist_still_admits_its_own_workflows(self) -> None:
         probe = self.workflow("post-release-probe.yml", "on:\n  workflow_run:\njobs: {}\n")
         self.assertEqual(_unsigned_privileged_workflows([probe], {"post-release-probe.yml"}, {}), [])
+
+    CALLER = ("on:\n  pull_request_target:\njobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n"
+              "    permissions:\n      contents: read\n    cache-mode: read\n")
+    READER = "on:\n  workflow_call:\njobs:\n  r:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo data\n"
+
+    def _caller(self, caller: str = CALLER, reader: str = READER) -> Path:
+        self.workflow("reader.yml", reader)
+        return self.workflow("caller.yml", caller)
+
+    def test_a_pinned_caller_of_a_pinned_reader_is_exempt(self) -> None:
+        caller = self._caller()
+        self.assertTrue(_calls_only_pinned_data_readers(
+            caller, {"caller.yml": self.pin(self.CALLER)}, {"reader.yml": self.pin(self.READER)}))
+
+    def test_an_edited_reader_loses_the_exemption(self) -> None:
+        caller = self._caller(reader=self.READER + "      - run: gh pr checkout 1\n")
+        self.assertFalse(_calls_only_pinned_data_readers(
+            caller, {"caller.yml": self.pin(self.CALLER)}, {"reader.yml": self.pin(self.READER)}))
+
+    def test_an_edited_or_unpinned_caller_loses_the_exemption(self) -> None:
+        edited = self.CALLER + "  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
+        readers = {"reader.yml": self.pin(self.READER)}
+        caller = self._caller(caller=edited)
+        self.assertFalse(_calls_only_pinned_data_readers(caller, {"caller.yml": self.pin(self.CALLER)}, readers))
+        self.assertFalse(_calls_only_pinned_data_readers(caller, {"caller.yml": self.pin(edited)}, readers))
+        self.assertFalse(_calls_only_pinned_data_readers(self._caller(), {}, readers))
+
+    def test_a_caller_of_an_unpinned_or_remote_workflow_is_not_exempt(self) -> None:
+        for uses in ("./.github/workflows/other.yml", "org/repo/.github/workflows/reader.yml@main",
+                     "./.github/workflows/../workflows/reader.yml"):
+            text = self.CALLER.replace("./.github/workflows/reader.yml", uses)
+            with self.subTest(uses=uses):
+                self.assertFalse(_calls_only_pinned_data_readers(
+                    self._caller(caller=text), {"caller.yml": self.pin(text)}, {"reader.yml": self.pin(self.READER)}))
+
+    def test_a_caller_that_passes_secrets_or_write_permissions_is_not_exempt(self) -> None:
+        readers = {"reader.yml": self.pin(self.READER)}
+        base = "on:\n  pull_request_target:\njobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n    cache-mode: read\n"
+        for extra in ("    permissions:\n      contents: read\n    secrets: inherit\n",
+                      "    permissions:\n      contents: write\n",
+                      "    permissions: write-all\n",
+                      "",  # no permissions block: the repository's default token
+                      "    permissions:\n      contents: read\n    with:\n      key: ${{ secrets.API_KEY }}\n",
+                      "    permissions:\n      contents: read\n    with:\n      sha: ${{ github.event.pull_request.head.sha }}\n"):
+            text = base + extra
+            with self.subTest(extra=extra):
+                self.assertFalse(_calls_only_pinned_data_readers(
+                    self._caller(caller=text), {"caller.yml": self.pin(text)}, readers))
+        for ok in ("    permissions: {}\n", "    permissions:\n      contents: read\n      pull-requests: read\n"):
+            text = base + ok
+            with self.subTest(ok=ok):
+                self.assertTrue(_calls_only_pinned_data_readers(
+                    self._caller(caller=text), {"caller.yml": self.pin(text)}, readers))
+
+    def test_a_caller_that_does_not_cap_the_cache_to_read_only_is_not_exempt(self) -> None:
+        readers = {"reader.yml": self.pin(self.READER)}
+        head = "on:\n  pull_request_target:\n"
+        job = "jobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n    permissions:\n      contents: read\n"
+        for label, text in (
+            ("no cache-mode anywhere", head + job),
+            ("workflow-level write only", head + "cache-mode: write\n" + job),
+            ("workflow-level write-only", head + "cache-mode: write-only\n" + job),
+            ("workflow-level read does not cap the job", head + "cache-mode: read\n" + job),
+            ("job write", head + job + "    cache-mode: write\n"),
+            ("job write-only", head + job + "    cache-mode: write-only\n"),
+            ("job write over workflow read", head + "cache-mode: read\n" + job + "    cache-mode: write\n"),
+            ("job expression", head + job + "    cache-mode: ${{ inputs.mode }}\n"),
+        ):
+            with self.subTest(label=label):
+                self.assertFalse(_calls_only_pinned_data_readers(
+                    self._caller(caller=text), {"caller.yml": self.pin(text)}, readers))
+        for mode in ("read", "none"):
+            text = head + "cache-mode: write\n" + job + f"    cache-mode: {mode}\n"  # the job's value is the one that counts
+            with self.subTest(mode=mode):
+                self.assertTrue(_calls_only_pinned_data_readers(
+                    self._caller(caller=text), {"caller.yml": self.pin(text)}, readers))
+
+    def test_extra_pins_come_from_an_optional_file_and_a_bad_one_fails(self) -> None:
+        pins = self.dir / "pins.json"
+        self.assertEqual(_extra_pins(pins, "privileged"), {})
+        pins.write_text(json.dumps({"privileged": {"a.yml": "0" * 64}}), encoding="utf-8")
+        self.assertEqual(_extra_pins(pins, "privileged"), {"a.yml": "0" * 64})
+        self.assertEqual(_extra_pins(pins, "pr_data_readers"), {})
+        pins.write_text(json.dumps({"privileged": {"a.yml": "not-a-digest"}}), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            _extra_pins(pins, "privileged")
+
+    def test_the_repository_data_reader_pins_are_full_sha256_digests(self) -> None:
+        for name, digest in PINNED_PR_DATA_READERS.items():
+            with self.subTest(name=name):
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
 
     def test_the_repository_pins_are_full_sha256_digests(self) -> None:
         for name, digest in PINNED_PRIVILEGED_WORKFLOWS.items():

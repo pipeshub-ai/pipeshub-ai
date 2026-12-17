@@ -15,7 +15,7 @@ import {
   useComposerFiltersStore,
   type PersonChip,
 } from '@/chat/stores/composer-filters-store';
-import type { PersonOption } from '@/chat/types';
+import { PEOPLE_LOOKUP_LIMIT, type PersonOption } from '@/chat/types';
 import { toast } from '@/lib/store/toast-store';
 import { COMPOSER_PANEL_WIDTH } from './constants';
 import { holdUndoToast, releaseUndoToast, useComposerFilters } from './use-composer-filters';
@@ -24,6 +24,7 @@ import { holdUndoToast, releaseUndoToast, useComposerFilters } from './use-compo
 const MIN_QUERY = 2;
 /** How long typing pauses before the people lookup runs. */
 const SEARCH_DEBOUNCE_MS = 250;
+const LIST_MAX_HEIGHT = 'calc(var(--space-9) * 5 + var(--space-7))';
 
 type PeopleStatus = 'loading' | 'ready' | 'error' | 'short';
 const EMPTY_PEOPLE: PersonOption[] = [];
@@ -164,11 +165,14 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
   const atPeopleLimit = chosenPeople.length >= MAX_PEOPLE_PER_CLAUSE;
   const chosenIds = useMemo(() => new Set(chosenPeople.map((p) => p.id)), [chosenPeople]);
 
-  // You first, then the others in the order the server sent them.
+  // You first, then the others in the order the server sent them. Members with nothing you can read here go last,
+  // in their own group.
   const peopleRows = useMemo(
     () => [...people].sort((a, b) => Number(Boolean(b.isCurrentUser)) - Number(Boolean(a.isCurrentUser))),
     [people],
   );
+  const linkedRows = useMemo(() => peopleRows.filter((p) => p.linked !== false), [peopleRows]);
+  const memberRows = useMemo(() => peopleRows.filter((p) => p.linked === false), [peopleRows]);
 
   const togglePerson = (p: PersonOption) => {
     const current = store().get(key).people;
@@ -182,10 +186,27 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
     store().setPeople(key, [...current, chip]);
   };
 
+  const personRow = (p: PersonOption) => {
+    const optionId = `composer-filter-opt-people-${p.id}`;
+    return (
+      <OptionRow
+        key={p.id}
+        id={optionId}
+        label={nameOf(p)}
+        icon={<PersonMark name={p.name || t('chat.composerFilters.unnamedPerson')} size={20} />}
+        checked={chosenIds.has(p.id)}
+        disabled={!chosenIds.has(p.id) && atPeopleLimit}
+        active={active?.id === optionId}
+        onToggle={() => togglePerson(p)}
+        onHover={() => setActiveId(optionId)}
+      />
+    );
+  };
+
   const options: NavOption[] = useMemo(() => {
-    const out: NavOption[] = peopleRows.map((p) => ({
+    const out: NavOption[] = [...linkedRows, ...memberRows].map((p) => ({
       id: `composer-filter-opt-people-${p.id}`,
-      groupKey: 'people',
+      groupKey: p.linked === false ? 'members' : 'people',
       rowId: p.id,
       toggle: () => togglePerson(p),
     }));
@@ -196,7 +217,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
       }
     }
     return out;
-  }, [peopleRows, extras.groups, key]);
+  }, [linkedRows, memberRows, extras.groups, key]);
 
   const active = options.find((o) => o.id === activeId) ?? options[0] ?? null;
   // The field keeps focus, so the list does not follow the highlight by itself: after a key move, bring the row in.
@@ -269,9 +290,15 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
       ? t('chat.composerFilters.peopleMinChars')
       : status === 'error'
         ? t('chat.composerFilters.peopleError')
-        : status === 'ready' && peopleRows.length === 0
+        : status === 'ready' && linkedRows.length === 0 && memberRows.length === 0
           ? t('chat.composerFilters.peopleNone')
           : undefined;
+  // A full page from the lookup: there may be more people than are listed.
+  const moreNote = status === 'ready' && people.length >= PEOPLE_LOOKUP_LIMIT && (
+    <Text as="p" size="1" color="gray" data-testid="composer-filter-people-more" style={{ padding: 'var(--space-1) var(--space-2)' }}>
+      {t('chat.composerFilters.peopleMore', { count: PEOPLE_LOOKUP_LIMIT })}
+    </Text>
+  );
 
   const searchLabel = extras.searchLabel ?? t('chat.composerFilters.searchPeople');
 
@@ -350,33 +377,35 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
         aria-label={t('chat.composerFilters.title')}
         direction="column"
         gap="2"
-        // One scroller: in the popover this list (the box around it does not); in the sheet, the sheet.
-        style={bounded ? { flex: '1 1 auto', minHeight: 0, overflowY: 'auto' } : undefined}
+        // One scroller: in the popover this list (the box around it does not); in the sheet, the sheet. About five
+        // rows high, as the composer's other menus, so a large org does not fill the screen.
+        style={bounded ? { flex: '1 1 auto', minHeight: 0, maxHeight: LIST_MAX_HEIGHT, overflowY: 'auto' } : undefined}
       >
-        <Group label={t('chat.composerFilters.groupPeople')} id="composer-filter-group-people">
-          {status === 'loading' && peopleRows.length === 0 && <Loading />}
-          {peopleRows.map((p) => {
-            const optionId = `composer-filter-opt-people-${p.id}`;
-            return (
-              <OptionRow
-                key={p.id}
-                id={optionId}
-                label={nameOf(p)}
-                icon={<PersonMark name={p.name || t('chat.composerFilters.unnamedPerson')} size={20} />}
-                checked={chosenIds.has(p.id)}
-                disabled={!chosenIds.has(p.id) && atPeopleLimit}
-                active={active?.id === optionId}
-                onToggle={() => togglePerson(p)}
-                onHover={() => setActiveId(optionId)}
-              />
-            );
-          })}
-          {peopleMessage && (
-            <Text as="p" size="2" color="gray" aria-live="polite" style={{ padding: 'var(--space-1) var(--space-2)' }}>
-              {peopleMessage}
+        {(linkedRows.length > 0 || memberRows.length === 0) && (
+          <Group label={t('chat.composerFilters.groupPeople')} id="composer-filter-group-people">
+            {status === 'loading' && peopleRows.length === 0 && <Loading />}
+            {linkedRows.map(personRow)}
+            {peopleMessage && (
+              <Text as="p" size="2" color="gray" aria-live="polite" style={{ padding: 'var(--space-1) var(--space-2)' }}>
+                {peopleMessage}
+              </Text>
+            )}
+            {memberRows.length === 0 && moreNote}
+          </Group>
+        )}
+        {memberRows.length > 0 && (
+          <Group
+            label={t('chat.composerFilters.groupOtherMembers')}
+            id="composer-filter-group-members"
+            describedBy="composer-filter-group-members-note"
+          >
+            <Text id="composer-filter-group-members-note" as="p" size="1" color="gray" style={{ padding: '0 var(--space-2) var(--space-1)' }}>
+              {t('chat.composerFilters.otherMembersNote')}
             </Text>
-          )}
-        </Group>
+            {memberRows.map(personRow)}
+            {moreNote}
+          </Group>
+        )}
         {extras.groups.map((g) => (
           <Group key={g.key} label={g.label} id={`composer-filter-group-${g.key}`}>
             {g.status === 'loading' && g.rows.length === 0 && <Loading />}
@@ -441,9 +470,19 @@ function ValuePill({ label, icon }: { label: string; icon?: React.ReactNode }) {
   );
 }
 
-function Group({ label, id, children }: { label: string; id: string; children: React.ReactNode }) {
+function Group({
+  label,
+  id,
+  describedBy,
+  children,
+}: {
+  label: string;
+  id: string;
+  describedBy?: string;
+  children: React.ReactNode;
+}) {
   return (
-    <Box role="group" aria-labelledby={id}>
+    <Box role="group" aria-labelledby={id} aria-describedby={describedBy}>
       <Text id={id} as="p" size="1" weight="medium" color="gray" style={{ padding: 'var(--space-1) var(--space-2)' }}>
         {label}
       </Text>

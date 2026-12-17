@@ -253,7 +253,7 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
         backgroundColor: 'var(--slate-2)',
         padding: 'var(--space-4)',
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       <Box
         ref={containerRef}
@@ -268,6 +268,7 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
         {isCode ? (
           <SyntaxHighlighter
             language={language}
+            className="keep-scrollbar"
             style={isDark ? vscDarkPlus : vs}
             showLineNumbers
             wrapLines

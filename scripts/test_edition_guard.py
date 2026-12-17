@@ -1063,6 +1063,10 @@ class AdminSurfaces(unittest.TestCase):
         self.assertEqual(report.errors, [])
         self.assertEqual(report.warnings, [f"{edition_guard.ADMIN_ALLOWLIST}: names page gone, which this tree does not have"])
 
+    @unittest.skipIf(
+        (edition_guard.REPO / "scripts" / "edition_guard.skip").exists(),
+        "this tree has its own guard and opts out of this one in scripts/edition_guard.skip",
+    )
     def test_this_repository_keeps_only_what_its_allowlist_names(self) -> None:
         self.assertEqual(edition_guard.check_admin_surfaces(*edition_guard.tree(worktree=True)).errors, [])
 

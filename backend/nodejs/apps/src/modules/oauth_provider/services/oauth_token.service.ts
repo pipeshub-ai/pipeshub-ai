@@ -2,7 +2,11 @@ import { injectable, inject } from 'inversify';
 import jwt, { Algorithm, Secret } from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 import { Logger } from '../../../libs/services/logger.service';
-import { forOrg, getCurrentOrgId } from '../../../libs/context/orgContext';
+import {
+  forOrg,
+  getCurrentOrgId,
+  inAccountOrg,
+} from '../../../libs/context/orgContext';
 import { docStore } from '../../../libs/repositories/store-select';
 import {
   AgentRegistrationStatus,
@@ -288,6 +292,7 @@ export class OAuthTokenService {
     if (opts?.recheckAppScopes) {
       await this.revokeIfAppChanged(
         app.clientId,
+        app.clientSecretEncrypted,
         scopes,
         // A personal access token's own limit is not the app's to change.
         opts.knowledgeLimit === undefined ? { knowledgeLimit } : undefined,
@@ -312,10 +317,13 @@ export class OAuthTokenService {
    * the insert closes the gap: if this read still sees the old values, the
    * save and its revocation come later and catch these tokens; if it sees the
    * new ones, they are revoked here. A limit that only widened keeps the
-   * tokens, which reach no more than the user agreed to.
+   * tokens, which reach no more than the user agreed to. A rotated client
+   * secret revokes every token the same way: a grant that read the old
+   * secret must not keep tokens stored after the rotation's revocation.
    */
   private async revokeIfAppChanged(
     clientId: string,
+    secretAtGrant: string | undefined,
     scopes: string[],
     signed: { knowledgeLimit: KnowledgeLimit | undefined } | undefined,
     tokens: GeneratedTokens,
@@ -324,6 +332,7 @@ export class OAuthTokenService {
       await getOAuthAppRepository().findLiveAllowedScopes(clientId);
     if (
       current &&
+      current.clientSecretEncrypted === secretAtGrant &&
       isGrantCoveredBy(scopes, current.allowedScopes) &&
       (signed === undefined ||
         isKnowledgeLimitWithin(signed.knowledgeLimit, current.knowledgeLimit))
@@ -657,11 +666,17 @@ export class OAuthTokenService {
       );
     }
 
+    // The token endpoint has no session: the stored token's own writes run as the org it names (bound already on PostgreSQL).
+    const asTokenOrg = <T>(fn: () => Promise<T>): Promise<T> =>
+      inAccountOrg(storedToken.orgId, storedToken.userId, 'oauth.token', fn);
+
     if (this.isRotatedRefreshReplay(storedToken)) {
-      await this.rejectRefreshReplay(
-        storedToken.clientId,
-        storedToken.userId,
-        storedToken._id,
+      await asTokenOrg(() =>
+        this.rejectRefreshReplay(
+          storedToken.clientId,
+          storedToken.userId,
+          storedToken._id,
+        ),
       );
     }
 
@@ -689,11 +704,13 @@ export class OAuthTokenService {
     // presenting the same token only one rotates it; the other has lost the
     // token and must not be issued a second pair.
     const repo = getOAuthTokenRepository();
-    if (!(await repo.rotateRefresh(storedToken._id))) {
-      await this.rejectRefreshReplay(
-        storedToken.clientId,
-        storedToken.userId,
-        storedToken._id,
+    if (!(await asTokenOrg(() => repo.rotateRefresh(storedToken._id)))) {
+      await asTokenOrg(() =>
+        this.rejectRefreshReplay(
+          storedToken.clientId,
+          storedToken.userId,
+          storedToken._id,
+        ),
       );
     }
 
@@ -1261,8 +1278,8 @@ export class OAuthTokenService {
     }
     const touch = (): Promise<void> =>
       getOAuthTokenRepository().touchAccessLastUsed(token._id, new Date());
-    // this runs after authentication, outside a request's org: PostgreSQL needs the token's
-    await (token.orgId ? forOrg(token.orgId, 'oauth.touch', touch) : touch());
+    // this runs after authentication, outside a request's org: the write runs as the token's (a token naming none is not stamped)
+    if (token.orgId) await forOrg(token.orgId, 'oauth.touch', touch);
   }
 
   /**

@@ -389,7 +389,7 @@ class TestRevisionRoundTrip:
         in graph_store.py) — a naive overwrite would silently reset them."""
         graph = FakeGraphProvider()
         store = _store(graph)
-        tracker = GraphUsageTracker(graph, "org-1", "user-1")
+        tracker = GraphUsageTracker(graph, "org-1", "user-1", visible=lambda _doc: True)
 
         await store.create_skill("deploy-service", _SKILL_MD)
         await tracker.record_activation("deploy-service", "session-1")
@@ -600,8 +600,8 @@ class TestOrgIsolation:
         await org1_store.create_skill("deploy-service", _SKILL_MD)
         await org2_store.create_skill("deploy-service", _SKILL_MD)
 
-        org1_tracker = GraphUsageTracker(graph, "org-1", "user-1")
-        org2_tracker = GraphUsageTracker(graph, "org-2", "user-1")
+        org1_tracker = GraphUsageTracker(graph, "org-1", "user-1", visible=lambda _doc: True)
+        org2_tracker = GraphUsageTracker(graph, "org-2", "user-1", visible=lambda _doc: True)
         await org1_tracker.record_activation("deploy-service", "s1")
 
         assert (await org1_tracker.get_experience("deploy-service")).total_activations == 1
@@ -696,7 +696,7 @@ class TestSkillManagerCandidateDelegation:
 
     def _manager(self, graph: FakeGraphProvider, org_id: str = "org-1") -> SkillManager:
         store = _store(graph, org_id=org_id)
-        tracker = GraphUsageTracker(graph, org_id, "user-1")
+        tracker = GraphUsageTracker(graph, org_id, "user-1", visible=lambda _doc: True)
         return SkillManager(
             store=store, index=_NullIndex(), tracker=tracker, validator=SkillValidator(),
             evaluator=RubricSkillEvaluator(),

@@ -248,6 +248,18 @@ describe('fork route: the artifacts of a forked chat', () => {
     expect(fetchStub.called).to.equal(false)
   })
 
+  it("copies as the caller's request, so what their own answers were built with is checked for them", async () => {
+    seed('Plain answer')
+    const copy = sinon.spy(forkConversation, 'copySessionUpToMessage')
+
+    const out = await fork()
+
+    expect(out.status).to.equal(201)
+    const identity = copy.firstCall.args[8] as { userId?: unknown; authHeaders?: Record<string, unknown> } | undefined
+    expect(identity?.userId).to.equal(String(OWNER))
+    expect(identity?.authHeaders?.authorization).to.equal('Bearer token')
+  })
+
   it('answers 404 and copies nothing when the message is not in the chat', async () => {
     seed(`Done\n\n${card}`)
     botMessageId = String(new Types.ObjectId())

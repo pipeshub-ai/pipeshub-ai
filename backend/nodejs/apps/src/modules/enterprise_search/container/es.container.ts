@@ -4,6 +4,7 @@ import {
   InProcessClassicTurns,
 } from '../utils/in-process-turn';
 import { createScheduledTurnPipelines } from '../routes/es.routes';
+import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import { etcdComponentLogins } from '../../agent-harness/adapters/etcd/etcd-component-roles';
 import { createGroupMembership } from '../../../libs/repositories/agent-harness/group-membership';
 import {
@@ -381,7 +382,14 @@ export class EnterpriseSearchAgentContainer {
         orgMembers: approverDirectory,
         auditNames: {
           members: createMemberProfiles(),
-          chats: createChatTitles(),
+          // A person's notices and run lists name a chat as they may read its title ("From now on", D1).
+          chats: createChatTitles((title, session, viewerId) =>
+            conversationExtensions().views.displayTitle(
+              title,
+              session,
+              viewerId,
+            ),
+          ),
           agents: agentNames,
         },
         engineSignIns: {
