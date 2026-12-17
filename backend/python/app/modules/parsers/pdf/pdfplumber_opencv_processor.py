@@ -10,6 +10,7 @@ from datetime import timedelta
 from io import BytesIO
 from typing import TYPE_CHECKING, List, Optional, Tuple, TypeVar
 
+from app.core.org_context import bound_org_id
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -266,12 +267,12 @@ class PDFPlumberOpenCVProcessor:
             pdf_bytes = stream.read()
             layout_fn, source, size = parse_pdf_layout, pdf_bytes, len(pdf_bytes)
 
-        # /table-structure admits only the parse service token: no token, no structure-model work for this parse.
-        table_token = await self._table_token() if table_model else None
-        table_model = table_model and table_token is not None
+        # /table-structure admits only the parse service token for an org: a parse outside any org does no model work.
+        # Hybrid mode's worker sends the token minted here; the shadow run mints its own when it starts, after the parse.
+        table_model = table_model and bool(bound_org_id())
         coordinator, admission, request_id = self._shadow_admit(record_id, table_model=table_model)
         parse_started = time.monotonic()
-        model_cfg = self._hybrid_cfg(record_id, request_id, table_model=table_model, token=table_token)
+        model_cfg = await self._hybrid_cfg(record_id, request_id, table_model=table_model)
         if model_cfg is not None:
             table_args: tuple = (None, model_cfg)
         elif admission is not None:
@@ -295,7 +296,7 @@ class PDFPlumberOpenCVProcessor:
             raise
         if admission is not None:
             try:
-                coordinator.start(admission, record_id, request_id, time.monotonic() - parse_started, token=table_token)
+                coordinator.start(admission, record_id, request_id, time.monotonic() - parse_started, config_service=self.config)
             except Exception:
                 coordinator.abandon(admission)
         for pd in pages_data:
@@ -326,33 +327,19 @@ class PDFPlumberOpenCVProcessor:
         pages = await self.parse_document(doc_name, content, table_model=table_model, record_id=record_id)
         return await plan.apply(content, pages)
 
-    async def _table_token(self) -> str | None:
-        """The parse service token for ``/table-structure``, minted only when the shadow run or hybrid mode is on; it
-        lives as long as the record may (the worker sends it until the record's cutoff). ``None``: off, or not minted."""
-        try:
-            from app.core.org_context import bound_org_id
-            from app.modules.parsers.pdf import table_hybrid_emit
-            from app.modules.parsers.pdf.table_hybrid_client import (
-                table_structure_token,
-            )
-            from app.modules.parsers.pdf.table_hybrid_flow import shadow_active
-
-            if not (table_hybrid_emit.hybrid_active() or shadow_active()) or not bound_org_id():
-                return None  # off, or a parse outside any org (the route admits only an org's token)
-            ttl = timedelta(seconds=max(SERVICE_TOKEN_TTL.total_seconds(), messaging_env.pdf_record_processing_timeout))
-            return await table_structure_token(self.config, ttl)
-        except Exception:
-            self.logger.warning("table structure model: no service token, the evidence tables are kept", exc_info=True)
-            return None
-
-    def _hybrid_cfg(self, record_id: str | None, request_id: str | None, *, table_model: bool, token: str | None = None):
+    async def _hybrid_cfg(self, record_id: str | None, request_id: str | None, *, table_model: bool):  # noqa: ANN202
         """The worker's configuration for ``PDF_TABLE_EXTRACTION=hybrid``, or ``None``: the mode is off, the caller is not a
-        record-indexing one, or the service is known to be unavailable (the parse is then the evidence result)."""
+        record-indexing one, the service is known to be unavailable, or no parse service token could be minted (the
+        parse is then the evidence result). The token is minted here, just before the parse, and lives as long as the
+        record may: the worker stops sending at its cutoff, inside the record's budget."""
         if not table_model:
             return None
         try:
             from app.modules.parsers.pdf import table_hybrid_emit
-            from app.modules.parsers.pdf.table_hybrid_client import service_url
+            from app.modules.parsers.pdf.table_hybrid_client import (
+                service_url,
+                table_structure_token,
+            )
             from app.modules.parsers.pdf.table_hybrid_flow import get_coordinator
 
             if not table_hybrid_emit.hybrid_active() or get_coordinator()._latched() is not None:
@@ -361,14 +348,15 @@ class PDFPlumberOpenCVProcessor:
                 from app.utils.request_context import current_display_id
 
                 request_id = current_display_id()
-            return table_hybrid_emit.make_cfg(
-                record_id, request_id, service_url(), record_timeout_s=messaging_env.pdf_record_processing_timeout, token=token
-            )
+            record_timeout_s = messaging_env.pdf_record_processing_timeout
+            ttl = timedelta(seconds=max(SERVICE_TOKEN_TTL.total_seconds(), record_timeout_s))
+            token = await table_structure_token(self.config, ttl)
+            return table_hybrid_emit.make_cfg(record_id, request_id, service_url(), record_timeout_s=record_timeout_s, token=token)
         except Exception:
             self.logger.warning("table hybrid emit: not started", exc_info=True)
             return None
 
-    def _shadow_admit(self, record_id: str | None, *, table_model: bool):
+    def _shadow_admit(self, record_id: str | None, *, table_model: bool):  # noqa: ANN202
         """(coordinator, admission, request id) for the structure-model shadow run, decided before the parse; all
         ``None`` when the run is off, not asked for, or this document is not shadowed."""
         if not table_model:

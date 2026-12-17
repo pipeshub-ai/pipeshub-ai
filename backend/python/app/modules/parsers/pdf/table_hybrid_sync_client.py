@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from app.modules.parsers.pdf.table_hybrid_client import (
     CONNECT_TIMEOUT_S,
+    UNAUTHORIZED_STATUSES,
     BatchOutcome,
     _error_code,
     request_headers,
@@ -65,6 +66,8 @@ class SyncTableClient:
             return BatchOutcome("unsupported", status_code=code)
         if code == 409:
             return BatchOutcome("mode_fast" if _error_code(resp) == "mode_not_supported" else "unsupported", status_code=code)
+        if code in UNAUTHORIZED_STATUSES:
+            return BatchOutcome("unauthorized", status_code=code)
         if code != 200:
             return BatchOutcome("error", status_code=code)
         try:

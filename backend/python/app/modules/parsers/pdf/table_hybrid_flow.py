@@ -22,9 +22,10 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from app.core.org_context import spawn_detached
+from app.core.org_context import bound_org_id, spawn_detached
 from app.modules.parsers.pdf import table_hybrid as th
 from app.modules.parsers.pdf.drawn_rules import crossings, drawn_rules, strokes_touching
 from app.modules.parsers.pdf.table_hybrid_client import (
@@ -32,6 +33,7 @@ from app.modules.parsers.pdf.table_hybrid_client import (
     UNSUPPORTED_LATCH_S,
     BatchOutcome,
     TableStructureClient,
+    table_structure_token,
 )
 from app.services.docling.table_structure_schema import (
     MAX_SUM_CAPS,
@@ -50,6 +52,8 @@ if TYPE_CHECKING:
 
     import numpy as np
 
+    from app.config.configuration_service import ConfigurationService
+
 logger = logging.getLogger(__name__)
 
 ENV_SHADOW = "PDF_TABLE_HYBRID_SHADOW"
@@ -66,6 +70,7 @@ MAX_META_BYTES = 900_000  # under the form parser's 1 MB field limit
 MAX_WORD_CHARS = 256  # a longer word (a dot leader the text layer joined into one word) is cut
 SPOOL_MAX_BYTES = 128 * 1024 * 1024  # per document; past it the boxes are ``spool_full``
 DEADLINE_MARGIN_S = 5.0
+TOKEN_SKEW_S = 60.0  # the run's token outlives its last request by this much, for clock skew between the two services
 QUEUE_WAIT_CAP_S = 120.0  # the service's longest wait for a permit; the request timeout covers it
 RECORD_BUDGET_SHARE = 0.8  # the parsing client's read-timeout share of the record budget
 CREATE_BLOCKS_RESERVE_S = 600.0
@@ -651,12 +656,16 @@ class ShadowCoordinator:
 
     def start(
         self, admission: Admission, record_id: str | None, request_id: str | None, parse_wall_s: float | None = None,
-        *, token: str | None = None,
+        *, config_service: ConfigurationService | None = None,
     ) -> asyncio.Task[None]:
         """Start the detached run in a fresh context that keeps only the ids it logs. *parse_wall_s* is the wall time the
-        layout parse took, the denominator for a cost per table page. *token* is the parse service token every request
-        of the run sends (``table_structure_token``, minted while the caller's org is bound)."""
-        task = spawn_detached(self._run(admission, record_id, request_id, parse_wall_s, token), name="table-hybrid-shadow")
+        layout parse took, the denominator for a cost per table page. The run's parse service token is minted from
+        *config_service* when the run begins, for the org bound here, and lives for the run's own budget: minted before
+        the layout parse, it could expire before the run sends it."""
+        org_id = bound_org_id()
+        task = spawn_detached(
+            self._run(admission, record_id, request_id, parse_wall_s, config_service, org_id), name="table-hybrid-shadow"
+        )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
@@ -671,13 +680,17 @@ class ShadowCoordinator:
 
     async def _run(
         self, admission: Admission, record_id: str | None, request_id: str | None, parse_wall_s: float | None = None,
-        token: str | None = None,
+        config_service: ConfigurationService | None = None, org_id: str | None = None,
     ) -> None:
         stats = DocStats(record_id, request_id)
         stats.layout_parse_wall_s = None if parse_wall_s is None else round(parse_wall_s, 3)
         t0 = self._clock()
         try:
-            await self._phase2(admission.spool_dir, stats, t0, token)
+            token = await self._token(config_service, org_id)
+            if token is None:
+                stats.outcome = "no_token"
+            else:
+                await self._phase2(admission.spool_dir, stats, t0, token)
         except asyncio.CancelledError:
             stats.outcome = "cancelled"
             raise
@@ -688,6 +701,18 @@ class ShadowCoordinator:
             self._busy = False
             self._log_document(stats, admission.spool_dir)
             await asyncio.shield(asyncio.to_thread(remove_spool, admission.spool_dir))
+
+    async def _token(self, config_service: ConfigurationService | None, org_id: str | None) -> str | None:
+        """The run's bearer, valid for the whole run: every request is sent before the document deadline (``doc_s``)
+        and the service checks the token when the request arrives. ``None`` when it cannot be minted."""
+        if config_service is None or not org_id:
+            return None
+        ttl = timedelta(seconds=self._doc_s() + DEADLINE_MARGIN_S + TOKEN_SKEW_S)
+        try:
+            return await table_structure_token(config_service, ttl, org_id=org_id)
+        except Exception:
+            logger.warning("table hybrid shadow: no service token, the document is not sent", exc_info=True)
+            return None
 
     async def _phase2(self, spool_dir: str, stats: DocStats, t0: float, token: str | None = None) -> None:
         records = await asyncio.to_thread(_read_index, spool_dir)
@@ -764,7 +789,7 @@ class ShadowCoordinator:
                 if outcome.kind == "deadline":
                     stop = "deadline"
                     stats.deadline_hit = True
-                elif outcome.kind in ("service_busy", "service_down", "unsupported", "mode_fast"):
+                elif outcome.kind in ("service_busy", "service_down", "unsupported", "mode_fast", "unauthorized"):
                     stop = outcome.kind
                     if outcome.kind == "service_down":
                         self.latch("service_down", DOWN_LATCH_S)

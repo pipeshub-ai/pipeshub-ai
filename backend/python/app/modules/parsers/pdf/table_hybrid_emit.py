@@ -505,7 +505,7 @@ class TableEmitter:
         if outcome.kind != "ok":
             for j in batch:
                 self._demote_row(by_key[j["key"]], outcome.kind)
-            if outcome.kind in ("service_busy", "service_down", "unsupported", "mode_fast", "deadline"):
+            if outcome.kind in ("service_busy", "service_down", "unsupported", "mode_fast", "deadline", "unauthorized"):
                 self._stop = outcome.kind
                 if outcome.kind == "deadline":
                     self.totals.deadline_hit_page = self.totals.deadline_hit_page or page_index + 1

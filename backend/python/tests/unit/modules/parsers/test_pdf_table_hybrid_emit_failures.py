@@ -173,8 +173,8 @@ async def test_a_latched_service_means_no_configuration(monkeypatch: pytest.Monk
     flow.set_coordinator(coord)
     try:
         proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), None)  # type: ignore[arg-type]
-        assert proc._hybrid_cfg("r", "q", table_model=True) is None
+        assert await proc._hybrid_cfg("r", "q", table_model=True) is None
     finally:
         flow.set_coordinator(None)
     monkeypatch.setenv("PDF_TABLE_EXTRACTION", "evidence")
-    assert proc._hybrid_cfg("r", "q", table_model=True) is None
+    assert await proc._hybrid_cfg("r", "q", table_model=True) is None

@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING
 import httpx
 import pytest
 
+from app.core.org_context import for_org
 from app.modules.parsers.pdf import table_hybrid_flow as flow
 from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient
+from tests.support.parse_token import TEST_ORG, SecretsConfig
 from tests.support.table_shadow import spool_tables
 
 if TYPE_CHECKING:
@@ -43,7 +45,9 @@ async def test_the_spool_is_removed_after_a_run_even_when_the_service_fails(spoo
     c = coordinator()
     adm = c.admit("rec", "req")
     spool_tables(adm.spool_dir, 2)
-    await c.start(adm, "rec", "req")
+    with for_org(TEST_ORG, job="test"):
+        run = c.start(adm, "rec", "req", config_service=SecretsConfig())
+    await run
     assert not os.path.exists(adm.spool_dir)
 
 
@@ -58,7 +62,8 @@ async def test_the_spool_is_removed_when_the_task_is_cancelled(spool_root) -> No
     c = flow.ShadowCoordinator(TableStructureClient("http://svc", transport))
     adm = c.admit("rec", "req")
     spool_tables(adm.spool_dir, 2)
-    task = c.start(adm, "rec", "req")
+    with for_org(TEST_ORG, job="test"):
+        task = c.start(adm, "rec", "req", config_service=SecretsConfig())
     await asyncio.wait_for(started.wait(), 5)
     await c.shutdown()
     assert task.cancelled() or task.done()

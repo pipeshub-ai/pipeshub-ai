@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 import app.services.docling.docling_service as mod
+from app.core.org_context import for_org
 from app.modules.parsers.pdf import table_hybrid as th
 from app.modules.parsers.pdf import table_hybrid_flow as flow
 from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient
@@ -24,7 +25,7 @@ from app.services.resource_governor import (
     set_default_downstream_feedback,
 )
 from app.services.resource_governor.feedback import DownstreamFeedback
-from tests.support.parse_token import docling_accepts_tokens, parse_token
+from tests.support.parse_token import TEST_ORG, SecretsConfig, docling_accepts_tokens
 from tests.support.table_shadow import (
     CountingGate,
     FakeGovernor,
@@ -91,8 +92,8 @@ async def run_doc(service: Service, n: int, *, transport=None, doc_s: float = 30
     assert adm is not None
     spool_tables(adm.spool_dir, n)
     p1, p2, p3 = service.patched()
-    with p1, p2, p3:
-        await coord.start(adm, "rec-1", "req-1", token=await parse_token())
+    with p1, p2, p3, for_org(TEST_ORG, job="test"):
+        await coord.start(adm, "rec-1", "req-1", config_service=SecretsConfig())
     return coord
 
 
@@ -277,8 +278,8 @@ async def test_an_unknown_record_id_is_logged_as_null(caplog) -> None:
     adm = coord.admit(None, "req-9")
     spool_tables(adm.spool_dir, 2)
     p1, p2, p3 = svc.patched()
-    with p1, p2, p3:
-        await coord.start(adm, None, "req-9", token=await parse_token())
+    with p1, p2, p3, for_org(TEST_ORG, job="test"):
+        await coord.start(adm, None, "req-9", config_service=SecretsConfig())
     _, docs = parse_logs(caplog)
     assert docs[0]["record_id"] is None and docs[0]["request_id"] == "req-9"
 
@@ -337,8 +338,8 @@ async def test_one_table_the_endpoint_would_refuse_fails_alone_as_invalid_input(
     with open(path, "w") as f:
         f.write("".join(json.dumps(x) + "\n" for x in lines))
     p1, p2, p3 = svc.patched()
-    with p1, p2, p3:
-        await coord.start(adm, "rec-1", "req-1", token=await parse_token())
+    with p1, p2, p3, for_org(TEST_ORG, job="test"):
+        await coord.start(adm, "rec-1", "req-1", config_service=SecretsConfig())
     tables, docs = parse_logs(caplog)
     by = {t["key"]: t["reason"] for t in tables}
     assert by == {"p1:b0": "none", "p1:b1": "invalid_input", "p1:b2": "invalid_input", "p1:b3": "none"}
@@ -372,8 +373,8 @@ async def test_a_long_word_is_cut_and_counted_and_the_table_is_still_sent(caplog
     with open(path, "w") as f:
         f.write("".join(json.dumps(x) + "\n" for x in lines))
     p1, p2, p3 = svc.patched()
-    with p1, p2, p3:
-        await coord.start(adm, "rec-1", "req-1", token=await parse_token())
+    with p1, p2, p3, for_org(TEST_ORG, job="test"):
+        await coord.start(adm, "rec-1", "req-1", config_service=SecretsConfig())
     tables, docs = parse_logs(caplog)
     assert set(reasons(tables)) == {"none"} and docs[0]["long_words_cut"] == 1
 
@@ -439,3 +440,19 @@ async def test_a_document_without_a_parse_wall_logs_null_and_counts_its_table_pa
     await run_doc(Service(), 8)  # six boxes to a page: two pages
     _, docs = parse_logs(caplog)
     assert docs[0]["layout_parse_wall_s"] is None and docs[0]["table_pages"] == 2
+
+
+async def test_a_refused_token_stops_the_document_with_no_loop(caplog) -> None:
+    """401 from the route: every later batch carries the same bearer, so none is sent."""
+    requests: list[int] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        requests.append(1)
+        return httpx.Response(401, json={"detail": "Token expired"})
+
+    svc = Service()
+    await run_doc(svc, 40, transport=httpx.MockTransport(refuse))
+    tables, docs = parse_logs(caplog)
+    assert len(requests) == 1  # 40 tables are several batches; only the first is sent
+    assert set(reasons(tables)) == {"unauthorized"} and len(tables) == 40
+    assert docs[0]["sent"] < 40  # the rest are marked without being uploaded

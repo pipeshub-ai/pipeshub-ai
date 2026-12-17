@@ -27,21 +27,26 @@ if TYPE_CHECKING:
 UNSUPPORTED_LATCH_S = 300.0  # an old service (404) is not asked again for this long
 DOWN_LATCH_S = 30.0  # after a refused connection no document starts shadow work for this long
 CONNECT_TIMEOUT_S = 5.0
+# The route refused the bearer: every later request of the document carries the same one, so the document stops sending.
+UNAUTHORIZED_STATUSES = (401, 403)
 
 
 @dataclass
 class BatchOutcome:
     """One batch's result. ``kind`` is ``ok`` or the reason every table of the batch carries."""
 
-    kind: str  # ok | service_busy | deadline | invalid_input | unsupported | mode_fast | service_down | timeout | error
+    kind: str  # ok | service_busy | deadline | invalid_input | unsupported | mode_fast | service_down | unauthorized | timeout | error
     response: TableResponse | None = None
     status_code: int | None = None
 
 
-async def table_structure_token(config_service: ConfigurationService, ttl: timedelta | None = None) -> str:
-    """The bearer ``/table-structure`` admits: the parse service token (``DOCUMENT_PARSE``) for the bound org (the route
-    refuses a token without one). Raises when no org is bound or the token cannot be minted; nothing is sent without it."""
-    org_id = bound_org_id()
+async def table_structure_token(
+    config_service: ConfigurationService, ttl: timedelta | None = None, *, org_id: str | None = None
+) -> str:
+    """The bearer ``/table-structure`` admits: the parse service token (``DOCUMENT_PARSE``) for *org_id*, or the bound
+    org (the route refuses a token without one). Raises when there is no org or the token cannot be minted; nothing is
+    sent without it."""
+    org_id = org_id or bound_org_id()
     if not org_id:
         raise LookupError("no org is bound; /table-structure admits only a token for one")
     return await generate_jwt(config_service, {"scopes": [TokenScopes.DOCUMENT_PARSE.value], "orgId": org_id}, ttl)
@@ -92,6 +97,8 @@ class TableStructureClient:
             return BatchOutcome("unsupported", status_code=code)
         if code == 409:
             return BatchOutcome("mode_fast" if _error_code(resp) == "mode_not_supported" else "unsupported", status_code=code)
+        if code in UNAUTHORIZED_STATUSES:
+            return BatchOutcome("unauthorized", status_code=code)
         if code != 200:
             return BatchOutcome("error", status_code=code)
         try:
