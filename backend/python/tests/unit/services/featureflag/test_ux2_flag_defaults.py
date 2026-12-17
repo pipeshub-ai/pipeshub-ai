@@ -50,6 +50,19 @@ def test_fd1_a_flag_outside_the_table_is_refused_not_guessed() -> None:
     assert platform_flag_default(CONFIG.ENABLE_MCP.lower()) is PLATFORM_FLAG_DEFAULTS[CONFIG.ENABLE_MCP]
 
 
+async def test_fd1_a_flag_the_build_adds_reads_the_builds_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import edition
+
+    added = {"ENABLE_ADDED_FLAG": True, CONFIG.ENABLE_MCP: not PLATFORM_FLAG_DEFAULTS[CONFIG.ENABLE_MCP]}
+    monkeypatch.setattr(edition, "extra_platform_flag_defaults", lambda: added)
+    assert platform_flag_default("enable_added_flag") is True
+    assert await read_platform_feature_flag("ENABLE_ADDED_FLAG", _Config(NOTHING_STORED)) is True
+    # The shared table wins for a flag it lists, and a flag neither lists is still refused.
+    assert platform_flag_default(CONFIG.ENABLE_MCP) is PLATFORM_FLAG_DEFAULTS[CONFIG.ENABLE_MCP]
+    with pytest.raises(KeyError):
+        platform_flag_default("ENABLE_SOMETHING_NOBODY_REGISTERED")
+
+
 @pytest.mark.parametrize("settings", [NOTHING_STORED, {}, None, {"featureFlags": "garbage"}])
 async def test_fd1_absent_or_unreadable_settings_read_the_tables_default(flipped, settings: object) -> None:
     value = flipped(CONFIG.ENABLE_MCP)
