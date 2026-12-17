@@ -15,7 +15,9 @@ describe('notification/config-events', () => {
     for (const def of CONFIG_EVENTS) {
       const d = { orgId: 'o1', bucket: 3 };
       expect(def.dedupeKey!(d)).to.equal(def.dedupeKey!({ ...d }));
-      expect(def.dedupeKey!(d)).to.not.equal(def.dedupeKey!({ ...d, orgId: 'o2' }));
+      expect(def.dedupeKey!(d)).to.not.equal(
+        def.dedupeKey!({ ...d, orgId: 'o2' }),
+      );
     }
   });
 });

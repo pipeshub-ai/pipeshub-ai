@@ -5,9 +5,18 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import * as users from '../../../../src/libs/repositories/user';
 import * as admins from '../../../../src/modules/user_management/services/user-admin.service';
-import { eventIsLive, NotificationEmitter } from '../../../../src/modules/notification/registry/notification-emitter';
-import { resetNotifier, setNotifier } from '../../../../src/modules/notification/registry/notifier';
-import { ORG_DELETED, mailAdminsWhenDeleted } from '../../../../src/modules/notification/registry/org-events';
+import {
+  eventIsLive,
+  NotificationEmitter,
+} from '../../../../src/modules/notification/registry/notification-emitter';
+import {
+  resetNotifier,
+  setNotifier,
+} from '../../../../src/modules/notification/registry/notifier';
+import {
+  ORG_DELETED,
+  mailAdminsWhenDeleted,
+} from '../../../../src/modules/notification/registry/org-events';
 
 const ORG = 'a'.repeat(24);
 const ADMIN = 'b'.repeat(24);
@@ -26,11 +35,14 @@ describe('organization delete mail and switches outside the emitter', () => {
     resetNotifier();
   });
 
-  const response = (statusCode: number) => Object.assign(new EventEmitter(), { statusCode }) as any;
+  const response = (statusCode: number) =>
+    Object.assign(new EventEmitter(), { statusCode }) as any;
 
   it('mails the admins read before the delete, only once it succeeded', async () => {
     sinon.stub(admins, 'findOrgAdminUserIds').resolves([ADMIN]);
-    sinon.stub(users, 'getUserRepository').returns({ getLive: async () => ({ email: 'a@x.test' }) } as any);
+    sinon
+      .stub(users, 'getUserRepository')
+      .returns({ getLive: async () => ({ email: 'a@x.test' }) } as any);
 
     const ok = response(200);
     await mailAdminsWhenDeleted(ok, ORG);
@@ -38,7 +50,9 @@ describe('organization delete mail and switches outside the emitter', () => {
     ok.emit('finish');
     await settle();
     expect(emit.firstCall.args[0]).to.equal(ORG_DELETED);
-    expect(emit.firstCall.args[1].mailData).to.deep.equal({ toEmail: 'a@x.test' });
+    expect(emit.firstCall.args[1].mailData).to.deep.equal({
+      toEmail: 'a@x.test',
+    });
 
     emit.resetHistory();
     const refused = response(409);
@@ -56,6 +70,8 @@ describe('organization delete mail and switches outside the emitter', () => {
 
   it('sends outside the emitter unless its kind is disabled', () => {
     expect(eventIsLive('x.y', {})).to.equal(true);
-    expect(eventIsLive('x.y', { NOTIFICATION_EVENTS_DISABLED: 'a, x.y' })).to.equal(false);
+    expect(
+      eventIsLive('x.y', { NOTIFICATION_EVENTS_DISABLED: 'a, x.y' }),
+    ).to.equal(false);
   });
 });

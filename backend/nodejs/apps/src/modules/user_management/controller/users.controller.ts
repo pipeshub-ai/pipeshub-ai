@@ -3161,18 +3161,21 @@ export class UserController {
     try {
       if (!user.email || isDemoAccountEmail(user.email)) return;
       const authResult = await this.authService.passwordMethodEnabled(
-        fetchConfigJwtGenerator(String(user._id), orgId, this.config.scopedJwtSecret),
+        fetchConfigJwtGenerator(user._id, orgId, this.config.scopedJwtSecret),
       );
       // Without the answer the mail could carry the wrong way to sign in.
       if (authResult.statusCode !== 200) return;
       await this.sendInviteMail(
         user.email,
-        String(user._id),
+        user._id,
         orgId,
-        req.user?.fullName,
+        req.user?.fullName as string | undefined,
         await getOrgRepository().getLive(orgId),
         false,
-        Boolean(authResult.data?.isPasswordAuthEnabled),
+        Boolean(
+          (authResult.data as { isPasswordAuthEnabled?: boolean } | undefined)
+            ?.isPasswordAuthEnabled,
+        ),
         true,
       );
     } catch (error) {

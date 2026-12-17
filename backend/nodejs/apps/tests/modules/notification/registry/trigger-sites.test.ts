@@ -75,7 +75,9 @@ describe('handlers that trigger a notification', () => {
     it(`${method} triggers ${type} only when something changed`, async () => {
       // Read before the change: someone being added is not a member yet.
       const users = method === 'addUsersToGroups' ? [] : [MEMBER];
-      sinon.stub(getGroupRepository(), 'getLive').resolves({ ...group, users } as any);
+      sinon
+        .stub(getGroupRepository(), 'getLive')
+        .resolves({ ...group, users } as any);
       const change = sinon.stub(getGroupRepository(), write).resolves(1 as any);
       const request = req({ body: { userIds: [MEMBER], groupIds: [GROUP] } });
 

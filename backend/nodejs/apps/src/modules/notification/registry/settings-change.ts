@@ -67,7 +67,7 @@ export function signInStepsDiffer(
       }>
     | undefined,
 ): boolean {
-  const plain = (steps: typeof before) =>
+  const plain = (steps: typeof before): unknown =>
     steps
       ?.map((s) => [s.order, s.allowedMethods.map((m) => m.type).sort()])
       .sort();

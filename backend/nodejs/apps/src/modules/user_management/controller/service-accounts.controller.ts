@@ -84,7 +84,11 @@ export class ServiceAccountsController {
       this.tellAdmins(
         req,
         account.fullName,
-        input.isDisabled === true ? 'disabled' : input.isDisabled === false ? 'enabled' : 'updated',
+        input.isDisabled === true
+          ? 'disabled'
+          : input.isDisabled === false
+            ? 'enabled'
+            : 'updated',
       );
     } catch (error) {
       auditUserRefusal('service_account.update', error, this.target(req));
@@ -120,10 +124,15 @@ export class ServiceAccountsController {
     name: string | undefined,
     change: ServiceAccountEventData['change'],
   ): void {
-    void notifyConfigChanged(CONFIG_SERVICE_ACCOUNT_CHANGED, this.orgId(req), req.user?.userId, {
-      name: name ?? '',
-      change,
-    });
+    void notifyConfigChanged(
+      CONFIG_SERVICE_ACCOUNT_CHANGED,
+      this.orgId(req),
+      req.user?.userId as string | undefined,
+      {
+        name: name ?? '',
+        change,
+      },
+    );
   }
 
   private target(req: AuthenticatedUserRequest): {

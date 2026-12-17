@@ -17,11 +17,15 @@ const MEMBER = '64b000000000000000000003';
 const OWNER = '64b000000000000000000004';
 
 const settle = async () => {
-  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 5; i += 1)
+    await new Promise((resolve) => setImmediate(resolve));
 };
 const page = (members: string[], hasNextPage = false) => ({
   statusCode: 200,
-  data: { team: { members: members.map((userId) => ({ userId })) }, pagination: { hasNextPage } },
+  data: {
+    team: { members: members.map((userId) => ({ userId })) },
+    pagination: { hasNextPage },
+  },
 });
 
 describe('notices for people reached through a team, and for another person’s token', () => {
@@ -56,10 +60,10 @@ describe('notices for people reached through a team, and for another person’s 
     const ids = await resolveTeamUserIds(req({}), {} as any, ['a', 'b', 'c']);
 
     expect(ids).to.deep.equal([MEMBER, OWNER]);
-    expect(await resolveTeamUserIds(req({}), {} as any, undefined)).to.deep.equal([]);
+    expect(
+      await resolveTeamUserIds(req({}), {} as any, undefined),
+    ).to.deep.equal([]);
   });
-
-  const stillTeam = { members: [{ principalId: 'team-2', principalType: 'team' }] };
 
   it('tells the owner when an admin revokes their token, and revokes even if the owner cannot be found', async () => {
     const patService = {
