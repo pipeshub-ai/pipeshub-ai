@@ -2400,7 +2400,7 @@ class TestGetRecord:
         [({"k": "this record"}, {"k": "this record"}), (None, None)],
         ids=["the graph's own", "none in the graph"],
     )
-    async def test_a_stored_copys_source_fields_are_never_the_records(self, graph_fields, kept):
+    async def test_a_stored_copys_source_fields_are_never_the_records(self, graph_fields: dict | None, kept: dict | None) -> None:
         """The stored content is one copy for every record with the same bytes, and one written by an older build
         can still hold the fields of the record that stored it."""
         blob_store = AsyncMock()
