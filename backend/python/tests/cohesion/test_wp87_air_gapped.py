@@ -9,6 +9,7 @@ Each claim is checked against what the deployment actually does with it:
 - AG-3: the guide's engine-image table is the release allowlist, and the broker runs an engine whose image was
   loaded under that name without asking any registry, while a copy under a mirror name leaves it unavailable.
 - AG-4: the offline-model and no-pull settings reach what reads them.
+- AG-5: the switch that turns off skill import from the internet reaches the app in Compose and Helm.
 """
 
 from __future__ import annotations
@@ -129,6 +130,8 @@ def test_ag2_the_chart_rendered_with_the_guides_values_names_only_mirror_images(
     assert images and sandbox
     foreign = sorted({i for i in images + sandbox if not i.startswith(f"{MIRROR}/")})
     assert not foreign, f"images not from the mirror: {foreign}"
+    # The guide's values block turns skill import from the internet off on the app pod.
+    assert re.search(r'name: SKILL_IMPORT_FROM_INTERNET\s+value:\s*"false"', rendered), "skill import switch not rendered"
 
 
 def _allowlist_images() -> dict[str, str]:
@@ -218,6 +221,70 @@ def test_ag4_the_offline_and_no_pull_settings_reach_what_reads_them() -> None:
         assert f"`{name}" in _guide(), name
     installer = (REPO_ROOT / "deployment/docker-compose/install.sh").read_text(encoding="utf-8")
     assert "--no-pull)" in installer and "PIPESHUB_NO_PULL" in installer
-    assert re.search(r'APP_IMAGE_REPO="\$\{PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai\}"', installer)
+    assert re.search(r'^DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"$', installer, re.M)
+    assert re.search(r'^APP_IMAGE_REPO="\$\{PIPESHUB_IMAGE:-\$DEFAULT_APP_IMAGE_REPO\}"$', installer, re.M)
     # The installer's own no-pull logic is exercised by deployment/docker-compose/tests/installer_test.sh.
     assert "should_pull_image" in (REPO_ROOT / "deployment/docker-compose/tests/installer_test.sh").read_text(encoding="utf-8")
+
+
+def test_ag5_the_skill_import_switch_reaches_the_app() -> None:
+    """An .env or values setting the container never receives leaves imports from npm, GitHub and URLs on."""
+    name = "SKILL_IMPORT_FROM_INTERNET"
+    app_env = [str(e) for e in yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["pipeshub-ai"]["environment"]]
+    assert f"{name}=${{{name}:-}}" in app_env
+    template = (REPO_ROOT / "deployment/docker-compose/env.template").read_text(encoding="utf-8")
+    assert re.search(rf"^{name}=$", template, re.M), "env.template does not name the switch"
+    values = yaml.safe_load((CHART / "pipeshub-ai/values.yaml").read_text(encoding="utf-8"))
+    assert values["config"]["skillImportFromInternet"] == ""
+    assert f"`{name}=false`" in _guide()
+    # The guide keeps the setting in .env through PIPESHUB_ENV_EXTRA, which refuses a key the installer writes itself.
+    installer = (REPO_ROOT / "deployment/docker-compose/install.sh").read_text(encoding="utf-8")
+    assert "PIPESHUB_ENV_EXTRA" in installer and name not in installer
+    assert "PIPESHUB_ENV_EXTRA=<file>" in _guide() and "--force-recreate --no-deps pipeshub-ai" in _guide()
+    assert yaml.safe_load(_values_block())["config"]["skillImportFromInternet"] == "false"
+
+
+_HELM_SECRETS = [
+    "--set", "secretKey=ci", "--set", "mongodb.auth.rootPassword=ci", "--set", "redis.auth.password=ci",
+    "--set", "neo4j.auth.password=ci", "--set", "mongodb.auth.usernames[0]=p", "--set", "mongodb.auth.passwords[0]=p",
+    "--set", "mongodb.auth.databases[0]=p", "--set", "qdrant.apiKey=ci",
+    "-f", "values-local.yaml", "--set", "config.sandboxMode=broker", "--set", "sandbox.dind.enabled=true",
+]
+
+
+@pytest.fixture(scope="module")
+def chart_copy(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    if shutil.which("helm") is None:
+        pytest.skip("needs the helm binary (deployment/helm/tests/check_chart.sh)")
+    root = tmp_path_factory.mktemp("chart")
+    shutil.copytree(CHART, root / "helm")
+    chart = root / "helm" / "pipeshub-ai"
+    subprocess.run(["helm", "dependency", "build", "."], cwd=chart, check=True, capture_output=True, timeout=120)
+    return chart
+
+
+def _app_env_values(chart: Path, *args: str) -> list[str]:
+    """Every value the app container is given for SKILL_IMPORT_FROM_INTERNET, in order."""
+    rendered = subprocess.run(
+        ["helm", "template", "t", ".", *_HELM_SECRETS, *args, "--show-only", "templates/deployment.yaml"],
+        cwd=chart, check=True, capture_output=True, text=True, timeout=120,
+    ).stdout
+    app = next(d for d in yaml.safe_load_all(rendered) if d and d["kind"] == "Deployment")
+    container = next(c for c in app["spec"]["template"]["spec"]["containers"] if c["name"] == "pipeshub-ai")
+    return [e.get("value") for e in container.get("env", []) if e["name"] == "SKILL_IMPORT_FROM_INTERNET"]
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ([], []),
+        (["--set", "config.skillImportFromInternet=false"], ["false"]),
+        (["--set-string", "config.skillImportFromInternet=false"], ["false"]),
+        (["--set", "config.skillImportFromInternet=true"], ["true"]),
+        (["--set", "extraEnv[0].name=SKILL_IMPORT_FROM_INTERNET", "--set-string", "extraEnv[0].value=false"], ["false"]),
+    ],
+    ids=["unset", "boolean-false", "string-false", "boolean-true", "unset-with-extraEnv"],
+)
+def test_ag5_b_the_chart_renders_the_skill_import_switch_as_set(chart_copy: Path, args: list[str], expected: list[str]) -> None:
+    """A boolean false must not become "", and an unset value must not shadow an extraEnv entry with an empty one."""
+    assert _app_env_values(chart_copy, *args) == expected

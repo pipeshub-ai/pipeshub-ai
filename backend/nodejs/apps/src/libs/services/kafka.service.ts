@@ -303,6 +303,10 @@ export abstract class BaseKafkaConsumerConnection
       await spawnDetached(() =>
         this.consumer.run({
           autoCommit: !manualCommit,
+          ...(this.config.partitionsConsumedConcurrently !== undefined && {
+            partitionsConsumedConcurrently:
+              this.config.partitionsConsumedConcurrently,
+          }),
           eachMessage: async (payload) => {
             const { topic, partition, message } = payload;
             // a store move (F3): pause this partition until the store takes writes again. The throw keeps the offset uncommitted, so

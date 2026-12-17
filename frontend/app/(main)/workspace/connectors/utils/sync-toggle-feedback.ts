@@ -28,6 +28,8 @@ export async function runSyncToggleWithFeedback(args: {
   /** Replaces the default copy when the user's action had its own name ("Start syncing now"). */
   successToast?: { title: string; description?: string };
   failureTitle?: string;
+  /** Gets the reason a failed request gave, in words fit to show, for a caller that shows it in place. */
+  onFailure?: (message: string) => void;
   delayMs?: number;
 }): Promise<SyncToggleResult | 'failed' | 'skipped'> {
   const {
@@ -39,6 +41,7 @@ export async function runSyncToggleWithFeedback(args: {
     t,
     successToast,
     failureTitle,
+    onFailure,
     delayMs = SYNC_TOGGLE_PROGRESS_DELAY_MS,
   } = args;
   const connectors = useConnectorsStore.getState();
@@ -88,6 +91,7 @@ export async function runSyncToggleWithFeedback(args: {
     });
     return result;
   } catch (error: unknown) {
+    const reason = getUserFacingErrorMessage(error, t('workspace.connectors.toasts.syncToggleFailedDescription'));
     // The API client has already shown this error in its own toast.
     if (isProcessedError(error)) {
       if (progressId) toasts.removeToast(progressId);
@@ -95,9 +99,10 @@ export async function runSyncToggleWithFeedback(args: {
       show({
         variant: 'error',
         title: failureTitle ?? t('workspace.connectors.toasts.syncToggleFailed', name),
-        description: getUserFacingErrorMessage(error, t('workspace.connectors.toasts.syncToggleFailedDescription')),
+        description: reason,
       });
     }
+    onFailure?.(reason);
     return 'failed';
   } finally {
     clearTimeout(timer);
