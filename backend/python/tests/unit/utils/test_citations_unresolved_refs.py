@@ -76,3 +76,13 @@ def test_every_citation_form_the_normalizer_reads_is_counted(text: str, caplog: 
     line = logged_line(caplog.records, logging.WARNING, "citations.unresolved_refs")
     assert line.unresolved == 1
 
+
+def test_citations_a_caller_dropped_before_are_folded_into_the_one_warning(caplog: pytest.LogCaptureFixture) -> None:
+    # A Private turn or an engine removes citations of sources the turn never showed before normalizing: one warning
+    # counts them with the text's own.
+    with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
+        normalize_citations_and_chunks("A fact [source](ref1).", [], ref_to_url={"ref1": URL}, report_unresolved=True,
+                                       dropped_before=2)
+    line = logged_line(caplog.records, logging.WARNING, "citations.unresolved_refs")
+    assert (line.cited, line.unresolved, line.dropped_before) == (3, 2, 2)
+

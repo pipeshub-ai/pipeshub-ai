@@ -35,10 +35,16 @@ def cited_by_ref(output: str, context: Any, read: Callable[[], Sequence[str]]) -
     """The engine's text with every citation it made, in whatever form, as ``[label](refN)`` of a block the run
     read (one it did not read is dropped): the one form the answer pipeline, and a parent that adopts this run's
     sources (ENGCITE2), resolve."""
+    return _cited_by_ref(output, context, read)[0]
+
+
+def _cited_by_ref(output: str, context: Any, read: Callable[[], Sequence[str]]) -> tuple[str, int]:  # noqa: ANN401
+    """`cited_by_ref`, and how many citations it dropped (for `citations.unresolved_refs`)."""
     from app.agents.agent_loop.hooks.citations import CitationCollector
 
     ref_to_url = _ref_to_url(CitationCollector(context))
-    return rewrite_engine_citations(output, records_read(read(), ref_to_url), known=frozenset(ref_to_url)).text
+    rewrite = rewrite_engine_citations(output, records_read(read(), ref_to_url), known=frozenset(ref_to_url))
+    return rewrite.text, rewrite.dropped
 
 
 class EngineAnswer:
@@ -68,14 +74,16 @@ class EngineAnswer:
         output = cite_repository_links(repair_diff_blocks(output), self._context, self._repositories)
         collector = CitationCollector(self._context)
         ref_to_url = _ref_to_url(collector)
+        cited, dropped = _cited_by_ref(output, self._context, self._read)
         text, citations = normalize_citations_and_chunks(
-            cited_by_ref(output, self._context, self._read),
+            cited,
             collector.final_results,
             collector.tool_records,
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=collector.virtual_records,
             web_records=collector.web_records,
             report_unresolved=True,
+            dropped_before=dropped,
         )
         return text, list(citations)
 
