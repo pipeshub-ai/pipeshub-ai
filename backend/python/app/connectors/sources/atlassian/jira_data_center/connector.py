@@ -501,6 +501,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         "_kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
         "_dc_name_to_source_id", "_app_roles_forbidden", "_app_roles_unread", "_projects_naming_unread_roles",
         "_app_roles_mapping", "_licensed_keys", "_app_roles_read",
+        "_unproven_handover_keys", "_groups_naming_unproven", "_projects_naming_unproven",
     )
 
     def __init__(
@@ -548,6 +549,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # Keys of the projects whose scheme grants an application role the unread role list
         # could not map: their access list may be partial this sync.
         self._projects_naming_unread_roles: set[str] = set()
+        # The keys at an address whose handover this run's user read cannot prove (``_without_unproven_handovers``):
+        # the account left out of the list and the one still linked there. A group, role, lead or project access
+        # list that names one keeps what is stored, so the address neither loses its grants nor takes the new
+        # account's; the groups and projects found doing so this run.
+        self._unproven_handover_keys: set[str] = set()
+        self._groups_naming_unproven: set[str] = set()
+        self._projects_naming_unproven: set[str] = set()
         self._user_bulk_forbidden: bool = False  # bulk user list/search returned 401/403
         # True when bulk fell back to /user/search (may be incomplete on Jira 10+) —
         # reverse lookup must sweep all PipesHub candidates, not only bulk gaps.
@@ -842,7 +850,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         """Whether this project's access list may be partial: the user list was not read in
         full, so a user it names, or a role or lead under a renamed key, may be missing; or it
         grants an application role that this sync's unread role list could not map to groups."""
-        return self._user_read_unfinished or project_key in self._projects_naming_unread_roles
+        return (
+            self._user_read_unfinished
+            or project_key in self._projects_naming_unread_roles
+            or project_key in self._projects_naming_unproven
+        )
 
     async def init(self) -> bool:
         try:
@@ -2391,13 +2403,22 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         names another account, on a read that does not prove the handover), with the stored links read for it. Left out
         before ``_note_newly_listed``, so an account not linked is not queued for reread (each queued account walks every
         project's leveled issues, and a read that cannot prove the handover may repeat on every pass), and not handed to
-        the group sync, which would grant its groups to the address the old account still holds."""
+        the group sync, which would grant its groups to the address the old account still holds. Both accounts' keys
+        are kept in ``_unproven_handover_keys``: the groups, roles, leads and project access lists that name one keep
+        their stored members this run, since the list handed to them now lacks the address."""
+        self._unproven_handover_keys = set()
+        self._groups_naming_unproven = set()
+        self._projects_naming_unproven = set()
         if not jira_users:
             return [], []
         # Guests too: ``_stored_app_users`` lists org members only, and a link of a user with no org membership
         # (written as a guest by another connector) changes hands the same way. A failed read raises.
         links = await self.data_entities_processor.get_app_user_links(self.connector_id)
-        unproven = {id(new) for _old, new, proven in self._handovers(jira_users, links) if not proven}
+        unproven_handovers = [(old, new) for old, new, proven in self._handovers(jira_users, links) if not proven]
+        unproven = {id(new) for _old, new in unproven_handovers}
+        self._unproven_handover_keys = {
+            key for old, new in unproven_handovers for key in (old.source_user_id, new.source_user_id) if key
+        }
         if unproven:
             self.logger.warning(f"{len(unproven)} Jira user(s) listed at an address another account is linked to are "
                                 "not linked this run: the user read is not complete and does not show that account "
