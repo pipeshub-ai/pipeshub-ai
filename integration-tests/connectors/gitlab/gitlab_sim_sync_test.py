@@ -255,7 +255,7 @@ class TestGitLabSimSync:
 
     async def test_tc_glsim_auth_006_unreachable_instance(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
-        outcome = await w.start(base_instance(), instance_url="http://gitlab-sim-gone.invalid")
+        outcome = await w.start(base_instance(), instance_url="https://gitlab-sim-gone.invalid")
         assert outcome == REFUSED, f"PipesHub turned a connector on for an instance it cannot reach: {outcome}"
         assert not await w.records()
 
