@@ -39,5 +39,5 @@ async def test_no_page_statement_ends_a_sort_with_limit(field: str, direction: s
 
     assert "ORDER BY" in statement
     # no LIMIT on the node stream (the page's own lookups below use none either): the page is cut from the collected list
-    assert not re.search(r"ORDER BY[^\n]*\n\s*LIMIT \$kh_limit", statement)
+    assert not re.search(r"\bLIMIT\s+\$kh_limit\b", statement)
     assert "rows[0..$kh_limit]" in statement

@@ -108,11 +108,14 @@ async def test_cursor_pages_of_a_large_connector_stay_within_the_memory_bound(
     async def profiled(query: str, parameters: dict | None = None, **kw: Any) -> list[dict]:  # noqa: ANN401
         if "UNWIND allNodes" not in query:
             return await original(query, parameters=parameters, **kw)
-        text = query.replace("CYPHER replan=skip", "PROFILE", 1)
+        # PROFILE whatever the provider's optional query prefix: without a profile the memory bound would measure nothing.
+        text = "PROFILE " + query.replace("CYPHER replan=skip", "", 1).lstrip()
         with driver.session() as session:
             result = session.run(text, **(parameters or {}))
             rows = [r.data() for r in result]
-            peaks.append(_peak(result.consume().profile or {}))
+            profile = result.consume().profile
+            assert profile, "the page statement ran without a profile"
+            peaks.append(_peak(profile))
         return rows
 
     g.client.execute_query = profiled
