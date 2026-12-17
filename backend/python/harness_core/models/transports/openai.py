@@ -198,16 +198,22 @@ def _marked(block: dict[str, Any]) -> dict[str, Any]:
 
 
 def _system_parts(
-    system: str | None, system_blocks: list[str] | None, *, mark_stable: bool,
+    system: str | None, system_blocks: list[str] | None, *, mark_stable: bool, salt: str = "",
 ) -> list[tuple[str, bool]]:
     """The system prompt as one system message per part, each with whether
     it ends in a cache breakpoint. With one, the stable block is a message
     of its own: on Chat Completions a change later in the same message
-    misses the cache even past an explicit breakpoint."""
+    misses the cache even past an explicit breakpoint. ``salt`` opens it
+    (``OpenAICachePlan.salt``)."""
     stable, volatile = split_system_prompt(system, system_blocks)
+    if salt:
+        stable = salt + stable
     if mark_stable and stable:
         return [(stable, True), *([(volatile, False)] if volatile else [])]
-    text = system or "\n\n".join(block for block in system_blocks or [] if block)
+    if salt:
+        text = "\n\n".join(part for part in (stable, volatile) if part)
+    else:
+        text = system or "\n\n".join(block for block in system_blocks or [] if block)
     return [(text, False)] if text else []
 
 
@@ -628,7 +634,9 @@ class OpenAITransport(LLMTransport):
         plan = self._cache_plan if cache_markers else OpenAICachePlan()
         formatted = [
             {"role": "system", "content": [_marked({"type": "text", "text": text})] if marked else text}
-            for text, marked in _system_parts(system, system_blocks, mark_stable=plan.breakpoint)
+            for text, marked in _system_parts(
+                system, system_blocks, mark_stable=plan.breakpoint, salt=self._cache_plan.salt,
+            )
         ]
         relocated = relocated_images(messages)
         for index, msg in enumerate(messages):
@@ -684,7 +692,9 @@ class OpenAITransport(LLMTransport):
         system_items = [
             {"type": "message", "role": "system",
              "content": [_marked({"type": "input_text", "text": text})] if marked else text}
-            for text, marked in _system_parts(system, system_blocks, mark_stable=self._cache_plan.breakpoint)
+            for text, marked in _system_parts(
+                system, system_blocks, mark_stable=self._cache_plan.breakpoint, salt=self._cache_plan.salt,
+            )
         ]
         items = format_responses_input(messages, None, keep_state=self._keep_state)
         if self._cache_plan.last_message and items:

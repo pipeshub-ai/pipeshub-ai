@@ -27,8 +27,9 @@ from app.agent_loop_lib.transport.prompt_cache import (
     cache_params_allowed,
     openai_cache_plan,
 )
-from app.agents.agent_loop.prompt_cache import cache_target
+from app.agents.agent_loop.prompt_cache import cache_target, scope_salt
 from app.agents.agent_loop.prompt_cache.strategies import ANTHROPIC_PARAM
+from app.ai_mode.cache_params import SaltSecretMissing
 from app.ai_mode.guard import ai_mode_async_client
 from app.ai_mode.local_wire import local_runtime_async_client
 from app.services.model_identity.transport.instrument import identity_async_http_client
@@ -80,6 +81,13 @@ def build_direct_transport(
     caching = cache_settings is not None and cache_settings.enabled and cache_params_allowed(
         target.model, target.base_url,
     )
+    salt = ""
+    if caching:
+        try:
+            salt = scope_salt(cache_scope or CacheScope(""))
+        except SaltSecretMissing:
+            # As the LangChain arm: no cache parameter rather than an unsalted one.
+            caching = False
 
     # The LangChain model's own client when identity forwarding is enabled on its
     # connection, so a direct request carries the same identity (and egress guard)
@@ -95,7 +103,7 @@ def build_direct_transport(
             return {}
         plan = openai_cache_plan(
             model=target.model, base_url=target.base_url, settings=cache_settings,
-            scope=cache_scope or CacheScope(""), refused=refused,
+            scope=cache_scope or CacheScope(""), refused=refused, salt=salt,
         ) if caching else None
         return {
             "cache_plan": plan,
@@ -107,6 +115,7 @@ def build_direct_transport(
             return {}
         return {
             "cache_ttl": cache_settings.anthropic_ttl if caching and ANTHROPIC_PARAM not in refused else None,
+            "cache_salt": salt,
             "on_cache_rejected": lambda: REJECTED_CACHE_PARAMS.record(target.model, target.base_url),
         }
 

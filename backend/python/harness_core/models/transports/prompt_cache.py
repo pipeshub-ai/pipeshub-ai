@@ -156,12 +156,15 @@ class CacheScope:
 @dataclass(frozen=True)
 class OpenAICachePlan:
     """What one request in OpenAI's format asks to cache: the request kwargs,
-    whether the stable system block ends in an explicit breakpoint, and whether
-    the last message does too."""
+    whether the stable system block ends in an explicit breakpoint, whether
+    the last message does too, and the line the system prompt starts with
+    (``salt``: keyed to whose cache this is, so no one else's request has
+    the same prefix; it goes on the wire only)."""
 
     kwargs: dict[str, str] = field(default_factory=dict)
     breakpoint: bool = False
     last_message: bool = False
+    salt: str = field(default="", repr=False)
 
     @property
     def sent_params(self) -> frozenset[str]:
@@ -178,7 +181,7 @@ class OpenAICachePlan:
             return OpenAICachePlan()
         marked = OPENAI_BREAKPOINT_PARAM not in refused
         kwargs = {name: value for name, value in self.kwargs.items() if name not in refused}
-        return OpenAICachePlan(kwargs, self.breakpoint and marked, self.last_message and marked)
+        return OpenAICachePlan(kwargs, self.breakpoint and marked, self.last_message and marked, self.salt)
 
 
 def split_system_prompt(system: str | None, system_blocks: list[str] | None) -> tuple[str, str]:
@@ -229,18 +232,18 @@ def explicit_breakpoints(model: str | None) -> bool:
 
 def openai_cache_plan(
     *, model: str | None, base_url: str | None, settings: PromptCacheSettings, scope: CacheScope,
-    refused: frozenset[str] = frozenset(),
+    refused: frozenset[str] = frozenset(), salt: str = "",
 ) -> OpenAICachePlan | None:
     """The cache parameters of a request in OpenAI's format (OpenAI, Azure
-    OpenAI, OpenRouter, xAI), less any in ``refused``; None for any other host
-    or model, or when nothing is left."""
+    OpenAI, OpenRouter, xAI), less any in ``refused``, with ``salt`` to open
+    the system prompt; None for any other host or model, or when nothing is left."""
     host = _host(base_url)
     if not settings.enabled:
         return None
     if host is not None and _matches(host, OPENROUTER_HOSTS):
-        return _openrouter_plan(model, settings, scope, refused)
+        return _openrouter_plan(model, settings, scope, refused, salt)
     if host is not None and _matches(host, KEY_ROUTED_HOSTS):
-        plan = OpenAICachePlan({OPENAI_KEY_PARAM: scope.key(settings.routing_shards)}).without(refused)
+        plan = OpenAICachePlan({OPENAI_KEY_PARAM: scope.key(settings.routing_shards)}, salt=salt).without(refused)
         return None if plan.empty else plan
     if not _openai_cache_target(model, host):
         return None
@@ -250,17 +253,19 @@ def openai_cache_plan(
     retention_models = OPENAI_RETENTION_MODELS if on_openai else AZURE_RETENTION_MODELS
     if settings.openai_retention and _listed(model, retention_models):
         kwargs[OPENAI_RETENTION_PARAM] = settings.openai_retention
-    plan = OpenAICachePlan(kwargs, breakpoints).without(refused)
+    plan = OpenAICachePlan(kwargs, breakpoints, salt=salt).without(refused)
     return None if plan.empty else plan
 
 
 def _openrouter_plan(
-    model: str | None, settings: PromptCacheSettings, scope: CacheScope, refused: frozenset[str],
+    model: str | None, settings: PromptCacheSettings, scope: CacheScope, refused: frozenset[str], salt: str,
 ) -> OpenAICachePlan | None:
     vendor, _, name = (model or "").lower().partition("/")
     claude = vendor == "anthropic"
     marked = claude or (vendor == "openai" and explicit_breakpoints(name))
-    plan = OpenAICachePlan({OPENAI_KEY_PARAM: scope.key(settings.routing_shards)}, marked, claude).without(refused)
+    plan = OpenAICachePlan(
+        {OPENAI_KEY_PARAM: scope.key(settings.routing_shards)}, marked, claude, salt,
+    ).without(refused)
     return None if plan.empty else plan
 
 
