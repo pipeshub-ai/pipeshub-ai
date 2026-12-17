@@ -1069,9 +1069,9 @@ async def test_code_paths_are_not_decoded_twice() -> None:
         external_record_group_id=f"{_PROJECT_ID}-code-repository", file_path="a%20b.md", commit_sha=_TO_SHA,
         weburl=f"https://gitlab.com/{_PROJECT_PATH}/-/blob/{_TO_SHA}/a%20b.md",
     )
-    c.runtime.ds_call = AsyncMock(return_value=MagicMock(success=True, data=MagicMock(content=base64.b64encode(b"x").decode())))
+    c.runtime.ds_call_async = AsyncMock(return_value=MagicMock(success=True, status_code=200, data=b"x"))
     assert [chunk async for chunk in repos._fetch_code_file_content(record)] == [b"x"]
-    assert c.runtime.ds_call.await_args.kwargs["file_path"] == "a%20b.md"
+    assert c.runtime.ds_call_async.await_args.kwargs["file_path"] == "a%20b.md"
 
     # The incremental's links are URLs: the path is encoded there, while the id keeps it raw.
     c.runtime.paged_list = AsyncMock(return_value=paged_res([tree_entry("docs/User Guide.md")]))

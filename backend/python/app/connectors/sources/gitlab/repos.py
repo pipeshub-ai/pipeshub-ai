@@ -36,7 +36,12 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
 from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
+from app.connectors.core.code_file_limits import (
+    CODE_FILE_MAX_SIZE_BYTES,
+    oversized_file,
+)
 from app.connectors.core.constants import (
     IconPaths,
 )
@@ -72,6 +77,7 @@ from app.services.graph_db.common.record_visibility import is_live_record
 
 from .constants import (
     _GITLAB_BACKFILL_CONCURRENCY,
+    _GITLAB_RATE_LIMIT_WINDOW_MAX_SECONDS,
     _GITLAB_TREE_PAGE_MAX_ATTEMPTS,
     _GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS,
     GITLAB_COMPARE_DIFF_LIMIT,
@@ -1550,26 +1556,27 @@ class ReposSync:
         project_id = external_group_id.split("-")[0]
         # At the synced commit when the record has one, so the content indexed
         # is the content the record describes (P-8).
-        file_res = await c.runtime.ds_call(
-            c.data_source.get_file_content, project_id=project_id, file_path=file_path,
-            ref=getattr(record, "commit_sha", None) or "HEAD",
+        # The size limit is indexing's: a person opening a file gets it whole, as before.
+        limit = CODE_FILE_MAX_SIZE_BYTES if is_streaming_for_indexing() else None
+        file_res = await c.runtime.ds_call_async(
+            c.data_source.get_raw_file, project_id=project_id, file_path=file_path,
+            ref=getattr(record, "commit_sha", None) or "HEAD", max_bytes=limit,
         )
-        if not file_res.success or not file_res.data:
+        if limit is not None and file_res.status_code == HttpStatusCode.PAYLOAD_TOO_LARGE.value:
+            # Refused from the answer's size, before the body: stored as not indexed, with the reason GitHub gives.
+            # The size is None when GitLab sent none and the count stopped the read.
+            raise oversized_file(file_res.data if isinstance(file_res.data, int) else None)
+        if not file_res.success:
             raise_for_stream_fetch(
-                success=file_res.success,
-                has_payload=bool(file_res.data),
+                success=False,
+                has_payload=False,
                 connector=c.display_name,
                 status=file_res.status_code,
                 message=file_res.error,
                 # A rate limit the runtime would not wait out for a stream: the indexer holds until then.
                 retry_after=_retry_after_header(file_res),
             )
-        content_b64 = getattr(file_res.data, "content", None)
-        if content_b64 is None:
-            yield b""
-            return
-        decoded_bytes = await asyncio.to_thread(base64.b64decode, content_b64)
-        yield decoded_bytes
+        yield file_res.data or b""
 
     # ------------------------------------------------------------------
     # Timestamp backfill
@@ -1771,7 +1778,8 @@ def _retry_after_header(response: object) -> int | None:
     wait = getattr(response, "retry_after", None)
     if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not is_rate_limited(response):
         return None
-    return max(1, math.ceil(wait))
+    # A header can say anything (1e20): never more than a window can last.
+    return max(1, math.ceil(min(wait, _GITLAB_RATE_LIMIT_WINDOW_MAX_SECONDS)))
 
 
 def _branch_head_commit_sha(branch_data: Any) -> str | None:

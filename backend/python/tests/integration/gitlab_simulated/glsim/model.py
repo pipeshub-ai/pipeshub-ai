@@ -313,6 +313,8 @@ class World:
         self.gaps: list[str] = []
         self.sync_token: Token | None = None
         self.minute_counts: dict[tuple[str, int], int] = {}
+        # Simulated-clock time (``clock.t``) until which every authenticated request is refused: the account's quota is spent.
+        self.quota_spent_until: float = 0.0
         self.bytes_sent: dict[str, int] = {}  # upload "secret/filename" -> bytes the client actually read
         self.base_url = ""  # set by the server once it listens
 

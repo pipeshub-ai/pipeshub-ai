@@ -118,6 +118,21 @@ def _cap_diffs(
     }
 
 
+def _quote_path(path: str) -> str:
+    """``path`` percent-encoded for a URL; a name that is not valid UTF-8 (a lone surrogate from ``surrogateescape``)
+    is encoded as the raw bytes it came from instead of failing."""
+    return quote(path.encode("utf-8", errors="surrogateescape"), safe="")
+
+
+def _declared_size(headers: httpx.Headers) -> int | None:
+    """The file's size as the answer declares it before the body: ``X-Gitlab-Size``, else ``Content-Length``."""
+    for name in ("X-Gitlab-Size", "Content-Length"):
+        value = headers.get(name)
+        if value is not None and value.strip().isdigit():
+            return int(value)
+    return None
+
+
 def _status_of(exc: BaseException) -> int | None:
     """The source's HTTP status behind a failure, when it reported one.
 
@@ -1565,6 +1580,54 @@ class GitLabDataSource:
             )
         except Exception as e:
             return GitLabResponse(success=False, error=f"Error fetching image from {image_url}: {e}", status_code=_status_of(e))
+
+    # Used by:
+    #   gitlab/repos.py - ReposSync._fetch_code_file_content
+    async def get_raw_file(
+        self, project_id: int | str, file_path: str, ref: str = "HEAD", max_bytes: int | None = None,
+    ) -> GitLabResponse:
+        """Read a repository file's bytes from ``/repository/files/:path/raw``.
+
+        The body is the file itself: a quarter fewer bytes than the JSON form and no base64 copy in memory. GitLab
+        sends the file's size in ``Content-Length`` (and ``X-Gitlab-Size``) before the body, so with ``max_bytes`` a
+        larger file is refused without reading any of it: ``success=False``, status 413, ``data`` the size. An
+        answer with no size is read with a running count and refused once it passes the limit (``data`` None: the
+        size is not known, only that it is larger). ``data`` is the
+        ``bytes`` on success; the rate-limit headers ride along on every outcome.
+        """
+        # Identity: a compressed body would make Content-Length the wire size, not the file's.
+        headers = {"Authorization": f"Bearer {self.token}", "Accept-Encoding": "identity"}
+        try:
+            pid = quote(str(project_id), safe="") if not isinstance(project_id, int) else project_id
+            # surrogateescape: a path of raw (non-UTF-8) bytes is quoted as those bytes, as git names them.
+            url = f"{self._base_url}/api/v4/projects/{pid}/repository/files/{_quote_path(file_path)}/raw"
+            async with self.http_client.stream("GET", url, params={"ref": ref}, headers=headers) as resp:
+                signal = read_rate_limit_headers(resp.status_code, resp.headers)
+                meta: dict[str, Any] = {
+                    "rate_limit_remaining": signal.remaining, "rate_limit_reset_in": signal.reset_in,
+                }
+                if resp.status_code != 200:
+                    return GitLabResponse(
+                        success=False, error=f"HTTP {resp.status_code} reading {file_path!r}",
+                        status_code=resp.status_code, retry_after=signal.wait, **meta,
+                    )
+                declared = _declared_size(resp.headers)
+                if max_bytes is not None and declared is not None and declared > max_bytes:
+                    return GitLabResponse(
+                        success=False, error=f"File is {declared} bytes, above the {max_bytes}-byte limit",
+                        status_code=413, data=declared, **meta,
+                    )
+                body = bytearray()
+                async for chunk in resp.aiter_bytes(chunk_size=65536):
+                    body.extend(chunk)
+                    if max_bytes is not None and len(body) > max_bytes:
+                        return GitLabResponse(
+                            success=False, error=f"File is above the {max_bytes}-byte limit",
+                            status_code=413, data=None, **meta,
+                        )
+                return GitLabResponse(success=True, data=bytes(body), **meta)
+        except Exception as e:
+            return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))
 
     # Used by:
     #   gitlab/attachments.py - AttachmentsHelper._fetch_attachment_content

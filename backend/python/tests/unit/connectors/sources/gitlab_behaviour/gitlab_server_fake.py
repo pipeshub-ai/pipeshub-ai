@@ -674,11 +674,14 @@ class FakeGitLab:
             base = req.params.get("path") or ""
             return self._offset_page(_tree_entries(snap.files, base), req, raw_path)
         if tail[:1] == ["files"] and len(tail) >= 2:
-            file_path = "/".join(tail[1:])
+            raw = tail[-1] == "raw" and len(tail) >= 3
+            file_path = "/".join(tail[1:-1] if raw else tail[1:])
             snap = self._snapshot(project, req.params.get("ref"))
             if snap is None or file_path not in snap.files:
                 return _not_found("File")
             content = snap.files[file_path]
+            if raw:      # the file itself, with its size in the headers, as GitLab sends it
+                return Reply(200, content, {"Content-Type": "text/plain; charset=utf-8", "X-Gitlab-Size": str(len(content))})
             return _json({"file_name": file_path.rsplit("/", 1)[-1], "file_path": file_path,
                           "content": base64.b64encode(content).decode(), "encoding": "base64",
                           "blob_id": blob_sha(content), "ref": req.params.get("ref")})

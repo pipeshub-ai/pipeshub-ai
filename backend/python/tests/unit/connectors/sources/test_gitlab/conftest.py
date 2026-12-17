@@ -5,6 +5,7 @@ duplicating the mock-connector setup.
 """
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.connectors.core.base.connector.failure_notices import SyncRunState
+from app.connectors.sources.gitlab.runtime import RuntimeHelper
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -239,3 +241,43 @@ def _reset_deletion_check_state() -> None:
 
     deleted_work_items._PACERS.clear()
     deletion_index._LRU.clear()
+
+
+# ---------------------------------------------------------------------------
+# Fake clock for rate-limit waits
+# ---------------------------------------------------------------------------
+
+class FakeTime:
+    """A monotonic clock that only the fake sleep moves, and the list of every wait asked for."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.waits: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture()
+def fake_time(monkeypatch: pytest.MonkeyPatch) -> FakeTime:
+    """Every ``asyncio.sleep`` returns at once and moves the fake clock by what it was asked."""
+    t = FakeTime()
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float, result: object = None) -> object:
+        t.waits.append(seconds)
+        t.now += seconds
+        await real_sleep(0)
+        return result
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return t
+
+
+def _runtime(c: MagicMock, fake_time: FakeTime) -> RuntimeHelper:
+    runtime = RuntimeHelper(c)
+    runtime._monotonic = fake_time.monotonic
+    c.runtime = runtime
+    return runtime
+
+

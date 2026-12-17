@@ -935,6 +935,11 @@ class Server:
             h.close_connection = True
 
     def _rate_limited(self, token: str | None) -> Reply | None:
+        spent_until = self.gl.quota_spent_until
+        if spent_until and token and self.gl.clock.t < spent_until:
+            return Reply(429, {"message": "Retry later"}, {
+                "RateLimit-Limit": "2000", "RateLimit-Remaining": "0", "RateLimit-Reset": str(int(spent_until)),
+                "Retry-After": str(max(1, int(spent_until - self.gl.clock.t)))})
         limit = self.gl.behaviour.rate_limit_per_minute
         if not limit or not token:
             return None
