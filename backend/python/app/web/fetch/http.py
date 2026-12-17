@@ -130,7 +130,11 @@ async def fetch_public(
         async with asyncio.timeout(deadline.remaining()):
             await check_public(url)
             # No cookie jar: a cookie one hop sets is never sent on the next (G-23), nor is any other.
-            async with create_guarded_session(via_proxy=True, cookie_jar=aiohttp.DummyCookieJar()) as session:
+            # WEB_CONNECTOR_ALLOWED_HOSTS is the admin's list for team crawls, never a chat's: operator_hosts=False
+            # on the session, every fallback and every redirect.
+            async with create_guarded_session(
+                via_proxy=True, operator_hosts=False, cookie_jar=aiohttp.DummyCookieJar(),
+            ) as session:
                 response: FetchResponse | None = await fetch_url_with_fallback(
                     url,
                     session,
@@ -143,6 +147,7 @@ async def fetch_public(
                     rate_limit_wait_s=0,
                     allow_hop=_public_hops(allow_hop),
                     keep_cookies=False,
+                    operator_hosts=False,
                 )
     except TimeoutError as e:
         raise TimedOut(f"{redact_url(url)} did not answer in time") from e

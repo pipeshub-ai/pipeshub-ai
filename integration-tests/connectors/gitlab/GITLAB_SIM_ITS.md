@@ -5,7 +5,8 @@ connectors-simulator's GitLab simulator (`connsim serve gitlab`), so it can crea
 members at every access level, confidential issues and their assignees, internal notes, blocked, deactivated and awaiting
 members, a project shared with a group, group-inherited access, a project renamed or deleted, a token revoked or
 expired, GitLab that hides members' e-mail or pages its tree by two, and faults on every endpoint. The live `gitlab`
-suite (`gitlab_integration_test.py`, `gitlab_scenario_matrix_test.py`) keeps running against gitlab.com's fixture group.
+suite (`gitlab_integration_test.py`, `gitlab_scenario_matrix_test.py`) runs against a real instance, by hand only: pick
+`gitlab` in *Run workflow* on `integration-tests.yml`.
 
 ## Running it
 
@@ -17,6 +18,8 @@ The stack reads `SECRET_KEY` from `deployment/docker-compose/integration/.env`: 
 
 ```bash
 cd deployment/docker-compose
+export SIM_TLS_DIR=$(mktemp -d)
+integration/sim-tls/make-certs.sh "$SIM_TLS_DIR"
 docker compose -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.gitlab-sim.yml up -d
 cd ../../integration-tests
 set -a; . connectors/gitlab_sim.env; set +a
@@ -24,12 +27,12 @@ pytest -m gitlab_sim -v
 ```
 
 The `gitlab-sim` image is the connectors-simulator's (`docker build -t pipeshub/connectors-simulator:it .` in that
-repository, at a commit with `connsim/sources/gitlab`). The connector reaches it as `http://gitlab-sim`: GitLab is
-self-hosted, so the instance URL is the service name, a private address PipesHub allows for a source an admin
-configures unless `PIPESHUB_BLOCK_PRIVATE_ADDRESSES` is on. The GitLab client refuses to send a token over plain http to
-any host but loopback unless the server sets `PIPESHUB_GITLAB_ALLOW_INSECURE_HTTP=true`, which the overlay sets on the
-app container (a compose network is a network the operator trusts). The tests drive the simulator's control API on
-`127.0.0.1:8113`.
+repository, at a commit with `connsim/sources/gitlab`). The connector reaches it as
+`https://gitlab-sim.internal`, through the overlay's TLS front (`gitlab-tls`): PipesHub takes an OAuth app's instance URL
+only over https. `make-certs.sh` makes the certificate and its CA, which the app container trusts through
+`REQUESTS_CA_BUNDLE` and `SSL_CERT_FILE`; both expire in two days, so run it again for a later stack. The address is a
+private one, which PipesHub allows for a source an admin configures unless `PIPESHUB_BLOCK_PRIVATE_ADDRESSES` is on. The
+tests drive the simulator's control API on `127.0.0.1:8113`.
 
 ## How a test decides
 
@@ -77,7 +80,7 @@ Each test file's docstring lists its cases (TC-GLSIM-SYNC, -AUTH, -ACL, -INC, -D
 
 The browser sign-in (the OAuth endpoints of the connector are fixed to gitlab.com), the refresh of an OAuth token (the
 platform's token service does it, against gitlab.com), the address policy (`PIPESHUB_BLOCK_PRIVATE_ADDRESSES`) and the
-plain-http opt-in (both are server settings: a case needs another stack), a credential on a redirect to another host
+plain-http opt-in for access tokens (`PIPESHUB_GITLAB_ALLOW_INSECURE_HTTP`; both are server settings: a case needs another stack), a credential on a redirect to another host
 (the simulator has no cross-host redirect; the client's guard has unit tests), the token of a blocked user (the simulator
 still authenticates it), a lasting 503 (python-gitlab retries it for about two minutes a request), webhooks, epics and
 wikis (not modelled or not synced).

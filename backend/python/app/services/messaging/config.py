@@ -893,6 +893,13 @@ class RedisStreamsConfig(RedisConfig):
         ),
     )
     max_len: int = Field(default=500000, description="Max stream length: caps streams with no consumer group; with retention_mode maxlen it caps every stream via XADD and drops unconsumed events")
+    topic_max_len: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Per-topic cap applied by every XADD to that topic (approximate MAXLEN), whatever retention_mode: a topic "
+            "listed here keeps about that many entries and drops older ones, consumed or not. Topics not listed are unchanged."
+        ),
+    )
     block_ms: int = Field(default=2000, description="XREADGROUP block timeout in ms")
     batch_size: int = Field(
         default=1,

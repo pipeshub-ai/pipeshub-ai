@@ -33,6 +33,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
     RecordRelations,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -2382,7 +2383,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     raise not_found_at_source(self.display_name)
 
                 content = (
-                    stream_content(signed_url, record.id, record.record_name, self.display_name)
+                    stream_content(
+                        signed_url,
+                        record.id,
+                        record.record_name,
+                        self.display_name,
+                        public_only=public_only_for_scope(self.scope),
+                    )
                     if notion_hosted else self._stream_external_file(signed_url)
                 )
                 # The first chunk is read before the response starts, so an expired URL or a
