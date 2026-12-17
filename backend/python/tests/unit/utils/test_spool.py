@@ -98,9 +98,31 @@ def test_replaced_content_keeps_the_file_its_handle_and_the_accounting(root) -> 
         handle.replace_content(b"longer than it was")
     handle.release()
     assert (spool.reserved_bytes, spool._written) == (0, 0)
-    with pytest.raises(FileNotFoundError):  # a released file is not made again
+    with pytest.raises(sp.SpoolUnavailable):
         handle.replace_content(b"")
-    assert not os.path.exists(handle.path)
+    assert not os.path.exists(handle.path)  # a released file is not made again
+    spool.close()
+
+
+def test_a_release_during_a_replacement_gives_the_accounting_back_once(root, monkeypatch) -> None:
+    """A cancelled record's handler releases the handle while the replacing thread still runs."""
+    spool = sp.RecordSpool(root)
+    held, other = spool.open_handle(10), spool.open_handle(10)
+    for handle in (held, other):
+        handle.write(b"0123456789")
+    give_back = spool._give_back
+
+    def released_meanwhile(nbytes: int, written: int = 0) -> None:
+        monkeypatch.setattr(spool, "_give_back", give_back)
+        held.release()
+        give_back(nbytes, written)
+
+    monkeypatch.setattr(spool, "_give_back", released_meanwhile)
+    held.replace_content(b"abc")
+    assert (spool.reserved_bytes, spool._written) == (10, 10)  # what `other` still holds, no more and no less
+    assert not os.path.exists(held.path)
+    other.release()
+    assert (spool.reserved_bytes, spool._written) == (0, 0)
     spool.close()
 
 

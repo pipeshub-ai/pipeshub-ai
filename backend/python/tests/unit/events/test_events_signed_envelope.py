@@ -114,3 +114,13 @@ async def test_the_stored_checksum_is_the_envelopes(spool, name: str, spooled: b
     _events, _processor, _graph, written = await _index(event, handle=handle_of(spool, envelope) if spooled else None)
     stored = [call.args[1]["md5Checksum"] for call in written.call_args_list if "md5Checksum" in call.args[1]]
     assert stored == [hashlib.md5(envelope, usedforsecurity=False).hexdigest()]
+
+
+async def test_a_same_bytes_skip_puts_back_the_envelopes_checksum() -> None:
+    """The source's write reset the checksum, and the skip runs no parse: what goes back is the envelope's hash, not
+    the hash of the held bytes the skip was handed."""
+    ep, _logger, _processor, graph = _make_event_processor()
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
+    record = {"_key": "rec-1", "recordType": "FILE", "parsingStatus": ProgressStatus.COMPLETED.value}
+    await ep._restore_indexed_fields(record, "rec-1", b"the held file", "rev-1", md5="the-envelopes")
+    assert graph.update_node_fields_if_match.call_args.args[2] == {"md5Checksum": "the-envelopes"}

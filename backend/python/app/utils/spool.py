@@ -432,15 +432,27 @@ class SpoolHandle:
 
     def replace_content(self, data: bytes) -> None:
         """Put *data* in the file in place of what it holds. Blocking. Only for content no larger than what it
-        replaces (a file taken out of the envelope around it), which the reservation already covers."""
-        shrink = self.size - len(data)
-        if shrink < 0:
-            raise ValueError("the replacement is larger than the spool file")
-        with open(self.path, "r+b") as f:  # never creates: a released handle's file stays gone
-            f.write(data)
-            f.truncate()
-        self.size = len(data)
-        self._spool._give_back(0, shrink)
+        replaces (a file taken out of the envelope around it), which the reservation already covers. A release
+        that lands meanwhile is finished here, as for ``write``, so the accounting is given back once."""
+        with self._lock:
+            if self.released:
+                raise SpoolUnavailable("the spool file is closed")
+            self._writing = True
+        try:
+            shrink = self.size - len(data)
+            if shrink < 0:
+                raise ValueError("the replacement is larger than the spool file")
+            with open(self.path, "r+b") as f:  # never creates: a released handle's file stays gone
+                f.write(data)
+                f.truncate()
+            self.size = len(data)
+            self._spool._give_back(0, shrink)
+        finally:
+            with self._lock:
+                self._writing = False
+                finish = self.released
+            if finish:
+                self._close_and_give_back()
 
     def read_head(self, nbytes: int) -> bytes:
         """The first *nbytes* of the file (fewer if it is shorter). Blocking."""
