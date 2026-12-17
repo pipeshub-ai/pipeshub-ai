@@ -56,8 +56,8 @@ describeStores('org erase', (s) => {
     await erase.stampMissingDeletedAt(new Date(), 10_000);
     const soon = new Date(Date.now() + 60_000);
     const ids = async (rows: Promise<Array<{ id: string }>>) => (await rows).map((o) => o.id);
-    expect(await ids(erase.listEraseDue(soon, 10_000, new Date()))).to.include(gone).and.not.include(live);
-    expect(await ids(erase.listEraseDue(new Date(Date.now() - 3_600_000), 10_000, new Date()))).to.not.include(gone);
+    expect(await ids(erase.listEraseDue(soon, 10_000))).to.include(gone).and.not.include(live);
+    expect(await ids(erase.listEraseDue(new Date(Date.now() - 3_600_000), 10_000))).to.not.include(gone);
     expect(await ids(erase.listUndeactivated(10_000))).to.include(gone).and.not.include(live);
     await erase.markDeactivated(gone, new Date());
     expect(await ids(erase.listUndeactivated(10_000))).to.not.include(gone);
@@ -71,11 +71,11 @@ describeStores('org erase', (s) => {
 
     await erase.markChecked(gone, 'deleted', { at: t2, ok: false, residual: { graph: 2 } }, ['contactEmail']);
     expect(await erase.getProgress(gone, 'deleted')).to.deep.equal({ attempts: 1, zeroCheck: { at: t2, ok: false, residual: { graph: 2 } } });
-    expect(await ids(erase.listEraseDue(soon, 10_000, new Date()))).to.include(gone);
+    expect(await ids(erase.listEraseDue(soon, 10_000))).to.include(gone);
 
     await erase.markChecked(gone, 'deleted', { at: t2, ok: true, residual: {} }, ['contactEmail', 'phoneNumber']);
     expect(await erase.getProgress(gone, 'deleted')).to.deep.include({ erasedAt: t2, zeroCheck: { at: t2, ok: true, residual: {} } });
-    expect(await ids(erase.listEraseDue(soon, 10_000, new Date()))).to.not.include(gone);
+    expect(await ids(erase.listEraseDue(soon, 10_000))).to.not.include(gone);
     expect(await ids(erase.listUndeactivated(10_000)), 'the deactivation mark stays').to.not.include(gone);
   });
 

@@ -297,7 +297,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
   async listEraseDue(
     cutoff: Date,
     limit: number,
-    now: Date,
+    now: Date = new Date(),
   ): Promise<DeletedOrg[]> {
     const due: DeletedOrg[] = [];
     // `identity.deleted_orgs` does not return the progress, so each candidate's retry time is read in its own unit, in

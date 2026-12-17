@@ -223,7 +223,7 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
   async listEraseDue(
     cutoff: Date,
     limit: number,
-    now: Date,
+    now: Date = new Date(),
   ): Promise<DeletedOrg[]> {
     const rows = await Org.find(
       {
