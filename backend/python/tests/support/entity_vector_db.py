@@ -14,6 +14,9 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
+import fakeredis.aioredis
+
+from app.services.vector_db.filters import ScopeFilterUnsupported, split_metadata_keys
 from app.services.vector_db.models import (
     CollectionConfig,
     HybridSearchRequest,
@@ -44,10 +47,23 @@ class FakeEmbeddingModel:
 def embedding_models(models: dict[str, FakeEmbeddingModel]) -> Iterator[None]:
     """Build the client named by a config's ``model`` from ``models``."""
     with patch(
-        "app.modules.transformers.entity_vectorstore.get_embedding_model",
-        side_effect=lambda provider, config: models[config["configuration"]["model"]],
+        "app.utils.llm.get_embedding_model",
+        side_effect=lambda provider, config, *_, **__: models[config["configuration"]["model"]],
     ):
         yield
+
+
+@contextmanager
+def recreate_lock_redis(server: fakeredis.FakeServer | None = None) -> Iterator[fakeredis.FakeServer]:
+    """The Redis that ``EntityVectorStore`` takes its recreate lock in: one
+    in-process server, a new client per call, as each call opens its own."""
+    server = server or fakeredis.FakeServer()
+
+    async def _client(config_service: object) -> fakeredis.aioredis.FakeRedis:
+        return fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+
+    with patch("app.modules.transformers.entity_vectorstore.redis_from_config_service", side_effect=_client):
+        yield server
 
 
 def _field(payload: dict[str, Any], path: str) -> object:
@@ -74,6 +90,23 @@ class FakeEntityVectorDB:
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return VectorDBCapabilities()
+
+    @property
+    def entity_points(self) -> dict[str, VectorPoint]:
+        """The points that are entities: all but the collection's stamp."""
+        return {
+            point_id: point for point_id, point in self.points.items()
+            if (point.payload.get("metadata") or {}).get("entityId")
+        }
+
+    @property
+    def stamp(self) -> str | None:
+        """What ``EntityVectorStore.collection_stamp`` wrote, if it is still here."""
+        stamps = [
+            stamp for point in self.points.values()
+            if (stamp := (point.payload.get("metadata") or {}).get("indexStamp"))
+        ]
+        return stamps[0] if stamps else None
 
     def _require(self, collection_name: str) -> None:
         if self.dimension is None:
@@ -106,6 +139,10 @@ class FakeEntityVectorDB:
         self.dimension = config.embedding_size
 
     async def create_index(self, collection_name: str, field_name: str, field_schema: dict) -> None:
+        self._require(collection_name)
+
+    async def existing_payload_indexes(self, collection_name: str, fields: dict) -> None:
+        """Cannot tell, as a provider without a schema read answers: every index is created."""
         self._require(collection_name)
 
     async def filter_collection(
@@ -160,15 +197,20 @@ class FakeEntityVectorDB:
                 id=point.id, dense_vector=list(point.dense_vector or []), payload=copy.deepcopy(point.payload),
             )
 
-    async def update_payload_by_ids(self, collection_name: str, ids: list[str], payload: dict) -> None:
+    async def update_payload_by_ids(self, collection_name: str, ids: list[str], payload: dict, *, org_id) -> None:
         self._require(collection_name)
         for point_id in ids:
             if point_id in self.points:
-                self.points[point_id].payload.update(copy.deepcopy(payload))
+                top, nested = split_metadata_keys(copy.deepcopy(payload))
+                self.points[point_id].payload.update(top)
+                self.points[point_id].payload.setdefault("metadata", {}).update(nested)
 
     async def query_nearest_points(
         self, collection_name: str, requests: list[HybridSearchRequest],
     ) -> list[list[SearchResult]]:
+        for request in requests:
+            if request.scope_filter is not None:          # a double that ignored the filter would answer more than the real stores do
+                raise ScopeFilterUnsupported(f"{type(self).__name__} does not evaluate a scope filter")
         self._require(collection_name)
         batch = []
         for request in requests:

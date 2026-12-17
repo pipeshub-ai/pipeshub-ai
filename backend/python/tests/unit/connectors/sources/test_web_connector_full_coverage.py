@@ -34,6 +34,7 @@ def _make_connector():
     dep.on_new_record_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    dep.get_records_in_record_group = AsyncMock(return_value=[])
     dep.get_file_record_by_id = AsyncMock(return_value=None)
     dep.get_user_by_user_id = AsyncMock(return_value=None)
     dep.on_record_deleted = AsyncMock()
@@ -147,18 +148,19 @@ class TestInitSession:
     async def test_init_creates_session(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value=_mock_config())
-        with patch.object(connector, "_detect_csr", new_callable=AsyncMock, return_value=False):
+        # robots.txt, the landing probe and CSR detection fetch the site; the behaviour suite covers them on fake sites
+        with patch.object(connector, "_check_script_rendering", new_callable=AsyncMock):
             result = await connector.init()
         assert result is True
         assert connector.session is not None
         await connector.session.close()
 
     @pytest.mark.asyncio
-    async def test_init_exception_returns_false(self):
+    async def test_init_raises_when_the_settings_cannot_be_read(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(side_effect=Exception("boom"))
-        result = await connector.init()
-        assert result is False
+        with pytest.raises(ValueError, match="settings could not be read"):
+            await connector.init()
 
 
 class TestConnectionNoSession:

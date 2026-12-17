@@ -4,9 +4,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useAuthStore } from '@/config';
+import { useAuthStore, GuestGuard, SignInNotices } from '@/config';
 import { toast } from '@/lib/store/toast-store';
-import { GuestGuard } from '@/app/components/ui/guest-guard';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
 import AuthHero from '../components/auth-hero';
@@ -14,8 +13,8 @@ import FormPanel from '../components/form-panel';
 import { SingleProvider, MultipleProviders } from '../forms';
 import { AuthApi, type AuthMethod } from '../api';
 import { getOrgExists, invalidateOrgExistsCache } from '@/lib/api/org-exists-public';
-import { getSamlErrorDescription } from '@/lib/auth/saml-errors';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { getSamlErrorDescription } from '../../../ee/lib/auth/saml-errors';
 import { isElectron } from '@/lib/electron';
 import { requestElectronServerUrlChange } from '@/lib/store/auth-store';
 
@@ -73,32 +72,10 @@ export default function LoginPage() {
   // (where mount effects are intentionally run twice in development).
   const initAuthCalledRef = useRef(-1);
   const [attempt, setAttempt] = useState(0);
-  const samlErrorHandledRef = useRef(false);
   const emailVerifyHandledRef = useRef(false);
+  const samlErrorHandledRef = useRef(false);
 
-  useEffect(() => {
-    if (!isHydrated) return;
-    if (emailVerifyHandledRef.current) return;
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const emailVerify = params.get('email_verify');
-    if (emailVerify === 'success' || emailVerify === 'error') {
-      emailVerifyHandledRef.current = true;
-      if (emailVerify === 'success') {
-        toast.success(t('auth.login.emailVerifiedTitle'), {
-          description: t('auth.login.emailVerifiedDescription'),
-        });
-      } else {
-        const detail = params.get('email_verify_msg');
-        toast.error(t('auth.login.emailVerifyFailedTitle'), {
-          description: detail?.trim() || t('auth.login.emailVerifyFailedDescription'),
-        });
-      }
-      router.replace('/login');
-      return;
-    }
-  }, [isHydrated, router]);
-
+  // A SAML sign-in that failed comes back here with a code; say why, then clear the address.
   useEffect(() => {
     if (!isHydrated) return;
     if (samlErrorHandledRef.current) return;
@@ -121,6 +98,29 @@ export default function LoginPage() {
         description: t('auth.login.samlSignInFailedDescription'),
       });
       router.replace('/login');
+    }
+  }, [isHydrated, router]);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    if (emailVerifyHandledRef.current) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const emailVerify = params.get('email_verify');
+    if (emailVerify === 'success' || emailVerify === 'error') {
+      emailVerifyHandledRef.current = true;
+      if (emailVerify === 'success') {
+        toast.success(t('auth.login.emailVerifiedTitle'), {
+          description: t('auth.login.emailVerifiedDescription'),
+        });
+      } else {
+        const detail = params.get('email_verify_msg');
+        toast.error(t('auth.login.emailVerifyFailedTitle'), {
+          description: detail?.trim() || t('auth.login.emailVerifyFailedDescription'),
+        });
+      }
+      router.replace('/login');
+      return;
     }
   }, [isHydrated, router]);
 
@@ -208,7 +208,12 @@ export default function LoginPage() {
         }}
       >
         <AuthHero splitLayout={splitLayout} />
-        <FormPanel splitLayout={splitLayout}>{renderForm()}</FormPanel>
+        <FormPanel splitLayout={splitLayout}>
+          <Flex direction="column" align="center" style={{ width: '100%' }}>
+            <SignInNotices />
+            {renderForm()}
+          </Flex>
+        </FormPanel>
       </Flex>
     </GuestGuard>
   );

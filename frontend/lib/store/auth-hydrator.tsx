@@ -9,10 +9,11 @@ import {
 } from './auth-store';
 import { initTokenRefreshScheduler } from '@/lib/api/token-refresh-scheduler';
 import { isElectron } from '@/lib/electron';
+import { rememberSignupSource } from '@/lib/utils/signup-source';
 
 /**
- * Client-only component that hydrates the auth store from localStorage
- * after React has mounted. Mount once near the root of every layout
+ * Client-only component that restores the session (one refresh from the
+ * HttpOnly cookie or the desktop keychain, ADR-WEB-02) after React has mounted. Mount once near the root of every layout
  * (public + main) so `useAuthStore().isHydrated` flips to `true`
  * and downstream gates (AuthGuard, GuestGuard, login page) can proceed.
  *
@@ -30,6 +31,9 @@ export function AuthHydrator(): null {
   useEffect(() => {
     hydrateAuthStore();
     initTokenRefreshScheduler();
+    // Mounted at the root of every layout, so it sees the landing URL before
+    // any redirect to /login drops its query.
+    rememberSignupSource();
   }, []);
 
   // Electron-only: soft-navigation handlers for logout / server-URL flows.

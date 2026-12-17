@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -86,14 +85,15 @@ class TestAsyncEndpoints:
 
     async def test_http_error_maps_status_code(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(403, json={"message": "API rate limit exceeded"})
+            return httpx.Response(403, json={"message": "Resource not accessible by personal access token"})
 
         ds = _data_source(handler)
         res = await ds.compare_commits("acme", "widgets", "base", "head")
 
         assert res.success is False
         assert res.status_code == 403
-        assert "rate limit" in (res.error or "")
+        assert res.api_message == "Resource not accessible by personal access token"
+        assert res.is_rate_limited is False
 
     async def test_commits_first_and_last_jumps_to_link_last_page(self) -> None:
         calls: list[str] = []
@@ -181,6 +181,72 @@ class TestListing:
         assert (seen["per_page"], seen["page"]) == ("100", "3")
         assert res.data[0].id == 1
 
+    async def test_issue_listing_returns_the_cursor_from_the_next_link(self) -> None:
+        """GitHub refuses page numbers past 10,000 issues; its Link header carries an
+        ``after`` cursor that keeps working, and the page hands it back."""
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=[{"id": 1}], headers={"link": (
+                '<https://api.github.com/repositories/9/issues?state=all&per_page=100'
+                '&after=Y3Vyc29yOnYyOpLP%3D&page=2>; rel="next"'
+            )})
+
+        ds = _data_source(handler)
+        res = await ds.list_issues("acme", "widgets", state="all", per_page=100, page=1)
+
+        assert res.success is True
+        assert res.next_cursor == "Y3Vyc29yOnYyOpLP="
+
+    async def test_issue_listing_with_a_cursor_sends_it_instead_of_the_page(self) -> None:
+        seen: dict = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.update(request.url.params)
+            return httpx.Response(200, json=[{"id": 1}])
+
+        ds = _data_source(handler)
+        res = await ds.list_issues(
+            "acme", "widgets", state="all", per_page=100, page=101, after="Y3Vy",
+        )
+
+        assert res.success is True
+        assert seen["after"] == "Y3Vy"
+        assert "page" not in seen
+        assert res.next_cursor is None  # last page: no next link
+
+    async def test_a_next_link_without_a_cursor_gives_none(self) -> None:
+        """Numbered links only (other listings, or a server without cursors):
+        the caller keeps counting pages."""
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=[{"id": 1}], headers={"link": (
+                '<https://api.github.com/repos/acme/widgets/issues?page=1>; rel="prev", '
+                '<https://api.github.com/repos/acme/widgets/issues?page=3>; rel="next", '
+                '<https://api.github.com/repos/acme/widgets/issues?page=9>; rel="last"'
+            )})
+
+        ds = _data_source(handler)
+        res = await ds.list_issues("acme", "widgets", per_page=100, page=2)
+
+        assert res.next_cursor is None
+
+    async def test_only_the_cursor_is_taken_from_the_next_link(self) -> None:
+        """The next request goes to the configured host, whatever host the link names."""
+        hosts: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            hosts.append(request.url.host)
+            if len(hosts) == 1:
+                return httpx.Response(200, json=[{"id": 1}], headers={
+                    "link": '<https://elsewhere.example/steal?after=abc>; rel="next"',
+                })
+            return httpx.Response(200, json=[])
+
+        ds = _data_source(handler)
+        first = await ds.list_issues("acme", "widgets", per_page=100, page=1)
+        await ds.list_issues("acme", "widgets", per_page=100, page=2, after=first.next_cursor)
+
+        assert first.next_cursor == "abc"
+        assert hosts[0] == hosts[1] != "elsewhere.example"
+
     async def test_search_repositories_unwraps_items(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             assert request.url.params.get("q") == "widgets in:name"
@@ -202,3 +268,46 @@ class TestListing:
         await ds.aclose()
         assert client.is_closed
         assert ds._rest._client is None
+
+
+class TestAttachmentToken:
+    """github.com answers 404 to an anonymous request for an upload it will not show
+    without sign-in. Asking again with the token is allowed only when the caller says so."""
+
+    @pytest.fixture()
+    def seen(self, monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+        from app.sources.external.github import github_async
+
+        seen: list[str | None] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            auth = request.headers.get("Authorization")
+            seen.append(auth)
+            return httpx.Response(200, content=b"img") if auth else httpx.Response(404)
+
+        real = httpx.AsyncClient
+        monkeypatch.setattr(
+            github_async.httpx, "AsyncClient",
+            lambda **kw: real(**{**kw, "transport": httpx.MockTransport(handler)}),
+        )
+        return seen
+
+    async def test_a_refused_upload_is_not_asked_for_again_without_permission(self, seen: list) -> None:
+        res = await _data_source(lambda r: httpx.Response(500)).get_img_bytes(
+            "https://github.com/user-attachments/assets/1",
+        )
+        assert res.success is False and res.status_code == 404
+        assert seen == [None]
+
+    async def test_a_refused_upload_is_asked_for_again_with_the_token_when_allowed(self, seen: list) -> None:
+        res = await _data_source(lambda r: httpx.Response(500)).get_img_bytes(
+            "https://github.com/user-attachments/assets/1", with_token=True,
+        )
+        assert res.success is True and res.data == b"img"
+        assert seen == [None, "Bearer dummy-token"]
+
+    async def test_a_file_stream_without_permission_never_carries_the_token(self, seen: list) -> None:
+        ds = _data_source(lambda r: httpx.Response(500))
+        with pytest.raises(httpx.HTTPStatusError):
+            [c async for c in ds.get_attachment_files_content("https://github.com/user-attachments/files/1/x.pdf")]
+        assert seen == [None]

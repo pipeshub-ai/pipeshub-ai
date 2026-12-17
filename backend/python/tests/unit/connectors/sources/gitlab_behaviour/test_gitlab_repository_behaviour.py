@@ -44,11 +44,16 @@ async def test_a_full_walk_follows_every_tree_page_and_skips_ignored_files(harne
     assert helpers.external_revision_id == blob_sha(b"def helper():\n    return 1\n")
 
 
+def tree_walks(gitlab) -> list:
+    """The repository tree reads (by ``fullPath``); the work-item reads of the deletion check go by project ``ids``."""
+    return [r for r in gitlab.calls("POST", r"^/api/graphql$") if b'"fullPath"' in r.body]
+
+
 async def test_an_incremental_sync_applies_edits_additions_and_deletions(harness, gitlab, db, checkpoints) -> None:
     build_acme(gitlab)
     await harness.sync()
     app_id = db.records[blob("src/app.py")].id
-    walks_before = len(gitlab.calls("POST", r"^/api/graphql$"))
+    walks_before = len(tree_walks(gitlab))
 
     head = gitlab.change_files(WEB, write={"src/app.py": "print('v2')\n", "docs/guide.md": "# guide\n"},
                                delete=("src/util/helpers.py",))
@@ -62,7 +67,7 @@ async def test_an_incremental_sync_applies_edits_additions_and_deletions(harness
     assert tree("src/util") not in folders(db)
     assert tree("src") in folders(db)
     assert gitlab.calls("GET", rf"^/api/v4/projects/{WEB}/repository/compare$")
-    assert len(gitlab.calls("POST", r"^/api/graphql$")) == walks_before
+    assert len(tree_walks(gitlab)) == walks_before
     assert checkpoints.code_checkpoint(WEB) == head
 
 
@@ -111,7 +116,7 @@ async def test_a_tree_walk_that_keeps_failing_withholds_the_checkpoint_until_it_
     gitlab.graphql_page_size = 2
     gitlab.fail("POST", r"^/api/graphql$", 502, skip=1, body_contains='"acme/web"')
 
-    await harness.sync()
+    await harness.sync_incomplete()
     assert repo_backoff == [2.0, 4.0]
     assert checkpoints.code_checkpoint(WEB) is None
 
@@ -132,7 +137,7 @@ async def test_a_tree_walk_whose_cursor_stops_moving_is_abandoned_without_a_chec
     gitlab.fail("POST", r"^/api/graphql$", 200, body=stuck,
                 body_contains='"fullPath":"acme/web","branch":"HEAD","afterCursor":"2"')
 
-    await harness.sync()
+    await harness.sync_incomplete()
 
     assert checkpoints.code_checkpoint(WEB) is None
     assert checkpoints.code_checkpoint(API) is not None
@@ -192,10 +197,6 @@ async def test_streaming_a_code_file_returns_its_bytes(harness, gitlab, db) -> N
     assert body == b"print('app')\n"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "repos.py falls back to a full walk when the compare cannot be used (history rewritten, too many "
-    "changes), and a full walk only adds and updates, so files deleted in that range are never removed"
-))
 async def test_files_deleted_across_a_force_push_are_removed(harness, gitlab, db) -> None:
     build_acme(gitlab)
     await harness.sync()
@@ -210,10 +211,6 @@ async def test_files_deleted_across_a_force_push_are_removed(harness, gitlab, db
     assert blob("src/util/helpers.py") not in db.records
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "repos.py keys code files by the project path, so after a project is renamed or moved the next "
-    "change creates a second record for the same file and deletions no longer find the old one"
-))
 async def test_renaming_a_project_does_not_duplicate_its_files(harness, gitlab, db) -> None:
     build_acme(gitlab)
     await harness.sync()
@@ -227,17 +224,13 @@ async def test_renaming_a_project_does_not_duplicate_its_files(harness, gitlab, 
     assert len(code) == 2
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "repos.py retries a rate-limited tree page after a fixed 2s/4s backoff and ignores Retry-After, so "
-    "the retries land inside the limit window and a large walk is abandoned"
-))
-async def test_a_rate_limited_tree_page_waits_as_long_as_gitlab_asks(harness, gitlab, db, repo_backoff) -> None:
+async def test_a_rate_limited_tree_page_waits_as_long_as_gitlab_asks(harness, gitlab, db, rate_waits) -> None:
     build_acme(gitlab)
     gitlab.fail("POST", r"^/api/graphql$", 429, times=1, headers={"Retry-After": "30"})
 
     await harness.sync()
 
-    assert repo_backoff and max(repo_backoff) >= 30
+    assert len(rate_waits) == 1 and 31 <= rate_waits[0] <= 32
 
 
 @pytest.mark.xfail(strict=True, reason=(

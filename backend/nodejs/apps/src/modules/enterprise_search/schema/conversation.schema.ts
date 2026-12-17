@@ -1,4 +1,5 @@
 import mongoose, { Schema, Model } from 'mongoose';
+import { appliedFiltersSchema } from './applied-filters.schema';
 import {
   IConversation,
   IMessage,
@@ -10,6 +11,7 @@ import {
   CONFIDENCE_LEVELS,
   REASONING_EFFORT_VALUES,
 } from '../constants/constants';
+import { unavailableToolSchema } from './unavailable-tool.schema';
 
 const toolCallItemSchema = new Schema(
   {
@@ -177,26 +179,7 @@ const messageSchema = new Schema<IMessage>(
       modelFriendlyName: { type: String },
       reasoningEffort: { type: String, enum: REASONING_EFFORT_VALUES },
     },
-    appliedFilters: {
-      apps: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          _id: false,
-        },
-      ],
-      kb: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          _id: false,
-        },
-      ],
-    },
+    appliedFilters: { type: appliedFiltersSchema, default: undefined },
     attachments: [attachmentRefSchema],
     // Reference data for follow-up queries (stores IDs from tool responses)
     referenceData: [referenceDataItemSchema],
@@ -211,6 +194,8 @@ const messageSchema = new Schema<IMessage>(
     // schema.ts's identical field: shape varies by `type`, and `sub_agent`
     // nests the same shape recursively.
     parts: [Schema.Types.Mixed],
+    // Tools the requester could not use on this turn (additive).
+    unavailableTools: { type: [unavailableToolSchema], default: undefined },
   },
   { timestamps: true },
 );

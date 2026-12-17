@@ -31,7 +31,8 @@ from pydantic import Field
 
 from app.agents.agent_loop.factory import _MAX_TURNS
 from app.api.routes.chatbot import askAI, askAIStream
-from tests.integration.test_chat_stream_agent_loop_e2e import (
+from tests.integration.test_chat_stream_agent_loop_e2e import (  # noqa: F401  (fixture)
+    _bound_as_auth,
     _drain,
     _events_by_name,
     _mock_cancellation_registry,
@@ -39,10 +40,13 @@ from tests.integration.test_chat_stream_agent_loop_e2e import (
     _mock_request,
     _mock_retrieval_service,
 )
+from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+# These call the route handlers directly, below the route guard.
+pytestmark = pytest.mark.usefixtures("loop_caller_verified")
 _QUESTION = "List the full names of the Student_Club members that grew up in Illinois state."
 _NARRATION = (
     "I'll join the club member directory to the ZIP-code reference and return "
@@ -211,14 +215,20 @@ class TestTurnLimitEndToEnd:
         # No answer from the extra turn: the run keeps the narration, as before.
         assert _answer(events) == _NARRATION
 
-    async def test_text_written_beside_an_ignored_call_is_the_answer(self, chat_model: _ScriptedChatModel) -> None:
+    async def test_text_written_beside_an_ignored_call_is_not_the_answer(self, chat_model: _ScriptedChatModel) -> None:
         chat_model.responses = _turn_limit_script(narration=_NARRATION, final=_tool_turn(_MAX_TURNS, _ANSWER))
 
         events = await _stream()
 
         assert len(events["TOOL_CALL_RESULT"]) == _MAX_TURNS
-        # Already streamed to the user, so it is not swapped for the older narration.
-        assert _answer(events) == _ANSWER
+        # Narration before a call the turn was told not to make: the run ends as an empty extra turn does.
+        assert _answer(events) == _NARRATION
+        # The narration streamed live is replaced on screen and in the saved transcript.
+        answers = [op["value"] for e in events["STATE_DELTA"] for op in e["delta"] if op["path"] == "/normalizedAnswer"]
+        assert answers[-1] == _NARRATION
+        texts = [p["content"] for p in events["RUN_FINISHED"][0]["result"]["parts"] if p["type"] == "text"]
+        assert all(_ANSWER not in text for text in texts)
+        assert texts[-1] == _NARRATION
 
     async def test_the_two_turns_left_warning_names_no_tool_the_agent_lacks(
         self, chat_model: _ScriptedChatModel,
@@ -228,11 +238,11 @@ class TestTurnLimitEndToEnd:
         await _stream()
 
         assert "task_complete" not in chat_model.bound_tool_names[0]
-        warned = [i for i, call in enumerate(chat_model.calls) if "turns remaining" in _last_message_text(call)]
+        warned = [i for i, call in enumerate(chat_model.calls) if "last tool round" in _last_message_text(call)]
         assert warned == [_MAX_TURNS - 2]
         warning = _last_message_text(chat_model.calls[_MAX_TURNS - 2])
         assert "task_complete" not in warning
-        assert "Reply with your final answer" in warning
+        assert "reply with your final answer as plain text" in warning
 
     async def test_non_streaming_chat_returns_the_final_answer(self, chat_model: _ScriptedChatModel) -> None:
         chat_model.responses = _turn_limit_script(narration=_NARRATION, final=AIMessage(content=_ANSWER))

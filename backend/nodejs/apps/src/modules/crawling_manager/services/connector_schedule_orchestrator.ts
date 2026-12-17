@@ -1,6 +1,7 @@
 import { Logger } from '../../../libs/services/logger.service';
+import { BadRequestError } from '../../../libs/errors/http.errors';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { CrawlingSchedulerService } from './crawling_service';
-import { CrawlingScheduleType } from '../schema/enums';
 import {
   ConnectorSyncBlock,
   buildCrawlingScheduleFromSync,
@@ -9,9 +10,11 @@ import {
 
 export type ScheduleReconcileOutcome =
   | 'scheduled'
+  | 'unchanged'
   | 'removed'
   | 'noop'
-  | 'skipped';
+  | 'invalid_input'
+  | 'invalid_config';
 
 export interface ScheduleReconcileInput {
   connector: string; // connector type, e.g. 'Confluence'
@@ -22,97 +25,121 @@ export interface ScheduleReconcileInput {
   sync: ConnectorSyncBlock | null | undefined;
 }
 
+/** Fixed message for every reconcile result, so one query finds them all. */
+export const RECONCILE_LOG_MESSAGE = 'connector schedule reconcile';
+
+const RETRY_DELAYS_MS = [200, 1_000];
+
+// Validation errors are the input's fault; retrying them only delays the report.
+const withRetry = async <T>(
+  operation: () => Promise<T>,
+  retryDelaysMs: number[],
+  logger: Logger,
+  ctx: Record<string, unknown>,
+): Promise<T> => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (error instanceof BadRequestError || attempt >= retryDelaysMs.length) {
+        throw error;
+      }
+      // The error object: the logger prints its stack only at ERROR.
+      logger.warn(`${RECONCILE_LOG_MESSAGE}: retrying after error`, {
+        ...ctx,
+        attempt: attempt + 1,
+        error,
+      });
+      await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+    }
+  }
+};
+
 /**
- * Reconcile the BullMQ crawling job for a connector against its saved
- * sync config. Idempotent — `scheduleJob` removes any existing job before
- * creating a new one, and we explicitly remove on disable / non-SCHEDULED.
+ * Make the BullMQ crawling schedule for a connector match its saved sync
+ * config. Every call ends in exactly one `RECONCILE_LOG_MESSAGE` line:
+ * `outcome` success or failure, the case in `reason` (docs/logging.md "Crawling
+ * jobs (Node)"). Queue errors are retried, then rethrown.
  */
 export const reconcileConnectorSchedule = async (
   scheduler: CrawlingSchedulerService,
   logger: Logger,
   input: ScheduleReconcileInput,
+  { retryDelaysMs = RETRY_DELAYS_MS }: { retryDelaysMs?: number[] } = {},
 ): Promise<ScheduleReconcileOutcome> => {
-  const { connector, connectorId, orgId, userId, isActive, sync } = input;
-  const ctx = { connector, connectorId, orgId };
+  const started = Date.now();
+  const { connector, connectorId, orgId, isActive, sync } = input;
+  // Only stamped on the job as createdBy; a missing owner must not cost the schedule.
+  const userId = input.userId || 'system';
+  // Passed explicitly: a reconcile also runs outside any request (the sweep, a connector event).
+  const ctx = {
+    connector_type: connector,
+    connector_id: connectorId,
+    org_id: orgId,
+  };
 
-  if (!connector || !connectorId || !orgId || !userId) {
-    logger.warn('reconcileConnectorSchedule called with missing identifiers', ctx);
-    return 'skipped';
-  }
-
-  const selectedStrategy = sync?.selectedStrategy ?? '(none)';
-  const wantsSchedule = isActive && isScheduledSyncStrategy(sync);
-
-  if (!wantsSchedule) {
-    const skipReason = !isActive
-      ? 'connector was deactivated'
-      : `sync strategy is "${selectedStrategy}" (not SCHEDULED)`;
-
-    logger.info(`Schedule reconcile: ${skipReason} — checking for existing job to remove`, {
+  const report = (
+    result: ScheduleReconcileOutcome | 'queue_failed',
+    extra: Record<string, unknown> = {},
+  ): void => {
+    const failed =
+      result === 'queue_failed' ||
+      result === 'invalid_input' ||
+      result === 'invalid_config';
+    const errorClass =
+      result === 'queue_failed' ? classifyError(extra.error) : undefined;
+    const level = errorClass ? levelFor(errorClass) : failed ? 'warn' : 'info';
+    logger[level](RECONCILE_LOG_MESSAGE, {
       ...ctx,
-      isActive,
-      selectedStrategy,
+      // `outcome` takes the logger's values only; the case is the typed `reason`.
+      outcome: failed ? 'failure' : 'success',
+      reason: result,
+      ...(errorClass && { error_class: errorClass }),
+      is_active: isActive,
+      selected_strategy: sync?.selectedStrategy ?? null,
+      interval_minutes: sync?.scheduledConfig?.intervalMinutes ?? null,
+      duration_ms: Date.now() - started,
+      ...extra,
     });
+  };
 
-    try {
-      const existing = await scheduler.getJobStatus(connector, connectorId, orgId);
-      if (!existing) {
-        logger.info(`Schedule reconcile: no existing job found — nothing to remove (${skipReason})`, ctx);
-        return 'noop';
-      }
-      await scheduler.removeJob(connector, connectorId, orgId);
-      logger.info(`Crawling job removed: ${skipReason}`, ctx);
-      return 'removed';
-    } catch (error) {
-      logger.error('Failed to remove crawling job during reconcile', {
-        ...ctx,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-      throw error;
-    }
+  if (!connector || !connectorId || !orgId) {
+    report('invalid_input');
+    return 'invalid_input';
   }
-
-  const schedule = buildCrawlingScheduleFromSync(sync, userId);
-  if (!schedule) {
-    logger.warn(
-      'Connector has SCHEDULED strategy but scheduledConfig is invalid or missing — skipping job creation',
-      {
-        ...ctx,
-        scheduledConfig: sync?.scheduledConfig ?? null,
-      },
-    );
-    return 'skipped';
-  }
-
-  const isInterval = schedule.scheduleType === CrawlingScheduleType.INTERVAL;
-  const intervalCfg = isInterval ? schedule.scheduleConfig : undefined;
-  const intervalMinutes = intervalCfg?.intervalMinutes;
-  const timezone = intervalCfg?.timezone ?? 'UTC';
 
   try {
-    await scheduler.scheduleJob(
-      connector,
-      connectorId,
-      schedule,
-      orgId,
-      userId,
+    if (!isActive || !isScheduledSyncStrategy(sync)) {
+      const removed = await withRetry(
+        () => scheduler.removeConnectorSchedules(connector, connectorId, orgId),
+        retryDelaysMs,
+        logger,
+        ctx,
+      );
+      const outcome = removed ? 'removed' : 'noop';
+      report(outcome);
+      return outcome;
+    }
+
+    const schedule = buildCrawlingScheduleFromSync(sync, userId);
+    if (!schedule) {
+      report('invalid_config');
+      return 'invalid_config';
+    }
+
+    const outcome = await withRetry(
+      () =>
+        scheduler.upsertRepeatingSchedule(connector, connectorId, schedule, orgId, userId),
+      retryDelaysMs,
+      logger,
+      ctx,
     );
-    logger.info(
-      `Crawling job scheduled: connector activated with ${intervalMinutes ?? '?'}min interval`,
-      {
-        ...ctx,
-        scheduleType: schedule.scheduleType,
-        intervalMinutes,
-        timezone,
-      },
-    );
-    return 'scheduled';
+    report(outcome);
+    return outcome;
   } catch (error) {
-    logger.error('Failed to schedule crawling job during reconcile', {
-      ...ctx,
-      error: error instanceof Error ? error.message : 'Unknown error',
-    });
+    // The scheduler refusing the schedule (assertSchedulable) is the config's fault, not the queue's.
+    if (error instanceof BadRequestError) report('invalid_config');
+    else report('queue_failed', { error });
     throw error;
   }
 };
-

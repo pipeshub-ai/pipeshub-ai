@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Box, Flex, Text, IconButton } from '@radix-ui/themes';
+import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
@@ -13,7 +13,7 @@ import { VersionSwitcher } from './version-switcher';
 import { useTranslation } from 'react-i18next';
 import { useCitationSync } from './use-citation-sync';
 import { usePdfZoom } from './use-pdf-zoom';
-import { downloadPreviewFile, shouldShowPagination, resolvePreviewIconExtension } from './utils';
+import { downloadPreviewFile, getRendererType, shouldShowPagination, resolvePreviewIconExtension } from './utils';
 import { resolveWebUrl } from './resolve-web-url';
 import { useOrgHref } from '@/lib/navigation';
 import {
@@ -21,6 +21,12 @@ import {
   PDF_ZOOM_MIN,
 } from './types';
 import type { FilePreviewProps, PaginationControls, PreviewCitation } from './types';
+import {
+  PREVIEW_TOOLBAR_BUTTON,
+  PREVIEW_TOOLBAR_DIVIDER,
+  PREVIEW_TOOLBAR_PAGE,
+  PREVIEW_TOOLBAR_VALUE,
+} from './preview-toolbar-styles';
 
 export function FilePreviewMobile({
   file,
@@ -32,11 +38,15 @@ export function FilePreviewMobile({
   highlightBox,
   citations,
   initialCitationId,
+  jumpSeq,
   hideFileDetails,
   showDownload,
+  onDownload,
+  onChat,
   latestVersion,
   onVersionChange,
   isSwitchingVersion,
+  defaultTab,
 }: FilePreviewProps) {
   const { t } = useTranslation();
   const hasCitations = citations && citations.length > 0;
@@ -45,11 +55,11 @@ export function FilePreviewMobile({
     !!showDownload && !isLoading && !hasError && (!!file.blob || !!file.url);
   const externalWebUrl = resolveWebUrl(recordDetails?.record, file.webUrl);
   const linkedWebUrl = useOrgHref(externalWebUrl ?? undefined);
-  const [showFileInfo, setShowFileInfo] = useState(false);
+  const [showFileInfo, setShowFileInfo] = useState(defaultTab === 'file-details' && !hideFileDetails);
   const [showCitationsSheet, setShowCitationsSheet] = useState(false);
   const [currentPage, setCurrentPage] = useState(initialPage ?? 1);
   const [totalPages, setTotalPages] = useState<number | null>(null);
-  const { pdfScale, setPdfScale, handlePdfZoomIn, handlePdfZoomOut, isZoomLocked, toggleZoomLock } =
+  const { pdfScale, pdfScaleValue, setPdfScale, handlePdfZoomIn, handlePdfZoomOut, isZoomLocked, toggleZoomLock } =
     usePdfZoom(file.id, file.url, initialPage);
 
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -101,6 +111,7 @@ export function FilePreviewMobile({
     initialHighlightBox: highlightBox,
     initialPage,
     initialCitationId,
+    jumpSeq,
   });
 
   // Auto-scroll active citation into view in bottom sheet
@@ -124,7 +135,7 @@ export function FilePreviewMobile({
     totalPages,
     onPageChange: handlePageChange,
     onTotalPagesDetected: handleTotalPagesDetected,
-    scale: pdfScale,
+    scale: pdfScaleValue,
     onScaleChange: setPdfScale,
   };
 
@@ -150,7 +161,7 @@ export function FilePreviewMobile({
         style={{
           height: '40px',
           padding: '0 var(--space-2)',
-          backdropFilter: 'blur(8px)',
+          backdropFilter: 'var(--frost-filter-subtle)',
           backgroundColor: 'var(--effects-translucent)',
           borderBottom: '1px solid var(--olive-3)',
           flexShrink: 0,
@@ -158,7 +169,7 @@ export function FilePreviewMobile({
       >
         <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
           <FileIcon
-            extension={resolvePreviewIconExtension(recordDetails, file.type)}
+            extension={resolvePreviewIconExtension(recordDetails, file.type, file.sourceType)}
             filename={file.name}
             mimeType={file.type}
             size={16}
@@ -186,7 +197,7 @@ export function FilePreviewMobile({
             />
           )}
           {!hideFileDetails && (
-            <IconButton
+            <IconButton className="touch-hit"
               variant="ghost"
               color="gray"
               size="1"
@@ -200,8 +211,14 @@ export function FilePreviewMobile({
         </Flex>
 
         <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
+          {onChat && (
+            <Button className="touch-hit" size="1" variant="soft" onClick={onChat} style={{ fontWeight: 500, gap: 'var(--space-1)', cursor: 'pointer' }}>
+              <MaterialIcon name="assistant" size={16} />
+              {t('kb.chatWithSelection')}
+            </Button>
+          )}
           {canDownload && (
-            <IconButton
+            <IconButton className="touch-hit"
               variant="ghost"
               color="gray"
               size="1"
@@ -210,6 +227,7 @@ export function FilePreviewMobile({
                   name: file.name,
                   url: file.url,
                   blob: file.blob,
+                  onDownload,
                 })
               }
               title={t('action.download')}
@@ -217,7 +235,7 @@ export function FilePreviewMobile({
               <MaterialIcon name="download" size={16} color="var(--slate-11)" />
             </IconButton>
           )}
-          <IconButton
+          <IconButton className="touch-hit"
             variant="ghost"
             color="gray"
             size="1"
@@ -236,7 +254,7 @@ export function FilePreviewMobile({
           <Flex
             direction="column"
             style={{ height: '100%', overflow: 'auto' }}
-            className="file-preview-scroll-area"
+            className="file-preview-scroll-area keep-scrollbar"
           >
             {/* Back button header */}
             <Flex
@@ -248,6 +266,8 @@ export function FilePreviewMobile({
               }}
             >
               <IconButton
+                className="touch-hit"
+                aria-label={t('common.back')}
                 variant="ghost"
                 color="gray"
                 size="1"
@@ -278,7 +298,7 @@ export function FilePreviewMobile({
               transition: 'height 0.2s ease',
               boxSizing: 'border-box',
             }}
-            className="file-preview-scroll-area"
+            className="file-preview-scroll-area keep-scrollbar"
           >
             {isLoading ? (
               <Flex
@@ -298,7 +318,7 @@ export function FilePreviewMobile({
                 gap="3"
                 style={{ height: '100%', padding: 'var(--space-6)' }}
               >
-                <MaterialIcon name="error_outline" size={48} color="var(--red-9)" />
+                <MaterialIcon name="error_outline" size={48} color="var(--red-11)" />
                 <Text size="3" weight="medium" color="red">
                   {error}
                 </Text>
@@ -306,6 +326,9 @@ export function FilePreviewMobile({
             ) : (
               <Box
                 style={{
+                  // The PDF viewer fills its parent (height: 100%) and draws no pages without a
+                  // definite height. Other previews keep an auto height so long ones scroll here.
+                  height: getRendererType(file.type || '', file.name) === 'pdf' ? '100%' : undefined,
                   minHeight: '100%',
                   width: '100%',
                   maxWidth: '100%',
@@ -340,41 +363,36 @@ export function FilePreviewMobile({
               <Flex
                 align="center"
                 justify="center"
-                gap="2"
+                gap="1"
                 style={{
                   position: 'absolute',
                   bottom: hasCitations ? '64px' : 'var(--space-4)',
                   left: '50%',
                   transform: 'translateX(-50%)',
                   padding: 'var(--space-1)',
-                  backgroundColor: 'var(--effects-translucent)',
+                  backgroundColor: 'var(--frost-bg-strong)',
                   border: '1px solid var(--olive-3)',
                   borderRadius: 'var(--radius-1)',
                   boxShadow: '0px 20px 28px 0px rgba(0, 0, 0, 0.15)',
-                  backdropFilter: 'blur(25px)',
+                  backdropFilter: 'var(--frost-filter)',
                   // Above .PdfHighlighter__highlight-layer (z-3) / tips (z-6); avoid PDF text/hit target stealing clicks
                   zIndex: 20,
                   isolation: 'isolate',
                   pointerEvents: 'auto',
                 }}
               >
-                <IconButton
+                <IconButton className="touch-hit"
                   variant="ghost"
                   color="gray"
                   size="1"
                   onClick={handlePdfZoomOut}
                   disabled={pdfScale <= PDF_ZOOM_MIN}
-                  style={{ width: '24px', height: '24px', padding: 0 }}
+                  style={PREVIEW_TOOLBAR_BUTTON}
                   aria-label={t('chat.zoomOut')}
                 >
                   <MaterialIcon name="remove" size={ICON_SIZES.SECONDARY} />
                 </IconButton>
-                <Box
-                  style={{
-                    minWidth: '36px',
-                    textAlign: 'center',
-                  }}
-                >
+                <Box style={PREVIEW_TOOLBAR_VALUE}>
                   <Text
                     as="span"
                     size="2"
@@ -384,24 +402,24 @@ export function FilePreviewMobile({
                     {Math.round(pdfScale * 100)}%
                   </Text>
                 </Box>
-                <IconButton
+                <IconButton className="touch-hit"
                   variant="ghost"
                   color="gray"
                   size="1"
                   onClick={handlePdfZoomIn}
                   disabled={pdfScale >= PDF_ZOOM_MAX}
-                  style={{ width: '24px', height: '24px', padding: 0 }}
+                  style={PREVIEW_TOOLBAR_BUTTON}
                   aria-label={t('chat.zoomIn')}
                 >
                   <MaterialIcon name="add" size={ICON_SIZES.SECONDARY} />
                 </IconButton>
 
-                <IconButton
+                <IconButton className="touch-hit"
                   variant="ghost"
                   color="gray"
                   size="1"
                   onClick={toggleZoomLock}
-                  style={{ width: '24px', height: '24px', padding: 0 }}
+                  style={PREVIEW_TOOLBAR_BUTTON}
                   title={isZoomLocked ? t('filePreview.unlockZoom') : t('filePreview.lockZoom')}
                   aria-label={isZoomLocked ? t('filePreview.unlockZoom') : t('filePreview.lockZoom')}
                   aria-pressed={isZoomLocked}
@@ -409,37 +427,30 @@ export function FilePreviewMobile({
                   <MaterialIcon
                     name={isZoomLocked ? 'lock' : 'lock_open'}
                     size={ICON_SIZES.SECONDARY}
-                    color={isZoomLocked ? 'var(--accent-9)' : undefined}
+                    color={isZoomLocked ? 'var(--accent-11)' : undefined}
                   />
                 </IconButton>
 
-                <Box
-                  style={{
-                    width: '1px',
-                    height: '16px',
-                    backgroundColor: 'var(--slate-4)',
-                    flexShrink: 0,
-                  }}
-                  aria-hidden
-                />
+                <Box style={PREVIEW_TOOLBAR_DIVIDER} aria-hidden />
 
                 <IconButton
+                  className="touch-hit"
+                  aria-label={t('common.previousPage')}
                   variant="ghost"
                   color="gray"
                   size="1"
                   onClick={handlePrevPage}
                   disabled={currentPage === 1}
-                  style={{ width: '24px', height: '24px', padding: 0 }}
+                  style={PREVIEW_TOOLBAR_BUTTON}
                 >
                   <MaterialIcon name="chevron_left" size={ICON_SIZES.SECONDARY} />
                 </IconButton>
 
                 <Box
                   style={{
+                    ...PREVIEW_TOOLBAR_PAGE,
                     backgroundColor: 'var(--olive-2)',
                     border: '1px solid var(--olive-3)',
-                    borderRadius: 'var(--radius-1)',
-                    padding: '4px 12px',
                   }}
                 >
                   <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
@@ -448,12 +459,14 @@ export function FilePreviewMobile({
                 </Box>
 
                 <IconButton
+                  className="touch-hit"
+                  aria-label={t('common.nextPage')}
                   variant="ghost"
                   color="gray"
                   size="1"
                   onClick={handleNextPage}
                   disabled={totalPages === null || currentPage === totalPages}
-                  style={{ width: '24px', height: '24px', padding: 0 }}
+                  style={PREVIEW_TOOLBAR_BUTTON}
                 >
                   <MaterialIcon name="chevron_right" size={ICON_SIZES.SECONDARY} />
                 </IconButton>
@@ -470,8 +483,8 @@ export function FilePreviewMobile({
                   bottom: 'var(--space-4)',
                   left: '50%',
                   transform: 'translateX(-50%)',
-                  backdropFilter: 'blur(25px)',
-                  backgroundColor: 'var(--effects-translucent)',
+                  backdropFilter: 'var(--frost-filter)',
+                  backgroundColor: 'var(--frost-bg-strong)',
                   border: '1px solid var(--olive-3)',
                   borderRadius: 'var(--radius-1)',
                   boxShadow: '0px 20px 28px 0px rgba(0, 0, 0, 0.15)',
@@ -497,7 +510,7 @@ export function FilePreviewMobile({
             style={{
               flexShrink: 0,
               height: '55vh',
-              backdropFilter: 'blur(25px)',
+              backdropFilter: 'var(--frost-filter)',
               backgroundColor: 'var(--olive-2)',
               borderTop: '1px solid var(--olive-3)',
               borderTopLeftRadius: 'var(--radius-2)',
@@ -518,6 +531,8 @@ export function FilePreviewMobile({
                 {t('chat.citations')}
               </Text>
               <IconButton
+                className="touch-hit"
+                aria-label={t('common.close')}
                 variant="ghost"
                 color="gray"
                 size="2"
@@ -531,7 +546,7 @@ export function FilePreviewMobile({
             <Flex
               direction="column"
               gap="2"
-              className="file-preview-scroll-area"
+              className="file-preview-scroll-area keep-scrollbar"
               style={{ flex: 1, overflow: 'auto'}}
             >
               {citations!.map((citation, index) => (

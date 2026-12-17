@@ -1,66 +1,101 @@
-import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
-
 import asyncio
+import functools
+import gc
 import logging
 import os
+import time
 import traceback
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
+from app.api.middlewares.request_log import install_request_logging
+from app.api.middlewares.service_auth import install_service_auth
+from app.api.validation_errors import input_free_422
+from app.core.envelope import configure_from_config as configure_envelope
+from app.core.org_context import for_org, spawn_detached, system
+from app.core.org_jobs import for_each_org, of_org
 from app.edition_config import (
-    authMiddleware,
+    check_knowledge_hub_listing,
     connector_router,
     ensure_org_context,
+    entity_extension_router,
     knowledge_hub_service_factory,
     oauth_apps_router,
     sharing_router,
 )
-from app.api.middlewares.request_context import RequestContextMiddleware
 from app.modules.demo_data.router import demo_data_router
+from app.utils import error_class
+from app.utils.gc_startup import freeze_startup_heap
+from app.utils.logger import install_log_redaction
+from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
 from app.utils.request_context import set_service_suffix
 
 set_service_suffix("-cs")
 from app.agents.mcp.registry import get_mcp_registry
 from app.agents.registry.toolset_registry import get_toolset_registry
+from app.api.middlewares.auth import require_scopes  # noqa: E402
+from app.api.routes.api_toolsets import router as api_toolsets_router  # noqa: E402 - after set_service_suffix, like its neighbours
 from app.api.routes.entity import router as entity_router
+from app.api.routes.local_repos import BodyLimit as LocalReposBodyLimit  # noqa: E402
+from app.api.routes.local_repos import router as local_repos_router  # noqa: E402
 from app.api.routes.mcp_servers import router as mcp_servers_router
 from app.api.routes.toolsets import router as toolsets_router
+from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import AccountType, AppStatus, CollectionNames
-from app.config.constants.service import config_node_constants
+from app.config.constants.service import OAuthScopes, config_node_constants
+from app.connectors.api.artifacts_router import artifacts_router
+from app.connectors.api.permission_explain_router import permission_explain_router  # noqa: E402
+from app.connectors.api.user_access_router import user_access_router  # noqa: E402
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.base.token_service.startup_service import startup_service
-from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.factory.connector_factory import ConnectorFactory
-from app.connectors.core.sync.sync_dispatcher import (
-    SyncSpec,
-    get_dispatcher,
-    set_dispatcher,
-)
 from app.connectors.core.sync.sync_coordinator import (
+    connector_processes,
     executor_identity,
     get_coordinator,
     process_identity,
     set_coordinator,
 )
-from app.connectors.core.sync.sync_runner import drain_queued_syncs, join_cleanup_tasks
-from app.connectors.core.sync.task_manager import reindex_task_manager
+from app.connectors.core.sync.sync_dispatcher import (
+    SyncSpec,
+    get_dispatcher,
+    set_dispatcher,
+)
+from app.connectors.core.sync.sync_runner import (
+    STALE_SYNC_REPAIR_INTERVAL_SEC,
+    drain_queued_syncs,
+    join_cleanup_tasks,
+    repair_stale_sync,
+    resumes_interrupted_full_sync,
+    sync_progress_is_stale,
+)
+from app.connectors.core.sync.task_manager import (
+    code_edge_build_task_manager,
+    reindex_task_manager,
+)
 from app.connectors.core.thread_pool import get_shared_connector_thread_pool
-from app.connectors.api.artifacts_router import artifacts_router
-from app.connectors.sources.localKB.api.kb_router import kb_router
+from app.connectors.sources.localKB.api.kb_router import install_push_routes, kb_router
 from app.connectors.sources.localKB.api.knowledge_hub_router import (
     get_knowledge_hub_service,
     knowledge_hub_router,
 )
+from app.connectors.sources.web.crawl4ai_fetcher import close_shared_fetcher  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.containers.connector import initialize_container
+from app.edition import check_runtime_settings  # noqa: E402 - after set_service_suffix, like its neighbours
 from app.edition_containers import ConnectorAppContainer
 from app.edition_services import (
     build_sync_dispatcher,
+    configure_app,
+    connector_deleted_hook,
     create_coordinator,
     get_connector_registry_cls,
     get_data_entities_processor_cls,
@@ -74,15 +109,27 @@ from app.edition_services import (
     stop_sync_reaper,
     sync_executor_enabled,
 )
-from app.services.messaging.config import ConsumerType, MessageBrokerType, Topic, get_message_broker_type
+from app.modules.code_graph.edge_build_reconciler import reconcile_forever  # noqa: E402 - after set_service_suffix(), like the imports around it
+from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: E402 - like the imports around it, after set_service_suffix()
+from app.services.messaging.config import (
+    ConsumerType,
+    MessageBrokerType,
+    Topic,
+    get_message_broker_type,
+)
 from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
+from app.telemetry.flag import telemetry_enabled  # noqa: E402 - like the imports around it, after set_service_suffix()
 from app.telemetry.modules.connector_metrics import set_connector_active
 from app.telemetry.setup import setup_telemetry
+from app.utils.pdf_stream_conversion import document_conversion_available  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_messages import SOMETHING_WENT_WRONG
+from harness_core.logs import HarnessLog  # noqa: E402 - after set_service_suffix(), like the imports around it
+
+# Stop at load on a store setting this edition does not run.
+check_runtime_settings()
 
 container = ConnectorAppContainer.init("connector_service")
 
@@ -100,7 +147,6 @@ async def get_initialized_container() -> ConnectorAppContainer:
                 "app.connectors.sources.localKB.api.kb_router",
                 "app.connectors.sources.localKB.api.knowledge_hub_router",
                 "app.api.routes.entity",
-                "app.connectors.api.middleware",
                 "app.core.signed_url",
             ]
         )
@@ -171,30 +217,59 @@ async def reset_stale_sync_state(graph_provider, logger: logging.Logger) -> None
     second one begin.
 
     Never touches DELETING — that doc is mid-deletion, not mid-sync.
+
+    A stale FULL_SYNCING also gets pendingFullSync. That sync's prep deleted the
+    connector's sync points before it was cut off, and what the source no longer
+    has is only unlinked once a full sync runs to the end. Reset to a bare IDLE,
+    the connector looked healthy and its next sync was incremental, which never
+    does that cleanup. With the flag, the boot resume below runs it again in full.
+
+    It also gets pendingResync: nothing finished that run, so the request it
+    was serving is still owed, and that is what lets the boot resume restart it
+    on a MANUAL connector too (see ``resumes_interrupted_full_sync``).
+
+    Org by org: the startup task binds no org, and the graph is org-scoped on
+    Postgres (an unbound read raises).
     """
+    try:
+        await for_each_org(
+            graph_provider, "stale_sync_reset",
+            functools.partial(_reset_org_stale_sync_state, graph_provider, logger), logger,
+        )
+    except Exception as e:
+        logger.error(f"Startup sweep for stale sync state failed: {e}", exc_info=True)
+
+
+async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: logging.Logger, org_id: str) -> None:
+    """One org's part of ``reset_stale_sync_state``, called under that org."""
     try:
         # Both lookups go through get_nodes_by_field_in: it is the one that
         # translates _key back to "id" on both providers (Arango stores _key,
         # so a filters-based lookup would hand back {"id": None} there).
-        stuck = await graph_provider.get_nodes_by_field_in(
+        stuck = of_org(await graph_provider.get_nodes_by_field_in(
             CollectionNames.APPS.value,
             "status",
             [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value],
-            ["id"],
-        )
-        locked = await graph_provider.get_nodes_by_field_in(
+            _STALE_CHECK_FIELDS,
+        ), org_id)
+        locked = of_org(await graph_provider.get_nodes_by_field_in(
             CollectionNames.APPS.value,
             "isLocked",
             [True],
-            ["id", "status"],
-        )
+            ["id", "status", "orgId"],
+        ), org_id)
 
-        stuck_keys = {doc["id"] for doc in (stuck or []) if doc.get("id")}
+        stuck_keys = {doc["id"] for doc in stuck if doc.get("id")}
+        full_sync_keys = {
+            doc["id"]
+            for doc in stuck
+            if doc.get("id") and doc.get("status") == AppStatus.FULL_SYNCING.value
+        }
         # A locked doc mid-deletion keeps its DELETING status; only the stuck
         # lock is released for it.
         locked_only = {
             doc["id"]: doc.get("status")
-            for doc in (locked or [])
+            for doc in locked
             if doc.get("id") and doc["id"] not in stuck_keys
         }
         if not stuck_keys and not locked_only:
@@ -209,10 +284,14 @@ async def reset_stale_sync_state(graph_provider, logger: logging.Logger) -> None
             # only good enough when this process is the only one that can sync;
             # otherwise this would reset a sync running elsewhere to IDLE, and the
             # start guard would then read IDLE and let a second one begin.
-            if max_connector_workers() > 1 or sync_executor_enabled():
+            if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
+                # A running sync moves its heartbeat every minute; only one that has not for the whole stale window is
+                # repaired, and only while its document still shows that run (a sync that started since keeps it).
+                repaired = await _repair_stale(graph_provider, logger, stuck)
                 logger.warning(
-                    "Startup sweep skipped: sync leases are unavailable, so a "
-                    "running sync on another process cannot be told from a stale one."
+                    "Startup sweep: sync leases are unavailable, so only syncs with no progress for the stale window "
+                    "were repaired",
+                    extra={"repaired": len(repaired), "left_running": len(stuck_keys) - len(repaired)},
                 )
                 return
         if coordinator is not None:
@@ -240,6 +319,20 @@ async def reset_stale_sync_state(graph_provider, logger: logging.Logger) -> None
                 "status": AppStatus.IDLE.value,
                 "isLocked": False,
                 "updatedAtTimestamp": now,
+                # The run this process was doing when it died never finished.
+                ConnectorStateKeys.LAST_SYNC_FINISHED_AT: now,
+                ConnectorStateKeys.LAST_SYNC_OUTCOME: SyncRunOutcome.FAILED.value,
+                # The summary there is the run before it; left next to this
+                # outcome, the two read as one run.
+                ConnectorStateKeys.LAST_SYNC_SUMMARY: None,
+                **(
+                    {
+                        ConnectorStateKeys.PENDING_FULL_SYNC: True,
+                        ConnectorStateKeys.PENDING_RESYNC: True,
+                    }
+                    if key in full_sync_keys
+                    else {}
+                ),
             }
             for key in stuck_keys
         ]
@@ -254,8 +347,70 @@ async def reset_stale_sync_state(graph_provider, logger: logging.Logger) -> None
         logger.warning(
             f"Startup sweep reset stale sync state on {len(reset_keys)} connector(s): {reset_keys}"
         )
+        owed = sorted(stuck_keys & full_sync_keys)
+        if owed:
+            logger.warning(
+                f"Startup sweep: full sync did not finish on {len(owed)} connector(s); "
+                f"they resume in full: {owed}"
+            )
     except Exception as e:
-        logger.error(f"Startup sweep for stale sync state failed: {e}", exc_info=True)
+        # ERROR, not the helper's WARNING: this runs once per boot, and the org's
+        # locked connectors keep answering 409 until the next one.
+        logger.error(f"Startup sweep for stale sync state failed org={org_id}: {e}", exc_info=True)
+
+
+_RUNNING_STATUSES = [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value]
+_STALE_CHECK_FIELDS = ["id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT]
+
+
+async def _repair_stale(graph_provider: IGraphDBProvider, logger: logging.Logger, docs: list[dict]) -> list[str]:
+    """Repair each running status in ``docs`` whose heartbeat has not moved for the stale window, only while its document
+    still shows that run (a sync that started since keeps it). Returns the connector ids repaired."""
+    now = get_epoch_timestamp_in_ms()
+    return [
+        doc["id"] for doc in docs
+        if doc.get("id") and sync_progress_is_stale(doc, now, logger) and await repair_stale_sync(graph_provider, doc["id"], doc, now)
+    ]
+
+
+async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logging.Logger, org_id: str) -> None:
+    docs = of_org(await graph_provider.get_nodes_by_field_in(
+        CollectionNames.APPS.value, "status", _RUNNING_STATUSES, _STALE_CHECK_FIELDS,
+    ), org_id)
+    now = get_epoch_timestamp_in_ms()
+    docs = [doc for doc in docs if doc.get("id") and sync_progress_is_stale(doc, now, logger)]
+    coordinator = get_coordinator()
+    if docs and coordinator is not None and getattr(coordinator, "reports_liveness", True):
+        # As the start-up sweep does: a run that still holds its lease is alive even with no heartbeat (one started by a
+        # process on the previous version writes none), and leases that cannot be read are no reason to guess.
+        try:
+            live = await coordinator.peek_many({doc["id"] for doc in docs})
+        except Exception as e:
+            error_class.log_failure(logger, "stale_sync_repair.failed", e, level=logging.WARNING, include_error_text=False, step="read_leases")
+            return
+        docs = [doc for doc in docs if doc["id"] not in live]
+    if repaired := await _repair_stale(graph_provider, logger, docs):
+        logger.warning("Marked failed the syncs that made no progress for the stale window", extra={"repaired": len(repaired)})
+
+
+async def repair_stale_syncs(graph_provider: IGraphDBProvider, logger: logging.Logger) -> None:
+    """One pass of the stale check over every org."""
+    await for_each_org(
+        graph_provider, "stale_sync_repair", functools.partial(_repair_org_stale_syncs, graph_provider, logger), logger,
+    )
+
+
+async def repair_stale_syncs_forever(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, *, sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> None:
+    """Every STALE_SYNC_REPAIR_INTERVAL_SEC, mark failed the syncs whose process died, so a connector does not show
+    "syncing" until a restart or a Stop. Several processes may run it: the repair's write is conditional, so one wins."""
+    while True:
+        await sleep(STALE_SYNC_REPAIR_INTERVAL_SEC)
+        try:
+            await repair_stale_syncs(graph_provider, logger)
+        except Exception as e:
+            error_class.log_failure(logger, "stale_sync_repair.failed", e, level=logging.WARNING, include_error_text=False)
 
 
 async def resume_sync_services(app_container: ConnectorAppContainer, data_store: GraphDataStore = None) -> bool:
@@ -267,7 +422,8 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
         graph_provider = data_store.graph_provider
 
         # Get all organizations
-        orgs = await graph_provider.get_all_orgs(active=True)
+        with system("resume_sync"):
+            orgs = await graph_provider.get_all_orgs(active=True)
         if not orgs:
             logger.info("No organizations found in the system")
             return True
@@ -277,112 +433,149 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
         # Process each organization
         for org in orgs:
             org_id = org.get("_key") or org.get("id")
-            accountType = org.get("accountType", AccountType.INDIVIDUAL.value)
-            enabled_apps = await graph_provider.get_org_apps(org_id)
-            app_names = [app["type"].replace(" ", "").lower() for app in enabled_apps]
-            logger.info(f"App names: {app_names}")
-
-            logger.info(
-                "Processing organization %s with account type %s", org_id, accountType
-            )
-
-            # Get users for this organization
-            users = await graph_provider.get_users(org_id, active=True)
-            logger.info(f"User: {users}")
-            if not users:
-                logger.info("No users found for organization %s", org_id)
+            if not org_id:
+                logger.warning("Skipping an organization with no id")
                 continue
+            with for_org(str(org_id), job="resume_sync"):
+                accountType = org.get("accountType", AccountType.INDIVIDUAL.value)
+                enabled_apps = await graph_provider.get_org_apps(org_id)
+                app_names = [app["type"].replace(" ", "").lower() for app in enabled_apps]
+                logger.info(f"App names: {app_names}")
 
-            logger.info("Found %d users for organization %s", len(users), org_id)
+                logger.info(
+                    "Processing organization %s with account type %s", org_id, accountType
+                )
 
-            config_service, org_data_store = await scope_org_resources(
-                app_container, data_store, org_id
-            )
-            # Use pre-resolved data_store passed from lifespan to avoid coroutine reuse
-            # data_store_provider = data_store if data_store else await app_container.data_store()
+                # Get users for this organization
+                users = await graph_provider.get_users(org_id, active=True)
+                if not users:
+                    logger.info("No users found for organization %s", org_id)
+                    continue
 
-            # Initialize connectors_map if not already initialized
-            if not hasattr(app_container, 'connectors_map'):
-                app_container.connectors_map = {}
+                logger.info("Found %d users for organization %s", len(users), org_id)
 
-            # Initialize all enabled connectors in parallel so one slow
-            # connector (e.g. a provider whose OAuth endpoint is slow) does
-            # not gate the others on startup.
-            # When this process is not the one that runs syncs, it still
-            # builds the connector (routes need a warm one -- see
-            # _ensure_connector_initialized, which otherwise pays a full init
-            # plus a live connection test on the first record stream after every
-            # restart) and publishes a resync instead of starting one.
-            external = sync_executor_enabled()
+                config_service, org_data_store = await scope_org_resources(
+                    app_container, data_store, org_id
+                )
+                # Use pre-resolved data_store passed from lifespan to avoid coroutine reuse
+                # data_store_provider = data_store if data_store else await app_container.data_store()
 
-            async def _init_app(app: dict) -> tuple[str, str, object | None]:
-                connector_id = app.get("_key")
-                scope = app.get("scope", "personal")
-                created_by = app.get("createdBy", "")
-                connector_name = app["type"].lower().replace(" ", "")
-                # Only the event path runs a full sync and clears the flag; started
-                # here, a connector owed one (queued at capacity before a restart)
-                # would sync incrementally and stay flagged.
-                publish = external or bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC))
-                # Same lock the lazy-init paths use, and publish as soon as the
-                # instance exists rather than after the whole gather: startup can
-                # take seconds, and a request arriving in that window used to build
-                # a second instance with its own HTTP client and rate limiter.
-                async with connector_init_lock(connector_id):
-                    if app_container.connectors_map.get(connector_id) is not None:
-                        return connector_name, connector_id, None
-                    try:
-                        connector = await ConnectorFactory.create_and_start_sync(
-                            name=connector_name,
-                            logger=logger,
-                            data_store_provider=org_data_store,
-                            config_service=config_service,
+                # Initialize connectors_map if not already initialized
+                if not hasattr(app_container, 'connectors_map'):
+                    app_container.connectors_map = {}
+
+                # Initialize all enabled connectors in parallel so one slow
+                # connector (e.g. a provider whose OAuth endpoint is slow) does
+                # not gate the others on startup.
+                # When this process is not the one that runs syncs, it still
+                # builds the connector (routes need a warm one -- see
+                # _ensure_connector_initialized, which otherwise pays a full init
+                # plus a live connection test on the first record stream after every
+                # restart) and publishes a resync instead of starting one.
+                external = sync_executor_enabled()
+
+                async def _init_app(app: dict) -> tuple[str, str, object | None]:
+                    connector_id = app.get("_key")
+                    scope = app.get("scope", "personal")
+                    created_by = app.get("createdBy", "")
+                    connector_name = app["type"].lower().replace(" ", "")
+                    # Only the event path runs a full sync and clears the flag; started
+                    # here, a connector owed one (queued at capacity before a restart)
+                    # would sync incrementally and stay flagged.
+                    publish = external or bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC))
+                    # Same lock the lazy-init paths use, and publish as soon as the
+                    # instance exists rather than after the whole gather: startup can
+                    # take seconds, and a request arriving in that window used to build
+                    # a second instance with its own HTTP client and rate limiter.
+                    async with connector_init_lock(connector_id):
+                        if app_container.connectors_map.get(connector_id) is not None:
+                            return connector_name, connector_id, None
+                        try:
+                            connector = await ConnectorFactory.create_and_start_sync(
+                                name=connector_name,
+                                logger=logger,
+                                data_store_provider=org_data_store,
+                                config_service=config_service,
+                                connector_id=connector_id,
+                                scope=scope,
+                                created_by=created_by,
+                                org_id=org_id,
+                                data_entities_processor_cls=get_data_entities_processor_cls(),
+                                notification_service=app_container.connector_notification_service(),
+                                start_sync=not publish,
+                            )
+                        except Exception as e:
+                            logger.error(
+                                f"❌ Failed to initialize {connector_name} ({connector_id}) for org {org_id}: {e}",
+                                exc_info=True,
+                            )
+                            return connector_name, connector_id, None
+                        if connector:
+                            app_container.connectors_map[connector_id] = connector
+
+                    # Outside the init lock: publishing goes to the broker, and the
+                    # lock only needs to cover instance construction.
+                    if publish and connector:
+                        await _publish_startup_resync(
+                            app_container,
+                            config_service,
+                            logger,
+                            connector_name=connector_name,
                             connector_id=connector_id,
-                            scope=scope,
-                            created_by=created_by,
                             org_id=org_id,
-                            data_entities_processor_cls=get_data_entities_processor_cls(),
-                            notification_service=app_container.connector_notification_service(),
-                            start_sync=not publish,
+                            app=app,
+                            graph_provider=graph_provider,
                         )
-                    except Exception as e:
-                        logger.error(
-                            f"❌ Failed to initialize {connector_name} ({connector_id}) for org {org_id}: {e}",
-                            exc_info=True,
-                        )
-                        return connector_name, connector_id, None
+                    return connector_name, connector_id, connector
+
+                results = await asyncio.gather(
+                    *[_init_app(app) for app in enabled_apps],
+                    return_exceptions=False,
+                )
+                for connector_name, connector_id, connector in results:
                     if connector:
-                        app_container.connectors_map[connector_id] = connector
+                        # _init_app already published it under the lock; this loop only reports.
+                        logger.info(f"{connector_name} connector (id: {connector_id}) initialized for org %s", org_id)
 
-                # Outside the init lock: publishing goes to the broker, and the
-                # lock only needs to cover instance construction.
-                if publish and connector:
-                    await _publish_startup_resync(
-                        app_container,
-                        config_service,
-                        logger,
-                        connector_name=connector_name,
-                        connector_id=connector_id,
-                        org_id=org_id,
-                    )
-                return connector_name, connector_id, connector
-
-            results = await asyncio.gather(
-                *[_init_app(app) for app in enabled_apps],
-                return_exceptions=False,
-            )
-            for connector_name, connector_id, connector in results:
-                if connector:
-                    # _init_app already published it under the lock; this loop only reports.
-                    logger.info(f"{connector_name} connector (id: {connector_id}) initialized for org %s", org_id)
-
-            logger.info("✅ Sync services resumed for org %s", org_id)
+                logger.info("✅ Sync services resumed for org %s", org_id)
         logger.info("✅ Sync services resumed for all orgs")
         return True
     except Exception as e:
         logger.error("❌ Error during sync service resumption: %s", str(e))
         logger.error("❌ Detailed error traceback:\n%s", traceback.format_exc())
         return False
+
+
+async def _current_app(
+    graph_provider: IGraphDBProvider | None, logger: logging.Logger, connector_id: str, snapshot: dict | None
+) -> dict | None:
+    """The app doc as it is now, not as the boot traversal read it.
+
+    That read came before the connector's init (OAuth, a live connection test),
+    which can take seconds while the API already serves requests, and a stop in
+    that window clears pendingResync in the database, not in the snapshot.
+
+    If the read fails, the snapshot is used. Not resuming would leave the marks
+    set with nothing published until the next boot. Publishing is safe: the
+    event is marked bootResume, and the start handler reads the doc again
+    before it queues or deletes anything (``event_service._handle_start_sync``).
+    """
+    if graph_provider is None:
+        return snapshot
+    try:
+        # raise_on_error: by default a failed read answers None, which reads as
+        # "no such connector" and would skip a resume that is owed. None from
+        # here means the doc is gone, and nothing is resumed.
+        return await graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, raise_on_error=True
+        )
+    except Exception as e:
+        logger.warning(
+            f"Could not re-read {connector_id} before resuming it; publishing the "
+            f"resume anyway, the start handler checks it again: {e}"
+        )
+        return snapshot
+
 
 async def _publish_startup_resync(
     app_container: ConnectorAppContainer,
@@ -392,23 +585,34 @@ async def _publish_startup_resync(
     connector_name: str,
     connector_id: str,
     org_id: str,
+    app: dict | None = None,
+    graph_provider: IGraphDBProvider | None = None,
 ) -> None:
     """Hand a startup sync to whichever process consumes sync events.
 
     Respects the MANUAL strategy, which the event handler deliberately does not:
     that path also carries the user's resync button, and MANUAL means "not on a
-    schedule", not "never".
+    schedule", not "never". The one exception is a full sync a restart cut
+    short, which resumes (``resumes_interrupted_full_sync``).
 
     Publishing rather than sharding by hash keeps this a single pass with no
     shard-count to get wrong, and the consumer's capacity gate meters the
     arrivals so a large fleet does not stampede one of them.
     """
     try:
-        if await ConnectorFactory.is_manual_sync_strategy(config_service, connector_id):
+        manual = await ConnectorFactory.is_manual_sync_strategy(config_service, connector_id)
+        if manual:
+            if not resumes_interrupted_full_sync(app) or not resumes_interrupted_full_sync(
+                await _current_app(graph_provider, logger, connector_id, app)
+            ):
+                logger.info(
+                    f"Not resuming {connector_name} {connector_id}: sync strategy is MANUAL"
+                )
+                return
             logger.info(
-                f"Not resuming {connector_name} {connector_id}: sync strategy is MANUAL"
+                f"Resuming {connector_name} {connector_id}: sync strategy is MANUAL, "
+                "but a restart cut its full sync short"
             )
-            return
         dispatcher = get_dispatcher()
         if dispatcher is None:
             logger.warning(
@@ -420,6 +624,7 @@ async def _publish_startup_resync(
                 connector_id=connector_id,
                 connector_name=connector_name,
                 org_id=org_id,
+                boot_resume=manual,
             )
         )
         logger.info(f"Startup resync for {connector_id}: {result.value}")
@@ -487,10 +692,74 @@ async def start_messaging_producer(app_container: ConnectorAppContainer) -> None
         logger.error(f"❌ Error starting messaging producer: {str(e)}")
         raise
 
+# Consumers every connector depends on; health fails without them. The code
+# graph's consumer and reconciler are optional: without them connectors still
+# sync, so health reports them as degraded rather than failing the service.
+_REQUIRED_CONSUMERS = frozenset({"entity", "sync"})
+_RETRY_FIRST_DELAY_SECONDS = 5.0
+_RETRY_MAX_DELAY_SECONDS = 300.0
+
+# What /health reports. Started consumers are read live through is_running();
+# components still retrying or that failed outright are recorded here.
+_started_consumers: list = []
+_component_status: dict[str, dict] = {}
+_retry_tasks: list[asyncio.Task] = []
+
+
+async def _keep_trying(name: str, attempt, logger: logging.Logger, first_error: Exception) -> None:  # noqa: ANN001
+    """Retry an optional component's start with backoff until it comes up.
+
+    A broker or Redis hiccup at boot used to leave the code graph without its
+    consumer (or reconciler) until the next restart, with nothing saying so.
+    """
+    attempts, delay = 1, _RETRY_FIRST_DELAY_SECONDS
+    while True:
+        await asyncio.sleep(delay)
+        attempts += 1
+        try:
+            await attempt()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            _component_status[name] = {"state": "retrying", "attempts": attempts, "error": str(e)}
+            logger.error(f"❌ {name} failed to start (attempt {attempts}); retrying in "
+                         f"{min(delay * 2, _RETRY_MAX_DELAY_SECONDS):.0f}s: {e}")
+            delay = min(delay * 2, _RETRY_MAX_DELAY_SECONDS)
+            continue
+        _component_status.pop(name, None)
+        logger.info(f"✅ {name} started after {attempts} attempts")
+        return
+
+
+def _start_retrying(name: str, attempt, logger: logging.Logger, error: Exception) -> None:  # noqa: ANN001
+    # Set before the task first runs, so health never misses the failure.
+    _component_status[name] = {"state": "retrying", "attempts": 1, "error": str(error)}
+    task = spawn_detached(_keep_trying(name, attempt, logger, error), name=f"retry_{name}")
+    _retry_tasks.append(task)
+
+
+def component_health() -> dict[str, dict]:
+    """Each consumer and optional component, with whether health depends on it."""
+    report: dict[str, dict] = {}
+    for name, consumer in _started_consumers:
+        try:
+            running = bool(consumer.is_running())
+        except Exception:
+            running = False
+        report[name] = {"state": "running" if running else "stopped",
+                        "required": name in _REQUIRED_CONSUMERS}
+    for name, component in _component_status.items():
+        report[name] = {**component, "required": name in _REQUIRED_CONSUMERS}
+    return report
+
+
 async def start_kafka_consumers(app_container: ConnectorAppContainer, graph_provider) -> list:
     """Start all message consumers at application level"""
     logger = app_container.logger()
-    consumers = []
+    # The registry /health reads, so a consumer the retry starts later shows up.
+    consumers = _started_consumers
+    consumers.clear()
+    _component_status.clear()
     broker_type = get_message_broker_type()
 
     try:
@@ -547,10 +816,40 @@ async def start_kafka_consumers(app_container: ConnectorAppContainer, graph_prov
         consumers.append(("sync", sync_consumer))
         logger.info("✅ Sync consumer started")
 
+        # 3. Code Graph Consumer. Optional: its failure must not stop the
+        # entity and sync consumers already running, and it keeps retrying.
+        async def start_code_graph_consumer() -> None:
+            logger.info(f"🚀 Starting Code Graph Consumer (broker: {broker_type})...")
+            code_graph_config = await MessagingUtils.create_code_graph_consumer_config(
+                app_container
+            )
+            code_graph_consumer = MessagingFactory.create_consumer(
+                broker_type=broker_type,
+                logger=logger,
+                config=code_graph_config,
+                retry_manager=retry_manager,
+            )
+            code_graph_message_handler = await KafkaUtils.create_code_graph_message_handler(
+                app_container,
+                graph_provider,
+            )
+            await code_graph_consumer.start(code_graph_message_handler)
+            # The same list the container holds, so a late start is still
+            # stopped at shutdown and shows in health.
+            consumers.append(("code_graph", code_graph_consumer))
+            logger.info("✅ Code graph consumer started")
+
+        try:
+            await start_code_graph_consumer()
+        except Exception as e:
+            logger.error(f"❌ Code graph consumer failed to start: {e}", exc_info=True)
+            _start_retrying("code_graph", start_code_graph_consumer, logger, e)
+
         logger.info(f"✅ All {len(consumers)} consumers started successfully")
         return consumers
 
     except Exception as e:
+        _component_status["message_consumers"] = {"state": "failed", "error": str(e)}
         logger.error(f"❌ Error starting consumers: {str(e)}")
         for name, consumer in consumers:
             try:
@@ -564,6 +863,9 @@ async def stop_kafka_consumers(container: ConnectorAppContainer) -> None:
     """Stop all Kafka consumers"""
 
     logger = container.logger()
+    for task in _retry_tasks:
+        task.cancel()
+    _retry_tasks.clear()
     consumers = getattr(container, 'kafka_consumers', [])
     for name, consumer in consumers:
         try:
@@ -621,6 +923,11 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
         except Exception as e:
             logger.warning(f"Error cancelling reindex tasks at shutdown: {e}")
 
+        try:
+            await code_edge_build_task_manager.cancel_all()
+        except Exception as e:
+            logger.warning(f"Error cancelling code edge build tasks at shutdown: {e}")
+
         # cancel_all only waits for the sync tasks; a finalizer detached by a
         # second cancel is still writing IDLE, releasing its lease and
         # publishing. Closing Redis and the producer under it is what leaves
@@ -639,6 +946,14 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
         except Exception as e:
             logger.warning(f"Error stopping sync lease manager at shutdown: {e}")
 
+        code_edge_build_redis = vars(container).get("code_edge_build_redis")
+        if code_edge_build_redis is not None:
+            try:
+                await code_edge_build_redis.aclose()
+                container.code_edge_build_redis = None
+            except Exception as e:
+                logger.warning(f"Error closing code edge build Redis client: {e}")
+
         # Stop messaging producer
         await stop_messaging_producer(container)
 
@@ -654,6 +969,12 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
             await config_service.close()
         except Exception as e:
             logger.error(f"Error closing configuration service: {e}")
+
+        # After the syncs above were cancelled: an idle close would otherwise outlive the loop.
+        try:
+            await close_shared_fetcher()
+        except Exception as e:
+            logger.warning(f"Error closing the shared headless browser: {e}")
 
         # Last, and the only place the shared pool is ever shut down — connector
         # cleanup() only drains its own lease, since other connectors share this.
@@ -673,17 +994,16 @@ async def refresh_connector_metrics(graph_provider, logger, interval_s: int = 60
     """Periodically refresh the connector_active gauge; best-effort, never fatal."""
     while True:
         try:
-            docs = await graph_provider.get_all_documents(CollectionNames.APPS.value)
-            counts: dict = {}
-            for doc in docs or []:
-                if doc.get("isActive"):
-                    connector_type = doc.get("type") or "unknown"
-                    counts[connector_type] = counts.get(connector_type, 0) + 1
+            # Counted in the database: a tenant can have thousands of collection
+            # Apps, and reading every App here stalled the event loop for seconds.
+            # A count of every org's Apps; PostgreSQL counts them org by org only under a system context.
+            with system("connector_metrics"):
+                counts = await graph_provider.count_active_apps_by_type()
             set_connector_active(counts)
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.warning(f"Failed to refresh connector_active gauge: {e}")
+            error_class.log_failure(logger, "connector_metrics.refresh_failed", e, level=logging.WARNING, include_error_text=False)
         await asyncio.sleep(interval_s)
 
 
@@ -691,11 +1011,30 @@ async def refresh_connector_metrics(graph_provider, logger, interval_s: int = 60
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
     mark_process_non_dumpable()
+    install_log_redaction()
+    # What the imports built (about a million objects) lives as long as the process: no gen-2 collection walks it again. Each
+    # walk held the GIL, and with it this loop, for about half a second, more than once a minute in a large sync. Frozen
+    # before anything starts, so no work in flight (a token refresh holding a credential in a cycle) is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     # Initialize container
     app_container = await get_initialized_container()
+    # What the container and its stores built lives as long as the imports: frozen too, before the next await. The container
+    # has scheduled its background tasks (knowledge hub listing, plan keeper, departments), and none has run yet.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     app.container = app_container  # type: ignore
 
     app.state.config_service = app_container.config_service()
+    await configure_envelope(app.state.config_service)
+    # Skill files live in blob storage (graph_store.py); every service that reads or writes skills needs this.
+    from app.agents.agent_loop.skills.resource_blobs import (
+        StorageSkillResourceBlobs,
+        configure_skill_resource_blobs,
+    )
+
+    configure_skill_resource_blobs(StorageSkillResourceBlobs(app.state.config_service, app_container.logger()))
+    from app.modules.indexing.replay_set import check_main_redis_eviction_policy
+
+    await check_main_redis_eviction_policy(app.state.config_service, app_container.logger(), "connectors")
 
     # Resolve data_store first - this internally resolves graph_provider
     data_store = await app_container.data_store()
@@ -721,14 +1060,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.warning(f"❌ Failed to register accessible-records invalidator: {e}")
 
+    from app.services.permissions.wiring import register_viewer_scope_version
+
+    await register_viewer_scope_version(app_container.config_service(), logger)
+    from app.services.permissions.wiring import register_permission_epochs
+
+    await register_permission_epochs(app_container.config_service(), logger)
+    from app.services.permissions.wiring import register_scope_generation
+
+    await register_scope_generation(app_container.config_service(), logger)
+
     try:
         await telemetry.bind(app_container.config_service(), logger).start()
     except Exception as e:
         logger.warning(f"❌ Failed to start telemetry pusher: {e}")
 
-    app.state.connector_metrics_task = asyncio.create_task(
-        refresh_connector_metrics(graph_provider, logger, interval_s=60*5), name="connector_metrics_refresh"
-    )
+    if telemetry_enabled():
+        app.state.connector_metrics_task = spawn_detached(
+            refresh_connector_metrics(graph_provider, logger, interval_s=60*5), name="connector_metrics_refresh"
+        )
 
     # Every connector's blocking vendor-SDK calls run here, each through a capped
     # lease. Created before _post_startup so resume_sync_services and the event
@@ -738,6 +1088,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "✅ Shared connector thread pool ready (max_workers=%d)",
         app_container.connector_thread_pool.max_workers,
     )
+
+    # Before the refresh services: their first scan starts in the background right away, and a
+    # personal action's OAuth endpoints come only from this registry.
+    logger.info("🔄 Initializing in-memory toolset registry...")
+    toolset_registry = get_toolset_registry()
+    toolset_registry.auto_discover_toolsets()
+    app.state.toolset_registry = toolset_registry
+    logger.info(f"✅ Loaded {len(toolset_registry.list_toolsets())} toolsets in memory")
 
     # Start token refresh service at app startup (database-agnostic)
     try:
@@ -754,13 +1112,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     registry = await initialize_connector_registry(app_container)
     app.state.connector_registry = registry
     logger.info("✅ Connector registry initialized and synchronized with database")
-
-    # Initialize toolset registry (in-memory, fast tool lookup)
-    logger.info("🔄 Initializing in-memory toolset registry...")
-    toolset_registry = get_toolset_registry()
-    toolset_registry.auto_discover_toolsets()
-    app.state.toolset_registry = toolset_registry
-    logger.info(f"✅ Loaded {len(toolset_registry.list_toolsets())} toolsets in memory")
 
     # Initialize MCP server catalog registry (in-memory, mirrors the toolset registry)
     logger.info("🔄 Initializing in-memory MCP server registry...")
@@ -782,7 +1133,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
 
         repair_result = await run_connector_oauth_toolset_fields_repair(
-            app_container.config_service(), oauth_registry, logger
+            app_container.config_service(), oauth_registry, logger, graph_provider
         )
         if not repair_result.get("skipped"):
             logger.info(
@@ -792,6 +1143,76 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
     except Exception as e:
         logger.error(f"❌ Connector OAuth app repair failed: {e}", exc_info=True)
+
+    # Before syncs resume: S3 and MinIO no longer read the created filter, so a saved one must move first.
+    try:
+        from app.migrations.s3_created_date_filter_migration import (
+            run_s3_created_date_filter_migration,
+        )
+
+        await run_s3_created_date_filter_migration(
+            app_container.config_service(), graph_provider, logger
+        )
+    except Exception as e:
+        logger.error(f"❌ S3 created date filter migration failed: {e}", exc_info=True)
+
+    # Before syncs resume: earlier Nextcloud syncs linked whoever had the Nextcloud profile email to the app.
+    try:
+        from app.migrations.nextcloud_user_app_edges_migration import (
+            run_nextcloud_user_app_edges_migration,
+        )
+
+        await run_nextcloud_user_app_edges_migration(graph_provider, app_container.config_service(), logger)
+    except Exception as e:
+        logger.error(f"❌ Nextcloud user-app edges migration failed: {e}", exc_info=True)
+
+    # Before syncs resume: earlier syncs linked the creator of a Gmail/Drive Workspace or Dropbox team connector to the admin account its credentials act as.
+    try:
+        from app.migrations.workspace_admin_link_migration import (
+            run_workspace_admin_link_migration,
+        )
+
+        await run_workspace_admin_link_migration(graph_provider, app_container.config_service(), logger)
+    except Exception as e:
+        logger.error(f"Workspace admin link migration failed: {e}", exc_info=True)
+
+    # Before any connector reads its settings, so none crawls with a value the form doesn't show.
+    try:
+        from app.migrations.web_browser_identity_migration import (
+            run_web_browser_identity_backfill,
+        )
+
+        backfill_result = await run_web_browser_identity_backfill(app_container, graph_provider, logger)
+        if not backfill_result.get("skipped"):
+            logger.info(
+                "Web connector identity backfill: %s connector(s) updated, %s failure(s)",
+                backfill_result.get("connectors_updated", 0),
+                backfill_result.get("failures", 0),
+            )
+    except Exception as e:
+        logger.error(f"❌ Web connector identity backfill failed: {e}", exc_info=True)
+
+    # Before the local-repo routes and syncs: a push into the new store first would hide the mirrors still in the old one.
+    try:
+        from app.connectors.sources.local_repo.store import migrate_legacy_store
+
+        await asyncio.to_thread(migrate_legacy_store, logger)
+    except Exception as e:
+        logger.error(f"Local repository store move failed: {e}", exc_info=True)
+
+    try:
+        from app.services.janitor.temp_dirs import startup_temp_sweep
+
+        await startup_temp_sweep(app_container, logger)
+    except Exception as e:
+        logger.error(f"Temp sweep at startup failed: {e}", exc_info=True)
+
+    if not document_conversion_available():
+        # Without this line a missing converter only showed up as bare 500s on PPTX/DOC previews.
+        logger.warning(
+            "Document conversion is unavailable: soffice (LibreOffice) is not on PATH, "
+            "so PPT/PPTX and DOC previews will offer a download instead"
+        )
 
     logger.debug("🚀 Starting application")
 
@@ -831,6 +1252,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await reset_stale_sync_state(graph_provider, logger)
         except Exception as e:
             logger.error(f"❌ Stale sync-state sweep failed: {e}", exc_info=True)
+        # The sweep above runs once; with other processes it cannot see, a sync whose process dies later is caught here.
+        if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
+            app.state.stale_sync_repair_task = spawn_detached(
+                repair_stale_syncs_forever(graph_provider, logger), name="stale_sync_repair",
+            )
 
         # Refreshes OAuth tokens, so it has to land before connector init() runs
         # against credentials that expired during downtime.
@@ -864,19 +1290,215 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.error(f"Could not release queued syncs at startup: {e}")
 
-    post_startup_task = asyncio.create_task(_post_startup(), name="connector_post_startup")
+        # After the drain: once a licence key is entered, it queues the full sync that lifts each limited connector;
+        # when the licence lapses, it limits the connectors that copy access.
+        from app.connectors.core.sync.licence_lift import watch_licence
+
+        app.state.licence_watch_task = spawn_detached(
+            watch_licence(app_container.config_service(), graph_provider, logger, data_store=data_store),
+            name="licence_watch",
+        )
+
+        # After the consumers, so the reconciler shares the event service (and
+        # its lock client and task manager) the code-graph consumer created.
+        async def start_reconciler() -> None:
+            code_graph_event_service = await KafkaUtils.create_code_graph_event_service(
+                app_container, graph_provider
+            )
+            app.state.code_edge_build_reconcile_task = spawn_detached(
+                reconcile_forever(graph_provider, code_graph_event_service, logger),
+                name="code_edge_build_reconcile",
+            )
+            logger.info("✅ Code edge build reconciler started")
+
+        try:
+            await start_reconciler()
+        except Exception as e:
+            logger.error(f"❌ Failed to start code edge build reconciler: {str(e)}", exc_info=True)
+            _start_retrying("code_edge_reconciler", start_reconciler, logger, e)
+
+        # Last: a large install takes a while, and lookups fall back meanwhile.
+        try:
+            from app.migrations.code_block_name_folded_migration import (
+                run_code_block_name_folded_backfill,
+            )
+
+            await run_code_block_name_folded_backfill(
+                app_container.config_service(), graph_provider, logger
+            )
+        except Exception as e:
+            logger.error(f"❌ Code block nameFolded backfill failed: {e}", exc_info=True)
+
+        # A path is looked up within its connector and repo once this has run; meanwhile across the org, as before.
+        try:
+            from app.migrations.code_path_scope_migration import (
+                run_code_path_scope_backfill,
+            )
+
+            await run_code_path_scope_backfill(graph_provider, logger)
+        except Exception as e:
+            error_class.log_failure(logger, "code_path_scope.backfill.failed", e, include_error_text=False)
+
+        # After nameFolded: re-indexes repos whose blocks predate this code
+        # graph version, once per version.
+        try:
+            from app.migrations.code_graph_backfill import run_code_graph_backfill
+
+            await run_code_graph_backfill(
+                app_container.config_service(), graph_provider, app_container.kafka_service(), logger,
+            )
+        except Exception as e:
+            logger.error(f"❌ Code graph backfill failed: {e}", exc_info=True)
+
+        # After the consumers: the reindex events it sends are handled by this service.
+        try:
+            from uuid import uuid4
+
+            from app.migrations.file_type_requeue.migration import (
+                LEASE_KEY,
+                LEASE_TTL_SECONDS,
+                run_file_type_requeue,
+            )
+            from app.modules.indexing.vector_membership_backfill import (
+                VectorMembershipBackfillLeaderLock,
+            )
+
+            requeue_lock = VectorMembershipBackfillLeaderLock(
+                logger, await MessagingUtils._get_redis_config(app_container), f"file_type_requeue:{uuid4().hex}",
+                ttl_seconds=LEASE_TTL_SECONDS, key=LEASE_KEY,
+            )
+            try:
+                await run_file_type_requeue(
+                    app_container.config_service(), graph_provider, app_container.kafka_service(), logger,
+                    lock=requeue_lock,
+                )
+            finally:
+                await requeue_lock.close()
+        except Exception as e:
+            logger.error(f"File-type re-queue failed: {e}", exc_info=True)
+
+        try:
+            from app.migrations.gitlab_system_notes_requeue import (
+                run_gitlab_system_notes_requeue_at_startup,
+            )
+
+            await run_gitlab_system_notes_requeue_at_startup(
+                app_container.config_service(), graph_provider, app_container.kafka_service(), logger,
+                redis_config=await MessagingUtils._get_redis_config(app_container),
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "migration.gitlab_system_notes_requeue.failed", e, include_error_text=False)
+
+    post_startup_task = spawn_detached(_post_startup(), name="connector_post_startup")
     app_container.post_startup_task = post_startup_task
 
     # Needs the producer started above; a Redis lease keeps it to one replica.
     from app.connectors.services.trash_purge import run_trash_purge_loop
-    app.state.trash_purge_task = asyncio.create_task(
+    app.state.trash_purge_task = spawn_detached(
         run_trash_purge_loop(app_container, graph_provider), name="trash_purge"
     )
+    # Retries the storage release of connector/KB deletes that did not finish it.
+    from app.connectors.services.storage_release import run_storage_release_loop
+    async def _org_config_service(org_id: str) -> ConfigurationService:
+        # The store connectors read their credentials from, so a release deletes them there.
+        config_service, _ = await scope_org_resources(app_container, data_store, org_id)
+        return config_service
+
+    app.state.storage_release_task = spawn_detached(
+        run_storage_release_loop(
+            app_container, graph_provider, config_service_for=_org_config_service,
+            on_connector_deleted=connector_deleted_hook(app_container),
+        ),
+        name="storage_release",
+    )
+
+    # Sweeps what indexing still writes for a connector after its delete.
+    from app.connectors.services.late_write_sweep import run_late_write_sweep_loop
+    app.state.late_write_sweep_task = spawn_detached(
+        run_late_write_sweep_loop(app_container, graph_provider), name="late_write_sweep",
+    )
+
+    # Here, not in indexing: it publishes re-index events on this service's producer.
+    from app.connectors.services.stored_content_heal import run_stored_content_heal_loop
+    app.state.stored_content_heal_task = spawn_detached(
+        run_stored_content_heal_loop(app_container, graph_provider), name="stored_content_heal"
+    )
+    # Moves pre-hierarchical records/<vrid> copies into the hierarchy; one replica leads.
+    from app.connectors.services.flat_storage_migration import (
+        run_flat_storage_migration,
+    )
+
+    app.state.flat_storage_migration_task = spawn_detached(
+        run_flat_storage_migration(app_container, graph_provider), name="flat_storage_migration",
+    )
+    # Skill files still held inline in the graph move to blob storage; one replica leads.
+    from app.migrations.skill_resources_blob_migration import (
+        run_skill_resources_blob_migration_loop,
+    )
+
+    app.state.skill_resources_blob_migration_task = spawn_detached(
+        run_skill_resources_blob_migration_loop(app_container, graph_provider),
+        name="skill_resources_blob_migration",
+    )
+    from app.services.janitor.registry import start_janitor
+    app.state.janitor_task = start_janitor(app_container, graph_provider)
+
+    # PostgreSQL graph: project the change log into the typed graph, restamp, and take each connector to enforce. One service runs it (this one, the owner of graph writes).
+    app.state.kg_worker = None
+    try:
+        from app.services.graph_db.postgres.kg.worker import (
+            start_for as start_kg_worker,
+        )
+
+        app.state.kg_worker = start_kg_worker(graph_provider, logger)
+    except ValueError:          # a setting the worker cannot run with (the message names it, e.g. PG_KG_PROJECT=0): refuse to start rather than serve a knowledge hub that never lists
+        raise
+    except Exception as e:      # the service runs without it: reads stay on the walk, and the change log is drained at the next start
+        logger.error(f"Failed to start the kg worker: {e}", exc_info=True)
 
     # NOTE: ToolsetTokenRefreshService.start() already performs an initial refresh scan.
     # Avoid triggering another startup scan here to prevent duplicate scheduling attempts.
 
-    yield
+    # Syncs, indexing's content fetches and /health share this one loop. A
+    # stall warns after 1s and logs the blocking stack after 5s (the
+    # INDEXING_LOOP_* settings, as on the indexing worker loop).
+    loop_lag_monitor = loop_lag_monitor_from_env(logger, "connector-main")
+    if loop_lag_monitor is not None:
+        loop_lag_monitor.start()
+
+    # Clear what a crash left in the Local Repository store (half-built generations, staged objects no row names) and restart builds that were cut
+    # off. In the background, off the loop, a slice of the store at a time (it resumes where the last slice stopped), once at start and then again
+    # sooner when repositories were left over and later when the whole store was visited. It never delays the service.
+    async def _local_repo_janitor() -> None:
+        from app.connectors.sources.local_repo import store as local_repo_store
+
+        first = True
+        while True:
+            try:
+                done = await asyncio.to_thread(local_repo_store.janitor_all, None, None, revalidate=first)
+                first = bool(done.get("unvalidated"))  # a start-up revalidation that could not run is asked for again
+                logger.info("Local Repository janitor: %s", done)
+                pause = 60 if done.get("stopped") else 900
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                error_class.log_failure(logger, "local_repo.janitor_failed", exc, include_error_text=False, level=logging.WARNING)
+                pause = 900
+            await asyncio.sleep(pause)
+
+    app.state.local_repo_janitor = spawn_detached(_local_repo_janitor(), name="local-repo-janitor")
+
+    # A knowledge hub page decodes and drops thousands of rows: young collections at every 10,000 allocations instead of 700, as the query
+    # service, so fewer of them promote a page's rows to the older generations.
+    gc.set_threshold(10_000, 10, 10)
+
+    try:
+        yield
+    finally:
+        # Also on cancellation: the monitor's task is detached and its watchdog is a thread.
+        if loop_lag_monitor is not None:
+            loop_lag_monitor.stop()
+        app.state.local_repo_janitor.cancel()
 
     # Ensure background startup work has settled before tearing things down.
     if not post_startup_task.done():
@@ -886,7 +1508,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except (asyncio.CancelledError, Exception):
             pass
     logger.info("🔄 Shut down application started")
-    for task_name in ("connector_metrics_task", "trash_purge_task"):
+    kg_worker = getattr(app.state, "kg_worker", None)
+    if kg_worker is not None:
+        try:
+            await kg_worker.stop()
+        except Exception as e:
+            logger.warning(f"Error stopping the kg worker at shutdown: {e}")
+    # The code-edge reconciler stops before the task managers drain, so its
+    # sweep cannot start a build into the unwind.
+    for task_name in (
+        "connector_metrics_task", "trash_purge_task", "storage_release_task",
+        "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
+        "flat_storage_migration_task", "skill_resources_blob_migration_task",
+        "stale_sync_repair_task", "licence_watch_task", "janitor_task",
+    ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
             task.cancel()
@@ -903,6 +1538,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.info("✅ Accessible-records cache closed")
     except Exception as e:
         logger.error(f"❌ Error closing accessible-records cache: {e}")
+    from app.harness.mcp_hub.hub import process_mcp_hub
+
+    try:
+        await process_mcp_hub.aclose()
+    except Exception as e:
+        logger.error(f"Error closing pooled MCP sessions: {type(e).__name__}")
+    try:
+        from app.connectors.sources.localKB.push import api as kb_push_api
+
+        await kb_push_api.close_runtime(app)
+    except Exception as e:
+        logger.warning(f"Error stopping the knowledge-base push runtime at shutdown: {e}")
     # Shutdown all container resources
     try:
         await shutdown_container_resources(app_container)
@@ -921,79 +1568,29 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
     dependencies=_app_dependencies,
+    exception_handlers={RequestValidationError: input_free_422},
 )
+configure_app(app, "connectors")
 
 # List of paths to exclude from authentication (public endpoints)
-# All other paths will require authentication by default
+# All other paths will require authentication by default. Each entry must be a path a route
+# serves (tests/unit/test_auth_exempt_paths_have_routes.py).
 EXCLUDE_PATHS = [
     "/health",          # Basic health check endpoint
     "/health/graph-db", # Graph DB connectivity probe (called by Node.js health route)
     "/health/vector-db", # Vector DB connectivity probe (called by Node.js health route)
-    "/drive/webhook",   # Google Drive webhook (has its own WebhookAuthVerifier)
-    "/gmail/webhook",   # Gmail webhook (uses Google Pub/Sub authentication)
-    "/admin/webhook",   # Admin webhook (has its own WebhookAuthVerifier)
+    # Connect links from an email: the link token is the credential (user_access_router).
+    "/api/v1/connectors/user-access/link/info",
+    "/api/v1/connectors/user-access/link/authorize",
+    "/api/v1/connectors/user-access/link/complete",
+    "/api/v1/connectors/user-access/link/opt-out",
 ]
 
-@app.middleware("http")
-async def authenticate_requests(request: Request, call_next) -> JSONResponse:
-    """
-    Authentication middleware that authenticates all requests by default,
-    except for paths explicitly excluded (webhooks, health checks, OAuth callbacks).
-    """
-    logger = app.container.logger()  # type: ignore
-    request_path = request.url.path
-    logger.debug(f"Middleware processing request: {request_path}")
-
-    # Check if path should be excluded from authentication
-    should_exclude = False
-
-    # Check exact path matches for webhooks and health
-    if request_path in EXCLUDE_PATHS:
-        should_exclude = True
-        logger.debug(f"Excluding exact path match: {request_path}")
-
-    # Check for OAuth callback paths (pattern-based exclusion)
-    # if "/oauth/callback" in request_path:
-    #     should_exclude = True
-    #     logger.debug(f"Excluding OAuth callback path: {request_path}")
+authenticate_requests = install_service_auth(app, EXCLUDE_PATHS)
 
 
-
-    # If path should be excluded, skip authentication
-    if should_exclude:
-        logger.debug(f"Skipping authentication for excluded path: {request_path}")
-        return await call_next(request)
-
-    # All other paths require authentication
-    try:
-        logger.debug(f"Applying authentication for path: {request_path}")
-        authenticated_request = await authMiddleware(request)
-        return await call_next(authenticated_request)
-
-    except HTTPException as exc:
-        # Handle authentication errors
-        logger.warning(f"Authentication failed for {request_path}: {exc.detail}")
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
-    except Exception as e:
-        # Handle unexpected errors
-        logger.error(f"Unexpected error during authentication for {request_path}: {str(e)}", exc_info=True)
-        return JSONResponse(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={"detail": "Internal server error"},
-        )
-
-
-# Add CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# Trace context — outermost, before auth.
-app.add_middleware(RequestContextMiddleware)
+# Trace context and the request line — outside auth, so both see every request.
+install_request_logging(app)
 # Telemetry: outermost metrics middleware; pusher started/stopped in lifespan.
 telemetry = setup_telemetry(app, service_name="connector_service")
 
@@ -1012,10 +1609,19 @@ async def health_check() -> JSONResponse:
             },
         )
     try:
+        components = component_health()
+        down = [name for name, c in components.items() if c["state"] != "running"]
+        required_down = [name for name in down if components[name]["required"]
+                         or name == "message_consumers"]
+        overall = "fail" if required_down else ("degraded" if down else "healthy")
         return JSONResponse(
-            status_code=200,
+            # Degraded stays 200: an optional component missing is not a reason
+            # for an orchestrator to restart a service that is still syncing.
+            status_code=503 if required_down else 200,
             content={
-                "status": "healthy",
+                "status": overall,
+                "documentConversion": "available" if document_conversion_available() else "unavailable",
+                "components": components,
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
         )
@@ -1028,6 +1634,9 @@ async def health_check() -> JSONResponse:
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
         )
+
+
+PG_PROBE_TIMEOUT_SEC = 3.0
 
 
 @app.get("/health/graph-db")
@@ -1075,21 +1684,67 @@ async def graph_db_health_check(request: Request) -> JSONResponse:
             )
 
     # ── Neo4j ─────────────────────────────────────────────────────────────────
+    # One RETURN 1 on the driver already open. execute_query can connect and
+    # rebuild that driver; a 3s wait_for cancelled mid-handshake would leave
+    # the new driver installed. A fresh Bolt handshake can also take longer
+    # than Node's 5s budget while Neo4j is still up.
     if data_store == "neo4j":
-        from neo4j import AsyncGraphDatabase
         from neo4j.exceptions import AuthError, ServiceUnavailable
 
-        uri = os.getenv("NEO4J_URI", "bolt://localhost:7687")
-        username = os.getenv("NEO4J_USERNAME", "neo4j")
-        password = os.getenv("NEO4J_PASSWORD", "")
+        # Under Node's 5s graph timeout, which is also the Helm probe budget.
+        # Acquisition is shorter than the wait so an idle-connection RESET
+        # fails inside the driver and releases the pool slot. wait_for
+        # cancelling that RESET would leave the slot checked out.
+        neo4j_probe_timeout_sec = 3.0
+        neo4j_acquire_timeout_sec = 2.0
 
-        driver = None
         try:
-            driver = AsyncGraphDatabase.driver(uri, auth=(username, password))
-            await driver.verify_connectivity()
+            graph_provider = getattr(request.app.state, "graph_provider", None)
+            if graph_provider is None:
+                container = request.app.container  # type: ignore[attr-defined]
+                graph_provider = await container.graph_provider()
+
+            client = getattr(graph_provider, "client", None)
+            driver = getattr(client, "driver", None) if client is not None else None
+            if driver is None:
+                request.app.container.logger().error(  # type: ignore[attr-defined]
+                    "Neo4j health check failed: provider has no driver"
+                )
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "status": "unhealthy",
+                        "error": "Neo4j unavailable",
+                        "timestamp": get_epoch_timestamp_in_ms(),
+                    },
+                )
+
+            database = getattr(client, "database", None)
+
+            async def _ping() -> None:
+                async with driver.session(
+                    database=database,
+                    connection_acquisition_timeout=neo4j_acquire_timeout_sec,
+                ) as session:
+                    result = await session.run("RETURN 1 AS n")
+                    await result.consume()
+
+            await asyncio.wait_for(_ping(), timeout=neo4j_probe_timeout_sec)
             return JSONResponse(
                 status_code=200,
                 content={"status": "healthy", "timestamp": get_epoch_timestamp_in_ms()},
+            )
+        except TimeoutError:
+            request.app.container.logger().error(  # type: ignore[attr-defined]
+                "Neo4j health check timed out after %.1fs", neo4j_probe_timeout_sec
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "unhealthy",
+                    "error": "Neo4j health check timed out",
+                    "timestamp": get_epoch_timestamp_in_ms(),
+                },
             )
         except AuthError as e:
             request.app.container.logger().error("Neo4j auth failed: %s", e)
@@ -1121,9 +1776,29 @@ async def graph_db_health_check(request: Request) -> JSONResponse:
                     "timestamp": get_epoch_timestamp_in_ms(),
                 },
             )
-        finally:
-            if driver:
-                await driver.close()
+
+    # ── PostgreSQL ────────────────────────────────────────────────────────────
+    if data_store == "postgres":
+        try:
+            # Under Node's 5s graph timeout (also the Helm probe budget): a saturated pool must answer 503, not hang the probe.
+            # Not wait_for: that also waits for the cancelled ping to finish, and a stalled unit can take seconds to roll back.
+            ping = spawn_detached(request.app.state.graph_provider.ping(), name="pg_graph_health_ping")
+            try:
+                done, _ = await asyncio.wait({ping}, timeout=PG_PROBE_TIMEOUT_SEC)
+            finally:  # a timeout or the handler's own cancellation: do not leave the ping holding a pooled connection
+                if not ping.done():
+                    ping.cancel()
+                    ping.add_done_callback(lambda t: t.cancelled() or t.exception())  # retrieved, so nothing logs "never retrieved"
+            if not done:
+                raise TimeoutError("PostgreSQL graph ping timed out")
+            ping.result()
+            return JSONResponse(status_code=200, content={"status": "healthy", "timestamp": get_epoch_timestamp_in_ms()})
+        except Exception:
+            request.app.container.logger().error("PostgreSQL graph health check failed", exc_info=True)
+            return JSONResponse(
+                status_code=503,
+                content={"status": "unhealthy", "error": "PostgreSQL graph health check failed", "timestamp": get_epoch_timestamp_in_ms()},
+            )
 
     # Unknown DATA_STORE value — treat as healthy so we don't block deployments.
     return JSONResponse(
@@ -1147,7 +1822,9 @@ async def vector_db_health_check(request: Request) -> JSONResponse:
     The provider is created once and cached on app.state for subsequent calls.
     """
     from app.services.vector_db.models import HealthStatus
-    from app.services.vector_db.vector_db_provider_factory import VectorDBProviderFactory
+    from app.services.vector_db.vector_db_provider_factory import (
+        VectorDBProviderFactory,
+    )
     from app.utils.logger import create_logger
 
     vector_db_type = os.getenv("VECTOR_DB_TYPE", "qdrant").lower().strip()
@@ -1208,15 +1885,84 @@ async def vector_db_health_check(request: Request) -> JSONResponse:
         )
 
 
+# The memory report reads every collection's configuration and Qdrant's
+# telemetry (about 12s on a loaded instance) and index sizes move slowly, so it
+# is reused for a few minutes. Failures are not cached.
+VECTOR_DB_MEMORY_REPORT_TTL_SEC = 300.0
+
+
+@app.get("/health/vector-db/memory", dependencies=[Depends(require_scopes(OAuthScopes.CONFIG_READ))])
+async def vector_db_memory_check(request: Request) -> JSONResponse:
+    """Whether the vector database has the memory to keep search fast.
+
+    Advisory only: it never changes the health status. It reports the index's
+    total size and Qdrant's memory (the host's RAM when no limit is set), so it
+    is not in EXCLUDE_PATHS. It asks for ``config:read`` and refuses non-admins,
+    as the Node.js route does, because this port can be reachable directly.
+    Reuses the provider cached by ``/health/vector-db``.
+    """
+    from app.api.middlewares.auth import is_request_admin
+    from app.services.vector_db.vector_db_provider_factory import (
+        VectorDBProviderFactory,
+    )
+    from app.utils.logger import create_logger
+
+    if not is_request_admin(request):
+        return JSONResponse(status_code=403, content={"detail": "Admin access required"})
+
+    state = request.app.state
+    lock = getattr(state, "_vector_db_memory_lock", None)
+    if lock is None:
+        lock = state._vector_db_memory_lock = asyncio.Lock()
+    try:
+        # One report at a time: it reads every collection, and concurrent page
+        # loads would each start their own. Whoever waited gets the fresh copy.
+        async with lock:
+            cached = getattr(state, "_vector_db_memory_report", None)
+            if cached is not None and time.monotonic() - cached[0] < VECTOR_DB_MEMORY_REPORT_TTL_SEC:
+                return JSONResponse(status_code=200, content=cached[1])
+
+            provider = getattr(state, "_vector_db_health_provider", None)
+            if provider is None:
+                container = request.app.container  # type: ignore[attr-defined]
+                provider = await VectorDBProviderFactory.create_provider(
+                    logger=create_logger("vector_db_health"),
+                    config_service=container.config_service(),
+                )
+                state._vector_db_health_provider = provider
+
+            report = await provider.memory_report()
+            content = {"status": "unsupported"} if report is None else report.to_dict()
+            state._vector_db_memory_report = (time.monotonic(), content)
+            return JSONResponse(status_code=200, content=content)
+    except Exception:
+        request.app.container.logger().warning(
+            "Vector DB memory report failed", exc_info=True
+        )
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unknown", "error": "Vector DB memory report failed"},
+        )
+
+
 # Include routes - more specific routes first
 app.include_router(entity_router)
+if entity_extension_router is not None:
+    app.include_router(entity_extension_router)
 app.include_router(toolsets_router)
 app.include_router(mcp_servers_router)
+app.include_router(api_toolsets_router)
 app.include_router(kb_router)
+install_push_routes(app)  # the push routes and the ENABLE_KB_PUSH gate (off by default)
+check_knowledge_hub_listing()
 app.include_router(knowledge_hub_router)
 app.include_router(demo_data_router)
 app.include_router(connector_router)
+app.add_middleware(LocalReposBodyLimit)
+app.include_router(local_repos_router)
 app.include_router(artifacts_router)
+app.include_router(permission_explain_router)
+app.include_router(user_access_router)
 if oauth_apps_router is not None:
     app.include_router(oauth_apps_router)
 if sharing_router is not None:
@@ -1225,23 +1971,7 @@ if knowledge_hub_service_factory is not None:
     app.dependency_overrides[get_knowledge_hub_service] = knowledge_hub_service_factory
 
 
-
-# Global error handler
-@app.exception_handler(Exception)
-async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger = app.container.logger()  # type: ignore
-    logger.error("Global error: %s", str(exc), exc_info=True)
-    return JSONResponse(
-        status_code=500,
-        content={
-            "status": "error",
-            "message": SOMETHING_WENT_WRONG,
-            "path": request.url.path,
-        },
-    )
-
-
-def run(host: str = "0.0.0.0", port: int = 8088, workers: int | None = None, reload: bool = True) -> None:
+def run(host: str | None = None, port: int | None = None, workers: int | None = None, reload: bool = True) -> None:
     """Run the application.
 
     ``workers`` comes from the edition seam: this build always answers 1,
@@ -1261,13 +1991,23 @@ def run(host: str = "0.0.0.0", port: int = 8088, workers: int | None = None, rel
             workers = 1
     if reload and workers > 1:
         workers = 1
+    from app.utils.env_utils import (
+        bind_host,
+        bind_port,
+        uvicorn_worker_healthcheck_timeout,
+    )
+
+    host = host or bind_host()
+    port = port if port is not None else bind_port(8088)
     uvicorn.run(
         "app.connectors_main:app",
         host=host,
         port=port,
         log_level="info",
+        access_log=False,
         reload=reload,
         workers=workers,
+        timeout_worker_healthcheck=uvicorn_worker_healthcheck_timeout(),
     )
 
 

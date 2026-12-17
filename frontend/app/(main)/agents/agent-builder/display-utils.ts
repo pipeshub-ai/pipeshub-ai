@@ -1,4 +1,5 @@
 import type { FlowNodeData } from './types';
+import { WEB_SEARCH_PROVIDER_META } from '../../workspace/web-search/types';
 import {
   AGENT_LLM_FALLBACK_ICON,
   AGENT_LLM_ICONS_BASE,
@@ -12,6 +13,13 @@ export const AGENT_KNOWLEDGE_FALLBACK_ICON = '/icons/connectors/collections-gray
 
 /** Neutral connector glyph when a tool/app connector asset is missing or fails to load. */
 export const AGENT_TOOLSET_FALLBACK_ICON = '/icons/connectors/default.svg';
+
+/** A web search provider with no logo file is drawn with its Material icon. */
+export function webSearchMaterialIcon(data: FlowNodeData): string | undefined {
+  if (data.type !== 'web-search') return undefined;
+  const meta = WEB_SEARCH_PROVIDER_META.find((m) => m.type === data.config?.provider);
+  return meta?.iconType === 'material' ? meta.icon : undefined;
+}
 
 function isIconPathString(s: string): boolean {
   const t = s.trim();
@@ -100,8 +108,6 @@ export function resolveNodeHeaderIconUrl(data: FlowNodeData): string | undefined
 export function resolveNodeConnectorType(data: FlowNodeData): string | null {
   const cfg = (data.config || {}) as Record<string, unknown>;
   const type = data.type;
-  console.log('resolveNodeConnectorType', type);
-  console.log("config", cfg);
 
   if (isAppConnectorNodeType(type)) {
     const fromCfg = typeof cfg.connectorType === 'string' ? cfg.connectorType.trim() : '';
@@ -112,6 +118,15 @@ export function resolveNodeConnectorType(data: FlowNodeData): string | null {
     return fromCfg || type.slice('toolset-'.length) || null;
   }
   return null;
+}
+
+/** The server an `mcp-*` node stands for, as `McpServerIcon` takes it to pick the server's logo. */
+export function mcpNodeServer(data: FlowNodeData): { instanceId?: string; typeId?: string; name: string } {
+  const cfg = (data.config || {}) as Record<string, unknown>;
+  const instanceId = typeof cfg.instanceId === 'string' ? cfg.instanceId.trim() : '';
+  const typeId = typeof cfg.typeId === 'string' ? cfg.typeId.trim() : '';
+  const name = String(cfg.name ?? '').trim() || String(cfg.displayName ?? '').trim() || data.label;
+  return { instanceId: instanceId || undefined, typeId: typeId || undefined, name };
 }
 
 export function normalizeDisplayName(name: string): string {

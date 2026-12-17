@@ -1,10 +1,12 @@
 """Constants shared across all connectors (config paths, OAuth keys, batch sizes)."""
 
+from enum import Enum
+
 
 class ConfigPaths:
     """Configuration path templates for etcd / configuration service."""
-    CONNECTOR_CONFIG = "/services/connectors/{connector_id}/config"
-    OAUTH_CONFIG = "/services/oauth/{connector_type}"
+    CONNECTOR_CONFIG_PATH = "/services/connectors/{connector_id}/config"
+    OAUTH_CONFIG_PATH = "/services/oauth/{connector_type}"
 
 
 class OAuthConfigKeys:
@@ -31,6 +33,7 @@ class AuthFieldKeys:
     CLIENT_SECRET = "clientSecret"
     CLIENT_SECRET_ALT = "client_secret"
     INSTANCE_URL = "instanceUrl"
+    INSTANCE_URL_ALT = "instance_url"
     LOGIN_URL = "loginUrl"
     HAS_ADMIN_CONSENT = "hasAdminConsent"
     AUTHORIZE_URL = "authorizeUrl"
@@ -104,12 +107,28 @@ class ConnectorErrorCodes:
     DESKTOP_OWNED_BY_OTHER_DEVICE = "DESKTOP_OWNED_BY_OTHER_DEVICE"
 
 
+class SyncRunOutcome(str, Enum):
+    """How the last sync run ended, stored on the app doc as ``lastSyncOutcome``."""
+
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    STOPPED = "stopped"
+    SKIPPED = "skipped"
+
+
 class ConnectorStateKeys:
     """Keys for connector state/status fields (typically in connector documents)."""
     IS_CONFIGURED = "isConfigured"
     IS_AUTHENTICATED = "isAuthenticated"
     IS_ACTIVE = "isActive"
+    # Counts sync toggles; each appEnabled/appDisabled event a toggle sends carries the count it took.
+    TOGGLE_SEQ = "toggleSeq"
     PENDING_FULL_SYNC = "pendingFullSync"
+    # When a filter save narrowed what the connector syncs; the next full sync may delete more than usual.
+    SCOPE_CHANGED_AT = "scopeChangedAt"
+    # When a filter save changed what is indexed; records indexed before it may be de-indexed.
+    INDEXING_FILTERS_CHANGED_AT = "indexingFiltersChangedAt"
+    LAST_FULL_SYNC_DELETE_AT = "lastFullSyncDeleteAt"
     VECTOR_MEMBERSHIP_BACKFILLED = "vectorMembershipBackfilled"
     VECTOR_MEMBERSHIP_BACKFILL_AFTER_KEY = "vectorMembershipBackfillAfterKey"
     VECTOR_MEMBERSHIP_BACKFILL_FAILURES = "vectorMembershipBackfillFailures"
@@ -118,6 +137,12 @@ class ConnectorStateKeys:
     VECTOR_MEMBERSHIP_BACKFILL_EXHAUSTED = "vectorMembershipBackfillExhausted"
     ROOT_MEMBERSHIP_REQUESTED = "rootMembershipRequested"
     PENDING_RESYNC = "pendingResync"
+    LAST_SYNC_STARTED_AT = "lastSyncStartedAtTimestamp"
+    LAST_SYNC_FINISHED_AT = "lastSyncFinishedAtTimestamp"
+    USER_LINK_STARTED_AT = "userLinkStartedAtTimestamp"
+    LAST_SYNC_OUTCOME = "lastSyncOutcome"
+    LAST_SYNC_SUMMARY = "lastSyncSummary"
+    ACTION_ITEMS = "actionItems"
     UPDATED_AT_TIMESTAMP = "updatedAtTimestamp"
     UPDATED_BY = "updatedBy"
     CREATED_AT_TIMESTAMP = "createdAtTimestamp"
@@ -134,6 +159,17 @@ CONNECTOR_EMAIL_IDENTITY_INFO = (
 )
 
 
+# GitLab hides a member's email from most tokens, and a member it cannot match by email gets no
+# access, so the GitLab connector says when it can see one.
+CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO = (
+    CONNECTOR_EMAIL_IDENTITY_INFO + " GitLab shares a member's email address only when the "
+    "token belongs to an instance administrator (self-managed GitLab), when the member is an "
+    "enterprise user of your GitLab.com top-level group and the token has the Owner role on that "
+    "group, or when the member has set a public email on their GitLab profile. Members whose "
+    "address GitLab does not share are skipped and cannot see content from this connector."
+)
+
+
 # Notion's API exposes no per-page sharing, so CONNECTOR_EMAIL_IDENTITY_INFO's
 # promise of per-user access rules cannot hold for it.
 CONNECTOR_NOTION_TEAM_ACCESS_INFO = (
@@ -141,6 +177,67 @@ CONNECTOR_NOTION_TEAM_ACCESS_INFO = (
     "Notion workspace. Notion's API does not expose per-page sharing, so access cannot be "
     "restricted to the people a page is shared with. Use the Notion Personal connector if you "
     "want your pages searchable only by you."
+)
+
+
+# These sources have no per-user access rules PipesHub can apply, so a team
+# connector's data is readable by the whole organization.
+_PERSONAL_CONNECTOR_HINT = (
+    "A team connector is for data the whole organization may read. To keep the data to "
+    "yourself, set it up as a personal connector instead."
+)
+_OBJECT_STORE_TEAM_ACCESS_INFO = (
+    "If you create a team connector, everyone in your organization can search every bucket it "
+    "syncs. With Bucket Names empty, that is every bucket the key can list. "
+    + _PERSONAL_CONNECTOR_HINT
+)
+CONNECTOR_AZURE_BLOB_TEAM_ACCESS_INFO = (
+    "If you create a team connector, everyone in your organization can search every container "
+    "it syncs. With Container Names empty, that is every container the credentials can list. "
+    + _PERSONAL_CONNECTOR_HINT
+)
+CONNECTOR_AZURE_FILES_TEAM_ACCESS_INFO = (
+    "If you create a team connector, everyone in your organization can search every file share "
+    "it syncs. With File Share Names empty, that is every share the credentials can list. "
+    + _PERSONAL_CONNECTOR_HINT
+)
+CONNECTOR_GCS_INFO = (
+    "If you create a team connector, everyone in your organization can search every bucket it "
+    "syncs. With Bucket Names empty, that is every bucket the service account can list. "
+    + _PERSONAL_CONNECTOR_HINT
+)
+CONNECTOR_POSTGRES_INFO = (
+    "If you create a team connector, everyone in your organization can search every table it "
+    "syncs; table and database permissions are not applied. With Schemas and Tables empty, that "
+    "is every table the database user can read. "
+    + _PERSONAL_CONNECTOR_HINT
+)
+CONNECTOR_MARIADB_INFO = (
+    "If you create a team connector, everyone in your organization can search every table it "
+    "syncs; table and database permissions are not applied. With Tables empty, that is every "
+    "table the database user can read. "
+    + _PERSONAL_CONNECTOR_HINT
+)
+
+# The permission lists must match what test_connection_and_access checks.
+CONNECTOR_S3_INFO = (
+    "This connector only lists and reads objects, so give it a read-only key. Its IAM policy "
+    "needs s3:ListBucket, s3:GetBucketLocation and s3:GetObject on the buckets to sync. It needs "
+    "s3:ListAllMyBuckets to discover the buckets and to load the Bucket Names options. For buckets "
+    "encrypted with SSE-KMS, also allow kms:Decrypt on the KMS key."
+    "\n\n" + _OBJECT_STORE_TEAM_ACCESS_INFO
+)
+CONNECTOR_MINIO_INFO = (
+    "This connector only lists and reads objects, so give it a read-only key. Its MinIO policy "
+    "needs s3:ListBucket and s3:GetObject on the buckets to sync. It needs s3:ListAllMyBuckets "
+    "to discover the buckets and to load the Bucket Names options."
+    "\n\n" + _OBJECT_STORE_TEAM_ACCESS_INFO
+)
+CONNECTOR_CLOUDFLARE_R2_INFO = (
+    "This connector only lists and reads objects, so give it a read-only R2 API token that can list "
+    "buckets and read objects. An Admin Read only token can do both, and it can read every bucket in "
+    "the account. An Object Read only token limited to the buckets to sync is tighter, if it can list them."
+    "\n\n" + _OBJECT_STORE_TEAM_ACCESS_INFO
 )
 
 

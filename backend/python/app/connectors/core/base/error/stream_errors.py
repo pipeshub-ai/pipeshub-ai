@@ -11,12 +11,14 @@ it correctly, and no new response fields or handlers are needed.
 """
 
 import asyncio
+import math
 import socket
 import ssl
 
 from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
+from app.utils.url_fetcher import HostCheckError
 
 # A dead connector is reported as 409, not 403/401:
 #   - 401 would trip the frontend's axios interceptor, which treats any 401 as
@@ -32,6 +34,11 @@ _FORBIDDEN = (
     "Access to this item was denied by {connector}. The account PipesHub uses "
     "may not have permission to read it."
 )
+# The same refusal on a route that reads no item (turning a connector on, listing filter options).
+_ACCOUNT_FORBIDDEN = (
+    "Access was denied by {connector}. The account PipesHub uses for this connector "
+    "may not have the permissions it needs."
+)
 _NOT_FOUND = "This item no longer exists in {connector}. It may have been deleted or moved."
 _NOT_DOWNLOADABLE = "This item cannot be downloaded from {connector} in its current format."
 _RATE_LIMITED = "Too many requests to {connector}. Please try again shortly."
@@ -40,6 +47,28 @@ _TIMEOUT = "The request to {connector} timed out. Please try again."
 _UNKNOWN = "Could not retrieve this item. Please try again."
 
 _DEFAULT_CONNECTOR = "the source"
+
+# Marks an answer that relays the source's refusal of the item (its 4xx). Its detail
+# is written for the person who sees the record, so the indexer stores it as the
+# failure reason and logs the refusal as an expected outcome rather than as an
+# error. An outage at the source (5xx, timeout) is not a refusal and is not marked.
+SOURCE_REFUSAL_HEADER = "X-Source-Refusal"
+_REFUSAL = {SOURCE_REFUSAL_HEADER: "1"}
+
+# On a 429 with Retry-After: the wait holds for every record of the connector (the
+# connector's own hourly or daily pool is spent), not for this record alone, so the
+# indexer stops asking for the connector's records until then. A fixed value, never
+# upstream text.
+SOURCE_PAUSED_SCOPE_HEADER = "X-Source-Paused-Scope"
+SOURCE_PAUSED_SCOPE_CONNECTOR = "connector"
+
+
+def mark_connector_paused(exc: HTTPException) -> HTTPException:
+    """Mark a 429 that carries Retry-After as a pause of the whole connector; any other answer is left as it is."""
+    headers = exc.headers or {}
+    if exc.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value and "Retry-After" in headers:
+        exc.headers = {**headers, SOURCE_PAUSED_SCOPE_HEADER: SOURCE_PAUSED_SCOPE_CONNECTOR}
+    return exc
 
 # Not in HttpStatusCode; a source-side 408 is a timeout like 504.
 _REQUEST_TIMEOUT = 408
@@ -65,8 +94,13 @@ def map_source_status(
     *,
     connector: str | None = None,
     retry_after: str | None = None,
+    reason: str | None = None,
 ) -> HTTPException:
-    """Translate a source API's HTTP status into one of ours."""
+    """Translate a source API's HTTP status into one of ours.
+
+    ``reason`` replaces the generic message when the connector can say more
+    precisely what the source answered (the web connector names the page's status).
+    """
     name = connector or _DEFAULT_CONNECTOR
 
     # Callers pass through whatever the SDK handed them. A non-numeric status
@@ -74,25 +108,31 @@ def map_source_status(
     if not isinstance(status, int) or isinstance(status, bool):
         return HTTPException(HttpStatusCode.INTERNAL_SERVER_ERROR.value, _UNKNOWN)
 
+    def refused(code: int, message: str, headers: dict[str, str] | None = None) -> HTTPException:
+        return HTTPException(code, reason or message.format(connector=name), headers={**_REFUSAL, **(headers or {})})
+
+    def unavailable(code: int, message: str) -> HTTPException:
+        return HTTPException(code, reason or message.format(connector=name))
+
     if status == HttpStatusCode.UNAUTHORIZED.value:
-        return HTTPException(HttpStatusCode.CONFLICT.value, _RECONNECT.format(connector=name))
+        return refused(HttpStatusCode.CONFLICT.value, _RECONNECT)
     if status == HttpStatusCode.FORBIDDEN.value:
-        return HTTPException(HttpStatusCode.FORBIDDEN.value, _FORBIDDEN.format(connector=name))
+        return refused(HttpStatusCode.FORBIDDEN.value, _FORBIDDEN)
     if status in (HttpStatusCode.NOT_FOUND.value, HttpStatusCode.GONE.value):
-        return HTTPException(HttpStatusCode.NOT_FOUND.value, _NOT_FOUND.format(connector=name))
+        return refused(HttpStatusCode.NOT_FOUND.value, _NOT_FOUND)
     if status == HttpStatusCode.TOO_MANY_REQUESTS.value:
         # Sanitized here rather than at each call site: the value is upstream
         # text going onto a response header, and callers pass it through raw.
         safe_retry_after = sanitize_retry_after(retry_after)
-        return HTTPException(
+        return refused(
             HttpStatusCode.TOO_MANY_REQUESTS.value,
-            _RATE_LIMITED.format(connector=name),
-            headers={"Retry-After": safe_retry_after} if safe_retry_after else None,
+            _RATE_LIMITED,
+            {"Retry-After": safe_retry_after} if safe_retry_after else None,
         )
     if status in (_REQUEST_TIMEOUT, HttpStatusCode.GATEWAY_TIMEOUT.value):
-        return HTTPException(HttpStatusCode.GATEWAY_TIMEOUT.value, _TIMEOUT.format(connector=name))
+        return unavailable(HttpStatusCode.GATEWAY_TIMEOUT.value, _TIMEOUT)
     if HttpStatusCode.INTERNAL_SERVER_ERROR.value <= status <= _MAX_HTTP_STATUS:
-        return HTTPException(HttpStatusCode.BAD_GATEWAY.value, _UNAVAILABLE.format(connector=name))
+        return unavailable(HttpStatusCode.BAD_GATEWAY.value, _UNAVAILABLE)
     if status > _MAX_HTTP_STATUS:
         return HTTPException(HttpStatusCode.INTERNAL_SERVER_ERROR.value, _UNKNOWN)
     # Below 400 the source did not report a failure at all. Slack is the live
@@ -104,9 +144,7 @@ def map_source_status(
 
     # Remaining 4xx: the source understood us and refused. The item is not
     # retrievable as requested, which is not a malformed-request 400.
-    return HTTPException(
-        HttpStatusCode.UNPROCESSABLE_ENTITY.value, _NOT_DOWNLOADABLE.format(connector=name)
-    )
+    return refused(HttpStatusCode.UNPROCESSABLE_ENTITY.value, _NOT_DOWNLOADABLE)
 
 
 def not_downloadable(message: str, *, connector: str | None = None) -> HTTPException:
@@ -145,6 +183,7 @@ def raise_for_stream_fetch(
     connector: str | None = None,
     status: int | None = None,
     message: str | None = None,
+    retry_after: int | str | None = None,
 ) -> None:
     """Map a source fetch result onto a stream HTTPException, or return if OK.
 
@@ -163,7 +202,11 @@ def raise_for_stream_fetch(
     if success and has_payload:
         return
     if _is_error_status(status):
-        raise map_source_status(status, connector=connector)  # type: ignore[arg-type]
+        raise map_source_status(
+            status,  # type: ignore[arg-type]
+            connector=connector,
+            retry_after=None if retry_after is None else str(retry_after),
+        )
     if success:
         raise not_found_at_source(connector)
     raise RuntimeError(message or "Failed to fetch from source")
@@ -231,8 +274,8 @@ def to_stream_error(exc: BaseException, *, connector: str | None = None) -> HTTP
             HttpStatusCode.CONFLICT.value,
             _RECONNECT.format(connector=connector or _DEFAULT_CONNECTOR),
         )
-    # ConnectorInitError's message is authored to be shown to the user.
-    if _is_a(exc, "ConnectorInitError"):
+    # These messages are authored to be shown to the user.
+    if _is_a(exc, "ConnectorInitError") or _is_a(exc, "AddressNotAllowedError"):
         return HTTPException(HttpStatusCode.CONFLICT.value, str(exc))
 
     status = extract_source_status(exc)
@@ -361,20 +404,31 @@ def _unwrap_retry_error(exc: BaseException) -> BaseException | None:
     return inner if isinstance(inner, BaseException) else None
 
 
-def _extract_retry_after(exc: BaseException) -> str | None:
-    """Read a Retry-After header off an SDK exception's response, if present."""
+def _response_header(exc: BaseException, name: str) -> str | None:
+    """Read a header off an SDK exception's response, if present."""
     # ``response`` for httpx/requests-style errors; ``response_info`` for the Box SDK's BoxAPIError.
     for attr in ("response", "response_info"):
         headers = getattr(getattr(exc, attr, None), "headers", None)
         if headers is None:
             continue
         try:
-            value = headers.get("Retry-After") or headers.get("retry-after")
+            value = headers.get(name) or headers.get(name.lower())
         except Exception:
             continue
         if value is not None:
-            return sanitize_retry_after(value)
+            return str(value).strip()
     return None
+
+
+def _extract_retry_after(exc: BaseException) -> str | None:
+    """Read a Retry-After header off an SDK exception's response, else the seconds an ``ApiCallError`` parsed from one."""
+    header = _response_header(exc, "Retry-After")
+    if header is not None:
+        return sanitize_retry_after(header)
+    seconds = getattr(exc, "retry_after_seconds", None)
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds < math.inf:
+        return None
+    return sanitize_retry_after(math.ceil(seconds))
 
 
 # Transport-level failures, matched without importing every HTTP client.
@@ -409,8 +463,67 @@ _RATE_LIMIT_403_REASONS = frozenset({
 
 
 def _is_rate_limit_403(exc: BaseException) -> bool:
+    # GitHub marks a rate-limited 403 with headers rather than a reason code.
+    if _response_header(exc, "X-RateLimit-Remaining") == "0" or _response_header(exc, "Retry-After"):
+        return True
     details = getattr(exc, "error_details", None)
     if not isinstance(details, (list, tuple)):
         return False
     reasons = {d.get("reason") for d in details if isinstance(d, dict)}
     return bool(reasons & _RATE_LIMIT_403_REASONS)
+
+
+# Mapped answers about the connection as a whole, which any route that calls the source can relay (403 is reworded).
+# 404 and 422 are worded about one item ("no longer exists", "cannot be downloaded"), so they fit only a stream.
+_CONNECTION_STATUSES = frozenset({
+    HttpStatusCode.CONFLICT.value,
+    HttpStatusCode.TOO_MANY_REQUESTS.value,
+    HttpStatusCode.BAD_GATEWAY.value,
+    HttpStatusCode.GATEWAY_TIMEOUT.value,
+})
+_OUTAGE_STATUSES = frozenset({
+    HttpStatusCode.TOO_MANY_REQUESTS.value,
+    HttpStatusCode.BAD_GATEWAY.value,
+    HttpStatusCode.GATEWAY_TIMEOUT.value,
+})
+
+
+def connection_failure(exc: BaseException | None, *, connector: str | None = None) -> HTTPException | None:
+    """to_stream_error for a route that calls the source but streams no item; None when the answer is not one of those."""
+    if exc is None or isinstance(exc, HTTPException):
+        return None
+    mapped = to_stream_error(exc, connector=connector)
+    if mapped.status_code == HttpStatusCode.FORBIDDEN.value:
+        account_forbidden = _ACCOUNT_FORBIDDEN.format(connector=connector or _DEFAULT_CONNECTOR)
+        return HTTPException(mapped.status_code, account_forbidden, headers=mapped.headers)
+    return mapped if mapped.status_code in _CONNECTION_STATUSES else None
+
+
+def _refused_host(exc: BaseException | None) -> bool:
+    # A client can wrap the address guard's refusal in a ConnectionError; retrying won't help.
+    while exc is not None:
+        if isinstance(exc, HostCheckError):
+            return True
+        exc = exc.__cause__
+    return False
+
+
+def _outage(exc: BaseException | None) -> HTTPException | None:
+    if _refused_host(exc):
+        return None
+    mapped = connection_failure(exc)
+    return mapped if mapped is not None and mapped.status_code in _OUTAGE_STATUSES else None
+
+
+def is_source_outage(error: BaseException) -> bool:
+    """The source is rate limiting us, down, unreachable or timed out: a failure that says nothing about the credentials.
+
+    A connection test re-raises such an error instead of answering False ("verify your credentials").
+    """
+    return _outage(error) is not None
+
+
+def outage_status_for(error: BaseException) -> HTTPException | None:
+    """A connector's own words raised from an outage: its text, the outage's status and headers."""
+    mapped = _outage(error.__cause__)
+    return None if mapped is None else HTTPException(mapped.status_code, str(error), headers=mapped.headers)

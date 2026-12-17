@@ -3,12 +3,13 @@ import json
 import logging
 from collections.abc import Callable
 from http import HTTPStatus
-from typing import List, Literal, Optional, Tuple, TypeVar
+from typing import Any, List, Literal, Optional, Tuple, TypeVar
 
 from pydantic import BaseModel, Field, field_validator
 
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
+from app.agents.actions.util.sign_in_rejected import note_sign_in_rejected
 from app.agents.actions.util.tool_summaries import (
     args_template,
     entity_summary,
@@ -22,6 +23,7 @@ from app.connectors.core.registry.auth_builder import (
 )
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
@@ -89,27 +91,21 @@ def _github_file_change_label(entry: dict) -> str:
 # GitHub's list-commits-on-a-pull-request endpoint stops at this many.
 _PR_COMMIT_LIST_CAP = 250
 
-_RECONNECT_STEP = "Reconnect the GitHub toolset in Settings > Toolsets and try again."
-
-
-def _is_rate_limited(response: GitHubResponse) -> bool:
-    if response.status_code == HTTPStatus.TOO_MANY_REQUESTS or response.exception_type == "RateLimitExceededException":
-        return True
-    message = (response.api_message or "").lower()
-    return response.status_code == HTTPStatus.FORBIDDEN and "rate limit" in message
+_RECONNECT_STEP = "Reconnect GitHub under Your actions, then try again."
 
 
 def _github_error_message(response: GitHubResponse, action: str) -> str:
     """Plain-language failure the agent can relay, with what to do next."""
     status = response.status_code
     said = f" GitHub said: {response.api_message}." if response.api_message else ""
-    if _is_rate_limited(response):
+    if response.is_rate_limited:
         seconds = response.retry_after_seconds
         wait = f"Wait {seconds} seconds" if seconds is not None else "Wait a minute"
         return f"GitHub's rate limit has been reached, so it could not {action}. {wait} and try again."
     if status is None:
         return f"Could not {action} because GitHub could not be reached. Try again in a moment."
     if status == HTTPStatus.UNAUTHORIZED:
+        note_sign_in_rejected()
         return f"Could not {action}: GitHub did not accept the saved sign-in.{said} {_RECONNECT_STEP}"
     if status == HTTPStatus.FORBIDDEN:
         return (
@@ -157,12 +153,17 @@ def _missing_text(**fields: object) -> tuple[bool, str] | None:
     return False, json.dumps({"error": f"{' and '.join(empty)} cannot be empty. Ask the user what it should say, then try again."})
 
 
+def _text_len(value: object) -> int | None:
+    """What a log line keeps of a user-written title or body: its length, never its text."""
+    return len(value) if isinstance(value, str) else None
+
+
 def _unexpected_failure(doing: str, error: Exception) -> tuple[bool, str]:
     logger.error("Error %s: %s", doing, error)
     return False, json.dumps({
         "error": (
             f"Something unexpected went wrong while {doing}. Try again, and if it keeps failing, "
-            "reconnect the GitHub toolset in Settings > Toolsets."
+            "reconnect GitHub under Your actions."
         )
     })
 
@@ -454,7 +455,7 @@ class SearchRepositoriesInput(BaseModel):
 # Toolset registration
 # ---------------------------------------------------------------------------
 
-@ToolsetBuilder("GitHub")\
+@ToolsetBuilder("GitHub", provider=ToolProvider.CONNECTOR)\
     .in_group("Development")\
     .with_description("GitHub integration for repository management, issues, and pull requests")\
     .with_category(ToolsetCategory.APP)\
@@ -560,8 +561,13 @@ class GitHub:
                     serialisable = raw
                 else:
                     serialisable = data
+            payload: dict[str, Any] = {"message": success_message, "data": serialisable}
+            if response.truncated:
+                # Say so, rather than let a cut list read as complete.
+                payload["truncated"] = True
+                payload["message"] += f" (only the first {len(serialisable)} are shown; GitHub has more)"
             try:
-                return True, json.dumps({"message": success_message, "data": serialisable})
+                return True, json.dumps(payload)
             except (TypeError, ValueError):
                 # Fallback if data or any item is not JSON-serializable
                 return True, json.dumps({
@@ -593,7 +599,7 @@ class GitHub:
             ToolParameter(name="description", type=ParameterType.STRING, description="Short description of the repository. Optional. Omit if user did not provide; do not ask.", required=False),
             ToolParameter(name="auto_init", type=ParameterType.BOOLEAN, description="Initialize with a README. Default True. Do not ask the user if not specified.", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template('Creating GitHub repository "{name}"', "name"),
         result_summary=entity_summary(lambda e: f"Created repository: {_github_repo_label(e)}"),
     )
@@ -606,7 +612,7 @@ class GitHub:
     ) -> Tuple[bool, str]:
         """Create a new repository on GitHub."""
         try:
-            logger.info("github.create_repository called with args: %s", {"name": name, "private": private, "description": description, "auto_init": auto_init})
+            logger.info("github.create_repository called with args: %s", {"name": name, "private": private, "description_len": _text_len(description), "auto_init": auto_init})
             response = await self._call(
                 self.client.create_repo,
                 name=name,
@@ -632,7 +638,7 @@ class GitHub:
             ToolParameter(name="owner", type=ParameterType.STRING, description="Repository owner (username or org). For 'my' repo call get_owner(owner='me') first and use the returned 'login' here.", required=True),
             ToolParameter(name="repo", type=ParameterType.STRING, description="Repository name", required=True),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching GitHub repository {owner}/{repo}", "owner", "repo"),
         result_summary=entity_summary(lambda e: f"Fetched repository: {_github_repo_label(e)}"),
     )
@@ -660,7 +666,7 @@ class GitHub:
             ToolParameter(name="owner", type=ParameterType.STRING, description="GitHub username or organization login. Use 'me' only here to get the authenticated user's profile (returns login for use in other tools).", required=True),
             ToolParameter(name="owner_type", type=ParameterType.STRING, description="Type of owner: 'user' for a user account, 'organization' for an org", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching GitHub profile for {owner}", "owner"),
         result_summary=entity_summary(lambda e: f"Fetched profile: {_github_owner_label(e)}"),
     )
@@ -697,7 +703,7 @@ class GitHub:
             ToolParameter(name="per_page", type=ParameterType.INTEGER, description="Number of repos per page. Default 10 when omitted; max 50.", required=False),
             ToolParameter(name="page", type=ParameterType.INTEGER, description="Page number (1-based). Default 1 when omitted.", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Listing GitHub repositories for {user}", "user"),
         result_summary=list_summary(("data",), _github_repo_label, "repository"),
     )
@@ -745,7 +751,7 @@ class GitHub:
             ToolParameter(name="assignees", type=ParameterType.ARRAY, description="GitHub usernames to assign", required=False),
             ToolParameter(name="labels", type=ParameterType.ARRAY, description="Label names to apply", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Creating GitHub issue in {owner}/{repo}", "owner", "repo"),
         result_summary=entity_summary(lambda e: f"Created issue: {_github_issue_label(e)}"),
     )
@@ -765,7 +771,7 @@ class GitHub:
         assignees = _normalize_assignees(assignees) or None
         labels = _normalize_labels(labels) or None
         try:
-            logger.info("github.create_issue called with args: %s", {"owner": owner, "repo": repo, "title": title, "body": body, "assignees": assignees, "labels": labels})
+            logger.info("github.create_issue called with args: %s", {"owner": owner, "repo": repo, "title_len": _text_len(title), "body_len": _text_len(body), "assignees": assignees, "labels": labels})
             response = await self._call(
                 self.client.create_issue,
                 owner=owner,
@@ -793,7 +799,7 @@ class GitHub:
             ToolParameter(name="repo", type=ParameterType.STRING, description="Repository name", required=True),
             ToolParameter(name="number", type=ParameterType.INTEGER, description="Issue number", required=True),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching GitHub issue {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=entity_summary(lambda e: f"Fetched issue: {_github_issue_label(e)}"),
     )
@@ -825,7 +831,7 @@ class GitHub:
             ToolParameter(name="per_page", type=ParameterType.INTEGER, description="Issues per page (default 10, max 50).", required=False),
             ToolParameter(name="page", type=ParameterType.INTEGER, description="Page number (1-based).", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Listing issues in {owner}/{repo}", "owner", "repo"),
         result_summary=list_summary(("data",), _github_issue_label, "issue"),
     )
@@ -874,7 +880,7 @@ class GitHub:
             ToolParameter(name="repo", type=ParameterType.STRING, description="Repository name", required=True),
             ToolParameter(name="number", type=ParameterType.INTEGER, description="Issue number to close", required=True),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Closing GitHub issue {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=entity_summary(lambda e: f"Closed issue: {_github_issue_label(e)}"),
     )
@@ -905,9 +911,9 @@ class GitHub:
             ToolParameter(name="body", type=ParameterType.STRING, description="New body/description (omit to leave unchanged)", required=False),
             ToolParameter(name="state", type=ParameterType.STRING, description="'open' or 'closed' (omit to leave unchanged)", required=False),
             ToolParameter(name="assignees", type=ParameterType.ARRAY, description="Replace assignees with these usernames (omit to leave unchanged)", required=False),
-            ToolParameter(name="labels", type=ParameterType.ARRAY, description="Replace labels with these names (omit to leave unchanged)", required=False),
+            ToolParameter(name="labels", type=ParameterType.ARRAY, description="Replace labels with these names (omit to leave unchanged; pass [] to remove every label)", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Updating GitHub issue {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=entity_summary(lambda e: f"Updated issue: {_github_issue_label(e)}"),
     )
@@ -943,7 +949,7 @@ class GitHub:
                 )
             })
         try:
-            logger.info("github.update_issue called with args: %s", {"owner": owner, "repo": repo, "number": number, "title": title, "body": body, "state": state, "assignees": assignees, "labels": labels})
+            logger.info("github.update_issue called with args: %s", {"owner": owner, "repo": repo, "number": number, "title_len": _text_len(title), "body_len": _text_len(body), "state": state, "assignees": assignees, "labels": labels})
             response = await self._call(
                 self.client.update_issue,
                 owner=owner,
@@ -977,7 +983,7 @@ class GitHub:
             ToolParameter(name="repo", type=ParameterType.STRING, description="Repository name", required=True),
             ToolParameter(name="number", type=ParameterType.INTEGER, description="Issue number", required=True),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Listing comments on {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=list_summary(("data",), _github_comment_label, "comment"),
     )
@@ -1004,7 +1010,7 @@ class GitHub:
             ToolParameter(name="number", type=ParameterType.INTEGER, description="Issue number", required=True),
             ToolParameter(name="comment_id", type=ParameterType.INTEGER, description="Comment ID (from list_issue_comments)", required=True),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template(
             "Fetching comment {comment_id} on {owner}/{repo}#{number}", "owner", "repo", "number", "comment_id"
         ),
@@ -1034,7 +1040,7 @@ class GitHub:
             ToolParameter(name="number", type=ParameterType.INTEGER, description="Issue number", required=True),
             ToolParameter(name="body", type=ParameterType.STRING, description="Comment text (Markdown supported)", required=True),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Commenting on {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=entity_summary(lambda e: f"Comment added: {_github_comment_label(e)}"),
     )
@@ -1043,7 +1049,7 @@ class GitHub:
         if missing := _missing_text(body=body):
             return missing
         try:
-            logger.info("github.create_issue_comment called with args: %s", {"owner": owner, "repo": repo, "number": number, "body": body[:100] + "..." if len(body) > 100 else body})
+            logger.info("github.create_issue_comment called with args: %s", {"owner": owner, "repo": repo, "number": number, "body_len": _text_len(body)})
             response = await self._call(self.client.create_issue_comment, owner=owner, repo=repo, number=number, body=body)
             return self._handle_response(response, "Issue comment created successfully", "add the comment")
         except Exception as e:
@@ -1071,7 +1077,7 @@ class GitHub:
             ToolParameter(name="body", type=ParameterType.STRING, description="Pull request description", required=False),
             ToolParameter(name="draft", type=ParameterType.BOOLEAN, description="Whether to create as a draft PR", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Creating pull request in {owner}/{repo}", "owner", "repo"),
         result_summary=entity_summary(lambda e: f"Created PR: {_github_pr_label(e)}"),
     )
@@ -1089,7 +1095,7 @@ class GitHub:
         if missing := _missing_text(title=title, head=head, base=base):
             return missing
         try:
-            logger.info("github.create_pull_request called with args: %s", {"owner": owner, "repo": repo, "title": title, "head": head, "base": base, "body": body, "draft": draft})
+            logger.info("github.create_pull_request called with args: %s", {"owner": owner, "repo": repo, "title_len": _text_len(title), "head": head, "base": base, "body_len": _text_len(body), "draft": draft})
             response = await self._call(
                 self.client.create_pull,
                 owner=owner,
@@ -1120,7 +1126,7 @@ class GitHub:
             ToolParameter(name="repo", type=ParameterType.STRING, description="Repository name", required=True),
             ToolParameter(name="number", type=ParameterType.INTEGER, description="Pull request number", required=True),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching pull request {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=entity_summary(lambda e: f"Fetched PR: {_github_pr_label(e)}", path=("data", "pr")),
     )
@@ -1170,7 +1176,7 @@ class GitHub:
             ToolParameter(name="repo", type=ParameterType.STRING, description="Repository name", required=True),
             ToolParameter(name="number", type=ParameterType.INTEGER, description="Pull request number", required=True),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching commits for {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=list_summary(("data",), _github_commit_label, "commit"),
     )
@@ -1237,7 +1243,7 @@ class GitHub:
             ToolParameter(name="max_diff_lines", type=ParameterType.INTEGER, description="Truncate diffs longer than this to prevent context overflow", required=False),
             ToolParameter(name="context_lines", type=ParameterType.INTEGER, description="Number of context lines around changes (1=minimal, 3=standard, 10=verbose)", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching file changes for {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=list_summary(("data",), _github_file_change_label, "file"),
     )
@@ -1259,8 +1265,9 @@ class GitHub:
                 repo=repo,
                 number=number,
                 fetch_full_content=fetch_full_content,
-                max_changes_per_file=max_changes_per_file,
-                max_diff_lines=max_diff_lines,
+                # The model may ask for any size; the defaults are the ceiling.
+                max_changes_per_file=min(max_changes_per_file, 10000),
+                max_diff_lines=min(max_diff_lines, 10000),
                 context_lines=context_lines,
             )
             
@@ -1290,7 +1297,7 @@ class GitHub:
             ToolParameter(name="per_page", type=ParameterType.INTEGER, description="PRs per page (default 10, max 50).", required=False),
             ToolParameter(name="page", type=ParameterType.INTEGER, description="Page number (1-based).", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Listing pull requests in {owner}/{repo}", "owner", "repo"),
         result_summary=list_summary(("data",), _github_pr_label, "pull request"),
     )
@@ -1341,8 +1348,9 @@ class GitHub:
             ToolParameter(name="number", type=ParameterType.INTEGER, description="Pull request number to merge", required=True),
             ToolParameter(name="commit_message", type=ParameterType.STRING, description="Custom commit message for the merge", required=False),
             ToolParameter(name="merge_method", type=ParameterType.STRING, description="Merge method: 'merge', 'squash', or 'rebase'", required=False),
+            ToolParameter(name="sha", type=ParameterType.STRING, description="Head commit SHA the PR must still be at (from get_pull_request); GitHub refuses the merge if the PR changed since", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Merging pull request {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=entity_summary(
             lambda e: "Pull request merged" if e.get("merged") else f"Merge result: {e.get('message', 'unknown')}"
@@ -1355,10 +1363,11 @@ class GitHub:
         number: int,
         commit_message: Optional[str] = None,
         merge_method: str = "merge",
+        sha: Optional[str] = None,
     ) -> Tuple[bool, str]:
         """Merge a pull request in a GitHub repository."""
         try:
-            logger.info("github.merge_pull_request called with args: %s", {"owner": owner, "repo": repo, "number": number, "commit_message": commit_message, "merge_method": merge_method})
+            logger.info("github.merge_pull_request called with args: %s", {"owner": owner, "repo": repo, "number": number, "commit_message_len": _text_len(commit_message), "merge_method": merge_method, "sha": sha})
             response = await self._call(
                 self.client.merge_pull,
                 owner=owner,
@@ -1366,6 +1375,7 @@ class GitHub:
                 number=number,
                 commit_message=commit_message,
                 merge_method=merge_method,
+                sha=sha,
             )
             return self._handle_response(response, "Pull request merged successfully", "merge the pull request")
         except Exception as e:
@@ -1389,7 +1399,7 @@ class GitHub:
             ToolParameter(name="repo", type=ParameterType.STRING, description="Repository name", required=True),
             ToolParameter(name="number", type=ParameterType.INTEGER, description="Pull request number", required=True),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching reviews on {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=list_summary(("data",), _github_review_label, "review"),
     )
@@ -1419,7 +1429,7 @@ class GitHub:
             ToolParameter(name="event", type=ParameterType.STRING, description="Review outcome: APPROVE, REQUEST_CHANGES, or COMMENT (general comment without approve/changes). Default COMMENT.", required=False),
             ToolParameter(name="body", type=ParameterType.STRING, description="Review summary text (optional for APPROVE; recommended for REQUEST_CHANGES or COMMENT)", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Submitting review on {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=entity_summary(lambda e: f"Review submitted: {e.get('state') or '?'}"),
     )
@@ -1433,7 +1443,7 @@ class GitHub:
     ) -> Tuple[bool, str]:
         """Submit a PR review (approve, request changes, or comment). Default event is COMMENT."""
         try:
-            logger.info("github.create_pull_request_review called with args: %s", {"owner": owner, "repo": repo, "number": number, "event": event, "body": body})
+            logger.info("github.create_pull_request_review called with args: %s", {"owner": owner, "repo": repo, "number": number, "event": event, "body_len": _text_len(body)})
             response = await self._call(
                 self.client.create_pull_request_review,
                 owner=owner, repo=repo, number=number, event=event, body=body
@@ -1456,7 +1466,7 @@ class GitHub:
             ToolParameter(name="repo", type=ParameterType.STRING, description="Repository name", required=True),
             ToolParameter(name="number", type=ParameterType.INTEGER, description="Pull request number", required=True),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Listing review comments on {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=list_summary(("data",), _github_comment_label, "comment"),
     )
@@ -1490,7 +1500,7 @@ class GitHub:
             ToolParameter(name="line", type=ParameterType.INTEGER, description="Line number in the file", required=False),
             ToolParameter(name="side", type=ParameterType.STRING, description="'LEFT' or 'RIGHT' for diff side", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Adding review comment on {owner}/{repo}#{number}", "owner", "repo", "number"),
         result_summary=entity_summary(lambda e: f"Review comment added: {_github_comment_label(e)}"),
     )
@@ -1509,7 +1519,7 @@ class GitHub:
         if missing := _missing_text(body=body, commit_id=commit_id, path=path):
             return missing
         try:
-            logger.info("github.create_pull_request_review_comment called with args: %s", {"owner": owner, "repo": repo, "number": number, "body": body[:100] + "..." if len(body) > 100 else body, "commit_id": commit_id, "path": path, "line": line, "side": side})
+            logger.info("github.create_pull_request_review_comment called with args: %s", {"owner": owner, "repo": repo, "number": number, "body_len": _text_len(body), "commit_id": commit_id, "path": path, "line": line, "side": side})
             response = await self._call(
                 self.client.create_pull_request_review_comment,
                 owner=owner,
@@ -1545,7 +1555,7 @@ class GitHub:
             ToolParameter(name="per_page", type=ParameterType.INTEGER, description="Results per page. Default 10 when omitted; max 50.", required=False),
             ToolParameter(name="page", type=ParameterType.INTEGER, description="Page number (1-based). Default 1 when omitted.", required=False),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
         args_summary=args_template('Searching GitHub repositories: "{query}"', "query"),
         result_summary=list_summary(("data",), _github_repo_label, "repository"),
     )

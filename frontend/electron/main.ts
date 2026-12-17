@@ -9,6 +9,7 @@ import {
   dialog,
   shell,
   systemPreferences,
+  safeStorage,
   type IpcMainInvokeEvent,
   type IpcMainEvent,
   type NativeImage,
@@ -34,7 +35,9 @@ import {
   parseOAuthDeepLink,
   type OAuthDeepLink,
 } from './deep-link';
-import { isAppUrl, isExternalWebUrl } from './navigation';
+import { classifyWindowOpen, isAppUrl, isExternalWebUrl } from './navigation';
+import { resolveStaticExportPath } from './static-export';
+import { SessionVault } from './session-vault';
 
 // Directory where `next build` (static export) output lands after electron:copy
 // Static export lives at electron/out/ (see electron-prepare); main runs from electron/compile/
@@ -173,20 +176,9 @@ function createWindow(): void {
   //   • AuthGuard: redirects to /login if not authenticated
   //   • If already authenticated: renders chat immediately (no round-trip via login)
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    try {
-      const parsed = new URL(url);
-      if (
-        parsed.protocol === 'http:' ||
-        parsed.protocol === 'https:' ||
-        parsed.protocol === 'mailto:' ||
-        parsed.protocol === 'tel:'
-      ) {
-        void shell.openExternal(url);
-        return { action: 'deny' };
-      }
-    } catch {
-      // ignore malformed URLs
-    }
+    const target = classifyWindowOpen(url, SCHEME);
+    if (target === 'in-app') void mainWindow?.loadURL(url);
+    else if (target === 'external') void shell.openExternal(url);
     return { action: 'deny' };
   });
 
@@ -214,7 +206,7 @@ interface StreamStartPayload {
   url: string;
   method?: string;
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array;
 }
 
 interface ConnectorIdPayload {
@@ -317,19 +309,8 @@ app.whenReady().then(() => {
     const url = new URL(request.url);
     const pathname = decodeURIComponent(url.pathname);
 
-    // Resolve to a file inside the static export directory
-    let filePath = path.join(STATIC_DIR, pathname);
-
-    // An extensionless route resolves to the directory the export wrote it as
-    // (/login -> out/login), whether or not it carries a trailing slash.
-    // Fetching the directory itself fails with ERR_UNEXPECTED, so prefer the
-    // index.html inside it -- this is what a full navigation to a route hits.
-    if (!path.extname(filePath)) {
-      const withIndex = path.join(filePath, 'index.html');
-      if (fs.existsSync(withIndex)) {
-        filePath = withIndex;
-      }
-    }
+    const filePath = resolveStaticExportPath(STATIC_DIR, pathname);
+    if (!filePath) return new Response(null, { status: 404 });
 
     // pathToFileURL, not string concatenation: the install path can contain
     // spaces and a bare drive letter is not a valid file:// host.
@@ -434,6 +415,25 @@ app.whenReady().then(() => {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
+
+  // ADR-WEB-02 D5: the refresh tokens, sealed by the OS keychain, never in the renderer's storage. `key` names one of
+  // several sessions (an edition's, by organisation); without it, the app's one session.
+  const sessionVault = new SessionVault(path.join(app.getPath('userData'), 'session-refresh.bin'), safeStorage);
+  ipcMain.handle('session/refresh-token/read', (_event: IpcMainInvokeEvent, payload?: { key?: unknown }) => (
+    sessionVault.read(payload?.key)
+  ));
+  ipcMain.handle(
+    'session/refresh-token/write',
+    (_event: IpcMainInvokeEvent, payload: { refreshToken?: unknown; key?: unknown }) => (
+      sessionVault.write(payload?.refreshToken, payload?.key)
+    ),
+  );
+  ipcMain.handle('session/refresh-token/clear', (_event: IpcMainInvokeEvent, payload?: { key?: unknown; all?: unknown }) => {
+    if (payload?.all === true) sessionVault.clearAll();
+    else sessionVault.clear(payload?.key);
+    return true;
+  });
+  ipcMain.handle('session/refresh-token/keys', () => sessionVault.keys());
 
   ipcMain.handle('local-sync/clear-credentials', async () => {
     desktopCredentials?.clear();

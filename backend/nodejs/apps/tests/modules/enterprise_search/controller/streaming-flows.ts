@@ -1,10 +1,14 @@
 /** Drives each streaming chat handler against the in-memory store and fake AI service. */
+import { withOwnerGrant } from '../helpers/conversation-grant'
+import { asRequestUser } from '../../../helpers/request-org-context'
 import * as controllerModule from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
+import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { turnDeps } from '../helpers/turn-deps'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 
 export type Controller = typeof controllerModule
-export type StreamHandler = (req: never, res: never) => Promise<unknown>
+export type StreamHandler = (req: never, res: never, next?: never) => Promise<unknown>
 type SessionDoc = InstanceType<typeof ChatSession>
 
 export const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never
@@ -29,6 +33,9 @@ export interface Flow {
   regenerate: boolean
 }
 
+/** The stored answer a regenerate flow starts from. */
+export const SEEDED_ANSWER = 'An older answer.'
+
 export const seedConversation = (store: InMemoryChatStore, agent: boolean): { session: SessionDoc; botId: string } => {
   const session = store.addSession({
     orgId: ORG,
@@ -39,7 +46,7 @@ export const seedConversation = (store: InMemoryChatStore, agent: boolean): { se
     ...(agent ? { agentKey: AGENT_KEY, conversationSource: 'agent_chat' } : {}),
   })
   store.addMessage(session, { messageType: 'user_query', content: 'What changed in the release?' })
-  const bot = store.addMessage(session, { messageType: 'bot_response', content: 'An older answer.' })
+  const bot = store.addMessage(session, { messageType: 'bot_response', content: SEEDED_ANSWER })
   store.writes.length = 0
   return { session, botId: String(bot._id) }
 }
@@ -47,7 +54,7 @@ export const seedConversation = (store: InMemoryChatStore, agent: boolean): { se
 export const flows: Flow[] = [
   {
     name: 'streamChat',
-    handler: (c) => c.streamChat(appConfig) as StreamHandler,
+    handler: (c) => c.streamChat(appConfig, turnDeps()) as StreamHandler,
     prepare: () => ({ params: {}, body: { query: 'What changed in the release?' } }),
     aiPath: '/api/v1/chat/stream',
     agent: false,
@@ -55,7 +62,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'addMessageStream',
-    handler: (c) => c.addMessageStream(appConfig) as StreamHandler,
+    handler: (c) => behindGuard(realGuards(), 'send', c.addMessageStream(appConfig, turnDeps()) as StreamHandler) as StreamHandler,
     prepare: (store) => {
       const { session } = seedConversation(store, false)
       return { params: { conversationId: String(session._id) }, body: { query: 'And the one before?' }, existing: session }
@@ -66,7 +73,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'regenerateAnswers',
-    handler: (c) => c.regenerateAnswers(appConfig) as StreamHandler,
+    handler: (c) => behindGuard(realGuards(), 'regenerate', c.regenerateAnswers(appConfig, turnDeps()) as StreamHandler) as StreamHandler,
     prepare: (store) => {
       const { session, botId } = seedConversation(store, false)
       return { params: { conversationId: String(session._id), messageId: botId }, body: {}, existing: session, replacedMessageId: botId }
@@ -77,7 +84,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'streamAgentConversation',
-    handler: (c) => c.streamAgentConversation(appConfig) as StreamHandler,
+    handler: (c) => c.streamAgentConversation(appConfig, turnDeps()) as StreamHandler,
     prepare: () => ({ params: { agentKey: AGENT_KEY }, body: { query: 'Summarise the roadmap' } }),
     aiPath: `/api/v1/agent/${AGENT_KEY}/chat/stream`,
     agent: true,
@@ -85,7 +92,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'addMessageStreamToAgentConversation',
-    handler: (c) => c.addMessageStreamToAgentConversation(appConfig) as StreamHandler,
+    handler: (c) => c.addMessageStreamToAgentConversation(appConfig, turnDeps()) as StreamHandler,
     prepare: (store) => {
       const { session } = seedConversation(store, true)
       return { params: { conversationId: String(session._id), agentKey: AGENT_KEY }, body: { query: 'More detail please' }, existing: session }
@@ -96,7 +103,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'regenerateAgentAnswers',
-    handler: (c) => c.regenerateAgentAnswers(appConfig) as StreamHandler,
+    handler: (c) => c.regenerateAgentAnswers(appConfig, turnDeps()) as StreamHandler,
     prepare: (store) => {
       const { session, botId } = seedConversation(store, true)
       return {
@@ -117,29 +124,56 @@ export interface Run {
   ai: FakeAIBackend
   res: FakeSSEResponse
   prepared: Prepared
+  /** The handler's promise, for a run started with `wait: false`. */
+  done: Promise<unknown>
   conversation: () => SessionDoc
   messages: () => Array<Record<string, unknown>>
   answer: () => Record<string, unknown> | undefined
 }
 
-/** Starts one streaming request against the real controller and returns handles to drive and inspect it. */
-export async function startStream(flow: Flow, c: Controller = controllerModule, before?: (ai: FakeAIBackend) => void): Promise<Run> {
-  const store = new InMemoryChatStore()
-  const ai = new FakeAIBackend()
-  store.install()
-  ai.install()
-  before?.(ai)
-  const prepared = flow.prepare(store)
-  const res = new FakeSSEResponse()
-  const req = {
+/**
+ * Runs `fn` as the auth middleware runs the owner's request: in the owner's org. A fake timer fires in the context of
+ * whoever ticks it, where a real one carries the request's: a test that ticks a run's timers ticks them through this.
+ */
+export const asOwnerRequest = <T>(fn: () => T): T => asRequestUser({ userId: String(OWNER), orgId: String(ORG) }, fn)
+
+export const requestFor = (prepared: Prepared): Record<string, unknown> =>
+  withOwnerGrant({
     headers: { authorization: 'Bearer token' },
     params: prepared.params,
     body: prepared.body,
     query: {},
     user: { userId: OWNER, orgId: ORG, email: 'owner@example.com' },
     context: { requestId: 'req-stream' },
-  }
-  await flow.handler(c)(req as never, res as never)
+  })
+
+/**
+ * Sends the same request again to the same conversation and fake AI service, the way a
+ * reloaded tab would. Returns before the handler finishes so a test can drive time.
+ */
+export function sendAgain(flow: Flow, run: Run, c: Controller = controllerModule): { res: FakeSSEResponse; done: Promise<unknown> } {
+  const res = new FakeSSEResponse()
+  const done = asOwnerRequest(() => flow.handler(c)(requestFor(run.prepared) as never, res as never))
+  return { res, done }
+}
+
+/** Starts one streaming request against the real controller and returns handles to drive and inspect it. */
+export async function startStream(
+  flow: Flow,
+  c: Controller = controllerModule,
+  before?: (ai: FakeAIBackend) => void,
+  options: { wait?: boolean } = {},
+): Promise<Run> {
+  // A run holds its own copy of the conversation, as it does against MongoDB.
+  const store = new InMemoryChatStore({ copies: true })
+  const ai = new FakeAIBackend()
+  store.install()
+  ai.install()
+  before?.(ai)
+  const prepared = flow.prepare(store)
+  const res = new FakeSSEResponse()
+  const done = asOwnerRequest(() => flow.handler(c)(requestFor(prepared) as never, res as never))
+  if (options.wait !== false) await done
   await settle()
   const conversation = (): SessionDoc => {
     const doc = prepared.existing ?? store.sessions[0]
@@ -153,7 +187,7 @@ export async function startStream(flow: Flow, c: Controller = controllerModule, 
       : messages()
           .filter((m) => m.messageType === 'bot_response' || m.messageType === 'error')
           .at(-1)
-  return { store, ai, res, prepared, conversation, messages, answer }
+  return { store, ai, res, prepared, done, conversation, messages, answer }
 }
 
 export const delta = (text: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({

@@ -1,17 +1,19 @@
 'use client';
 
+import { asArray } from '@/lib/utils/safe';
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import axios from 'axios';
 import { Box, Button, Flex, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 
 import { apiClient } from '@/lib/api';
-import { extractApiErrorMessage, processError } from '@/lib/api/api-error';
+import { oauthErrorMessage } from '@/lib/api/caught-api-error';
 import { useAuthStore } from '@/config';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LoadingButton } from '@/app/components/ui/loading-button';
+import { KnowledgeLimitNotice } from '@/app/components/knowledge-limit/knowledge-limit-summary';
+import type { KnowledgeLimit } from '@/app/components/knowledge-limit/knowledge-limit';
 
 const OAUTH_DEVICE_PATH = '/oauth/device';
 const VERIFY_API = '/api/v1/oauth2/device/verify';
@@ -24,29 +26,9 @@ interface ScopeInfo {
 }
 
 interface ConsentData {
-  app: { name: string; description?: string; isDynamic?: boolean };
+  app: { name: string; description?: string; isDynamic?: boolean; knowledgeLimit?: KnowledgeLimit };
   scopes: ScopeInfo[];
   user: { email: string; name?: string };
-}
-
-function errorMessageFromUnknown(err: unknown): string {
-  if (axios.isAxiosError(err)) {
-    const data = err.response?.data;
-    if (
-      typeof data === 'object' &&
-      data !== null &&
-      'error_description' in data &&
-      typeof (data as { error_description?: string }).error_description ===
-        'string'
-    ) {
-      return (data as { error_description: string }).error_description;
-    }
-    const fromBody = extractApiErrorMessage(data);
-    if (fromBody) return fromBody;
-    return processError(err).message;
-  }
-  if (err instanceof Error) return err.message;
-  return 'An error occurred';
 }
 
 export function OAuthDeviceView() {
@@ -94,7 +76,7 @@ export function OAuthDeviceView() {
         setError(t('oauthConsent.noData'));
       }
     } catch (err) {
-      setError(errorMessageFromUnknown(err));
+      setError(oauthErrorMessage(err, t('common.errorOccurred')));
     } finally {
       setLoading(false);
     }
@@ -121,7 +103,7 @@ export function OAuthDeviceView() {
       );
       setDone(consent);
     } catch (err) {
-      setError(errorMessageFromUnknown(err));
+      setError(oauthErrorMessage(err, t('common.errorOccurred')));
     } finally {
       setSubmitting(false);
     }
@@ -235,12 +217,15 @@ export function OAuthDeviceView() {
           {t('oauthConsent.requestHeading')}
         </Text>
         <Box mt="3">
-          {consentData.scopes.map((scope) => (
+          {asArray(consentData.scopes).map((scope) => (
             <Text as="p" size="2" key={scope.name}>
               {scope.name}
               {scope.description ? ` — ${scope.description}` : ''}
             </Text>
           ))}
+        </Box>
+        <Box mt="3">
+          <KnowledgeLimitNotice appName={consentData.app.name} limit={consentData.app.knowledgeLimit} />
         </Box>
         {error ? (
           <Text as="p" size="2" color="red" mt="2">

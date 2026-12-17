@@ -235,6 +235,10 @@ class StorageGraphProvider:
         parts.reverse()
         return parts
 
+    async def get_user_by_user_id(self, user_id: str, org_id: str | None = None, **kwargs) -> dict | None:
+        """The calling user; the keyword-hit merge resolves it before reading access."""
+        return {"_key": f"key-{user_id}", "userId": user_id, "orgId": org_id}
+
     async def get_org_apps(self, org_id: str, **kwargs) -> list[dict]:
         return self._apps
 
@@ -1123,9 +1127,9 @@ class TestSpecialCharacterPaths:
         result = sanitize_path_segment(':*?"<>|/\\')
         assert result == "_" * 9
 
-    def test_empty_string_returns_empty(self):
-        result = sanitize_path_segment("")
-        assert result == ""
+    def test_empty_string_keeps_a_segment(self):
+        # A vanished segment filed the record at its parent's path (L01).
+        assert sanitize_path_segment("") == "_"
 
     @pytest.mark.asyncio
     async def test_record_name_same_as_group_name(self):

@@ -10,7 +10,6 @@
 
 import { NextFunction, Response } from 'express';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
-import { Logger } from '../../../libs/services/logger.service';
 import {
   BadRequestError,
   UnauthorizedError,
@@ -19,10 +18,8 @@ import { AppConfig } from '../config/config';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { executeConnectorCommand, handleBackendError, handleConnectorResponse } from '../utils/connector.utils';
 import { buildProxyHeaders } from './connector.controllers';
-
-const logger = Logger.getInstance({
-  service: 'OAuth Controller',
-});
+import { isSecretRevealRequested } from '../../configuration_manager/utils/secretReveal';
+import { auditSettingsChange } from '../../configuration_manager/utils/config-audit';
 
 // ============================================================================
 // Helper Functions
@@ -39,6 +36,7 @@ const logger = Logger.getInstance({
  * @param buildPayload - Optional function to build request payload
  * @param operationName - Human-readable operation name for logging
  * @param method - HTTP method (GET, POST, PUT, DELETE)
+ * @param onSaved - For a write: called with the service's answer once it saved (2xx), to write the audit line
  * @returns Express route handler function
  */
 const createOAuthApiHandler = (
@@ -49,6 +47,7 @@ const createOAuthApiHandler = (
   operationName: string,
   method: HttpMethod,
   notFoundMessage: string,
+  onSaved?: (req: AuthenticatedUserRequest, data: unknown) => void,
 ) => {
   return async (
     req: AuthenticatedUserRequest,
@@ -67,8 +66,6 @@ const createOAuthApiHandler = (
 
       // Build URL
       const url = buildUrl(req);
-
-      logger.info(`${operationName} for user ${userId}`);
 
       const headers = buildProxyHeaders(req);
 
@@ -90,14 +87,8 @@ const createOAuthApiHandler = (
         operationName,
         notFoundMessage,
       );
+      onSaved?.(req, connectorResponse.data);
     } catch (error: any) {
-      logger.error(`Error ${operationName.toLowerCase()}`, {
-        error: error.message,
-        userId: req.user?.userId,
-        params: req.params,
-        status: error.response?.status,
-        data: error.response?.data,
-      });
       const handledError = handleBackendError(error, operationName.toLowerCase());
       next(handledError);
     }
@@ -115,6 +106,8 @@ const buildQueryString = (req: AuthenticatedUserRequest): string => {
   if (limit) queryParams.append('limit', String(limit));
   if (search) queryParams.append('search', String(search));
   if (scope) queryParams.append('scope', String(scope));
+  // The connector service decides whether to honour it; only an exact request is passed on.
+  if (isSecretRevealRequested(req)) queryParams.append('reveal', 'true');
 
   const queryString = queryParams.toString();
   return queryString ? `?${queryString}` : '';
@@ -224,6 +217,11 @@ export const createOAuthConfig = (appConfig: AppConfig) =>
     'Creating OAuth config',
     HttpMethod.POST,
     'Failed to create OAuth config',
+    (_req, data) =>
+      auditSettingsChange('connector_oauth_app', 'create', {
+        target: (data as { oauthConfig?: { _id?: string } } | undefined)
+          ?.oauthConfig?._id,
+      }),
   );
 
 /**
@@ -233,7 +231,7 @@ export const getOAuthConfig = (appConfig: AppConfig) =>
   createOAuthApiHandler(
     appConfig,
     (req) =>
-      `/api/v1/oauth/${encodeURIComponent(req.params.connectorType as string)}/${encodeURIComponent(req.params.configId as string)}`,
+      `/api/v1/oauth/${encodeURIComponent(req.params.connectorType as string)}/${encodeURIComponent(req.params.configId as string)}${buildQueryString(req)}`,
     (req) => {
       if (!req.params.connectorType) {
         throw new BadRequestError('Connector type is required');
@@ -287,6 +285,10 @@ export const updateOAuthConfig = (appConfig: AppConfig) =>
     'Updating OAuth config',
     HttpMethod.PUT,
     'OAuth config not found',
+    (req) =>
+      auditSettingsChange('connector_oauth_app', 'update', {
+        target: req.params.configId as string,
+      }),
   );
 
 /**
@@ -295,8 +297,11 @@ export const updateOAuthConfig = (appConfig: AppConfig) =>
 export const deleteOAuthConfig = (appConfig: AppConfig) =>
   createOAuthApiHandler(
     appConfig,
+    // The connector service decides what force means; only an exact request is passed on.
     (req) =>
-      `/api/v1/oauth/${encodeURIComponent(req.params.connectorType as string)}/${encodeURIComponent(req.params.configId as string)}`,
+      `/api/v1/oauth/${encodeURIComponent(req.params.connectorType as string)}/${encodeURIComponent(req.params.configId as string)}${
+        req.query.force === 'true' ? '?force=true' : ''
+      }`,
     (req) => {
       if (!req.params.connectorType) {
         throw new BadRequestError('Connector type is required');
@@ -309,5 +314,9 @@ export const deleteOAuthConfig = (appConfig: AppConfig) =>
     'Deleting OAuth config',
     HttpMethod.DELETE,
     'OAuth config not found',
+    (req) =>
+      auditSettingsChange('connector_oauth_app', 'delete', {
+        target: req.params.configId as string,
+      }),
   );
 

@@ -78,18 +78,77 @@ app.kubernetes.io/component: neo4j
 {{- end }}
 
 {{/*
-Image helper with registry support
-Usage: include "pipeshub-ai.image" (dict "image" .Values.image "global" .Values.global "context" $)
+Every image the chart renders goes through pipeshub-ai.imageRef, so
+global.imageRegistry alone mirrors all of them (ADR-OPS-01 D9). A reference
+whose first path segment names a registry (has a "." or ":", or is
+"localhost") keeps it; otherwise the registry is global.imageRegistry, else
+the image's own `registry` value, else none (Docker Hub). The path is kept, so
+a mirror holds quay.io/coreos/etcd as {mirror}/coreos/etcd.
+Usage: include "pipeshub-ai.imageRef" (dict "ref" "repo/name:tag" "global" .Values.global)
+       include "pipeshub-ai.image" (dict "image" .Values.qdrant.image "global" .Values.global)
+*/}}
+{{- define "pipeshub-ai.imageRef" -}}
+{{- $ref := .ref | toString -}}
+{{- $parts := splitList "/" $ref -}}
+{{- $first := first $parts -}}
+{{- $named := and (gt (len $parts) 1) (or (contains "." $first) (contains ":" $first) (eq $first "localhost")) -}}
+{{- $registry := .global.imageRegistry | default .registry | default "" -}}
+{{- if and $registry (not $named) -}}
+{{- printf "%s/%s" (trimSuffix "/" $registry) $ref -}}
+{{- else -}}
+{{- $ref -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+An image block's reference: repository, then ":tag" (else defaultTag), then
+"@digest". A digest makes the reference immutable whatever the tag says, so a
+re-pushed tag cannot change what a pod runs (SEC-D-04); the tag stays for
+people reading the manifest.
 */}}
 {{- define "pipeshub-ai.image" -}}
-{{- $registry := .global.imageRegistry | default "" -}}
-{{- $repository := .image.repository -}}
-{{- $tag := .image.tag | toString -}}
-{{- if $registry }}
-{{- printf "%s/%s:%s" $registry $repository $tag }}
-{{- else }}
-{{- printf "%s:%s" $repository $tag }}
+{{- $tag := .image.tag | default .defaultTag | default "" | toString -}}
+{{- $digest := .image.digest | default "" | toString -}}
+{{- if and $digest (not (regexMatch "^sha256:[0-9a-f]{64}$" $digest)) -}}
+{{- fail (printf "%s: image digest %q is not sha256:<64 hex>. Copy the digest from the release notes." .image.repository $digest) -}}
+{{- end -}}
+{{- if not (or $tag $digest) -}}
+{{- fail (printf "%s: set the image's tag or digest." .image.repository) -}}
+{{- end -}}
+{{- $ref := .image.repository -}}
+{{- if $tag -}}{{- $ref = printf "%s:%s" $ref $tag -}}{{- end -}}
+{{- if $digest -}}{{- $ref = printf "%s@%s" $ref $digest -}}{{- end -}}
+{{- include "pipeshub-ai.imageRef" (dict "ref" $ref "registry" (.image.registry | default "") "global" .global) -}}
 {{- end }}
+
+{{/*
+The application image: image.tag defaults to the chart's appVersion, never a
+moving tag. Usage: include "pipeshub-ai.appImage" .
+*/}}
+{{- define "pipeshub-ai.appImage" -}}
+{{- $variant := .Values.image.variant | default "" | toString -}}
+{{- if not (has $variant (list "" "slim")) -}}
+{{- fail (printf "image.variant %q is not one of \"slim\" or \"\" (the full image)" $variant) -}}
+{{- end -}}
+{{- $defaultTag := ternary (printf "%s-%s" .Chart.AppVersion $variant) .Chart.AppVersion (ne $variant "") -}}
+{{- include "pipeshub-ai.image" (dict "image" .Values.image "global" .Values.global "defaultTag" $defaultTag) -}}
+{{- end }}
+
+{{/*
+The code-sandbox image: config.sandboxDockerImage, else the sandbox image of
+this release. Usage: include "pipeshub-ai.sandboxImage" .
+*/}}
+{{- define "pipeshub-ai.sandboxImage" -}}
+{{- $ref := .Values.config.sandboxDockerImage | default (printf "pipeshubai/pipeshub-sandbox:%s" .Chart.AppVersion) -}}
+{{- include "pipeshub-ai.imageRef" (dict "ref" $ref "global" .Values.global) -}}
+{{- end }}
+
+{{/*
+The registry engine images are pulled from (HARNESS_ENGINE_IMAGE_REGISTRY):
+agentHarness.engineImageRegistry, else global.imageRegistry.
+*/}}
+{{- define "pipeshub-ai.engineImageRegistry" -}}
+{{- .Values.agentHarness.engineImageRegistry | default .Values.global.imageRegistry | default "" -}}
 {{- end }}
 
 {{/*
@@ -104,11 +163,65 @@ Service account name helper
 {{- end }}
 
 {{/*
+Drop null entries. Helm keeps a null when a later values file clears a key,
+and a nodeSelector value of null is not a label.
+*/}}
+{{- define "pipeshub-ai.compactMap" -}}
+{{- $clean := dict -}}
+{{- range $key, $value := . -}}
+{{- if not (kindIs "invalid" $value) -}}
+{{- $_ := set $clean $key $value -}}
+{{- end -}}
+{{- end -}}
+{{- if $clean -}}
+{{- toYaml $clean -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Selector labels
 */}}
 {{- define "pipeshub-ai.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "pipeshub-ai.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/*
+Labels of the parsing pods. Their application name differs from the main Deployment's, so
+nothing that selects the main pods (its selectors, its policies) also selects these.
+*/}}
+{{/*
+Name of the parsing Deployment, Service and PDB, and the host in PARSING_SERVICE_URL: the full name with
+"-parsing" appended, kept within the 63-character DNS label limit by shortening the full name, not the suffix.
+*/}}
+{{- define "pipeshub-ai.parsingName" -}}
+{{- $name := printf "%s-parsing" (include "pipeshub-ai.fullname" . | trunc 55 | trimSuffix "-") -}}
+{{- if eq $name (include "pipeshub-ai.fullname" .) -}}
+{{- fail (printf "the parsing workload name %q equals the main application's name; change nameOverride or fullnameOverride" $name) -}}
+{{- end -}}
+{{- $name -}}
+{{- end }}
+
+{{- define "pipeshub-ai.parsingSelectorLabels" -}}
+{{- $parsing := printf "%s-parsing" (include "pipeshub-ai.name" . | trunc 55 | trimSuffix "-") -}}
+{{- if eq $parsing (include "pipeshub-ai.name" .) -}}
+{{- fail (printf "the parsing pods' application name %q equals the main application's name; change nameOverride" $parsing) -}}
+{{- end -}}
+app.kubernetes.io/name: {{ $parsing }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "pipeshub-ai.parsingLabels" -}}
+helm.sh/chart: {{ include "pipeshub-ai.chart" . }}
+{{ include "pipeshub-ai.parsingSelectorLabels" . }}
+{{- if .Chart.AppVersion }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- /* The name and instance keys are the selector's, set above; they cannot be overridden here. */}}
+{{- with omit (default dict .Values.global.commonLabels) "app.kubernetes.io/name" "app.kubernetes.io/instance" }}
+{{ toYaml . }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -193,6 +306,33 @@ Get the name of the secret containing Qdrant credentials
 {{- end }}
 
 {{/*
+Qdrant API key for the chart-created Secret: qdrant.apiKey, else the key this
+release's Secret already holds, so an upgrade need not pass it again. Never
+generated: `helm template` and GitOps renders cannot see the cluster, and a
+fresh key per render would put the app and Qdrant on different keys.
+*/}}
+{{- define "pipeshub-ai.qdrantApiKey" -}}
+{{- if .Values.qdrant.apiKey -}}
+{{- .Values.qdrant.apiKey -}}
+{{- else -}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace (printf "%s-secrets" (include "pipeshub-ai.fullname" .)) -}}
+{{- if and $existing $existing.data (hasKey $existing.data "qdrant-api-key") -}}
+{{- index $existing.data "qdrant-api-key" | b64dec -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Pod-template annotation value that changes with the Qdrant key, so a rotation
+restarts the app and Qdrant together instead of leaving one on the old key.
+Keyed with secretKey (required whenever the chart creates the Secret) so
+anyone who can read pod specs cannot brute-force a weak key offline.
+*/}}
+{{- define "pipeshub-ai.qdrantApiKeyChecksum" -}}
+{{- printf "%s:%s" (required "secretKey is required" .Values.secretKey | toString) (include "pipeshub-ai.qdrantApiKey" .) | sha256sum | trunc 16 -}}
+{{- end -}}
+
+{{/*
 Validate required secrets are provided when not using external or existing secrets
 This helper is called during template rendering to fail fast with clear error messages
 */}}
@@ -224,8 +364,22 @@ This helper is called during template rendering to fail fast with clear error me
     {{- end }}
     
     {{- /* Validate ArangoDB credentials */ -}}
-    {{- if and .Values.arango.enabled (not .Values.arango.auth.rootPassword) }}
-      {{- fail "arango.auth.rootPassword is required when ArangoDB is enabled. Set via --set arango.auth.rootPassword=<password>" }}
+    {{- if .Values.arango.enabled }}
+      {{- if not .Values.arango.auth.rootPassword }}
+        {{- fail "arango.auth.rootPassword is required when ArangoDB is enabled. Set via --set arango.auth.rootPassword=<password>" }}
+      {{- end }}
+      {{- if eq .Values.arango.auth.rootPassword "root" }}
+        {{- fail "arango.auth.rootPassword must not use default placeholder 'root'. Set a secure password." }}
+      {{- end }}
+    {{- end }}
+
+    {{- /* Validate Qdrant API key */ -}}
+    {{- $qdrantApiKey := include "pipeshub-ai.qdrantApiKey" . }}
+    {{- if not $qdrantApiKey }}
+      {{- fail "qdrant.apiKey is required. Set via --set qdrant.apiKey=\"$(openssl rand -hex 32)\" and keep it for later upgrades." }}
+    {{- end }}
+    {{- if has $qdrantApiKey (list "api_key" "your_qdrant_api_key" "your_qdrant_secret_api_key" "qdrant") }}
+      {{- fail (printf "qdrant.apiKey must not use default placeholder '%s'. Set a secure key via --set qdrant.apiKey=\"$(openssl rand -hex 32)\"; see \"Qdrant API key\" in the chart README." $qdrantApiKey) }}
     {{- end }}
   {{- end }}
 {{- else }}
@@ -246,15 +400,13 @@ This helper is called during template rendering to fail fast with clear error me
        one pod can attach the volume and the remaining replicas will be stuck Pending
        with "Multi-Attach error". Block the install with a clear message instead.
 */ -}}
-{{- $effectiveReplicas := .Values.replicaCount | int }}
-{{- if .Values.autoscaling.enabled }}
-  {{- $effectiveReplicas = max $effectiveReplicas (.Values.autoscaling.minReplicas | int) }}
-{{- end }}
+{{- /* With replicaRange set, the most pods the controller may run, not replicaCount (unused then). */ -}}
+{{- $effectiveReplicas := include "pipeshub-ai.maxReplicas" . | int }}
 {{- if and .Values.persistence.enabled (gt $effectiveReplicas 1) }}
   {{- $modes := .Values.persistence.accessModes | default (list) }}
   {{- $hasRWX := has "ReadWriteMany" $modes }}
   {{- if not $hasRWX }}
-    {{- fail (printf "persistence requires ReadWriteMany when running >1 replica (effective replicas: %d). The app Deployment shares one PVC across all pods; with ReadWriteOnce (EBS gp2/gp3, GKE pd-standard, AKS managed-disk) only one pod can attach and the rest stay Pending with Multi-Attach error. Fix one of: (a) use an RWX StorageClass (EFS on EKS / Filestore on GKE / Azure Files on AKS) with --set 'persistence.accessModes={ReadWriteMany}' --set persistence.storageClass=<rwx-class>; (b) single replica: --set replicaCount=1 --set autoscaling.enabled=false; (c) disable shared persistence: --set persistence.enabled=false." $effectiveReplicas) }}
+    {{- fail (printf "persistence requires ReadWriteMany when running >1 replica (effective replicas: %d). The app Deployment shares one PVC across all pods; with ReadWriteOnce (EBS gp2/gp3, GKE pd-standard, AKS managed-disk) only one pod can attach and the rest stay Pending with Multi-Attach error. Fix one of: (a) use an RWX StorageClass (EFS on EKS / Filestore on GKE / Azure Files on AKS) with --set 'persistence.accessModes={ReadWriteMany}' --set persistence.storageClass=<rwx-class>; (b) single replica: --set replicaCount=1 with replicaRange left empty; (c) disable shared persistence: --set persistence.enabled=false." $effectiveReplicas) }}
   {{- end }}
 {{- end }}
 {{- end }}
@@ -274,9 +426,9 @@ the raw daemon API with no policy in between, i.e. root on the node.
 */}}
 {{- define "pipeshub-ai.validateSandbox" -}}
 {{- if and (eq (include "pipeshub-ai.sandboxMode" .) "local") (ne (include "pipeshub-ai.sandboxAllowLocal" .) "true") }}
-  {{- fail "config.sandboxMode is \"local\", which runs generated code as a subprocess of this pod with no container isolation, and the service refuses it unless config.sandboxAllowLocal=true. Set that only on a single-tenant development cluster; otherwise use docker or e2b." }}
+  {{- fail "config.sandboxMode is \"local\", which runs generated code as a subprocess of this pod with no container isolation, and the service refuses it unless config.sandboxAllowLocal=true. Set that only on a single-tenant development cluster; otherwise use broker, docker or e2b." }}
 {{- end }}
-{{- $socketError := "mounts a Docker socket into the application container, which gives it, and any code it runs, root on the node. Use --set sandbox.dind.enabled=true (the app then reaches the daemon only through the docker-proxy policy sidecar) or --set config.sandboxMode=e2b." }}
+{{- $socketError := "mounts a Docker socket into the application container, which gives it, and any code it runs, root on the node. Use --set sandbox.dind.enabled=true with config.sandboxMode=broker (the daemon then sits in the sandbox-broker pod) or docker (the app then reaches it only through the docker-proxy policy sidecar), or --set config.sandboxMode=e2b." }}
 {{- range $mounts := list .Values.extraVolumeMounts .Values.volumeMounts }}
   {{- range $mounts }}
     {{- if kindIs "map" . }}
@@ -287,11 +439,43 @@ the raw daemon API with no policy in between, i.e. root on the node.
     {{- end }}
   {{- end }}
 {{- end }}
+{{- range .Values.extraEnv }}
+  {{- if and (kindIs "map" .) (eq (toString (.name | default "")) "SANDBOX_MAX_RUN_TIMEOUT_S") }}
+    {{- fail "extraEnv sets SANDBOX_MAX_RUN_TIMEOUT_S, which reaches only the app container, so the docker-proxy reaper would keep its own age and remove longer runs mid-way. Set config.sandboxMaxRunTimeoutS instead; it configures both containers." }}
+  {{- end }}
+{{- end }}
 {{- range $volumes := list .Values.extraVolumes .Values.volumes }}
   {{- range $volumes }}
     {{- if and (kindIs "map" .) (kindIs "map" .hostPath) }}
       {{- if or (eq (toString (.hostPath.type | default "")) "Socket") (include "pipeshub-ai.hostPathReachesRuntimeSocket" (toString (.hostPath.path | default ""))) }}
         {{- fail (printf "extraVolumes/volumes %s" $socketError) }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if eq (include "pipeshub-ai.sandboxMode" .) "broker" }}
+  {{- if not (or .Values.sandbox.dind.enabled .Values.config.dockerHost) }}
+    {{- fail "config.sandboxMode is \"broker\" but no Docker daemon is configured for the sandbox broker, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar in the sandbox-broker pod (needs a PRIVILEGED container - see sandbox.dind in values.yaml; the application pods get no daemon); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run; (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; or (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters." }}
+  {{- end }}
+{{- end }}
+{{- if .Values.sandbox.dind.enabled }}
+  {{- $limits := (.Values.sandbox.dind.resources | default dict).limits | default dict }}
+  {{- if not (and $limits.memory $limits.cpu) }}
+    {{- fail "sandbox.dind.resources.limits.memory and limits.cpu are required: the code sandbox cap is sized from the dind limits, and a container without a limit would be sized from the whole node." }}
+  {{- end }}
+  {{- $live := .Values.sandbox.dind.liveLimit | default dict }}
+  {{- if $live.enabled }}
+    {{- $interval := int ($live.exportIntervalSeconds | default 5) }}
+    {{- if or (lt $interval 2) (gt $interval 15) }}
+      {{- fail "sandbox.dind.liveLimit.exportIntervalSeconds must be 2..15: docker-proxy treats counters older than 20 s as missing." }}
+    {{- end }}
+    {{- /* The app needs memHard >= memHigh + 0.01 and otherwise drops both to their defaults; an empty one is its default. */}}
+    {{- if or $live.memHigh $live.memHard }}
+      {{- $high := float64 ($live.memHigh | default "0.90") }}
+      {{- $hard := float64 ($live.memHard | default "0.95") }}
+      {{- /* Same tolerance as the app: a gap of exactly 0.01 passes despite float rounding (0.94 - 0.93 < 0.01). */}}
+      {{- if lt (subf $hard $high) 0.009999999 }}
+        {{- fail "sandbox.dind.liveLimit.memHigh must be below memHard by at least 0.01 (empty values are 0.90 and 0.95): runs are held back above memHigh and the limit halves above memHard." }}
       {{- end }}
     {{- end }}
   {{- end }}
@@ -362,10 +546,19 @@ Emitting the canonical spelling into the env var keeps both layers reading
 the same thing.
 */}}
 {{- define "pipeshub-ai.sandboxMode" -}}
-{{- $raw := .Values.config.sandboxMode | toString -}}
+{{- $raw := .Values.config.sandboxMode | default "" | toString -}}
 {{- $mode := $raw | trim | lower -}}
-{{- if not (has $mode (list "local" "docker" "e2b")) -}}
-  {{- fail (printf "config.sandboxMode=%q is not a supported coding sandbox. Use one of: local, docker, e2b." $raw) -}}
+{{- $brokerImage := eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")) "true" -}}
+{{- if eq $mode "" -}}
+{{- /* Unset follows the security profile (ADR-OPS-07): upstream's chart ran docker; hardened runs the broker, when
+       the image has one. */ -}}
+{{- $mode = ternary "broker" "docker" (and $brokerImage (eq (include "pipeshub-ai.hardened" .) "true")) -}}
+{{- end -}}
+{{- if not (has $mode (list "local" "docker" "e2b" "broker")) -}}
+  {{- fail (printf "config.sandboxMode=%q is not a supported coding sandbox. Use one of: broker, local, docker, e2b." $raw) -}}
+{{- end -}}
+{{- if and (eq $mode "broker") (not $brokerImage) -}}
+  {{- fail (printf "config.sandboxMode=broker, but image.capabilities (%q) does not list sandbox-broker: the image is older than the sandbox broker. Use config.sandboxMode=docker, or an image that has it." (.Values.image.capabilities | default "none" | toString)) -}}
 {{- end -}}
 {{- $mode -}}
 {{- end -}}
@@ -408,9 +601,109 @@ creates a privileged container whatever the backend is, while
 Describing one in terms of the other is how the notes came to claim
 Docker-in-Docker for an e2b deployment.
 */}}
+{{/*
+sandbox.capacity.maxTotal when it is a number above 0, else empty: 0 (or
+anything not a positive number) means "sized automatically", like "", so it
+never turns into the app's 1024 or drops the external-daemon split.
+*/}}
+{{- define "pipeshub-ai.sandboxMaxTotal" -}}
+{{- $raw := .Values.sandbox.capacity.maxTotal -}}
+{{- if and $raw (gt (float64 $raw) 0.0) -}}
+{{- $total := float64 $raw -}}
+{{- if or (ne $total (float64 (int64 $total))) (not (regexMatch "^[0-9]+(\\.0*)?$" (toString $raw | trim))) -}}
+{{- fail (printf "sandbox.capacity.maxTotal must be a whole number of sandboxes, got %v" $raw) -}}
+{{- end -}}
+{{- int64 $total -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+A Kubernetes quantity as a plain number, so equal amounts written
+differently compare equal ("2" and "2000m", "1Gi" and "1024Mi"). Anything
+it cannot read is returned unchanged.
+*/}}
+{{- define "pipeshub-ai.quantity" -}}
+{{- $q := toString . | trim -}}
+{{- $num := regexFind "^[0-9]+(\\.[0-9]+)?" $q -}}
+{{- $suffix := trimPrefix $num $q -}}
+{{- $binary := dict "Ki" 1024.0 "Mi" 1048576.0 "Gi" 1073741824.0 "Ti" 1099511627776.0 "Pi" 1125899906842624.0 -}}
+{{- $decimal := dict "" 1.0 "k" 1000.0 "M" 1000000.0 "G" 1000000000.0 "T" 1000000000000.0 "P" 1000000000000000.0 -}}
+{{- if not $num -}}
+{{- $q -}}
+{{- else if eq $suffix "m" -}}
+{{- divf (float64 $num) 1000.0 -}}
+{{- else if hasKey $binary $suffix -}}
+{{- mulf (float64 $num) (index $binary $suffix) -}}
+{{- else if hasKey $decimal $suffix -}}
+{{- mulf (float64 $num) (index $decimal $suffix) -}}
+{{- else -}}
+{{- $q -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+How many pods share one external Docker daemon, when each must size its
+code sandbox cap to its share of it: the most pods that can run, with
+config.dockerHost set, sandbox.capacity.maxTotal empty, and more than one
+pod. Empty otherwise.
+*/}}
+{{- define "pipeshub-ai.sandboxCapacityDivisor" -}}
+{{- if and (eq (include "pipeshub-ai.sandboxPath" .) "external") (not (include "pipeshub-ai.sandboxMaxTotal" .)) -}}
+{{- $pods := include "pipeshub-ai.maxReplicas" . | int -}}
+{{- if gt $pods 64 -}}
+{{- fail (printf "%d pods share one external Docker daemon, but the code sandbox splits its capacity at most 64 ways: lower the pod count (replicaRange.max or replicaCount) or set sandbox.capacity.maxTotal" $pods) -}}
+{{- end -}}
+{{- if gt $pods 1 -}}
+{{- $pods -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The dind container's command when sandbox.dind.liveLimit is on: a loop that
+writes the container's own cgroup counters to the socket volume every few
+seconds (atomically, through a temp file), where docker-proxy serves them as
+GET /_pipeshub/usage, then the image's entrypoint with the container args
+unchanged. POSIX sh and busybox only, as in docker:*-dind. The PIPESHUB_*
+variables let the chart test run it against fixture files.
+*/}}
+{{- define "pipeshub-ai.dindExporterScript" -}}
+cg="${PIPESHUB_CGROUP_DIR:-/sys/fs/cgroup}"
+out="${PIPESHUB_SIDECAR_STATS:-/var/run/dind/pipeshub-sidecar-stats}"
+iv="${PIPESHUB_EXPORT_INTERVAL:-5}"
+(
+  n=0
+  while :; do
+    n=$((n+1))
+    {
+      echo "v 1"; echo "seq $n"
+      for f in memory.max memory.current cpu.max; do
+        if [ -r "$cg/$f" ]; then echo "$f $(cat "$cg/$f")"; fi
+      done
+      awk '$1=="file"||$1=="shmem"||$1=="anon"{print "memory.stat."$1, $2}' "$cg/memory.stat" 2>/dev/null
+      awk '{print "memory.events.local."$1, $2}' "$cg/memory.events.local" 2>/dev/null
+      awk '{print "cpu.stat."$1, $2}' "$cg/cpu.stat" 2>/dev/null
+      awk '$1=="full"{split($2,a,"=");print "memory.pressure.full.avg10", a[2]}' "$cg/memory.pressure" 2>/dev/null
+      awk '$1=="some"{split($2,a,"=");print "cpu.pressure.some.avg10", a[2]}' "$cg/cpu.pressure" 2>/dev/null
+      for p in dockerd containerd; do
+        pid=$(pidof "$p" 2>/dev/null | cut -d' ' -f1)
+        # Optional: a missing process or an unreadable status must not stop the counters being published.
+        if [ -n "$pid" ]; then awk -v p="$p" '/^VmRSS:/{print p".rss_kb", $2}' "/proc/$pid/status" 2>/dev/null || true; fi
+      done
+    } > "$out.tmp" && mv -f "$out.tmp" "$out"
+    [ "${PIPESHUB_EXPORT_ONCE:-0}" = 1 ] && exit 0
+    sleep "$iv"
+  done
+) &
+if command -v dockerd-entrypoint.sh >/dev/null 2>&1; then exec dockerd-entrypoint.sh "$@"; fi
+exec "$@"
+{{- end -}}
+
 {{- define "pipeshub-ai.sandboxPath" -}}
 {{- $mode := include "pipeshub-ai.sandboxMode" . -}}
-{{- if ne $mode "docker" -}}
+{{- if eq $mode "broker" -}}
+{{- if .Values.config.dockerHost -}}broker-external{{- else -}}broker-dind{{- end -}}
+{{- else if ne $mode "docker" -}}
 {{- $mode -}}
 {{- else if .Values.config.dockerHost -}}
 external
@@ -422,23 +715,28 @@ dind
 {{/*
 Validate the Redis wiring before anything renders.
 
-`redis.external.enabled` only works when paired with a cluster-capable mode
-and the bundled subchart switched off -- a pairing the template comment
-described but nothing enforced. Left unchecked, `external.enabled=true` alone
-renders `REDIS_HOST=""` while `REDIS_MODE=standalone` selects
-`StandaloneRedisProvider`, which ignores `REDIS_CLUSTER_ENDPOINTS` and falls
-back to localhost, and the subchart still deploys. Both failures are silent.
+external.enabled needs either host (standalone, for example ElastiCache with
+cluster mode disabled) or clusterEndpoints (Redis Cluster). Mixing them, or
+pairing host with a cluster mode, used to render REDIS_HOST empty while
+REDIS_MODE=standalone, and the client then connected to localhost.
 */}}
 {{- define "pipeshub-ai.validateRedis" -}}
 {{- if and .Values.redis.builtin.enabled .Values.redis.external.enabled -}}
   {{- fail "redis.builtin.enabled and redis.external.enabled cannot both be true." -}}
 {{- end -}}
 {{- $external := .Values.redis.external -}}
+{{- $redisMode := .Values.redis.mode | default "standalone" -}}
 {{- if $external.enabled -}}
-  {{- if not $external.clusterEndpoints -}}
-    {{- fail "redis.external.enabled=true requires redis.external.clusterEndpoints (comma-separated host:port list)." -}}
+  {{- if and $external.host $external.clusterEndpoints -}}
+    {{- fail "redis.external.host and redis.external.clusterEndpoints cannot both be set. Use host for a standalone Redis (ElastiCache with cluster mode disabled) or clusterEndpoints for Redis Cluster." -}}
   {{- end -}}
-  {{- if eq (.Values.redis.mode | default "standalone") "standalone" -}}
+  {{- if and $external.host (ne $redisMode "standalone") -}}
+    {{- fail "redis.external.host requires redis.mode=standalone. A cluster-mode client ignores the host and needs redis.external.clusterEndpoints." -}}
+  {{- end -}}
+  {{- if and (not $external.host) (not $external.clusterEndpoints) -}}
+    {{- fail "redis.external.enabled=true requires redis.external.host (standalone) or redis.external.clusterEndpoints (comma-separated host:port list)." -}}
+  {{- end -}}
+  {{- if and $external.clusterEndpoints (eq $redisMode "standalone") -}}
     {{- fail "redis.external.enabled=true requires a cluster-capable redis.mode (set redis.mode=cluster, or an EE mode supplied via redis.providerModule). REDIS_MODE=standalone ignores redis.external.clusterEndpoints and would connect to localhost." -}}
   {{- end -}}
   {{- if .Values.redis.enabled -}}
@@ -451,7 +749,7 @@ back to localhost, and the subchart still deploys. Both failures are silent.
 {{- else if and .Values.redis.enabled .Values.redis.builtin.enabled -}}
   {{- fail "redis.enabled and redis.builtin.enabled cannot both be true. Use redis.enabled=true for the Bitnami subchart or redis.enabled=false with redis.builtin.enabled=true for the chart-owned master and replica." -}}
 {{- else if not .Values.redis.enabled -}}
-  {{- fail "redis.enabled=false requires redis.external.enabled=true with redis.external.clusterEndpoints, or redis.builtin.enabled=true; otherwise nothing provides Redis." -}}
+  {{- fail "redis.enabled=false requires redis.external.enabled=true with redis.external.host or redis.external.clusterEndpoints, or redis.builtin.enabled=true; otherwise nothing provides Redis." -}}
 {{- else if ne (.Values.redis.mode | default "standalone") "standalone" -}}
   {{- /*
     The bundled Bitnami subchart is *replication*, not Redis Cluster. Pointing
@@ -462,6 +760,204 @@ back to localhost, and the subchart still deploys. Both failures are silent.
     external endpoint.
   */ -}}
   {{- fail (printf "redis.mode=%s requires redis.external.enabled=true with redis.external.clusterEndpoints. The bundled Redis subchart is a replication deployment, not a Redis Cluster, so a cluster-mode client cannot connect to it. Use redis.mode=standalone with the bundled chart." (.Values.redis.mode | default "standalone")) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The message broker is Redis Streams, Kafka or PostgreSQL (the app's PIPESHUB_STORE=postgres runtime); anything else (a
+typo) is refused. The app reads MESSAGE_BROKER case-insensitively, so the chart accepts any case and renders it
+lowercase (pipeshub-ai.brokerType); anything else (a would render no broker and take the other checks' branches silently.
+*/}}
+{{- define "pipeshub-ai.brokerType" -}}
+{{- .Values.messageBroker.type | default "redis" | toString | trim | lower -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.validateMessageBroker" -}}
+{{- $type := include "pipeshub-ai.brokerType" . -}}
+{{- if not (has $type (list "redis" "kafka" "postgres")) -}}
+{{- fail (printf "messageBroker.type is %q: use \"redis\" (Redis Streams, the default), \"kafka\" or \"postgres\"." $type) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The last value Redis ends up with for the setting .name, reading .conf (redis.conf text) and then .flags (command-line
+flags, each "--name value"), "" when never set. Redis takes the last line, and the bundled subchart appends a role's
+configuration and extraFlags after commonConfiguration. Every extraFlags item is split on whitespace, so a flag and its
+value may be one item or two. (Redis refuses to start on a "--name=value" flag, so that form sets nothing.)
+*/}}
+{{- define "pipeshub-ai.redisSetting" -}}
+{{- $name := .name -}}
+{{- $lines := splitList "\n" (.conf | default "" | toString) -}}
+{{- $flags := list -}}
+{{- range .flags | default (list) -}}
+{{- $flags = concat $flags (regexSplit "\\s+" (trim (toString .)) -1) -}}
+{{- end -}}
+{{- $value := "" -}}
+{{- range $lines -}}
+{{- $fields := regexSplit "\\s+" (trim .) -1 -}}
+{{- if and (ge (len $fields) 2) (eq (lower (trimAll "\"'" (index $fields 0))) $name) -}}
+{{- $value = trimAll "\"'" (index $fields 1) -}}
+{{- end -}}
+{{- end -}}
+{{- range $i, $flag := $flags -}}
+{{- if and (lt (add1 $i) (len $flags)) (eq (lower (trimPrefix "--" $flag)) $name) -}}
+{{- $value = trimAll "\"'" (index $flags (add1 $i)) -}}
+{{- end -}}
+{{- end -}}
+{{- $value -}}
+{{- end -}}
+
+{{/*
+A Redis memory size ("768mb", "2GB", "1073741824") in bytes, "" when it is not one. Redis reads the unit in any case:
+k, m, g are powers of 1000; kb, mb, gb powers of 1024.
+*/}}
+{{- define "pipeshub-ai.redisBytes" -}}
+{{- $v := lower (toString . | trim) -}}
+{{- $units := dict "" 1 "b" 1 "k" 1000 "kb" 1024 "m" 1000000 "mb" 1048576 "g" 1000000000 "gb" 1073741824 -}}
+{{- if regexMatch "^[0-9]+(b|k|kb|m|mb|g|gb)?$" $v -}}
+{{- $num := regexFind "^[0-9]+" $v -}}
+{{- mul (atoi $num) (index $units (trimPrefix $num $v)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The memory limit of a resources block, "" when there is none. A null (`resources: null`, `limits: null`) reaches the
+templates as a nil on Helm 3.17 and later (older Helm dropped the key), and `dig` fails on a nil in its path.
+*/}}
+{{- define "pipeshub-ai.memoryLimit" -}}
+{{- $limits := (.resources | default dict).limits | default dict -}}
+{{- $limits.memory | default "" -}}
+{{- end -}}
+
+{{/*
+Refuses a Redis broker's maxmemory (.maxmemory, where it is set: .where) that is missing, zero, not a size, or above
+the pod's memory limit (.limit, a Kubernetes quantity; not compared when empty). Without a maxmemory a backlog grows
+until the pod is OOM-killed, and replaying the append-only file at start fills it again.
+*/}}
+{{- define "pipeshub-ai.redisMaxmemoryCheck" -}}
+{{- $bytes := include "pipeshub-ai.redisBytes" .maxmemory -}}
+{{- if or (not $bytes) (eq $bytes "0") -}}
+{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but %s has maxmemory %q: it needs a size above zero (for example 768mb), or a backlog grows until the pod is OOM-killed. %s" .where (toString .maxmemory) .fix) -}}
+{{- end -}}
+{{- if .limit -}}
+{{- $limit := include "pipeshub-ai.quantity" .limit -}}
+{{- if and (regexMatch "^[0-9.e+]+$" $limit) (gt (float64 $bytes) (float64 $limit)) -}}
+{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but %s has maxmemory %s, above its memory limit %s: the pod would be OOM-killed before Redis refuses a write. Lower maxmemory or raise the limit (leave room for the append-only file rewrite). %s" .where (toString .maxmemory) (toString .limit) .fix) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Redis as the message broker holds queued work, so it must refuse writes when full rather than drop entries or be
+OOM-killed: maxmemory-policy must be noeviction (any other policy evicts stream entries when memory is full, and an
+evicted entry is an event that is never processed, with nothing reporting it), and maxmemory must be above zero and
+not above the pod's memory limit. For the bundled subchart this reads what each Redis pod ends up with
+(commonConfiguration, then its role's configuration and extraFlags, the last setting wins, any case; no policy line
+at all is Redis' own default, noeviction), against the memory limit the subchart renders (its resourcesPreset when
+resources is unset); for the chart-owned Redis it is redis.builtin.maxmemory and
+.maxmemoryPolicy. An external Redis is the operator's to configure.
+*/}}
+{{- define "pipeshub-ai.validateRedisBroker" -}}
+{{- if eq (include "pipeshub-ai.brokerType" .) "redis" -}}
+{{- $fix := "Set maxmemory-policy noeviction and a maxmemory below the container's memory limit. If this upgrade uses --reuse-values, the previous release's chart defaults replace this chart's: use --reset-then-reuse-values (Helm 3.14 or later) or pass your values files." -}}
+{{- if .Values.redis.enabled -}}
+{{- $redis := .Values.redis -}}
+{{- $roles := list (list "master" ($redis.master | default dict)) -}}
+{{- if ne (toString $redis.architecture) "standalone" -}}
+{{- $roles = append $roles (list "replica" ($redis.replica | default dict)) -}}
+{{- end -}}
+{{- range $roles -}}
+{{- $role := index . 1 -}}
+{{- $conf := printf "%s\n%s" ($redis.commonConfiguration | default "" | toString) ($role.configuration | default "" | toString) -}}
+{{- /* The subchart renders its configuration as a template, with the Redis chart and its own defaults, which this
+chart does not see; so a maxmemory setting written as a template cannot be checked here, and is refused. */ -}}
+{{- /* The guard reads the text; the subchart runs it. Any template action beside a maxmemory setting (an if, a comment
+or trim marker that joins lines, an action split over lines, a quoted "{{ end }}") can change which setting is active,
+so such a configuration is refused as a whole rather than parsed line by line. */ -}}
+{{- if and (contains "{{" $conf) (contains "maxmemory" (lower $conf)) -}}
+{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but the Redis configuration has maxmemory settings and a template action (\"{{\"): it sets or can change maxmemory or maxmemory-policy through a template, which this chart cannot evaluate as the Redis subchart will. Write maxmemory and maxmemory-policy as literal values, with no template actions in that configuration. %s" $fix) -}}
+{{- end -}}
+{{- /* The pod's memory limit: resources when set, else the subchart's resourcesPreset (its default nano; none: no limit). */ -}}
+{{- $limit := include "pipeshub-ai.memoryLimit" $role -}}
+{{- $preset := toString (hasKey $role "resourcesPreset" | ternary $role.resourcesPreset "nano") -}}
+{{- if and (not $role.resources) (ne $preset "none") -}}
+{{- $limit = dig "limits" "memory" "" (include "common.resources.preset" (dict "type" $preset) | fromYaml) -}}
+{{- end -}}
+{{- $policy := include "pipeshub-ai.redisSetting" (dict "conf" $conf "flags" $role.extraFlags "name" "maxmemory-policy") -}}
+{{- if and $policy (ne (lower $policy) "noeviction") -}}
+{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but the %s's maxmemory-policy is %q: it must be noeviction (an evicted stream entry is an event that is never processed). %s" (index . 0) $policy $fix) -}}
+{{- end -}}
+{{- $maxmemory := include "pipeshub-ai.redisSetting" (dict "conf" $conf "flags" $role.extraFlags "name" "maxmemory") -}}
+{{- include "pipeshub-ai.redisMaxmemoryCheck" (dict "maxmemory" $maxmemory "limit" $limit "where" (printf "the %s" (index . 0)) "fix" $fix) -}}
+{{- end -}}
+{{- else if .Values.redis.builtin.enabled -}}
+{{- if ne (lower (toString .Values.redis.builtin.maxmemoryPolicy)) "noeviction" -}}
+{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but redis.builtin.maxmemoryPolicy is %q: it must be noeviction (an evicted stream entry is an event that is never processed)." (toString .Values.redis.builtin.maxmemoryPolicy)) -}}
+{{- end -}}
+{{- include "pipeshub-ai.redisMaxmemoryCheck" (dict "maxmemory" (toString .Values.redis.builtin.maxmemory) "limit" (include "pipeshub-ai.memoryLimit" (.Values.redis.builtin | default dict)) "where" "redis.builtin" "fix" "Set redis.builtin.maxmemory below redis.builtin.resources.limits.memory.") -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The live objects the upgrade checks read with lookup, each as JSON ("{}" when there is none, always on `helm template`).
+Named defines so a test can hand a check a chosen answer.
+*/}}
+{{- define "pipeshub-ai.live.kafkaStatefulSet" -}}
+{{- lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-kafka" (include "pipeshub-ai.fullname" .)) | toJson -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.live.appDeployment" -}}
+{{- lookup "apps/v1" "Deployment" .Release.Namespace (include "pipeshub-ai.fullname" .) | toJson -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.live.appHpa" -}}
+{{- lookup "autoscaling/v2" "HorizontalPodAutoscaler" .Release.Namespace (include "pipeshub-ai.fullname" .) | toJson -}}
+{{- end -}}
+
+{{/*
+Refuses moving a release off Kafka while its Kafka StatefulSet (.statefulSet, or empty) exists: events still queued in
+Kafka would never be read, and nothing here drains them. .type is messageBroker.type. The cause is the live StatefulSet,
+not the values: the usual way to meet this is an upgrade that no longer sets messageBroker.type=kafka (an older
+values file, or a preset that now defaults to Redis).
+*/}}
+{{- define "pipeshub-ai.brokerSwitchCheck" -}}
+{{- if and .statefulSet (ne (toString .type) "kafka") -}}
+{{- fail (printf "messageBroker.type is %q, but this release runs Kafka (StatefulSet %s): events still queued in Kafka would never be read, and moving an existing release from Kafka to Redis Streams is not supported yet. To keep Kafka, add --set messageBroker.type=kafka to the upgrade (--reuse-values and --reset-then-reuse-values keep a type=kafka the release was installed with; a new values file such as this chart's values-local.yaml needs the flag). Nothing was changed." (toString .type) (.statefulSet.metadata.name | default "kafka")) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* On an upgrade, the Kafka check against the release's Kafka StatefulSet. lookup reads nothing under `helm template`. */}}
+{{- define "pipeshub-ai.brokerUpgradeCheck" -}}
+{{- if .Release.IsUpgrade -}}
+{{- include "pipeshub-ai.brokerSwitchCheck" (dict "statefulSet" (include "pipeshub-ai.live.kafkaStatefulSet" . | fromJson) "type" (include "pipeshub-ai.brokerType" .)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when an earlier version of this chart created the app HorizontalPodAutoscaler for this release (it exists, and
+Helm's ownership annotations name this release), which an upgrade deletes now this chart renders none.
+*/}}
+{{- define "pipeshub-ai.appHpaFromRelease" -}}
+{{- if .Release.IsUpgrade -}}
+{{- $hpa := include "pipeshub-ai.live.appHpa" . | fromJson -}}
+{{- if and $hpa (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $hpa) .Release.Name) (eq (dig "metadata" "annotations" "meta.helm.sh/release-namespace" "" $hpa) .Release.Namespace) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The pod count the Deployment renders when replicaRange hands the count to a controller you run (not one this chart
+ships): the count the Deployment has now, so a helm upgrade does not reset what that controller chose. "" when there
+is no live Deployment to read (a first install, or helm template and GitOps renderers, which read nothing from the
+cluster): the Deployment then leaves spec.replicas unset, so a render without the cluster never resets the count
+either; a first install starts one pod and the controller scales it into the range.
+*/}}
+{{- define "pipeshub-ai.appReplicasHeld" -}}
+{{- $spec := include "pipeshub-ai.live.appDeployment" . | fromJson | dig "spec" dict -}}
+{{- if hasKey $spec "replicas" -}}
+{{- $spec.replicas | int -}}
 {{- end -}}
 {{- end -}}
 
@@ -490,7 +986,1969 @@ synced Secret never gets.
 {{- if and (not .Values.mongodb.enabled) (not .Values.mongodb.builtin.enabled) -}}
   {{- fail "MongoDB is not deployed. Set mongodb.enabled=true (Bitnami subchart) or mongodb.builtin.enabled=true (chart-owned replica set)." -}}
 {{- end -}}
+{{- /* The subchart's standalone PVC is dropped from the manifest once
+architecture is replicaset, and Helm would delete it on upgrade. lookup is
+empty under helm template, so this only fires against a live release. */ -}}
+{{- if and .Values.mongodb.enabled (eq (.Values.mongodb.architecture | default "standalone") "replicaset") -}}
+  {{- $standaloneClaim := printf "%s-mongodb" .Release.Name -}}
+  {{- if lookup "v1" "PersistentVolumeClaim" .Release.Namespace $standaloneClaim -}}
+    {{- fail (printf "PVC %s holds data from a standalone MongoDB, and switching to a replica set would make Helm delete it. Keep standalone with --set mongodb.architecture=standalone, or move the data first: see \"Standalone MongoDB to a replica set\" in the chart README." $standaloneClaim) -}}
+  {{- end -}}
+{{- end -}}
 {{- if and .Values.secretManagement.externalSecrets.enabled (not .Values.secretManagement.externalSecrets.remoteRefs.secretKey) -}}
   {{- fail "secretManagement.externalSecrets.remoteRefs.secretKey is required when externalSecrets is enabled; the app cannot start without secret-key." -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The sandbox broker's in-cluster address (config.sandboxMode=broker).
+*/}}
+{{- define "pipeshub-ai.sandboxBrokerUrl" -}}
+{{- printf "http://%s-sandbox-broker:8095" (include "pipeshub-ai.fullname" .) -}}
+{{- end -}}
+
+{{/*
+etcd client settings, for every process that reads the KV store.
+*/}}
+{{- define "pipeshub-ai.etcdEnv" -}}
+{{- if .Values.etcd.enabled }}
+# ETCD config: TLS with this pod's own client certificate (SEC-D-06), mounted by pipeshub-ai.etcdTlsMount
+- name: ETCD_URL
+  value: "https://{{ include "pipeshub-ai.fullname" . }}-etcd:2379"
+- name: ETCD_HOST
+  value: "{{ include "pipeshub-ai.fullname" . }}-etcd"
+- name: ETCD_CA_FILE
+  value: /run/pipeshub/etcd-tls/ca.crt
+- name: ETCD_CERT_FILE
+  value: /run/pipeshub/etcd-tls/tls.crt
+- name: ETCD_KEY_FILE
+  value: /run/pipeshub/etcd-tls/tls.key
+{{- end }}
+{{- end -}}
+
+{{/*
+The volume and mount behind etcdEnv. Call the volume with (dict "root" . "client" "pipeshub-ai" | "sandbox-broker").
+*/}}
+{{- define "pipeshub-ai.etcdTlsMount" -}}
+{{- if .Values.etcd.enabled }}
+- name: etcd-tls
+  mountPath: /run/pipeshub/etcd-tls
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "pipeshub-ai.etcdTlsVolume" -}}
+{{- if .root.Values.etcd.enabled }}
+- name: etcd-tls
+  secret:
+    secretName: {{ include "pipeshub-ai.fullname" .root }}-etcd-client-{{ .client }}
+    defaultMode: 0440
+{{- end }}
+{{- end -}}
+
+{{/*
+Redis client settings, for every process that reads the KV store or the broker.
+*/}}
+{{- define "pipeshub-ai.redisEnv" -}}
+{{- include "pipeshub-ai.redisEnvFor" (dict "root" . "auth" true) }}
+{{- end -}}
+
+{{/*
+redisEnv for a sandbox-plane component (ADR-KEY-02, SEC-D-03): the same target, and no password, since the
+component derives its own Redis ACL login from its key.
+*/}}
+{{- define "pipeshub-ai.redisEnvComponent" -}}
+{{- include "pipeshub-ai.redisEnvFor" (dict "root" . "auth" false) }}
+{{- end -}}
+
+{{- define "pipeshub-ai.redisEnvFor" -}}
+{{- $root := .root }}
+{{- $auth := .auth }}
+# Redis config
+{{- /*
+  Connection target:
+    - in-cluster Redis (Bitnami or chart-owned): <release>-redis-master. That Service
+      follows the current master, so the app does not need Sentinel.
+    - redis.external.host: a standalone primary (ElastiCache cluster mode disabled).
+      Its DNS name follows a failover. redis.mode stays standalone, so Celery uses
+      the same endpoint.
+    - redis.external.clusterEndpoints: Redis Cluster or MemoryDB. redis.mode=cluster,
+      and Celery needs celery.brokerUrl because it cannot speak cluster protocol.
+*/}}
+{{- include "pipeshub-ai.validateRedis" $root }}
+{{- $ext := $root.Values.redis.external }}
+{{- $redis := dict "host" (printf "%s-redis-master" $root.Release.Name) "port" "6379" "scheme" "redis" "target" "" }}
+{{- if and $ext.enabled $ext.host }}
+{{- $_ := set $redis "host" ($ext.host | toString) }}
+{{- $_ := set $redis "port" ($ext.port | default 6379 | toString) }}
+{{- else if $ext.enabled }}
+{{- $_ := set $redis "host" "" }}
+{{- end }}
+{{- if and $ext.enabled $root.Values.redis.clientTls.enabled }}
+{{- $_ := set $redis "scheme" "rediss" }}
+{{- end }}
+{{- $_ := set $redis "target" (printf "%s:%s" (get $redis "host") (get $redis "port")) }}
+{{- if and $ext.enabled (not $ext.host) }}
+{{- $_ := set $redis "target" (trim (index (splitList "," (printf "%s," ($ext.clusterEndpoints | toString))) 0)) }}
+{{- end }}
+{{- if and $ext.enabled $ext.host }}
+- name: REDIS_HOST
+  value: {{ get $redis "host" | quote }}
+- name: REDIS_PORT
+  value: {{ get $redis "port" | quote }}
+{{- else if $ext.enabled }}
+- name: REDIS_HOST
+  value: ""
+- name: REDIS_PORT
+  value: "6379"
+- name: REDIS_CLUSTER_ENDPOINTS
+  value: {{ $ext.clusterEndpoints | quote }}
+- name: REDIS_CLUSTER_NAT_MAP
+  value: {{ $ext.natMap | default "" | quote }}
+{{- else }}
+- name: REDIS_HOST
+  value: {{ get $redis "host" | quote }}
+- name: REDIS_PORT
+  value: "6379"
+{{- end }}
+{{- if not $auth }}
+# A sandbox-plane component logs in as its own ACL user (ADR-KEY-02): it gets no Redis password.
+{{- else if $root.Values.redis.auth.enabled }}
+- name: REDIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "pipeshub-ai.redisSecretName" $root }}
+      key: redis-password
+- name: REDIS_URL
+  value: "{{ get $redis "scheme" }}://:$(REDIS_PASSWORD)@{{ get $redis "target" }}"
+{{- else }}
+- name: REDIS_PASSWORD
+  value: ""
+- name: REDIS_URL
+  value: "{{ get $redis "scheme" }}://{{ get $redis "target" }}"
+{{- end }}
+- name: REDIS_MODE
+  value: {{ $root.Values.redis.mode | default "standalone" | quote }}
+- name: REDIS_KEY_NAMESPACE
+  value: {{ $root.Values.redis.keyNamespace | default "" | quote }}
+- name: REDIS_CLUSTER_SCALE_READS
+  value: {{ $root.Values.redis.clusterScaleReads | default "master" | quote }}
+- name: REDIS_PROVIDER_MODULE
+  value: {{ $root.Values.redis.providerModule | default "" | quote }}
+- name: REDIS_TLS_ENABLED
+  value: {{ $root.Values.redis.clientTls.enabled | default false | quote }}
+- name: REDIS_TLS_REJECT_UNAUTHORIZED
+  value: {{ $root.Values.redis.clientTls.rejectUnauthorized | default true | quote }}
+- name: REDIS_TLS_CA_PATH
+  value: {{ $root.Values.redis.clientTls.caPath | default "" | quote }}
+{{- end -}}
+
+{{/*
+The privileged Docker-in-Docker sidecar: in the sandbox-broker pod with
+config.sandboxMode=broker, in the app pod with the legacy docker mode. See
+`sandbox.dind` in values.yaml for the privilege trade this makes.
+*/}}
+{{- define "pipeshub-ai.dindContainer" -}}
+- name: dind
+  image: {{ include "pipeshub-ai.imageRef" (dict "ref" .Values.sandbox.dind.image "global" .Values.global) | quote }}
+  imagePullPolicy: {{ .Values.sandbox.dind.pullPolicy | quote }}
+  securityContext:
+    # The daemon needs to create namespaces, mount filesystems and
+    # manage cgroups, which no unprivileged container can do. This
+    # deliberately overrides the pod-level runAsNonRoot.
+    privileged: true
+    runAsNonRoot: false
+    runAsUser: 0
+  {{- if .Values.sandbox.dind.liveLimit.enabled }}
+  # Starts the loop that writes this container's cgroup counters for
+  # docker-proxy (pipeshub-ai.dindExporterScript), then the image's
+  # entrypoint with the args below unchanged.
+  command: ["/bin/sh", "-c", {{ include "pipeshub-ai.dindExporterScript" . | quote }}, "pipeshub-dind"]
+  {{- end }}
+  env:
+    - name: DOCKER_TLS_CERTDIR
+      value: ""
+    # For the `docker info` probes below.
+    - name: DOCKER_HOST
+      value: "unix:///var/run/dind/docker.sock"
+    {{- if .Values.sandbox.dind.liveLimit.enabled }}
+    - name: PIPESHUB_EXPORT_INTERVAL
+      value: {{ .Values.sandbox.dind.liveLimit.exportIntervalSeconds | default 5 | toString | quote }}
+    {{- end }}
+  # No TCP listener: every container in a pod shares one network
+  # namespace, so a loopback port would hand the raw API to the
+  # application container too. The socket's volume is mounted only
+  # here and in docker-proxy. First arg must be `dockerd`; if it starts
+  # with `-`, dockerd-entrypoint.sh adds its default 0.0.0.0:2375 listener.
+  args:
+    - dockerd
+    - "--host=unix:///var/run/dind/docker.sock"
+    - "--group={{ .Values.sandbox.dind.socketGroup }}"
+  resources:
+    {{- toYaml .Values.sandbox.dind.resources | nindent 12 }}
+  volumeMounts:
+    - name: dind-storage
+      mountPath: /var/lib/docker
+    - name: dind-sock
+      mountPath: /var/run/dind
+  livenessProbe:
+    exec:
+      command: ["docker", "info"]
+    initialDelaySeconds: 20
+    periodSeconds: 30
+    timeoutSeconds: 10
+    failureThreshold: 3
+  startupProbe:
+    # Pulling the sandbox image on a cold cache can take a while;
+    # this is what stops a slow first start being read as a crash.
+    exec:
+      command: ["docker", "info"]
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 10
+    failureThreshold: 30
+{{- end -}}
+
+{{/*
+/var/lib/docker for the DinD sidecar, and the emptyDir holding its unix socket
+(mounted only into `dind` and the one container that talks to the daemon:
+`docker-proxy`, in the app pod or the sandbox-broker pod).
+*/}}
+{{- define "pipeshub-ai.dindVolume" -}}
+- name: dind-storage
+  {{- if .Values.sandbox.dind.storage.existingClaim }}
+  persistentVolumeClaim:
+    claimName: {{ .Values.sandbox.dind.storage.existingClaim | quote }}
+  {{- else }}
+  emptyDir:
+    sizeLimit: {{ .Values.sandbox.dind.storage.sizeLimit | quote }}
+  {{- end }}
+- name: dind-sock
+  emptyDir:
+    medium: Memory
+    sizeLimit: 1Mi
+{{- end -}}
+
+{{/*
+The Docker API policy proxy sidecar (#3888): the only container besides dind
+that mounts the daemon's socket. Called with (dict "root" . "profile" ...):
+"broker" in the sandbox-broker pod, which then reaches the daemon only through
+it with its own credential (R38IDENT-FU-1); "legacy" in the app pod with the
+legacy docker mode. Listens on loopback; admits only that caller's calls.
+*/}}
+{{- define "pipeshub-ai.dockerProxyContainer" -}}
+{{- $root := .root -}}
+- name: docker-proxy
+  {{- if $root.Values.sandbox.proxy.image }}
+  image: {{ include "pipeshub-ai.imageRef" (dict "ref" $root.Values.sandbox.proxy.image "global" $root.Values.global) | quote }}
+  {{- else }}
+  image: {{ include "pipeshub-ai.appImage" $root | quote }}
+  {{- end }}
+  imagePullPolicy: {{ $root.Values.image.pullPolicy | default $root.Values.global.imagePullPolicy }}
+  # Bypasses the image entrypoint, which drops privileges for the app
+  # and needs capabilities this container deliberately does not have.
+  command: ["python", "-m", "app.docker_proxy_main"]
+  workingDir: /app/python
+  securityContext:
+    # Not root: the daemon's socket belongs to sandbox.dind.socketGroup, which
+    # this container alone runs with (SEC-D-02).
+    runAsUser: 1000
+    runAsGroup: {{ $root.Values.sandbox.dind.socketGroup }}
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+    seccompProfile:
+      type: RuntimeDefault
+  env:
+    # Loopback only (also the proxy's default): the pod IP must not
+    # serve it, since the proxy has no client authentication.
+    - name: DOCKER_PROXY_HOST
+      value: "127.0.0.1"
+    - name: DOCKER_PROXY_PORT
+      value: {{ $root.Values.sandbox.dind.port | quote }}
+    - name: DOCKER_PROXY_UPSTREAM
+      value: "unix:///var/run/dind/docker.sock"
+    - name: DOCKER_PROXY_LOG_LEVEL
+      value: {{ $root.Values.sandbox.proxy.logLevel | quote }}
+    {{- if eq .profile "broker" }}
+    - name: DOCKER_PROXY_BROKER_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: {{ include "pipeshub-ai.secretName" $root }}
+          key: docker-proxy-broker-token
+          # An existing or external secret without it still renders; the proxy then says what to set.
+          optional: true
+    # The broker's scope, as the broker reads it: this install's sandboxes, volumes and networks only.
+    - name: SANDBOX_INSTALL_ID
+      value: {{ printf "%s-%s" $root.Release.Namespace $root.Release.Name | quote }}
+    - name: SANDBOX_DATA_VOLUME
+      value: {{ $root.Values.sandboxBroker.dataVolume | default "pipeshub_sandbox_data" | quote }}
+    {{- else }}
+    - name: DOCKER_PROXY_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: {{ include "pipeshub-ai.secretName" $root }}
+          key: docker-proxy-token
+          optional: true
+    {{- with $root.Values.sandbox.proxy.allowedImages }}
+    - name: DOCKER_PROXY_ALLOWED_IMAGES
+      value: {{ . | quote }}
+    {{- end }}
+    # The same value the app gets: the reaper removes sandbox
+    # containers older than this cap plus a margin.
+    - name: SANDBOX_MAX_RUN_TIMEOUT_S
+      value: {{ $root.Values.config.sandboxMaxRunTimeoutS | quote }}
+    # Labels this release's sandbox containers, so releases sharing a
+    # daemon never see or reap each other's.
+    - name: DOCKER_PROXY_INSTANCE
+      value: {{ printf "%s/%s" $root.Release.Namespace (include "pipeshub-ai.fullname" $root) | quote }}
+    - name: DOCKER_PROXY_REAP_UNLABELED
+      value: {{ $root.Values.sandbox.proxy.reapUnlabeled | default false | toString | quote }}
+    {{- if $root.Values.sandbox.dind.liveLimit.enabled }}
+    # Written by the loop in the dind container; served as GET /_pipeshub/usage.
+    - name: DOCKER_PROXY_SIDECAR_STATS_FILE
+      value: "/var/run/dind/pipeshub-sidecar-stats"
+    {{- end }}
+    {{- end }}
+    # Legacy: the image sandboxes run. Broker: the only image the egress firewall's root helper may run, the one the
+    # broker runs it from (R44STOP-FU-3).
+    - name: SANDBOX_DOCKER_IMAGE
+      value: {{ include "pipeshub-ai.sandboxImage" $root | quote }}
+    - name: SANDBOX_EGRESS_NETWORK
+      value: {{ $root.Values.config.sandboxEgressNetwork | quote }}
+    - name: PYTHONDONTWRITEBYTECODE
+      value: "1"
+  resources:
+    {{- toYaml $root.Values.sandbox.proxy.resources | nindent 12 }}
+  volumeMounts:
+    - name: dind-sock
+      mountPath: /var/run/dind
+  # A TCP connect, not /_ping: /_ping is forwarded to dockerd, and a
+  # slow daemon should not restart the proxy. The listener is on
+  # loopback, so a kubelet tcpSocket probe (pod IP) cannot reach it.
+  livenessProbe:
+    exec:
+      command:
+        - python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', {{ $root.Values.sandbox.dind.port }}), timeout=3).close()"
+    initialDelaySeconds: 10
+    periodSeconds: 30
+    timeoutSeconds: 10
+    failureThreshold: 3
+{{- end -}}
+
+{{/*
+DOCKER_HOST for the sandbox broker: a daemon you run (config.dockerHost; front
+it with the same policy proxy, python -m app.docker_proxy_main), else the
+docker-proxy sidecar in its pod, the only container there with the DinD
+socket (R38IDENT-FU-1), as in Compose.
+*/}}
+{{- define "pipeshub-ai.brokerDockerHost" -}}
+{{- if .Values.config.dockerHost -}}
+{{- .Values.config.dockerHost -}}
+{{- else if .Values.sandbox.dind.enabled -}}
+{{- printf "tcp://127.0.0.1:%v" .Values.sandbox.dind.port -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Shell lines that raise the open-file soft limit to the given number, for a
+server that keeps the limit it is started with (mongod, Qdrant). Kubernetes has
+no field for it: a container gets the node runtime's limit, 1024 soft where
+containerd runs under systemd's defaults. Raising the soft limit within the
+hard one needs no privilege; a hard limit below the number is the node's to
+fix, so it is reported and the server starts on what there is.
+*/}}
+{{- define "pipeshub-ai.raiseOpenFiles" -}}
+want={{ int . }}; hard="$(ulimit -Hn)"; soft="$(ulimit -Sn)"
+if [ "$hard" != unlimited ] && [ "$hard" -lt "$want" ]; then
+  echo "open files: the hard limit is $hard, below the $want this server needs; raise LimitNOFILE of the node's container runtime" >&2
+  want="$hard"
+fi
+if [ "$soft" != unlimited ] && [ "$soft" -lt "$want" ]; then
+  ulimit -Sn "$want"
+fi
+{{- end -}}
+
+{{/*
+The app Deployment's pod range, as JSON {"min", "max", "set", "chart"}: the range "pipeshub-ai.hooks.replicaRange" returns
+(the build's hook file), else replicaRange.min and .max, else replicaCount for both. set says the range did not come from
+replicaCount, so something outside the Deployment sets the pod count; chart says the range came from the hook, so the
+chart ships that controller. Refuses a range given both ways, half a range,
+a value that is not a whole number of pods, a minimum below one and a minimum above the maximum.
+*/}}
+{{- define "pipeshub-ai.replicaRange" -}}
+{{- $from := .Values.replicaRange | default dict -}}
+{{- $chart := include "pipeshub-ai.hooks.replicaRange" . | fromJson -}}
+{{- if hasKey $chart "Error" -}}
+{{- fail (printf "pipeshub-ai.hooks.replicaRange must return JSON {\"min\": n, \"max\": n}, or {} for none: %s" $chart.Error) -}}
+{{- end -}}
+{{- $fromChart := gt (len $chart) 0 -}}
+{{- if $chart -}}
+{{- range list $from.min $from.max -}}
+{{- if and (not (kindIs "invalid" .)) (ne (toString .) "") -}}
+{{- fail (printf "replicaRange is set (%v to %v), but this chart already sets the app's pod range (%v to %v): leave replicaRange empty." $from.min $from.max $chart.min $chart.max) -}}
+{{- end -}}
+{{- end -}}
+{{- $from = $chart -}}
+{{- end -}}
+{{- $min := "" -}}
+{{- $max := "" -}}
+{{- if not (kindIs "invalid" $from.min) -}}{{- $min = toString $from.min | trim -}}{{- end -}}
+{{- if not (kindIs "invalid" $from.max) -}}{{- $max = toString $from.max | trim -}}{{- end -}}
+{{- if and (eq $min "") (eq $max "") -}}
+{{- dict "min" (int .Values.replicaCount) "max" (int .Values.replicaCount) "set" false "chart" false | toJson -}}
+{{- else -}}
+{{- if or (eq $min "") (eq $max "") -}}
+{{- fail (printf "replicaRange.min (%q) and replicaRange.max (%q) are set together: both, or neither for replicaCount pods." $min $max) -}}
+{{- end -}}
+{{- if not (and (regexMatch "^[0-9]+$" $min) (regexMatch "^[0-9]+$" $max)) -}}
+{{- fail (printf "replicaRange.min (%q) and replicaRange.max (%q) must each be a whole number of pods." $min $max) -}}
+{{- end -}}
+{{- if lt (atoi $min) 1 -}}
+{{- fail (printf "replicaRange.min is %s: at least one pod. To stop the app, leave replicaRange empty and set replicaCount=0." $min) -}}
+{{- end -}}
+{{- if gt (atoi $min) (atoi $max) -}}
+{{- fail (printf "replicaRange.min (%s) is above replicaRange.max (%s)." $min $max) -}}
+{{- end -}}
+{{- dict "min" (atoi $min) "max" (atoi $max) "set" true "chart" $fromChart | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Fewest app pods this release runs: replicaRange.min when set, otherwise replicaCount. */}}
+{{- define "pipeshub-ai.minReplicas" -}}
+{{- include "pipeshub-ai.replicaRange" . | fromJson | dig "min" 0 | int -}}
+{{- end -}}
+
+{{/* Most app pods this release can run: replicaRange.max when a range is set (replicaCount is unused then), otherwise replicaCount. */}}
+{{- define "pipeshub-ai.maxReplicas" -}}
+{{- $range := include "pipeshub-ai.replicaRange" . | fromJson -}}
+{{- $range.max | int -}}
+{{- end -}}
+
+{{/*
+The container half of the restricted baseline (SEC-D-10), for containers whose
+pod sets runAsNonRoot and the RuntimeDefault seccomp profile.
+*/}}
+{{- define "pipeshub-ai.restrictedContainer" -}}
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+{{- end }}
+
+{{/*
+The Kafka SCRAM login (SEC-D-06), for the broker and its init container. Not KAFKA_-prefixed: the cp-kafka image
+writes every KAFKA_ variable into server.properties.
+*/}}
+
+{{- define "pipeshub-ai.kafkaLoginEnv" -}}
+- name: PIPESHUB_KAFKA_USERNAME
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "pipeshub-ai.fullname" . }}-kafka-auth
+      key: username
+- name: PIPESHUB_KAFKA_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "pipeshub-ai.fullname" . }}-kafka-auth
+      key: password
+{{- end -}}
+
+{{- /*
+R38IDENT-FU-8 (ADR-KEY-02 D8): SECRET_KEY reaches the app as a file in a Secret volume (mode 0400; the pod's fsGroup
+may add group read), so it is not in the container's environment, `kubectl describe` or /proc/<pid>/environ.
+SECRET_KEY_PREVIOUS / SECRET_KEY_NEXT stay variables: they are set only while a rotation runs, and are optional keys.
+*/ -}}
+{{- define "pipeshub-ai.secretKeyFilePath" -}}/run/secrets/pipeshub/secret-key{{- end -}}
+
+{{- define "pipeshub-ai.secretKeyAsFile" -}}
+{{- if and .Values.secretKeyAsFile (eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "secret-key-file")) "true") }}true{{ end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.secretKeyMount" -}}
+{{- if include "pipeshub-ai.secretKeyAsFile" . }}
+- name: secret-key
+  mountPath: /run/secrets/pipeshub
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "pipeshub-ai.secretKeyVolume" -}}
+{{- if include "pipeshub-ai.secretKeyAsFile" . }}
+- name: secret-key
+  secret:
+    secretName: {{ include "pipeshub-ai.secretName" . }}
+    defaultMode: 0400
+    items:
+      - key: secret-key
+        path: secret-key
+{{- end }}
+{{- end -}}
+
+{{/*
+The security profile (ADR-OPS-07). `hardened` (PIPESHUB_HARDENED in the app) decides the defaults that would break a
+release upgraded from a chart without them: off (the default) renders what that chart rendered, so `helm upgrade` of
+an existing release changes no network policy, store identity or wire protocol; true renders the hardened set. The
+chart never guesses install from upgrade: `helm template` (GitOps) cannot tell them apart.
+"true" or "false", parsed as the services parse PIPESHUB_HARDENED.
+*/}}
+{{/*
+Whether the app image can run a capability (its `ai.pipeshub.capabilities` label, given as image.capabilities):
+"true" or "". Empty or "none" is an image older than the label, which has none of them.
+Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
+*/}}
+{{- define "pipeshub-ai.imageCan" -}}
+{{- $caps := splitList "," (.root.Values.image.capabilities | default "" | toString | replace " " "" | lower) -}}
+{{- if has .cap $caps }}true{{ end -}}
+{{- end -}}
+
+{{/*
+The parsing pod's stop settings as they stand before the checks in templates/parsing.yaml, as JSON:
+  delay, inflight, answer: the PARSING_DRAIN_* value as set (an extraEnv entry wins over parsing.drain), "" when not set
+    (empty or null); a blank extraEnv entry is not set.
+  overridden: the PARSING_DRAIN_* names an extraEnv entry sets (the chart does not render its own for them).
+  unread: an extraEnv entry sets one of them without a value the chart can read (valueFrom).
+  window: how long the Service may still route to the pod after it is told to stop. A deleted pod leaves the Service's
+    ready endpoints at once while other pods are ready. When it is the only one (one replica, a node drain, the last pod
+    of a scale-down) the Service keeps routing to it while it is serving, and so does it for a pod the kubelet stops
+    without deleting it (a liveness restart, an eviction for node pressure, a node shutdown, as far as the kubelet's own
+    grace period allows): until /health/ready has failed readinessProbe.failureThreshold times, max(periodSeconds,
+    timeoutSeconds) apart. The change then takes up to 10 s to reach every node. A pod that stops accepting before the
+    window ends refuses requests, which the caller cannot tell from an outage.
+  default: the delay when none is set: the window, shortened to what the grace period leaves after the in-flight bound
+    (the one set, at least the answer window set plus 10 s, and at least 15 s) and the 30 s after it, but never below the earlier
+    default (10 s, or grace - 45 down to 0), so a release that does not set the delay still renders. When a value is
+    unread the earlier default is kept: the chart computes the other two from the delay, and only the earlier one is
+    known to leave room for what the pod will read.
+  unreadNames: the PARSING_DRAIN_* names whose value is unread.
+  graceForWindow: the grace period NOTES asks for, after its fix (every PARSING_DRAIN_* extraEnv entry removed, the delay
+    and the in-flight bound left for the chart to compute, an answer window kept): window + 30 s + the larger of 15 s and
+    the answer window + 10 s, for the larger of the answer window in effect and parsing.drain.answerSeconds, since either
+    can be the one kept. Meaningless while the answer window is unread.
+*/}}
+{{- define "pipeshub-ai.parsingDrainSettings" -}}
+{{- $drain := .Values.parsing.drain | default dict -}}
+{{- $names := dict "PARSING_DRAIN_DELAY_SECONDS" "delay" "PARSING_DRAIN_INFLIGHT_SECONDS" "inflight" "PARSING_DRAIN_ANSWER_SECONDS" "answer" -}}
+{{- $drainSet := dict "delay" (toString $drain.delaySeconds) "inflight" (toString $drain.inflightSeconds) "answer" (toString $drain.answerSeconds) -}}
+{{- $overridden := list -}}
+{{- $unread := false -}}
+{{- $unreadNames := list -}}
+{{- range .Values.parsing.extraEnv -}}
+{{- $v := toString .value -}}
+{{- if and (hasKey $names .name) (not (and (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) -}}
+{{- $_ := set $drainSet (get $names .name) $v -}}
+{{- $overridden = append $overridden .name -}}
+{{- if not (hasKey . "value") -}}{{- $unread = true -}}{{- $unreadNames = append $unreadNames .name -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $key, $v := $drainSet -}}{{- if eq $v "<nil>" -}}{{- $_ := set $drainSet $key "" -}}{{- end -}}{{- end -}}
+{{- $probe := (.Values.parsing.healthCheck | default dict).readinessProbe | default dict -}}
+{{- /* A probe that hangs fails only at its timeout, so failures are max(period, timeout) apart. */ -}}
+{{- $spacing := max (int ($probe.periodSeconds | default 10)) (int ($probe.timeoutSeconds | default 1)) -}}
+{{- $window := add (mul $spacing (int ($probe.failureThreshold | default 3))) 10 -}}
+{{- /* The in-flight bound the stop sequence needs: the one set, and never less than the answer window + 10 s or 15 s
+(templates/parsing.yaml refuses a bound below either). */ -}}
+{{- $inflightNeeded := 15 -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.inflight -}}
+{{- $inflightNeeded = max $inflightNeeded (int $drainSet.inflight) -}}
+{{- end -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.answer -}}
+{{- $inflightNeeded = max $inflightNeeded (add (int $drainSet.answer) 10) -}}
+{{- end -}}
+{{- $grace := int .Values.parsing.terminationGracePeriodSeconds -}}
+{{- $room := sub (sub $grace 30) $inflightNeeded -}}
+{{- /* Never below the earlier default (10 s, shortened to grace - 45), so a release that rendered before still renders. */ -}}
+{{- $earlier := max 0 (min 10 (sub $grace 45)) -}}
+{{- $_ := set $drainSet "overridden" $overridden -}}
+{{- $_ := set $drainSet "window" $window -}}
+{{- $_ := set $drainSet "unread" $unread -}}
+{{- $_ := set $drainSet "default" (ternary $earlier (max $earlier (min $window $room)) $unread) -}}
+{{- $_ := set $drainSet "unreadNames" $unreadNames -}}
+{{- /* The fix removes the extraEnv entries, so the answer window that remains may be parsing.drain's rather than the one in
+effect: the figure covers both. */ -}}
+{{- $answerBound := 15 -}}
+{{- range list $drainSet.answer (toString $drain.answerSeconds) -}}
+{{- if regexMatch "^[0-9]+$" . -}}{{- $answerBound = max $answerBound (add (int .) 10) -}}{{- end -}}
+{{- end -}}
+{{- $_ := set $drainSet "graceForWindow" (add (add $window 30) $answerBound) -}}
+{{- $drainSet | toJson -}}
+{{- end -}}
+
+{{/*
+The path the parsing pod's liveness probe asks. An explicit parsing.healthCheck.livenessProbe.path always wins. Otherwise
+the shallow /health/live, when the image can answer it (capability live-probes), and the deep /health when it cannot:
+a chart upgraded ahead of its image would otherwise probe a route the image lacks, get a 404 and restart the pod in a loop.
+*/}}
+{{- define "pipeshub-ai.parsingLivenessPath" -}}
+{{- $explicit := .Values.parsing.healthCheck.livenessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
+/health/live
+{{- else -}}
+/health
+{{- end -}}
+{{- end -}}
+
+{{/*
+The app's liveness probe path. An explicit healthCheck.livenessProbe.path wins. Otherwise the shallow
+/api/v1/health/live, but only for an image whose label lists live-probes (image.capabilities): an older image has no
+such route and would answer 404 until the pod restarts. The deep /api/v1/health also probes the connectors service
+(up to 4.5 s), so under load it can miss the probe's timeout and restart a healthy pod. Readiness follows
+pipeshub-ai.appReadinessPath; the startup probe stays deep.
+*/}}
+{{- define "pipeshub-ai.appLivenessPath" -}}
+{{- $explicit := .Values.healthCheck.livenessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
+/api/v1/health/live
+{{- else -}}
+/api/v1/health
+{{- end -}}
+{{- end -}}
+
+{{/*
+The app's readiness probe path. An explicit healthCheck.readinessProbe.path wins. Otherwise /api/v1/health/ready, but
+only for an image whose label lists ready-probes (image.capabilities): it answers 503 until this pod's own query,
+connectors and indexing services (and the Knowledge Hub read service when it runs) have each answered once, so the
+Service sends no traffic to a pod whose Python services are still starting. An older image has no such route and would
+never turn ready, so it keeps the deep /api/v1/health, which answers once Node does.
+*/}}
+{{- define "pipeshub-ai.appReadinessPath" -}}
+{{- $explicit := .Values.healthCheck.readinessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "ready-probes")) "true" -}}
+/api/v1/health/ready
+{{- else -}}
+/api/v1/health
+{{- end -}}
+{{- end -}}
+
+{{/* The agent harness switch, off for an image without it (the upstream chart had no harness). */}}
+{{- define "pipeshub-ai.agentHarnessEnabled" -}}
+{{- and .Values.agentHarness.enabled (eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "agent-harness")) "true") -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.hardened" -}}
+{{- $raw := .Values.hardened | default false | toString | trim | lower -}}
+{{- ternary "true" "false" (has $raw (list "1" "true" "yes" "on")) -}}
+{{- end -}}
+
+{{/*
+A per-item switch that follows `hardened` while the operator leaves it unset (null or ""); an explicit value wins.
+Called with (dict "value" <the item's value> "root" $). "true" or "" (for `if`).
+*/}}
+{{- define "pipeshub-ai.followsHardened" -}}
+{{- $value := .value -}}
+{{- if or (kindIs "invalid" $value) (eq (toString $value) "") -}}
+{{- if eq (include "pipeshub-ai.hardened" .root) "true" }}true{{ end -}}
+{{- else if has ($value | toString | trim | lower) (list "1" "true" "yes" "on") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+An IPv6 address (no brackets, no zone) as eight four-digit lowercase hex groups joined by ":", or "" when it is not one
+(a group of more than four digits, two "::", too many or too few groups, a bad dotted IPv4 tail). The checks on IPv6
+addresses below read this form, so an address the API or the service would drop is refused at render.
+*/}}
+{{- define "pipeshub-ai.ipv6Expand" -}}
+{{- $a := lower (toString .) -}}
+{{- $ok := and (regexMatch "^[0-9a-f:.]+$" $a) (contains ":" $a) (not (contains ":::" $a)) (le (len (regexSplit "::" $a -1)) 2) -}}
+{{- $tail := list -}}
+{{- if and $ok (contains "." $a) -}}
+{{- $v4 := regexFind "[^:]*$" $a -}}
+{{- if regexMatch "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$" $v4 -}}
+{{- $o := splitList "." $v4 -}}
+{{- range $o -}}{{- if gt (atoi .) 255 -}}{{- $ok = false -}}{{- end -}}{{- end -}}
+{{- $tail = list (printf "%02x%02x" (atoi (index $o 0)) (atoi (index $o 1))) (printf "%02x%02x" (atoi (index $o 2)) (atoi (index $o 3))) -}}
+{{- $a = trimSuffix $v4 $a -}}
+{{- if not (hasSuffix "::" $a) -}}{{- $a = trimSuffix ":" $a -}}{{- end -}}
+{{- else -}}
+{{- $ok = false -}}
+{{- end -}}
+{{- end -}}
+{{- if $ok -}}
+{{- $halves := regexSplit "::" $a -1 -}}
+{{- $left := list -}}
+{{- $right := list -}}
+{{- if index $halves 0 -}}{{- $left = splitList ":" (index $halves 0) -}}{{- end -}}
+{{- if and (eq (len $halves) 2) (index $halves 1) -}}{{- $right = splitList ":" (index $halves 1) -}}{{- end -}}
+{{- $right = concat $right $tail -}}
+{{- range concat $left $right -}}{{- if not (regexMatch "^[0-9a-f]{1,4}$" .) -}}{{- $ok = false -}}{{- end -}}{{- end -}}
+{{- $n := add (len $left) (len $right) -}}
+{{- $zeros := list -}}
+{{- if eq (len $halves) 2 -}}
+{{- if gt $n 7 -}}{{- $ok = false -}}{{- else -}}{{- range until (int (sub 8 $n)) -}}{{- $zeros = append $zeros "0" -}}{{- end -}}{{- end -}}
+{{- else if ne $n 8 -}}
+{{- $ok = false -}}
+{{- end -}}
+{{- if $ok -}}
+{{- $out := list -}}
+{{- range concat $left $zeros $right -}}{{- $out = append $out (trunc -4 (printf "0000%s" .)) -}}{{- end -}}
+{{- join ":" $out -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+A CIDR as its address bits and prefix ("0101.../16"), IPv4 or IPv6; "" when it is not one. A bare address is a /32 or
+/128. Two CIDRs of one family overlap when their bits agree over the shorter prefix.
+*/}}
+{{- define "pipeshub-ai.cidrBits" -}}
+{{- $parts := splitList "/" (trim (toString .)) -}}
+{{- $addr := first $parts -}}
+{{- $bits := "" -}}
+{{- $max := 0 -}}
+{{- if regexMatch "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" $addr -}}
+{{- range (splitList "." $addr) -}}
+{{- $bits = printf "%s%08b" $bits (atoi .) -}}
+{{- end -}}
+{{- $max = 32 -}}
+{{- else -}}
+{{- $hex := replace ":" "" (include "pipeshub-ai.ipv6Expand" $addr) -}}
+{{- if eq (len $hex) 32 -}}
+{{- $nibble := dict "0" "0000" "1" "0001" "2" "0010" "3" "0011" "4" "0100" "5" "0101" "6" "0110" "7" "0111" "8" "1000" "9" "1001" "a" "1010" "b" "1011" "c" "1100" "d" "1101" "e" "1110" "f" "1111" -}}
+{{- range (splitList "" $hex) -}}
+{{- $bits = printf "%s%s" $bits (get $nibble .) -}}
+{{- end -}}
+{{- $max = 128 -}}
+{{- end -}}
+{{- end -}}
+{{- if and $bits (eq (len $bits) $max) -}}
+{{- $prefix := $max -}}
+{{- if eq (len $parts) 2 -}}
+{{- $prefix = -1 -}}
+{{- if regexMatch "^[0-9]{1,3}$" (last $parts) -}}
+{{- $prefix = atoi (last $parts) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (ge $prefix 0) (le $prefix $max) (le (len $parts) 2) -}}
+{{- printf "%s/%d" $bits $prefix -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a NetworkPolicy peer without an ipBlock selects every pod its selectors can reach: each selector it sets has no
+matchLabels entries and no matchExpressions ({} or {matchLabels: {}} match everything), and a peer that sets none is the
+same. A peer that names a label in either selector does not.
+*/}}
+{{- define "pipeshub-ai.peerSelectsAll" -}}
+{{- $all := true -}}
+{{- range $key := list "podSelector" "namespaceSelector" -}}
+{{- if hasKey $ $key -}}
+{{- $sel := get $ $key -}}
+{{- if and (kindIs "map" $sel) (or (not (empty (get $sel "matchLabels"))) (not (empty (get $sel "matchExpressions")))) -}}
+{{- $all = false -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $all -}}
+{{- end -}}
+
+{{/*
+The first networkPolicy.ingress rule (as "networkPolicy.ingress[N]") that admits addresses of the trusted pod network on
+the app's port 3001, other than through a selector that names them. A trusted pod network is narrowed to the parsing pods
+only by the app's network policy, and such a rule would open it to every address in the range. The rule reaches 3001 when
+it lists no ports, or a TCP port entry (an omitted protocol is TCP) with no port, 3001, a range over it (endPort) or a name
+other than the app's other ports (a named port matches the selected pod's port of that name: `backend` is 3001, and a name
+the chart does not declare may be a sidecar's); a UDP or SCTP entry does not reach the app's TCP port.
+It admits the range when it has no `from`, or a peer with only empty selectors, or an ipBlock that overlaps a trusted CIDR
+(its `except` is not read) or cannot be read. networkPolicy.ingressControllers peers, which the app policy admits on 3001,
+are read the same way. Empty when there is none.
+*/}}
+{{- define "pipeshub-ai.openAppIngressRule" -}}
+{{- $trusted := list -}}
+{{- range (splitList "," (include "pipeshub-ai.internalRoutesTrustedCidrs" .)) -}}
+{{- with include "pipeshub-ai.cidrBits" . -}}
+{{- $trusted = append $trusted . -}}
+{{- end -}}
+{{- end -}}
+{{- /* The app container's other port names (deployment.yaml), which name ports other than 3001. */ -}}
+{{- $otherNames := list "main" "connector" "query" "indexing" -}}
+{{- if or (not .Values.metrics.enabled) (ne (int .Values.metrics.port) 3001) -}}
+{{- $otherNames = append $otherNames "metrics" -}}
+{{- end -}}
+{{- if or (not .Values.metrics.enabled) (ne (int .Values.metrics.node.port) 3001) -}}
+{{- $otherNames = append $otherNames "node-metrics" -}}
+{{- end -}}
+{{- $found := "" -}}
+{{- range $i, $rule := (.Values.networkPolicy.ingress | default list) -}}
+{{- if and (not $found) (kindIs "map" $rule) -}}
+{{- $onPort := not $rule.ports -}}
+{{- range ($rule.ports | default list) -}}
+{{- if and (kindIs "map" .) .protocol (ne (upper (toString .protocol)) "TCP") -}}
+{{- /* UDP or SCTP: the app serves TCP on 3001 (an omitted protocol is TCP) */ -}}
+{{- else if or (not (kindIs "map" .)) (not .port) -}}
+{{- $onPort = true -}}
+{{- else if not (regexMatch "^[0-9]+$" (toString .port)) -}}
+{{- if not (has (toString .port) $otherNames) -}}
+{{- $onPort = true -}}
+{{- end -}}
+{{- else if eq (int .port) 3001 -}}
+{{- $onPort = true -}}
+{{- else if and .endPort (le (int .port) 3001) (ge (int .endPort) 3001) -}}
+{{- $onPort = true -}}
+{{- end -}}
+{{- end -}}
+{{- $open := not $rule.from -}}
+{{- range ($rule.from | default list) -}}
+{{- if not (kindIs "map" .) -}}
+{{- $open = true -}}
+{{- else if .ipBlock -}}
+{{- $block := include "pipeshub-ai.cidrBits" (toString (dig "cidr" "" .ipBlock)) -}}
+{{- if not $block -}}
+{{- $open = true -}}
+{{- else -}}
+{{- $b := splitList "/" $block -}}
+{{- range $trusted -}}
+{{- $t := splitList "/" . -}}
+{{- if eq (len (first $t)) (len (first $b)) -}}
+{{- $m := min (atoi (last $t)) (atoi (last $b)) -}}
+{{- if eq (substr 0 (int $m) (first $t)) (substr 0 (int $m) (first $b)) -}}
+{{- $open = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- else if eq (include "pipeshub-ai.peerSelectsAll" .) "true" -}}
+{{- $open = true -}}
+{{- end -}}
+{{- end -}}
+{{- if and $onPort $open -}}
+{{- $found = printf "networkPolicy.ingress[%d]" $i -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* networkPolicy.ingressControllers render as peers on 3001 and 8088: read them as sources the same way. */ -}}
+{{- range $i, $peer := (.Values.networkPolicy.ingressControllers | default list) -}}
+{{- if not $found -}}
+{{- if not (kindIs "map" $peer) -}}
+{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- else if $peer.ipBlock -}}
+{{- $block := include "pipeshub-ai.cidrBits" (toString (dig "cidr" "" $peer.ipBlock)) -}}
+{{- if not $block -}}
+{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- else -}}
+{{- $b := splitList "/" $block -}}
+{{- range $trusted -}}
+{{- $t := splitList "/" . -}}
+{{- if eq (len (first $t)) (len (first $b)) -}}
+{{- $m := min (atoi (last $t)) (atoi (last $b)) -}}
+{{- if eq (substr 0 (int $m) (first $t)) (substr 0 (int $m) (first $b)) -}}
+{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- else if eq (include "pipeshub-ai.peerSelectsAll" $peer) "true" -}}
+{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $found -}}
+{{- end -}}
+
+{{/*
+config.internalRoutesTrustedCidrs for the Node guard (INTERNAL_ROUTES_TRUSTED_CIDRS), plus parsing.podCidrs with
+parsing.enabled (the pod network the parsing pods call from; a preset can carry it without widening an install that runs
+no parsing pods). Each entry is checked by the rule the guard applies (parseTrustedCidrs): an address and a prefix length
+of 1 or more, wholly inside 10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7. The guard drops an entry that is not, so a
+value refused here would otherwise render, and its calls would be refused at runtime. An IPv4-mapped entry
+(::ffff:10.244.0.0/112) is rendered as the IPv4 range the guard stores (10.244.0.0/16). (Stricter than the guard in one
+way: no leading zeros.) An entry listed twice is rendered once.
+*/}}
+{{- define "pipeshub-ai.internalRoutesTrustedCidrs" -}}
+{{- $out := list -}}
+{{- $sources := list (list "config.internalRoutesTrustedCidrs" (.Values.config.internalRoutesTrustedCidrs | default "" | toString)) -}}
+{{- if .Values.parsing.enabled -}}
+{{- $sources = append $sources (list "parsing.podCidrs" (.Values.parsing.podCidrs | default "" | toString)) -}}
+{{- end -}}
+{{- range $sources -}}
+{{- $key := index . 0 -}}
+{{- range (splitList "," (index . 1)) -}}
+{{- $c := trim . -}}
+{{- if $c -}}
+{{- $parts := splitList "/" $c -}}
+{{- $ok := false -}}
+{{- if and (eq (len $parts) 2) (regexMatch "^[0-9]{1,3}$" (last $parts)) -}}
+{{- $addr := first $parts -}}
+{{- $bits := atoi (last $parts) -}}
+{{- /* An IPv4-mapped entry (::ffff:10.244.0.0/112) is the IPv4 range the Node guard reads: validate and keep that. */ -}}
+{{- $x6 := include "pipeshub-ai.ipv6Expand" $addr -}}
+{{- if and $x6 (hasPrefix "0000:0000:0000:0000:0000:ffff:" $x6) (ge $bits 96) (le $bits 128) -}}
+{{- $g := splitList ":" $x6 -}}
+{{- $digits := "0123456789abcdef" -}}
+{{- $v4 := list -}}
+{{- range (list (index $g 6) (index $g 7)) -}}
+{{- $hex := . -}}
+{{- $v4 = append $v4 (add (mul 16 (len (first (splitList (substr 0 1 $hex) $digits)))) (len (first (splitList (substr 1 2 $hex) $digits)))) -}}
+{{- $v4 = append $v4 (add (mul 16 (len (first (splitList (substr 2 3 $hex) $digits)))) (len (first (splitList (substr 3 4 $hex) $digits)))) -}}
+{{- end -}}
+{{- $addr = join "." $v4 -}}
+{{- $bits = sub $bits 96 -}}
+{{- $c = printf "%s/%d" $addr $bits -}}
+{{- end -}}
+{{- if regexMatch "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$" $addr -}}
+{{- $o := splitList "." $addr -}}
+{{- $o1 := atoi (index $o 0) -}}
+{{- $o2 := atoi (index $o 1) -}}
+{{- $o3 := atoi (index $o 2) -}}
+{{- $o4 := atoi (index $o 3) -}}
+{{- if and (le $o1 255) (le $o2 255) (le $o3 255) (le $o4 255) (le $bits 32) -}}
+{{- if or (and (eq $o1 10) (ge $bits 8)) (and (eq $o1 172) (ge $o2 16) (le $o2 31) (ge $bits 12)) (and (eq $o1 192) (eq $o2 168) (ge $bits 16)) (and (eq $o1 100) (ge $o2 64) (le $o2 127) (ge $bits 10)) -}}
+{{- $ok = true -}}
+{{- end -}}
+{{- end -}}
+{{- else if and (regexMatch "^f[cd]" (include "pipeshub-ai.ipv6Expand" $addr)) (ge $bits 7) (le $bits 128) -}}
+{{- $ok = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $ok -}}
+{{- fail (printf "%s entry %q is not accepted: it must be an address and a prefix length of 1 or more, wholly inside private address space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7), such as 10.244.0.0/16. The Node guard would ignore it." $key $c) -}}
+{{- end -}}
+{{- if not (has $c $out) -}}
+{{- $out = append $out $c -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $out -}}
+{{- end -}}
+
+{{/*
+config.internalRoutesTrustedPaths for the Node guard (INTERNAL_ROUTES_TRUSTED_PATHS), by the guard's rule (parseTrustedPaths):
+each entry starts with "/", has an /internal/ segment (or ends in /internal), and has no "..", "%", backslash or "//". An
+entry ending in "/" is a prefix, any other is that exact path. The guard drops an entry that is not, and a list left
+empty trusts no path, so a value refused here would render and then be refused at runtime.
+Empty: the paid-result prefix when parsing.enabled (the one family the parsing pods call), else "" and the variable is
+not rendered, so a trusted-CIDR peer keeps every internal route as before (the guard warns about that at start).
+*/}}
+{{- define "pipeshub-ai.internalRoutesTrustedPaths" -}}
+{{- $out := list -}}
+{{- $raw := .Values.config.internalRoutesTrustedPaths | default "" | toString | trim -}}
+{{- if and (not $raw) .Values.parsing.enabled -}}
+{{- $raw = "/api/v1/document/internal/paid-results/" -}}
+{{- end -}}
+{{- range (splitList "," $raw) -}}
+{{- $p := trim . -}}
+{{- if $p -}}
+{{- if not (and (hasPrefix "/" $p) (regexMatch "(?i)/internal(/|$)" $p) (not (regexMatch "(\\.\\.|%|\\\\|//)" $p))) -}}
+{{- fail (printf "config.internalRoutesTrustedPaths entry %q is not accepted: it must start with \"/\", contain an /internal/ segment, and contain none of \"..\", \"%%\", a backslash or \"//\" (end it with \"/\" for a prefix). The Node guard would ignore it." $p) -}}
+{{- end -}}
+{{- $out = append $out $p -}}
+{{- end -}}
+{{- end -}}
+{{- if and $raw (not $out) -}}
+{{- fail (printf "config.internalRoutesTrustedPaths is %q, which lists no path: the Node guard reads a set but empty list as \"trust no path\" and an unset one as \"every internal route\", so the chart refuses to pick either. Leave it empty for the default, or list the paths." (.Values.config.internalRoutesTrustedPaths | toString)) -}}
+{{- end -}}
+{{- join "," $out -}}
+{{- end -}}
+
+{{/*
+parsing.nodeEndpoint, or the application Service when empty. A custom value is checked by the rule the Python service applies
+(PIPESHUB_NODE_ENDPOINT): an http(s) origin, no user information, query, fragment, path or whitespace; a host that is a name
+or a canonical dotted IPv4 / bracketed IPv6 (no decimal, hex or octal IP forms) that is not link-local, unspecified or
+multicast. The service ignores a value it refuses and the pod would fall back to localhost, so the render refuses it first.
+*/}}
+{{- define "pipeshub-ai.parsingNodeEndpoint" -}}
+{{- $v := (.Values.parsing.nodeEndpoint | default "" | toString | trim) -}}
+{{- if not $v -}}
+{{- printf "http://%s:3001" (include "pipeshub-ai.fullname" .) -}}
+{{- else -}}
+{{- $bad := "" -}}
+{{- if not (regexMatch "(?i)^https?://[^/?#@\\s]+/?$" $v) -}}{{- $bad = "it must be an http(s) origin without user information, path, query, fragment or whitespace" -}}{{- end -}}
+{{- if not $bad -}}
+{{- $auth := regexReplaceAll "(?i)^https?://|/$" $v "" -}}
+{{- $host := regexReplaceAll ":[0-9]*$" $auth "" -}}
+{{- if hasSuffix ":" $auth -}}{{- $bad = "its port is empty" -}}
+{{- else if regexMatch ":[0-9]+$" $auth -}}{{- if gt (atoi (regexFind "[0-9]+$" $auth)) 65535 -}}{{- $bad = "its port is out of range" -}}{{- end -}}
+{{- end -}}
+{{- if and (not $bad) (hasPrefix "[" $host) -}}
+{{- $v6 := include "pipeshub-ai.ipv6Expand" (trimAll "[]" $host) -}}
+{{- if or (not (regexMatch "^\\[[0-9a-fA-F:.]+\\]$" $host)) (not $v6) -}}{{- $bad = "its IPv6 host is malformed" -}}
+{{- else if or (regexMatch "^(fe[89ab]|ff)" $v6) (eq $v6 "0000:0000:0000:0000:0000:0000:0000:0000") (hasPrefix "0000:0000:0000:0000:0000:ffff:" $v6) (eq $v6 "fd00:0ec2:0000:0000:0000:0000:0000:0254") -}}{{- $bad = "its host is a link-local, unspecified, multicast, mapped or metadata address" -}}{{- end -}}
+{{- else if not $bad -}}
+{{- if or (not (regexMatch "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$" $host)) (gt (len $host) 253) -}}{{- $bad = "its host is not a valid name or address" -}}
+{{- else if regexMatch "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$" $host -}}
+{{- $o := splitList "." $host -}}
+{{- if or (gt (atoi (index $o 0)) 255) (gt (atoi (index $o 1)) 255) (gt (atoi (index $o 2)) 255) (gt (atoi (index $o 3)) 255) -}}{{- $bad = "its IPv4 host has an octet above 255" -}}
+{{- else if or (and (eq (atoi (index $o 0)) 169) (eq (atoi (index $o 1)) 254)) (eq (atoi (index $o 0)) 0) (and (ge (atoi (index $o 0)) 224) (le (atoi (index $o 0)) 239)) -}}{{- $bad = "its host is a link-local, unspecified or multicast address" -}}{{- end -}}
+{{- else if regexMatch "(^|\\.)(0[xX][0-9A-Fa-f]*|[0-9]+)\\.?$" $host -}}{{- $bad = "its host is a non-canonical IP address form" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* The reason only: a pasted URL may carry credentials, and helm prints the error. */ -}}
+{{- if $bad -}}{{- fail (printf "parsing.nodeEndpoint is not accepted: %s" $bad) -}}{{- end -}}
+{{- trimSuffix "/" $v -}}
+{{- end -}}
+{{- end -}}
+
+{{/* networkPolicy.enabled, following `hardened` when unset (upstream's chart rendered none). */}}
+{{- define "pipeshub-ai.networkPolicyEnabled" -}}
+{{- include "pipeshub-ai.followsHardened" (dict "value" .Values.networkPolicy.enabled "root" .) -}}
+{{- end -}}
+
+{{/* Kafka's SCRAM login (SEC-D-06), following `hardened` when kafka.auth.enabled is unset (upstream's was PLAINTEXT). */}}
+{{- define "pipeshub-ai.kafkaAuthEnabled" -}}
+{{- include "pipeshub-ai.followsHardened" (dict "value" .Values.kafka.auth.enabled "root" .) -}}
+{{- end -}}
+
+{{/*
+MongoDB's pods as the mongodb user from the start (SEC-D-10), following `hardened` when mongodb.builtin.nonRoot is
+unset. Off: upstream's pods, whose entrypoint starts as root and drops to mongodb itself.
+*/}}
+{{- define "pipeshub-ai.mongodbNonRoot" -}}
+{{- include "pipeshub-ai.followsHardened" (dict "value" .Values.mongodb.builtin.nonRoot "root" .) -}}
+{{- end -}}
+
+{{/*
+The app's (and the sandbox broker's) container securityContext: .Values.securityContext, whose
+readOnlyRootFilesystem follows `hardened` while it is unset (upstream's chart had a writable root).
+*/}}
+{{- define "pipeshub-ai.appSecurityContext" -}}
+{{- $ctx := deepCopy .Values.securityContext -}}
+{{- if or (not (hasKey $ctx "readOnlyRootFilesystem")) (kindIs "invalid" $ctx.readOnlyRootFilesystem) (eq (toString $ctx.readOnlyRootFilesystem) "") -}}
+{{- $_ := set $ctx "readOnlyRootFilesystem" (eq (include "pipeshub-ai.hardened" .) "true") -}}
+{{- end -}}
+{{- toYaml $ctx -}}
+{{- end -}}
+
+{{/*
+Qdrant's pod and container securityContext. A non-empty value is the operator's and wins. Unset, hardened runs the
+-unprivileged image as uid 1000 (SEC-D-10); compatibility runs it as root, as upstream's root-running image did, so a
+volume that image wrote stays writable.
+*/}}
+{{- define "pipeshub-ai.qdrantPodSecurityContext" -}}
+{{- if .Values.qdrant.podSecurityContext -}}
+{{- toYaml .Values.qdrant.podSecurityContext -}}
+{{- else if eq (include "pipeshub-ai.hardened" .) "true" -}}
+runAsNonRoot: true
+runAsUser: 1000
+runAsGroup: 1000
+fsGroup: 1000
+fsGroupChangePolicy: OnRootMismatch
+seccompProfile:
+  type: RuntimeDefault
+{{- else -}}
+runAsUser: 0
+runAsGroup: 0
+fsGroup: 1000
+fsGroupChangePolicy: OnRootMismatch
+{{- end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.qdrantSecurityContext" -}}
+{{- if .Values.qdrant.securityContext -}}
+{{- toYaml .Values.qdrant.securityContext -}}
+{{- else if eq (include "pipeshub-ai.hardened" .) "true" -}}
+allowPrivilegeEscalation: false
+runAsNonRoot: true
+capabilities:
+  drop:
+    - ALL
+{{- else -}}
+{}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The Qdrant container's securityContext: the one above, plus the Localhost seccomp profile of qdrant.ioUring
+when one is named and the operator's securityContext names no profile of its own. Only the Qdrant container
+gets it; the init container and every other pod keep the runtime's profile.
+*/}}
+{{- define "pipeshub-ai.qdrantContainerSecurityContext" -}}
+{{- $sc := include "pipeshub-ai.qdrantSecurityContext" . | fromYaml | default dict -}}
+{{- with ((.Values.qdrant).ioUring).localhostProfile -}}
+{{- if not (hasKey $sc "seccompProfile") -}}
+{{- $_ := set $sc "seccompProfile" (dict "type" "Localhost" "localhostProfile" (toString .)) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $sc -}}
+{{- end -}}
+
+{{/*
+The Qdrant release ("1.20.2") an image reference or tag names, or "" when it names none
+(a digest-only reference, a mirror's own tag). Usage: include "pipeshub-ai.qdrantRelease" ":v1.20.2-unprivileged"
+*/}}
+{{- define "pipeshub-ai.qdrantRelease" -}}
+{{- regexFind ":v?[0-9]+\\.[0-9]+\\.[0-9]+" (toString .) | trimPrefix ":" | trimPrefix "v" -}}
+{{- end -}}
+
+{{/*
+The latest patch of each Qdrant minor the storage passes through, as published "-unprivileged" images. The
+README's "Upgrading Qdrant" loop lists the same images.
+*/}}
+{{- define "pipeshub-ai.qdrantSteps" -}}
+"1.16": "v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a11d8c512e1c40eebbd5e2bc92"
+"1.17": "v1.17.1-unprivileged@sha256:9ccb41c57d4297b082bfadeeb985359234c0497e6456a11b824a63a0e7a9cf65"
+"1.18": "v1.18.3-unprivileged@sha256:affb67e1d6f2f93d7d20b90d238a7d4b974d36351c162e73bda794e4b2e03483"
+"1.19": "v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b"
+"1.20": "v1.20.2-unprivileged@sha256:f60765106f26981dabc593d88fe4d0c8138893442c7c59d62257390891b65277"
+{{- end -}}
+
+{{/*
+Fails the render when the Qdrant release the StatefulSet runs now (.running, an image reference) cannot
+open its storage with the release this render asks for (.target, an image tag): an older minor, or more than
+one minor newer. Either one being unreadable passes; the init container still checks each volume.
+*/}}
+{{- define "pipeshub-ai.qdrantStepCheck" -}}
+{{- $running := include "pipeshub-ai.qdrantRelease" .running -}}
+{{- $target := include "pipeshub-ai.qdrantRelease" (printf ":%s" (toString .target)) -}}
+{{- if and $running $target -}}
+{{- $r := splitList "." $running -}}
+{{- $t := splitList "." $target -}}
+{{- $readme := "Qdrant migrates its storage one minor release at a time and cannot downgrade it: deployment/helm/pipeshub-ai/README.md, \"Upgrading Qdrant\"." -}}
+{{- if ne (index $r 0) (index $t 0) -}}
+{{- fail (printf "qdrant.image.tag: this release runs Qdrant %s and the upgrade asks for Qdrant %s, a different major release. Follow Qdrant's upgrade notes for it. %s" $running $target $readme) -}}
+{{- end -}}
+{{- $rm := atoi (index $r 1) -}}
+{{- $tm := atoi (index $t 1) -}}
+{{- if lt $tm $rm -}}
+{{- fail (printf "qdrant.image.tag: this release runs Qdrant %s and the upgrade asks for Qdrant %s, an older minor release; its storage cannot be opened by it. Keep qdrant.image at %s or newer. %s" $running $target $running $readme) -}}
+{{- end -}}
+{{- if gt (sub $tm $rm) 1 -}}
+{{- $next := printf "%s.%d" (index $r 0) (add $rm 1) -}}
+{{- $step := get (include "pipeshub-ai.qdrantSteps" . | fromYaml) $next | default "" | toString -}}
+{{- $how := printf "Upgrade to the latest Qdrant %s first" $next -}}
+{{- if $step -}}
+{{- $how = printf "Upgrade to Qdrant %s first, with your usual flags plus --set qdrant.image.tag=%s --set qdrant.image.digest=%s, and wait for statefulset rollout" $next (first (splitList "@" $step)) (last (splitList "@" $step)) -}}
+{{- end -}}
+{{- fail (printf "qdrant.image.tag: this release runs Qdrant %s and the upgrade asks for Qdrant %s, more than one minor release newer. %s. %s Nothing was changed." $running $target $how $readme) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+On an upgrade, the step check against the image the release's Qdrant StatefulSet runs now. lookup reads nothing
+under `helm template`, a client-side dry run or a GitOps controller, so those renders pass.
+*/}}
+{{- define "pipeshub-ai.qdrantUpgradeCheck" -}}
+{{- if and .Release.IsUpgrade (((.Values.qdrant).storageGuard).checkRunningImage | toString | ne "false") -}}
+{{- $sts := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-qdrant" (include "pipeshub-ai.fullname" .)) -}}
+{{- include "pipeshub-ai.qdrantStatefulSetCheck" (dict "statefulSet" $sts "target" .Values.qdrant.image.tag) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The step check for the qdrant container of .statefulSet (a StatefulSet object, or empty). */}}
+{{- define "pipeshub-ai.qdrantStatefulSetCheck" -}}
+{{- $target := .target -}}
+{{- range (dig "spec" "template" "spec" "containers" list (.statefulSet | default dict)) -}}
+{{- if eq (toString .name) "qdrant" -}}
+{{- include "pipeshub-ai.qdrantStepCheck" (dict "running" .image "target" $target) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The environment every application-image container of this release shares (the
+main app pod and the parsing pod): ports, stores, queues, secrets. Lines carry
+their final indentation (12 spaces), so include it directly after `env:` on the same line. The caller
+adds what is specific to its role after it (the main pod: Node and the agent harness).
+*/}}
+{{- define "pipeshub-ai.appEnv" }}
+            # Core environment settings
+            - name: PORT
+              value: {{ .Values.config.backendPort | quote }}
+            # Most app pods this release may run; the app refuses local blob
+            # storage above one (each pod would keep its own files).
+            - name: PIPESHUB_APP_MAX_REPLICAS
+              value: {{ include "pipeshub-ai.maxReplicas" . | quote }}
+            - name: NODEJS_PORT
+              value: {{ .Values.config.backendPort | quote }}
+            - name: NODE_ENV
+              value: {{ .Values.config.nodeEnv | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.config.logLevel | quote }}
+            - name: LOG_FORMAT
+              value: {{ .Values.config.logFormat | default "text" | quote }}
+            - name: HIDE_SECRET_CONFIG
+              value: {{ .Values.config.hideSecretConfig | quote }}
+{{- if ne (toString .Values.telemetry.collection.enabled) "" }}
+            - name: TELEMETRY_COLLECTION_FLAG
+              value: {{ .Values.telemetry.collection.enabled | quote }}
+{{- end }}
+            {{- if ne (toString .Values.config.maxConcurrentParsing) "" }}
+            - name: MAX_CONCURRENT_PARSING
+              value: {{ .Values.config.maxConcurrentParsing | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.maxConcurrentIndexing) "" }}
+            - name: MAX_CONCURRENT_INDEXING
+              value: {{ .Values.config.maxConcurrentIndexing | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.maxPendingIndexingTasks) "" }}
+            - name: MAX_PENDING_INDEXING_TASKS
+              value: {{ .Values.config.maxPendingIndexingTasks | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.queryUvicornWorkers) "" }}
+            - name: QUERY_UVICORN_WORKERS
+              value: {{ .Values.config.queryUvicornWorkers | quote }}
+            {{- end }}
+            {{- if ne (toString ((.Values.khRead).workers)) "" }}
+            - name: KH_READ_WORKERS
+              value: {{ .Values.khRead.workers | quote }}
+            {{- end }}
+            - name: CONNECTOR_SYNC_STALE_AFTER_SEC
+              value: {{ .Values.config.connectorSyncStaleAfterSec | quote }}
+            - name: PIPESHUB_AGENT_TRANSPORT
+              value: {{ .Values.config.agentTransport | quote }}
+            - name: PIPESHUB_ACCESSIBLE_RECORDS_CACHE
+              value: {{ .Values.config.accessibleRecordsCache | quote }}
+            - name: PIPESHUB_ACCESSIBLE_RECORDS_CACHE_TTL
+              value: {{ .Values.config.accessibleRecordsCacheTtl | quote }}
+            - name: PIPESHUB_SIGNED_URL_CACHE_SECONDS
+              value: {{ .Values.config.signedUrlCacheSeconds | quote }}
+            # The security profile (ADR-OPS-07): the services' hardened defaults, or a release's without them.
+            - name: PIPESHUB_HARDENED
+              value: {{ include "pipeshub-ai.hardened" . | quote }}
+            - name: PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS
+              value: {{ .Values.config.agentMaxTurnOutputChars | quote }}
+            {{- /* Only when set: an explicit empty value would mask the same variable from extraEnvFrom. */}}
+            {{- if .Values.config.agentMaxTurns }}
+            - name: PIPESHUB_AGENT_MAX_TURNS
+              value: {{ .Values.config.agentMaxTurns | quote }}
+            {{- end }}
+            {{- if .Values.config.agentMaxTurnsDeepResearch }}
+            - name: PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH
+              value: {{ .Values.config.agentMaxTurnsDeepResearch | quote }}
+            {{- end }}
+            - name: HIGH_ACCURACY_MODE
+              value: {{ .Values.config.highAccuracyMode | quote }}
+            - name: DISTRIBUTED_INDEXING_CONCURRENCY
+              value: {{ .Values.config.distributedIndexingConcurrency | quote }}
+            - name: MCP_ALLOW_CUSTOM_STDIO
+              value: {{ .Values.config.mcpAllowCustomStdio | toString | lower | quote }}
+            {{- /* Only when set: an unset key leaves the app default, so a value supplied through extraEnvFrom still applies. */}}
+            {{- if not (kindIs "invalid" .Values.config.mcpAllowPrivateNetworkUrls) }}
+            - name: MCP_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.mcpAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.config.apiToolsetsAllowPrivateNetworkUrls) }}
+            - name: API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.apiToolsetsAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
+            # Coding sandbox. The service has no default: unset, unknown, or
+            # "local" without SANDBOX_ALLOW_LOCAL drops the code tools.
+            - name: SANDBOX_MODE
+              value: {{ include "pipeshub-ai.sandboxMode" . | quote }}
+            - name: SANDBOX_ALLOW_LOCAL
+              value: {{ include "pipeshub-ai.sandboxAllowLocal" . | quote }}
+            - name: SANDBOX_DOCKER_IMAGE
+              value: {{ include "pipeshub-ai.sandboxImage" . | quote }}
+            - name: SANDBOX_ALLOW_NETWORK
+              value: {{ .Values.config.sandboxAllowNetwork | quote }}
+            - name: SANDBOX_EGRESS_NETWORK
+              value: {{ .Values.config.sandboxEgressNetwork | quote }}
+            - name: SANDBOX_EGRESS_ALLOW_CIDRS
+              value: {{ .Values.config.sandboxEgressAllowCidrs | default "" | quote }}
+            - name: SANDBOX_EGRESS_DNS_SERVERS
+              value: {{ .Values.config.sandboxEgressDnsServers | default "" | quote }}
+            - name: SANDBOX_DISK_QUOTA
+              value: {{ .Values.config.sandboxDiskQuota | quote }}
+            - name: SANDBOX_MAX_RUN_TIMEOUT_S
+              value: {{ .Values.config.sandboxMaxRunTimeoutS | quote }}
+            {{- if eq (include "pipeshub-ai.sandboxMode" .) "broker" }}
+            # Sandboxes are started by the sandbox-broker Deployment, the only
+            # pod with a Docker daemon; this pod has none.
+            - name: SANDBOX_BROKER_BACKEND
+              value: {{ include "pipeshub-ai.sandboxBrokerUrl" . | quote }}
+            {{- else }}
+            {{- with (include "pipeshub-ai.dockerHost" .) }}
+            - name: DOCKER_HOST
+              value: {{ . | quote }}
+            # SEC-A-04: the app's credential at the docker-proxy sidecar.
+            - name: DOCKER_PROXY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" $ }}
+                  key: docker-proxy-token
+                  optional: true
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
+            {{- end }}
+            {{- if .Values.s3SignatureV4Preload }}
+            - name: NODE_OPTIONS
+              value: "--require /etc/pipeshub/s3-sigv4/force-sigv4.js"
+            {{- end }}
+            # What this pod asked for. Limits reach the process as the cgroup; these two let the
+            # capacity plan size a pod that sets requests only. Absent requests read as 0 (ignored).
+            - name: PIPESHUB_CPU_REQUEST_MILLI
+              valueFrom:
+                resourceFieldRef:
+                  resource: requests.cpu
+                  divisor: 1m
+            - name: PIPESHUB_MEMORY_REQUEST
+              valueFrom:
+                resourceFieldRef:
+                  resource: requests.memory
+            # Resource-governor tuning. Every one defaults to "" and is left out of the
+            # environment when empty, so the
+            # governor derives it from the pod's CPU/memory limits; set one
+            # only to pin it. Mirrors the same list in docker-compose.yml.
+            {{- if ne (toString .Values.config.governorHeavyParseSlotsPerCpu) "" }}
+            - name: GOVERNOR_HEAVY_PARSE_SLOTS_PER_CPU
+              value: {{ .Values.config.governorHeavyParseSlotsPerCpu | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.governorLightParseSlotsPerCpu) "" }}
+            - name: GOVERNOR_LIGHT_PARSE_SLOTS_PER_CPU
+              value: {{ .Values.config.governorLightParseSlotsPerCpu | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.governorLightParseMax) "" }}
+            - name: GOVERNOR_LIGHT_PARSE_MAX
+              value: {{ .Values.config.governorLightParseMax | quote }}
+            {{- end }}
+            - name: PARSE_MAX_ORG_SHARE
+              value: {{ .Values.config.parseMaxOrgShare | quote }}
+            - name: CODE_EDGE_BUILD_RECONCILE_INTERVAL_SECONDS
+              value: {{ .Values.config.codeEdgeBuildReconcileIntervalSeconds | quote }}
+            - name: CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS
+              value: {{ .Values.config.codeEdgeFullRebuildIntervalSeconds | quote }}
+            - name: CODE_EDGE_BUILD_MAX_CONCURRENT
+              value: {{ .Values.config.codeEdgeBuildMaxConcurrent | quote }}
+            - name: CODE_EDGE_BUILD_MAX_PER_ORG
+              value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
+            - name: CODE_EDGE_BUILD_MAX_BLOCKS
+              value: {{ .Values.config.codeEdgeBuildMaxBlocks | quote }}
+            - name: CODE_EDGE_BUILD_CHUNK_FILES
+              value: {{ .Values.config.codeEdgeBuildChunkFiles | quote }}
+            - name: CODE_EDGE_BUILD_MAX_FAILURES
+              value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
+            - name: CODE_GRAPH_ENABLED
+              value: {{ .Values.config.codeGraphEnabled | quote }}
+            - name: CODE_GRAPH_BACKFILL
+              value: {{ .Values.config.codeGraphBackfill | quote }}
+            {{- if ne (toString .Values.config.governorIndexHeadroom) "" }}
+            - name: GOVERNOR_INDEX_HEADROOM
+              value: {{ .Values.config.governorIndexHeadroom | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.governorIndexMax) "" }}
+            - name: GOVERNOR_INDEX_MAX
+              value: {{ .Values.config.governorIndexMax | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.governorIndexHeavyWorkingSetGb) "" }}
+            - name: GOVERNOR_INDEX_HEAVY_WORKING_SET_GB
+              value: {{ .Values.config.governorIndexHeavyWorkingSetGb | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.governorIndexLightWorkingSetGb) "" }}
+            - name: GOVERNOR_INDEX_LIGHT_WORKING_SET_GB
+              value: {{ .Values.config.governorIndexLightWorkingSetGb | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.governorHeavyParseWorkingSetGb) "" }}
+            - name: GOVERNOR_HEAVY_PARSE_WORKING_SET_GB
+              value: {{ .Values.config.governorHeavyParseWorkingSetGb | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.governorBaselineMemoryMb) "" }}
+            - name: GOVERNOR_BASELINE_MEMORY_MB
+              value: {{ .Values.config.governorBaselineMemoryMb | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.parsePoolWorkers) "" }}
+            - name: PARSE_POOL_WORKERS
+              value: {{ .Values.config.parsePoolWorkers | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolDir) "" }}
+            - name: INDEXING_SPOOL_DIR
+              value: {{ .Values.config.indexingSpoolDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolThresholdBytes) "" }}
+            - name: INDEXING_SPOOL_THRESHOLD_BYTES
+              value: {{ .Values.config.indexingSpoolThresholdBytes | int64 | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolBudgetBytes) "" }}
+            - name: INDEXING_SPOOL_BUDGET_BYTES
+              value: {{ .Values.config.indexingSpoolBudgetBytes | int64 | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.githubFullSyncContentSource) "" }}
+            - name: GITHUB_FULL_SYNC_CONTENT_SOURCE
+              value: {{ .Values.config.githubFullSyncContentSource | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheDir) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_DIR
+              value: {{ .Values.config.connectorCacheDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorScratchDir) "" }}
+            - name: PIPESHUB_CONNECTOR_SCRATCH_DIR
+              value: {{ .Values.config.connectorScratchDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheMaxBytes) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_MAX_BYTES
+              value: {{ .Values.config.connectorCacheMaxBytes | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.embeddingServerMaxConcurrency) "" }}
+            - name: EMBEDDING_SERVER_MAX_CONCURRENCY
+              value: {{ .Values.config.embeddingServerMaxConcurrency | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.embeddingServerQueryReservedSlots) "" }}
+            - name: EMBEDDING_SERVER_QUERY_RESERVED_SLOTS
+              value: {{ .Values.config.embeddingServerQueryReservedSlots | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.embeddingBatchConcurrency) "" }}
+            - name: EMBEDDING_BATCH_CONCURRENCY
+              value: {{ .Values.config.embeddingBatchConcurrency | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.maxConcurrentIndexingLlmCalls) "" }}
+            - name: MAX_CONCURRENT_INDEXING_LLM_CALLS
+              value: {{ .Values.config.maxConcurrentIndexingLlmCalls | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.cpuBudget) "" }}
+            - name: PIPESHUB_CPU_BUDGET
+              value: {{ .Values.config.cpuBudget | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.memoryBudget) "" }}
+            - name: PIPESHUB_MEMORY_BUDGET
+              value: {{ .Values.config.memoryBudget | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.capacityProfile) "" }}
+            - name: PIPESHUB_CAPACITY_PROFILE
+              value: {{ .Values.config.capacityProfile | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.capacityCellCpus) "" }}
+            - name: PIPESHUB_CAPACITY_CELL_CPUS
+              value: {{ .Values.config.capacityCellCpus | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.cpuOversub) "" }}
+            - name: PIPESHUB_CPU_OVERSUB
+              value: {{ .Values.config.cpuOversub | quote }}
+            {{- end }}
+            - name: INDEXING_SPLIT_LEASE_POOLS
+              value: {{ .Values.config.indexingSplitLeasePools | quote }}
+            - name: INDEXING_CONCURRENCY_KEY_PREFIX
+              value: {{ printf "%s:indexing:concurrency" (include "pipeshub-ai.fullname" .) | quote }}
+            - name: INDEXING_CONCURRENCY_LEASE_SECONDS
+              value: {{ .Values.config.indexingConcurrencyLeaseSeconds | quote }}
+            - name: INDEXING_CONCURRENCY_REDIS_TIMEOUT_SECONDS
+              value: {{ .Values.config.indexingConcurrencyRedisTimeoutSeconds | quote }}
+            - name: INDEXING_CONCURRENCY_REDIS_MAX_CONNECTIONS
+              value: {{ .Values.config.indexingConcurrencyRedisMaxConnections | quote }}
+            - name: SHUTDOWN_TASK_TIMEOUT
+              value: {{ .Values.config.shutdownTaskTimeout | quote }}
+            - name: STALE_INDEXING_RECOVERY_STARTUP_GRACE_SECONDS
+              value: {{ .Values.config.staleIndexingRecoveryStartupGraceSeconds | quote }}
+            - name: STALE_INDEXING_RECOVERY_INTERVAL_SECONDS
+              value: {{ .Values.config.staleIndexingRecoveryIntervalSeconds | quote }}
+            - name: KV_STORE_TYPE
+              value: {{ .Values.config.kvStoreType | quote }}
+            - name: ALLOWED_ORIGINS
+              value: {{ .Values.config.allowedOrigins | quote }}
+            - name: PIPESHUB_BLOCK_PRIVATE_ADDRESSES
+              value: {{ .Values.config.blockPrivateAddresses | default "" | quote }}
+            - name: PIPESHUB_WEB_FETCH_VIA_PROXY
+              value: {{ .Values.config.webFetchViaProxy | default "" | quote }}
+            {{- /* Not through `default`, which turns a boolean false into "". Rendered only when set, so an
+                   extraEnv or extraEnvFrom entry of the same name is not overridden by an empty one. */}}
+            {{- $skillImport := .Values.config.skillImportFromInternet }}
+            {{- if and (not (kindIs "invalid" $skillImport)) (ne (toString $skillImport) "") }}
+            - name: SKILL_IMPORT_FROM_INTERNET
+              value: {{ toString $skillImport | quote }}
+            {{- end }}
+            - name: PIPESHUB_PRIVATE_AI_MODES
+              value: {{ .Values.config.privateAiModes | default false | quote }}
+            - name: PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP
+              value: {{ .Values.config.nextcloudAllowInsecureHttp | default "" | quote }}
+            - name: SAML_SP_ENTITY_ID
+              value: {{ .Values.config.samlSpEntityId | default .Values.config.frontendPublicUrl | default "pipeshub" | quote }}
+            
+            # Security settings
+            {{- if include "pipeshub-ai.secretKeyAsFile" . }}
+            # R38IDENT-FU-8 (ADR-KEY-02 D8): the root key as a file only this pod's user reads, never in the environment.
+            - name: SECRET_KEY_FILE
+              value: {{ include "pipeshub-ai.secretKeyFilePath" . | quote }}
+            {{- else }}
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: secret-key
+            {{- end }}
+            # Only while SECRET_KEY is rotated (ADR-KEY-01): absent from the secret, the variable is not set.
+            - name: SECRET_KEY_NEXT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: secret-key-next
+                  optional: true
+            - name: SECRET_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: secret-key-previous
+                  optional: true
+            # ADR-KEY-02: the broker's own key; the app seals the broker's document under it.
+            - name: SANDBOX_BROKER_COMPONENT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: sandbox-broker-component-key
+                  optional: true
+            # Only while the broker's key is rotated: the key it replaced (runbooks.md, "Rotating a component key").
+            - name: SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: sandbox-broker-component-key-previous
+                  optional: true
+            
+            # Public endpoints
+            - name: CONNECTOR_PUBLIC_BACKEND
+              value: {{ .Values.config.connectorPublicBackend | quote }}
+            - name: FRONTEND_PUBLIC_URL
+              value: {{ .Values.config.frontendPublicUrl | quote }}
+            - name: INTERNAL_ROUTES_PUBLIC_ACCESS
+              value: {{ .Values.config.internalRoutesPublicAccess | default "" | quote }}
+            - name: INTERNAL_ROUTES_TRUSTED_CIDRS
+              value: {{ include "pipeshub-ai.internalRoutesTrustedCidrs" . | quote }}
+            {{- with include "pipeshub-ai.internalRoutesTrustedPaths" . }}
+            - name: INTERNAL_ROUTES_TRUSTED_PATHS
+              value: {{ . | quote }}
+            {{- end }}
+            
+            # Internal service URLs
+            - name: QUERY_BACKEND
+              value: "http://localhost:8000"
+            - name: CONNECTOR_BACKEND
+              value: "http://localhost:8088"
+            - name: INDEXING_BACKEND
+              value: "http://localhost:8091"
+            - name: EMBEDDING_SERVER_URL
+              value: "http://localhost:8002"
+            
+            {{- include "pipeshub-ai.etcdEnv" . | nindent 12 }}
+            
+            {{- if .Values.arango.enabled }}
+            # ArangoDB config
+            - name: ARANGO_URL
+              value: "http://{{ include "pipeshub-ai.fullname" . }}-arango:8529"
+            - name: ARANGO_DB_NAME
+              value: "es"
+            - name: ARANGO_USERNAME
+              value: "root"
+            - name: ARANGO_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.arangoSecretName" . }}
+                  key: arango-password
+            {{- end }}
+            {{- if and .Values.arango.enabled (not .Values.neo4j.enabled) }}
+            - name: DATA_STORE
+              value: "arangodb"
+            {{- end }}
+            {{- if .Values.neo4j.enabled }}
+            # Neo4j config (app uses Neo4j as graph DB when DATA_STORE=neo4j)
+            - name: DATA_STORE
+              value: "neo4j"
+            - name: NEO4J_URI
+              value: "bolt://{{ include "pipeshub-ai.fullname" . }}-neo4j:7687"
+            - name: NEO4J_USERNAME
+              value: {{ .Values.neo4j.auth.username | quote }}
+            - name: NEO4J_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.neo4jSecretName" . }}
+                  key: neo4j-password
+            - name: NEO4J_DATABASE
+              value: {{ .Values.neo4j.auth.database | quote }}
+            {{- end }}
+            
+            # Message broker config
+            - name: MESSAGE_BROKER
+              value: {{ include "pipeshub-ai.brokerType" . | quote }}
+            - name: REDIS_STREAMS_MAXLEN
+              value: {{ .Values.messageBroker.redisStreamsMaxLen | default "500000" | quote }}
+            - name: REDIS_STREAMS_RETENTION_MODE
+              value: {{ .Values.messageBroker.redisStreamsRetentionMode | default "after_ack" | quote }}
+            - name: FAIR_SCHEDULING_LANE_COUNT
+              value: {{ .Values.messageBroker.laneCount | default "8" | quote }}
+            - name: FAIR_SCHEDULING_LANE_ASSIGNMENT
+              value: {{ .Values.messageBroker.laneAssignment | default "assigned" | quote }}
+
+            {{- if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
+            - name: KAFKA_BROKERS
+              value: "{{ include "pipeshub-ai.fullname" . }}-kafka:9092"
+            {{- if include "pipeshub-ai.kafkaAuthEnabled" . }}
+            # The SCRAM login store-auth.yaml generates (SEC-D-06)
+            - name: KAFKA_SASL_MECHANISM
+              value: scram-sha-512
+            - name: KAFKA_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.fullname" . }}-kafka-auth
+                  key: username
+            - name: KAFKA_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.fullname" . }}-kafka-auth
+                  key: password
+            {{- end }}
+            {{- end }}
+            
+            {{- include "pipeshub-ai.redisEnv" . | nindent 12 }}
+            # Celery has no Redis Cluster transport; required when redis.mode
+            # is not "standalone" (fails fast at startup otherwise).
+            - name: CELERY_BROKER_URL
+              value: {{ .Values.celery.brokerUrl | default "" | quote }}
+            - name: CELERY_RESULT_BACKEND
+              value: {{ .Values.celery.resultBackend | default "" | quote }}
+            
+            # MongoDB config
+            {{- $isReplicaSet := eq (.Values.mongodb.architecture | default "standalone") "replicaset" }}
+            {{- $mongoHost := ternary (printf "%s-mongodb-headless" .Release.Name) (printf "%s-mongodb" .Release.Name) $isReplicaSet }}
+            {{- $mongoRsParam := ternary (printf "&replicaSet=%s" (.Values.mongodb.replicaSetName | default "rs0")) "" $isReplicaSet }}
+            {{- /* An arbiter makes majority writes stall when a data member is down, so only arbiter-free sets get w=majority. */}}
+            {{- $hasArbiter := and .Values.mongodb.enabled .Values.mongodb.arbiter.enabled }}
+            {{- if and $isReplicaSet (not $hasArbiter) }}
+            {{- $mongoRsParam = printf "%s&w=majority" $mongoRsParam }}
+            {{- end }}
+            {{- if .Values.mongodb.auth.enabled }}
+            - name: MONGO_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.mongodbSecretName" . }}
+                  key: mongodb-username
+            - name: MONGO_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.mongodbSecretName" . }}
+                  key: mongodb-password
+            - name: MONGO_URI
+              value: "mongodb://$(MONGO_USERNAME):$(MONGO_PASSWORD)@{{ $mongoHost }}:27017/?authSource=admin{{ $mongoRsParam }}"
+            {{- else }}
+            - name: MONGO_URI
+              value: "mongodb://{{ $mongoHost }}:27017/{{ if $mongoRsParam }}?{{ trimPrefix "&" $mongoRsParam }}{{ end }}"
+            {{- end }}
+            - name: MONGO_DB_NAME
+              value: "es"
+            # Single source of truth: tied to mongodb.architecture so this env var
+            # cannot drift from the rendered MONGO_URI. Overriding architecture
+            # alone (e.g. --set mongodb.architecture=standalone) used to leave
+            # REPLICA_SET_AVAILABLE=true and crash the API at first transaction.
+            - name: REPLICA_SET_AVAILABLE
+              value: {{ ternary "true" "false" $isReplicaSet | quote }}
+            
+            # Qdrant config
+            - name: QDRANT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.qdrantSecretName" . }}
+                  key: qdrant-api-key
+            - name: QDRANT_HOST
+              value: "{{ include "pipeshub-ai.fullname" . }}-qdrant"
+            - name: QDRANT_GRPC_PORT
+              value: "6334"
+            - name: QDRANT_PORT
+              value: "6333"
+            {{- with (((.Values.qdrant).resources).limits).memory }}
+            # Qdrant cannot see its own memory limit; the app compares the search
+            # index's size with it (docs/deployment/vector-db-sizing.md).
+            - name: QDRANT_MEMORY_LIMIT
+              value: {{ . | quote }}
+            {{- end }}
+
+            # Vector DB collection layout. Only read on the first startup that
+            # finds nothing persisted; from then on the stored value wins, and a
+            # value here that contradicts it fails startup — points already sit
+            # in collections a different strategy would not resolve.
+            - name: VECTOR_COLLECTION_STRATEGY
+              value: {{ .Values.vectorDb.collectionStrategy | default "single" | quote }}
+            {{- /* The names Compose passes; an empty value stays unset so the code's default applies. */}}
+            {{- $vdb := .Values.vectorDb | default dict }}
+            {{- $vmem := $vdb.memory | default dict }}
+            {{- $vtune := $vdb.autotune | default dict }}
+            {{- $vectorEnv := dict
+                  "VECTOR_STORAGE_PRESET" $vdb.storagePreset
+                  "VECTOR_QUANTIZATION" $vdb.quantization
+                  "VECTOR_BINARY_ENCODING" $vdb.binaryEncoding
+                  "VECTOR_BINARY_QUERY_ENCODING" $vdb.binaryQueryEncoding
+                  "VECTOR_TURBO_BITS" $vdb.turboBits
+                  "VECTOR_MEMORY_ORIGINALS" $vmem.originals
+                  "VECTOR_MEMORY_QUANTIZED" $vmem.quantized
+                  "VECTOR_MEMORY_HNSW" $vmem.hnsw
+                  "VECTOR_MEMORY_PAYLOAD" $vmem.payload
+                  "VECTOR_MEMORY_PAYLOAD_INDEXES" $vmem.payloadIndexes
+                  "VECTOR_MEMORY_SPARSE_INDEX" $vmem.sparseIndex
+                  "VECTOR_STORAGE_AUTOTUNE" $vtune.mode
+                  "VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY" $vtune.allowLossy
+                  "VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S" $vtune.minIntervalSeconds
+                  "VECTOR_STORAGE_RECONCILE_ENABLED" $vdb.reconcileEnabled
+                  "VECTOR_DB_MEMORY_CHECK_INTERVAL_S" $vdb.memoryCheckIntervalSeconds
+                  "VECTOR_INDEXING_CONCURRENCY" $vdb.indexingConcurrency
+                  "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency
+                  "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
+                  "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
+                  "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb
+                  "QDRANT_MAX_SEGMENT_SIZE_KB" $vdb.qdrantMaxSegmentSizeKb
+                  "QDRANT_DENSE_DATATYPE" $vdb.qdrantDenseDatatype }}
+            {{- range $name, $value := $vectorEnv }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
+
+            - name: HOME
+              value: /home/user
+            {{- if .Values.persistence.enabled }}
+            # Pushed repository mirrors: their connectors and records outlive the
+            # pod, so the files must too (HOME is an emptyDir).
+            - name: PIPESHUB_LOCAL_REPO_STORE
+              value: /data/pipeshub/local-repos
+            # Files kept with Local storage (uploads, record copies, skills) must
+            # outlive the pod; under HOME they went with it.
+            {{- /* extraEnv is rendered earlier (through tpl) and a repeated name keeps the last value, so a name extraEnv sets is left out here; its name is rendered the same way first. */}}
+            {{- $extraNames := list }}
+            {{- range .Values.extraEnv }}
+            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+            {{- end }}
+            {{- if not (has "PIPESHUB_LOCAL_STORAGE_DIR" $extraNames) }}
+            - name: PIPESHUB_LOCAL_STORAGE_DIR
+              value: /data/pipeshub/local-storage
+            {{- if and (not (has "PIPESHUB_LOCAL_STORAGE_SHARED" $extraNames)) (has "ReadWriteMany" (.Values.persistence.accessModes | default (list))) }}
+            # Every app pod mounts this one volume, so they all see the same Local
+            # storage files: the app then accepts Local storage with several
+            # replicas, and still warns that folder moves are not coordinated across pods.
+            - name: PIPESHUB_LOCAL_STORAGE_SHARED
+              value: "true"
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            # Chromium is installed into /root during the image build. HOME is
+            # /home/user, and that path is an emptyDir, so Playwright would
+            # look for a browser that is not there.
+            - name: PLAYWRIGHT_BROWSERS_PATH
+              value: /root/.cache/ms-playwright
+
+            {{- $trustProxy := .Values.trustProxy | default (ternary "1" "" .Values.ingress.enabled) }}
+            {{- if $trustProxy }}
+            - name: TRUST_PROXY
+              value: {{ $trustProxy | quote }}
+            {{- end }}
+            - name: MAX_AUTH_REQUESTS_PER_MINUTE
+              value: {{ .Values.maxAuthRequestsPerMinute | default 10 | quote }}
+            - name: ADDRESS_RATE_LIMIT_PER_MINUTE
+              value: {{ .Values.addressRateLimitPerMinute | default 60 | quote }}
+            - name: DATA_EXPLORER_ENABLED
+              value: {{ (.Values.dataExplorer).enabled | default false | quote }}
+            - name: DATA_EXPLORER_SESSION_MAX_MINUTES
+              value: {{ (.Values.dataExplorer).sessionMaxMinutes | default 120 | quote }}
+{{- end }}
+
+{{/*
+Refuses at render time what the Neo4j memory wrapper (files/neo4j-memory-entrypoint.sh) would refuse at pod start: a typo in the
+memory limit becomes a failed `helm install`, not a crash-looping pod. The size pattern is the one the wrapper
+(SIZE_PATTERN) and its typed reference (tests/support/store_memory/budget.py, SIZE_PATTERN) use; test_neo4j_memory.py fails when the three differ.
+A Neo4j size is digits (at most 12) and an optional unit: k, m, g or t in either case (with up to 6 decimals: 1.5g), optionally followed by iB or B, or B alone.
+The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, or a signed exponent).
+*/}}
+{{- define "pipeshub-ai.neo4jSizePattern" -}}^[0-9]{1,12}((\.[0-9]{1,6})?[kKmMgGtT]([iI]?[bB])?|[bB])?$
+{{- end -}}
+{{- define "pipeshub-ai.validateNeo4jMemory" -}}
+{{- $limit := toString (dig "limits" "memory" "" (.Values.neo4j.resources | default dict)) -}}
+{{- if not (regexMatch "^(\\+)?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+|[KMGTPE]i|[numkMGTPE])?$" $limit) -}}
+{{- fail (printf "neo4j.resources.limits.memory %q is not a memory quantity (for example 4Gi or 4096Mi)" $limit) -}}
+{{- end -}}
+{{- $env := .Values.neo4j.env | default dict -}}
+{{- $heapPinned := or (ne (toString (get $env "NEO4J_server_memory_heap_max__size" | default "")) "") (ne (toString (get $env "NEO4J_dbms_memory_heap_max__size" | default "")) "") -}}
+{{- /* the smallest limit the wrapper derives a heap for (budget.py smallest_limit(); test_neo4j_memory.py fails when this differs). A pinned heap is the operator's: the wrapper then warns instead of refusing, and so does the chart. */ -}}
+{{- $minMiB := 3977 -}}
+{{- $m := regexFindAll "^\\+?([0-9.]+(?:[eE][+-]?[0-9]+)?)(Ki|Mi|Gi|Ti|Pi|Ei|k|K|M|G|T|P|E|m|u|n)?$" $limit -1 -}}
+{{- if and $m (not $heapPinned) -}}
+{{- $factors := dict "" 1.0 "Ki" 1024.0 "Mi" 1048576.0 "Gi" 1073741824.0 "Ti" 1099511627776.0 "Pi" 1125899906842624.0 "Ei" 1152921504606846976.0 "k" 1e3 "K" 1e3 "M" 1e6 "G" 1e9 "T" 1e12 "P" 1e15 "E" 1e18 "m" 1e-3 "u" 1e-6 "n" 1e-9 -}}
+{{- $num := regexReplaceAll "^\\+?([0-9.]+(?:[eE][+-]?[0-9]+)?).*$" $limit "${1}" -}}
+{{- $unit := regexReplaceAll "^\\+?[0-9.]+(?:[eE][+-]?[0-9]+)?(.*)$" $limit "${1}" -}}
+{{- if lt (mulf (float64 $num) (get $factors $unit)) (mulf (float64 $minMiB) 1048576.0) -}}
+{{- fail (printf "neo4j.resources.limits.memory %q is below the %dMi Neo4j needs: it derives its heap, page cache and transaction memory from the limit and refuses to start in less" $limit (int $minMiB)) -}}
+{{- end -}}
+{{- end -}}
+{{- $pool := toString (get $env "NEO4J_dbms_memory_transaction_total_max" | default "") -}}
+{{- if and (ne $pool "") (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) $pool) -}}
+{{- /* Neo4j 5.26 takes 0 (no limit) or at least 10 MiB for the global pool; the wrapper refuses anything else at start (the per-transaction cap has no such minimum) */ -}}
+{{- $units := dict "" 1.0 "b" 1.0 "k" 1024.0 "kb" 1024.0 "kib" 1024.0 "m" 1048576.0 "mb" 1048576.0 "mib" 1048576.0 "g" 1073741824.0 "gb" 1073741824.0 "gib" 1073741824.0 "t" 1099511627776.0 "tb" 1099511627776.0 "tib" 1099511627776.0 -}}
+{{- $poolNum := regexReplaceAll "^([0-9.]+).*$" $pool "${1}" -}}
+{{- $poolUnit := lower (regexReplaceAll "^[0-9.]+(.*)$" $pool "${1}") -}}
+{{- $poolBytes := mulf (float64 $poolNum) (get $units $poolUnit) -}}
+{{- if and (gt $poolBytes 0.0) (lt $poolBytes 10485760.0) -}}
+{{- fail (printf "neo4j.env.NEO4J_dbms_memory_transaction_total_max %q is below 10 MiB: Neo4j takes 0 (no limit) or at least 10 MiB for its global transaction pool" $pool) -}}
+{{- end -}}
+{{- end -}}
+{{- range $key := list "NEO4J_db_memory_transaction_max" "NEO4J_dbms_memory_transaction_total_max" -}}
+{{- if and (hasKey $env $key) (ne (toString (get $env $key)) "") (not (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) (toString (get $env $key)))) -}}
+{{- fail (printf "neo4j.env.%s %q is not a size Neo4j accepts (digits and k, m, g or t, optionally with iB or B: 2g, 1536m, 2GiB)" $key (toString (get $env $key))) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (hasKey $env "JAVA_OPTS") (ne (toString (get $env "JAVA_OPTS")) "") -}}
+{{- fail "neo4j.env.JAVA_OPTS replaces every JVM option Neo4j builds, the heap derived from the limit included: put JVM flags in neo4j.env.NEO4J_server_jvm_additional" -}}
+{{- end -}}
+{{- range $key := list "NEO4J_server_jvm_additional" -}}
+{{- range $tok := regexSplit "\\s+" (toString (get $env $key | default "")) -1 -}}
+{{- if regexMatch "^(server\\.jvm\\.additional=)?(-X(mx|ms)|-XX:(MaxHeapSize|InitialHeapSize|MaxRAM))" $tok -}}
+{{- fail (printf "neo4j.env.%s sets %q: Neo4j appends its own -Xmx and -Xms last, so this would be ignored. Size the heap with neo4j.env.NEO4J_server_memory_heap_max__size and ..._heap_initial__size" $key $tok) -}}
+{{- end -}}
+{{- $opt := trimPrefix "server.jvm.additional=" $tok -}}
+{{- if and (hasPrefix "-XX:MaxDirectMemorySize=" $opt) (not (regexMatch "^[0-9]{1,12}[kKmMgG]?$" (trimPrefix "-XX:MaxDirectMemorySize=" $opt))) -}}
+{{- fail (printf "neo4j.env.%s: %q is not a size the JVM reads (whole numbers with k, m or g: 256m; no decimals, no iB)" $key $tok) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $name := list "heap_initial__size" "heap_max__size" "pagecache_size" -}}
+{{- range $prefix := list "NEO4J_dbms_memory_" "NEO4J_server_memory_" -}}
+{{- $key := print $prefix $name -}}
+{{- if and (hasKey $env $key) (ne (toString (get $env $key)) "") (not (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) (toString (get $env $key)))) -}}
+{{- fail (printf "neo4j.env.%s %q is not a size Neo4j accepts (digits and k, m, g or t, optionally with iB or B: 2g, 1536m, 2GiB)" $key (toString (get $env $key))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The spec fields of a PodDisruptionBudget, or a refusal when the budget would allow no voluntary disruption
+(a drain, node upgrade or consolidation could then never move the pod) or is not an integer or N%.
+Arguments (a dict): pdb (the values map), floor (the lowest replica count the budget will see), path (the values
+path of the map, for messages), floorText (where the floor comes from), advice (how to fix a budget that blocks
+every drain), hint (extra text for a minAvailable refusal, may be empty), maxOnly (true when the pods take no
+minAvailable, so setting one is refused).
+The rounding is the disruption controller's: a percentage rounds up, so only 0% blocks maxUnavailable, and a
+minAvailable percentage blocks once it rounds up to the floor.
+*/}}
+{{- define "pipeshub-ai.pdbSpec" -}}
+{{- $floor := int64 (default 0 .floor) -}}
+{{- if lt $floor 1 -}}{{- $floor = 1 -}}{{- end -}}
+{{- if and .maxOnly (not (kindIs "invalid" .pdb.minAvailable)) -}}
+{{- fail (printf "%s.minAvailable is not supported here: only %s.maxUnavailable sets this budget. Remove minAvailable (set it to null) and use maxUnavailable." .path .path) -}}
+{{- end -}}
+{{- $key := "maxUnavailable" -}}
+{{- $v := .pdb.maxUnavailable -}}
+{{- if not (kindIs "invalid" .pdb.minAvailable) -}}
+{{- $key = "minAvailable" -}}
+{{- $v = .pdb.minAvailable -}}
+{{- else if kindIs "invalid" $v -}}
+{{- $v = 1 -}}
+{{- end -}}
+{{- if typeIs "json.Number" $v -}}
+{{- /* Helm 3.18 and later load YAML numbers as json.Number, whose kind is string: read it as the number it is. */ -}}
+{{- $v = float64 (toString $v) -}}
+{{- end -}}
+{{- $n := int64 -1 -}}
+{{- $pct := false -}}
+{{- if or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v) -}}
+{{- if and (eq (float64 $v) (floor $v)) (le (float64 $v) 2147483647.0) -}}{{- $n = int64 $v -}}{{- end -}}
+{{- else if and (kindIs "string" $v) (regexMatch "^[0-9]{1,3}%$" $v) -}}
+{{- $n = atoi (trimSuffix "%" $v) | int64 -}}
+{{- $pct = true -}}
+{{- if gt $n 100 -}}{{- $n = int64 -1 -}}{{- end -}}
+{{- end -}}
+{{- if lt $n 0 -}}
+{{- fail (printf "%s.%s is %s, which is not an integer or N%% (0 <= N <= 100); an integer must be at most 2147483647" .path $key (toJson $v)) -}}
+{{- end -}}
+{{- $blocks := false -}}
+{{- if ne $key "minAvailable" -}}
+{{- $blocks = eq $n 0 -}}
+{{- else if $pct -}}
+{{- $blocks = ge (div (add (mul $n $floor) 99) 100) $floor -}}
+{{- else -}}
+{{- $blocks = ge $n $floor -}}
+{{- end -}}
+{{- if $blocks -}}
+{{- fail (printf "%s.%s=%s would allow no voluntary disruption with %d replica(s) (%s), so a node drain or upgrade could never move the pod. %s%s" .path $key (toJson $v) $floor .floorText .advice (ternary (printf " %s" (default "" .hint)) "" (and (eq $key "minAvailable") (ne (default "" .hint) "")))) -}}
+{{- end -}}
+{{ $key }}: {{ if $pct }}{{ $v | quote }}{{ else }}{{ $n }}{{ end }}
+{{- end }}
+
+{{/*
+An init container that waits for a quorum of "host:port" targets. It succeeds once a majority of the targets
+(n/2 + 1) resolve and accept a TCP connection. A name that does not resolve yet (a StatefulSet pod's DNS name exists
+only once its pod has been created, the fresh-install failure) counts as down, so on a fresh install the wait holds,
+while one pod that is down or not yet rescheduled for an upgrade or a drain does not hold a restarting broker back:
+the ZooKeeper client skips a host it cannot resolve and connects to the next. Each name lookup and each connection
+attempt is cut off after a few seconds, so a resolver or a connect that never answers cannot outlast the deadline. After .timeoutSeconds it fails and the pod restarts, which keeps a dependency that never comes up visible.
+Uses bash's /dev/tcp in .image, so no extra image has to be pulled or carried into an air-gapped cluster.
+Takes: name, image (rendered), pullPolicy, targets (list of "host:port"), timeoutSeconds, resources, securityContext.
+*/}}
+{{- define "pipeshub-ai.waitForTcpInitContainer" -}}
+- name: {{ .name }}
+  image: {{ .image | quote }}
+  imagePullPolicy: {{ .pullPolicy }}
+  command:
+    - bash
+    - -ec
+    - |
+      targets=({{ range .targets }}{{ . | quote }} {{ end }})
+      need=$(( ${#targets[@]} / 2 + 1 ))
+      deadline=$((SECONDS + {{ int .timeoutSeconds }}))
+      # One bounded attempt: the command runs in the background and a watchdog ends it.
+      bounded() {
+        local limit=$(( deadline - SECONDS )); [ "$limit" -gt 3 ] && limit=3; [ "$limit" -lt 1 ] && limit=1
+        "$@" >/dev/null 2>&1 &
+        local pid=$!
+        ( sleep "$limit"; kill "$pid" 2>/dev/null ) 2>/dev/null &
+        local dog=$!
+        local rc=0; wait "$pid" 2>/dev/null || rc=$?
+        kill "$dog" 2>/dev/null || true
+        return "$rc"
+      }
+      connect() { exec 3<>"/dev/tcp/$1/$2"; }
+      while :; do
+        unresolved=0; up=0
+        for target in "${targets[@]}"; do
+          host="${target%:*}"; port="${target##*:}"
+          if ! bounded getent hosts "$host"; then unresolved=$((unresolved + 1)); continue; fi
+          if bounded connect "$host" "$port"; then up=$((up + 1)); fi
+          if [ "$up" -ge "$need" ] || [ "$SECONDS" -ge "$deadline" ]; then break; fi
+        done
+        if [ "$up" -ge "$need" ]; then
+          echo "${up} of ${#targets[@]} targets are accepting connections"; break
+        fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+          echo "timed out: ${unresolved} name(s) unresolved, ${up} of ${#targets[@]} accepting (need ${need})" >&2; exit 1
+        fi
+        echo "waiting: ${unresolved} name(s) unresolved, ${up} of ${#targets[@]} accepting (need ${need})"; sleep 2
+      done
+  resources:
+    {{- toYaml .resources | nindent 4 }}
+  securityContext:
+    {{- toYaml .securityContext | nindent 4 }}
+{{- end }}
+
+{{/* The ZooKeeper "host:port" list, one per replica, as the brokers connect to it. */}}
+{{- define "pipeshub-ai.zookeeperTargets" -}}
+{{- range $i := until (int .Values.zookeeper.replicaCount) }}
+- {{ include "pipeshub-ai.fullname" $ }}-zookeeper-{{ $i }}.{{ include "pipeshub-ai.fullname" $ }}-zookeeper-headless.{{ $.Release.Namespace }}.svc.cluster.local:2181
+{{- end }}
+{{- end }}
+
+{{/*
+The JVM heap of a Kafka or ZooKeeper container, KAFKA_HEAP_OPTS. The Confluent images default to a fixed heap
+(-Xmx1G for the broker, -Xmx512M for ZooKeeper) that equals the chart's memory limit, leaving nothing for metaspace,
+thread stacks, direct buffers or the page cache, so the working set sits at the limit and an OOM kill is one burst
+away. .opts (kafka.heapOpts / zookeeper.heapOpts) set to anything is used as given; empty, the heap is half the memory
+limit, as -Xmx and -Xms alike. The limit is read with pipeshub-ai.quantity (the grammar Kubernetes uses), and one under
+256Mi, whose half would be under the 128 MiB a broker or ZooKeeper needs, is refused instead of rendering a heap that
+does not fit. Takes: opts, limit (a Kubernetes memory quantity), what (for the error).
+*/}}
+{{- define "pipeshub-ai.jvmHeapEnv" -}}
+{{- if .opts }}
+- name: KAFKA_HEAP_OPTS
+  value: {{ .opts | quote }}
+{{- else if .limit }}
+{{- $given := toString .limit | trim }}
+{{- /* A YAML number such as 1073741824 reaches a template as 1.073741824e+09. */ -}}
+{{- if regexMatch "^[0-9.]+[eE]\\+?[0-9]+$" $given }}{{ $given = printf "%.0f" (float64 $given) }}{{ end }}
+{{- $bytes := include "pipeshub-ai.quantity" $given }}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?([eE]\\+?[0-9]+)?$" $bytes) }}
+{{- fail (printf "%s.resources.limits.memory %q is not a memory quantity the chart can read (for example 1Gi, 512Mi, 1.5Gi, 1G or 1073741824); set %s.heapOpts to size the heap yourself" .what (toString .limit) .what) }}
+{{- end }}
+{{- $mib := int64 (floor (divf (float64 $bytes) 1048576.0)) }}
+{{- if lt $mib 256 }}
+{{- fail (printf "%s.resources.limits.memory %s is too small: the heap is half of it and needs at least 128 MiB, so the limit must be at least 256Mi; raise it or set %s.heapOpts" .what (toString .limit) .what) }}
+{{- end }}
+- name: KAFKA_HEAP_OPTS
+  value: "-Xmx{{ div $mib 2 }}m -Xms{{ div $mib 2 }}m"
+{{- end }}
 {{- end -}}

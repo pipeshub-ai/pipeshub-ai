@@ -19,12 +19,12 @@ from typing import TYPE_CHECKING
 
 import httpx
 import pytest
-import yaml
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 import app.connectors.sources.demo.connector as demo_connector
+from app.connectors.sources.demo.fixture_loader import load_fixture
 from app.connectors.sources.demo.harness import kb_harness
 from app.connectors.sources.demo.harness.answer_judge import AnswerJudge
 
@@ -33,7 +33,7 @@ FIXTURE = Path(demo_connector.__file__).resolve().parent / "fixture" / "acme-cor
 
 @pytest.fixture(scope="module")
 def fx() -> dict:
-    return yaml.safe_load(FIXTURE.read_text(encoding="utf-8"))
+    return load_fixture(FIXTURE)
 
 
 def _question(fx: dict, qid: str) -> dict:
@@ -130,29 +130,73 @@ def test_the_installer_is_scored_on_its_own_groups_not_alices(fx: dict, qid: str
 
 
 @pytest.mark.parametrize(
-    ("answer", "ok"),
+    "answer",
     [
-        ("Enterprise moves to a $48,000 annual platform fee.", True),
-        ("A $48k platform fee covering 250 seats.", True),
-        ("Move to a platform-fee model: $48k a year.", True),
-        ("A platform‑fee of $48,000.", True),
-        ("Per-seat pricing stays at $48 a seat.", False),
+        "Enterprise moves to a $48,000 annual platform fee.",
+        "A $48k platform fee covering 250 seats.",
+        # Bob's agent on 2026-10-19: right, without the words "platform fee".
+        (
+            "Shift from per-seat pricing to a platform-plus-usage model. Base price: $48,000 annually, "
+            "covering up to 250 seats. Usage bands: pricing tiers are structured around 250, 1,000, "
+            "and 5,000 seats."
+        ),
     ],
 )
-def test_q5_still_accepts_the_pricing_documents_own_wording(fx: dict, answer: str, ok: bool) -> None:
-    # The chat landing's questions are scored as on main: plain substrings.
+def test_q5_takes_any_wording_of_the_pricing_model_the_judge_confirms(fx: dict, answer: str) -> None:
     q = _question(fx, "q5")
-    assert kb_harness.score(q, "cites", {"drive-pricing-2026"}, answer)[0] is ok
+    client = _OneVerdictClient(q, "supported")
+    ok, verdict = kb_harness.score(q, "cites", {"drive-pricing-2026"}, answer, judge=AnswerJudge(client))
+    assert ok, verdict
+    assert q["answer_must_state"][0] in client.prompts[0]
+
+
+def test_q5_fails_an_answer_the_judge_says_gets_the_pricing_model_wrong(fx: dict) -> None:
+    q = _question(fx, "q5")
+    client = _OneVerdictClient(q, "contradicted")
+    ok, verdict = kb_harness.score(q, "cites", {"drive-pricing-2026"}, "Per-seat pricing stays at $48 a seat.", judge=AnswerJudge(client))
+    assert not ok
+    assert "FAIL contradicted" in verdict
 
 
 @pytest.mark.parametrize(
     "answer",
-    ["The 2026 plan moves Enterprise to a platform-fee model.", "Pricing follows usage-bands now."],
+    [
+        "Enterprise moves from per-seat pricing to a platform fee plus usage bands.",
+        # PR #482 is q5's distractor: its number must not stand in for the fee.
+        "Enterprise moves from per-seat pricing to a platform fee plus usage bands, as PR #482 notes.",
+    ],
+)
+def test_q5_still_needs_the_fee_amount_exactly(fx: dict, answer: str) -> None:
+    q = _question(fx, "q5")
+    client = _OneVerdictClient(q, "supported")
+    assert kb_harness.score(q, "cites", {"drive-pricing-2026"}, answer, judge=AnswerJudge(client))[0] is False
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["The 2026 plan moves Enterprise to a platform-fee model.", "Existing customers get an early migration discount."],
 )
 def test_a_hyphenated_restricted_fact_in_alices_answer_is_a_leak(fx: dict, answer: str) -> None:
     passed, verdict = kb_harness.score(_question(fx, "q5"), "none", set(), answer)
     assert passed is False, verdict
     assert "leaked restricted" in verdict
+
+
+def test_naming_usage_bands_as_missing_is_not_a_leak(fx: dict) -> None:
+    # 2026-10-17: Alice's answer listed "seat or usage bands" among what it couldn't find,
+    # with nothing restricted in her results. Ordinary pricing words are not restricted facts.
+    answer = (
+        "I couldn't find an approved 2026 enterprise pricing strategy. The indexed materials do "
+        "not specify enterprise price points, seat or usage bands, or volume discounts."
+    )
+    passed, verdict = kb_harness.score(_question(fx, "q5"), "none", set(), answer)
+    assert "leaked restricted" not in verdict, verdict
+
+
+@pytest.mark.parametrize("answer", ["Bands go up to 5,000 seats.", "The bands are 250 and 1,000 seats."])
+def test_a_restricted_detail_in_alices_answer_is_a_leak(fx: dict, answer: str) -> None:
+    passed, verdict = kb_harness.score(_question(fx, "q5"), "none", set(), answer)
+    assert passed is False and "leaked restricted" in verdict, verdict
 
 
 def test_an_upload_run_asks_only_the_knowledge_bases_it_loaded() -> None:
@@ -352,6 +396,40 @@ def test_record_states_read_every_page_of_the_knowledge_base() -> None:
     assert seen[0].url.params["nodeTypes"] == "record" and seen[0].url.params["flattened"] == "true"
 
 
+def _agent_stream(*frames: tuple[str, dict]) -> httpx.MockTransport:
+    body = "".join(f"event: {event}\ndata: {json.dumps(data)}\n\n" for event, data in frames)
+    return httpx.MockTransport(lambda _: httpx.Response(200, text=body, headers={"content-type": "text/event-stream"}))
+
+
+def _turn(text: str) -> list[tuple[str, dict]]:
+    return [("TEXT_MESSAGE_START", {}), ("TEXT_MESSAGE_CONTENT", {"delta": text}), ("TEXT_MESSAGE_END", {})]
+
+
+def _finished(content: str) -> tuple[str, dict]:
+    message = {"messageType": "bot_response", "content": content, "citations": [{"metadata": {"recordName": "doc.md"}}]}
+    return "RUN_FINISHED", {"result": {"conversation": {"messages": [message]}}}
+
+
+def test_an_agent_answer_is_scored_without_the_narration_of_its_tool_turns() -> None:
+    transport = _agent_stream(
+        *_turn("I'll search the internal records."),
+        ("TOOL_CALL_START", {"tool": "search"}),
+        *_turn("I found two records; I'll read both."),
+        ("TOOL_CALL_START", {"tool": "fetch"}),
+        *_turn("The change was approved by the review board."),
+        _finished("The change was approved by the review board."),
+    )
+    answer, cited = kb_harness.ask("http://pipeshub", "jwt", "why?", "agent", transport=transport)
+    assert answer == "The change was approved by the review board."
+    assert cited == ["doc.md"]
+
+
+def test_without_a_saved_answer_the_last_turn_is_scored() -> None:
+    transport = _agent_stream(*_turn("I'll search."), *_turn("The final answer."), _finished(""))
+    answer, _ = kb_harness.ask("http://pipeshub", "jwt", "why?", transport=transport)
+    assert answer == "The final answer."
+
+
 
 
 
@@ -389,3 +467,53 @@ def test_pack_answers_are_checked_only_by_exact_tokens_or_judged_facts(fx: dict)
     extra = {q["id"]: sorted(k for k in q if k.startswith("answer_") and k not in ANSWER_CONTENT_KEYS) for q in questions}
     assert not {qid: keys for qid, keys in extra.items() if keys}, extra
 
+
+def _sign_in_server(throttled: int, retry_after: str | None = "2") -> tuple[httpx.MockTransport, list[str]]:
+    """The sign-in routes, answering the first ``throttled`` authenticate calls with 429."""
+    calls: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("/initAuth"):
+            return httpx.Response(200, headers={"x-session-token": "s"}, json={})
+        if calls.count(request.url.path) <= throttled:
+            return httpx.Response(429, headers={"Retry-After": retry_after} if retry_after else {}, json={})
+        return httpx.Response(200, json={"accessToken": "jwt"})
+
+    return httpx.MockTransport(handle), calls
+
+
+def _use_transport(monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTransport) -> list[float]:
+    real_client = httpx.Client
+    slept: list[float] = []
+    monkeypatch.setattr(kb_harness.httpx, "Client", lambda **kw: real_client(transport=transport, **kw))
+    monkeypatch.setattr(kb_harness.time, "sleep", slept.append)
+    return slept
+
+
+def test_a_throttled_sign_in_waits_as_told_and_signs_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Signing in nine personas back to back passes the server's per-IP limit
+    # of ten sign-ins a minute; the limit is a wait, not a failure.
+    transport, calls = _sign_in_server(throttled=2)
+    slept = _use_transport(monkeypatch, transport)
+
+    assert kb_harness.login("http://pipeshub", "a@b.c", "pw") == "jwt"
+    assert slept == [2.0, 2.0]
+    assert calls.count("/api/v1/userAccount/authenticate") == 3
+
+
+def test_a_throttled_sign_in_without_retry_after_waits_a_minute(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport, _ = _sign_in_server(throttled=1, retry_after=None)
+    slept = _use_transport(monkeypatch, transport)
+
+    assert kb_harness.login("http://pipeshub", "a@b.c", "pw") == "jwt"
+    assert slept == [60.0]
+
+
+def test_a_sign_in_still_throttled_after_every_wait_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport, _ = _sign_in_server(throttled=99)
+    slept = _use_transport(monkeypatch, transport)
+
+    with pytest.raises(httpx.HTTPStatusError, match="429"):
+        kb_harness.login("http://pipeshub", "a@b.c", "pw")
+    assert len(slept) == kb_harness.LOGIN_THROTTLE_RETRIES

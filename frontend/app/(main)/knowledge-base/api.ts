@@ -1,21 +1,83 @@
 // Knowledge Base API - Action Operations (CRUD)
 
-import { apiClient } from '@/lib/api';
+import type { AxiosRequestConfig } from 'axios';
+import { parseRetryAfter } from '@/lib/api/api-error';
+import { knowledgeHubBrowseRoute, type KnowledgeHubViewer } from './knowledge-hub-viewer';
+import { asArray } from '@/lib/utils/safe';
+import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
+import { apiClient, type ProcessedError } from '@/lib/api';
 import { streamSSEUpload, type SSEEvent } from '@/lib/api/streaming';
 import type {
   KnowledgeHubApiResponse,
+  KnowledgeHubPerson,
   NodeType,
   KnowledgeHubQueryParams,
   RecordDetailsResponse,
 } from './types';
+import { getOrgIdFromToken, getUserIdFromToken } from '@/lib/utils/jwt';
+import { selectRecordPreviewCacheEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { evictRecordContent } from '@/lib/record-content';
+import { mintGrant, connectorLabel, type Grant } from '@/lib/record-content/grant';
 import { FOLDER_REINDEX_DEPTH } from './constants';
 import { DEFAULT_PAGE_SIZE } from './store';
 import { isKbCollectionsHubApp } from './utils/all-records-transformer';
 import { getReindexNodeFromHubItem, isKbCollectionNode } from './utils/reindex-label';
 import { normalizeKbId } from './utils/resolve-root-kb-id';
+import { quietRejectedCursor } from './utils/cursor-recovery';
 import { ConnectorsApi } from '../workspace/connectors/api';
+import type { ReindexStage } from '../workspace/connectors/types';
 
 const BASE_URL = '/api/v1/knowledgeBase';
+
+/** A 422 (view too large to list) and a 503 (busy, retried by the page) are explained in the All Records table, not in a toast. */
+function quietListingRefusals(cursor: string | null | undefined, quietBadRequest = false) {
+  const quietCursor = quietRejectedCursor(cursor);
+  // A listing narrowed by an edition's extra parameters explains its refusals itself, so its 400 is quiet too.
+  return (error: ProcessedError) =>
+    error.statusCode === 422 || error.statusCode === 503 || (quietBadRequest && error.statusCode === 400) || quietCursor(error);
+}
+
+/** How often a listing answered 503 (the database briefly unavailable or busy) is asked again before the failure is shown. */
+export const BUSY_RETRIES = 3;
+const DEFAULT_BUSY_WAIT_S = 5;
+
+/**
+ * A Knowledge Hub read that the server answers 503 is asked again by itself, after the seconds its Retry-After asked for,
+ * up to `retries` times; only the last answer can toast. The All Records table counts down on screen instead, so its
+ * reads (`quietRefusals`, `getAllRootItems`) are not retried here.
+ */
+async function getRetryingBusy<T>(url: string, config: AxiosRequestConfig, retries = BUSY_RETRIES) {
+  const quiet = config.suppressErrorToast;
+  for (let tries = 0; ; tries += 1) {
+    const last = tries >= retries;
+    try {
+      return await apiClient.get<T>(url, last ? config : {
+        ...config,
+        suppressErrorToast: (e: ProcessedError) => e.statusCode === 503 || (typeof quiet === 'function' ? quiet(e) : !!quiet),
+      });
+    } catch (error) {
+      const busy = (error as ProcessedError | undefined)?.statusCode === 503;
+      if (last || !busy || config.signal?.aborted) throw error;
+      const headers = ((error as ProcessedError).originalError as { response?: { headers?: Record<string, unknown> } } | undefined)
+        ?.response?.headers;
+      const seconds = parseRetryAfter(headers?.['retry-after']) ?? DEFAULT_BUSY_WAIT_S;
+      await waitUnlessAborted(seconds * 1000, config.signal);
+    }
+  }
+}
+
+/** Resolves after `ms`, or as soon as `signal` aborts; the next request then rejects as cancelled without being sent. */
+function waitUnlessAborted(ms: number, signal: AxiosRequestConfig['signal']) {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener?.('abort', done);
+  });
+}
 
 const pendingGetNodeChildren = new Map<string, Promise<KnowledgeHubApiResponse>>();
 
@@ -28,25 +90,27 @@ function getNodeChildrenCacheKey(
   nodeType: NodeType,
   nodeId: string,
   params?: {
-    page?: number;
+    cursor?: string;
     limit?: number;
     include?: string;
     onlyContainers?: boolean;
     sortBy?: string;
     sortOrder?: 'asc' | 'desc';
+    viewer?: KnowledgeHubViewer | null;
   }
 ) {
-  const page = params?.page ?? 1;
+  const viewer = params?.viewer?.id ?? '';
+  const cursor = params?.cursor ?? '';
   const limit = params?.limit ?? 50;
   const include = params?.include ?? '';
   const sortBy = params?.sortBy ?? '';
   const sortOrder = params?.sortOrder ?? '';
   const onlyContainers = params?.onlyContainers !== false;
-  return `${nodeType}\0${nodeId}\0${page}\0${limit}\0${include}\0${onlyContainers ? '1' : '0'}\0${sortBy}\0${sortOrder}`;
+  return `${viewer}\0${nodeType}\0${nodeId}\0${cursor}\0${limit}\0${include}\0${onlyContainers ? '1' : '0'}\0${sortBy}\0${sortOrder}`;
 }
 
 function filterSidebarItems(items: KnowledgeHubApiResponse['items']) {
-  return items.filter(
+  return asArray(items).filter(
     item => item.nodeType !== 'record' || item.hasChildren !== false
   );
 }
@@ -85,11 +149,10 @@ export const KnowledgeHubApi = {
    * @returns Root navigation nodes with counts
    */
   async initializeSidebar() {
-    const { data } = await apiClient.get<KnowledgeHubApiResponse>(
+    const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
       {
         params: {
-          page: 1,
           limit: DEFAULT_PAGE_SIZE,
           include: 'counts',
         },
@@ -109,12 +172,11 @@ export const KnowledgeHubApi = {
    * @returns Child navigation nodes
    */
   async expandFolder(nodeId: string) {
-    const { data } = await apiClient.get<KnowledgeHubApiResponse>(
+    const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
       {
         params: {
           nodeId,
-          page: 1,
           limit: DEFAULT_PAGE_SIZE,
         },
       }
@@ -138,20 +200,24 @@ export const KnowledgeHubApi = {
     nodeType: NodeType,
     nodeId: string,
     params?: Partial<KnowledgeHubQueryParams>,
-    options?: { suppressErrorToast?: boolean }
+    options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; quietBadRequest?: boolean; signal?: AbortSignal }
   ) {
-    const { data } = await apiClient.get<KnowledgeHubApiResponse>(
+    const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
       {
         params: {
-          page: 1,
           limit: DEFAULT_PAGE_SIZE,
           include: 'counts,permissions,breadcrumbs,availableFilters',
           // Data area: Never use onlyContainers (we need both folders AND files)
           ...params,
         },
-        ...(options?.suppressErrorToast ? { suppressErrorToast: true } : {}),
-      }
+        signal: options?.signal,
+        suppressErrorToast:
+          options?.suppressErrorToast ||
+          options?.quietRefusals ? quietListingRefusals(params?.cursor, options.quietBadRequest) : quietRejectedCursor(params?.cursor),
+      },
+      // The All Records table counts a 503 down on screen and asks again itself.
+      options?.quietRefusals ? 0 : BUSY_RETRIES
     );
     return data;
   },
@@ -184,12 +250,37 @@ export const KnowledgeHubApi = {
    * @param params - Search query, filters, sorting, pagination
    * @returns Filtered results across all sources
    */
+  /**
+   * The Author filter's options: people whose name starts with `q` who authored a record the caller can read in
+   * `connectorIds` (the open collection or app; every source when omitted). Asked only when the filter is opened or
+   * typed into, never with the listing. An empty `q` returns the caller, then the authors of the caller's most recent readable records.
+   * With `members`, other members of the org follow, marked `linked: false`: no record the lookup read links them.
+   */
+  async searchAuthors(
+    params: { q: string; connectorIds?: string[] },
+    signal?: AbortSignal,
+  ): Promise<KnowledgeHubPerson[]> {
+    const { data } = await apiClient.get<unknown>('/api/v1/search/people', {
+      params: {
+        q: params.q,
+        ...(params.connectorIds?.length ? { connectorIds: params.connectorIds.join(',') } : {}),
+        limit: PEOPLE_LOOKUP_LIMIT,
+        members: true,
+      },
+      signal,
+      suppressErrorToast: true,
+    });
+    return asArray(Array.isArray(data) ? (data as Array<Partial<KnowledgeHubPerson> | null>) : null).flatMap((row) => {
+      if (!row || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string') return [];
+      return [{ id: row.id, name: row.name, isCurrentUser: row.isCurrentUser === true, linked: row.linked !== false }];
+    });
+  },
+
   async searchAllRecords(params: KnowledgeHubQueryParams, options?: { suppressErrorToast?: boolean }) {
     const { data } = await apiClient.get<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
       {
         params: {
-          page: 1,
           limit: DEFAULT_PAGE_SIZE,
           include: 'counts,permissions,availableFilters',
           // Data area: Never use onlyContainers (we need all record types)
@@ -217,14 +308,19 @@ export const KnowledgeHubApi = {
     nodeId: string,
     params?: {
       onlyContainers?: boolean;
-      page?: number;
+      cursor?: string;
       limit?: number;
       include?: string;
       sortBy?: string;
       sortOrder?: 'asc' | 'desc';
+      /** No error toast: the caller handles a failure itself. */
+      quiet?: boolean;
+      /** Browse as someone else; see knowledge-hub-viewer. */
+      viewer?: KnowledgeHubViewer | null;
     }
   ) {
     const key = getNodeChildrenCacheKey(nodeType, nodeId, params);
+    const route = knowledgeHubBrowseRoute(params?.viewer);
     const existing = pendingGetNodeChildren.get(key);
     if (existing) return existing;
 
@@ -232,17 +328,20 @@ export const KnowledgeHubApi = {
 
     const promise = (async (): Promise<KnowledgeHubApiResponse> => {
       try {
-        const { data } = await apiClient.get<KnowledgeHubApiResponse>(
-          `${BASE_URL}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
+        const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
+          `${route.base}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
           {
             params: {
-              page: params?.page ?? 1,
+              ...route.params,
+              // Omitted, not defaulted: no cursor means the first page.
+              ...(params?.cursor ? { cursor: params.cursor } : {}),
               limit: params?.limit ?? 50,
               include: params?.include,
               onlyContainers,
               ...(params?.sortBy != null ? { sortBy: params.sortBy } : {}),
               ...(params?.sortOrder != null ? { sortOrder: params.sortOrder } : {}),
             },
+            ...(params?.quiet ? { suppressErrorToast: true } : {}),
           }
         );
 
@@ -257,6 +356,48 @@ export const KnowledgeHubApi = {
   },
 
   /**
+   * Nodes whose name contains `q`, at any depth: everywhere the user can
+   * reach, or under one node when `parent` is given.
+   */
+  async searchNodes(params: {
+    q: string;
+    parent?: { nodeType: string; id: string };
+    origins?: 'CONNECTOR' | 'COLLECTION';
+    limit?: number;
+    cursor?: string | null;
+    signal?: AbortSignal;
+    /** False keeps the search on this level. A global flatten only walks connectors, so a root collection is invisible to it. */
+    flattened?: boolean;
+    /** Search as someone else; see knowledge-hub-viewer. */
+    viewer?: KnowledgeHubViewer | null;
+    /** Only these node types (e.g. 'record'). The server filters before the limit. */
+    nodeTypes?: string;
+  }): Promise<KnowledgeHubApiResponse> {
+    const route = knowledgeHubBrowseRoute(params.viewer);
+    const path = params.parent
+      ? `${route.base}/knowledge-hub/nodes/${params.parent.nodeType}/${params.parent.id}`
+      : `${route.base}/knowledge-hub/nodes`;
+    const { data } = await apiClient.get<KnowledgeHubApiResponse>(path, {
+      params: {
+        ...route.params,
+        q: params.q,
+        flattened: params.flattened !== false,
+        onlyContainers: false,
+        limit: params.limit ?? 20,
+        sortBy: 'name',
+        sortOrder: 'asc',
+        ...(params.origins ? { origins: params.origins } : {}),
+        ...(params.nodeTypes ? { nodeTypes: params.nodeTypes } : {}),
+        ...(params.cursor ? { cursor: params.cursor } : {}),
+      },
+      signal: params.signal,
+      // The picker shows its own message when a search fails.
+      suppressErrorToast: true,
+    });
+    return data;
+  },
+
+  /**
    * Get node table data (all items in a folder for data table)
    *
    * Fetches top-level nodes. When onlyContainers is not false, delegates to
@@ -265,7 +406,7 @@ export const KnowledgeHubApi = {
    * @param params - Query parameters
    * @returns Root nodes
    */
-  async getRootNodes(params?: { page?: number; limit?: number; onlyContainers?: boolean }) {
+  async getRootNodes(params?: { cursor?: string; limit?: number; onlyContainers?: boolean }) {
     if (params?.onlyContainers !== false) {
       return this.initializeSidebar();
     }
@@ -283,17 +424,21 @@ export const KnowledgeHubApi = {
    * @param params - Optional filters, pagination, sorting
    * @returns All root-level items with metadata
    */
-  async getAllRootItems(params?: Partial<KnowledgeHubQueryParams>) {
+  async getAllRootItems(
+    params?: Partial<KnowledgeHubQueryParams>,
+    options?: { signal?: AbortSignal; quietBadRequest?: boolean }
+  ) {
     const { data } = await apiClient.get<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
       {
         params: {
-          page: 1,
           limit: DEFAULT_PAGE_SIZE,
           include: 'counts,permissions,breadcrumbs,availableFilters',
           // Data area: Never use onlyContainers (we need all root items including records)
           ...params,
         },
+        signal: options?.signal,
+        suppressErrorToast: quietListingRefusals(params?.cursor, options?.quietBadRequest),
       }
     );
     return data;
@@ -313,10 +458,13 @@ export const KnowledgeHubApi = {
    * @param params Query parameters for filtering, pagination, sorting
    * @returns Root nodes or filtered results with metadata
    */
-  async getNavigationNodes(params?: KnowledgeHubQueryParams): Promise<KnowledgeHubApiResponse> {
-    const { data } = await apiClient.get<KnowledgeHubApiResponse>(
+  async getNavigationNodes(
+    params?: KnowledgeHubQueryParams,
+    options?: { signal?: AbortSignal }
+  ): Promise<KnowledgeHubApiResponse> {
+    const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
-      { params }
+      { params, signal: options?.signal, suppressErrorToast: quietRejectedCursor(params?.cursor) }
     );
     return data;
   },
@@ -594,7 +742,10 @@ export const KnowledgeBaseApi = {
     ) {
       return this.renameFolder(normalizedRootKbId, nodeId, newName);
     }
-    return this.renameKnowledgeBase(nodeId, newName);
+    if ((nodeType === 'folder' || nodeType === 'recordGroup') && normalizedRootKbId === nodeId) {
+      return this.renameKnowledgeBase(nodeId, newName);
+    }
+    throw new Error(`Cannot rename "${nodeId}": node type ${nodeType ?? 'unknown'} without its collection`);
   },
 
   /**
@@ -618,10 +769,10 @@ export const KnowledgeBaseApi = {
     ) {
       return this.deleteFolder(normalizedRootKbId, nodeId);
     }
-    if (nodeType === 'kb' || nodeType === 'app') {
+    if (nodeType === 'kb' || nodeType === 'app' || (nodeType === 'folder' && normalizedRootKbId === nodeId)) {
       return this.deleteKnowledgeBase(nodeId);
     }
-    return this.deleteKnowledgeBase(nodeId);
+    throw new Error(`Cannot delete "${nodeId}": node type ${nodeType ?? 'unknown'} without its collection`);
   },
 
   // Rename record (file)
@@ -652,11 +803,16 @@ export const KnowledgeBaseApi = {
   async reindexItem(
     recordId: string,
     depth: number = 0,
-    statusFilters?: string[]
+    statusFilters?: string[],
+    // A user's Force reindex: every stored result is bypassed and paid for again.
+    force?: boolean
   ) {
-    const body: { depth: number; statusFilters?: string[] } = { depth };
+    const body: { depth: number; statusFilters?: string[]; force?: boolean } = { depth };
     if (statusFilters?.length) {
       body.statusFilters = statusFilters;
+    }
+    if (force) {
+      body.force = true;
     }
     const { data } = await apiClient.post<Record<string, unknown>>(
       `${BASE_URL}/reindex/record/${recordId}`,
@@ -691,15 +847,19 @@ export const KnowledgeBaseApi = {
   // delegates to the shared connector-wide reindex endpoint. Omitting
   // statusFilters means "reindex everything" for a KB connector (unlike
   // other connectors, which default server-side to FAILED-only).
-  async reindexKnowledgeBase(kbId: string, statusFilters?: string[]) {
-    return ConnectorsApi.reindexConnector(kbId, statusFilters);
+  async reindexKnowledgeBase(
+    kbId: string,
+    statusFilters?: string[],
+    stages?: ReindexStage[]
+  ) {
+    return ConnectorsApi.reindexConnector(kbId, statusFilters, stages);
   },
 
   // Download a record file via stream endpoint
   async streamDownloadRecord(
     recordId: string,
     fileName?: string,
-    options?: { version?: number }
+    options?: { version?: number; suppressErrorToast?: AxiosRequestConfig['suppressErrorToast'] }
   ): Promise<void> {
     const params: Record<string, number> = {};
     if (options?.version !== undefined) {
@@ -709,6 +869,7 @@ export const KnowledgeBaseApi = {
       responseType: 'blob',
       timeout: 300000,
       params,
+      suppressErrorToast: options?.suppressErrorToast,
     });
 
     // response.data is already a Blob with the correct MIME type when responseType is 'blob'
@@ -729,11 +890,50 @@ export const KnowledgeBaseApi = {
   /**
    * Get full record details including metadata and permissions
    */
-  async getRecordDetails(recordId: string) {
+  async getRecordDetails(
+    recordId: string,
+    options?: { suppressErrorToast?: AxiosRequestConfig['suppressErrorToast'] }
+  ) {
     const { data } = await apiClient.get<RecordDetailsResponse>(
-      `${BASE_URL}/record/${recordId}`
+      `${BASE_URL}/record/${recordId}`,
+      { suppressErrorToast: options?.suppressErrorToast }
     );
     return data;
+  },
+
+  /**
+   * Details call of an open: it sends the content-open header, so the server applies the stream
+   * route's connector refusals too, and it alone mints the single-use grant the content cache
+   * accepts for a connector record. A refusal evicts every variant of the record.
+   */
+  async getRecordDetailsForOpen(
+    recordId: string,
+    options?: { suppressErrorToast?: AxiosRequestConfig['suppressErrorToast'] }
+  ): Promise<{ details: RecordDetailsResponse; grant: Grant | null }> {
+    // The owner is read when the question is asked, so an answer that lands after the account changed
+    // cannot mint a grant for the new owner.
+    const asked = getOrgIdFromToken() && getUserIdFromToken() ? `${getOrgIdFromToken()}|${getUserIdFromToken()}` : null;
+    // With the cache off, this is the plain details request: no connector refusals are added to it.
+    const contentOpen = selectRecordPreviewCacheEnabled(useFeatureFlagsStore.getState());
+    try {
+      const { data } = await apiClient.get<RecordDetailsResponse>(
+        `${BASE_URL}/record/${recordId}`,
+        {
+          headers: contentOpen ? { 'X-Record-Content-Open': '1' } : undefined,
+          suppressErrorToast: options?.suppressErrorToast,
+        }
+      );
+      const answered =
+        getOrgIdFromToken() && getUserIdFromToken()
+          ? `${getOrgIdFromToken()}|${getUserIdFromToken()}`
+          : null;
+      const grant = asked && answered === asked ? mintGrant(recordId, connectorLabel(data?.record ?? {}), asked) : null;
+      return { details: data, grant };
+    } catch (error) {
+      const status = (error as { statusCode?: number })?.statusCode;
+      if (status === 403 || status === 404 || status === 409) evictRecordContent(recordId);
+      throw error;
+    }
   },
 
   /**
@@ -749,18 +949,21 @@ export const KnowledgeBaseApi = {
    */
   async streamRecord(
     recordId: string,
-    options?: { convertTo?: string; version?: number }
+    options?: { convertTo?: string; version?: number; suppressErrorToast?: AxiosRequestConfig['suppressErrorToast'] }
   ): Promise<Blob> {
     const params: Record<string, string | number> = {};
     if (options?.convertTo) {
       params.convertTo = options.convertTo;
+    } else {
+      // A preview: a scanned PDF comes with its OCR text layer when one is kept. Downloads use streamDownloadRecord.
+      params.textLayer = 'true';
     }
     if (options?.version !== undefined) {
       params.version = options.version;
     }
     const { data } = await apiClient.get(
       `${BASE_URL}/stream/record/${recordId}`,
-      { responseType: 'blob', params }
+      { responseType: 'blob', params, suppressErrorToast: options?.suppressErrorToast }
     );
     return data;
   },

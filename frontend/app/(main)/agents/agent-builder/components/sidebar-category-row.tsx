@@ -8,6 +8,7 @@ import { ConnectorIcon } from '@/app/components/ui';
 import { ThemeableAssetIcon, themeableAssetIconPresets } from '@/app/components/ui/themeable-asset-icon';
 import { AGENT_TOOLSET_FALLBACK_ICON } from '../display-utils';
 import type { ToolsetSidebarStatus } from '../sidebar-toolset-utils';
+import { TapAddButton, usePaletteTapAdd } from './sidebar-draggable-row';
 
 function applyDragPayload(e: React.DragEvent, dragType: string, dragData?: Record<string, string>) {
   e.dataTransfer.effectAllowed = 'move';
@@ -91,6 +92,8 @@ export function SidebarCategoryRow(props: {
   configureUseKeyIcon?: boolean;
   configureIconColor?: string;
   toolsetStatus?: ToolsetSidebarStatus;
+  /** A line under the row: why a run of this agent could not use it (CPD-11 U6). */
+  badge?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   const {
@@ -114,11 +117,13 @@ export function SidebarCategoryRow(props: {
     configureUseKeyIcon,
     configureIconColor = 'var(--slate-11)',
     toolsetStatus,
+    badge,
     children,
   } = props;
 
   const { t } = useTranslation();
   const dragZoneActive = Boolean(dragType || onDragAttempt);
+  const tapAdd = usePaletteTapAdd(dragType ? { ...dragData, 'application/reactflow': dragType } : undefined);
 
   const statusTooltip =
     toolsetStatus === 'authenticated'
@@ -183,6 +188,7 @@ export function SidebarCategoryRow(props: {
           size="1"
           variant="ghost"
           color="gray"
+          className="touch-hit"
           aria-expanded={isExpanded}
           aria-label={isExpanded ? t('agentBuilder.sidebarCollapseTools') : t('agentBuilder.sidebarExpandTools')}
           onClick={(e) => {
@@ -268,7 +274,8 @@ export function SidebarCategoryRow(props: {
             ) : null}
           </Flex>
 
-          <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
+          <Flex align="center" gap="1" className="touch-row" style={{ flexShrink: 0 }}>
+            <TapAddButton onTap={tapAdd} />
             {toolsetStatus === 'needs_authentication' ? (
               openInNewHandler ? (
                 <Box
@@ -282,6 +289,7 @@ export function SidebarCategoryRow(props: {
                       size="1"
                       variant="ghost"
                       color="gray"
+                      className="touch-hit"
                       onClick={(e) => {
                         e.stopPropagation();
                         openInNewHandler();
@@ -333,6 +341,7 @@ export function SidebarCategoryRow(props: {
                     size="1"
                     variant="ghost"
                     color="gray"
+                    className="touch-hit"
                     onClick={(e) => {
                       e.stopPropagation();
                       gearHandler();
@@ -377,6 +386,7 @@ export function SidebarCategoryRow(props: {
           </Flex>
         </Flex>
       </Flex>
+      {badge}
       {isExpanded ? (
         <Box pl="3" pr="1" pt="1" style={{ borderLeft: '1px solid var(--olive-4)', marginLeft: 18 }}>
           {children}

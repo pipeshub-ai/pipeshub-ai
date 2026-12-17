@@ -1,0 +1,225 @@
+"""Releases a record's QUEUED md5 copies, and finishes what a promotion leaves to do.
+
+A copy parks (QUEUED) only while its twin is still *indexing*. When the twin's indexing ends the
+promotion writes the copy COMPLETED with the twin's vrid in one statement, together with the
+enrichment it still owes (``copy_enrichment_fields``): the follower jobs of the classification and
+entity stages settle those from the revision's stage state. A twin that is still classifying
+therefore does not hold its copies back, and no copy ever carries a pending ``extractionStatus``
+copied from it.
+
+Two triggers share one release body (:func:`release_queued_copies`): the record handler when the
+record path ends (``INDEX_END``), and the classify stage when it writes the final
+``extractionStatus`` (``ENRICHMENT_END``, which also covers copies indexed while the twin's
+classification waited for first use). Steps: promote, reconcile the promoted copies (membership and
+entity points), clear ``duplicateReconcilePending`` on its own token, and ask for the code edge
+build of the repos the promoted copies complete.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.modules.indexing.duplicate_reconcile import (
+    DuplicateReconciler,
+    arm_pending_reconcile,
+    clear_pending_reconcile,
+    read_reconcile_token,
+    rearm_failed_reconcile,
+)
+from app.modules.indexing.vrid_guard import guard_virtual_record
+from app.modules.pipeline.connector_gate import connector_gone
+from app.services.cache.invalidation_hooks import notify_record_indexed
+from app.services.graph_db.common.record_visibility import is_live_record
+from app.services.graph_db.interface.graph_db_provider import (
+    DUPLICATE_RECONCILE_PENDING_FIELD,
+    IGraphDBProvider,
+)
+
+SyncVectorMembership = Callable[[str], Awaitable[None]]
+# (record id, virtual record id) of a record whose copies were just promoted.
+CopiesPromoted = Callable[[str, str | None], Awaitable[None]]
+
+_RELEASED_ON = frozenset({ProgressStatus.COMPLETED.value, ProgressStatus.EMPTY.value})
+RECONCILE_ATTEMPTS = 2
+RECONCILE_RETRY_DELAY_S = 1.0
+
+
+class ReleaseTrigger(StrEnum):
+    """What ended: the twin's indexing (record path) or its enrichment (classify stage)."""
+
+    INDEX_END = "index_end"
+    ENRICHMENT_END = "enrichment_end"
+
+
+@dataclass(frozen=True)
+class ReleaseSteps:
+    """What a caller supplies to the shared release body; each step is the caller's own implementation."""
+
+    reconcile: Callable[[str, str | None], Awaitable[None]]
+    has_copies: Callable[[str, str | None], Awaitable[bool]]
+    arm_pending: Callable[[str], Awaitable[None]]
+    after_promotion: Callable[[str, str | None], Awaitable[None]] | None = None
+
+
+async def release_queued_copies(
+    graph: IGraphDBProvider,
+    record_id: str,
+    record: dict,
+    *,
+    trigger: ReleaseTrigger,
+    entities_owed: bool,
+    steps: ReleaseSteps,
+) -> int:
+    """Promote the QUEUED copies of an indexed ``record`` and finish the promotion. Returns how many were promoted.
+
+    Raises ``QueuedCopiesNotReleasedError`` when the promotion could not run. A reconcile walks every sibling
+    of the vrid, so it runs only when something was promoted or the flag says an earlier one is unfinished;
+    at ``ENRICHMENT_END`` it also runs for copies indexed while the classification waited for first use.
+    No path reconciles per copy event.
+    """
+    indexing_status = record.get("indexingStatus")
+    virtual_record_id = record.get("virtualRecordId")
+    # Read before the promotion, which arms the flag afresh.
+    had_pending = bool(record.get(DUPLICATE_RECONCILE_PENDING_FIELD))
+    promoted = await graph.update_queued_duplicates_status(
+        record_id, indexing_status, virtual_record_id, entities_owed=entities_owed
+    )
+    if promoted < 0:
+        raise QueuedCopiesNotReleasedError(record_id)
+    if promoted > 0 or had_pending:
+        await steps.reconcile(record_id, virtual_record_id)
+    elif trigger is ReleaseTrigger.ENRICHMENT_END and await steps.has_copies(record_id, virtual_record_id):
+        await steps.arm_pending(record_id)
+        await steps.reconcile(record_id, virtual_record_id)
+    if promoted > 0 and steps.after_promotion is not None:
+        await steps.after_promotion(record_id, virtual_record_id)
+    if promoted > 0 and indexing_status == ProgressStatus.COMPLETED.value:
+        await notify_record_indexed(
+            connector_name=record.get("connectorName"),
+            connector_id=record.get("connectorId"),
+            external_record_group_id=record.get("externalGroupId"),
+            org_id=record.get("orgId"),
+        )
+    return promoted
+
+
+class QueuedCopiesNotReleasedError(Exception):
+    """The promotion did not run; the caller must retry, or the copies stay QUEUED for good."""
+
+
+class QueuedCopies:
+    """Bound to the vector-membership sync when the indexing service has built it. Unbound,
+    a reconcile reports itself incomplete and the pending flag leaves it to the retry sweep."""
+
+    def __init__(self, graph: IGraphDBProvider, sink: object | None, logger: logging.Logger) -> None:
+        super().__init__()
+        self._graph = graph
+        self._sink = sink
+        self._logger = logger
+        self._sync: SyncVectorMembership | None = None
+        self._on_promoted: CopiesPromoted | None = None
+        self._named_entities_enabled: Callable[[], Awaitable[bool]] | None = None
+
+    def bind(self, sync_vector_membership: SyncVectorMembership | None) -> None:
+        self._sync = sync_vector_membership
+
+    def bind_named_entities_enabled(self, enabled: Callable[[], Awaitable[bool]] | None) -> None:
+        """Whether promoted copies owe named-entity mentions (the platform flag); unbound, they owe none."""
+        self._named_entities_enabled = enabled
+
+    def bind_copies_promoted(self, on_promoted: CopiesPromoted | None) -> None:
+        """Called after a promotion, as the record handler's release does: a promoted
+        copy can be the last file of a code repo, and nothing else asks for its edge build."""
+        self._on_promoted = on_promoted
+
+    async def _sync_vector_membership(self, virtual_record_id: str) -> None:
+        if self._sync is None:
+            raise RuntimeError("vector membership sync is not bound to the stage runtime")
+        await self._sync(virtual_record_id)
+
+    async def release(self, record_ids: Sequence[str]) -> None:
+        """Promote and reconcile each record's QUEUED copies. Raises
+        ``QueuedCopiesNotReleasedError`` when a promotion could not run."""
+        for record_id in record_ids:
+            await self._release_one(record_id)
+
+    async def _release_one(self, record_id: str) -> None:
+        record = await self._graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+        if record is None or not is_live_record(record):
+            # A record in the trash is headed for the purge, which takes its vectors: its copies are left QUEUED, and the stranded-record sweep
+            # sends them to be indexed themselves.
+            if record is not None:
+                self._logger.info("Release of the copies of %s skipped: reference not live", record_id)
+            return
+        if record.get("indexingStatus") not in _RELEASED_ON:
+            return
+        if await connector_gone(self._graph, record.get("connectorId")):
+            self._logger.info("Release of the copies of %s skipped: its connector is gone or being deleted", record_id)
+            return
+        entities_owed = await self._entities_owed()
+        # Promoting makes the copies holders of the virtual record without writing a point: under its guard, like a
+        # duplicate attach, so a delete of its points cannot run between its holder read and the promotion.
+        async with guard_virtual_record(f"promote:{record_id}", record.get("orgId"), record.get("virtualRecordId")):
+            await release_queued_copies(
+                self._graph,
+                record_id,
+                record,
+                trigger=ReleaseTrigger.ENRICHMENT_END,
+                entities_owed=entities_owed,
+                steps=ReleaseSteps(
+                    reconcile=self._reconcile,
+                    has_copies=self._has_copies,
+                    arm_pending=self._arm_pending,
+                    after_promotion=self._on_promoted,
+                ),
+            )
+
+    async def _entities_owed(self) -> bool:
+        return await self._named_entities_enabled() if self._named_entities_enabled is not None else False
+
+    async def _has_copies(self, record_id: str, virtual_record_id: str | None) -> bool:
+        """Copies indexed while this record waited for first use took NOT_STARTED,
+        which reads as final, so no promotion counts them; the reconcile gives them
+        the outcome. One lookup, and only when classification has ended."""
+        if not virtual_record_id:
+            return False
+        try:
+            keys = await self._graph.get_records_by_virtual_record_id(virtual_record_id, raise_on_error=True) or []
+        except Exception:
+            # Unknown is not "none": leave it to the retry sweep, which outlives this
+            # delivery, and fail the delivery so the stage runs release again.
+            await self._arm_pending(record_id)
+            raise
+        return any(key and key != record_id for key in keys)
+
+    async def _arm_pending(self, record_id: str) -> None:
+        """The fields the promotion sets in its own write, so a reconcile that fails
+        or never runs is finished by the retry sweep. Bumps the arm token."""
+        await arm_pending_reconcile(self._graph, record_id)
+
+    async def _reconcile(self, record_id: str, virtual_record_id: str | None) -> None:
+        reconciler = DuplicateReconciler(
+            graph_provider=self._graph,
+            sink=self._sink,
+            sync_vector_membership=self._sync_vector_membership,
+            logger=self._logger,
+        )
+        # The token this reconcile started from: a later arm keeps its flag when this one clears.
+        token = await read_reconcile_token(self._graph, record_id)
+        for attempt in range(RECONCILE_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(RECONCILE_RETRY_DELAY_S)
+            if await reconciler.reconcile(record_id, virtual_record_id):
+                try:
+                    await clear_pending_reconcile(self._graph, record_id, token)
+                except Exception as exc:
+                    # Only costs one redundant reconcile later.
+                    self._logger.warning("Could not clear the reconcile flag on record %s: %s", record_id, exc)
+                return
+        if await rearm_failed_reconcile(self._graph, self._logger, record_id):
+            self._logger.warning(
+                "Duplicates of record %s still need reconciling; left pending for the recovery retry", record_id
+            )

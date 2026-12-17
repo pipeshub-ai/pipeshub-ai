@@ -11,6 +11,7 @@ The five phases are:
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 from unittest.mock import AsyncMock, MagicMock
 
@@ -107,13 +108,14 @@ class TestDeleteEntityFilter:
         vector_db_service.delete_points.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_delete_failure_is_logged_not_raised(self) -> None:
+    async def test_delete_failure_raises(self) -> None:
         vector_db_service = MagicMock()
         vector_db_service.filter_collection = AsyncMock(return_value={"must": []})
         vector_db_service.delete_points = AsyncMock(side_effect=RuntimeError("db down"))
         store = _make_store(vector_db_service)
 
-        await store.delete_entity("org-1", "record", "r1")  # must not raise
+        with pytest.raises(RuntimeError, match="db down"):
+            await store.delete_entity("org-1", "record", "r1")
 
 
 # ======================================================================
@@ -146,6 +148,7 @@ class _Entities:
         self.fail_set_payload = False
         self.before_read: list = []
         self.by_id_writes: list[tuple[list[str], dict]] = []
+        self.by_id_orgs: list[str] = []
         # When set, scroll answers from this stale copy (OpenSearch search
         # lags by-id writes until the index refreshes).
         self.search_view: dict | None = None
@@ -192,8 +195,9 @@ class _Entities:
             if self._matches(point.payload, filter):
                 point.payload.update(copy.deepcopy(payload))
 
-    async def update_payload_by_ids(self, collection_name, ids, payload):
+    async def update_payload_by_ids(self, collection_name, ids, payload, *, org_id):
         self.by_id_writes.append((sorted(ids), copy.deepcopy(payload)))
+        self.by_id_orgs.append(org_id)
         if self.fail_set_payload:
             raise RuntimeError("vector db down")
         for point_id in ids:
@@ -247,6 +251,7 @@ class TestConnectorDeletion:
         (ids, payload), = entities.by_id_writes
         assert ids == ["topic:t1"]
         assert payload == {"connectorIds": ["conn-b"], "recordGroupIds": ["gb"]}
+        assert entities.by_id_orgs == ["org-1"]
 
     @pytest.mark.asyncio
     async def test_exclusive_taxonomy_entity_is_deleted(self) -> None:
@@ -428,6 +433,31 @@ class TestExclusiveLookingPointsAreCheckedAgainstTheGraph:
         )
 
         assert _membership(entities, "topic:t1") == (["conn-b"], ["gb"])
+        assert entities.by_id_orgs == ["org-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_named_entity_point_another_connector_still_mentions_is_rewritten_not_deleted(self) -> None:
+        """Through the graph's own answer, as the connector-delete handler wires it:
+        a named entity the graph left out read as reached by nothing and was deleted."""
+        import logging
+
+        from app.core.org_context import for_org
+        from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+
+        graph = ArangoHTTPProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+        graph.http_client = AsyncMock()
+        graph.execute_query = AsyncMock(return_value=[
+            {"id": "n1", "connectorIds": ["conn-a", "conn-b"], "recordGroupIds": ["ga", "gb"]},
+        ])
+        entities = _Entities(_entity_point("n1", "named_entity", ["conn-a"], ["ga"], kind="organization"))
+
+        with for_org("org-1", job="test"):       # the handler runs in the connector's org
+            await _store_over(entities).delete_entities_by_connector(
+                "org-1", "conn-a", record_group_ids=["ga"],
+                membership_lookup=lambda refs: graph.get_taxonomy_entity_membership(refs, "org-1"),
+            )
+
+        assert _membership(entities, "named_entity:n1") == (["conn-b"], ["gb"])
 
     @pytest.mark.asyncio
     async def test_a_point_nothing_reaches_any_more_is_deleted(self) -> None:
@@ -483,7 +513,7 @@ class TestExclusiveLookingPointsAreCheckedAgainstTheGraph:
         )
         writes = {"n": 0}
 
-        async def _no_effect(collection_name, ids, payload):
+        async def _no_effect(collection_name, ids, payload, *, org_id):
             writes["n"] += 1
 
         entities.update_payload_by_ids = _no_effect
@@ -506,10 +536,10 @@ class TestExclusiveLookingPointsAreCheckedAgainstTheGraph:
         real_update = entities.update_payload_by_ids
         writes = {"n": 0}
 
-        async def _first_skipped(collection_name, ids, payload) -> None:
+        async def _first_skipped(collection_name, ids, payload, *, org_id) -> None:
             writes["n"] += 1
             if writes["n"] > 1:
-                await real_update(collection_name, ids, payload)
+                await real_update(collection_name, ids, payload, org_id=org_id)
 
         entities.update_payload_by_ids = _first_skipped
 
@@ -726,7 +756,7 @@ class TestNoProgressBehindAStalePage:
         entities.search_view = {"topic:t0": stale, "topic:t1": entities.points["topic:t1"]}
         writes: list[list[str]] = []
 
-        async def _no_effect(collection_name, ids, payload) -> None:
+        async def _no_effect(collection_name, ids, payload, *, org_id) -> None:
             writes.append(sorted(ids))
 
         entities.update_payload_by_ids = _no_effect
@@ -740,3 +770,162 @@ class TestNoProgressBehindAStalePage:
         with pytest.raises(RuntimeError, match="no progress"):
             await _store_over(entities)._shrink_connector_membership("org-1", "conn-a", [], page_size=1)
         assert writes == [["topic:t1"], ["topic:t1"]]
+
+
+def _refs(*pairs: tuple[str, str]) -> list[dict[str, str]]:
+    return [{"type": entity_type, "id": entity_id} for entity_type, entity_id in pairs]
+
+
+class TestDeleteUnreachedEntities:
+    """A deleted record's taxonomy entities: the points no other live record
+    reaches go, and the rest are left exactly as they are."""
+
+    @pytest.mark.asyncio
+    async def test_unreached_points_go_and_reached_ones_keep_their_membership(self) -> None:
+        entities = _Entities(
+            _entity_point("only-here", "topic", ["kb-1"], ["g1"]),
+            _entity_point("shared", "topic", ["kb-1", "conn-b"], ["g1", "gb"]),
+            _entity_point("c1", "category", ["kb-1"], ["g1"]),
+        )
+        lookup = AsyncMock(return_value={("topic", "only-here"), ("category", "c1")})
+
+        await _store_over(entities).delete_unreached_entities(
+            "org-1", _refs(("topic", "only-here"), ("topic", "shared"), ("category", "c1")), lookup,
+        )
+
+        assert list(entities.points) == ["topic:shared"]
+        # Membership is a recall hint; tightening it would read every record
+        # linked to the entity, so a reached point is not rewritten.
+        assert _membership(entities, "topic:shared") == (["kb-1", "conn-b"], ["g1", "gb"])
+        assert entities.by_id_writes == []
+        assert entities.set_payload_calls == []
+
+    @pytest.mark.asyncio
+    async def test_one_lookup_names_every_ref_once(self) -> None:
+        entities = _Entities()
+        lookup = AsyncMock(return_value=set())
+
+        await _store_over(entities).delete_unreached_entities(
+            "org-1", _refs(("topic", "t1"), ("category", "c1"), ("topic", "t1")), lookup,
+        )
+
+        lookup.assert_awaited_once()
+        (asked,) = lookup.await_args.args
+        assert asked == [{"id": "c1", "type": "category"}, {"id": "t1", "type": "topic"}]
+        assert entities.delete_calls == []
+
+    @pytest.mark.asyncio
+    async def test_a_lookup_never_widens_the_delete(self) -> None:
+        entities = _Entities(
+            _entity_point("t1", "topic", ["kb-1"], []),
+            _entity_point("other", "topic", ["kb-1"], []),
+        )
+        lookup = AsyncMock(return_value={("topic", "other"), ("record", "r9")})
+
+        await _store_over(entities).delete_unreached_entities("org-1", _refs(("topic", "t1")), lookup)
+
+        assert sorted(entities.points) == ["topic:other", "topic:t1"]
+        assert entities.delete_calls == []
+
+    @pytest.mark.asyncio
+    async def test_another_orgs_point_of_the_same_id_is_untouched(self) -> None:
+        other_org = _entity_point("t1", "topic", ["kb-9"], [], org="org-2")
+        other_org.id = "org-2:topic:t1"
+        entities = _Entities(_entity_point("t1", "topic", ["kb-1"], []), other_org)
+
+        await _store_over(entities).delete_unreached_entities(
+            "org-1", _refs(("topic", "t1")), AsyncMock(return_value={("topic", "t1")}),
+        )
+
+        assert list(entities.points) == ["org-2:topic:t1"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_lookup_raises_and_deletes_nothing(self) -> None:
+        entities = _Entities(_entity_point("t1", "topic", ["kb-1"], []))
+        lookup = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        with pytest.raises(RuntimeError):
+            await _store_over(entities).delete_unreached_entities("org-1", _refs(("topic", "t1")), lookup)
+
+        assert list(entities.points) == ["topic:t1"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_delete_raises(self) -> None:
+        entities = _Entities(_entity_point("t1", "topic", ["kb-1"], []))
+        entities.delete_points = AsyncMock(side_effect=RuntimeError("vector db down"))
+
+        with pytest.raises(RuntimeError):
+            await _store_over(entities).delete_unreached_entities(
+                "org-1", _refs(("topic", "t1")), AsyncMock(return_value={("topic", "t1")}),
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "org_id, refs",
+        [
+            ("", [{"type": "topic", "id": "t1"}]),
+            ("org-1", []),
+            ("org-1", None),
+            ("org-1", [{"type": "topic"}, {"id": "t1"}, "topic:t1", None]),
+        ],
+        ids=["no-org", "no-refs", "none", "malformed"],
+    )
+    async def test_nothing_to_clean_asks_the_graph_nothing(self, org_id, refs) -> None:
+        entities = _Entities(_entity_point("t1", "topic", ["kb-1"], []))
+        lookup = AsyncMock(return_value={("topic", "t1")})
+
+        await _store_over(entities).delete_unreached_entities(org_id, refs, lookup)
+
+        lookup.assert_not_awaited()
+        assert list(entities.points) == ["topic:t1"]
+
+    @pytest.mark.asyncio
+    async def test_missing_collection_is_a_no_op(self) -> None:
+        entities = _Entities()
+        entities.collection_exists = AsyncMock(return_value=False)
+        lookup = AsyncMock(return_value={("topic", "t1")})
+
+        await _store_over(entities).delete_unreached_entities("org-1", _refs(("topic", "t1")), lookup)
+
+        lookup.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_lookup_runs_under_the_entities_locks(self) -> None:
+        """Indexing writes a point under the same lock after committing its
+        edge, so a record linked meanwhile shows in the lookup or writes after."""
+        entities = _Entities(_entity_point("t1", "topic", ["kb-1"], []))
+        store = _store_over(entities)
+        held: list[bool] = []
+
+        async def lookup(refs: list[dict[str, str]]) -> set[tuple[str, str]]:
+            held.append(store._entity_lock(store._entity_key("org-1", "topic", "t1")).locked())
+            held.append(store._entity_lock(store._entity_key("org-1", "category", "c1")).locked())
+            return set()
+
+        await store.delete_unreached_entities("org-1", _refs(("topic", "t1"), ("category", "c1")), lookup)
+
+        assert held == [True, True]
+
+    @pytest.mark.asyncio
+    async def test_a_write_waiting_on_the_lock_lands_after_the_delete(self) -> None:
+        """A record indexed while the cleanup holds the lock rewrites the point
+        once the delete is done, so it is not lost."""
+        entities = _Entities(_entity_point("t1", "topic", ["kb-1"], []))
+        store = _store_over(entities)
+        rewrite = _entity_point("t1", "topic", ["kb-2"], ["g2"])
+        writer: list[asyncio.Task] = []
+
+        async def write_under_the_lock() -> None:
+            async with store._entity_lock(store._entity_key("org-1", "topic", "t1")):
+                entities.points[rewrite.id] = rewrite
+
+        async def lookup(refs: list[dict[str, str]]) -> set[tuple[str, str]]:
+            writer.append(asyncio.create_task(write_under_the_lock()))
+            await asyncio.sleep(0)
+            assert "topic:t1" in entities.points and _membership(entities, "topic:t1")[0] == ["kb-1"]
+            return {("topic", "t1")}
+
+        await store.delete_unreached_entities("org-1", _refs(("topic", "t1")), lookup)
+        await writer[0]
+
+        assert _membership(entities, "topic:t1") == (["kb-2"], ["g2"])

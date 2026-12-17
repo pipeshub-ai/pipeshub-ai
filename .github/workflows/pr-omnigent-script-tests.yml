@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # This job runs code from the pull request. Checkout otherwise leaves
           # GITHUB_TOKEN in .git/config, where a modified test script could read
@@ -47,7 +47,7 @@ jobs:
       # This is the one step needing network; the tests above have already run,
       # so a mirror outage costs the lint and not the test result.
       - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
+        run: sudo apt-get update -o Acquire::Retries=5 && sudo apt-get install -y -o Acquire::Retries=5 shellcheck
 
       - name: Lint the shell helpers
         run: |

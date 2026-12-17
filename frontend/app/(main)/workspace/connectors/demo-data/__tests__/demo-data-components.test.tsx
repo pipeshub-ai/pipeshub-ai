@@ -6,12 +6,14 @@ import { Theme } from '@radix-ui/themes';
 import en from '@/lib/i18n/locales/en-US.json';
 import type { Connector } from '../../types';
 import { useDemoDataStore } from '../store';
+import { clearSessionCache } from '@/lib/api/session-cache';
 import { useToastStore } from '@/lib/store/toast-store';
 import { DemoSourceBadge } from '../components/demo-source-badge';
 import { DemoDataRemovalNotice } from '../components/demo-data-removal-notice';
 import { findSampleAccounts, removeDemoData } from '../remove-demo-data';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, string>) => {
       let cur: unknown = en;
@@ -73,7 +75,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useDemoDataStore.getState().reset();
+  // Also resets the demo store, which registers for session end.
+  clearSessionCache();
 });
 
 describe('DemoSourceBadge', () => {

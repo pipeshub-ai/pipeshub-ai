@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from unittest.mock import AsyncMock
 
@@ -8,6 +9,7 @@ import pytest
 
 from app.services.messaging.distributed_concurrency import DistributedLeaseSet
 from app.services.messaging.lease import LeaseRenewer
+from tests.support.settle import settle
 
 LEASE_SECONDS = 1.2
 INTERVAL = 0.02
@@ -207,6 +209,63 @@ class TestLeaseRenewer:
 
         for call in manager.renew_many.await_args_list:
             assert call.args[0] == []
+
+    @pytest.mark.asyncio
+    async def test_a_renew_that_swallows_cancellation_does_not_outlive_stop(self, logger, monkeypatch) -> None:
+        # stop() returns either because the loop ended or because it gave up waiting; only the first may pass here.
+        monkeypatch.setattr(LeaseRenewer, "STOP_TIMEOUT_S", 3600.0)
+        started = asyncio.Event()
+        calls = 0
+
+        async def swallowing(_leases: object, _seconds: float) -> dict[tuple[str, str], bool]:
+            nonlocal calls
+            calls += 1
+            started.set()
+            if calls == 1:
+                # What a client that eats the cancellation does; only once, so a regression
+                # fails the assertion below instead of hanging the test.
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.sleep(3600)
+                return {}
+            await asyncio.sleep(3600)
+            return {}
+
+        renewer = _renewer(logger, _manager(side_effect=swallowing), _Clock())
+        renewer.add("owner-1", "pool")
+        renewer.start()
+        await settle(started.wait())
+
+        at_stop = calls
+        await settle(renewer.stop())
+        # stop() returned only once the loop ended, so no later round can start: had it
+        # renewed again, that round's sleep would have kept stop() from returning.
+        assert calls == at_stop
+
+    @pytest.mark.asyncio
+    async def test_stop_gives_up_on_a_renew_that_never_ends(self, logger, monkeypatch) -> None:
+        monkeypatch.setattr(LeaseRenewer, "STOP_TIMEOUT_S", 0.05)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def ignoring(_leases: object, _seconds: float) -> dict[tuple[str, str], bool]:
+            started.set()
+            while not release.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await release.wait()
+            return {}
+
+        manager = _manager(side_effect=ignoring)
+        renewer = _renewer(logger, manager, _Clock())
+        renewer.add("owner-1", "pool")
+        renewer.start()
+        await settle(started.wait())
+
+        await settle(renewer.stop())
+        release.set()
+        await asyncio.sleep(INTERVAL * 3)
+        # The stuck call finished after stop() gave up on it; the generation guard kept
+        # its loop from starting another round.
+        assert manager.renew_many.await_count == 1
 
     @pytest.mark.asyncio
     async def test_stop_is_safe_before_start(self, logger) -> None:

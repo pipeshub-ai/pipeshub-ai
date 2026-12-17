@@ -120,14 +120,17 @@ class ImageDescriber:
         block_containers: "BlocksContainer | None",
         *,
         inherited: dict[str, str] | None = None,
+        budget_s: float | None = None,
     ) -> int:
         """Describe the image blocks that need it. Returns how many were written.
 
         Never raises: a record that cannot be described is still a record worth
         indexing, and the query side degrades to whatever text it does have.
+        With *budget_s*, descriptions not finished that many seconds after the
+        first vision call starts are skipped.
         """
         try:
-            return await self._annotate(block_containers, inherited or {})
+            return await self._annotate(block_containers, inherited or {}, budget_s)
         except Exception:
             self.logger.warning(
                 "Image description failed for this record; indexing continues without it",
@@ -136,7 +139,10 @@ class ImageDescriber:
             return 0
 
     async def _annotate(
-        self, block_containers: "BlocksContainer | None", inherited: dict[str, str],
+        self,
+        block_containers: "BlocksContainer | None",
+        inherited: dict[str, str],
+        budget_s: float | None,
     ) -> int:
         blocks = getattr(block_containers, "blocks", None) or []
         candidates = [b for b in blocks if b.type == BlockType.IMAGE and _image_uri(b)]
@@ -183,7 +189,7 @@ class ImageDescriber:
             )
             pending = pending[:cap]
 
-        written = await self._describe_all(pending, vlm)
+        written = await self._describe_all(pending, vlm, budget_s)
         self.logger.info(
             "Described %d image(s), reused %d from the previous version", written, reused,
         )
@@ -203,18 +209,28 @@ class ImageDescriber:
         return is_decorative_image(width, height)
 
     async def _describe_all(
-        self, pending: list[tuple["Block", str]], vlm: "BaseChatModel",
+        self,
+        pending: list[tuple["Block", str]],
+        vlm: "BaseChatModel",
+        budget_s: float | None = None,
     ) -> int:
         semaphore = asyncio.Semaphore(_CONCURRENCY)
+        loop = asyncio.get_running_loop()
+        deadline = None if budget_s is None else loop.time() + budget_s
 
         async def describe(block: "Block", uri: str) -> bool:
             async with semaphore:
                 try:
-                    description = await self._describe_one(uri, vlm)
+                    # The model client's own timeout is 6 minutes with retries;
+                    # one stalled call must not hold a caller that has a deadline.
+                    async with asyncio.timeout_at(deadline):
+                        description = await self._describe_one(uri, vlm)
                 except Exception as exc:
                     # One unreadable image must not cost the record its other
                     # descriptions, so this is logged and skipped, not raised.
-                    self.logger.debug("Could not describe image block %s: %s", block.index, exc)
+                    self.logger.debug(
+                        "Could not describe image block %s", block.index, extra={"error_type": type(exc).__name__},
+                    )
                     return False
             if not description:
                 return False
@@ -224,21 +240,54 @@ class ImageDescriber:
         results = await asyncio.gather(
             *(describe(block, uri) for block, uri in pending), return_exceptions=False,
         )
-        return sum(1 for ok in results if ok)
+        written = sum(1 for ok in results if ok)
+        if deadline is not None and loop.time() >= deadline:
+            self.logger.info(
+                "Stopped describing images at the %.0fs budget: %d of %d described",
+                budget_s, written, len(pending),
+            )
+        return written
 
     async def _describe_one(self, uri: str, vlm: "BaseChatModel") -> str:
+        """The image's description: the record's stored one for these bytes, or one paid vision call.
+
+        An empty or truncated description is returned but never stored, so a bad answer is not reused.
+        """
         from langchain_core.messages import HumanMessage
 
         from app.modules.extraction.prompt_template import prompt_for_image_description
+        from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
+        from app.services.paid_cache import NotCached, cache_key, paid_cache_for
+        from app.services.paid_cache.keys import KIND_IMAGE_DESCRIPTION, sha256_hex
         from app.utils.aimodels import coerce_message_content_to_text
+        from app.utils.is_truncated import is_truncated
+        from app.utils.opik import get_llm_invoke_config
 
-        response = await vlm.ainvoke([
-            HumanMessage(content=[
-                {"type": "text", "text": prompt_for_image_description},
-                {"type": "image_url", "image_url": {"url": uri}},
-            ]),
-        ])
-        return coerce_message_content_to_text(response.content).strip()[:_MAX_DESCRIPTION_CHARS]
+        async def describe() -> "str | NotCached[str]":
+            response = await get_llm_gateway().invoke(
+                vlm,
+                [
+                    HumanMessage(content=[
+                        {"type": "text", "text": prompt_for_image_description},
+                        {"type": "image_url", "image_url": {"url": uri}},
+                    ]),
+                ],
+                provider=provider_key(vlm),
+                call_site="image_description",
+                config=get_llm_invoke_config(vlm),
+            )
+            text = coerce_message_content_to_text(response.content).strip()[:_MAX_DESCRIPTION_CHARS]
+            return NotCached(text) if is_truncated(response) or not text else text
+
+        key = cache_key(
+            KIND_IMAGE_DESCRIPTION, llm=vlm, prompt=prompt_for_image_description, input_digest=sha256_hex(uri),
+        )
+        if key is None or not uri.startswith("data:"):
+            # A remote image can change behind the same URL while the provider fetches the current bytes, so only
+            # an image whose bytes are in the key (a data URI) has its description reused.
+            result = await describe()
+            return result.value if isinstance(result, NotCached) else result
+        return await paid_cache_for(self.config_service, self.logger).get_or_compute(key, describe)
 
     @staticmethod
     def _write(block: "Block", description: str) -> None:
@@ -253,11 +302,12 @@ class ImageDescriber:
         (`document_extraction.py`, `vectorstore.py`), so a deployment
         configures one model for indexing and everything follows it.
         """
+        from app.utils.aimodels import INDEXING_SDK_RETRIES
         from app.utils.llm import get_llm_for_role
 
         try:
             llm, config = await get_llm_for_role(
-                self.config_service, "indexing", reasoning_effort="low",
+                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
             )
         except Exception:
             self.logger.warning("Could not resolve the indexing model", exc_info=True)

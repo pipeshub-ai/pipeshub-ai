@@ -7,17 +7,31 @@ import { EXTERNAL_LINKS } from '@/lib/constants/external-links';
 import { useTranslation } from 'react-i18next';
 import { MenuItem } from './menu-item';
 import { useGitHubStars } from './hooks/use-github-stars';
+import { useBrand } from '@/lib/branding';
+import { useFeedbackDialogStore } from '@/app/(main)/feedback/store';
+import { useSupportDialogStore } from '@/app/(main)/support/store';
+
+interface ExternalLinksSectionProps {
+  /** Closes the menu before a dialog opens over it. */
+  onDialogOpen: () => void;
+}
 
 /**
- * External links section of the workspace menu:
- *   Documentation, GitHub (with live star count)
+ * Help section of the workspace menu:
+ *   Documentation, Contact support, Send feedback, GitHub (with live star count)
  */
-export function ExternalLinksSection() {
+export function ExternalLinksSection({ onDialogOpen }: ExternalLinksSectionProps) {
   const stars = useGitHubStars();
   const { t } = useTranslation();
+  const brand = useBrand();
+  const docsUrl = brand.docsHref() ?? EXTERNAL_LINKS.documentation;
+  const githubUrl = brand.githubUrl;
+  const openSupport = useSupportDialogStore((s) => s.open);
+  const openFeedback = useFeedbackDialogStore((s) => s.open);
 
   return (
     <Flex direction="column" gap="1">
+      {docsUrl ? (
       <MenuItem
         icon={
           <img
@@ -36,9 +50,41 @@ export function ExternalLinksSection() {
             color="var(--slate-11)"
           />
         }
-        href={EXTERNAL_LINKS.documentation}
+        href={docsUrl}
+      />
+      ) : null}
+
+      <MenuItem
+        icon={
+          <MaterialIcon
+            name="support_agent"
+            size={ICON_SIZE_DEFAULT}
+            color="var(--slate-11)"
+          />
+        }
+        label={t('support.menuLabel')}
+        onClick={() => {
+          onDialogOpen();
+          openSupport();
+        }}
       />
 
+      <MenuItem
+        icon={
+          <MaterialIcon
+            name="feedback"
+            size={ICON_SIZE_DEFAULT}
+            color="var(--slate-11)"
+          />
+        }
+        label={t('feedback.menuLabel')}
+        onClick={() => {
+          onDialogOpen();
+          openFeedback();
+        }}
+      />
+
+      {githubUrl ? (
       <MenuItem
         icon={
           <img
@@ -64,13 +110,16 @@ export function ExternalLinksSection() {
             </span>
             {stars && (
               <>
-                <Text style={{ color: 'var(--slate-6)' }}>•</Text>
+                <Text size="2" style={{ color: 'var(--slate-11)' }}>•</Text>
                 <span
                   style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 2,
                     fontSize: 14,
                     fontWeight: 500,
                     lineHeight: '20px',
-                    color: 'var(--slate-10)',
+                    color: 'var(--slate-11)',
                     whiteSpace: 'nowrap',
                   }}
                 >
@@ -78,8 +127,7 @@ export function ExternalLinksSection() {
                   <MaterialIcon
                     name="star"
                     size={12}
-                    color="var(--slate-10)"
-                    style={{ marginLeft: 2, verticalAlign: 'middle' }}
+                    color="var(--slate-11)"
                   />
                 </span>
               </>
@@ -93,8 +141,9 @@ export function ExternalLinksSection() {
             color="var(--slate-11)"
           />
         }
-        href={EXTERNAL_LINKS.github}
+        href={githubUrl}
       />
+      ) : null}
     </Flex>
   );
 }

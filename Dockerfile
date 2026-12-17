@@ -9,19 +9,50 @@ ARG RUNTIME_BASE_IMAGE=pipeshubai/pipeshub-ai-base:runtime
 
 FROM ${PYTHON_DEPS_IMAGE} AS python-deps
 # The base image bakes in dependencies as of its publish time. Reconcile with the
-# current pyproject.toml so packages added since the base was published (e.g. new
-# connector SDKs like opensearch-py) end up in the app image. uv skips
-# already-satisfied packages, so this is a fast no-op when the base is current and
-# installs only the delta otherwise. The base carries uv + the build toolchain
-# (it is built FROM build-base in Dockerfile.base), so native wheels can still
-# compile here when a new dependency needs it.
+# current hashed lock (SEC-SC-07) so packages added or moved since the base was
+# published end up in the app image at their locked version and file. pip skips
+# packages already at their locked version, so this is a fast no-op when the base is
+# current and installs only the delta otherwise. The base carries the build toolchain
+# (it is built FROM build-base in Dockerfile.base), so a locked source archive can still
+# compile here.
 WORKDIR /app/python
 COPY backend/python/pyproject.toml ./
-RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    uv pip install --system -e . && \
+COPY backend/python/requirements/ ./requirements/
+ENV PIP_ROOT_USER_ACTION=ignore
+# A base image published before the fork was excluded still carries unclecode-litellm, which installs into the
+# same litellm/ directory as the real package. Both leave together so the locked litellm is installed whole.
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    if python3 -m pip show -q unclecode-litellm 2>/dev/null; then \
+      python3 -m pip uninstall -y --disable-pip-version-check unclecode-litellm litellm; \
+    fi && \
+    sh requirements/install.sh runtime --project . --editable && \
     crawl4ai-setup && \
     playwright install chromium
 
+
+# The Docling PDF models (layout and TableFormer, both table modes), downloaded at build time at pinned commits and
+# checked against the sizes and sha256 in docling_models.py, so the first PDF parse needs no download and an install
+# with no route out parses PDFs with no fill step. BUNDLE_DOCLING_MODELS=0 builds an image without them (Docling then
+# downloads them on first use, or `python -m app.modules.parsers.pdf.docling_models` fills a cache).
+# Runs on the build host's own platform: the files are the same for every architecture. The Hugging Face token, when one
+# is needed, is the build secret HF_TOKEN (--secret id=HF_TOKEN,src=FILE); it is never an ARG or ENV.
+FROM --platform=$BUILDPLATFORM ${PYTHON_DEPS_IMAGE} AS docling-models
+ARG BUNDLE_DOCLING_MODELS=1
+COPY backend/python/app/modules/parsers/pdf/docling_models.py /tmp/docling_models.py
+COPY deployment/docling-models/LICENSES/ /tmp/LICENSES/
+# The files are built under /out and copied from /out/opt: BuildKit gives the parent directories of a COPY --link
+# destination the mtime of the copy, so only a source root that holds /opt and /opt/pipeshub itself, at a fixed mtime,
+# keeps the layer's digest the same across cold builds.
+RUN --mount=type=secret,id=HF_TOKEN,required=false \
+    if [ "$BUNDLE_DOCLING_MODELS" = "1" ]; then \
+      python /tmp/docling_models.py bake /out/opt/pipeshub/docling-models; \
+    else \
+      mkdir -p /out/opt/pipeshub/docling-models; \
+    fi && \
+    chmod 755 /out/opt /out/opt/pipeshub /out/opt/pipeshub/docling-models && \
+    touch -d @0 /out/opt/pipeshub/docling-models /out/opt/pipeshub /out/opt
+
+FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-runtime
 
 FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
 
@@ -30,60 +61,81 @@ FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
 # wrapper present but unable to load PPT/PPTX files.
 # Install CJK fallback fonts until they are available in the published runtime
 # base image. LibreOffice uses these when documents reference unavailable fonts.
+# git: the worker's repository_fetch (WP-63) clones public repositories outside the sandbox with the distribution's git.
+# ripgrep: storage search runs grep stages through it (same: until the base has it).
+# Tesseract: the CPU OCR fallback (app/modules/ocr), here so an image on an older published base has it too, with its
+# Hindi model, which reads the Devanagari lines of scans (checked by hash at the end of the build). OCRmyPDF never uses
+# Ghostscript (AGPL); the check keeps it out.
+# Node.js comes from the digest-pinned official image, not a remote setup script piped to a shell (SEC-D-11).
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+    node --version
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
-    libreoffice-impress-nogui fonts-noto-cjk \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+    libreoffice-impress-nogui fonts-noto-cjk git ripgrep \
+    tesseract-ocr tesseract-ocr-osd tesseract-ocr-eng tesseract-ocr-hin \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
+    && ! command -v gs && test "$(dpkg -l | grep -c ghostscript)" = 0
 
 # -----------------------------------------------------------------------------
 # Stage 1: Node.js Backend Build
 # -----------------------------------------------------------------------------
-FROM node:20-slim AS nodejs-backend
+FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS nodejs-backend
 WORKDIR /app/backend
 
 COPY backend/nodejs/apps/package*.json ./
 COPY backend/nodejs/apps/tsconfig.json ./
 
-# Install dependencies with architecture handling (npm ci: lockfile-speed + reproducible)
+# No install scripts on any architecture: the lock ships every native part prebuilt (sharp, msgpackr-extract),
+# and what the scripts would add is telemetry (@scarf/scarf), a bun binary nothing runs, or a version notice
+# (contracts/supply-chain/install-scripts.json). An allowlisted `npm rebuild` would run here if one were needed.
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
-    set -e; \
-    ARCH=$(uname -m); \
-    echo "Building for architecture: $ARCH"; \
-    if [ "$ARCH" = "arm64" ] || [ "$ARCH" = "aarch64" ]; then \
-        echo "Detected ARM architecture"; \
-        npm ci --ignore-scripts && \
-        npm uninstall jpeg-recompress-bin mozjpeg imagemin-mozjpeg 2>/dev/null || true && \
-        npm install sharp --save || true; \
-    else \
-        echo "Detected x86 architecture"; \
-        npm ci; \
-    fi
+    npm ci --ignore-scripts
 
 COPY backend/nodejs/apps/src ./src
+# The licence public keys the image trusts, written into the source before it is compiled. Release builds pass
+# both (release-publish.yml) and fail without a key; other builds pass neither and read the key from env at run time.
+ARG PIPESHUB_LICENSE_PUBLIC_KEYS=""
+ARG PIPESHUB_LICENSE_KEYS_REQUIRED=""
+COPY backend/nodejs/apps/docker/pin-license-keys.js ./docker/
+RUN node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts
 RUN npm run build && \
     # Prune dev dependencies after build
     npm prune --production && \
     # Clean npm cache
     npm cache clean --force
 
+# tsc does not emit .hbs, and emailTemplates.ts reads them from ${process.cwd()}/src
+# at runtime, so every template under src is staged here with its path kept.
+RUN mkdir -p /app/templates && cd src && find . -name '*.hbs' -exec cp --parents {} /app/templates/ \;
+
 # -----------------------------------------------------------------------------
 # Stage 2: Frontend Build (Next.js in `frontend/`)
 # -----------------------------------------------------------------------------
 # Static export so the Node.js API can serve files from `backend/dist/public`.
-FROM node:20-slim AS frontend-build
+FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS frontend-build
 WORKDIR /app/frontend
 
 COPY frontend/package*.json ./
 
+# No install scripts (C644-FU-1): optional packages stay in, so the lock's own platform builds of next's SWC and
+# unrs-resolver's napi binding are installed from it and nothing is fetched outside the lock at build time.
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm config set legacy-peer-deps true && \
-    npm ci
+    npm ci --ignore-scripts
 
 COPY frontend/ ./
 
+# V8's default heap scales with the build host's memory (about 2 GB in an 8 GB
+# container), and `next build` outgrew it and died with "JavaScript heap out of
+# memory". A fixed limit makes the build behave the same on every host; raise it
+# with --build-arg FRONTEND_BUILD_HEAP_MB=... if needed.
+ARG FRONTEND_BUILD_HEAP_MB=4096
 # Force static export for container builds by setting the env flag that
 # `frontend-new/next.config.mjs` already uses to enable `output: 'export'`.
-RUN ELECTRON_STATIC=1 npm run build && \
+RUN NODE_OPTIONS="--max-old-space-size=${FRONTEND_BUILD_HEAP_MB}" ELECTRON_STATIC=1 npm run build && \
     mkdir -p /out && \
     cp -a out/. /out/
 
@@ -98,12 +150,16 @@ WORKDIR /app
 # local storage records absolute file:// URLs under ~/.local, and existing
 # volumes and custom mounts target /root/.local and /root/.cache/huggingface.
 # docker-entrypoint.sh hands root-owned data from earlier releases over to it.
+# The account must exist (torch resolves its cache directory through getpass),
+# and /home/user, the HOME the Helm chart sets, must be writable by it.
 RUN groupadd --gid 1000 pipeshub && \
     useradd --uid 1000 --gid 1000 --home-dir /root --no-create-home \
         --shell /usr/sbin/nologin pipeshub && \
-    install -d -o 1000 -g 1000 /root/.cache /root/.local && \
+    install -d -o 1000 -g 1000 /root/.cache /root/.local /home/user && \
     chown 1000:1000 /root
 ENV HOME=/root
+# Repositories pushed through the Local Repository API are mirrored on the data volume, so they survive the container being replaced.
+ENV PIPESHUB_LOCAL_REPO_STORE=/data/pipeshub/local-repos
 # Pinned so the baked models are still found when HOME is overridden (the
 # Helm chart sets HOME=/home/user).
 ENV HF_HOME=/root/.cache/huggingface \
@@ -114,9 +170,9 @@ ENV HF_HOME=/root/.cache/huggingface \
 # FASTEMBED_CACHE_PATH used at build time in the python-deps stage.
 ENV FASTEMBED_CACHE_PATH=/root/.cache/fastembed
 
-# Cap ML thread fan-out (PyTorch/OpenBLAS/MKL). runtime_threads.py propagates
-# this to all libraries. Override via OMP_NUM_THREADS in .env if needed.
-ENV OMP_NUM_THREADS=2
+# Cap ML thread fan-out (PyTorch/OpenBLAS/MKL). runtime_threads.py applies this
+# default to all libraries unless OMP_NUM_THREADS is set (in .env, say), which wins.
+ENV PIPESHUB_OMP_DEFAULT=2
 
 # Several third-party deps (talon, pysbd, ...) ship regex string literals with
 # unescaped backslashes and hit Python 3.12+'s SyntaxWarning at import time.
@@ -133,12 +189,22 @@ COPY --chown=1000:1000 --from=python-deps /root/.cache/huggingface /root/.cache/
 COPY --chown=1000:1000 --from=python-deps /root/.cache/fastembed /root/.cache/fastembed
 COPY --chown=1000:1000 --from=python-deps /root/nltk_data /root/nltk_data
 
+# Layout model for the pdfplumber PDF parser (tables, figures), so it needs no
+# download at runtime. Only its own cache dir is handed over: a chown of the
+# whole cache would copy every baked model into this layer.
+RUN python -c "from huggingface_hub import hf_hub_download; hf_hub_download('docling-project/docling-layout-heron-onnx', 'model.onnx', revision='40bde044036bb181c130ddf6c51792187268748f')" && \
+    chown -R 1000:1000 /root/.cache/huggingface/hub/models--docling-project--docling-layout-heron-onnx
+
+# The Docling PDF models, root-owned and read-only to the services (uid 1000). Outside HF_HOME on purpose: an existing
+# volume mounted there would hide them. --link keeps the layer independent of the ones before it.
+COPY --link --from=docling-models /out/opt /opt
+
 # Copy Playwright browser binaries
 COPY --chown=1000:1000 --from=python-deps /root/.cache/ms-playwright /root/.cache/ms-playwright
 
 # Copy Node.js backend (already pruned)
 COPY --from=nodejs-backend /app/backend/dist ./backend/dist
-COPY --from=nodejs-backend /app/backend/src/modules/mail ./backend/src/modules/mail
+COPY --from=nodejs-backend /app/templates ./backend/src
 COPY --from=nodejs-backend /app/backend/src/modules/api-docs/pipeshub-openapi.yaml ./backend/src/modules/api-docs/pipeshub-openapi.yaml
 COPY --from=nodejs-backend /app/backend/node_modules ./backend/dist/node_modules
 
@@ -147,307 +213,37 @@ COPY --from=frontend-build /out ./backend/dist/public
 
 # Copy Python application code
 COPY backend/python/app/ /app/python/app/
+COPY backend/python/harness_core/ /app/python/harness_core/
+COPY backend/python/harness_engines/ /app/python/harness_engines/
+# The default CPU OCR engine's models (OnnxTR), pinned by sha256 in app/modules/ocr/models.py, baked in like the
+# embedding and layout models so no OCR model is downloaded at run time. Air-gapped hosts fetch them with the same
+# script and point OCR_MODEL_DIR at the folder.
+RUN python /app/python/app/modules/ocr/models.py fetch /root/.cache/pipeshub-ocr && \
+    chown -R 1000:1000 /root/.cache/pipeshub-ocr
+ENV OCR_MODEL_DIR=/root/.cache/pipeshub-ocr
+# Fail the build, not every scanned file, when an engine is missing: Tesseract and its Hindi model, OnnxTR's models,
+# RapidOCR's models.
+RUN python /app/python/app/modules/ocr/models.py engines /root/.cache/pipeshub-ocr
+# The engine image build files (Dockerfiles, licences, the pinned tool locks), beside this release's allowlist, so
+# `install.sh --enable-engines` builds the engine images from the pinned app image instead of downloading source it
+# could not verify (supply chain DOWNLOAD-HASH). The installer copies them out with harness_engines' allowlist.json and
+# pipeshub/ into the repository layout engine-build.sh reads.
+COPY deployment/sandbox-images/ /app/engine-src/deployment/sandbox-images/
+# .dockerignore drops Dockerfiles and *.md everywhere: fail here, not at the first --enable-engines, if it drops one.
+RUN sh /app/engine-src/deployment/sandbox-images/check-build-files.sh /app/python/harness_engines
+
+# Bytecode for the app's own code, built here: the code is root-owned and the services run as uid 1000, so none can
+# write __pycache__, and every process compiled every module it imports on every start. That cost each service its
+# start time and kept the compiler's peak in its heap: the idle harness worker held about 45 MiB of it (R25OPS-FU-1).
+RUN python -m compileall -q -j 0 /app/python/app /app/python/harness_core /app/python/harness_engines
+
+# The durable worker imports the query container directly, unlike query_main
+# which imports edition_config first. Instantiate it during the image build so
+# import-order cycles cannot ship as a worker restart loop.
+RUN cd /app/python && python -c 'from app.containers.query import QueryAppContainer; QueryAppContainer.init("agent_harness_worker_build_check")'
 
 # Copy the process monitor script
-COPY <<'EOF' /app/process_monitor.sh
-#!/bin/bash
-
-# Process monitor script with parent-child process management
-set -e
-
-LOG_FILE="/app/process_monitor.log"
-CHECK_INTERVAL=${CHECK_INTERVAL:-20}
-NODEJS_PORT=${NODEJS_PORT:-3000}
-EMBEDDING_PORT=${EMBEDDING_SERVER_PORT:-8002}
-
-# PIDs of child processes
-NODEJS_PID=""
-SLACKBOT_PID=""
-EMBEDDING_PID=""
-DOCLING_PID=""
-INDEXING_PID=""
-CONNECTOR_PID=""
-QUERY_PID=""
-PARSING_PID=""
-EXTRACTION_PID=""
-
-PARSING_PORT=${PARSING_SERVICE_PORT:-8092}
-EXTRACTION_PORT=${EXTRACTION_SERVICE_PORT:-8093}
-
-log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
-}
-
-start_nodejs() {
-    log "Starting Node.js service..."
-    cd /app/backend
-    node dist/index.js &
-    NODEJS_PID=$!
-    log "Node.js started with PID: $NODEJS_PID"
-    
-    log "Waiting for Node.js health check..."
-    local MAX_RETRIES=30
-    local RETRY_COUNT=0
-    local HEALTH_CHECK_URL="http://localhost:${NODEJS_PORT}/api/v1/health"
-    
-    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-        if curl -s -f "$HEALTH_CHECK_URL" > /dev/null 2>&1; then
-            log "Node.js health check passed!"
-            break
-        fi
-        RETRY_COUNT=$((RETRY_COUNT + 1))
-        log "Health check attempt $RETRY_COUNT/$MAX_RETRIES failed, retrying in 2 seconds..."
-        sleep 2
-    done
-    
-    if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-        log "ERROR: Node.js health check failed after $MAX_RETRIES attempts"
-        return 1
-    fi
-}
-
-start_slackbot() {
-    log "Starting Slack Bot service..."
-    cd /app/backend
-    node dist/integrations/slack-bot/src/index.js &
-    SLACKBOT_PID=$!
-    log "Slack Bot started with PID: $SLACKBOT_PID"
-}
-
-start_embedding() {
-    log "Starting Embedding service..."
-    cd /app/python
-    python -m app.embedding_main &
-    EMBEDDING_PID=$!
-    log "Embedding service started with PID: $EMBEDDING_PID"
-
-    log "Waiting for Embedding service health check..."
-    local MAX_RETRIES=120
-    local RETRY_COUNT=0
-    local HEALTH_CHECK_URL="http://localhost:${EMBEDDING_PORT}/health"
-
-    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-        if curl -s -f "$HEALTH_CHECK_URL" > /dev/null 2>&1; then
-            log "Embedding service health check passed!"
-            break
-        fi
-        RETRY_COUNT=$((RETRY_COUNT + 1))
-        log "Health check attempt $RETRY_COUNT/$MAX_RETRIES failed, retrying in 2 seconds..."
-        sleep 2
-    done
-
-    if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-        log "ERROR: Embedding service health check failed after $MAX_RETRIES attempts"
-        return 1
-    fi
-}
-
-start_docling() {
-    log "Starting Docling service..."
-    cd /app/python
-    python -m app.docling_main &
-    DOCLING_PID=$!
-    log "Docling started with PID: $DOCLING_PID"
-}
-
-start_indexing() {
-    log "Starting Indexing service..."
-    cd /app/python
-    python -m app.indexing_main &
-    INDEXING_PID=$!
-    log "Indexing started with PID: $INDEXING_PID"
-}
-
-start_connector() {
-    log "Starting Connector service..."
-    cd /app/python
-    python -m app.connectors_main &
-    CONNECTOR_PID=$!
-    log "Connector started with PID: $CONNECTOR_PID"
-    
-    log "Waiting for Connector health check..."
-    local MAX_RETRIES=60
-    local RETRY_COUNT=0
-    local HEALTH_CHECK_URL="http://localhost:8088/health"
-    
-    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-        if curl -s -f "$HEALTH_CHECK_URL" > /dev/null 2>&1; then
-            log "Connector health check passed!"
-            break
-        fi
-        RETRY_COUNT=$((RETRY_COUNT + 1))
-        log "Health check attempt $RETRY_COUNT/$MAX_RETRIES failed, retrying in 2 seconds..."
-        sleep 2
-    done
-    
-    if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-        log "ERROR: Connector health check failed after $MAX_RETRIES attempts"
-        return 1
-    fi
-}
-
-start_query() {
-    log "Starting Query service..."
-    cd /app/python
-    python -m app.query_main &
-    QUERY_PID=$!
-    log "Query started with PID: $QUERY_PID"
-}
-
-start_parsing() {
-    log "Starting Parsing service (port ${PARSING_PORT})..."
-    cd /app/python
-    PARSING_SERVICE_PORT=${PARSING_PORT} python -m app.parsing_main &
-    PARSING_PID=$!
-    log "Parsing service started with PID: $PARSING_PID"
-
-    log "Waiting for Parsing service health check..."
-    local MAX_RETRIES=60
-    local RETRY_COUNT=0
-    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-        if curl -s -f "http://localhost:${PARSING_PORT}/health" > /dev/null 2>&1; then
-            log "Parsing service health check passed!"
-            break
-        fi
-        RETRY_COUNT=$((RETRY_COUNT + 1))
-        log "Health check attempt $RETRY_COUNT/$MAX_RETRIES failed, retrying in 2 seconds..."
-        sleep 2
-    done
-
-    if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-        log "ERROR: Parsing service health check failed after $MAX_RETRIES attempts"
-        return 1
-    fi
-}
-
-start_extraction() {
-    log "Starting Extraction service (port ${EXTRACTION_PORT})..."
-    cd /app/python
-    EXTRACTION_SERVICE_PORT=${EXTRACTION_PORT} python -m app.extraction_main &
-    EXTRACTION_PID=$!
-    log "Extraction service started with PID: $EXTRACTION_PID"
-
-    log "Waiting for Extraction service health check..."
-    local MAX_RETRIES=60
-    local RETRY_COUNT=0
-    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-        if curl -s -f "http://localhost:${EXTRACTION_PORT}/health" > /dev/null 2>&1; then
-            log "Extraction service health check passed!"
-            break
-        fi
-        RETRY_COUNT=$((RETRY_COUNT + 1))
-        log "Health check attempt $RETRY_COUNT/$MAX_RETRIES failed, retrying in 2 seconds..."
-        sleep 2
-    done
-
-    if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-        log "ERROR: Extraction service health check failed after $MAX_RETRIES attempts"
-        return 1
-    fi
-}
-
-check_process() {
-    local pid=$1
-    local name=$2
-    
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-        log "WARNING: $name (PID: $pid) is not running!"
-        return 1
-    fi
-    return 0
-}
-
-cleanup() {
-    log "Shutting down all services..."
-    
-    [ -n "$NODEJS_PID" ] && kill "$NODEJS_PID" 2>/dev/null || true
-    [ -n "$SLACKBOT_PID" ] && kill "$SLACKBOT_PID" 2>/dev/null || true
-    [ -n "$EMBEDDING_PID" ] && kill "$EMBEDDING_PID" 2>/dev/null || true
-    [ -n "$DOCLING_PID" ] && kill "$DOCLING_PID" 2>/dev/null || true
-    [ -n "$INDEXING_PID" ] && kill "$INDEXING_PID" 2>/dev/null || true
-    [ -n "$CONNECTOR_PID" ] && kill "$CONNECTOR_PID" 2>/dev/null || true
-    [ -n "$QUERY_PID" ] && kill "$QUERY_PID" 2>/dev/null || true
-    [ -n "$PARSING_PID" ] && kill "$PARSING_PID" 2>/dev/null || true
-    [ -n "$EXTRACTION_PID" ] && kill "$EXTRACTION_PID" 2>/dev/null || true
-    
-    wait
-    log "All services stopped."
-    exit 0
-}
-
-trap cleanup SIGTERM SIGINT SIGQUIT
-
-log "=== Process Monitor Starting ==="
-start_nodejs
-if [ "${PIPESHUB_SKIP_SLACKBOT:-false}" = "true" ]; then
-    log "PIPESHUB_SKIP_SLACKBOT=true — skipping Slack Bot"
-else
-    start_slackbot
-fi
-start_embedding
-start_connector
-start_query
-start_docling
-# Conditionally start the standalone Parsing and Extraction services.
-# Set USE_PARSING_SERVICE=true in the environment to enable them.
-# Must start (and pass health checks) *before* Indexing: on startup Indexing
-# recovers in-progress records immediately and, when USE_PARSING_SERVICE=true,
-# routes them through the Parsing service — if that service isn't up yet those
-# recovery calls fail with connection errors / 503s.
-if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
-    log "USE_PARSING_SERVICE=true — starting Parsing and Extraction services"
-    start_parsing
-    start_extraction
-else
-    log "USE_PARSING_SERVICE not set — skipping Parsing and Extraction services"
-fi
-
-start_indexing
-
-
-log "All services started. Beginning monitoring cycle (checking every ${CHECK_INTERVAL}s)..."
-
-while true; do
-    sleep "$CHECK_INTERVAL"
-    
-    if ! check_process "$NODEJS_PID" "Node.js"; then
-        start_nodejs
-    fi
-    
-    if [ -n "$SLACKBOT_PID" ] && ! check_process "$SLACKBOT_PID" "Slack Bot"; then
-        start_slackbot
-    fi
-
-    if ! check_process "$EMBEDDING_PID" "Embedding"; then
-        start_embedding
-    fi
-    
-    if ! check_process "$DOCLING_PID" "Docling"; then
-        start_docling
-    fi
-    
-    if ! check_process "$INDEXING_PID" "Indexing"; then
-        start_indexing
-    fi
-    
-    if ! check_process "$CONNECTOR_PID" "Connector"; then
-        start_connector
-    fi
-    
-    if ! check_process "$QUERY_PID" "Query"; then
-        start_query
-    fi
-
-    if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
-        if ! check_process "$PARSING_PID" "Parsing"; then
-            start_parsing
-        fi
-        if ! check_process "$EXTRACTION_PID" "Extraction"; then
-            start_extraction
-        fi
-    fi
-done
-EOF
+COPY deployment/process_monitor.sh /app/process_monitor.sh
 
 RUN chmod +x /app/process_monitor.sh && \
     install -d -o 1000 -g 1000 /app/python/logs /data/pipeshub && \
@@ -458,6 +254,33 @@ RUN chmod +x /app/process_monitor.sh && \
 # starts as root so the entrypoint can take over data from earlier root-running
 # releases; it drops to uid 1000 with no capabilities before any service starts.
 COPY --chmod=755 deployment/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+
+# A container logs to stdout and the platform keeps it (Compose's logging
+# driver, the kubelet). Node's file logs are opt-in to a declared, writable
+# NODE_LOG_DIR, so no uid needs a writable path inside the image to log.
+ENV NODE_LOG_FILES=false
+
+# The sandbox plane this image speaks: 2 is the broker behind the Docker API proxy's broker profile (R43-SOCK).
+# rollback.sh reads it to warn before a rollback that would lose code execution; raise it with an incompatible change.
+LABEL ai.pipeshub.sandbox-plane.version="2"
+
+# What this image can run, for the installer and the chart to choose by (an image without the label predates them all
+# and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness,
+# the engine image build files under /app/engine-src, the Private AI modes (model calls held to local models), and the
+# shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed),
+# and the app's /api/v1/health/ready route (the chart probes readiness there only when ready-probes is listed).
+# release_tooling_test.sh keeps install.sh's list equal to this one.
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
+
+# Which build this image is; each service returns it from /health. Declared
+# last so a new commit rebuilds only these layers. With no build args the
+# variables are empty and the services report null.
+ARG APP_VERSION=""
+ARG GIT_COMMIT=""
+ENV APP_VERSION=${APP_VERSION} \
+    GIT_COMMIT=${GIT_COMMIT}
+LABEL org.opencontainers.image.version=${APP_VERSION} \
+      org.opencontainers.image.revision=${GIT_COMMIT}
 
 EXPOSE 3000 8002 8092 8093
 

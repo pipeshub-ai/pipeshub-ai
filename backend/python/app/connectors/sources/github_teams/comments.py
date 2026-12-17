@@ -18,19 +18,25 @@ import base64
 import datetime
 import os
 import re
-import uuid
 from collections.abc import AsyncGenerator, Sequence
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from fastapi import HTTPException
 
-from app.config.constants.arangodb import MimeTypes, OriginTypes, ProgressStatus
+from app.config.constants.arangodb import (
+    CollectionNames,
+    MimeTypes,
+    OriginTypes,
+    ProgressStatus,
+)
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.pr_links import link_changed_files
 from app.connectors.core.base.error.stream_errors import (
     not_downloadable,
     raise_for_stream_fetch,
 )
+from app.connectors.utils.record_ids import new_record_id
 from app.models.blocks import (
     Block,
     BlockComment,
@@ -41,14 +47,20 @@ from app.models.blocks import (
     ChildType,
     CommentAttachment,
     DataFormat,
+    FileChangeMetadata,
     GroupSubType,
     GroupType,
 )
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
+from app.modules.parsers.code_parser.secret_scan import redact_secrets
+from app.utils.markdown_code import fenced_code
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
-from .constants import ATTACHMENT_MAX_SIZE_BYTES, PR_FILE_INLINE_CONTENT_MAX_BYTES
-from .models import GitHubLiterals, RecordUpdate
+from .constants import (
+    ATTACHMENT_MAX_SIZE_BYTES,
+    PR_DIFF_TEXT_MAX_BYTES,
+)
+from .models import GitHubLiterals, RecordUpdate, blob_external_id
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -57,7 +69,11 @@ _MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 _GITHUB_ATTACHMENT_HOST = "github.com"
 _GITHUB_ATTACHMENT_PATH_PREFIX = "/user-attachments/"
+_STORED_PAGE = 500
 _GITHUB_ATTACHMENT_ASSET_PREFIX = "/user-attachments/assets/"
+# The two shapes GitHub gives uploads. Anything longer could reach another github.com
+# path once dot segments are resolved.
+_GITHUB_ATTACHMENT_PATH = re.compile(r"/user-attachments/(?:assets/[^/]+|files/[^/]+/[^/]+)")
 
 _EXTENSION_TO_MIME: dict[str, str] = {
     "png": "png", "jpg": "jpeg", "jpeg": "jpeg",
@@ -73,6 +89,43 @@ _IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"II*\x00", "tiff"),
     (b"MM\x00*", "tiff"),
 )
+
+
+def _count(value: object) -> int | None:
+    """A line count GitHub gave, else None: absent is unknown, not 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+EMPTY_BLOB_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"  # git's blob id for empty content
+
+
+def _no_diff_label(file: object) -> str | None:
+    """What a pull request file GitHub lists without ``patch`` is, from the listing alone.
+
+    GitHub counts a binary's lines as 0/0, so counted lines mean the diff was too
+    large to show; 0/0 is a binary, an empty file, a mode change or a pure rename.
+    None: nothing to say beyond the rename or copy line.
+    """
+    additions = _count(getattr(file, "additions", None))
+    deletions = _count(getattr(file, "deletions", None))
+    if additions is None or deletions is None:
+        return "(no textual diff available — binary or too large)"
+    if additions or deletions:
+        return "Diff too large to show."
+    status = getattr(file, "status", "")
+    sha = getattr(file, "sha", None)
+    if status in ("renamed", "copied"):
+        return None
+    if status == "changed":
+        return "File mode or type changed."
+    if status == "modified":
+        # A mode-only change and an edited binary look the same here.
+        return "Binary content or file mode changed."
+    if status == "added" and sha == EMPTY_BLOB_SHA:
+        return "Empty file."
+    if status == "added" and sha:
+        return "Binary file."
+    return "Binary or empty file."
 
 
 def _image_format_from_bytes(image_bytes: bytes) -> str | None:
@@ -167,10 +220,47 @@ def _is_github_attachment_url(url: str, *, image_only: bool = False) -> bool:
         parsed = urlparse(url)
         if parsed.scheme != "https" or (parsed.hostname or "").lower() != _GITHUB_ATTACHMENT_HOST:
             return False
+        decoded = unquote(parsed.path)
+        if "\\" in decoded or any(seg in (".", "..") for seg in decoded.split("/")):
+            return False
+        if not _GITHUB_ATTACHMENT_PATH.fullmatch(parsed.path):
+            return False
         prefix = _GITHUB_ATTACHMENT_ASSET_PREFIX if image_only else _GITHUB_ATTACHMENT_PATH_PREFIX
         return parsed.path.startswith(prefix)
     except Exception:
         return False
+
+
+def _is_public_repo(repo: object) -> bool:
+    visibility = (getattr(repo, "visibility", None) or "").lower()
+    if not visibility:
+        # Older payloads expose only the `private` boolean.
+        return getattr(repo, "private", True) is False
+    return visibility == "public"
+
+
+def _reuse_trashed_id(update: RecordUpdate, trashed: Record | None) -> None:
+    """An attachment linked again after it was removed is in the trash (with the trash
+    on). Written again under its own id, the processor brings it back and indexes it,
+    and the parent's blocks point at that id."""
+    if trashed is not None:  # a live one is reused as it is, never rewritten
+        update.record.id = trashed.id
+
+
+def attachment_key(url: str, parent_external_record_id: str) -> str:
+    """External id of an attachment: the upload URL *and* the issue or PR linking it.
+
+    The same upload is often linked from several issues, in several repositories.
+    Keyed by URL alone, all of them shared one record whose parent and record group
+    were whichever issue was written last, so it changed hands, and access, between
+    repositories on every sync.
+    """
+    return f"{url}#{parent_external_record_id}"
+
+
+def attachment_url(external_record_id: str) -> str:
+    """The upload URL inside an attachment's external id (old records are the URL alone)."""
+    return external_record_id.split("#", 1)[0]
 
 
 def _file_type_from_url(url: str, filename: str = "") -> str:
@@ -258,20 +348,24 @@ class CommentsHelper:
     # Image embedding
     # ------------------------------------------------------------------
 
-    async def embed_images_as_base64(self, body_content: str) -> str:
+    async def embed_images_as_base64(self, body_content: str, record: Record | None = None) -> str:
         """Substitute each image back into the body as an inline base64 data URI.
 
         Substituted **in place**, at the position the author put it: appending
         every image after the prose reorders the content and divorces each
         screenshot from the sentence describing it.
 
-        Fetching here rather than leaving the URL for the indexing pipeline is
-        deliberate — ``user-attachments`` assets on private repos need the
-        connector's token, which the pipeline does not have.
+        Fetching here rather than leaving the URL for the indexing pipeline keeps
+        the image in place in the text the pipeline receives. ``record`` is the
+        issue or PR the text belongs to: see ``_with_token``.
         """
         if not body_content:
             return ""
         cleaned_text, attachments = await self.clean_github_content(body_content)
+        with_token = await self._with_token(record) if attachments else False
+        # Every issue/PR body and comment passes here; images are still tokens,
+        # so the scan neither sees base64 nor breaks attachment URLs.
+        cleaned_text = redact_secrets(cleaned_text).text
         c = self.c
         for attach in attachments:
             slot = attach.get("slot")
@@ -283,7 +377,9 @@ class CommentsHelper:
             replacement = alt  # every path must consume the token, or it leaks into the index
             if url and _is_github_attachment_url(url, image_only=True):
                 try:
-                    res = await c.runtime.ds_call(c.data_source.get_img_bytes, url)
+                    res = await c.runtime.ds_call(
+                        c.data_source.get_img_bytes, url, max_bytes=_MAX_IMAGE_BYTES, with_token=with_token,
+                    )
                     if not res.success or not res.data:
                         self.logger.debug(
                             "Failed to fetch image %s: %s", url, getattr(res, "error", "unknown")
@@ -304,6 +400,31 @@ class CommentsHelper:
             cleaned_text = cleaned_text.replace(token, replacement)
         return cleaned_text
 
+    async def _with_token(self, record: Record | None) -> bool:
+        """Whether an upload linked from ``record`` may be fetched with the token.
+
+        Only for a repository that is not public: its own uploads need the token,
+        while a public one's are readable without it. A failed lookup raises the
+        source error: fetching without the token would read a private upload as
+        deleted, and fetching with it could show it to the wrong people.
+        """
+        group = str(getattr(record, "external_record_group_id", None) or "")
+        try:
+            repo_id = int(group.split("-")[0])
+        except ValueError:
+            return False
+        res = await self.c.runtime.get_repo_by_id(repo_id)
+        if not res.success or res.data is None:
+            raise_for_stream_fetch(
+                success=res.success,
+                has_payload=res.data is not None,
+                connector=self.c.display_name,
+                status=res.status_code,
+                retry_after=res.retry_after_seconds,
+                message=res.error,
+            )
+        return not _is_public_repo(res.data)
+
     # ------------------------------------------------------------------
     # Attachment content streaming
     # ------------------------------------------------------------------
@@ -322,8 +443,8 @@ class CommentsHelper:
         calls ``refresh_token_if_needed`` before dispatching, which covers it.
         """
         c = self.c
-        source_url = record.external_record_id
-        if not source_url:
+        source_url = attachment_url(record.external_record_id or "")
+        if not source_url or not _is_github_attachment_url(source_url):
             raise not_downloadable(
                 "This attachment has no stored source URL.", connector=c.display_name
             )
@@ -331,13 +452,13 @@ class CommentsHelper:
             # Anything else (notably httpx.HTTPStatusError) propagates as-is:
             # its status is what the router maps to a real response code.
             async for chunk in c.data_source.get_attachment_files_content(
-                source_url, max_bytes=ATTACHMENT_MAX_SIZE_BYTES,
+                source_url, max_bytes=ATTACHMENT_MAX_SIZE_BYTES, with_token=await self._with_token(record),
             ):
                 yield chunk
         except ValueError as e:
-            # The data source raises ValueError only for the size ceiling. 413
-            # classifies TERMINAL at the indexing consumer, so the record fails
-            # once with a clear reason instead of a transient retry storm.
+            # The data source raises ValueError only for the size ceiling. A 413
+            # from the stream ends the record AUTO_INDEX_OFF at indexing (no
+            # retry, not failed), with indexing's own reason: no refusal header.
             raise HTTPException(
                 status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
                 detail=f"Attachment for record {record.id} is over the size limit: {e}",
@@ -369,8 +490,8 @@ class CommentsHelper:
     ) -> RecordUpdate | None:
         """Build one attachment FileRecord update. No DB access.
 
-        ``existing_record`` is only consulted for ``source_created_at``: the
-        processor re-runs the same external-id lookup, overwrites ``record.id``
+        ``existing_record`` is only consulted for its id and ``source_created_at``:
+        the processor re-runs the same external-id lookup, overwrites ``record.id``
         with the stored one, and derives everything else itself — but it does
         NOT carry ``source_created_at`` forward, so without the caller's lookup
         every re-sync would reset an attachment's created time to "now".
@@ -388,12 +509,13 @@ class CommentsHelper:
             return None
         attachment_name = attach.get("filename") or os.path.basename(urlparse(attachment_url).path) or "attachment"
         attachment_type = attach.get("type") or "unknown"
+        external_record_id = attachment_key(str(attachment_url), str(record.external_record_id))
         filerecord = FileRecord(
-            id=str(uuid.uuid4()),
+            id=existing_record.id if existing_record else new_record_id(self.c.connector_id, external_record_id),
             org_id=self.c.data_entities_processor.org_id,
             record_name=attachment_name,
             record_type=RecordType.FILE.value,
-            external_record_id=str(attachment_url),
+            external_record_id=external_record_id,
             connector_name=self.c.connector_name,
             connector_id=self.c.connector_id,
             origin=OriginTypes.CONNECTOR,
@@ -425,7 +547,7 @@ class CommentsHelper:
         return RecordUpdate(
             record=filerecord, is_new=existing_record is None, is_updated=existing_record is not None,
             is_deleted=False, metadata_changed=False, content_changed=False, permissions_changed=False,
-            old_permissions=[], new_permissions=[], external_record_id=str(attachment_url),
+            old_permissions=[], new_permissions=[], external_record_id=external_record_id,
         )
 
     async def make_file_records_from_list(
@@ -452,7 +574,7 @@ class CommentsHelper:
                 )
                 parent_node_id = existing_parent.id if existing_parent else record.id
             existing_record = await c.data_entities_processor.get_record_by_external_id(
-                c.connector_id, str(attachment_url),
+                c.connector_id, attachment_key(str(attachment_url), str(record.external_record_id)),
             )
             record_update = self._attachment_file_update(attach, record, existing_record, parent_node_id)
             if record_update is not None:
@@ -460,21 +582,24 @@ class CommentsHelper:
         return list_records_new
 
     async def make_child_records_of_attachments(
-        self, markdown_raw: str, record: Record
+        self, markdown_raw: str, record: Record, seen_keys: set[str] | None = None,
     ) -> tuple[list[ChildRecord], list[RecordUpdate]]:
-        """Build ChildRecord list and remaining file RecordUpdates from markdown body."""
+        """Build ChildRecord list and remaining file RecordUpdates from markdown body.
+
+        Every attachment key met is added to ``seen_keys`` when one is given.
+        """
         c = self.c
         _, attachments = await self.clean_github_content(markdown_raw)
         child_records: list[ChildRecord] = []
         remaining: list[RecordUpdate] = []
         for attach in attachments:
-            if attach.get("type") == GitHubLiterals.IMAGE.value:
+            if attach.get("type") == GitHubLiterals.IMAGE.value or not attach.get("href"):
                 continue
-            attachment_url = attach.get("href")
-            existing_record = await c.data_entities_processor.get_record_by_external_id(
-                c.connector_id, str(attachment_url),
-            )
-            if existing_record:
+            key = attachment_key(str(attach.get("href")), str(record.external_record_id))
+            if seen_keys is not None:
+                seen_keys.add(key)
+            existing_record = await c.data_entities_processor.get_record_by_external_id(c.connector_id, key)
+            if existing_record and existing_record.is_deleted is not True:
                 child_records.append(ChildRecord(
                     child_id=existing_record.id, child_type=ChildType.RECORD, child_name=existing_record.record_name,
                 ))
@@ -483,6 +608,7 @@ class CommentsHelper:
                 # parent node id — no lookup needed.
                 new_record = self._attachment_file_update(attach, record, None, record.id)
                 if new_record is not None:
+                    _reuse_trashed_id(new_record, existing_record)
                     remaining.append(new_record)
                     child_records.append(ChildRecord(
                         child_id=new_record.record.id, child_type=ChildType.RECORD,
@@ -491,7 +617,7 @@ class CommentsHelper:
         return child_records, remaining
 
     async def make_block_comment_of_attachments(
-        self, markdown_raw: str, record: Record
+        self, markdown_raw: str, record: Record, seen_keys: set[str] | None = None,
     ) -> tuple[list[CommentAttachment], list[RecordUpdate]]:
         """Build CommentAttachment list and remaining file RecordUpdates for PR review comments."""
         c = self.c
@@ -499,29 +625,124 @@ class CommentsHelper:
         comment_attachments: list[CommentAttachment] = []
         remaining: list[RecordUpdate] = []
         for attach in attachments:
-            if attach.get("type") == GitHubLiterals.IMAGE.value:
+            if attach.get("type") == GitHubLiterals.IMAGE.value or not attach.get("href"):
                 continue
-            attachment_url = attach.get("href")
-            existing_record = await c.data_entities_processor.get_record_by_external_id(
-                c.connector_id, str(attachment_url),
-            )
-            if existing_record:
+            key = attachment_key(str(attach.get("href")), str(record.external_record_id))
+            if seen_keys is not None:
+                seen_keys.add(key)
+            existing_record = await c.data_entities_processor.get_record_by_external_id(c.connector_id, key)
+            if existing_record and existing_record.is_deleted is not True:
                 comment_attachments.append(CommentAttachment(name=existing_record.record_name, id=existing_record.id))
             else:
                 new_record = self._attachment_file_update(attach, record, None, record.id)
                 if new_record is not None:
+                    _reuse_trashed_id(new_record, existing_record)
                     remaining.append(new_record)
                     comment_attachments.append(CommentAttachment(
                         name=new_record.record.record_name, id=new_record.record.id,
                     ))
         return comment_attachments, remaining
 
+    async def settle_stored_attachments(self, external_group_id: str) -> None:
+        """Bring a group's stored attachment records in line on a full sync or the first
+        sync of this version.
+
+        Files linked from comments and reviews become records only when their issue or
+        pull request is streamed; no listing writes them again. A full sync unlinks what
+        it did not write, so they are noted as kept (an issue that left GitHub takes its
+        attachments with it through the deleted-issue check). Records keyed by the URL
+        alone, written before attachments were keyed per parent, are removed: no version
+        writes that id any more; their parents are streamed again to write the keyed ones.
+        """
+        c = self.c
+        processor = c.data_entities_processor
+        kept: list[Record] = []
+        legacy: list[Record] = []
+        untitled: list[dict[str, str]] = []
+        by_external_id: dict[str, Record] = {}
+        after: str | None = None
+        while True:
+            page = await processor.get_records_in_record_group(
+                c.connector_id, external_group_id, _STORED_PAGE, after
+            )
+            for r in page:
+                key = str(r.external_record_id or "")
+                by_external_id[key] = r
+                if self._carries_another_repos_title(r, external_group_id):
+                    untitled.append({"id": r.id, "recordName": key})
+                if r.record_type == RecordType.FILE.value and _is_github_attachment_url(key.split("#", 1)[0]):
+                    (kept if "#" in key else legacy).append(r)
+            if len(page) < _STORED_PAGE:
+                break
+            after = page[-1].id
+        processor.note_kept_records(c.connector_id, [r.id for r in kept])
+        await self._clear_foreign_titles(untitled, external_group_id)
+        if not legacy:
+            return
+        # Their parents are streamed once more, which writes the keyed records (the ones
+        # linked from comments and reviews come from no listing). Queued before the
+        # removal, so a failure leaves both for the next sync.
+        parent_ids = dict.fromkeys(r.parent_external_record_id for r in legacy if r.parent_external_record_id)
+        parents = [by_external_id[p] for p in parent_ids if p in by_external_id]
+        await processor.reindex_existing_records([p for p in parents if type(p) is not Record])
+        await c.record_remover.remove_records(legacy)
+        self.logger.info("Replaced %s attachment record(s) keyed by URL alone in %s; re-reading %s parent(s)",
+                         len(legacy), external_group_id, len(parents))
+
+    def _carries_another_repos_title(self, record: Record, external_group_id: str) -> bool:
+        """A placeholder of this connector, in a repository's group, named for something other than its own id
+        and not an issue or pull request of that repository: a stub stored before a link to another repository
+        stopped carrying the linked title. An id that names no repository counts as another one."""
+        key = str(record.external_record_id or "")
+        return bool(
+            record.is_placeholder
+            and record.connector_id == self.c.connector_id
+            and record.record_name
+            and record.record_name != key
+            and key.split("/", 1)[0] != external_group_id.split("-", 1)[0]
+        )
+
+    async def _clear_foreign_titles(self, patches: list[dict[str, str]], external_group_id: str) -> None:
+        """Name those stubs by their ids. A partial update that names one key, so nothing else on the record
+        changes, and a second run finds nothing to do. A failed write is logged and tried again next time."""
+        if not patches:
+            return
+        try:
+            await self.c.data_entities_processor.batch_update_nodes(patches, CollectionNames.RECORDS.value)
+        except Exception as e:
+            self.logger.warning("Could not rename %s stub record(s) in %s: %s", len(patches), external_group_id, e)
+            return
+        self.logger.info("A link to an issue in another repository no longer shows that issue's title: "
+                         "renamed %s stub record(s) in %s", len(patches), external_group_id)
+
+    async def remove_unlinked_attachments(self, record: Record, linked_keys: set[str]) -> None:
+        """Remove the attachment records of ``record`` that nothing links any more.
+
+        Only called after the record's body and every comment were read in full, so
+        ``linked_keys`` is the complete set. Records keyed by URL alone (written
+        before attachments were keyed per parent) are replaced by the same stream
+        and removed here too.
+        """
+        c = self.c
+        children = await c.data_entities_processor.get_records_by_parent(
+            c.connector_id, str(record.external_record_id)
+        )
+        unlinked = [
+            r for r in children
+            if r.record_type == RecordType.FILE.value
+            and str(r.external_record_id or "").startswith("https://")
+            and r.external_record_id not in linked_keys
+        ]
+        if unlinked:
+            await c.record_remover.remove_records(unlinked)
+
     # ------------------------------------------------------------------
     # Issue comment blocks
     # ------------------------------------------------------------------
 
     async def build_issue_comment_blocks(
-        self, owner: str, repo: str, issue_number: int, parent_index: int, record: Record
+        self, owner: str, repo: str, issue_number: int, parent_index: int, record: Record,
+        seen_keys: set[str] | None = None,
     ) -> tuple[list[BlockGroup], list[RecordUpdate]]:
         """Build one BlockGroup per issue comment."""
         c = self.c
@@ -532,6 +753,7 @@ class CommentsHelper:
                 has_payload=bool(comments_res.data),
                 connector=c.display_name,
                 status=comments_res.status_code,
+                retry_after=comments_res.retry_after_seconds,
                 message=comments_res.error,
             )
 
@@ -542,9 +764,9 @@ class CommentsHelper:
         # flat list, so chronological order is the only structure to preserve.
         for comment in _by_created_at(comments_res.data or []):
             raw_body: str = getattr(comment, "body", "") or ""
-            child_records, new_remaining = await self.make_child_records_of_attachments(raw_body, record)
+            child_records, new_remaining = await self.make_child_records_of_attachments(raw_body, record, seen_keys)
             remaining.extend(new_remaining)
-            body_with_images = await self.embed_images_as_base64(raw_body)
+            body_with_images = await self.embed_images_as_base64(raw_body, record)
             author = getattr(comment, "user", None)
             author_login = getattr(author, "login", None) if author else None
             name = f"Comment by {author_login} on issue #{issue_number}" if author_login else f"Comment on issue #{issue_number}"
@@ -574,10 +796,17 @@ class CommentsHelper:
 
     async def build_pr_comment_and_diff_blocks(
         self, owner: str, repo: str, pr_number: int, pull_request: Any, parent_index: int, record: Record,
-        start_index: int | None = None,
+        start_index: int | None = None, seen_keys: set[str] | None = None,
     ) -> tuple[list[BlockGroup], list[RecordUpdate]]:
         """Build conversation-comment BlockGroups, then one TEXT_SECTION BlockGroup
         per changed file with that file's review comments attached.
+
+        A file's group holds its diff, never the whole file: one GitHub
+        returns without a diff (too large, or binary) says so and is not
+        fetched. A rename or copy names its source path. All diff text
+        together stays within ``PR_DIFF_TEXT_MAX_BYTES``: a file that doesn't fit in what is left
+        keeps its group, status and review comments, with its text replaced by
+        a note, and later smaller files still fit.
 
         Review comments are grouped by real GitHub review thread
         (``in_reply_to_id`` chain), matching ``BlockGroup.comments``'s documented
@@ -606,9 +835,21 @@ class CommentsHelper:
                 has_payload=bool(conversation_res.data),
                 connector=c.display_name,
                 status=conversation_res.status_code,
+                retry_after=conversation_res.retry_after_seconds,
                 message=conversation_res.error,
             )
         reviews_res = await c.runtime.ds_call(c.data_source.get_pull_reviews, owner, repo, pr_number)
+        if not reviews_res.success:
+            # Review bodies are part of the indexed text; without them the PR would be
+            # indexed as complete and, its revision unchanged, never read again.
+            raise_for_stream_fetch(
+                success=reviews_res.success,
+                has_payload=bool(reviews_res.data),
+                connector=c.display_name,
+                status=reviews_res.status_code,
+                retry_after=reviews_res.retry_after_seconds,
+                message=reviews_res.error,
+            )
 
         # Conversation comments and review bodies come from two endpoints but are
         # one conversation. Emitting all of one before the other puts a reply
@@ -629,9 +870,9 @@ class CommentsHelper:
 
         for _, label, item in timeline:
             raw_body: str = getattr(item, "body", "") or ""
-            child_records, new_remaining = await self.make_child_records_of_attachments(raw_body, record)
+            child_records, new_remaining = await self.make_child_records_of_attachments(raw_body, record, seen_keys)
             remaining.extend(new_remaining)
-            body_with_images = await self.embed_images_as_base64(raw_body)
+            body_with_images = await self.embed_images_as_base64(raw_body, record)
             author = getattr(item, "user", None)
             author_login = getattr(author, "login", None) if author else None
             name = (
@@ -654,9 +895,6 @@ class CommentsHelper:
             block_groups.append(bg)
             block_group_number += 1
 
-        if not reviews_res.success:
-            self.logger.warning("Failed to fetch reviews for PR #%s: %s", pr_number, reviews_res.error)
-
         # path -> thread root id -> that thread's comments, in arrival order.
         review_comments_map: dict[str, dict[Any, list[BlockComment]]] = {}
         # path -> markdown section per comment, same order. `comments` above is
@@ -664,6 +902,15 @@ class CommentsHelper:
         # without these sections inline review text is unsearchable.
         review_comment_sections: dict[str, list[str]] = {}
         rc_res = await c.runtime.ds_call(c.data_source.get_pull_review_comments, owner, repo, pr_number)
+        if not rc_res.success:
+            raise_for_stream_fetch(
+                success=rc_res.success,
+                has_payload=bool(rc_res.data),
+                connector=c.display_name,
+                status=rc_res.status_code,
+                retry_after=rc_res.retry_after_seconds,
+                message=rc_res.error,
+            )
         if rc_res.success:
             # Sorting the flat listing up front puts each thread's replies in
             # order and seeds threads in root order, since dicts keep insertion order.
@@ -675,9 +922,11 @@ class CommentsHelper:
                 if not path:
                     continue
                 raw_body = getattr(rc, "body", "") or ""
-                comment_attachments, new_remaining = await self.make_block_comment_of_attachments(raw_body, record)
+                comment_attachments, new_remaining = await self.make_block_comment_of_attachments(
+                    raw_body, record, seen_keys,
+                )
                 remaining.extend(new_remaining)
-                body_with_images = await self.embed_images_as_base64(raw_body)
+                body_with_images = await self.embed_images_as_base64(raw_body, record)
                 author = getattr(rc, "user", None)
                 thread_root = getattr(rc, "in_reply_to_id", None) or getattr(rc, "id", None)
                 block_comment = BlockComment(
@@ -710,8 +959,6 @@ class CommentsHelper:
                         body_with_images,
                     )
                 )
-        else:
-            self.logger.warning("Failed to fetch review comments for PR #%s: %s", pr_number, rc_res.error)
 
         files_res = await c.runtime.ds_call(
             c.data_source.get_pull_file_changes, owner, repo, pr_number, False,
@@ -722,40 +969,55 @@ class CommentsHelper:
                 has_payload=bool(files_res.data),
                 connector=c.display_name,
                 status=files_res.status_code,
+                retry_after=files_res.retry_after_seconds,
                 message=files_res.error,
             )
 
-        head_sha = getattr(pull_request, "head", None)
-        head_sha = getattr(head_sha, "sha", None) if head_sha else None
         changes_url = f"{getattr(pull_request, 'html_url', '')}/files"
 
-        for file in files_res.data or []:
+        changed_files = list(files_res.data or [])
+        text_left = PR_DIFF_TEXT_MAX_BYTES
+        omitted = 0
+        over_budget_note = (
+            f"this pull request's changes exceed the "
+            f"{PR_DIFF_TEXT_MAX_BYTES // (1024 * 1024)} MB of diff text indexed per pull "
+            f"request; the full change is at {changes_url}"
+        )
+        for file in changed_files:
             filename = getattr(file, "filename", None)
             if not filename:
                 continue
             status = getattr(file, "status", "")
-            patch = getattr(file, "patch", None) or "(no textual diff available — binary or too large)"
-            file_content: str | None = None
-            oversized = False
-            content_bytes: int | None = None
-            if status != "removed" and head_sha:
-                content_res = await c.runtime.ds_call(
-                    c.data_source.get_file_contents, owner, repo, filename, head_sha,
-                )
-                if content_res.success and content_res.data is not None:
-                    file_content, oversized, content_bytes = self._inline_file_content(
-                        content_res.data,
-                    )
+            diff = getattr(file, "patch", None)
+            patch = redact_secrets(diff).text if diff else ""
+            diff_over_budget = False
+            if diff:
+                diff_bytes = len(patch.encode("utf-8"))
+                if diff_bytes > text_left:
+                    diff_over_budget = True
+                else:
+                    text_left -= diff_bytes
+            if diff_over_budget:
+                omitted += 1
 
             data_parts = [f"[{status} file]"]
-            if oversized:
+            # Name the old path whenever GitHub gives one, so a search for it
+            # still finds the pull request that moved the file.
+            previous = getattr(file, "previous_filename", None)
+            if previous and status in ("renamed", "copied"):
+                data_parts.append(f"{status.capitalize()} from {previous}.")
+            if diff_over_budget:
                 data_parts.append(
-                    f"Full File Content: omitted ({content_bytes} bytes exceeds the "
-                    f"{PR_FILE_INLINE_CONTENT_MAX_BYTES}-byte inline limit)"
+                    f"Diff: omitted ({getattr(file, 'additions', 0) or 0} lines added, "
+                    f"{getattr(file, 'deletions', 0) or 0} removed; {over_budget_note})"
                 )
-            elif file_content:
-                data_parts.append(f"Full File Content:\n{file_content}")
-            data_parts.append(f"Diff:\n{patch}")
+            elif diff:
+                # Bare, a diff is read as markdown: removed lines become list
+                # items, and indented context lines code blocks or headings.
+                data_parts.append(f"Diff:\n{fenced_code(patch, 'diff')}")
+            # No diff: say only what the listing shows; the file is not fetched.
+            elif label := _no_diff_label(file):
+                data_parts.append(label)
             sections = review_comment_sections.get(filename)
             if sections:
                 data_parts.append("Review comments on this file:")
@@ -773,52 +1035,28 @@ class CommentsHelper:
                 comments=list(threads.values()),
                 weburl=changes_url,
                 requires_processing=True,
+                file_change_metadata=FileChangeMetadata(
+                    path=filename,
+                    previous_path=previous if previous and status in ("renamed", "copied") else None,
+                    status=status or None,
+                    additions=_count(getattr(file, "additions", None)),
+                    deletions=_count(getattr(file, "deletions", None)),
+                ),
             )
             block_groups.append(bg)
             block_group_number += 1
 
-        return block_groups, remaining
-
-    def _inline_file_content(
-        self, content_file: Any,
-    ) -> tuple[str | None, bool, int | None]:
-        """Embed decoded PR-file text only when it is under the byte cap.
-
-        Prefer the Contents API ``size`` (bytes) so a huge blob is never
-        decoded. Listing ``changes`` is a line count and is not consulted.
-        """
-        declared = getattr(content_file, "size", None)
-        if isinstance(declared, int) and declared > PR_FILE_INLINE_CONTENT_MAX_BYTES:
-            return None, True, declared
-        decoded = self._decode_content_file(content_file)
-        if decoded is None:
-            return None, False, declared if isinstance(declared, int) else None
-        size = len(decoded.encode("utf-8"))
-        if size > PR_FILE_INLINE_CONTENT_MAX_BYTES:
-            return None, True, size
-        return decoded, False, size
-
-    def _decode_content_file(self, content_file: Any) -> str | None:
-        """Decoded file text, or ``None`` when it could not be decoded.
-
-        Returns ``None`` rather than ``""`` so callers can distinguish a
-        genuinely empty file from a decode failure and omit the section instead
-        of emitting an empty one.
-        """
-        try:
-            decoded = getattr(content_file, "decoded_content", None)
-            if decoded is not None:
-                return decoded.decode("utf-8", errors="replace")
-            raw = getattr(content_file, "content", None)
-            if raw:
-                return base64.b64decode(raw).decode("utf-8", errors="replace")
-        except Exception as e:
-            self.logger.warning(
-                "Could not decode GitHub file content for %s: %s",
-                getattr(content_file, "path", "<unknown>"), e,
+        if omitted:
+            self.logger.info(
+                "Pull request #%s in %s/%s: left out the text of %s of %s changed files, "
+                "past the %s-byte diff limit",
+                pr_number, owner, repo, omitted, len(changed_files), PR_DIFF_TEXT_MAX_BYTES,
             )
-            return None
-        return None
+        repo_id = (getattr(record, "external_record_group_id", None) or "").split("-", 1)[0]  # "{repo.id}-pull-requests"
+        if repo_id.isdigit():
+            await link_changed_files(c.data_entities_processor, record, block_groups,
+                                     lambda path: blob_external_id(int(repo_id), path))
+        return block_groups, remaining
 
     # ------------------------------------------------------------------
     # Commit blocks (PR commits section)
@@ -837,8 +1075,14 @@ class CommentsHelper:
         c = self.c
         commits_res = await c.runtime.ds_call(c.data_source.get_pull_commits, owner, repo, pr_number)
         if not commits_res.success:
-            self.logger.warning("Failed to fetch commits for PR #%s: %s", pr_number, commits_res.error)
-            return [], None
+            raise_for_stream_fetch(
+                success=commits_res.success,
+                has_payload=bool(commits_res.data),
+                connector=c.display_name,
+                status=commits_res.status_code,
+                retry_after=commits_res.retry_after_seconds,
+                message=commits_res.error,
+            )
 
         blocks: list[Block] = []
         for i, commit in enumerate(commits_res.data or []):
@@ -852,7 +1096,7 @@ class CommentsHelper:
                 type=BlockType.TEXT.value,
                 sub_type=BlockSubType.COMMIT.value,
                 format=DataFormat.MARKDOWN,
-                data=message,
+                data=redact_secrets(message or "").text,
                 weburl=getattr(commit, "html_url", None),
                 source_id=getattr(commit, "sha", None),
                 source_creation_date=date,

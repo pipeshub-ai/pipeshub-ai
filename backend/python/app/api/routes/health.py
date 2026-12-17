@@ -1,9 +1,12 @@
 import asyncio
 import inspect
 import ipaddress
+import logging
 import os
+import re
 import shutil
 import socket
+from collections.abc import AsyncIterator, Awaitable
 from logging import Logger
 from typing import Any
 from urllib.parse import urlparse
@@ -17,26 +20,89 @@ from langchain_core.messages import BaseMessage, HumanMessage  #type: ignore
 from langchain_core.tools import StructuredTool  #type: ignore
 from pydantic import BaseModel, Field
 
+from app.agent_loop_lib.transport.provider_conflicts import is_api_shape_conflict
+from app.agents.agent_loop.langchain_transport import responses_api_copy
 from app.api.middlewares.auth import deny_service_tokens
+from app.config.constants.service import config_node_constants
+from app.core import org_context
+from app.services.ai_models.decision import PredicateQuestion, get_decision_model
+from app.services.model_identity.boundary import principal_from_request_user
+from app.services.model_identity.errors import policy_error_from_exception
+from app.services.model_identity.runtime import call_scope
+from app.services.model_identity.workload import Workload
 from app.services.vector_db.collections import CollectionType
 from app.utils.aimodels import (
+    CredentialsRequiredError,
     ImageGenerationProvider,
-    LLMProvider,
+    ModelSettingsError,
     STTProvider,
     TTSProvider,
+    configured_region,
     get_default_embedding_model,
     get_embedding_model,
     get_generator_model,
     get_image_generation_model,
     get_stt_model,
     get_tts_model,
+    iter_model_names,
     model_default_reasoning_effort,
+    openai_async_client_kwargs,
     require_public_endpoint,
 )
+from app.utils.embedding_model_name import normalize_embedding_model_name
+from app.utils.error_class import classify_error
+from app.utils.log_redaction import redact_error_for_log
+from app.utils.model_egress import EndpointRefused
+from app.utils.openai_hosts import (
+    endpoint_path_problem,
+    is_openai_api_url,
+    openai_wrong_host,
+    openai_wrong_host_message,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_errors import provider_error_code
+from app.utils.user_errors import (
+    bedrock_access_denied_cause,
+    provider_error_code,
+    provider_response_status,
+)
+from app.web.deadline import Deadline
+from app.web.errors import (
+    AuthFailed,
+    Blocked,
+    NotConfigured,
+    QuotaExceeded,
+    RateLimited,
+    TimedOut,
+    UnknownProvider,
+    UpstreamError,
+    WebError,
+)
+from app.web.health import check_provider, provider_name
+from harness_core.models.capabilities import model_capabilities
 
-router = APIRouter(dependencies=[Depends(deny_service_tokens)])
+
+async def _bind_health_check_identity(request: Request) -> AsyncIterator[None]:
+    """Bind the admin as the caller. The projector sends admin workloads as the service, so a probe never spends a person's gateway budget."""
+    user = getattr(request.state, "user", None)
+    container = getattr(request.app, "container", None)
+    config_service = container.config_service() if container is not None else None
+    # Imported here: edition_services pulls in connector and graph code.
+    from app.ai_mode.runtime import remember_config_service
+    from app.edition_services import bind_request_org_root
+
+    if config_service is not None:
+        remember_config_service(config_service)
+    await bind_request_org_root(config_service)
+    async with call_scope(
+        principal_from_request_user(user if isinstance(user, dict) else None),
+        Workload.HEALTH_CHECK,
+        config_service=config_service,
+        container=container,
+    ):
+        yield
+
+
+router = APIRouter(dependencies=[Depends(deny_service_tokens), Depends(_bind_health_check_identity)])
 
 # Cloud LLM health checks call external APIs; local runtimes do not need egress.
 _LOCAL_LLM_PROVIDERS = frozenset({"ollama", "lmStudio"})
@@ -47,9 +113,9 @@ _OUTBOUND_PROBE_TIMEOUT_S = 5.0
 # is rejected rather than reported healthy -- Node's model-type validator is
 # wider than this set (`ocr`, `slm`, `reasoning`, `multiModal`), and a type
 # that falls through would register a model nothing had checked.
-SUPPORTED_HEALTH_CHECK_TYPES = frozenset({"llm", "embedding", "imageGeneration", "tts", "stt"})
+SUPPORTED_HEALTH_CHECK_TYPES = frozenset({"llm", "embedding", "imageGeneration", "tts", "stt", "decision"})
 
-# Outer cap vs I/O timeouts in web_search_tool / fetch_url (DDG 15s, httpx 30s).
+# Deadline for one test search per provider.
 _WEB_SEARCH_HEALTH_TIMEOUTS_S = {
     "duckduckgo": 20.0,
     "serper": 33.0,
@@ -58,44 +124,41 @@ _WEB_SEARCH_HEALTH_TIMEOUTS_S = {
 }
 
 
-def _endpoint_is_local(endpoint: str) -> bool:
-    """True when *endpoint* is loopback, private, or a compose/k8s short name.
-
-    Parses the hostname so ``::1`` is not a substring match against addresses
-    like ``http://[fd00::1234]:8000``.
-    """
-    if not endpoint:
-        return False
-    raw = endpoint.strip()
-    parsed = urlparse(raw if "://" in raw else f"http://{raw}")
-    host = (parsed.hostname or "").strip().rstrip(".").lower()
-    if not host:
-        return False
-    if host in {"localhost", "host.docker.internal"} or host.endswith(".local"):
-        return True
-    # Compose / Kubernetes short names: ``vllm``, ``pipeshub-ai``.
-    if "." not in host and ":" not in host:
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
-
-
 def _llm_health_check_needs_outbound(provider: str, configuration: dict[str, Any]) -> bool:
-    if provider in _LOCAL_LLM_PROVIDERS:
-        return False
-    if provider in (
-        LLMProvider.OPENAI_COMPATIBLE.value,
-        LLMProvider.LITELLM_PROXY.value,
-    ):
-        endpoint = configuration.get("endpoint") or configuration.get("baseUrl") or ""
-        return not _endpoint_is_local(str(endpoint))
-    return True
+    """Whether a failed connection is worth explaining by trying the public internet: never for a model whose
+    endpoint is on this machine or a private network (``locality.endpoint_is_local``, the one classifier)."""
+    from app.ai_mode.locality import endpoint_is_local
+    from app.ai_mode.provider_targets import target_address
+
+    address = target_address("llm", provider, configuration)
+    if address:
+        return not (isinstance(address, str) and endpoint_is_local(address))
+    return provider not in _LOCAL_LLM_PROVIDERS
+
+
+def _log_health_failure(logger: logging.Logger, exc: BaseException, msg: str, *args: object) -> None:
+    """A provider that is busy or down, or settings the admin has to fix, is answered to the admin
+    and logged as a WARNING; a failure classed as PipesHub's own stays an ERROR."""
+    log = logger.error if classify_error(exc) == "internal" else logger.warning
+    log(msg, *args)
+
+
+def _refused_endpoint(exc: BaseException) -> EndpointRefused | None:
+    """The deployment's own refusal to dial the model endpoint, wherever an SDK wrapped it."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, EndpointRefused):
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
 
 
 def _looks_like_connectivity_error(exc: BaseException) -> bool:
+    # A provider that answered was reached, whatever its text says ("upstream connection refused" on a 502).
+    if provider_response_status(exc) is not None:
+        return False
     # SDKs wrap the socket error: openai.APIConnectionError("Connection error.") from httpx.ConnectError.
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -103,6 +166,20 @@ def _looks_like_connectivity_error(exc: BaseException) -> bool:
         if _is_connectivity_error(current):
             return True
         seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """Whether a call that reached no answer ran out of time (as opposed to being refused a connection)."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (httpx.TimeoutException, TimeoutError, asyncio.TimeoutError)) or (
+            _from_provider_sdk(current) and "timeout" in type(current).__name__.lower()
+        ):
+            return True
         current = current.__cause__ or current.__context__
     return False
 
@@ -131,6 +208,74 @@ def _is_connectivity_error(exc: BaseException) -> bool:
             "all connection attempts failed",
         )
     )
+
+
+_NAME_RESOLUTION_TOKENS = (
+    # The wording of the guarded dialers (model_egress, ai_mode.guard), which not every lookup failure chains a gaierror to.
+    "does not resolve",
+    "name or service not known",
+    "nameresolutionerror",
+    "getaddrinfo",
+    "nodename nor servname provided",
+)
+# A lookup that ran out of time (both guarded dialers' wording) or that the resolver failed for now (EAI_AGAIN).
+_LOOKUP_UNFINISHED_TOKENS = (
+    "timed out looking up",
+    "temporary dns failure",
+    "temporary failure in name resolution",
+)
+_LOOKUP_UNFINISHED_DETAIL = (
+    "The hostname in these settings could not be looked up just now, so no connection was attempted. "
+    "The name may be right: check that DNS answers where PipesHub runs, then try again."
+)
+
+
+def _name_lookup_unfinished(exc: BaseException) -> bool:
+    """Whether the hostname's lookup timed out or failed for now. The name may be right, so advice about its
+    spelling is wrong, and no port was dialled, so advice about a firewall or the server is wrong too."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, socket.gaierror) and current.errno == socket.EAI_AGAIN:
+            return True
+        if any(token in str(current).lower() for token in _LOOKUP_UNFINISHED_TOKENS):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _name_resolution_failed(exc: BaseException) -> bool:
+    """Whether the endpoint's hostname never resolved, as opposed to resolving and then refusing the connection.
+
+    The two have different fixes: a name that is wrong or unknown here, versus a server that is down or
+    firewalled off at an address that is fine. Also true of a lookup that only failed for now, so ask
+    ``_name_lookup_unfinished`` first.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, socket.gaierror):
+            return True
+        if any(token in str(current).lower() for token in _NAME_RESOLUTION_TOKENS):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _connect_timed_out(exc: BaseException) -> bool:
+    """Whether the call ran out of time before any connection was made, as opposed to connecting and then
+    waiting on a slow model. Packets dropped by a firewall look like this; a refused connection does not."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        # By name as well: httpcore's and urllib3's are separate classes from httpx's.
+        if isinstance(current, httpx.ConnectTimeout) or type(current).__name__ in ("ConnectTimeout", "ConnectTimeoutError"):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 async def _probe_outbound_connectivity(timeout: float = _OUTBOUND_PROBE_TIMEOUT_S) -> bool:
@@ -224,18 +369,169 @@ def _provider_display_name(provider: str | None) -> str:
     return (meta or {}).get("name") or provider or "the provider"
 
 
-_WEB_SEARCH_NAMES = {"duckduckgo": "DuckDuckGo", "serper": "Serper", "tavily": "Tavily", "exa": "Exa"}
-
-
-def _web_search_name(provider: str | None) -> str:
-    return _WEB_SEARCH_NAMES.get(provider or "", provider or "The web search provider")
-
-
-# Failure messages are fixed text: exception and provider text go to the log only, never
-# into a response, where they could carry internals (hosts, request ids, stack frames).
+# Failure messages are fixed text. A hosted provider's own API answer is appended to them, filtered,
+# masked and capped (``_provider_reason``), because without it an admin cannot tell a quota from a
+# wrong key. Everything else -- PipesHub's exceptions, library errors, a self-hosted endpoint's
+# answer, which can carry a traceback or an internal host -- goes to the log only.
 EMBEDDING_UNAVAILABLE_MESSAGE = (
     "The embedding model couldn't start. Check it in Workspace > AI Models, then try again."
 )
+# `get_embedding_model` built nothing from the configs the admin sent.
+_EMBEDDING_SETTINGS_INVALID = "Check the embedding model's settings: a required field is missing or not valid."
+_MODEL_NAME_MISSING = "Enter a model name, then try again."
+# The route's last resort: the exception's class name is ours, not the admin's, so it stays in the log.
+HEALTH_CHECK_FAILED_MESSAGE = (
+    "We couldn't test this model. Try again; if it keeps failing, check the AI service logs."
+)
+
+_PROVIDER_REASON_MAX_CHARS = 300
+_CREDENTIAL_NAME_PARTS = ("key", "secret", "token", "password", "credential")
+# Providers whose errors come from the vendor's own public API, keyed as `_normalize_provider_key` writes them.
+_HOSTED_PROVIDER_KEYS = frozenset(
+    {"openai", "azureopenai", "azureai", "anthropic", "gemini", "vertexai", "bedrock"}
+)
+# The SDKs those providers answer through; an exception from any other package is not their answer.
+_PROVIDER_SDK_PACKAGES = ("openai", "anthropic", "google", "botocore", "azure")
+# Also a local file path: google-auth's "File <path> was not found", an absolute path to a file (last segment has an
+# extension) or under a system root, or a Windows drive path. API paths such as /v1/chat/completions or /app/usage stay.
+_INTERNAL_TEXT = re.compile(
+    r"traceback|\bfile \"|\blocalhost\b|\.(?:internal|local|lan|svc|corp|intranet)\b"
+    r"|\bfile \S+ (?:was not found|does not exist)"
+    r"|(?<![\w/.:])(?:/[\w.-]+)*/[\w.-]*\.[a-z][a-z0-9]{0,5}(?![\w.-])"
+    r"|(?<![\w/.:])/(?:home|root|etc|var|tmp|usr|opt|srv|proc|run|mnt|Users)/|\b[a-z]:[\\/](?!/)",
+    re.IGNORECASE,
+)
+# Candidate IP literals, v4 or v6 (bracketed or with a port); `ipaddress` decides which are addresses.
+_ADDRESS_CANDIDATE = re.compile(r"[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.%]*|\b\d{1,3}(?:\.\d{1,3}){3}\b")
+# The endpoint hosts at which an answer is still the vendor's: OpenAI's API and Azure's public clouds.
+_AZURE_HOST_SUFFIXES = (".azure.com", ".azure.us", ".azure.cn")
+
+
+def _names_internal_address(text: str) -> bool:
+    for match in _ADDRESS_CANDIDATE.findall(text):
+        candidate = match.strip(".").removesuffix(":").split("%", 1)[0]
+        for literal in (candidate, candidate.rsplit(":", 1)[0]):
+            try:
+                address = ipaddress.ip_address(literal)
+            except ValueError:
+                continue
+            if not address.is_global:
+                return True
+            break
+    return False
+
+
+def _answers_from_vendor(provider_key: str, configuration: object) -> bool:
+    """Whether a call with these settings is answered by the vendor's API, not a server run by the deployment's own administrator.
+
+    The native OpenAI and Azure providers take an endpoint; pointed at a gateway or a self-hosted
+    server, the SDK error is that server's answer.
+    """
+    endpoint = configuration.get("endpoint") if isinstance(configuration, dict) else None
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        return True
+    endpoint = endpoint.strip()
+    if provider_key == "openai":
+        return is_openai_api_url(endpoint)
+    if provider_key in ("azureopenai", "azureai"):
+        try:
+            host = (urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or "").rstrip(".")
+        except ValueError:
+            return False
+        return host.endswith(_AZURE_HOST_SUFFIXES)
+    return True
+
+
+def _from_provider_sdk(exc: BaseException) -> bool:
+    module = type(exc).__module__ or ""
+    return any(module == package or module.startswith(package + ".") for package in _PROVIDER_SDK_PACKAGES)
+
+
+def _provider_reason(e: BaseException, model_config: dict, *, policy_refusal: bool = False) -> str | None:
+    """A hosted provider's own words for a failed model call, safe to show the admin who configured it.
+
+    Taken from the first exception in the chain that the provider's SDK raised, and only for a hosted
+    provider. Text that reads as a traceback or names an internal host or private address is dropped;
+    URLs, account ids, known key shapes and every credential value in these settings are masked, and
+    the text is capped.
+    """
+    provider_key = _normalize_provider_key(model_config.get("provider"))
+    # A gateway's budget or access refusal is policy wording written to be read ("budget exceeded: 100.0 >= 100.0
+    # dollars"), so it is quoted whatever endpoint sent it. Any other text from a self-hosted server stays in the log.
+    if not policy_refusal:
+        if provider_key not in _HOSTED_PROVIDER_KEYS:
+            return None
+        if not _answers_from_vendor(provider_key, model_config.get("configuration")):
+            return None
+    seen: set[int] = set()
+    current: BaseException | None = e
+    text = ""
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if _from_provider_sdk(current):
+            text = " ".join(_extract_error_message(current).split())  # type: ignore[arg-type]
+            if text:
+                break
+        current = current.__cause__ or current.__context__
+    if not text or _INTERNAL_TEXT.search(text) or _names_internal_address(text):
+        return None
+    configuration = model_config.get("configuration")
+    if isinstance(configuration, dict):
+        for name, value in configuration.items():
+            if (
+                isinstance(value, str) and len(value) >= 4
+                and any(part in str(name).lower() for part in _CREDENTIAL_NAME_PARTS)
+            ):
+                text = text.replace(value, "[REDACTED]")
+    text = redact_error_for_log(text, max_len=len(text))
+    if len(text) > _PROVIDER_REASON_MAX_CHARS:
+        text = text[: _PROVIDER_REASON_MAX_CHARS - 1].rstrip() + "…"
+    return text or None
+
+
+def _failure_reason(e: BaseException, model_config: dict) -> tuple[str | None, str | None]:
+    """``(quoted, shown)``: the words the message quotes, and the reason sent beside it in ``details``.
+
+    ``quoted`` is the provider's own words (``_provider_reason``), or a gateway's policy refusal in its own words from
+    any endpoint. ``shown`` is that, else, for an endpoint that answered with a status, that status alone: the text of a
+    self-hosted server stays in the log. A failure of our own has neither."""
+    policy = policy_error_from_exception(e)
+    quoted = _provider_reason(e, model_config, policy_refusal=policy is not None and not policy.retryable)
+    if quoted:
+        return quoted, quoted
+    status = provider_response_status(e)
+    return None, (f"the server answered HTTP {status}" if status is not None else None)
+
+
+def _with_provider_reason(message: str, provider: str | None, reason: str | None) -> str:
+    if not reason:
+        return message
+    return f"{message} {_provider_display_name(provider)} said: \"{reason}\""
+
+
+def _http_exception_response(he: HTTPException) -> JSONResponse:
+    """An ``HTTPException`` raised inside a check, as the JSON body the Node API reads its reason from.
+
+    A plain-text ``detail`` is wrapped: sent bare, it is a JSON string with no ``message`` to read.
+    """
+    detail = he.detail
+    if not isinstance(detail, dict):
+        detail = {"status": "error", "message": str(detail)}
+    return JSONResponse(status_code=he.status_code, content=detail)
+
+
+def _embedding_change_refused(error: str, code: str, *, with_timestamp: bool = True) -> HTTPException:
+    """A 503 for an embedding-model change that could not be validated or applied. The body carries the sentence the admin
+    reads and the same sentence as ``details.reason`` with a machine ``details.error_code``, which is the shape the Node API
+    relays as ``error.reason`` and ``error.reasonCode``."""
+    detail: dict = {
+        "status": "not healthy",
+        "error": error,
+        "details": {"error_code": code, "reason": error[:_PROVIDER_REASON_MAX_CHARS]},
+    }
+    if with_timestamp:
+        detail["timestamp"] = get_epoch_timestamp_in_ms()
+    return HTTPException(status_code=503, detail=detail)
 
 
 def _model_setup_failed_message(kind: str, provider: str | None) -> str:
@@ -246,10 +542,70 @@ def _model_setup_failed_message(kind: str, provider: str | None) -> str:
 _REJECTED_SETTINGS_CODES = frozenset({"auth_error", "model_not_found", "invalid_request", "request_too_large"})
 
 
-def _rejected_settings_message(code: str, kind: str, model_config: dict, model: str) -> str:
+def _rejected_settings_message(
+    code: str, kind: str, model_config: dict, model: str, exc: BaseException | None = None,
+) -> str:
     provider = _provider_display_name(model_config.get("provider"))
     configuration = model_config.get("configuration") or {}
     name = configuration.get("modelFriendlyName") or model_config.get("modelFriendlyName") or model or kind
+    wrong_host = openai_wrong_host(exc) if code == "auth_error" else None
+    if wrong_host is not None:
+        return openai_wrong_host_message(wrong_host, configuration.get("endpoint"), f"the API key for {name}")
+    if _normalize_provider_key(model_config.get("provider")) == "bedrock":
+        from app.utils.aimodels import (
+            bedrock_inference_profile_hint,
+            bedrock_is_openai_gpt,
+        )
+
+        profiles = bedrock_inference_profile_hint(model)
+        if profiles and code in ("invalid_request", "model_not_found"):
+            return (
+                f"Bedrock only serves \"{model}\" through a cross-Region inference profile. "
+                f"Change the model name to {profiles} in Workspace > AI Models, then try again."
+            )
+        if code == "auth_error":
+            cause = bedrock_access_denied_cause(exc)
+            if cause == "credentials":
+                return (
+                    f"AWS rejected the credentials for {name}: the access key, secret key or "
+                    "session token is wrong or has expired. Check them in Workspace > AI Models, "
+                    "or the server's IAM role when no key is set, then try again."
+                )
+            if cause == "account":
+                return (
+                    f"AWS hasn't enabled {name} for this AWS account. IAM permissions can't fix "
+                    "this: ask AWS Support to enable the model for the account and Region, "
+                    "or choose another model."
+                )
+            if cause == "marketplace":
+                return (
+                    f"AWS couldn't complete the AWS Marketplace subscription for {name}, "
+                    "usually because the account has no valid payment method. Fix billing in "
+                    "the AWS console, wait a few minutes, then try again. IAM permissions "
+                    "can't fix this."
+                )
+            if cause == "other":
+                return (
+                    f"Bedrock denied access to {name}. Check the model's access, billing and "
+                    "account status in the Amazon Bedrock console, then try again."
+                )
+            if cause == "scp":
+                return (
+                    f"An AWS Organizations service control policy blocks {name}. Ask your AWS "
+                    "Organizations administrator to allow Bedrock for this account, then try again."
+                )
+            extra = (
+                " OpenAI GPT models also need that permission on the account's default project "
+                "(arn:aws:bedrock:<region>:<account-id>:project/default)."
+                if bedrock_is_openai_gpt(model) else ""
+            )
+            return (
+                f"Bedrock denied access to {name}. Make sure the access key, or the server's IAM "
+                f"role when no key is set, allows bedrock:InvokeModel and "
+                f"bedrock:InvokeModelWithResponseStream on this inference profile and on the "
+                f"foundation model in every Region the profile routes to "
+                f"(arn:aws:bedrock:*::foundation-model/...).{extra}"
+            )
     if code == "auth_error":
         return (
             f"The API key for {name} was rejected by {provider}. "
@@ -271,44 +627,192 @@ def _rejected_settings_message(code: str, kind: str, model_config: dict, model: 
 async def _model_setup_failed_response(
     kind: str, model_config: dict, model: str, e: Exception,
 ) -> JSONResponse:
-    """What a failed model check returns: 400 when the settings are wrong, 500 otherwise.
+    """What a failed model check returns: 400 when the admin has to change something, 502 when the
+    provider failed, 500 otherwise.
 
-    A wrong key, model name or endpoint is the admin's to fix, so it must not
-    read as a PipesHub fault; the dialog shows the message of a 4xx verbatim.
-    Only the classified code and fixed text are returned; callers log ``e``.
+    A wrong key, model name or endpoint, or an exhausted quota, is the admin's to fix, so it must not
+    read as a PipesHub fault; the dialog shows the message of a 4xx verbatim. Every message ends with
+    the provider's own words (``_provider_reason``); callers log ``e`` in full.
     """
     provider = model_config.get("provider")
     configuration = model_config.get("configuration") or {}
     if not isinstance(configuration, dict):
         configuration = {}
-    code = provider_error_code(e)
+    if isinstance(e, CredentialsRequiredError):
+        return _config_error(str(e), model_config, model, error_code="credentials_required")
+    if isinstance(e, ModelSettingsError):
+        return _config_error(str(e), model_config, model, error_code="invalid_settings")
+    if (refused := _refused_endpoint(e)) is not None:
+        # An EndpointRefused is a ConnectError, so it would otherwise read as "couldn't reach": the
+        # admin would check a network that was never tried, and the reason was only in the log.
+        # Its text names the endpoint as typed in these settings, never the addresses it resolved to.
+        return _config_error(
+            f"PipesHub didn't call this endpoint. {refused} "
+            "Use an address PipesHub can reach over the internet.",
+            model_config, model, error_code="endpoint_not_allowed",
+        )
+    reason, shown = _failure_reason(e, model_config)
+    name = configuration.get("modelFriendlyName") or model_config.get("modelFriendlyName") or model or kind
+    code = "model_not_found" if isinstance(e, ModelNotListedError) else provider_error_code(e)
     if code in _REJECTED_SETTINGS_CODES:
         return _config_error(
-            _rejected_settings_message(code, kind, model_config, model),
-            model_config, model, error_code=code,
+            _with_provider_reason(_rejected_settings_message(code, kind, model_config, model, e), provider, reason),
+            model_config, model, error_code=code, reason=shown,
+        )
+    # A model on this machine or network that never accepted the connection is unreachable, not slow:
+    # "try again" cannot help, so it is answered below with what blocks a connection instead.
+    # A lookup that timed out is a connect timeout too, but it never dialled the port: it stays a timeout.
+    lookup_unfinished = _name_lookup_unfinished(e)
+    never_connected = (
+        _connect_timed_out(e)
+        and not lookup_unfinished
+        and not _llm_health_check_needs_outbound(provider or "", configuration)
+    )
+    if _timed_out(e) and not never_connected:
+        if lookup_unfinished:
+            timeout_message = (
+                f"Couldn't reach {_provider_display_name(provider)} at the endpoint in these settings. "
+                f"{_LOOKUP_UNFINISHED_DETAIL}"
+            )
+        else:
+            timeout_message = (
+                f"{_provider_display_name(provider)} did not answer the test call for {name} in time. "
+                "The settings may be fine: try again, and check that the endpoint is up and not overloaded."
+            )
+        return JSONResponse(
+            status_code=504,
+            content={
+                "status": "error",
+                "message": _with_provider_reason(timeout_message, provider, reason),
+                "details": {"provider": provider, "model": model, "error_code": "timeout", "reason": shown},
+            },
         )
     if _looks_like_connectivity_error(e):
+        needs_outbound = _llm_health_check_needs_outbound(provider or "", configuration)
         # With no egress at all, re-typing the endpoint won't help, so say that instead.
-        if _llm_health_check_needs_outbound(provider or "", configuration) and not await _probe_outbound_connectivity():
+        if needs_outbound and not await _probe_outbound_connectivity():
             return _outbound_connectivity_error_response(provider or "", model)
+        provider_name = _provider_display_name(provider)
+        # Which step of connecting failed decides what the admin should go and change.
+        if lookup_unfinished:
+            detail = _LOOKUP_UNFINISHED_DETAIL
+        elif _name_resolution_failed(e):
+            detail = (
+                "The hostname in these settings did not resolve, so no connection was attempted. "
+                "Check its spelling, and that the name resolves where PipesHub runs."
+            )
+        elif never_connected:
+            detail = (
+                "The connection attempt got no reply at all, which points to a blocked or wrong address rather than "
+                "a slow model. A firewall is the usual cause: on a Docker host, the host firewall often drops traffic "
+                "from Docker's bridge network, so allow Docker's address range to reach the model's port."
+            )
+        else:
+            detail = (
+                "The address was found, but no connection could be made on that port. "
+                "Check that the server is running and that PipesHub can connect to it."
+            )
+            if not needs_outbound:
+                # The two usual causes for a model on the same machine as a containerised PipesHub.
+                detail += (
+                    " From a container, localhost is the container itself, and a model server that listens only on "
+                    "127.0.0.1 turns containers away: point the endpoint at the host (host.docker.internal) and have "
+                    "the server listen beyond 127.0.0.1."
+                )
         return _config_error(
-            f"Couldn't reach {_provider_display_name(provider)} at the endpoint in these settings. "
-            "Check the endpoint address and that PipesHub can connect to it, then try again.",
-            model_config, model, error_code="endpoint_unreachable",
+            _with_provider_reason(
+                f"Couldn't reach {provider_name} at the endpoint in these settings. {detail}",
+                provider, reason,
+            ),
+            model_config, model, error_code="endpoint_unreachable", reason=shown,
+        )
+    if code == "quota_exceeded":
+        # OpenAI answers 429 for an empty balance as well as a rate limit; waiting only fixes the second.
+        return _config_error(
+            _with_provider_reason(
+                f"Your {_provider_display_name(provider)} account for {name} is out of credit, so the test "
+                "call was turned down. The API key is fine: add credit or raise the usage limit in the "
+                "provider's billing settings, then try again.",
+                provider, reason,
+            ),
+            model_config, model, error_code=code, reason=shown,
+        )
+    if code == "budget_exceeded":
+        # A gateway or provider refusing for budget: the key, model name and endpoint all worked, so none of them is to blame.
+        return _config_error(
+            _with_provider_reason(
+                f"{_provider_display_name(provider)} refused the test call for {name} because its usage limit "
+                "or budget has been reached. The API key, model name and endpoint are fine: raise the limit "
+                "with whoever manages the gateway or the provider account, or try again later.",
+                provider, reason,
+            ),
+            model_config, model, error_code=code, reason=shown,
+        )
+    if code == "rate_limit":
+        return _config_error(
+            _with_provider_reason(
+                f"{_provider_display_name(provider)} turned down the test call for {name} because of a "
+                "rate limit or an exhausted quota. Check the account's usage limits and billing, "
+                "or wait a minute, then try again.",
+                provider, reason,
+            ),
+            model_config, model, error_code=code, reason=shown,
+        )
+    if code == "server_error":
+        return JSONResponse(
+            status_code=502,
+            content={
+                "status": "error",
+                "message": _with_provider_reason(
+                    f"{_provider_display_name(provider)} had a problem answering the test call for {name}. "
+                    "This is usually temporary: try again in a few minutes.",
+                    provider, reason,
+                ),
+                "details": {"provider": provider, "model": model, "error_code": "provider_error", "reason": shown},
+            },
+        )
+    upstream = provider_response_status(e)
+    if upstream is not None and 400 <= upstream < 500:
+        # The server answered and refused the call (a 402, 409, 422 ...): that is its refusal to report, not our fault.
+        refused = f"{_provider_display_name(provider)} refused the test call for {name} (HTTP {upstream})."
+        if reason:
+            message = _with_provider_reason(
+                f"{refused} Change what it names, or ask whoever manages the account or gateway.", provider, reason,
+            )
+        else:
+            message = f"{refused} Ask whoever manages the account or gateway; its own words are in the PipesHub logs."
+        return _config_error(
+            message,
+            model_config, model, error_code="provider_refused", reason=shown,
         )
     return JSONResponse(
         status_code=500,
         content={
             "status": "error",
-            "message": _model_setup_failed_message(kind, provider),
-            "details": {"provider": provider, "model": model, "error_code": "model_check_failed"},
+            "message": _with_provider_reason(_model_setup_failed_message(kind, provider), provider, reason),
+            "details": {"provider": provider, "model": model, "error_code": "model_check_failed", "reason": shown},
         },
     )
 
 
+def _unstamped(model_config: dict) -> dict:
+    """A request body is never trusted to carry server-side annotations (underscore keys)."""
+    return {k: v for k, v in model_config.items() if not k.startswith("_")}
+
+
 def _is_settings_failure(e: BaseException) -> bool:
-    """Whether the provider refused the settings or could not be reached at all."""
-    return provider_error_code(e) in _REJECTED_SETTINGS_CODES or _looks_like_connectivity_error(e)
+    """Whether the settings are incomplete or invalid, or the provider refused them, has no credit left for them, or
+    could not be reached at all."""
+    if isinstance(e, (CredentialsRequiredError, ModelSettingsError)):
+        return True
+    code = provider_error_code(e)
+    return code in _REJECTED_SETTINGS_CODES or code in ("quota_exceeded", "budget_exceeded") or _looks_like_connectivity_error(e)
+
+
+def _is_upstream_failure(e: BaseException) -> bool:
+    """Whether a model check failed because of what the provider or the network answered (a settings refusal, a timeout, an
+    unreachable endpoint, any HTTP answer) rather than a fault of ours: those get the same reason and status as the chat check."""
+    return _is_settings_failure(e) or _timed_out(e) or provider_response_status(e) is not None
 
 
 def _chosen_embedding_config(embedding_configs: list[dict]) -> dict:
@@ -389,9 +893,214 @@ async def _endpoint_refusal(config: dict) -> JSONResponse | None:
     if not isinstance(configuration, dict):
         return None  # the health check that follows reports the malformed config
     try:
-        await require_public_endpoint(configuration.get("endpoint"))
+        for field in ("endpoint", "baseUrl", "endpoint_url"):
+            await require_public_endpoint(configuration.get(field))
     except ValueError as e:
         return _config_error(str(e), config, configuration.get("model", ""))
+    return None
+
+
+def _endpoint_path_refusal(config: dict) -> JSONResponse | None:
+    """A 400 for an OpenAI-protocol endpoint that ends in an API operation path, else None."""
+    configuration = config.get("configuration")
+    if not isinstance(configuration, dict):
+        return None
+    problem = endpoint_path_problem(config.get("provider"), configuration.get("endpoint"))
+    if problem is None:
+        return None
+    return _config_error(
+        problem, config, configuration.get("model", ""), error_code="invalid_endpoint_path",
+    )
+
+
+async def _settings_refusal(model_type: str, config: dict) -> JSONResponse | None:
+    """A 400 for settings that need no provider call to reject, else None."""
+    return (
+        _unknown_provider_refusal(model_type, config)
+        or await _private_mode_refusal(model_type, config)
+        or _endpoint_path_refusal(config)
+        or await _endpoint_refusal(config)
+        or _missing_credential_refusal(model_type, config)
+        or _missing_field_refusal(model_type, config)
+    )
+
+
+async def _private_mode_refusal(model_type: str, config: dict) -> JSONResponse | None:
+    """A 400 when the org runs a Private AI mode and the model is not local: its check would send a probe out."""
+    from app.ai_mode.funnel import require_local_in_private_mode
+    from app.ai_mode.runtime import process_config_service
+    from app.exceptions.indexing_exceptions import AISettingsUnavailableError
+    from app.utils.llm import (
+        LLMNotConfiguredError,
+        LLMUnavailableError,
+        ModelNotAllowedError,
+    )
+
+    config_service = process_config_service()
+    if config_service is None or not isinstance(config, dict):
+        return None
+    try:
+        await require_local_in_private_mode(
+            config_service, model_type, str(config.get("provider") or ""), config, what="model"
+        )
+    except ModelNotAllowedError as refused:
+        # The configuration-error shape: Node shows ``message``, and reads a 400 marked "not healthy" as an
+        # embedding change refused for the vectors already stored.
+        return JSONResponse(
+            status_code=400,
+            content={
+                "status": "error",
+                "message": _settings_wording(refused),
+                "error": _settings_wording(refused),
+                "code": "AI_MODE_MODEL_NOT_LOCAL",
+                # Where Node reads a check's machine code (`details.error_code`), relayed as `error.reasonCode`.
+                "details": {"error_code": "AI_MODE_MODEL_NOT_LOCAL"},
+                "timestamp": get_epoch_timestamp_in_ms(),
+            },
+        )
+    except (LLMUnavailableError, LLMNotConfiguredError, AISettingsUnavailableError):
+        # A string ``detail`` is how Node tells a 503 sent before any check ran (``unavailableBeforeCheck``) from a
+        # check's own answer, so the outage is relayed as one and never as a refused setting.
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "This workspace's AI mode could not be read just now, so nothing was sent to the model. "
+                "Try again.",
+                "code": "AI_MODE_UNREADABLE",
+            },
+        )
+    return None
+
+
+def _settings_wording(refused: Exception) -> str:
+    """The refusal as the admin saving the model reads it: about this setting, never about a file or a chat."""
+    reason = getattr(refused, "reason", "")
+    if not reason:
+        return str(refused)
+    return (
+        f"This model can't be used here, because {reason}. If it runs on this network, mark it local; "
+        "otherwise choose a model that does."
+    )
+
+
+async def _probe_local_endpoint(config: dict, logger: Logger) -> None:
+    """After a healthy check of a local chat model: read what its server can serve (``app/ai_mode/probe.py``).
+    Best effort: the health check's answer does not depend on it."""
+    from app.ai_mode.probe import PROBE_TIMEOUT_S, probe_and_store
+    from app.ai_mode.runtime import process_config_service
+    from app.utils.error_class import log_failure
+
+    config_service = process_config_service()
+    if config_service is None:
+        return
+    try:
+        await asyncio.wait_for(probe_and_store(config_service, config), PROBE_TIMEOUT_S * 3)
+    except Exception as exc:
+        log_failure(logger, "ai_mode.endpoint_probe_failed", exc, include_error_text=False)
+
+
+def _filled_in_when_blank(provider: str, name: str) -> bool:
+    """A field required in the form that the client builder fills in when it is blank: Fireworks' embedding
+    endpoint from its stock URL, and Bedrock's region from this server's AWS setup when that names one."""
+    if (provider, name) == ("fireworks", "endpoint"):
+        return True
+    if (provider, name) == ("bedrock", "region"):
+        from app.utils.aimodels import bedrock_region
+
+        return bedrock_region({}) is not None
+    return False
+
+
+_PROVIDER_KIND = {
+    "llm": "chat model",
+    "embedding": "embedding",
+    "imageGeneration": "image generation",
+    "tts": "text-to-speech",
+    "stt": "speech-to-text",
+    "decision": "decision model",
+}
+
+
+def _unknown_provider_refusal(model_type: str, config: dict) -> JSONResponse | None:
+    """A 400 for a provider this server has no models for, else None. The model builders raise on one, which
+    used to come back as a 500 that blamed the connection. The name is not repeated back."""
+    from app.config.ai_models.providers import ai_model_registry
+
+    if not isinstance(config, dict):
+        return None
+    provider = config.get("provider")
+    if isinstance(provider, str) and ai_model_registry.get_provider(provider) is not None:
+        return None
+    configuration = config.get("configuration")
+    model = configuration.get("model", "") if isinstance(configuration, dict) else ""
+    kind = _PROVIDER_KIND.get(model_type, "model")
+    return _config_error(
+        f"PipesHub doesn't support this {kind} provider. Choose another provider, then try again.",
+        {**config, "provider": None}, model, error_code="invalid_settings",
+    )
+
+
+def _missing_field_refusal(model_type: str, config: dict) -> JSONResponse | None:
+    """A 400 for a config whose required setting (an endpoint, a deployment name) is empty, else None.
+
+    The client builders read these with ``configuration["endpoint"]``, so an empty one used to come
+    back as a 500 carrying a bare ``KeyError: 'endpoint'``. A field with a default is left to it.
+    """
+    from app.config.ai_models.providers import ai_model_registry
+    from app.config.ai_models.types import MODEL_TYPE_TO_CAPABILITY
+
+    configuration = config.get("configuration")
+    provider = config.get("provider") or ""
+    meta = ai_model_registry.get_provider(provider)
+    if not isinstance(configuration, dict) or meta is None:
+        return None
+    for field in meta.get("fields", {}).get(MODEL_TYPE_TO_CAPABILITY.get(model_type, ""), []):
+        name = field["name"]
+        if (
+            not field.get("required")
+            or field.get("isSecret")
+            or field.get("fieldType") not in ("URL", "TEXT")
+            or field.get("defaultValue") not in (None, "")
+            or name in ("model", "modelFriendlyName")
+            or _filled_in_when_blank(provider, name)
+        ):
+            continue
+        value = configuration.get(name)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            label = field.get("displayName") or name
+            article = "an" if label[:1].lower() in "aeiou" else "a"
+            return _config_error(
+                f"{meta.get('name') or provider} models need {article} {label}. "
+                "Enter it in Workspace > AI Models, then try again.",
+                config, configuration.get("model", ""), error_code="missing_required_field", field=name,
+            )
+    return None
+
+
+def _missing_credential_refusal(model_type: str, config: dict) -> JSONResponse | None:
+    """A 400 for a config whose required credential is empty, else None.
+
+    The provider SDKs fail on a blank key before any request ("Missing
+    credentials"), with an error that reads as PipesHub's fault. A field
+    cleared while editing a model reaches here as "".
+    """
+    from app.config.ai_models.providers import ai_model_registry
+    from app.config.ai_models.types import MODEL_TYPE_TO_CAPABILITY
+
+    configuration = config.get("configuration")
+    meta = ai_model_registry.get_provider(config.get("provider") or "")
+    if not isinstance(configuration, dict) or meta is None:
+        return None
+    for field in meta.get("fields", {}).get(MODEL_TYPE_TO_CAPABILITY.get(model_type, ""), []):
+        if not (field.get("required") and field.get("isSecret")):
+            continue
+        value = configuration.get(field["name"])
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return _config_error(
+                f"The {field.get('displayName') or field['name']} for {meta.get('name') or config.get('provider')} "
+                "is empty. Enter it in Workspace > AI Models, then try again.",
+                config, configuration.get("model", ""), error_code="missing_credentials",
+            )
     return None
 
 
@@ -477,99 +1186,91 @@ def _get_test_image() -> str:
     return _TEST_IMAGE
 
 
+def _web_search_unhealthy(status_code: int, error: str, error_type: str | None = None) -> JSONResponse:
+    content = {"status": "not healthy", "error": error, "timestamp": get_epoch_timestamp_in_ms()}
+    if error_type:
+        # Lets the caller tell a passing refusal (blocked, rate limited) from a real failure
+        # without matching the wording of the message.
+        content["errorType"] = error_type
+    return JSONResponse(status_code=status_code, content=content)
+
+
+_NOT_CONFIGURED_HINTS = {
+    "api_key": "{name} needs an API key. Add it in the web search settings, then try again.",
+    "base_url": "{name} needs the http(s) address of its server.",
+    "searxng_json": "SearXNG refused to answer in JSON: add json to search.formats in its settings.yml.",
+    "server_version": "{name} 0.9.4 or later is required; older versions are unsafe to expose.",
+}
+
+
+def _web_search_failure(provider: str, error: WebError) -> JSONResponse:
+    name = provider_name(provider)
+    if isinstance(error, TimedOut):
+        return _web_search_unhealthy(408, f"{name} didn't answer in time. Check your network, then try again.")
+    if isinstance(error, UnknownProvider):
+        return _web_search_unhealthy(400, f"{name} isn't a web search provider this server knows.")
+    if isinstance(error, NotConfigured):
+        # Fixed wording per reason: the error's own message can quote what a remote server said.
+        hint = _NOT_CONFIGURED_HINTS.get(error.reason, _NOT_CONFIGURED_HINTS["api_key"])
+        return _web_search_unhealthy(400, hint.format(name=name))
+    if isinstance(error, AuthFailed):
+        return _web_search_unhealthy(400, f"{name} didn't accept the API key. Check the key in the web search settings, then try again.")
+    if isinstance(error, RateLimited):
+        return _web_search_unhealthy(
+            400, f"{name} is limiting requests right now. Wait a minute, then try again.", "rate_limited",
+        )
+    if isinstance(error, QuotaExceeded):
+        return _web_search_unhealthy(400, f"{name} says this account's search credits are used up. Check the plan, then try again.")
+    if isinstance(error, Blocked):
+        return _web_search_unhealthy(
+            400, f"{name} blocked the test search as automated traffic. Try again later, or add a provider that uses an API key.",
+            "blocked",
+        )
+    if isinstance(error, UpstreamError) and error.status:
+        return _web_search_unhealthy(
+            400, f"{name} returned an error ({error.status}). Try again in a minute; if it keeps failing, check the web search settings.",
+        )
+    return _web_search_unhealthy(
+        500, f"Couldn't reach {name} for web search. Check its API key in the web search settings, then try again.",
+    )
+
+
 @router.post("/web-search-health-check")
 async def web_search_health_check(request: Request, provider_config: dict = Body(...)) -> JSONResponse:
-    """Health check endpoint to validate a web search provider configuration."""
+    """Health check endpoint to validate a web search or page-reading provider configuration."""
     provider = provider_config.get("provider", "duckduckgo")
+    configuration = provider_config.get("configuration") or {}
+    deadline = Deadline.after(_WEB_SEARCH_HEALTH_TIMEOUTS_S.get(provider, 33.0))
     try:
-        configuration = provider_config.get("configuration", {})
-
-        from app.utils.web_search_tool import (
-            _search_with_duckduckgo,
-            _search_with_exa,
-            _search_with_serper,
-            _search_with_tavily,
-        )
-
-        provider_map = {
-            "duckduckgo": _search_with_duckduckgo,
-            "serper": _search_with_serper,
-            "tavily": _search_with_tavily,
-            "exa": _search_with_exa,
-        }
-
-        search_func = provider_map.get(provider)
-        if not search_func:
-            return JSONResponse(
-                status_code=400,
-                content={
-                    "status": "not healthy",
-                    "error": f"Unknown web search provider: {provider}",
-                    "timestamp": get_epoch_timestamp_in_ms(),
-                },
-            )
-
-        budget_s = _WEB_SEARCH_HEALTH_TIMEOUTS_S.get(provider, 33.0)
-        await asyncio.wait_for(
-            search_func("health check test", configuration),
-            timeout=budget_s,
-        )
-
-        return JSONResponse(
-            status_code=200,
-            content={
-                "status": "healthy",
-                "message": f"Web search provider '{provider}' is responding",
-                "timestamp": get_epoch_timestamp_in_ms(),
-            },
-        )
-    except asyncio.TimeoutError:
-        return JSONResponse(
-            status_code=408,
-            content={
-                "status": "not healthy",
-                "error": f"{_web_search_name(provider)} didn't answer in time. Check your network, then try again.",
-                "timestamp": get_epoch_timestamp_in_ms(),
-            },
-        )
-    except ValueError as e:
-        return JSONResponse(
-            status_code=400,
-            content={
-                "status": "not healthy",
-                "error": str(e),
-                "timestamp": get_epoch_timestamp_in_ms(),
-            },
-        )
-    except httpx.HTTPStatusError as e:
-        status = e.response.status_code
-        if status in (401, 403):
-            error_msg = f"{_web_search_name(provider)} didn't accept the API key. Check the key in the web search settings, then try again."
-        elif status == 429:
-            error_msg = f"{_web_search_name(provider)} is limiting requests right now. Wait a minute, then try again."
-        else:
-            error_msg = f"{_web_search_name(provider)} returned an error ({status}). Try again in a minute; if it keeps failing, check the web search settings."
-        return JSONResponse(
-            status_code=400,
-            content={
-                "status": "not healthy",
-                "error": error_msg,
-                "timestamp": get_epoch_timestamp_in_ms(),
-            },
-        )
+        await check_provider(provider, configuration, deadline)
+    except WebError as e:
+        request.app.container.logger().warning(f"Web search health check failed for {provider}: {e.error_type}")
+        return _web_search_failure(provider, e)
     except Exception as e:
         request.app.container.logger().error(f"Web search health check failed for {provider}: {e}")
-        return JSONResponse(
-            status_code=500,
-            content={
-                "status": "not healthy",
-                "error": (
-                    f"Couldn't reach {_web_search_name(provider)} for web search. Check its API key in the web search "
-                    "settings, then try again."
-                ),
-                "timestamp": get_epoch_timestamp_in_ms(),
-            },
-        )
+        return _web_search_failure(provider, WebError(str(e)))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "healthy",
+            "message": f"Web search provider '{provider}' is responding",
+            "timestamp": get_epoch_timestamp_in_ms(),
+        },
+    )
+
+
+@router.post("/model-endpoint-check")
+async def model_endpoint_check(model_configs: list[dict] = Body(...)) -> JSONResponse:
+    """Whether this deployment may call each config's endpoint, without calling the model.
+    For model types saved without a health check of their own."""
+    for model_config in model_configs:
+        refusal = await _endpoint_refusal(model_config)
+        if refusal is not None:
+            return refusal
+    return JSONResponse(
+        status_code=200,
+        content={"status": "healthy", "timestamp": get_epoch_timestamp_in_ms()},
+    )
 
 
 @router.post("/llm-health-check")
@@ -595,9 +1296,10 @@ async def llm_health_check(request: Request, llm_configs: list[dict] = Body(...)
         )
 
     for llm_config in llm_configs:
-        response = await _endpoint_refusal(llm_config) or await perform_llm_health_check(llm_config, logger)
+        response = await _settings_refusal("llm", llm_config) or await perform_llm_health_check(llm_config, logger)
         if response.status_code != 200:
             return response
+        await _probe_local_endpoint(llm_config, logger)
 
     return JSONResponse(
         status_code=200,
@@ -613,7 +1315,7 @@ async def initialize_embedding_model(request: Request, embedding_configs: list[d
     app = request.app
     logger = app.container.logger()
 
-    logger.info("Starting embedding health check", extra={"embedding_configs": embedding_configs})
+    logger.info("Starting embedding health check", extra={"count": len(embedding_configs)})
 
     retrieval_service = await app.container.retrieval_service()
     logger.info("Retrieved retrieval service")
@@ -626,16 +1328,16 @@ async def initialize_embedding_model(request: Request, embedding_configs: list[d
             dense_embeddings = None
             for config in embedding_configs:
                 if config.get("isDefault", False):
-                    dense_embeddings = await asyncio.to_thread(get_embedding_model, config["provider"], config)
+                    dense_embeddings = await asyncio.to_thread(get_embedding_model, config["provider"], _unstamped(config))
                     break
 
             if not dense_embeddings:
                 for config in embedding_configs:
-                    dense_embeddings = await asyncio.to_thread(get_embedding_model, config["provider"], config)
+                    dense_embeddings = await asyncio.to_thread(get_embedding_model, config["provider"], _unstamped(config))
                     break
 
             if not dense_embeddings:
-                raise HTTPException(status_code=500, detail="No default embedding model found")
+                raise ModelSettingsError(_EMBEDDING_SETTINGS_INVALID)
     except Exception as e:
         logger.error(f"Failed to initialize embedding model: {str(e)}", exc_info=True)
         if _is_settings_failure(e):
@@ -683,24 +1385,30 @@ async def verify_embedding_health(dense_embeddings, logger) -> int:
 
     return embedding_size
 
-def normalize_embedding_model_name(name: str | None) -> str | None:
-    """Normalize an embedding model name so the *same* model is comparable across providers.
-
-    The identical underlying model is referenced differently depending on the
-    serving provider, e.g. ``nomic-ai/nomic-embed-text`` (sentence-transformers)
-    vs ``nomic-embed-text`` (Ollama), or ``models/text-embedding-004`` (Gemini).
-    These all produce the same embeddings/dimension, so switching the provider
-    for the same model must NOT be treated as a breaking model change.
-
-    We lowercase and strip any provider/org namespace prefix (the part before the
-    last ``/``, which also covers the ``models/`` prefix).
-    """
-    if name is None:
+def _identity_of(config: dict | None) -> str | None:
+    """``provider:model`` of an embedding config, the way the entity store names what it embeds with (the first of a comma list)."""
+    if not config or not config.get("provider"):
         return None
-    normalized = name.strip().lower()
-    if "/" in normalized:
-        normalized = normalized.rsplit("/", 1)[-1]
-    return normalized
+    models = str((config.get("configuration") or {}).get("model") or "")
+    return f"{config['provider']}:{next((m.strip() for m in models.split(',') if m.strip()), '')}"
+
+
+async def _current_identity(retrieval_service: Any) -> str | None:  # noqa: ANN401
+    try:
+        ai_models = await retrieval_service.config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)
+        configs = (ai_models or {}).get("embedding") or []
+        chosen = next((c for c in configs if c.get("isDefault", False)), configs[0] if configs else None)
+        return _identity_of(chosen)
+    except Exception:
+        return None
+
+
+EMBEDDING_CHANGE_UNSUPPORTED_CODE = "embedding_change_unsupported"      # the API gateway shows this refusal's own text
+
+
+def _spaces_per_org(retrieval_service: Any) -> bool:  # noqa: ANN401
+    caps = retrieval_service.vector_db_service.get_capabilities()
+    return getattr(caps, "spaces_per_org", False) is True
 
 
 async def handle_model_change(
@@ -710,7 +1418,9 @@ async def handle_model_change(
     existing_vector_size: int,
     points_count: int,
     embedding_size: int,
-    logger
+    logger,
+    current_identity: str | None = None,
+    new_identity: str | None = None,
 ) -> None:
     """Handle embedding model changes and collection recreation if needed."""
     current_model_name = normalize_embedding_model_name(current_model_name)
@@ -725,10 +1435,25 @@ async def handle_model_change(
         existing_vector_size != 0 and existing_vector_size != embedding_size
     )
 
-    if not model_name_changed and not dimension_mismatch:
+    # With one vector space per org, what the entity store stamps on its points is the full ``provider:model`` (and the dimension
+    # is compared above), so a provider switch for the "same" model is a change as well.
+    identity_changed = (
+        _spaces_per_org(retrieval_service)
+        and current_identity is not None
+        and new_identity is not None
+        and current_identity != new_identity
+    )
+
+    changed = model_name_changed or dimension_mismatch or identity_changed
+    # The survey sees records only and the identities come from the config: where either is unavailable, an unchanged answer proves
+    # nothing about the org's space (entity points of another dimension or provider may be in it), so the space itself is asked.
+    unknown = _spaces_per_org(retrieval_service) and (
+        existing_vector_size == 0 or current_identity is None or new_identity is None
+    )
+    if not changed and not unknown:
         return
 
-    if model_name_changed:
+    if changed and model_name_changed:
         logger.warning(
             f"Detected embedding model change: '{current_model_name}' -> '{new_model_name}'"
         )
@@ -737,6 +1462,48 @@ async def handle_model_change(
             f"Detected vector dimension mismatch: collection has {existing_vector_size}, "
             f"new model produces {embedding_size}"
         )
+
+    if _spaces_per_org(retrieval_service):
+        # The org's embedding space is tied to the model that first wrote to it: the org's points decide, not the records survey. Entity
+        # points do not count: they are a projection of the graph, which the entity index rebuild drops and re-embeds for the new model
+        # (``EntityVectorStore.recreate_stale_collection``), and an org that has them from its creation could otherwise never pick a
+        # model. While the org holds no other point the change is allowed: the space is replaced on the first write that carries the new
+        # model, and the database refuses if a point exists by then. This is a read only.
+        identity = f"{new_identity}:{embedding_size}" if new_identity else None
+        current = f"{current_identity}:{existing_vector_size}" if current_identity and existing_vector_size else None
+        try:
+            holds_points = await retrieval_service.vector_db_service.org_holds_points(
+                except_collection=CollectionType.ENTITIES.value
+            )
+            # Going (back) to the model and dimension the space already takes changes nothing: an admin can always return to it.
+            accepts = not holds_points or await retrieval_service.vector_db_service.org_space_accepts(
+                identity, embedding_size, current
+            )
+        except Exception as e:  # a read that failed proves nothing: refuse (503) rather than let an unaccepted change through
+            raise CollectionSurveyError(f"could not read the organisation's vector space: {type(e).__name__}") from e
+        if accepts:
+            if existing_vector_size != 0 or not changed:
+                logger.info("The org's vector space accepts the embedding: allowed")
+                return
+        else:
+            logger.error(
+                "Rejected embedding change: the org's vector space is pinned to the previous model and there is no space flip yet."
+            )
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "status": "not healthy",
+                    "code": EMBEDDING_CHANGE_UNSUPPORTED_CODE,
+                    "error": (
+                        "The embedding model cannot be changed yet: this installation keeps "
+                        "vectors in PostgreSQL (pgvector), where each organisation's vector "
+                        "space is tied to the model that first indexed it, and existing "
+                        "data cannot be re-embedded in place. Keep the current embedding "
+                        "model, or set up a new installation to use another one."
+                    ),
+                    "timestamp": get_epoch_timestamp_in_ms(),
+                },
+            )
 
     if points_count > 0:
         logger.error(
@@ -759,38 +1526,35 @@ async def handle_model_change(
 
     if existing_vector_size != 0:
         try:
-            await recreate_collection(retrieval_service, embedding_size, logger)
+            await recreate_collection(retrieval_service, embedding_size, logger, embedding_model=new_model_name)
         except Exception as e:
             # Reporting success would let the caller save (or delete) the model.
             # The rebuild drops each collection before creating it, so the empty
             # collection may be gone; the manifest keeps it, and the write path
             # creates it again at the dimension of the model then in use.
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "status": "not healthy",
-                    "error": (
-                        "The vector store could not be rebuilt for the new embedding "
-                        "model, so the model was not changed. The empty collection "
-                        "may already have been removed; it is created again on the "
-                        "next upload. Check that the vector store is reachable and "
-                        "try again."
-                    ),
-                    "timestamp": get_epoch_timestamp_in_ms(),
-                },
+            raise _embedding_change_refused(
+                "The vector store could not be rebuilt for the new embedding "
+                "model, so the model was not changed. The empty collection "
+                "may already have been removed; it is created again on the "
+                "next upload. Check that the vector store is reachable and "
+                "try again.",
+                "vector_store_rebuild_failed",
             ) from e
 
-async def recreate_collection(retrieval_service, embedding_size, logger) -> None:
-    """Rebuild every managed collection for the new embedding dimension.
+async def recreate_collection(retrieval_service, embedding_size, logger, *, embedding_model: str | None = None) -> None:
+    """Rebuild every managed records collection for the new embedding dimension.
 
     Routed through CollectionRegistry so each rebuilt collection gets the same
     config, payload indexes, and manifest entry as one created by the normal
     indexing write path — and so a multi-collection strategy rebuilds all of
     them, not just the one this service happens to name.
+
+    The entity index is left alone, as in ``survey_managed_collections``: the
+    indexing service recreates and re-embeds it once the new model is saved.
     """
     registry = retrieval_service.collection_registry
     try:
-        recreated = await registry.recreate_all_collections(embedding_size)
+        recreated = await registry.recreate_records_collections(embedding_size, embedding_model=embedding_model)
         if not recreated:
             # Nothing managed yet. There is no collection to rebuild, and
             # creating one here would have to invent a context — which under a
@@ -828,7 +1592,9 @@ async def survey_managed_collections(retrieval_service, logger) -> tuple[int, in
     collection still holds data, so the enumeration is read fresh: a cached
     view could miss a collection another service created since this process
     started, and the guard would wave the change through while that collection
-    still holds vectors from the outgoing model.
+    still holds vectors from the outgoing model. It is read strictly for the
+    same reason: a manifest that cannot be read otherwise answers as an empty
+    one, which is "nothing indexed".
 
     The entity index is left out: it is a projection of the graph that the
     indexing service recreates and re-embeds itself for a new model
@@ -838,7 +1604,9 @@ async def survey_managed_collections(retrieval_service, logger) -> tuple[int, in
     try:
         managed = [
             entry
-            for entry in await registry.list_managed_collections(fresh=True)
+            for entry in await registry.list_managed_collections(
+                fresh=True, strict=True
+            )
             if entry.collection_type == CollectionType.RECORDS.value
         ]
         existing_vector_size = 0
@@ -868,9 +1636,23 @@ async def check_collection_info(
     retrieval_service,
     dense_embeddings,
     embedding_size,
-    logger
+    logger,
+    new_config: dict | None = None,
 ) -> None:
     """Check and validate collection information using provider-neutral get_collection_info()."""
+    if _spaces_per_org(retrieval_service):
+        # The survey of such a provider is the calling org's: with no org bound it sees no space and no point, which would read as
+        # "nothing indexed" and let the change through. Fail closed.
+        try:
+            org_context.current_org_id()
+        except (org_context.MissingOrgContext, org_context.SystemContextNotAllowed):
+            logger.error("Refusing to validate the embedding change: no organisation is bound to this request")
+            raise _embedding_change_refused(
+                "Could not tell which organisation's vector space this embedding model change affects, "
+                "so it cannot be validated. Retry the request.",
+                "embedding_change_org_unknown",
+                with_timestamp=False,
+            ) from None
     try:
         existing_vector_size, points_count = await survey_managed_collections(
             retrieval_service, logger
@@ -890,7 +1672,9 @@ async def check_collection_info(
             existing_vector_size,
             points_count,
             embedding_size,
-            logger
+            logger,
+            current_identity=await _current_identity(retrieval_service),
+            new_identity=_identity_of(new_config),
         )
 
     except HTTPException:
@@ -900,17 +1684,11 @@ async def check_collection_info(
         # accepted — and collections dropped — on the strength of a survey that
         # never ran, which is unrecoverable; refusing costs a retry.
         logger.error(f"Refusing to validate the embedding change: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "status": "not healthy",
-                "error": (
-                    "Could not verify what the vector store currently holds, so "
-                    "an embedding model change cannot be validated. Check vector "
-                    "store connectivity and retry."
-                ),
-                "timestamp": get_epoch_timestamp_in_ms(),
-            },
+        raise _embedding_change_refused(
+            "Could not verify what the vector store currently holds, so "
+            "an embedding model change cannot be validated. Check vector "
+            "store connectivity and retry.",
+            "vector_store_unverified",
         ) from e
     except Exception as e:
         # Connectivity / not-found errors during startup are non-fatal: log and
@@ -923,7 +1701,7 @@ async def embedding_health_check(request: Request, embedding_configs: list[dict]
     logger = request.app.container.logger()
     try:
         for embedding_config in embedding_configs:
-            refusal = await _endpoint_refusal(embedding_config)
+            refusal = await _settings_refusal("embedding", embedding_config)
             if refusal is not None:
                 return refusal
 
@@ -934,7 +1712,10 @@ async def embedding_health_check(request: Request, embedding_configs: list[dict]
         embedding_size = await verify_embedding_health(dense_embeddings, logger)
 
         # Check collection info and handle model changes
-        await check_collection_info(retrieval_service, dense_embeddings, embedding_size, logger)
+        await check_collection_info(
+            retrieval_service, dense_embeddings, embedding_size, logger,
+            new_config=_chosen_embedding_config(embedding_configs),
+        )
 
         # Initialize vector store as None
         retrieval_service.vector_store = None
@@ -957,7 +1738,7 @@ async def embedding_health_check(request: Request, embedding_configs: list[dict]
         return JSONResponse(status_code=he.status_code, content=detail)
     except Exception as e:
         logger.error(f"Embedding health check failed: {str(e)}", exc_info=True)
-        if _is_settings_failure(e):
+        if _is_upstream_failure(e):
             config = _chosen_embedding_config(embedding_configs)
             model = (config.get("configuration") or {}).get("model") or ""
             return await _model_setup_failed_response("embedding model", config, model, e)
@@ -1011,6 +1792,17 @@ class _HealthProbe(BaseModel):
     query: str = Field(description="Anything at all; this tool is never run.")
 
 
+def _bind_probe_tool(llm_model: BaseChatModel) -> Any:  # noqa: ANN401
+    return llm_model.bind_tools([
+        StructuredTool.from_function(
+            func=lambda query: query,
+            name="health_probe",
+            description="A no-op probe used by the health check.",
+            args_schema=_HealthProbe,
+        ),
+    ])
+
+
 async def _check_tool_calling(llm_model: BaseChatModel, logger: Logger) -> bool:
     """Whether this model accepts bound tools.
 
@@ -1019,16 +1811,13 @@ async def _check_tool_calling(llm_model: BaseChatModel, logger: Logger) -> bool:
     them is unusable for agents even though it answers plain prompts. Reported
     rather than fatal: the same model may still be a fine choice for the
     indexing and image-description roles.
+
+    A refusal that asks for the Responses API (Azure's gpt-6 models refuse
+    tools on Chat Completions even with Reasoning unticked) is tried once more
+    there, as an agent turn would retry it (`LangChainTransport._api_shape_fallback`).
     """
     try:
-        bound = llm_model.bind_tools([
-            StructuredTool.from_function(
-                func=lambda query: query,
-                name="health_probe",
-                description="A no-op probe used by the health check.",
-                args_schema=_HealthProbe,
-            ),
-        ])
+        bound = _bind_probe_tool(llm_model)
     except Exception as exc:
         logger.info("Model does not accept bound tools: %s", exc)
         return False
@@ -1036,6 +1825,17 @@ async def _check_tool_calling(llm_model: BaseChatModel, logger: Logger) -> bool:
     try:
         await _invoke_with_timeout(bound, _TEXT_PROBE, _TOOL_PROBE_TIMEOUT_S)
     except Exception as exc:
+        if is_api_shape_conflict(exc) and hasattr(llm_model, "use_responses_api") \
+                and not getattr(llm_model, "use_responses_api", None):
+            try:
+                await _invoke_with_timeout(
+                    _bind_probe_tool(responses_api_copy(llm_model)), _TEXT_PROBE, _TOOL_PROBE_TIMEOUT_S,
+                )
+            except Exception as retry_exc:
+                exc = retry_exc
+            else:
+                logger.info("Model accepts tools on the Responses API, not on Chat Completions: %s", exc)
+                return True
         if _is_capability_error(exc):
             logger.info("Model rejected a request carrying tools: %s", exc)
             return False
@@ -1182,7 +1982,7 @@ async def perform_llm_health_check(
 
     try:
         logger.info("Performing LLM health check for %s with model %s", provider, model_string)
-        model_names = [name.strip() for name in str(model_string).split(",") if name.strip()]
+        model_names = iter_model_names(configuration)
         if not model_names:
             logger.error("No valid model names in configuration for %s", provider)
             return _config_error(
@@ -1265,10 +2065,11 @@ async def perform_llm_health_check(
         )
     except HTTPException as he:
         logger.error("LLM health check failed for %s model %s: %s", provider, model_string, he)
-        return JSONResponse(status_code=he.status_code, content=he.detail)
+        return _http_exception_response(he)
     except Exception as e:
-        logger.error(
-            "LLM health check failed for %s model %s (%s): %s",
+        # The admin who ran the check is shown why; only a failure of PipesHub's own is an ERROR.
+        _log_health_failure(
+            logger, e, "LLM health check failed for %s model %s (%s): %s",
             provider, model_string, friendly_name, e,
         )
         return await _model_setup_failed_response("chat model", llm_config, model_name or model_string, e)
@@ -1284,9 +2085,17 @@ async def _check_one_llm(
     is_multimodal = bool(
         llm_config.get("isMultimodal", False) or configuration.get("isMultimodal", False)
     )
+    # A documented "no image input" (C13.03) is answered from the rows, without a call to the provider.
+    if is_multimodal and model_capabilities(model_name, configuration.get("endpoint")).image_input is False:
+        return _config_error(
+            "This model's endpoint does not accept image input.",
+            llm_config,
+            model_name,
+            hint="Uncheck Multimodal for this model, or choose a vision model.",
+        )
 
     llm_model = await asyncio.to_thread(
-        get_generator_model, provider=provider, config=llm_config, model_name=model_name,
+        get_generator_model, provider=provider, config=_unstamped(llm_config), model_name=model_name,
     )
     logger.debug("Generator model created for %s", model_name)
 
@@ -1300,20 +2109,45 @@ async def _check_one_llm(
             llm_config, model_name,
         )
 
-    if is_multimodal:
-        image_error = await _probe_vision(llm_model, logger)
-        if image_error is not None:
-            return _config_error(
-                image_error, llm_config, model_name,
-                hint="Uncheck Multimodal for this model, or choose a vision model.",
-            )
+    # The remaining probes are independent; run them together so a slow model
+    # (a "pro" tier can take a minute per call) is not charged for each in turn.
+    image_error, tool_calling, streaming = await _gather_or_cancel(
+        _probe_vision(llm_model, logger) if is_multimodal else _no_probe(),
+        _check_tool_calling(llm_model, logger),
+        _check_streaming(llm_model, logger),
+    )
+    if image_error is not None:
+        return _config_error(
+            image_error,
+            llm_config,
+            model_name,
+            hint="Uncheck Multimodal for this model, or choose a vision model.",
+        )
 
     return {
         "model": model_name,
         "sample": sample,
-        "tool_calling": await _check_tool_calling(llm_model, logger),
-        "streaming": await _check_streaming(llm_model, logger),
+        "tool_calling": tool_calling,
+        "streaming": streaming,
     }
+
+
+async def _no_probe() -> None:
+    return None
+
+
+async def _gather_or_cancel(*probes: Awaitable[Any]) -> list[Any]:
+    """Like gather, but a raising probe cancels the others instead of leaving them
+    calling the provider. The original exception is re-raised unchanged, so callers'
+    TimeoutError / HTTPException handlers still match (a TaskGroup would wrap it)."""
+    tasks = [asyncio.ensure_future(probe) for probe in probes]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 async def _probe_vision(llm_model: BaseChatModel, logger: Logger) -> str | None:
@@ -1338,7 +2172,7 @@ async def _probe_vision(llm_model: BaseChatModel, logger: Logger) -> str | None:
         # Rate limit, gateway 5xx, auth: says nothing about vision support, so
         # reporting "no vision" here would tell the admin to disable a
         # capability the model may well have.
-        logger.error("Image probe failed for a reason unrelated to vision: %s", image_error)
+        _log_health_failure(logger, image_error, "Image probe failed for a reason unrelated to vision: %s", image_error)
         raise
 
     if not _response_text(response):
@@ -1367,7 +2201,14 @@ async def _probe_image_embedding(
     quietly missing from the index.
     """
     from app.services.embeddings.multimodal.config import MultimodalProviderConfig
-    from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
+    from app.services.embeddings.multimodal.factory import (
+        MultimodalEmbeddingFactory,
+        configured_base_url,
+    )
+    from app.utils.aimodels import (
+        AMBIENT_MULTIMODAL_PROVIDERS,
+        _ambient_cloud_credentials_allowed,
+    )
 
     provider = embedding_config.get("provider", "")
     configuration = embedding_config.get("configuration") or {}
@@ -1377,10 +2218,16 @@ async def _probe_image_embedding(
                 provider=provider,
                 model_name=model_name,
                 api_key=configuration.get("apiKey"),
-                base_url=configuration.get("endpoint") or configuration.get("baseUrl"),
-                region_name=configuration.get("region"),
+                base_url=configured_base_url(provider, configuration),
+                locality=embedding_config.get("locality"),
+                region_name=configured_region(provider, configuration),
                 aws_access_key_id=configuration.get("awsAccessKeyId"),
-                aws_secret_access_key=configuration.get("awsSecretAccessKey"),
+                aws_secret_access_key=configuration.get("awsAccessSecretKey"),
+                # A request body carries no model entry, so it is unstamped.
+                allow_ambient_credentials=(
+                    provider in AMBIENT_MULTIMODAL_PROVIDERS
+                    and _ambient_cloud_credentials_allowed({"provider": provider, "configuration": configuration})
+                ),
                 embedding_size=text_dimension,
                 logger=logger,
             )
@@ -1425,6 +2272,7 @@ async def _probe_image_embedding(
 
 async def _check_collection_compatibility(
     request: Request, dense_embeddings: Embeddings, embedding_dimension: int, logger: Logger,
+    new_config: dict | None = None,
 ) -> JSONResponse | None:
     """Run the bulk route's collection guard for a single-model check.
 
@@ -1441,6 +2289,7 @@ async def _check_collection_compatibility(
     try:
         await check_collection_info(
             retrieval_service, dense_embeddings, embedding_dimension, logger,
+            new_config=new_config,
         )
     except HTTPException as he:
         detail = he.detail if isinstance(he.detail, dict) else {"message": str(he.detail)}
@@ -1457,9 +2306,8 @@ async def perform_embedding_health_check(
     """Perform health check for embedding models"""
     try:
         logger.info(f"Performing embedding health check for {embedding_config.get('provider')} with configuration model {embedding_config.get('configuration', {}).get('model', '')}")
-        # Use the first model from comma-separated list
         model_string = embedding_config.get("configuration", {}).get("model", "")
-        model_names = [name.strip() for name in model_string.split(",") if name.strip()]
+        model_names = iter_model_names(embedding_config.get("configuration"))
 
         if not model_names:
             logger.error("No valid model names in configuration for %s", embedding_config.get("provider"))
@@ -1467,134 +2315,213 @@ async def perform_embedding_health_check(
                 "No valid model names found in configuration", embedding_config, model_string,
             )
 
-        model_name = model_names[0]
-
-        # Create embedding model
-        embedding_model = await asyncio.to_thread(
-            get_embedding_model,
-            provider=embedding_config.get("provider"),
-            config=embedding_config,
-            model_name=model_name,
-        )
-
-        # Test with sample texts
-        test_texts = [
-            "This is a health check test.",
-        ]
-
-        # The first call may trigger a large model download (e.g. ~1.9 GB
-        # for nomic-embed-text-v2-moe), so we allow a generous timeout.
-        # Subsequent health checks hit the cached model and return quickly.
-        HEALTH_CHECK_TIMEOUT = 600.0
-
-        try:
-            test_embeddings = await _embed_with_timeout(
-                embedding_model, test_texts, HEALTH_CHECK_TIMEOUT,
+        checked: JSONResponse | None = None
+        active_model: Embeddings | None = None
+        active_dimension = 0
+        for model_index, model_name in enumerate(model_names):
+            # Create embedding model
+            embedding_model = await asyncio.to_thread(
+                get_embedding_model,
+                provider=embedding_config.get("provider"),
+                config=_unstamped(embedding_config),
+                model_name=model_name,
             )
 
-            logger.info(f"Test embeddings length: {len(test_embeddings)}")
-            if not test_embeddings:
-                logger.error("Embedding model returned empty results for %s", embedding_config.get("provider"))
-                return _config_error(
-                    "Embedding model returned empty results", embedding_config, model_name,
+            # Test with sample texts
+            test_texts = [
+                "This is a health check test.",
+            ]
+
+            # The first call may trigger a large model download (e.g. ~1.9 GB
+            # for nomic-embed-text-v2-moe), so we allow a generous timeout.
+            # Subsequent health checks hit the cached model and return quickly.
+            HEALTH_CHECK_TIMEOUT = 600.0
+
+            try:
+                test_embeddings = await _embed_with_timeout(
+                    embedding_model, test_texts, HEALTH_CHECK_TIMEOUT,
                 )
 
-            # Validate embedding dimensions. The result of this comparison
-            # used to be discarded, which made it look like a check while
-            # letting a ragged response through to the vector store.
-            embedding_dimension = len(test_embeddings[0])
-            if any(len(emb) != embedding_dimension for emb in test_embeddings):
-                return _config_error(
-                    "Embedding model returned vectors of differing sizes",
-                    embedding_config, model_name,
-                )
-
-            # A provider that silently ignores a `dimensions` override would
-            # otherwise build a collection of the wrong width, discovered only
-            # when the first query returns nothing.
-            requested = embedding_config.get("configuration", {}).get("dimensions")
-            if isinstance(requested, int) and requested > 0 and requested != embedding_dimension:
-                return _config_error(
-                    f"Model ignored the requested dimensions: asked for {requested}, "
-                    f"got {embedding_dimension}",
-                    embedding_config, model_name,
-                )
-
-            # `isMultimodal` on an embedding model is what makes indexing send
-            # images down the image-embedding path at all, and only a handful
-            # of providers implement one. Claiming it without checking means
-            # images silently never get indexed
-            # (`vectorstore._process_image_embeddings` warns and returns []).
-            if _is_multimodal(embedding_config):
-                try:
-                    image_error = await _probe_image_embedding(
-                        embedding_config, model_name, embedding_dimension, logger,
-                    )
-                except _ImageEmbeddingSettingsError as exc:
-                    return _config_error(exc.message, embedding_config, model_name)
-                if image_error is not None:
+                logger.info(f"Test embeddings length: {len(test_embeddings)}")
+                if not test_embeddings:
+                    logger.error("Embedding model returned empty results for %s", embedding_config.get("provider"))
                     return _config_error(
-                        image_error, embedding_config, model_name,
-                        hint="Uncheck Multimodal for this model, or choose one that embeds images.",
+                        "Embedding model returned empty results", embedding_config, model_name,
                     )
 
-            # The same collection-compatibility guard the bulk route runs. Without
-            # it, changing dimensions from the model dialog reports healthy and is
-            # discovered when queries start returning nothing. Only for the model
-            # that will embed once saved: the guard rebuilds an empty store at the
-            # checked model's size, and a model that is not the default would
-            # leave the store at a size the default does not produce.
-            if embedding_config.get("becomesActive", True):
-                collection_error = await _check_collection_compatibility(
-                    request, embedding_model, embedding_dimension, logger,
-                )
-                if collection_error is not None:
-                    return collection_error
+                # Validate embedding dimensions. The result of this comparison
+                # used to be discarded, which made it look like a check while
+                # letting a ragged response through to the vector store.
+                embedding_dimension = len(test_embeddings[0])
+                if any(len(emb) != embedding_dimension for emb in test_embeddings):
+                    return _config_error(
+                        "Embedding model returned vectors of differing sizes",
+                        embedding_config, model_name,
+                    )
 
-            return JSONResponse(
-                status_code=200,
-                content={
-                    "status": "healthy",
-                    "message": f"Embedding model is responding. Sample embedding size: {embedding_dimension}",
-                    "capabilities": {
-                        "multimodal": _is_multimodal(embedding_config),
-                        "dimensions": embedding_dimension,
+                # A provider that silently ignores a `dimensions` override would
+                # otherwise build a collection of the wrong width, discovered only
+                # when the first query returns nothing.
+                requested = embedding_config.get("configuration", {}).get("dimensions")
+                if isinstance(requested, int) and requested > 0 and requested != embedding_dimension:
+                    return _config_error(
+                        f"Model ignored the requested dimensions: asked for {requested}, "
+                        f"got {embedding_dimension}",
+                        embedding_config, model_name,
+                    )
+
+                # `isMultimodal` on an embedding model is what makes indexing send
+                # images down the image-embedding path at all, and only a handful
+                # of providers implement one. Claiming it without checking means
+                # images silently never get indexed
+                # (`vectorstore._process_image_embeddings` warns and returns []).
+                if _is_multimodal(embedding_config):
+                    try:
+                        image_error = await _probe_image_embedding(
+                            embedding_config, model_name, embedding_dimension, logger,
+                        )
+                    except _ImageEmbeddingSettingsError as exc:
+                        return _config_error(exc.message, embedding_config, model_name)
+                    if image_error is not None:
+                        return _config_error(
+                            image_error, embedding_config, model_name,
+                            hint="Uncheck Multimodal for this model, or choose one that embeds images.",
+                        )
+
+                if model_index == 0:
+                    active_model = embedding_model
+                    active_dimension = embedding_dimension
+
+                checked = JSONResponse(
+                    status_code=200,
+                    content={
+                        "status": "healthy",
+                        "message": f"Embedding model is responding. Sample embedding size: {embedding_dimension}",
+                        "capabilities": {
+                            "multimodal": _is_multimodal(embedding_config),
+                            "dimensions": embedding_dimension,
+                        },
+                        "timestamp": get_epoch_timestamp_in_ms(),
                     },
-                    "timestamp": get_epoch_timestamp_in_ms(),
-                },
-            )
-        except asyncio.TimeoutError:
-            logger.error(
-                "Embedding health check timed out for %s model %s (timeout=%.0fs). "
-                "If the model is downloading for the first time, retry after it finishes.",
-                embedding_config.get("provider"),
-                embedding_config.get("configuration", {}).get("model", ""),
-                HEALTH_CHECK_TIMEOUT,
-            )
-            return JSONResponse(
-                status_code=504,
-                content={
-                    "status": "error",
-                    "message": (
-                        "Embedding health check timed out. "
-                        "If this is the first run, the model may still be downloading. "
-                        "Please wait for the download to complete and try again."
-                    ),
-                    "details": {
-                        "provider": embedding_config.get("provider"),
-                        "model": model_name,
-                        "timeout_seconds": int(HEALTH_CHECK_TIMEOUT),
+                )
+            except asyncio.TimeoutError:
+                logger.error(
+                    "Embedding health check timed out for %s model %s (timeout=%.0fs). "
+                    "If the model is downloading for the first time, retry after it finishes.",
+                    embedding_config.get("provider"),
+                    embedding_config.get("configuration", {}).get("model", ""),
+                    HEALTH_CHECK_TIMEOUT,
+                )
+                return JSONResponse(
+                    status_code=504,
+                    content={
+                        "status": "error",
+                        "message": (
+                            "Embedding health check timed out. "
+                            "If this is the first run, the model may still be downloading. "
+                            "Please wait for the download to complete and try again."
+                        ),
+                        "details": {
+                            "provider": embedding_config.get("provider"),
+                            "model": model_name,
+                            "timeout_seconds": int(HEALTH_CHECK_TIMEOUT),
+                        },
                     },
-                },
+                )
+        if checked is None or active_model is None:
+            return _config_error(
+                "No valid model names found in configuration", embedding_config, model_string,
             )
+        # Only the model that will embed once saved may resize the collection.
+        if embedding_config.get("becomesActive", True):
+            collection_error = await _check_collection_compatibility(
+                request, active_model, active_dimension, logger, new_config=embedding_config,
+            )
+            if collection_error is not None:
+                return collection_error
+        return checked
     except HTTPException as he:
-        return JSONResponse(status_code=he.status_code, content=he.detail)
+        return _http_exception_response(he)
     except Exception as e:
         logger.error(f"Embedding health check failed for {embedding_config.get('provider')} with model {embedding_config.get('configuration', {}).get('model', '')} ({embedding_config.get('modelFriendlyName', '')}): {str(e)}", exc_info=True)
         return await _model_setup_failed_response(
             "embedding model", embedding_config,
             (embedding_config.get("configuration") or {}).get("model") or "", e,
         )
+
+
+class ModelNotListedError(LookupError):
+    """The endpoint answered, and its model list does not hold the configured model."""
+
+
+def _raise_for_probe_status(resp: httpx.Response, probe: str) -> None:
+    """Raise httpx's own status error for a failed credential or health probe, so the failure is classed by the
+    provider's status (a 401 as a rejected key, a 404 or 422 as a refusal of the settings, a 5xx as the provider's
+    fault) rather than by our wording."""
+    if resp.status_code >= 400:
+        raise httpx.HTTPStatusError(
+            f"{probe} returned HTTP {resp.status_code}", request=resp.request, response=resp,
+        )
+
+
+async def _probe_openai_listed_model(
+    configuration: dict, model_name: str, provider: str | None = None, *, model: tuple[str, dict] | None = None,
+) -> None:
+    """Confirm ``model_name`` exists on an OpenAI-compatible ``/v1/models`` API.
+
+    ``models.retrieve`` is the cheap check. Servers that don't implement it
+    fall back to listing. A list payload with no ``data`` attribute (tests,
+    or a server that returns a bare acknowledgement) is treated as reachable
+    rather than as an empty catalog.
+    """
+    from openai import AsyncOpenAI
+
+    from app.utils.aimodels import (
+        _ambient_cloud_credentials_allowed,
+        _server_key_would_leave,
+    )
+
+    kwargs = openai_async_client_kwargs(configuration)
+    if model is not None:
+        # The AI mode's guards for this model (``app/ai_mode/guard.py``): no probe to a non-local model, or through a
+        # proxy, in a Private mode.
+        from app.ai_mode.guard import guard_http_client
+        from app.services.model_identity.transport.instrument import model_http_client
+
+        model_type, entry = model
+        client = kwargs.setdefault("http_client", model_http_client("", None))
+        guard_http_client(client, model_type, str(provider or entry.get("provider") or ""), entry)
+    # Keyless OpenAI-compatible servers (LocalAI, Kokoro, vLLM) have no key.
+    # The image, TTS, and STT builders use this same placeholder. A configured
+    # key wins. OPENAI_API_KEY from the environment is only sent to OpenAI
+    # itself (https), whatever the provider: this client reads OPENAI_API_KEY for each.
+    if not kwargs.get("api_key") and (
+        not os.environ.get("OPENAI_API_KEY")
+        or _server_key_would_leave("openAI", configuration)
+        or not _ambient_cloud_credentials_allowed({"provider": provider, "configuration": configuration})
+    ):
+        kwargs["api_key"] = "not-needed"
+    client = AsyncOpenAI(**kwargs)
+    try:
+        retrieve = getattr(getattr(client, "models", None), "retrieve", None)
+        if retrieve is not None:
+            try:
+                found = await asyncio.wait_for(retrieve(model_name), timeout=30.0)
+                if getattr(found, "id", None) == model_name:
+                    return
+            except Exception:
+                pass
+        page = await asyncio.wait_for(client.models.list(), timeout=30.0)
+        data = getattr(page, "data", None)
+        if data is None:
+            return
+        ids = {getattr(item, "id", None) for item in data}
+        if model_name not in ids:
+            raise ModelNotListedError(f"Model '{model_name}' is not available on this endpoint")
+    finally:
+        close = getattr(client, "close", None)
+        if close is not None:
+            await close()
 
 
 async def perform_image_generation_health_check(
@@ -1611,102 +2538,82 @@ async def perform_image_generation_health_check(
     provider = model_config.get("provider")
     configuration = model_config.get("configuration") or {}
     model_string = configuration.get("model", "")
-    model_names = [name.strip() for name in model_string.split(",") if name.strip()]
+    model_names = iter_model_names(configuration)
 
     if not model_names:
-        return JSONResponse(
-            status_code=500,
-            content={
-                "status": "error",
-                "message": "No valid model names found in configuration",
-                "details": {
-                    "provider": provider,
-                    "model": model_string,
-                },
-            },
-        )
+        return _config_error(_MODEL_NAME_MISSING, model_config, model_string, error_code="invalid_request")
 
-    model_name = model_names[0]
-    try:
-        adapter = get_image_generation_model(
-            provider=provider,
-            config=model_config,
-            model_name=model_name,
-        )
-    except Exception as e:
-        logger.error(
-            "Image generation health check failed to build adapter for "
-            f"{provider}/{model_name}: {e}", exc_info=True,
-        )
-        return await _model_setup_failed_response("image model", model_config, model_name, e)
-
-    try:
-        if provider == ImageGenerationProvider.OPENAI.value:
-            from openai import AsyncOpenAI
-
-            client = AsyncOpenAI(
-                api_key=configuration["apiKey"],
-                organization=configuration.get("organizationId"),
+    for model_name in model_names:
+        try:
+            adapter = get_image_generation_model(
+                provider=provider,
+                config=_unstamped(model_config),
+                model_name=model_name,
             )
-            try:
-                await asyncio.wait_for(client.models.list(), timeout=30.0)
-            finally:
-                await client.close()
-        elif provider == ImageGenerationProvider.GEMINI.value:
-            from google import genai
-
-            client = genai.Client(api_key=configuration["apiKey"])
-            await asyncio.wait_for(
-                client.aio.models.get(model=model_name),
-                timeout=30.0,
+        except Exception as e:
+            logger.error(
+                "Image generation health check failed to build adapter for "
+                f"{provider}/{model_name}: {e}", exc_info=True,
             )
-        elif provider == ImageGenerationProvider.OPENROUTER.value:
-            from app.config.constants.ai_models import OPENROUTER_BASE_URL
+            return await _model_setup_failed_response("image model", model_config, model_name, e)
 
-            async with httpx.AsyncClient(timeout=30.0) as http_client:
-                resp = await http_client.get(
-                    f"{OPENROUTER_BASE_URL}/auth/key",
-                    headers={"Authorization": f"Bearer {configuration['apiKey']}"},
+        try:
+            if provider in (
+                ImageGenerationProvider.OPENAI.value,
+                ImageGenerationProvider.OPENAI_COMPATIBLE.value,
+            ):
+                await _probe_openai_listed_model(configuration, model_name, provider, model=("imageGeneration", model_config))
+            elif provider == ImageGenerationProvider.GEMINI.value:
+                from google import genai
+
+                client = genai.Client(api_key=configuration["apiKey"])
+                await asyncio.wait_for(
+                    client.aio.models.get(model=model_name),
+                    timeout=30.0,
                 )
-                if resp.status_code >= 400:
-                    raise RuntimeError(
-                        f"OpenRouter credential check returned HTTP {resp.status_code}"
+            elif provider == ImageGenerationProvider.OPENROUTER.value:
+                from app.config.constants.ai_models import OPENROUTER_BASE_URL
+
+                async with httpx.AsyncClient(timeout=30.0) as http_client:
+                    resp = await http_client.get(
+                        f"{OPENROUTER_BASE_URL}/auth/key",
+                        headers={"Authorization": f"Bearer {configuration['apiKey']}"},
                     )
-        elif provider == ImageGenerationProvider.LITELLM_PROXY.value:
-            endpoint = configuration.get("endpoint", "").rstrip("/")
-            headers: dict[str, str] = {}
-            api_key = configuration.get("apiKey")
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            async with httpx.AsyncClient(timeout=30.0) as http_client:
-                resp = await http_client.get(f"{endpoint}/health", headers=headers)
-                if resp.status_code >= 400:
-                    raise RuntimeError(
-                        f"LiteLLM Proxy health check returned HTTP {resp.status_code}"
-                    )
-        else:
-            return JSONResponse(
-                status_code=400,
+                    _raise_for_probe_status(resp, "OpenRouter credential check")
+            elif provider == ImageGenerationProvider.LITELLM_PROXY.value:
+                endpoint = configuration.get("endpoint", "").rstrip("/")
+                headers: dict[str, str] = {}
+                api_key = configuration.get("apiKey")
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                async with httpx.AsyncClient(timeout=30.0) as http_client:
+                    resp = await http_client.get(f"{endpoint}/health", headers=headers)
+                    _raise_for_probe_status(resp, "LiteLLM Proxy health check")
+            else:
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "status": "error",
+                        "message": f"Unsupported image generation provider: {provider}",
+                    },
+                )
+
+            checked = JSONResponse(
+                status_code=200,
                 content={
-                    "status": "error",
-                    "message": f"Unsupported image generation provider: {provider}",
+                    "status": "healthy",
+                    "message": "Image generation provider is reachable",
+                    "details": {"provider": provider, "model": model_name},
                 },
             )
+        except Exception as e:
+            logger.error(
+                f"Image generation health check failed for {provider}/{model_name}: {e}",
+                exc_info=True,
+            )
+            return await _model_setup_failed_response("image model", model_config, model_name, e)
 
-        return JSONResponse(
-            status_code=200,
-            content={
-                "status": "healthy",
-                "message": "Image generation provider is reachable",
-                "details": {"provider": provider, "model": model_name},
-            },
-        )
-    except Exception as e:
-        logger.error(
-            f"Image generation health check failed for {provider}/{model_name}: {e}",
-            exc_info=True,
-        )
-        return await _model_setup_failed_response("image model", model_config, model_name, e)
+    return checked
 
 
 async def perform_tts_health_check(
@@ -1721,93 +2628,83 @@ async def perform_tts_health_check(
     provider = model_config.get("provider")
     configuration = model_config.get("configuration") or {}
     model_string = configuration.get("model", "")
-    model_names = [name.strip() for name in model_string.split(",") if name.strip()]
+    model_names = iter_model_names(configuration)
 
     if not model_names:
-        return JSONResponse(
-            status_code=500,
-            content={
-                "status": "error",
-                "message": "No valid model names found in configuration",
-                "details": {"provider": provider, "model": model_string},
-            },
-        )
+        return _config_error(_MODEL_NAME_MISSING, model_config, model_string, error_code="invalid_request")
 
-    model_name = model_names[0]
-    try:
-        adapter = get_tts_model(
-            provider=provider,
-            config=model_config,
-            model_name=model_name,
-        )
-    except Exception as e:
-        logger.error(
-            f"TTS health check failed to build adapter for {provider}/{model_name}: {e}",
-            exc_info=True,
-        )
-        return await _model_setup_failed_response("speech model", model_config, model_name, e)
-
-    try:
-        if provider == TTSProvider.OPENAI.value:
-            from openai import AsyncOpenAI
-
-            client = AsyncOpenAI(
-                api_key=configuration["apiKey"],
-                organization=configuration.get("organizationId"),
+    for model_name in model_names:
+        try:
+            adapter = get_tts_model(
+                provider=provider,
+                config=_unstamped(model_config),
+                model_name=model_name,
             )
-            try:
-                await asyncio.wait_for(client.models.list(), timeout=30.0)
-            finally:
-                await client.close()
-        elif provider == TTSProvider.GEMINI.value:
-            pass  # Gemini TTS uses a REST endpoint; no dedicated health probe needed.
-        elif provider == TTSProvider.OPENROUTER.value:
-            from app.config.constants.ai_models import OPENROUTER_BASE_URL
+        except Exception as e:
+            logger.error(
+                f"TTS health check failed to build adapter for {provider}/{model_name}: {e}",
+                exc_info=True,
+            )
+            return await _model_setup_failed_response("speech model", model_config, model_name, e)
 
-            async with httpx.AsyncClient(timeout=30.0) as http_client:
-                resp = await http_client.get(
-                    f"{OPENROUTER_BASE_URL}/auth/key",
-                    headers={"Authorization": f"Bearer {configuration['apiKey']}"},
+        try:
+            if provider in (
+                TTSProvider.OPENAI.value,
+                TTSProvider.OPENAI_COMPATIBLE.value,
+            ):
+                await _probe_openai_listed_model(configuration, model_name, provider, model=("tts", model_config))
+            elif provider == TTSProvider.GEMINI.value:
+                # The adapter only calls Gemini when it synthesizes, so check the key and model here.
+                from google import genai
+
+                client = genai.Client(api_key=configuration["apiKey"])
+                await asyncio.wait_for(
+                    client.aio.models.get(model=model_name),
+                    timeout=30.0,
                 )
-                if resp.status_code >= 400:
-                    raise RuntimeError(
-                        f"OpenRouter credential check returned HTTP {resp.status_code}"
+            elif provider == TTSProvider.OPENROUTER.value:
+                from app.config.constants.ai_models import OPENROUTER_BASE_URL
+
+                async with httpx.AsyncClient(timeout=30.0) as http_client:
+                    resp = await http_client.get(
+                        f"{OPENROUTER_BASE_URL}/auth/key",
+                        headers={"Authorization": f"Bearer {configuration['apiKey']}"},
                     )
-        elif provider == TTSProvider.LITELLM_PROXY.value:
-            endpoint = configuration.get("endpoint", "").rstrip("/")
-            headers = {}
-            api_key = configuration.get("apiKey")
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            async with httpx.AsyncClient(timeout=30.0) as http_client:
-                resp = await http_client.get(f"{endpoint}/health", headers=headers)
-                if resp.status_code >= 400:
-                    raise RuntimeError(
-                        f"LiteLLM Proxy health check returned HTTP {resp.status_code}"
-                    )
-        else:
-            return JSONResponse(
-                status_code=400,
+                    _raise_for_probe_status(resp, "OpenRouter credential check")
+            elif provider == TTSProvider.LITELLM_PROXY.value:
+                endpoint = configuration.get("endpoint", "").rstrip("/")
+                headers = {}
+                api_key = configuration.get("apiKey")
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                async with httpx.AsyncClient(timeout=30.0) as http_client:
+                    resp = await http_client.get(f"{endpoint}/health", headers=headers)
+                    _raise_for_probe_status(resp, "LiteLLM Proxy health check")
+            else:
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "status": "error",
+                        "message": f"Unsupported TTS provider: {provider}",
+                    },
+                )
+
+            checked = JSONResponse(
+                status_code=200,
                 content={
-                    "status": "error",
-                    "message": f"Unsupported TTS provider: {provider}",
+                    "status": "healthy",
+                    "message": "TTS provider is reachable",
+                    "details": {"provider": provider, "model": model_name},
                 },
             )
+        except Exception as e:
+            logger.error(
+                f"TTS health check failed for {provider}/{model_name}: {e}",
+                exc_info=True,
+            )
+            return await _model_setup_failed_response("speech model", model_config, model_name, e)
 
-        return JSONResponse(
-            status_code=200,
-            content={
-                "status": "healthy",
-                "message": "TTS provider is reachable",
-                "details": {"provider": provider, "model": model_name},
-            },
-        )
-    except Exception as e:
-        logger.error(
-            f"TTS health check failed for {provider}/{model_name}: {e}",
-            exc_info=True,
-        )
-        return await _model_setup_failed_response("speech model", model_config, model_name, e)
+    return checked
 
 
 async def perform_stt_health_check(
@@ -1825,143 +2722,213 @@ async def perform_stt_health_check(
     provider = model_config.get("provider")
     configuration = model_config.get("configuration") or {}
     model_string = configuration.get("model", "")
-    model_names = [name.strip() for name in model_string.split(",") if name.strip()]
+    model_names = iter_model_names(configuration)
 
     if not model_names:
-        return JSONResponse(
-            status_code=500,
-            content={
-                "status": "error",
-                "message": "No valid model names found in configuration",
-                "details": {"provider": provider, "model": model_string},
-            },
-        )
+        return _config_error(_MODEL_NAME_MISSING, model_config, model_string, error_code="invalid_request")
 
-    model_name = model_names[0]
-    try:
-        adapter = get_stt_model(
-            provider=provider,
-            config=model_config,
-            model_name=model_name,
-        )
-    except Exception as e:
-        logger.error(
-            f"STT health check failed to build adapter for {provider}/{model_name}: {e}",
-            exc_info=True,
-        )
-        return await _model_setup_failed_response("speech-to-text model", model_config, model_name, e)
-
-    try:
-        if provider == STTProvider.OPENAI.value:
-            from openai import AsyncOpenAI
-
-            client = AsyncOpenAI(
-                api_key=configuration["apiKey"],
-                organization=configuration.get("organizationId"),
+    for model_name in model_names:
+        try:
+            adapter = get_stt_model(
+                provider=provider,
+                config=_unstamped(model_config),
+                model_name=model_name,
             )
-            try:
-                await asyncio.wait_for(client.models.list(), timeout=30.0)
-            finally:
-                await client.close()
-        elif provider == STTProvider.WHISPER.value:
-            try:
-                import importlib.util
+        except Exception as e:
+            logger.error(
+                f"STT health check failed to build adapter for {provider}/{model_name}: {e}",
+                exc_info=True,
+            )
+            return await _model_setup_failed_response("speech-to-text model", model_config, model_name, e)
 
-                if importlib.util.find_spec("faster_whisper") is None:
+        try:
+            if provider in (
+                STTProvider.OPENAI.value,
+                STTProvider.OPENAI_COMPATIBLE.value,
+            ):
+                await _probe_openai_listed_model(configuration, model_name, provider, model=("stt", model_config))
+            elif provider == STTProvider.WHISPER.value:
+                try:
+                    import importlib.util
+
+                    if importlib.util.find_spec("faster_whisper") is None:
+                        return JSONResponse(
+                            status_code=500,
+                            content={
+                                "status": "error",
+                                "message": (
+                                    "The 'faster-whisper' package is not installed. "
+                                    "Install dependencies or reinstall the service to "
+                                    "use the local Whisper STT provider."
+                                ),
+                                "details": {"provider": provider, "model": model_name},
+                            },
+                        )
+                except Exception as exc:  # pragma: no cover - defensive
+                    logger.error("Failed to probe faster-whisper: %s", exc, exc_info=True)
                     return JSONResponse(
                         status_code=500,
                         content={
                             "status": "error",
                             "message": (
-                                "The 'faster-whisper' package is not installed. "
-                                "Install dependencies or reinstall the service to "
-                                "use the local Whisper STT provider."
+                                "Couldn't check the local Whisper install. Reinstall the "
+                                "service's dependencies, then try again."
                             ),
                             "details": {"provider": provider, "model": model_name},
                         },
                     )
-            except Exception as exc:  # pragma: no cover - defensive
-                logger.error("Failed to probe faster-whisper: %s", exc, exc_info=True)
+            elif provider == STTProvider.GEMINI.value:
+                from google import genai
+
+                client = genai.Client(api_key=configuration["apiKey"])
+                await asyncio.wait_for(
+                    client.aio.models.get(model=model_name),
+                    timeout=30.0,
+                )
+            elif provider == STTProvider.WISPR.value:
+                if shutil.which("ffmpeg") is None:
+                    return JSONResponse(
+                        status_code=500,
+                        content={
+                            "status": "error",
+                            "message": (
+                                "The 'wispr' STT provider requires ffmpeg on PATH "
+                                "to transcode audio to 16 kHz WAV. Install ffmpeg "
+                                "on the backend host and retry."
+                            ),
+                            "details": {"provider": provider, "model": model_name},
+                        },
+                    )
+            elif provider == STTProvider.OPENROUTER.value:
+                from app.config.constants.ai_models import OPENROUTER_BASE_URL
+
+                async with httpx.AsyncClient(timeout=30.0) as http_client:
+                    resp = await http_client.get(
+                        f"{OPENROUTER_BASE_URL}/auth/key",
+                        headers={"Authorization": f"Bearer {configuration['apiKey']}"},
+                    )
+                    _raise_for_probe_status(resp, "OpenRouter credential check")
+            elif provider == STTProvider.LITELLM_PROXY.value:
+                endpoint = configuration.get("endpoint", "").rstrip("/")
+                headers = {}
+                api_key = configuration.get("apiKey")
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                async with httpx.AsyncClient(timeout=30.0) as http_client:
+                    resp = await http_client.get(f"{endpoint}/health", headers=headers)
+                    _raise_for_probe_status(resp, "LiteLLM Proxy health check")
+            else:
                 return JSONResponse(
-                    status_code=500,
+                    status_code=400,
                     content={
                         "status": "error",
-                        "message": (
-                            "Couldn't check the local Whisper install. Reinstall the "
-                            "service's dependencies, then try again."
-                        ),
-                        "details": {"provider": provider, "model": model_name},
+                        "message": f"Unsupported STT provider: {provider}",
                     },
                 )
-        elif provider == STTProvider.GEMINI.value:
-            from google import genai
 
-            client = genai.Client(api_key=configuration["apiKey"])
-            await asyncio.wait_for(
-                client.aio.models.get(model=model_name),
-                timeout=30.0,
-            )
-        elif provider == STTProvider.WISPR.value:
-            if shutil.which("ffmpeg") is None:
-                return JSONResponse(
-                    status_code=500,
-                    content={
-                        "status": "error",
-                        "message": (
-                            "The 'wispr' STT provider requires ffmpeg on PATH "
-                            "to transcode audio to 16 kHz WAV. Install ffmpeg "
-                            "on the backend host and retry."
-                        ),
-                        "details": {"provider": provider, "model": model_name},
-                    },
-                )
-        elif provider == STTProvider.OPENROUTER.value:
-            from app.config.constants.ai_models import OPENROUTER_BASE_URL
-
-            async with httpx.AsyncClient(timeout=30.0) as http_client:
-                resp = await http_client.get(
-                    f"{OPENROUTER_BASE_URL}/auth/key",
-                    headers={"Authorization": f"Bearer {configuration['apiKey']}"},
-                )
-                if resp.status_code >= 400:
-                    raise RuntimeError(
-                        f"OpenRouter credential check returned HTTP {resp.status_code}"
-                    )
-        elif provider == STTProvider.LITELLM_PROXY.value:
-            endpoint = configuration.get("endpoint", "").rstrip("/")
-            headers = {}
-            api_key = configuration.get("apiKey")
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            async with httpx.AsyncClient(timeout=30.0) as http_client:
-                resp = await http_client.get(f"{endpoint}/health", headers=headers)
-                if resp.status_code >= 400:
-                    raise RuntimeError(
-                        f"LiteLLM Proxy health check returned HTTP {resp.status_code}"
-                    )
-        else:
-            return JSONResponse(
-                status_code=400,
+            checked = JSONResponse(
+                status_code=200,
                 content={
-                    "status": "error",
-                    "message": f"Unsupported STT provider: {provider}",
+                    "status": "healthy",
+                    "message": "STT provider is reachable",
+                    "details": {"provider": provider, "model": model_name},
                 },
             )
+        except Exception as e:
+            logger.error(
+                f"STT health check failed for {provider}/{model_name}: {e}",
+                exc_info=True,
+            )
+            return await _model_setup_failed_response("speech-to-text model", model_config, model_name, e)
 
-        return JSONResponse(
-            status_code=200,
-            content={
-                "status": "healthy",
-                "message": "STT provider is reachable",
-                "details": {"provider": provider, "model": model_name},
-            },
+    return checked
+
+
+async def perform_decision_health_check(model_config: dict, logger: Logger) -> JSONResponse:
+    """Ask each configured decision model one yes/no question.
+
+    A real call proves the key, the model and that the endpoint speaks the decision API.
+    """
+    provider = model_config.get("provider")
+    configuration = model_config.get("configuration") or {}
+    model_names = iter_model_names(configuration)
+    if not model_names:
+        return _config_error(
+            "Enter the decision model's name, then try again.",
+            model_config, "", error_code="invalid_request",
         )
-    except Exception as e:
-        logger.error(
-            f"STT health check failed for {provider}/{model_name}: {e}",
-            exc_info=True,
-        )
-        return await _model_setup_failed_response("speech-to-text model", model_config, model_name, e)
+
+    checked: JSONResponse | None = None
+    for model_name in model_names:
+        try:
+            model = get_decision_model(provider=provider, config=_unstamped(model_config), model_name=model_name)
+        except Exception as e:
+            logger.error(f"Decision health check failed to build {provider}/{model_name}: {e}", exc_info=True)
+            return await _model_setup_failed_response("decision model", model_config, model_name, e)
+        try:
+            # One attempt: the client's own timeout then decides, not a retry loop
+            # that would outlast the admin's wait.
+            result = await model.decide(
+                "Hello, can you help me?",
+                [PredicateQuestion(name="is_greeting", instructions="Is this message a greeting?")],
+                max_attempts=1,
+            )
+            answer = result.answers["is_greeting"]
+            if answer.refused or answer.missing or answer.probability is None:
+                return _config_error(
+                    f"{_provider_display_name(provider)} answered, but not with a usable decision. "
+                    "Check that the model and endpoint serve the decision API, then try again.",
+                    model_config, model_name, error_code="invalid_response",
+                )
+            checked = JSONResponse(
+                status_code=200,
+                content={
+                    "status": "healthy",
+                    "message": "Decision model is reachable",
+                    "details": {"provider": provider, "model": model_name},
+                },
+            )
+        except Exception as e:
+            logger.error(f"Decision health check failed for {provider}/{model_name}: {e}", exc_info=True)
+            return await _model_setup_failed_response("decision model", model_config, model_name, e)
+    return checked
+
+
+async def _check_embedding(request: Request, model_config: dict, logger: Logger) -> JSONResponse:
+    return await perform_embedding_health_check(request, model_config, logger)
+
+
+async def _check_llm(_request: Request, model_config: dict, logger: Logger) -> JSONResponse:
+    response = await perform_llm_health_check(model_config, logger)
+    if getattr(response, "status_code", None) == 200:
+        await _probe_local_endpoint(model_config, logger)
+    return response
+
+
+async def _check_image(_request: Request, model_config: dict, logger: Logger) -> JSONResponse:
+    return await perform_image_generation_health_check(model_config, logger)
+
+
+async def _check_tts(_request: Request, model_config: dict, logger: Logger) -> JSONResponse:
+    return await perform_tts_health_check(model_config, logger)
+
+
+async def _check_stt(_request: Request, model_config: dict, logger: Logger) -> JSONResponse:
+    return await perform_stt_health_check(model_config, logger)
+
+
+async def _check_decision(_request: Request, model_config: dict, logger: Logger) -> JSONResponse:
+    return await perform_decision_health_check(model_config, logger)
+
+
+_HEALTH_CHECKERS = {
+    "embedding": _check_embedding,
+    "llm": _check_llm,
+    "imageGeneration": _check_image,
+    "tts": _check_tts,
+    "stt": _check_stt,
+    "decision": _check_decision,
+}
 
 
 @router.post("/health-check/{model_type}")
@@ -1972,60 +2939,35 @@ async def health_check(request: Request, model_type: str, model_config: dict = B
     try:
         logger.info(f"Health check endpoint called for {model_type}")
 
-        refusal = await _endpoint_refusal(model_config)
+        refusal = await _settings_refusal(model_type, model_config)
         if refusal is not None:
             return refusal
 
-        if model_type == "embedding":
-            logger.info(f"Performing embedding health check for {model_config.get('provider')} with configuration model {model_config.get('configuration', {}).get('model', '')}")
-            return await perform_embedding_health_check(request, model_config, logger)
-
-        elif model_type == "llm":
-            logger.info(f"Performing LLM health check for {model_config.get('provider')} with configuration model {model_config.get('configuration', {}).get('model', '')}")
-            return await perform_llm_health_check(model_config, logger)
-
-        elif model_type == "imageGeneration":
-            logger.info(
-                f"Performing image generation health check for {model_config.get('provider')} "
-                f"with configuration model {model_config.get('configuration', {}).get('model', '')}"
+        checker = _HEALTH_CHECKERS.get(model_type)
+        if checker is None:
+            logger.error("No health check implemented for model type %r", model_type)
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "status": "error",
+                    "message": (
+                        f"No health check exists for model type '{model_type}'. "
+                        f"Supported types: {', '.join(sorted(SUPPORTED_HEALTH_CHECK_TYPES))}."
+                    ),
+                    "details": {"modelType": model_type},
+                    "timestamp": get_epoch_timestamp_in_ms(),
+                },
             )
-            return await perform_image_generation_health_check(model_config, logger)
-
-        elif model_type == "tts":
-            logger.info(
-                f"Performing TTS health check for {model_config.get('provider')} "
-                f"with configuration model {model_config.get('configuration', {}).get('model', '')}"
-            )
-            return await perform_tts_health_check(model_config, logger)
-
-        elif model_type == "stt":
-            logger.info(
-                f"Performing STT health check for {model_config.get('provider')} "
-                f"with configuration model {model_config.get('configuration', {}).get('model', '')}"
-            )
-            return await perform_stt_health_check(model_config, logger)
-
-        logger.error("No health check implemented for model type %r", model_type)
-        return JSONResponse(
-            status_code=400,
-            content={
-                "status": "error",
-                "message": (
-                    f"No health check exists for model type '{model_type}'. "
-                    f"Supported types: {', '.join(sorted(SUPPORTED_HEALTH_CHECK_TYPES))}."
-                ),
-                "details": {"modelType": model_type},
-                "timestamp": get_epoch_timestamp_in_ms(),
-            },
-        )
+        return await checker(request, model_config, logger)
 
     except Exception as e:
-        logger.error(f"Health check failed: {str(e)}", exc_info=True)
+        logger.error("Health check failed: %s", type(e).__name__, exc_info=True)
         return JSONResponse(
             status_code=500,
             content={
                 "status": "not healthy",
-                "error": f"Health check failed: {type(e).__name__}",
+                "message": HEALTH_CHECK_FAILED_MESSAGE,
+                "error": HEALTH_CHECK_FAILED_MESSAGE,
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
         )

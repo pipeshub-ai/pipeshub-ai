@@ -1,11 +1,13 @@
 """Unit tests for app.utils.oauth_config."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote, urlparse
 
 import pytest
 
 from app.utils.oauth_config import (
     _override_oauth_host_with_instance,
+    apply_tenant_to_microsoft_oauth_url,
     extract_oauth_error_message,
     fetch_oauth_config_by_id,
     fetch_toolset_oauth_config_by_id,
@@ -465,6 +467,17 @@ class TestGetOAuthConfig:
         }
         result = get_oauth_config(auth)
         assert result.additional_params.get("use_basic_auth") is True
+
+    def test_notion_detection_follows_the_api_base_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("NOTION_API_BASE_URL", "http://notion-sim.internal/v1")
+        auth = {"clientId": "c", "clientSecret": "s", "tokenUrl": "http://notion-sim.internal/v1/oauth/token"}
+        result = get_oauth_config(auth)
+        assert result.additional_params.get("use_basic_auth") is True
+        assert result.additional_params.get("use_json_body") is True
+        assert result.additional_params.get("notion_version") == "2025-09-03"
+        other = get_oauth_config({"clientId": "c", "clientSecret": "s",
+                                  "tokenUrl": "http://notion-sim.internal/v1x/token"})
+        assert other.additional_params.get("use_basic_auth") is None
 
     def test_non_notion_url_no_basic_auth(self):
         auth = {
@@ -1103,3 +1116,167 @@ class TestFetchToolsetOAuthConfigById:
             logger=None,
         )
         assert result is None
+
+
+# ===================================================================
+# apply_tenant_to_microsoft_oauth_url
+# ===================================================================
+class TestApplyTenantToMicrosoftOAuthUrl:
+    COMMON_TOKEN = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+
+    def test_replaces_the_tenant_segment(self) -> None:
+        assert (
+            apply_tenant_to_microsoft_oauth_url(self.COMMON_TOKEN, "contoso")
+            == "https://login.microsoftonline.com/contoso/oauth2/v2.0/token"
+        )
+
+    @pytest.mark.parametrize("tenant", [None, "", "   ", "common", "COMMON"])
+    def test_no_tenant_keeps_the_url(self, tenant) -> None:
+        assert apply_tenant_to_microsoft_oauth_url(self.COMMON_TOKEN, tenant) == self.COMMON_TOKEN
+
+    def test_is_idempotent(self) -> None:
+        once = apply_tenant_to_microsoft_oauth_url(self.COMMON_TOKEN, "contoso")
+        assert apply_tenant_to_microsoft_oauth_url(once, "contoso") == once
+
+    @pytest.mark.parametrize("tenant", [r"a\1b", r"\g<0>", "a\\"])
+    def test_backslashes_in_the_tenant_stay_text(self, tenant) -> None:
+        """Any user can now enter a tenant on a personal action; it must not act as a regex template."""
+        assert (
+            apply_tenant_to_microsoft_oauth_url(self.COMMON_TOKEN, tenant)
+            == f"https://login.microsoftonline.com/{quote(tenant, safe='')}/oauth2/v2.0/token"
+        )
+
+    @pytest.mark.parametrize(
+        "tenant",
+        ["contoso.onmicrosoft.com", "72f988bf-86f1-41af-91ab-2d7cd011db47", "organizations"],
+    )
+    def test_a_real_tenant_goes_in_as_written(self, tenant) -> None:
+        assert (
+            apply_tenant_to_microsoft_oauth_url(self.COMMON_TOKEN, tenant)
+            == f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+        )
+
+    @pytest.mark.parametrize("tenant", ["evil/x", "../..", "x?redirect=1", "x#frag", "a b"])
+    def test_a_tenant_cannot_reshape_the_url(self, tenant) -> None:
+        """A tenant stays one path segment on Microsoft's host, whatever a user types."""
+        parsed = urlparse(apply_tenant_to_microsoft_oauth_url(self.COMMON_TOKEN, tenant))
+        assert parsed.netloc == "login.microsoftonline.com"
+        assert parsed.path.split("/")[1:] == [quote(tenant, safe=""), "oauth2", "v2.0", "token"]
+        assert parsed.query == "" and parsed.fragment == ""
+
+    def test_strips_surrounding_whitespace(self) -> None:
+        assert "/contoso/" in apply_tenant_to_microsoft_oauth_url(self.COMMON_TOKEN, "  contoso  ")
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://idp.example.com/token?next=https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            "https://login.microsoftonline.com.example.com/common/oauth2/v2.0/token",
+            "http://login.microsoftonline.com/common/oauth2/v2.0/token",
+        ],
+    )
+    def test_only_a_url_on_microsofts_login_host_is_changed(self, url: str) -> None:
+        assert apply_tenant_to_microsoft_oauth_url(url, "contoso") == url
+
+    @pytest.mark.parametrize("url", ["https://oauth2.googleapis.com/token", "", None])
+    def test_other_urls_untouched(self, url) -> None:
+        assert apply_tenant_to_microsoft_oauth_url(url, "contoso") == url
+
+    def test_toolset_routes_use_the_same_helper(self) -> None:
+        from app.api.routes.toolsets import _apply_tenant_to_microsoft_oauth_url
+
+        assert _apply_tenant_to_microsoft_oauth_url is apply_tenant_to_microsoft_oauth_url
+
+
+class TestKeptSecretFollowsNewAddress:
+    def test_a_blank_address_sent_over_a_blank_stored_one_is_no_move(self) -> None:
+        from app.utils.oauth_config import kept_secret_follows_new_address
+
+        fields = [{"name": "port", "defaultValue": "445"}]
+        assert kept_secret_follows_new_address({"port": ""}, {"password": "x", "port": ""}, {"password"}, fields) is False
+
+    def test_a_new_address_over_a_blank_stored_one_is_a_move(self) -> None:
+        from app.utils.oauth_config import kept_secret_follows_new_address
+
+        fields = [{"name": "port", "defaultValue": "445"}]
+        assert kept_secret_follows_new_address({"port": "1445"}, {"password": "x", "port": ""}, {"password"}, fields) is True
+
+
+class TestReusesSecretForEveryHostField:
+    SAVED = {
+        "clientSecret": "s",
+        "instance_url": "https://acme.my.salesforce.com",
+        "loginUrl": "https://acme.my.salesforce.com",
+        "subdomain": "acme",
+    }
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("instance_url", "https://collector.example"),
+            ("loginUrl", "https://collector.example"),
+            ("subdomain", "other"),
+        ],
+    )
+    def test_moved_host_field_needs_the_secret_again(self, field, value) -> None:
+        from app.utils.oauth_config import reuses_secret_for_new_destination
+
+        assert reuses_secret_for_new_destination({**self.SAVED, "clientSecret": "", field: value}, self.SAVED) is True
+        typed = {**self.SAVED, "clientSecret": "typed", field: value}
+        assert reuses_secret_for_new_destination(typed, self.SAVED) is False
+
+    def test_unchanged_host_fields_pass(self) -> None:
+        from app.utils.oauth_config import reuses_secret_for_new_destination
+
+        assert reuses_secret_for_new_destination({**self.SAVED, "clientSecret": ""}, self.SAVED) is False
+
+    def test_every_rule_setting_is_a_host_field(self) -> None:
+        from app.utils.oauth_config import _OAUTH_URL_RULES, is_destination_field
+
+        assert _OAUTH_URL_RULES
+        for rule in _OAUTH_URL_RULES.values():
+            assert all(is_destination_field(name) for name in rule.settings)
+
+
+class TestDestinationSpelling:
+    @pytest.mark.parametrize(
+        "same",
+        ["https://login.acme.test:443/oauth/", "HTTPS://Login.Acme.Test./oauth", "https://login.acme.test/oauth"],
+    )
+    def test_a_default_port_or_trailing_dot_is_the_same_address(self, same) -> None:
+        from app.utils.oauth_config import destination_changed
+
+        assert destination_changed(same, "https://login.acme.test/oauth") is False
+
+    @pytest.mark.parametrize(
+        "moved",
+        [
+            "https://login.acme.test:8443/oauth", "http://login.acme.test/oauth", "https://user@login.acme.test/oauth",
+            "https://login.acme.test/oauth?target=collect.test", "https://login.acme.test/OAuth",
+        ],
+    )
+    def test_another_port_scheme_or_user_is_a_move(self, moved) -> None:
+        from app.utils.oauth_config import destination_changed
+
+        assert destination_changed(moved, "https://login.acme.test/oauth") is True
+
+    def test_a_pre_filled_or_blank_default_is_no_move(self) -> None:
+        from app.utils.oauth_config import reuses_secret_for_new_destination
+
+        default = {"tokenUrl": "https://login.acme.test/token"}
+        saved = {"clientSecret": "s", "tokenUrl": ""}
+        assert reuses_secret_for_new_destination({"tokenUrl": "https://login.acme.test/token"}, saved, default) is False
+        saved_default = {"clientSecret": "s", "tokenUrl": "https://login.acme.test/token"}
+        assert reuses_secret_for_new_destination({"tokenUrl": ""}, saved_default, default) is False
+        assert reuses_secret_for_new_destination({"tokenUrl": "https://collect.test/token"}, saved, default) is True
+
+    @pytest.mark.parametrize(("field", "stored", "sent"), [("verifySsl", True, False), ("useSsl", True, False), ("sslCa", "pem-a", "pem-b")])
+    def test_weakening_tls_is_a_move(self, field, stored, sent) -> None:
+        from app.utils.oauth_config import (
+            kept_secret_follows_new_address,
+            reuses_secret_for_new_destination,
+        )
+
+        assert kept_secret_follows_new_address({field: sent}, {"password": "x", field: stored}, {"password"}) is True
+        assert kept_secret_follows_new_address({field: stored}, {"password": "x", field: stored}, {"password"}) is False
+        assert reuses_secret_for_new_destination({field: sent}, {"clientSecret": "s", field: stored}) is True

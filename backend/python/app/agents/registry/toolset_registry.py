@@ -9,11 +9,74 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from app.connectors.core.registry.tool_builder import ToolDefinition, ToolsetCategory
+from app.agents.registry.tool_descriptors import PARAMETER_CONSTRAINTS
+from app.connectors.core.registry.tool_builder import (
+    ToolDefinition,
+    ToolProvider,
+    ToolsetCategory,
+)
 
 AGENT_LOOP_TOOL_META_ATTR = "_agent_tool_meta"
 
 logger = logging.getLogger(__name__)
+
+# Every module here must import and define a toolset: discover_toolsets only
+# logs a failure, so a broken module would drop its toolset silently.
+STANDARD_TOOLSET_MODULES = (
+    # Internal toolsets (always available, no auth)
+    'app.agents.actions.retrieval.retrieval',
+    'app.agents.actions.calculator.calculator',
+    'app.agents.actions.calculator.date_calculator',
+    'app.agents.actions.knowledge_hub.knowledge_hub',
+    'app.agents.actions.knowledge_graph.knowledge_graph',
+    # Listed even though `tool_loader` gates it on has_code_connector/has_code_knowledge:
+    # this list is the only thing that imports it, so omitting it skips the toolset
+    # before the gate runs, and the tools are silently absent.
+    'app.agents.actions.code_graph.code_graph',
+    'app.agents.actions.coding_sandbox.coding_sandbox',
+    'app.agents.actions.database_sandbox.database_sandbox',
+    'app.agents.actions.image_generator.image_generator',
+    'app.agents.actions.artifacts.artifacts',
+    # Google toolsets
+    'app.agents.actions.google.drive.drive',
+    'app.agents.actions.google.calendar.calendar',
+    'app.agents.actions.google.gmail.gmail',
+    'app.agents.actions.google.docs.docs',
+    'app.agents.actions.google.sheets.sheets',
+    'app.agents.actions.internal_tools.intrim_tools',
+    # Other toolsets
+    'app.agents.actions.slack.slack',
+    'app.agents.actions.jira.jira',
+    'app.agents.actions.jira_data_center.jira_data_center',
+    'app.agents.actions.confluence.confluence',
+    'app.agents.actions.confluence_data_center.confluence_data_center',
+    'app.agents.actions.clickup.clickup',
+    'app.agents.actions.github.github',
+    'app.agents.actions.mariadb.mariadb',
+    'app.agents.actions.lumos.lumos',
+    'app.agents.actions.redshift.redshift',
+    # 'app.agents.actions.gitlab.gitlab',
+    # 'app.agents.actions.linear.linear',
+    # 'app.agents.actions.notion.notion',
+    'app.agents.actions.microsoft.one_drive.one_drive',
+    'app.agents.actions.microsoft.sharepoint.sharepoint',
+    'app.agents.actions.microsoft.teams.teams',
+    'app.agents.actions.microsoft.outlook.outlook',
+    # 'app.agents.actions.airtable.airtable',
+    # 'app.agents.actions.dropbox.dropbox',
+    # 'app.agents.actions.box.box',
+    # 'app.agents.actions.linkedin.linkedin',
+    # 'app.agents.actions.posthog.posthog',
+    # 'app.agents.actions.zendesk.zendesk',
+    # 'app.agents.actions.discord.discord',
+    # 'app.agents.actions.s3.s3',
+    # 'app.agents.actions.azure.azure_blob',
+    # 'app.agents.actions.evernote.evernote',
+    # 'app.agents.actions.freshdesk.freshdesk',
+    # 'app.agents.actions.bookstack.bookstack',
+    'app.agents.actions.zoom.zoom',
+    'app.agents.actions.salesforce.salesforce',
+)
 
 
 def Toolset(
@@ -26,6 +89,8 @@ def Toolset(
     tools: list[ToolDefinition] | None = None,
     internal: bool = False,  # If True, toolset is internal and not sent to frontend
     essential: bool = False,  # If True, stays visible under lazy tool disclosure (see ToolsetBuilder.as_essential)
+    *,
+    provider: ToolProvider,
 ) -> Callable[[type], type]:
     """
     Decorator to register a toolset with metadata and configuration schema.
@@ -43,6 +108,8 @@ def Toolset(
             (see `factory.py`) — declarative single source of truth for
             "essential" vs "searchable" classification, replacing a
             hardcoded pin list.
+        provider: Whose tools these are (``ToolProvider``); runs grant a connector's by its pinned instance and the
+            platform's by the run's other fields, never by the toolset's name (KN2).
 
     Returns:
         Decorator function that marks a class as a toolset
@@ -54,11 +121,14 @@ def Toolset(
             supported_auth_types=["OAUTH", "API_TOKEN"],
             description="Jira issue management tools",
             category=ToolsetCategory.APP,
-            tools=[...]
+            tools=[...],
+            provider=ToolProvider.CONNECTOR,
         )
         class JiraToolset:
             pass
     """
+    declared_provider = ToolProvider(provider)
+
     def decorator(cls: type) -> type:
         # Normalize supported auth types
         if isinstance(supported_auth_types, str):
@@ -102,6 +172,7 @@ def Toolset(
             "toolsetClass": cls,
             "isInternal": internal,
             "essential": essential,
+            "provider": declared_provider.value,
         }
 
         cls._is_toolset = True
@@ -171,6 +242,7 @@ class ToolsetRegistry:
                 'icon_path': self._extract_icon_path(metadata),
                 'isInternal': metadata.get('isInternal', False),
                 'essential': metadata.get('essential', False),
+                'provider': metadata.get('provider'),
             }
 
             logger.info(f"Registered toolset: {toolset_name} ({normalized_name}) with {len(discovered_tools)} tools")
@@ -216,10 +288,11 @@ class ToolsetRegistry:
         for attr_name in list(vars(toolset_class)):
             try:
                 attr = vars(toolset_class).get(attr_name)
-                if not (inspect.isfunction(attr) or inspect.ismethod(attr) or
-                        (callable(attr) and hasattr(attr, '__func__'))):
-                    continue
                 actual_func = getattr(attr, '__func__', attr)
+                # Any callable carrying tool metadata: a compiled build's methods
+                # are neither Python functions nor bound methods.
+                if not callable(actual_func):
+                    continue
 
                 if hasattr(actual_func, '_tool_metadata'):
                     meta = actual_func._tool_metadata
@@ -271,6 +344,12 @@ class ToolsetRegistry:
             }
             if getattr(param, 'default', None) is not None:
                 param_dict["default"] = param.default
+            # The tool digest (run pins, the catalog) is taken over these dicts: a constraint left out here could
+            # widen without the digest moving.
+            for key, attr in PARAMETER_CONSTRAINTS.items():
+                value = getattr(param, attr, None)
+                if value is not None:
+                    param_dict[key] = value
             parameters.append(param_dict)
         return parameters
 
@@ -358,62 +437,9 @@ class ToolsetRegistry:
 
     def auto_discover_toolsets(self) -> None:
         """Auto-discover toolsets from action files"""
-        standard_paths = [
-            # Internal toolsets (always available, no auth)
-            'app.agents.actions.retrieval.retrieval',
-            'app.agents.actions.calculator.calculator',
-            'app.agents.actions.calculator.date_calculator',
-            'app.agents.actions.knowledge_hub.knowledge_hub',
-            'app.agents.actions.knowledge_graph.knowledge_graph',
-            'app.agents.actions.coding_sandbox.coding_sandbox',
-            'app.agents.actions.database_sandbox.database_sandbox',
-            'app.agents.actions.image_generator.image_generator',
-            'app.agents.actions.artifacts.artifacts',
-            # Google toolsets
-            'app.agents.actions.google.drive.drive',
-            'app.agents.actions.google.calendar.calendar',
-            'app.agents.actions.google.gmail.gmail',
-            'app.agents.actions.internal_tools.intrim_tools',
+        from app.modules.agents.chat_extension import get_chat_extension
 
-            # 'app.agents.actions.google.meet.meet',
-            # 'app.agents.actions.google.slides.slides',
-            # 'app.agents.actions.google.forms.forms',
-            # 'app.agents.actions.google.docs.docs',
-            # 'app.agents.actions.google.sheets.sheets',
-            # Other toolsets
-            'app.agents.actions.slack.slack',
-            'app.agents.actions.jira.jira',
-            'app.agents.actions.jira_data_center.jira_data_center',
-            'app.agents.actions.confluence.confluence',
-            'app.agents.actions.confluence_data_center.confluence_data_center',
-            'app.agents.actions.clickup.clickup',
-            'app.agents.actions.github.github',
-            'app.agents.actions.mariadb.mariadb',
-            'app.agents.actions.lumos.lumos',
-            'app.agents.actions.redshift.redshift',
-            # 'app.agents.actions.gitlab.gitlab',
-            # 'app.agents.actions.linear.linear',
-            # 'app.agents.actions.notion.notion',
-            'app.agents.actions.microsoft.one_drive.one_drive',
-            'app.agents.actions.microsoft.sharepoint.sharepoint',
-            'app.agents.actions.microsoft.teams.teams',
-            'app.agents.actions.microsoft.outlook.outlook',
-            # 'app.agents.actions.airtable.airtable',
-            # 'app.agents.actions.dropbox.dropbox',
-            # 'app.agents.actions.box.box',
-            # 'app.agents.actions.linkedin.linkedin',
-            # 'app.agents.actions.posthog.posthog',
-            # 'app.agents.actions.zendesk.zendesk',
-            # 'app.agents.actions.discord.discord',
-            # 'app.agents.actions.s3.s3',
-            # 'app.agents.actions.azure.azure_blob',
-            # 'app.agents.actions.evernote.evernote',
-            # 'app.agents.actions.freshdesk.freshdesk',
-            # 'app.agents.actions.bookstack.bookstack',
-            'app.agents.actions.zoom.zoom',
-            'app.agents.actions.salesforce.salesforce',
-        ]
-        self.discover_toolsets(standard_paths)
+        self.discover_toolsets([*STANDARD_TOOLSET_MODULES, *get_chat_extension().toolset_modules()])
         logger.info(f"Auto-discovered {len(self._toolsets)} toolsets with in-memory registry")
 
     def get_toolset_metadata(self, toolset_name: str, serialize: bool = True) -> dict[str, Any] | None:
@@ -447,6 +473,7 @@ class ToolsetRegistry:
                 'icon_path': metadata.get('icon_path'),
                 'isInternal': metadata.get('isInternal', False),
                 'essential': metadata.get('essential', False),
+                'provider': metadata.get('provider'),
             }
 
         config = metadata.get('config', {})
@@ -469,6 +496,7 @@ class ToolsetRegistry:
             'icon_path': metadata.get('icon_path'),
             'isInternal': metadata.get('isInternal', False),
             'essential': metadata.get('essential', False),
+            'provider': metadata.get('provider'),
         }
 
     def _sanitize_config(self, config: dict[str, Any] | object) -> dict[str, Any]:

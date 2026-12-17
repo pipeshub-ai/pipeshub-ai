@@ -436,6 +436,22 @@ class TestSearchPaging:
         assert [i["key"] for i in data["data"]["issues"]] == ["PA-1", "PA-2"]
         assert data["has_more"] is True
 
+    async def test_project_issues_have_no_date_limit_unless_asked(self, jira, api) -> None:
+        api.on("POST", SEARCH, search_pages((["PA-1"], None)))
+
+        ok, _ = result(await jira.get_issues("PA"))
+
+        assert ok is True
+        assert api.calls("POST", SEARCH)[0].body["jql"] == 'project = "PA" ORDER BY updated DESC'
+
+    @pytest.mark.parametrize("days", [0, -3])
+    async def test_project_issues_reject_a_day_count_below_one(self, jira, api, days) -> None:
+        ok, data = result(await jira.get_issues("PA", days=days))
+
+        assert ok is False
+        assert "days must be 1 or more" in data["error"]
+        assert api.calls("POST", SEARCH) == []
+
 
 class TestSearchUsers:
     async def test_more_matches_than_shown_are_reported(self, jira, api) -> None:
@@ -498,7 +514,7 @@ class TestFailuresInPlainLanguage:
 
         assert ok is False
         message = assert_safe_error(data)
-        assert "did not accept the saved sign-in" in message and "Reconnect the Jira toolset" in message
+        assert "did not accept the saved sign-in" in message and "Reconnect Jira under Your actions" in message
 
     async def test_missing_issue_says_how_to_find_it(self, jira, api) -> None:
         ok, data = result(await jira.get_comments("PA-404"))

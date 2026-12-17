@@ -1,5 +1,6 @@
 'use client';
 
+import { AuthenticationSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation, Trans } from 'react-i18next';
@@ -12,13 +13,16 @@ import {
   IconButton,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { EnterpriseFeatureNotice } from '@/config';
+import { planOf } from '@/app/(main)/workspace/enterprise/enterprise-overview';
 import { SettingsSaveBar } from '../components/settings-save-bar';
 import { ConfirmationDialog } from '../components/confirmation-dialog';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { AuthMethodRow } from './components/auth-method-row';
 import { ConfigurePanel } from './components/configure-panel';
+import { SignInRemovalNotice } from './components/sign-in-removal-notice';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import {
   AuthMethodsApi,
   AuthConfigApi,
@@ -30,7 +34,9 @@ import {
   type AuthMethodState,
   type ConfigurableMethod,
   type ConfigStatus,
+  type SignInRemovalStatus,
 } from './types';
+import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 
 // ============================================================
 // Page
@@ -61,8 +67,10 @@ export default function AuthenticationPage() {
     google: false,
     microsoft: false,
     samlSso: false,
-    oauth: false,
   });
+  /** Methods the server holds back now (SAML without a licence key that covers SSO): not shown. */
+  const [unavailableMethods, setUnavailableMethods] = useState<string[]>([]);
+  const [signInRemoval, setSignInRemoval] = useState<SignInRemovalStatus | null>(null);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -82,14 +90,13 @@ export default function AuthenticationPage() {
   const loadData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [authResp, smtpOk, googleCfg, microsoftCfg, samlCfg, oauthCfg] =
+      const [authResp, smtpOk, googleCfg, microsoftCfg, removalResp] =
         await Promise.allSettled([
           AuthMethodsApi.getAuthMethods(),
           SmtpApi.checkSmtpConfigured(),
           AuthConfigApi.getGoogleConfig(),
           AuthConfigApi.getMicrosoftConfig(),
-          AuthConfigApi.getSamlConfig(),
-          AuthConfigApi.getOAuthConfig(),
+          AuthMethodsApi.getSignInRemovalStatus(),
         ]);
 
       // Parse enabled methods
@@ -104,7 +111,12 @@ export default function AuthenticationPage() {
         }));
         setMethods(loaded);
         setSavedMethods(loaded);
+        setUnavailableMethods(authResp.value.unavailableMethods ?? []);
       }
+      const samlOffered =
+        authResp.status === 'fulfilled' &&
+        !(authResp.value.unavailableMethods ?? []).includes('samlSso');
+      const samlCfg = samlOffered ? await AuthConfigApi.getSamlConfig() : null;
 
       // SMTP
       if (smtpOk.status === 'fulfilled') {
@@ -119,16 +131,15 @@ export default function AuthenticationPage() {
         !!(microsoftCfg.value?.clientId) &&
         !!(microsoftCfg.value?.tenantId);
       const samlSso =
-        samlCfg.status === 'fulfilled' &&
-        !!(samlCfg.value?.entryPoint) &&
-        !!(samlCfg.value?.certificate) &&
-        !!(samlCfg.value?.emailKey);
-      const oauth =
-        oauthCfg.status === 'fulfilled' &&
-        !!(oauthCfg.value?.clientId) &&
-        !!(oauthCfg.value?.providerName);
+        !!samlCfg?.entryPoint && !!samlCfg.certificate && !!samlCfg.emailKey;
+      setConfigStatus({ google, microsoft, samlSso });
 
-      setConfigStatus({ google, microsoft, samlSso, oauth });
+      // The notice is optional: without it the page still works.
+      if (removalResp.status === 'fulfilled') {
+        setSignInRemoval(removalResp.value);
+      } else {
+        console.warn('[authentication] could not load sign-in removal status:', removalResp.reason);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -197,13 +208,8 @@ export default function AuthenticationPage() {
         description: t('workspace.authentication.toasts.saveSuccessDescription'),
         duration: 4000,
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.authentication.toasts.saveError'),
-        description: t('message.tryAgain'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.authentication.toasts.saveError'));
     } finally {
       setIsSaving(false);
     }
@@ -214,7 +220,9 @@ export default function AuthenticationPage() {
       (m) => (m.type === 'password' || m.type === 'otp') && m.enabled,
     );
     const hasAnyAlternative = methods.some(
-      (m) => (['google', 'microsoft', 'samlSso', 'oauth'] as const).includes(m.type as 'google' | 'microsoft' | 'samlSso' | 'oauth') && m.enabled,
+      (m) =>
+        (m.type === 'google' || m.type === 'microsoft' || m.type === 'samlSso') &&
+        m.enabled,
     );
 
     if (!hasPasswordOrOtp && hasAnyAlternative) {
@@ -245,29 +253,26 @@ export default function AuthenticationPage() {
   const enabledAlternativeLabels = AUTH_METHOD_META
     .filter(
       (meta) =>
-        (['google', 'microsoft', 'samlSso', 'oauth'] as const).includes(
-          meta.type as 'google' | 'microsoft' | 'samlSso' | 'oauth',
-        ) && methods.find((m) => m.type === meta.type)?.enabled,
+        (meta.type === 'google' || meta.type === 'microsoft' || meta.type === 'samlSso') &&
+        methods.find((m) => m.type === meta.type)?.enabled,
     )
     .map((meta) => meta.label);
 
   // ── Loading state ─────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel label={t('workspace.authentication.loading')} />
-      </Flex>
+      <AuthenticationSkeleton label={t('workspace.authentication.loading')} />
     );
   }
 
   // ── Render ────────────────────────────────────────────────
   return (
     <Box style={{ height: '100%', overflowY: 'auto', position: 'relative' }}>
-      <Box style={{ padding: '64px 100px 80px' }}>
+      <SettingsPageContainer>
         {/* ── Page header ── */}
-        <Flex align="start" justify="between" style={{ marginBottom: 'var(--space-6)' }}>
-          <Box>
-            <Heading size="5" style={{ color: 'var(--slate-12)' }}>
+        <Flex align="start" justify="between" wrap="wrap" gap="3" style={{ marginBottom: 'var(--space-6)' }}>
+          <Box style={{ flex: '1 1 240px', minWidth: 0 }}>
+            <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
               {t('workspace.authentication.title')}
             </Heading>
             <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
@@ -294,6 +299,11 @@ export default function AuthenticationPage() {
           </Button>
         </Flex>
 
+        <SignInRemovalNotice
+          status={signInRemoval}
+          enabledMethods={savedMethods.filter((m) => m.enabled).map((m) => m.type)}
+        />
+
         {/* ── Authentication Methods section ── */}
         <Flex
           direction="column"
@@ -318,7 +328,7 @@ export default function AuthenticationPage() {
               </Text>
               <Text
                 size="1"
-                style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2, fontWeight: 300 }}
+                style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
               >
                 {t('workspace.authentication.methodsSubtitle')}
               </Text>
@@ -347,7 +357,7 @@ export default function AuthenticationPage() {
 
           {/* Method rows */}
           <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
-              {AUTH_METHOD_META.map((meta) => {
+              {AUTH_METHOD_META.filter((meta) => !unavailableMethods.includes(meta.type)).map((meta) => {
                 const state = methods.find((m) => m.type === meta.type) ?? {
                   type: meta.type,
                   enabled: false,
@@ -366,6 +376,19 @@ export default function AuthenticationPage() {
                   />
                 );
               })}
+              {/* SAML only while this installation's key doesn't turn it on: once it does, its row is above. */}
+              {unavailableMethods.includes('samlSso') && (
+                <EnterpriseFeatureNotice
+                  availableIn={planOf('samlSso')}
+                  title={t('workspace.authentication.lockedSaml.title')}
+                  description={t('workspace.authentication.lockedSaml.description')}
+                />
+              )}
+              <EnterpriseFeatureNotice
+                availableIn={planOf('oidc')}
+                title={t('workspace.authentication.lockedOidc.title')}
+                description={t('workspace.authentication.lockedOidc.description')}
+              />
             </Flex>
         </Flex>
 
@@ -379,7 +402,7 @@ export default function AuthenticationPage() {
             background: 'var(--accent-a2)',
           }}
         >
-          <IconButton variant="soft" size="2" style={{ background: 'var(--slate-a2)', borderRadius: 'var(--radius-1)', padding: 'var(--space-2)' }}>
+          <IconButton aria-hidden tabIndex={-1} variant="soft" size="2" style={{ background: 'var(--slate-a2)', borderRadius: 'var(--radius-1)', padding: 'var(--space-2)' }}>
             <MaterialIcon name="info" size={16} />
           </IconButton>
           <Flex direction="column" gap="1">
@@ -399,7 +422,7 @@ export default function AuthenticationPage() {
             )}
           </Flex>
         </Flex>
-      </Box>
+      </SettingsPageContainer>
 
       {/* ── Floating save bar ── */}
       <SettingsSaveBar
@@ -447,7 +470,7 @@ export default function AuthenticationPage() {
                 <Flex key={label} align="center" gap="1" style={{ marginBottom: 'var(--space-1)' }}>
                   <span
                     className="material-icons-outlined"
-                    style={{ fontSize: 14, color: 'var(--slate-10)' }}
+                    style={{ fontSize: 14, color: 'var(--slate-11)' }}
                   >
                     arrow_right
                   </span>

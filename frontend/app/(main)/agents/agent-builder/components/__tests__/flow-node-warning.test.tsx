@@ -4,7 +4,8 @@ import { render, screen, cleanup } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import type { FlowNodeData } from '../../types';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
@@ -12,6 +13,12 @@ vi.mock('../agent-core-node', () => ({ AgentCoreNode: () => null }));
 vi.mock('../toolset-flow-node', () => ({ ToolsetFlowNode: () => null }));
 vi.mock('../mcp-flow-node', () => ({ McpFlowNode: () => null }));
 vi.mock('../node-handles', () => ({ NodeHandles: () => null }));
+vi.mock('../knowledge-source-limit', () => ({
+  KnowledgeSourceLimitButton: () => null,
+  KnowledgeSourceLimitNote: () => null,
+  KnowledgeSourceLimitList: () => null,
+  hasSourceLimit: () => false,
+}));
 
 vi.mock('@/app/components/ui', () => ({
   ConnectorIcon: () => null,

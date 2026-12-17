@@ -1,16 +1,24 @@
 'use client';
 
 import React, { useEffect, useRef, useState, Suspense } from 'react';
+import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Flex, Box, Text, Button, Spinner } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useOnboardingStore } from './store';
+import { onboardingStepsFor, useOnboardingStore } from './store';
 import { useAuthStore } from '@/config';
+import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { toast } from '@/lib/store/toast-store';
+import { isProcessedError } from '@/lib/api/api-error';
+import { describeFailure } from '@/lib/api/error-description';
 import { getOnboardingStatus, updateOnboardingStatus } from './api';
+import { useAiMode } from '@/app/(main)/workspace/ai-models/hooks/use-ai-mode';
 import {
   OnboardingHeader,
+  OnboardingBrandFooter,
   OnboardingSteps,
   StepAiModel,
+  StepAiMode,
   StepEmbeddingModel,
   StepStorage,
 } from './components';
@@ -25,6 +33,8 @@ function OnboardingPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
+  const isBelowDesktop = useIsBelowDesktop();
   const [onboardingGate, setOnboardingGate] = useState<'checking' | 'allowed'>('checking');
   const [embeddingDefaultDialog, setEmbeddingDefaultDialog] = useState(false);
   const [embeddingRegistryHasDefault, setEmbeddingRegistryHasDefault] = useState(false);
@@ -41,6 +51,7 @@ function OnboardingPageInner() {
     currentStepId,
     completedStepIds,
     setCurrentStep,
+    setSteps,
     markStepCompleted,
     setOnboardingActive,
     submitting,
@@ -50,6 +61,7 @@ function OnboardingPageInner() {
 
   // Auth store — real user data
   const { user, isHydrated, isAuthenticated } = useAuthStore();
+  const isAdmin = useUserStore(selectIsAdmin);
   const userName = user?.name ?? '';
   const userEmail = user?.email ?? '';
   const userInitials = userName
@@ -71,6 +83,12 @@ function OnboardingPageInner() {
     if (!isHydrated || !isAuthenticated) {
       return;
     }
+    // Only admins can save these steps; a member who lands here goes back to the app.
+    if (isAdmin === false) {
+      setOnboardingActive(false);
+      router.replace('/');
+      return;
+    }
 
     getOnboardingStatus()
       .then(({ status }) => {
@@ -86,13 +104,25 @@ function OnboardingPageInner() {
         // Match main layout: do not block the app on a failed status check
         setOnboardingGate('allowed');
       });
-  }, [isHydrated, isAuthenticated, router, setOnboardingActive]);
+  }, [isHydrated, isAuthenticated, isAdmin, router, setOnboardingActive]);
+
+  // The optional AI mode step is added once the deployment says it offers private modes. The other
+  // steps do not wait for that read, and a failed read leaves the step out (the mode can be set later).
+  const aiMode = useAiMode(onboardingGate === 'allowed');
+  const offersAiMode = aiMode.status?.privateModesAvailable === true;
+  const aiModeKnown = aiMode.status !== null || aiMode.error !== null;
+  useEffect(() => {
+    setSteps(onboardingStepsFor(offersAiMode));
+  }, [offersAiMode, setSteps]);
 
   // Sync URL → store with validation; redirect to safe default if step is missing or unrecognised
   useEffect(() => {
     if (onboardingGate !== 'allowed') return;
     if (steps.length === 0) return;
     const stepParam = searchParams.get('step');
+    // Only a URL on the AI mode step waits for the read, and every URL waits for the steps to follow it.
+    if (stepParam === 'ai-mode' && !aiModeKnown) return;
+    if (steps.some((s) => s.id === 'ai-mode') !== offersAiMode) return;
     const isValidStep = stepParam ? steps.some((s) => s.id === stepParam) : false;
     if (!stepParam || !isValidStep) {
       router.replace(`/onboarding?step=${steps[0].id}`);
@@ -103,6 +133,8 @@ function OnboardingPageInner() {
     }
   }, [
     onboardingGate,
+    aiModeKnown,
+    offersAiMode,
     searchParams,
     steps,
     router,
@@ -142,13 +174,23 @@ function OnboardingPageInner() {
     setIsFinishing(true);
     try {
       await updateOnboardingStatus('configured');
-    } catch {
-      // Non-fatal — proceed to chat regardless
-    } finally {
-      setOnboardingActive(false);
-      router.replace('/chat');
+    } catch (error) {
+      // Leaving now would bring the admin straight back here on the next load.
+      // Top placement keeps the toast off the Enter button the admin retries with.
+      // The call is quiet, so this is the only toast: it says why, in the server's words when it gave them.
+      toast.error(t('onboarding.nav.finishFailedTitle'), {
+        description: isProcessedError(error)
+          ? describeFailure(error, t('onboarding.nav.finishFailed'))
+          : t('onboarding.nav.finishFailed'),
+        placement: 'top',
+        showCloseButton: true,
+      });
+      setIsFinishing(false);
+      return;
     }
-  }
+    setOnboardingActive(false);
+    router.replace('/chat');
+  };
 
   const handleStepSuccess = (nextStep: OnboardingStepId | null) => {
     // Mark current step as completed
@@ -160,14 +202,6 @@ function OnboardingPageInner() {
     // If nextStep is null (e.g. final optional step saved), stay on the step —
     // the user will click "Enter Pipeshub" in the footer when ready.
   };
-
-  // ---- System config step numbering ----
-
-  // System config steps are all steps except the terminal 'loading' step
-  const systemConfigSteps = steps.filter((s) => s.id !== 'loading');
-  const systemStepIndex =
-    systemConfigSteps.findIndex((s) => s.id === stepFromUrl) + 1;
-  const totalSystemSteps = systemConfigSteps.length;
 
   // ---- Footer visibility ----
 
@@ -204,27 +238,24 @@ function OnboardingPageInner() {
       case 'ai-model':
         return (
           <StepAiModel
-            systemStepIndex={systemStepIndex}
-            totalSystemSteps={totalSystemSteps}
             nextGateRef={nextGateRef}
           />
         );
       case 'embedding-model':
         return (
           <StepEmbeddingModel
-            systemStepIndex={systemStepIndex}
-            totalSystemSteps={totalSystemSteps}
             embeddingDefaultDialog={embeddingDefaultDialog}
             setEmbeddingDefaultDialog={setEmbeddingDefaultDialog}
             onRegistryHasSystemDefaultEmbedding={setEmbeddingRegistryHasDefault}
           />
         );
+      case 'ai-mode':
+        // Until the URL check moves off it, a step this deployment does not offer is not drawn.
+        return steps.some((step) => step.id === 'ai-mode') ? <StepAiMode /> : null;
       case 'storage':
         return (
           <StepStorage
             onSuccess={handleStepSuccess}
-            systemStepIndex={systemStepIndex}
-            totalSystemSteps={totalSystemSteps}
           />
         );
       case 'loading':
@@ -233,8 +264,6 @@ function OnboardingPageInner() {
         // return <StepOrgProfile onSuccess={handleStepSuccess} />;
         return (
           <StepAiModel
-            systemStepIndex={systemStepIndex}
-            totalSystemSteps={totalSystemSteps}
             nextGateRef={nextGateRef}
           />
         );
@@ -244,7 +273,8 @@ function OnboardingPageInner() {
   // Progress steps to show (exclude 'loading' from the visible progress bar)
   const visibleSteps = steps.filter((s) => s.id !== 'loading');
 
-  if (onboardingGate !== 'allowed') {
+  // A URL on the optional step shows the loading screen until the read says whether the step exists.
+  if (onboardingGate !== 'allowed' || (stepFromUrl === 'ai-mode' && !aiModeKnown)) {
     return (
       <Flex
         align="center"
@@ -259,9 +289,10 @@ function OnboardingPageInner() {
   return (
     <Flex
       direction="column"
+      className="viewport-height"
       style={{
-        height: '100vh',
-        overflow: 'hidden',
+        // Phones scroll the whole page so the card and nav row are never clipped.
+        overflow: isMobile ? 'auto' : 'hidden',
         backgroundColor: 'var(--color-background)',
       }}
     >
@@ -292,14 +323,15 @@ function OnboardingPageInner() {
         <Box
           style={{
             maxWidth: '1228px',
-            width: '100%',
+            width: isBelowDesktop ? 'calc(100% - 32px)' : '100%',
             margin: '24px auto 0',
-            border: '1px solid var(--gray-4)',
-            flex: 1,
+            // Phones keep only the step card's frame; a second border squeezes it.
+            border: isMobile ? 'none' : '1px solid var(--gray-4)',
+            flex: isMobile ? '1 0 auto' : 1,
             minHeight: 0,
             display: 'flex',
             flexDirection: 'column',
-            overflow: 'hidden',
+            overflow: isMobile ? 'visible' : 'hidden',
           }}
         >
           {/* Tab strip — fixed, never scrolls */}
@@ -310,7 +342,7 @@ function OnboardingPageInner() {
             align="center"
             justify="center"
             className="no-scrollbar"
-            style={{ flex: 1, minHeight: 0, overflow: 'hidden', padding: '8px 16px' }}
+            style={{ flex: 1, minHeight: 0, overflow: isMobile ? 'visible' : 'hidden', padding: isMobile ? '8px 0' : '8px 16px' }}
           >
             {renderStep()}
           </Flex>
@@ -326,7 +358,7 @@ function OnboardingPageInner() {
             maxWidth: '1228px',
             width: '100%',
             margin: '0 auto',
-            padding: '8px 0',
+            padding: isBelowDesktop ? '8px 16px' : '8px 0',
             flexShrink: 0,
           }}
         >
@@ -356,7 +388,7 @@ function OnboardingPageInner() {
                   cursor: !isLlmCompleted || submitting || isFinishing ? 'not-allowed' : 'pointer',
                   backgroundColor:
                     !isLlmCompleted || submitting || isFinishing ? 'var(--gray-4)' : 'var(--accent-9)',
-                  color: !isLlmCompleted || submitting || isFinishing ? 'var(--gray-9)' : 'white',
+                  color: !isLlmCompleted || submitting || isFinishing ? 'var(--gray-11)' : 'white',
                 }}
                 title={!isLlmCompleted ? t('onboarding.nav.saveLlmFirst') : undefined}
               >
@@ -418,40 +450,7 @@ function OnboardingPageInner() {
         </Flex>
       )}
 
-      {/* Footer copyright row — fixed height, never scrolls */}
-      {!isLoadingStep && (
-        <Flex
-          justify="center"
-          align="center"
-          style={{ padding: '8px 0 24px', flexShrink: 0 }}
-        >
-          <Text size="1" style={{ color: 'var(--gray-9)', textAlign: 'center' }}>
-            {t('onboarding.footer.copyright')} &nbsp;·&nbsp;{' '}
-            <a href="/privacy" style={{ color: 'var(--gray-9)', textDecoration: 'none' }}>
-              {t('onboarding.footer.privacyPolicy')}
-            </a>{' '}
-            &nbsp;·&nbsp;{' '}
-            <a
-              href="https://pipeshub.com"
-              target="_blank"
-              rel="noreferrer"
-              style={{ color: 'var(--gray-9)', textDecoration: 'none' }}
-            >
-              {t('onboarding.footer.website')}
-            </a>{' '}
-            &nbsp;·&nbsp; {t('onboarding.footer.visitDocs')}{' '}
-            <a
-              href="https://docs.pipeshub.com"
-              target="_blank"
-              rel="noreferrer"
-              style={{ color: 'var(--accent-11)', textDecoration: 'none' }}
-            >
-              {t('onboarding.footer.docsLabel')}
-            </a>{' '}
-            {t('onboarding.footer.toLearnMore')}
-          </Text>
-        </Flex>
-      )}
+      {!isLoadingStep && <OnboardingBrandFooter />}
     </Flex>
   );
 }

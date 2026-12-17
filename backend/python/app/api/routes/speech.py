@@ -16,16 +16,56 @@ from app.api.middlewares.auth import require_scopes
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import OAuthScopes
 from app.containers.query import QueryAppContainer
-from app.utils.aimodels import tts_format_mime
+from app.services.model_identity.boundary import principal_from_request_user
+from app.services.model_identity.runtime import call_scope
+from app.services.model_identity.workload import Workload
+from app.utils.aimodels import (
+    SpeechToTextError,
+    iter_model_names,
+    stt_refusal_reason,
+    tts_format_mime,
+)
 from app.utils.llm import (
     get_stt_config,
     get_stt_model_instance,
     get_tts_config,
     get_tts_model_instance,
 )
+from app.utils.user_errors import provider_response_status
 from app.utils.user_messages import action_failed
 
 router = APIRouter()
+
+
+def _speech_scope(request: Request | None, config_service: ConfigurationService) -> call_scope:
+    user = getattr(getattr(request, "state", None), "user", None)
+    return call_scope(
+        principal_from_request_user(user if isinstance(user, dict) else None),
+        Workload.SPEECH,
+        config_service=config_service,
+        container=getattr(getattr(request, "app", None), "container", None),
+    )
+
+# 424: the request was fine, the provider PipesHub depends on refused PipesHub's credentials.
+STT_KEY_REJECTED_MESSAGE = (
+    "The speech-to-text provider rejected its API key. Ask an admin to check it in Workspace > AI Models."
+)
+STT_AUDIO_UNREADABLE_MESSAGE = "The speech-to-text provider couldn't read this recording. Try recording again."
+_STT_REFUSALS = {
+    "key_rejected": (424, STT_KEY_REJECTED_MESSAGE),
+    "audio_unreadable": (422, STT_AUDIO_UNREADABLE_MESSAGE),
+}
+
+
+def _transcription_refusal(exc: BaseException) -> HTTPException | None:
+    """The 4xx for a transcription the provider refused because of its key or the recording, else ``None``."""
+    if isinstance(exc, SpeechToTextError):
+        reason = exc.reason
+    else:
+        reason = stt_refusal_reason(provider_response_status(exc))
+    refusal = _STT_REFUSALS.get(reason) if reason else None
+    return HTTPException(status_code=refusal[0], detail=refusal[1]) if refusal else None
+
 
 # Matches OpenAI's audio.transcriptions.create ceiling and keeps self-hosted
 # faster-whisper inside a sane single-request budget. Anything above this is
@@ -54,7 +94,8 @@ async def get_logger(request: Request) -> Any:
 
 
 class SpeakRequest(BaseModel):
-    text: str = Field(..., description="UTF-8 text to synthesize.")
+    # Optional here so a missing or null text gets the route's own 400, the same as an empty one, not a 422.
+    text: str | None = Field(default=None, description="UTF-8 text to synthesize.")
     voice: str | None = None
     format: str | None = None
     speed: float | None = None
@@ -74,6 +115,7 @@ async def transcribe_audio(
     language: str | None = Form(None),
     config_service: ConfigurationService = Depends(get_config_service),
     logger: Any = Depends(get_logger),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Transcribe an uploaded audio blob using the configured STT provider.
 
@@ -111,21 +153,33 @@ async def transcribe_audio(
         language,
     )
     try:
-        text = await adapter.transcribe(
-            audio_bytes,
-            mime=mime,
-            filename=file.filename,
-            language=language,
-        )
-    except RuntimeError as exc:
-        # Common operator misconfigurations:
-        #   - 'whisper': faster-whisper missing (broken env).
-        #   - 'wispr':   ffmpeg missing on the host, or transcode failure.
-        logger.error("STT transcribe runtime error: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=action_failed("transcribe this recording")) from exc
+        async with _speech_scope(request, config_service):
+            text = await adapter.transcribe(
+                audio_bytes,
+                mime=mime,
+                filename=file.filename,
+                language=language,
+            )
     except HTTPException:
         raise
     except Exception as exc:
+        refusal = _transcription_refusal(exc)
+        if refusal is not None:
+            # The provider's words stay out of the log line too: they can quote the key or the request.
+            logger.warning(
+                "STT transcribe refused: provider=%s model=%s status=%s answer=%s",
+                config.get("provider"),
+                adapter.model,
+                getattr(exc, "status_code", None) or provider_response_status(exc),
+                refusal.status_code,
+            )
+            raise refusal from exc
+        if isinstance(exc, RuntimeError) and not isinstance(exc, SpeechToTextError):
+            # Common operator misconfigurations:
+            #   - 'whisper': faster-whisper missing (broken env).
+            #   - 'wispr':   ffmpeg missing on the host.
+            logger.error("STT transcribe runtime error: %s", exc, exc_info=True)
+            raise HTTPException(status_code=500, detail=action_failed("transcribe this recording")) from exc
         # Don't echo SDK error messages to the client — they often contain
         # URLs, request-ids, or other internal context. Log the full
         # details server-side and return a generic upstream failure.
@@ -161,6 +215,7 @@ async def synthesize_speech(
     payload: SpeakRequest,
     config_service: ConfigurationService = Depends(get_config_service),
     logger: Any = Depends(get_logger),
+    request: Request = None,  # type: ignore[assignment]
 ) -> Response:
     """Synthesize audio for ``payload.text`` using the configured TTS provider.
 
@@ -206,12 +261,13 @@ async def synthesize_speech(
     )
 
     try:
-        audio_bytes = await adapter.synthesize(
-            payload.text,
-            voice=payload.voice,
-            response_format=requested_format,
-            speed=speed,
-        )
+        async with _speech_scope(request, config_service):
+            audio_bytes = await adapter.synthesize(
+                payload.text,
+                voice=payload.voice,
+                response_format=requested_format,
+                speed=speed,
+            )
     except HTTPException:
         raise
     except Exception as exc:
@@ -268,11 +324,7 @@ async def speech_capabilities(
         if not cfg:
             return None
         configuration = cfg.get("configuration") or {}
-        models = [
-            m.strip()
-            for m in str(configuration.get("model", "")).split(",")
-            if m.strip()
-        ]
+        models = iter_model_names(configuration)
         default_model = models[0] if models else None
         return {
             "provider": cfg.get("provider"),

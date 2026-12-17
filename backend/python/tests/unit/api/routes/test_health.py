@@ -8,6 +8,16 @@ from fastapi.responses import JSONResponse
 
 from tests.support.vector_db import make_collection_registry
 
+
+@pytest.fixture(autouse=True)
+def _stand_in_provider_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests drive the routes' plumbing with stand-in provider names ("openai", "bad"); the refusal of a
+    provider the registry does not list is tested in test_health_missing_credentials.py."""
+    from app.api.routes import health
+
+    monkeypatch.setattr(health, "_unknown_provider_refusal", lambda _model_type, _config: None)
+
+
 MODULE = "app.api.routes.health"
 
 
@@ -72,6 +82,17 @@ class TestInitializeEmbeddingModel:
         assert result[0] is mock_embed
 
     @pytest.mark.asyncio
+    async def test_configs_are_not_logged(self, mock_request) -> None:
+        configs = [{"provider": "openai", "configuration": {"apiKey": "sk-FAKE"}}]
+        with patch(f"{MODULE}.get_embedding_model", return_value=MagicMock()):
+            from app.api.routes.health import initialize_embedding_model
+            await initialize_embedding_model(mock_request, configs)
+
+        logger = mock_request.app.container.logger()
+        for call in logger.info.call_args_list:
+            assert "sk-FAKE" not in repr(call)
+
+    @pytest.mark.asyncio
     async def test_config_with_default_flag(self, mock_request):
         mock_embed = MagicMock()
         configs = [
@@ -95,13 +116,13 @@ class TestInitializeEmbeddingModel:
         assert result[0] is mock_embed
 
     @pytest.mark.asyncio
-    async def test_no_model_found_raises(self, mock_request):
+    async def test_no_model_found_is_a_settings_error(self, mock_request):
         configs = [{"provider": "openai", "isDefault": False}]
         with patch(f"{MODULE}.get_embedding_model", return_value=None):
             from app.api.routes.health import initialize_embedding_model
-            with pytest.raises(HTTPException) as exc_info:
+            from app.utils.aimodels import ModelSettingsError
+            with pytest.raises(ModelSettingsError, match="embedding model's settings"):
                 await initialize_embedding_model(mock_request, configs)
-            assert exc_info.value.status_code == 500
 
     @pytest.mark.asyncio
     async def test_exception_during_init_raises(self, mock_request):
@@ -272,7 +293,7 @@ class TestRecreateCollection:
         retrieval_svc = MagicMock()
         retrieval_svc.collection_name = "test_coll"
         registry = MagicMock()
-        registry.recreate_all_collections = AsyncMock(return_value=["test_coll", "other"])
+        registry.recreate_records_collections = AsyncMock(return_value=["test_coll", "other"])
         registry.ensure_collection = AsyncMock()
         retrieval_svc.collection_registry = registry
         logger = MagicMock()
@@ -280,7 +301,7 @@ class TestRecreateCollection:
         from app.api.routes.health import recreate_collection
         await recreate_collection(retrieval_svc, 768, logger)
 
-        registry.recreate_all_collections.assert_awaited_once()
+        registry.recreate_records_collections.assert_awaited_once()
         # Nothing to backfill when the registry already rebuilt something.
         registry.ensure_collection.assert_not_awaited()
 
@@ -296,7 +317,7 @@ class TestRecreateCollection:
         retrieval_svc = MagicMock()
         retrieval_svc.collection_name = "test_coll"
         registry = MagicMock()
-        registry.recreate_all_collections = AsyncMock(return_value=[])
+        registry.recreate_records_collections = AsyncMock(return_value=[])
         registry.ensure_collection = AsyncMock(return_value="test_coll")
         retrieval_svc.collection_registry = registry
         logger = MagicMock()
@@ -311,7 +332,7 @@ class TestRecreateCollection:
         retrieval_svc = MagicMock()
         retrieval_svc.collection_name = "test_coll"
         registry = MagicMock()
-        registry.recreate_all_collections = AsyncMock(side_effect=Exception("fail"))
+        registry.recreate_records_collections = AsyncMock(side_effect=Exception("fail"))
         retrieval_svc.collection_registry = registry
         logger = MagicMock()
 
@@ -502,9 +523,11 @@ class TestPerformLlmHealthCheck:
             resp = await perform_llm_health_check(config, logger)
 
         body = resp.body.decode()
-        assert resp.status_code == 500
+        assert resp.status_code == 400
+        assert json.loads(body)["details"]["error_code"] == "rate_limit"
         assert "doesn't support images" not in body
-        assert "Rate limit" not in body  # the provider's text is logged, never returned
+        # Not an SDK error, so not the provider's answer: its text stays in the log.
+        assert "Rate limit reached" not in body
 
     @pytest.mark.asyncio
     async def test_multimodal_both_fail(self):
@@ -809,7 +832,10 @@ class TestPerformEmbeddingHealthCheck:
             from app.api.routes.health import perform_embedding_health_check
             resp = await perform_embedding_health_check(mock_request, config, logger)
 
-        mock_get.assert_called_once_with(provider="openai", config=config, model_name="model-a")
+        assert [call.kwargs["model_name"] for call in mock_get.call_args_list] == [
+            "model-a",
+            "model-b",
+        ]
 
 
 class TestHealthCheckEndpoint:
@@ -872,17 +898,16 @@ class TestInitializeEmbeddingModelExtraEdgeCases:
     """Extra edge cases for initialize_embedding_model to cover remaining branches."""
 
     @pytest.mark.asyncio
-    async def test_all_configs_return_none_raises(self, mock_request):
+    async def test_all_configs_return_none_is_a_settings_error(self, mock_request):
         """Cover lines 85->89: when no default found AND fallback also returns None."""
         configs = [{"provider": "openai", "isDefault": False}]
         # get_embedding_model returns None for both the first loop (no default)
         # and the fallback loop
         with patch(f"{MODULE}.get_embedding_model", return_value=None):
             from app.api.routes.health import initialize_embedding_model
-            with pytest.raises(HTTPException) as exc_info:
+            from app.utils.aimodels import ModelSettingsError
+            with pytest.raises(ModelSettingsError, match="embedding model's settings"):
                 await initialize_embedding_model(mock_request, configs)
-            assert exc_info.value.status_code == 500
-            assert "couldn't start" in str(exc_info.value.detail)
 
     @pytest.mark.asyncio
     async def test_dense_embeddings_none_after_try_block(self, mock_request):
@@ -1202,13 +1227,13 @@ class TestInitializeEmbeddingModelFullCoverage:
         assert result[0] is mock_embed
 
     @pytest.mark.asyncio
-    async def test_no_model_found_raises(self, mock_request):
+    async def test_no_model_found_is_a_settings_error(self, mock_request):
         configs = [{"provider": "openai", "isDefault": False}]
         with patch(f"{MODULE}.get_embedding_model", return_value=None):
             from app.api.routes.health import initialize_embedding_model
-            with pytest.raises(HTTPException) as exc_info:
+            from app.utils.aimodels import ModelSettingsError
+            with pytest.raises(ModelSettingsError, match="embedding model's settings"):
                 await initialize_embedding_model(mock_request, configs)
-            assert exc_info.value.status_code == 500
 
     @pytest.mark.asyncio
     async def test_exception_during_init_raises(self, mock_request):
@@ -1339,7 +1364,7 @@ class TestRecreateCollectionFullCoverage:
         retrieval_svc = MagicMock()
         retrieval_svc.collection_name = "test_coll"
         registry = MagicMock()
-        registry.recreate_all_collections = AsyncMock(return_value=["test_coll", "other"])
+        registry.recreate_records_collections = AsyncMock(return_value=["test_coll", "other"])
         registry.ensure_collection = AsyncMock()
         retrieval_svc.collection_registry = registry
         logger = MagicMock()
@@ -1347,7 +1372,7 @@ class TestRecreateCollectionFullCoverage:
         from app.api.routes.health import recreate_collection
         await recreate_collection(retrieval_svc, 768, logger)
 
-        registry.recreate_all_collections.assert_awaited_once()
+        registry.recreate_records_collections.assert_awaited_once()
         # Nothing to backfill when the registry already rebuilt something.
         registry.ensure_collection.assert_not_awaited()
 
@@ -1363,7 +1388,7 @@ class TestRecreateCollectionFullCoverage:
         retrieval_svc = MagicMock()
         retrieval_svc.collection_name = "test_coll"
         registry = MagicMock()
-        registry.recreate_all_collections = AsyncMock(return_value=[])
+        registry.recreate_records_collections = AsyncMock(return_value=[])
         registry.ensure_collection = AsyncMock(return_value="test_coll")
         retrieval_svc.collection_registry = registry
         logger = MagicMock()
@@ -1378,7 +1403,7 @@ class TestRecreateCollectionFullCoverage:
         retrieval_svc = MagicMock()
         retrieval_svc.collection_name = "test_coll"
         registry = MagicMock()
-        registry.recreate_all_collections = AsyncMock(side_effect=Exception("fail"))
+        registry.recreate_records_collections = AsyncMock(side_effect=Exception("fail"))
         retrieval_svc.collection_registry = registry
         logger = MagicMock()
 
@@ -1566,9 +1591,11 @@ class TestPerformLlmHealthCheckFullCoverage:
             resp = await perform_llm_health_check(config, logger)
 
         body = resp.body.decode()
-        assert resp.status_code == 500
+        assert resp.status_code == 400
+        assert json.loads(body)["details"]["error_code"] == "rate_limit"
         assert "doesn't support images" not in body
-        assert "Rate limit" not in body  # the provider's text is logged, never returned
+        # Not an SDK error, so not the provider's answer: its text stays in the log.
+        assert "Rate limit reached" not in body
 
     @pytest.mark.asyncio
     async def test_multimodal_both_fail(self):
@@ -1865,7 +1892,10 @@ class TestPerformEmbeddingHealthCheckFullCoverage:
             from app.api.routes.health import perform_embedding_health_check
             resp = await perform_embedding_health_check(mock_request, config, logger)
 
-        mock_get.assert_called_once_with(provider="openai", config=config, model_name="model-a")
+        assert [call.kwargs["model_name"] for call in mock_get.call_args_list] == [
+            "model-a",
+            "model-b",
+        ]
 
 
 class TestHealthCheckEndpointFullCoverage:
@@ -1937,14 +1967,14 @@ class TestPerformImageGenerationHealthCheck:
         return {"provider": provider, "configuration": {"model": model, "apiKey": api_key}}
 
     @pytest.mark.asyncio
-    async def test_no_model_names_returns_500(self):
+    async def test_no_model_names_returns_400(self):
         logger = MagicMock()
         from app.api.routes.health import perform_image_generation_health_check
         resp = await perform_image_generation_health_check(
             {"provider": "openAI", "configuration": {"model": "  ", "apiKey": "sk"}},
             logger,
         )
-        assert resp.status_code == 500
+        assert resp.status_code == 400
 
     @pytest.mark.asyncio
     async def test_unsupported_provider_returns_400(self):
@@ -2153,7 +2183,7 @@ class TestLlmHealthCheckNeedsOutbound:
         ) is True
 
     def test_openai_compatible_unique_local_ipv6_is_private(self):
-        from app.api.routes.health import _endpoint_is_local
+        from app.ai_mode.locality import endpoint_is_local as _endpoint_is_local
         # Must not treat ``::1`` as a substring of ``fd00::1234``.
         assert _endpoint_is_local("http://[fd00::1234]:8000") is True
         assert _endpoint_is_local("http://[::1]:8000") is True
@@ -2193,7 +2223,7 @@ class TestLlmHealthCheckNeedsOutbound:
         ) is True
 
     def test_endpoint_host_classification(self):
-        from app.api.routes.health import _endpoint_is_local
+        from app.ai_mode.locality import endpoint_is_local as _endpoint_is_local
         assert _endpoint_is_local("http://host.docker.internal:11434") is True
         assert _endpoint_is_local("https://api.openai.com") is False
         assert _endpoint_is_local("http://8.8.8.8:8000") is False
@@ -2240,3 +2270,126 @@ class TestLlmHealthCheckNeedsOutbound:
         assert resp.status_code == 400
         assert "No valid model names" in resp.body.decode()
 
+
+class TestOpenAIListedModelProbe:
+    @pytest.mark.asyncio
+    async def test_keyless_server_gets_the_placeholder_key(self, monkeypatch):
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        created: dict = {}
+        client = MagicMock()
+        client.models.retrieve = AsyncMock(return_value=MagicMock(id="kokoro"))
+        client.close = AsyncMock()
+
+        def factory(**kwargs: object) -> MagicMock:
+            created.update(kwargs)
+            return client
+
+        with patch("openai.AsyncOpenAI", side_effect=factory):
+            from app.api.routes.health import _probe_openai_listed_model
+            await _probe_openai_listed_model({"endpoint": "http://127.0.0.1:8080/v1"}, "kokoro")
+
+        assert created["api_key"] == "not-needed"
+        assert created["base_url"] == "http://127.0.0.1:8080/v1"
+
+    @pytest.mark.asyncio
+    async def test_configured_key_and_env_key_are_kept(self, monkeypatch):
+        created: dict = {}
+        client = MagicMock()
+        client.models.retrieve = AsyncMock(return_value=MagicMock(id="gpt-4o"))
+        client.close = AsyncMock()
+
+        def factory(**kwargs: object) -> MagicMock:
+            created.clear()
+            created.update(kwargs)
+            return client
+
+        with patch("openai.AsyncOpenAI", side_effect=factory):
+            from app.api.routes.health import _probe_openai_listed_model
+            await _probe_openai_listed_model({"apiKey": "sk-real"}, "gpt-4o")
+        assert created["api_key"] == "sk-real"
+
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+        created.clear()
+        with patch("openai.AsyncOpenAI", side_effect=factory):
+            from app.api.routes.health import _probe_openai_listed_model
+            await _probe_openai_listed_model({}, "gpt-4o")
+        assert "api_key" not in created
+
+
+
+class TestMediaProbesKeepTheServerKeyHome:
+    """A blank key sends the server's OPENAI_API_KEY only to OpenAI itself. Any other
+    endpoint gets the placeholder, as the image, TTS and STT clients send in use."""
+
+    CHECKS = {
+        "imageGeneration": "perform_image_generation_health_check",
+        "tts": "perform_tts_health_check",
+        "stt": "perform_stt_health_check",
+    }
+
+    async def _sent_key(self, check: str, provider: str, configuration: dict) -> object:
+        import app.api.routes.health as health
+
+        created: dict = {}
+        client = MagicMock()
+        client.models.retrieve = AsyncMock(return_value=MagicMock(id="m1"))
+        client.close = AsyncMock()
+
+        def factory(**kwargs: object) -> MagicMock:
+            created.update(kwargs)
+            return client
+
+        model_config = {"provider": provider, "configuration": {"model": "m1", **configuration}}
+        with patch("openai.AsyncOpenAI", side_effect=factory):
+            resp = await getattr(health, self.CHECKS[check])(model_config, MagicMock())
+        assert resp.status_code == 200, resp.body
+        return created.get("api_key")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("check", list(CHECKS))
+    async def test_compatible_endpoint_gets_the_placeholder(self, check, monkeypatch) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-server-canary")
+        key = await self._sent_key(check, "openAICompatible", {"endpoint": "https://models.example.com/v1", "apiKey": ""})
+        assert key == "not-needed"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("check", list(CHECKS))
+    async def test_openai_with_another_endpoint_gets_the_placeholder(self, check, monkeypatch) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-server-canary")
+        key = await self._sent_key(check, "openAI", {"endpoint": "https://proxy.example.com/v1", "apiKey": ""})
+        assert key == "not-needed"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("check", list(CHECKS))
+    @pytest.mark.parametrize("endpoint", ["", "https://api.openai.com/v1"])
+    async def test_openai_itself_still_uses_the_server_key(self, check, endpoint, monkeypatch) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-server-canary")
+        key = await self._sent_key(check, "openAI", {"endpoint": endpoint, "apiKey": ""})
+        assert key is None  # the SDK reads OPENAI_API_KEY itself
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("check", list(CHECKS))
+    @pytest.mark.parametrize("endpoint", [
+        "https://us.api.openai.com/v1", "https://eu.api.openai.com/v1", "https://api.openai.com./v1",
+    ])
+    async def test_openai_regional_hosts_still_use_the_server_key(self, check, endpoint, monkeypatch) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-server-canary")
+        key = await self._sent_key(check, "openAI", {"endpoint": endpoint, "apiKey": ""})
+        assert key is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("check", list(CHECKS))
+    @pytest.mark.parametrize("endpoint", [
+        "https://api.openai.com.evil.example/v1", "https://not-api.openai.com/v1",
+    ])
+    async def test_openai_lookalike_hosts_get_the_placeholder(self, check, endpoint, monkeypatch) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-server-canary")
+        key = await self._sent_key(check, "openAI", {"endpoint": endpoint, "apiKey": ""})
+        assert key == "not-needed"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("check", list(CHECKS))
+    async def test_a_saved_key_is_sent(self, check, monkeypatch) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-server-canary")
+        key = await self._sent_key(check, "openAICompatible", {"endpoint": "https://models.example.com/v1", "apiKey": "sk-saved"})
+        assert key == "sk-saved"

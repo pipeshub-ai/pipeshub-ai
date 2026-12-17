@@ -1,57 +1,53 @@
 """Tests for the Notion connector and block parser."""
 
 import asyncio
-
-import httpx
-from typing import Any, AsyncGenerator, Dict
+from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
-from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, ProgressStatus
+from app.config.constants.arangodb import (
+    Connectors,
+    MimeTypes,
+    OriginTypes,
+    ProgressStatus,
+)
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import IndexingFilterKey
 from app.connectors.sources.notion.block_parser import NotionBlockParser
-from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.sources.notion.connector import (
     NotionConnector,
     UnconvertibleImageError,
     _DatabaseGone,
 )
-from app.sources.client.notion.notion import NotionRESTClientViaOAuth
 from app.models.blocks import (
     Block,
+    BlockComment,
     BlockGroup,
     BlockSubType,
     BlockType,
-    DataFormat,
-)
-from app.models.entities import FileRecord, RecordType, WebpageRecord
-from collections import defaultdict
-from unittest.mock import PropertyMock
-import aiohttp
-from fastapi import HTTPException
-from app.models.blocks import (
-    BlockComment,
-    BlockContainerIndex,
-    BlockGroupChildren,
     ChildRecord,
     ChildType,
     CommentAttachment,
+    DataFormat,
     GroupSubType,
-    GroupType,
     TableRowMetadata,
 )
 from app.models.entities import (
-    AppUser,
-    Record,
-    RecordGroup,
+    FileRecord,
     RecordGroupType,
+    RecordType,
+    WebpageRecord,
 )
-
+from app.sources.client.notion.notion import NotionRESTClientViaOAuth
+from app.utils.public_http import PublicFetchResponse
+from tests.support.data_store import runs_in_its_transaction
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _make_connector():
     """Build a NotionConnector with all dependencies mocked."""
@@ -60,13 +56,15 @@ def _make_connector():
     data_entities_processor.org_id = "org-1"
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
+    data_entities_processor.on_record_content_update = AsyncMock()
     data_entities_processor.on_new_record_groups = AsyncMock()
     data_entities_processor.reindex_existing_records = AsyncMock()
     data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=None)
     data_entities_processor.get_user_by_source_id = AsyncMock(return_value=None)
     data_entities_processor.get_records_by_record_type = AsyncMock(return_value=[])
-    data_store_provider = MagicMock()
+    runs_in_its_transaction(data_entities_processor.data_store_provider)
+    data_store_provider = runs_in_its_transaction(MagicMock())
     config_service = AsyncMock()
     connector_id = "notion-conn-1"
     connector = NotionConnector(
@@ -114,6 +112,12 @@ def _make_api_response(success=True, data=None, error=None, status=None):
 # ===================================================================
 # NotionBlockParser - Rich Text Extraction
 # ===================================================================
+
+
+async def _fake_file_stream(*_args, **_kwargs):
+    """Stands in for utils.streaming.stream_content: Notion-hosted file bytes."""
+    yield b"part-a"
+    yield b"part-b"
 
 class TestNotionBlockParserRichText:
     def test_extract_plain_text_empty(self):
@@ -924,6 +928,92 @@ class TestNotionConnectorCleanup:
         )
 
 
+class TestNotionReindexKnowsTheBots:
+    @pytest.mark.asyncio
+    async def test_a_reindex_before_any_user_sync_loads_the_bots_before_it_reads_pages(self) -> None:
+        """A fresh connector that reindexes first must still mark a page's untyped bot author as a bot."""
+        connector = _make_connector()
+        connector.workspace_id = "ws-1"
+        bots = _make_api_response(success=True, data={
+            "results": [{"id": "person-1", "type": "person"}, {"id": "bot-1", "type": "bot"}],
+            "has_more": False, "next_cursor": None,
+        })
+        mock_ds = MagicMock()
+        mock_ds.list_users = AsyncMock(return_value=bots)
+        connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+        seen: list[set] = []
+
+        async def fetch(_record: object) -> None:
+            seen.append(set(connector._bot_user_ids))  # what the page's authorship would be judged by
+
+        connector._check_and_fetch_updated_record = AsyncMock(side_effect=fetch)
+        record = MagicMock()
+        record.id = "rec-1"
+        record.external_record_id = "page-1"
+        record.record_type = RecordType.FILE
+
+        await connector.reindex_records([record])
+
+        assert seen == [{"bot-1"}]
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_after_the_user_sync_does_not_list_users_again(self) -> None:
+        connector = _make_connector()
+        connector.workspace_id = "ws-1"
+        connector._bot_user_ids = {"bot-1"}
+        connector._bot_ids_complete = True
+        mock_ds = MagicMock()
+        mock_ds.list_users = AsyncMock()
+        connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+        connector._check_and_fetch_updated_record = AsyncMock(return_value=None)
+
+        await connector.reindex_records([MagicMock(id="rec-1", external_record_id="page-1", record_type=RecordType.FILE)])
+
+        mock_ds.list_users.assert_not_awaited()
+
+
+class TestNotionAnIncompleteBotListLinksNoUnresolvedUser:
+    @pytest.mark.asyncio
+    async def test_a_failed_second_page_leaves_the_list_incomplete_and_its_bot_unlinked(self) -> None:
+        from app.connectors.sources.notion.connector import notion_person
+
+        connector = _make_connector()
+        first = _make_api_response(success=True, data={
+            "results": [{"id": "bot-1", "type": "bot"}], "has_more": True, "next_cursor": "c2",
+        })
+        failed = _make_api_response(success=False, error="rate limited")
+        mock_ds = MagicMock()
+        mock_ds.list_users = AsyncMock(side_effect=[first, failed])
+        connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+
+        await connector._load_bot_user_ids()
+
+        assert connector._bot_user_ids == {"bot-1"} and connector._bot_ids_complete is False
+        # "bot-2" was on the page that failed: untyped, it is left out rather than linked as a person.
+        assert notion_person({"object": "user", "id": "bot-2"}, connector._bot_user_ids,
+                             bots_known=connector._bot_ids_complete) is None
+        assert notion_person({"object": "user", "id": "bot-1"}, connector._bot_user_ids,
+                             bots_known=connector._bot_ids_complete).is_service_account is True
+
+    @pytest.mark.asyncio
+    async def test_the_next_reindex_tries_the_list_again(self) -> None:
+        connector = _make_connector()
+        connector.workspace_id = "ws-1"
+        connector._bot_user_ids = {"bot-1"}  # a partial list from a failed load
+        done = _make_api_response(success=True, data={
+            "results": [{"id": "bot-1", "type": "bot"}, {"id": "bot-2", "type": "bot"}],
+            "has_more": False, "next_cursor": None,
+        })
+        mock_ds = MagicMock()
+        mock_ds.list_users = AsyncMock(return_value=done)
+        connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+        connector._check_and_fetch_updated_record = AsyncMock(return_value=None)
+
+        await connector.reindex_records([MagicMock(id="rec-1", external_record_id="page-1", record_type=RecordType.FILE)])
+
+        assert connector._bot_user_ids == {"bot-1", "bot-2"} and connector._bot_ids_complete is True
+
+
 class TestNotionSyncUsersWorkspace:
     @pytest.mark.asyncio
     async def test_sync_users_person_and_bot(self):
@@ -964,6 +1054,8 @@ class TestNotionSyncUsersWorkspace:
         # Verify workspace was extracted from bot user
         assert connector.workspace_id == "ws-1"
         assert connector.workspace_name == "My Workspace"
+        assert connector._bot_user_ids == {"bot-1"}  # so a page's untyped partial bot user is no person
+        assert connector._bot_ids_complete is True
         connector._create_workspace_record_group.assert_awaited_once()
         connector.data_entities_processor.on_new_app_users.assert_awaited()
         connector._add_users_to_workspace_permissions.assert_awaited_once_with(
@@ -1204,8 +1296,8 @@ class TestNotionFetchComments:
         mock_ds.retrieve_comments = AsyncMock(return_value=response)
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        result = await connector._fetch_comments_for_block("block-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await connector._fetch_comments_for_block("block-1")
 
     @pytest.mark.asyncio
     async def test_fetch_comments_for_blocks_combines(self):
@@ -1456,9 +1548,8 @@ class TestNotionFetchPageAttachmentsAndComments:
             side_effect=Exception("API error")
         )
 
-        file_records, comments_by_block = await connector._fetch_page_attachments_and_comments("page-1")
-        assert file_records == []
-        assert comments_by_block == {}
+        with pytest.raises(Exception, match="API error"):
+            await connector._fetch_page_attachments_and_comments("page-1")
 
 
 # ===========================================================================
@@ -1647,6 +1738,89 @@ class TestNotionSyncObjectsByType:
 
         await connector._sync_objects_by_type("page")
         assert connector.data_entities_processor.on_new_records.await_count == 2
+
+    _INVALID_CURSOR_ERROR = (
+        'HTTP 400: {"object":"error","status":400,"code":"validation_error",'
+        '"message":"The start_cursor provided is invalid: c2"}'
+    )
+
+    def _connector_with_search(self, responses: list[MagicMock]) -> tuple[NotionConnector, MagicMock]:
+        connector = _make_connector()
+        connector.indexing_filters = MagicMock()
+        connector.indexing_filters.is_enabled.return_value = True
+        connector.pages_sync_point = MagicMock()
+        connector.pages_sync_point.read_sync_point = AsyncMock(return_value=None)
+        connector.pages_sync_point.update_sync_point = AsyncMock()
+        ds_mock = MagicMock()
+        ds_mock.search = AsyncMock(side_effect=responses)
+        connector._get_fresh_datasource = AsyncMock(return_value=ds_mock)
+        connector._transform_to_webpage_record = AsyncMock(return_value=MagicMock())
+        connector._fetch_page_attachments_and_comments = AsyncMock(return_value=([], {}))
+        return connector, ds_mock
+
+    @pytest.mark.asyncio
+    async def test_invalid_cursor_restarts_search_and_skips_processed(self) -> None:
+        p1 = {"id": "p1", "last_edited_time": "2024-06-01T10:00:00Z"}
+        p2 = {"id": "p2", "last_edited_time": "2024-06-01T09:00:00Z"}
+        connector, ds_mock = self._connector_with_search([
+            _make_api_response(data={"results": [p1], "has_more": True, "next_cursor": "c2"}),
+            _make_api_response(success=False, error=self._INVALID_CURSOR_ERROR, status=400),
+            _make_api_response(data={"results": [p1, p2], "has_more": False}),
+        ])
+
+        await connector._sync_objects_by_type("page")
+
+        assert "start_cursor" not in ds_mock.search.await_args_list[2].kwargs["request_body"]
+        synced = [c.args[0]["id"] for c in connector._transform_to_webpage_record.await_args_list]
+        assert synced == ["p1", "p2"]
+        connector.logger.warning.assert_called()
+        connector.pages_sync_point.update_sync_point.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_invalid_cursor_restart_retries_object_that_was_not_saved(self) -> None:
+        p1 = {"id": "p1", "last_edited_time": "2024-06-01T10:00:00Z"}
+        p2 = {"id": "p2", "last_edited_time": "2024-06-01T09:00:00Z"}
+        connector, _ = self._connector_with_search([
+            _make_api_response(data={"results": [p1], "has_more": True, "next_cursor": "c2"}),
+            _make_api_response(success=False, error=self._INVALID_CURSOR_ERROR, status=400),
+            _make_api_response(data={"results": [p1, p2], "has_more": False}),
+        ])
+        rec1, rec2 = MagicMock(), MagicMock()
+        connector._transform_to_webpage_record = AsyncMock(side_effect=[None, rec1, rec2])
+
+        await connector._sync_objects_by_type("page")
+
+        synced = [c.args[0]["id"] for c in connector._transform_to_webpage_record.await_args_list]
+        assert synced == ["p1", "p1", "p2"]
+        connector.data_entities_processor.on_new_records.assert_awaited_once_with([(rec1, []), (rec2, [])])
+
+    @pytest.mark.asyncio
+    async def test_invalid_cursor_restarts_are_capped(self) -> None:
+        page = _make_api_response(
+            data={"results": [{"id": "p1", "last_edited_time": "t"}], "has_more": True, "next_cursor": "c2"}
+        )
+        bad = _make_api_response(success=False, error=self._INVALID_CURSOR_ERROR, status=400)
+        connector, ds_mock = self._connector_with_search([page, bad] * 4)
+
+        with pytest.raises(Exception, match="start_cursor provided is invalid"):
+            await connector._sync_objects_by_type("page")
+        assert ds_mock.search.await_count == 8
+        connector.pages_sync_point.update_sync_point.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_other_400_does_not_restart_search(self) -> None:
+        connector, ds_mock = self._connector_with_search([
+            _make_api_response(
+                data={"results": [{"id": "p1", "last_edited_time": "t"}], "has_more": True, "next_cursor": "c2"}
+            ),
+            _make_api_response(
+                success=False, error='HTTP 400: {"code":"validation_error","message":"bad filter"}', status=400
+            ),
+        ])
+
+        with pytest.raises(Exception, match="bad filter"):
+            await connector._sync_objects_by_type("page")
+        assert ds_mock.search.await_count == 2
 
     @pytest.mark.asyncio
     async def test_sync_data_sources(self):
@@ -2230,8 +2404,8 @@ class TestNotionFetchCommentsForBlock:
             )
         )
 
-        comments = await connector._fetch_comments_for_block("block-1")
-        assert comments == []
+        with pytest.raises(HTTPException):
+            await connector._fetch_comments_for_block("block-1")
 
     @pytest.mark.asyncio
     async def test_whitespace_block_id_returns_empty(self):
@@ -2270,8 +2444,8 @@ class TestNotionFetchCommentsForBlocks:
             ]
         )
 
-        result = await connector._fetch_comments_for_blocks("page-1", ["block-1"])
-        assert len(result) == 1
+        with pytest.raises(Exception, match="timeout"):
+            await connector._fetch_comments_for_blocks("page-1", ["block-1"])
 
     @pytest.mark.asyncio
     async def test_empty_blocks_list(self):
@@ -2343,13 +2517,15 @@ def _make_connector_fullcov():
     dep.org_id = "org-1"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_records = AsyncMock()
+    dep.on_record_content_update = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.get_record_group_by_external_id = AsyncMock(return_value=None)
     dep.get_user_by_source_id = AsyncMock(return_value=None)
     dep.get_records_by_record_type = AsyncMock(return_value=[])
-    dsp = MagicMock()
+    runs_in_its_transaction(dep.data_store_provider)
+    dsp = runs_in_its_transaction(MagicMock())
     mock_tx = MagicMock()
     mock_tx.get_record_group_by_external_id = AsyncMock(return_value=None)
     tx_cm = AsyncMock()
@@ -2601,7 +2777,7 @@ class TestGetCommentAttachmentUrl:
         conn = _make_connector_fullcov()
         record = _make_file_record(external_record_id="ca_commentid123", signed_url="https://old.url")
         result = await conn._get_comment_attachment_url(record)
-        assert result == "https://old.url"
+        assert result is None  # the stored URL expired; never served
 
     @pytest.mark.asyncio
     async def test_api_failure_returns_signed_url(self):
@@ -2628,7 +2804,7 @@ class TestGetCommentAttachmentUrl:
             signed_url="https://fallback.url",
         )
         result = await conn._get_comment_attachment_url(record)
-        assert result == "https://fallback.url"
+        assert result is None  # the stored URL expired; never served
 
     @pytest.mark.asyncio
     async def test_matching_attachment_returns_url(self):
@@ -2663,7 +2839,7 @@ class TestGetCommentAttachmentUrl:
             signed_url="https://fallback.url",
         )
         result = await conn._get_comment_attachment_url(record)
-        assert result == "https://fallback.url"
+        assert result is None  # the stored URL expired; never served
 
     @pytest.mark.asyncio
     async def test_attachment_without_file_key_skipped(self):
@@ -2678,7 +2854,7 @@ class TestGetCommentAttachmentUrl:
             signed_url="https://fallback.url",
         )
         result = await conn._get_comment_attachment_url(record)
-        assert result == "https://fallback.url"
+        assert result is None  # the stored URL expired; never served
 
     @pytest.mark.asyncio
     async def test_attachment_url_without_slash_uses_name_fallback(self):
@@ -2780,7 +2956,7 @@ class TestStreamRecord:
     async def test_file_record_no_signed_url_raises_404(self):
         conn = _make_connector_fullcov()
         conn.data_source = MagicMock()
-        conn.get_signed_url = AsyncMock(return_value=None)
+        conn._get_file_source = AsyncMock(return_value=(None, True))
         record = _make_file_record()
         with pytest.raises(HTTPException) as exc_info:
             await conn.stream_record(record)
@@ -2790,18 +2966,20 @@ class TestStreamRecord:
     async def test_file_record_returns_streaming_response(self):
         conn = _make_connector_fullcov()
         conn.data_source = MagicMock()
-        conn.get_signed_url = AsyncMock(return_value="https://signed.url/file.pdf")
+        conn._get_file_source = AsyncMock(return_value=("https://signed.url/file.pdf", True))
         record = _make_file_record(mime_type="application/pdf")
-        response = await conn.stream_record(record)
+        with patch("app.connectors.sources.notion.connector.stream_content", _fake_file_stream):
+            response = await conn.stream_record(record)
         assert response.media_type == "application/pdf"
 
     @pytest.mark.asyncio
     async def test_file_record_no_mimetype_defaults(self):
         conn = _make_connector_fullcov()
         conn.data_source = MagicMock()
-        conn.get_signed_url = AsyncMock(return_value="https://signed.url/file")
+        conn._get_file_source = AsyncMock(return_value=("https://signed.url/file", True))
         record = _make_file_record(mime_type="")
-        response = await conn.stream_record(record)
+        with patch("app.connectors.sources.notion.connector.stream_content", _fake_file_stream):
+            response = await conn.stream_record(record)
         assert response.media_type == "application/octet-stream"
 
     @pytest.mark.asyncio
@@ -2827,7 +3005,7 @@ class TestStreamRecord:
         mock_container.model_dump_json.return_value = '{"blocks":[],"block_groups":[]}'
         mock_container.blocks = []
 
-        conn._fetch_page_attachments_and_comments = AsyncMock(return_value=([], {}))
+        conn._attach_stream_comments = AsyncMock()
         conn._fetch_page_as_blocks = AsyncMock(return_value=mock_container)
         conn._resolve_child_reference_blocks = AsyncMock()
 
@@ -2843,13 +3021,14 @@ class TestStreamRecord:
         mock_container.model_dump_json.return_value = '{"blocks":[]}'
         mock_container.blocks = []
 
-        conn._fetch_page_attachments_and_comments = AsyncMock(side_effect=Exception("comments fail"))
+        conn._attach_stream_comments = AsyncMock(side_effect=Exception("comments fail"))
         conn._fetch_page_as_blocks = AsyncMock(return_value=mock_container)
         conn._resolve_child_reference_blocks = AsyncMock()
 
+        # A page whose comments cannot be read is not indexed without them: the stream fails.
         record = _make_webpage_record()
-        response = await conn.stream_record(record)
-        assert response is not None
+        with pytest.raises(HTTPException):
+            await conn.stream_record(record)
 
     @pytest.mark.asyncio
     async def test_unsupported_record_type_raises_400(self):
@@ -2904,16 +3083,40 @@ class TestReindexRecords:
         )
 
     @pytest.mark.asyncio
-    async def test_updated_record_goes_through_on_new_records(self):
+    async def test_updated_record_publishes_a_content_update(self):
         conn = _make_connector_fullcov()
         record = _make_webpage_record(external_revision_id="old")
         updated = _make_webpage_record(external_revision_id="new")
         conn._check_and_fetch_updated_record = AsyncMock(return_value=(updated, []))
         await conn.reindex_records([record])
-        conn.data_entities_processor.on_new_records.assert_awaited_once_with(
-            [(updated, [])]
-        )
+        conn.data_entities_processor.on_record_content_update.assert_awaited_once_with(updated)
+        conn.data_entities_processor.on_new_records.assert_not_awaited()
         conn.data_entities_processor.reindex_existing_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_changed_page_publishes_a_content_update(self) -> None:
+        conn = _make_connector_fullcov()
+        stored = _make_webpage_record(external_revision_id="old", version=2)
+        incoming = _make_webpage_record(external_revision_id="new", version=0)
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stored)
+
+        await conn._save_content_records([(incoming, [])])
+
+        conn.data_entities_processor.on_record_content_update.assert_awaited_once_with(incoming)
+        conn.data_entities_processor.on_new_records.assert_not_awaited()
+        assert incoming.version == 3
+
+    @pytest.mark.asyncio
+    async def test_an_unchanged_page_stays_an_upsert(self) -> None:
+        conn = _make_connector_fullcov()
+        stored = _make_webpage_record(external_revision_id="same", version=2)
+        incoming = _make_webpage_record(external_revision_id="same", version=0)
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stored)
+
+        await conn._save_content_records([(incoming, [])])
+
+        conn.data_entities_processor.on_new_records.assert_awaited_once_with([(incoming, [])])
+        conn.data_entities_processor.on_record_content_update.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_exception_is_raised(self):
@@ -3185,8 +3388,8 @@ class TestAddUsersToWorkspacePermissions:
         conn.data_entities_processor.on_new_record_groups.assert_awaited_once()
         args = conn.data_entities_processor.on_new_record_groups.call_args[0][0]
         rg, perms = args[0]
-        assert len(perms) == 1
-        assert perms[0].email == "alice@ex.com"
+        assert perms == []
+        assert rg.inherit_permissions is True
 
     @pytest.mark.asyncio
     async def test_uses_existing_record_group(self):
@@ -3646,6 +3849,27 @@ class TestProcessBlocksRecursive:
         await conn._process_blocks_recursive("page-1", parser, blocks, groups, None)
         assert conn._fetch_block_children_recursive.await_count == 2
 
+    @pytest.mark.asyncio
+    async def test_child_page_and_database_render_reference_without_recursing(self) -> None:
+        conn = _make_connector_fullcov()
+        conn._fetch_block_children_recursive = AsyncMock(return_value=[
+            {"id": "cp1", "type": "child_page", "has_children": True, "child_page": {"title": "Sub"}},
+            {"id": "cd1", "type": "child_database", "has_children": True, "child_database": {"title": "DB"}},
+        ])
+
+        blocks, groups = [], []
+        result = await conn._process_blocks_recursive(
+            "page-1", NotionBlockParser(conn.logger), blocks, groups, None, parent_page_id="page-1"
+        )
+
+        conn._fetch_block_children_recursive.assert_awaited_once_with("page-1")
+        assert groups == []
+        assert [(b.source_type, b.sub_type, b.parent_index) for b in blocks] == [
+            ("child_page", BlockSubType.CHILD_RECORD, None),
+            ("child_database", BlockSubType.CHILD_RECORD, None),
+        ]
+        assert [r.block_index for r in result] == [0, 1]
+
 
 # ===================================================================
 # _convert_image_blocks_to_base64
@@ -3671,21 +3895,10 @@ class TestConvertImageBlocksToBase64Conversion:
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.notion.connector.ImageParser")
-    @patch("app.connectors.sources.notion.connector.aiohttp.ClientSession")
-    async def test_image_conversion_success(self, mock_session_cls, mock_parser_cls):
+    async def test_image_conversion_success(self, mock_parser_cls):
         conn = _make_connector_fullcov()
-        mock_response = MagicMock()
-        mock_response.raise_for_status = MagicMock()
-        mock_response.headers = {"content-type": "image/png"}
-        mock_response.read = AsyncMock(return_value=b"\x89PNG\r\n\x1a\n")
-        mock_response.__aenter__ = AsyncMock(return_value=mock_response)
-        mock_response.__aexit__ = AsyncMock(return_value=None)
-
-        mock_session = MagicMock()
-        mock_session.get = MagicMock(return_value=mock_response)
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session_cls.return_value = mock_session
+        conn._fetch_image = AsyncMock(return_value=PublicFetchResponse(
+            url="u", status_code=200, headers={"content-type": "image/png"}, content=b"\x89PNG\r\n\x1a\n"))
 
         blocks = [
             Block(
@@ -3704,25 +3917,14 @@ class TestConvertImageBlocksToBase64Conversion:
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.notion.connector.ImageParser")
-    @patch("app.connectors.sources.notion.connector.aiohttp.ClientSession")
-    async def test_image_svg_conversion(self, mock_session_cls, mock_parser_cls):
+    async def test_image_svg_conversion(self, mock_parser_cls):
         conn = _make_connector_fullcov()
         mock_parser_instance = MagicMock()
-        mock_parser_instance.svg_base64_to_png_base64.return_value = "cG5nZGF0YQ=="
+        mock_parser_instance.svg_base64_to_png_base64_async = AsyncMock(return_value="cG5nZGF0YQ==")
         mock_parser_cls.return_value = mock_parser_instance
 
-        mock_response = MagicMock()
-        mock_response.raise_for_status = MagicMock()
-        mock_response.headers = {"content-type": "image/svg+xml"}
-        mock_response.read = AsyncMock(return_value=b"<svg></svg>")
-        mock_response.__aenter__ = AsyncMock(return_value=mock_response)
-        mock_response.__aexit__ = AsyncMock(return_value=None)
-
-        mock_session = MagicMock()
-        mock_session.get = MagicMock(return_value=mock_response)
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session_cls.return_value = mock_session
+        conn._fetch_image = AsyncMock(return_value=PublicFetchResponse(
+            url="u", status_code=200, headers={"content-type": "image/svg+xml"}, content=b"<svg></svg>"))
 
         blocks = [
             Block(
@@ -3735,20 +3937,10 @@ class TestConvertImageBlocksToBase64Conversion:
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.notion.connector.ImageParser")
-    @patch("app.connectors.sources.notion.connector.aiohttp.ClientSession")
-    async def test_image_fetch_error_raises(self, mock_session_cls, mock_parser_cls):
+    async def test_image_fetch_error_raises(self, mock_parser_cls):
         conn = _make_connector_fullcov()
 
-        mock_response = MagicMock()
-        mock_response.raise_for_status = MagicMock(side_effect=Exception("404"))
-        mock_response.__aenter__ = AsyncMock(return_value=mock_response)
-        mock_response.__aexit__ = AsyncMock(return_value=None)
-
-        mock_session = MagicMock()
-        mock_session.get = MagicMock(return_value=mock_response)
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session_cls.return_value = mock_session
+        conn._fetch_image = AsyncMock(side_effect=Exception("404"))
 
         blocks = [
             Block(
@@ -3761,22 +3953,11 @@ class TestConvertImageBlocksToBase64Conversion:
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.notion.connector.ImageParser")
-    @patch("app.connectors.sources.notion.connector.aiohttp.ClientSession")
-    async def test_image_empty_content_raises(self, mock_session_cls, mock_parser_cls):
+    async def test_image_empty_content_raises(self, mock_parser_cls):
         conn = _make_connector_fullcov()
 
-        mock_response = MagicMock()
-        mock_response.raise_for_status = MagicMock()
-        mock_response.headers = {"content-type": "image/png"}
-        mock_response.read = AsyncMock(return_value=b"")
-        mock_response.__aenter__ = AsyncMock(return_value=mock_response)
-        mock_response.__aexit__ = AsyncMock(return_value=None)
-
-        mock_session = MagicMock()
-        mock_session.get = MagicMock(return_value=mock_response)
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session_cls.return_value = mock_session
+        conn._fetch_image = AsyncMock(return_value=PublicFetchResponse(
+            url="u", status_code=200, headers={"content-type": "image/png"}, content=b""))
 
         blocks = [
             Block(
@@ -3789,21 +3970,10 @@ class TestConvertImageBlocksToBase64Conversion:
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.notion.connector.ImageParser")
-    @patch("app.connectors.sources.notion.connector.aiohttp.ClientSession")
-    async def test_image_no_extension_fallback(self, mock_session_cls, mock_parser_cls):
+    async def test_image_no_extension_fallback(self, mock_parser_cls):
         conn = _make_connector_fullcov()
-        mock_response = MagicMock()
-        mock_response.raise_for_status = MagicMock()
-        mock_response.headers = {"content-type": "image/jpeg"}
-        mock_response.read = AsyncMock(return_value=b"\xff\xd8\xff")
-        mock_response.__aenter__ = AsyncMock(return_value=mock_response)
-        mock_response.__aexit__ = AsyncMock(return_value=None)
-
-        mock_session = MagicMock()
-        mock_session.get = MagicMock(return_value=mock_response)
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session_cls.return_value = mock_session
+        conn._fetch_image = AsyncMock(return_value=PublicFetchResponse(
+            url="u", status_code=200, headers={"content-type": "image/jpeg"}, content=b"\xff\xd8\xff"))
 
         blocks = [
             Block(
@@ -3817,21 +3987,10 @@ class TestConvertImageBlocksToBase64Conversion:
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.notion.connector.ImageParser")
-    @patch("app.connectors.sources.notion.connector.aiohttp.ClientSession")
-    async def test_non_image_content_type_raises(self, mock_session_cls, mock_parser_cls):
+    async def test_non_image_content_type_is_demoted(self, mock_parser_cls):
         conn = _make_connector_fullcov()
-        mock_response = MagicMock()
-        mock_response.raise_for_status = MagicMock()
-        mock_response.headers = {"content-type": "text/html"}
-        mock_response.read = AsyncMock(return_value=b"<html></html>")
-        mock_response.__aenter__ = AsyncMock(return_value=mock_response)
-        mock_response.__aexit__ = AsyncMock(return_value=None)
-
-        mock_session = MagicMock()
-        mock_session.get = MagicMock(return_value=mock_response)
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session_cls.return_value = mock_session
+        conn._fetch_image = AsyncMock(return_value=PublicFetchResponse(
+            url="u", status_code=200, headers={"content-type": "text/html"}, content=b"<html></html>"))
 
         blocks = [
             Block(
@@ -3839,8 +3998,8 @@ class TestConvertImageBlocksToBase64Conversion:
                 data="old", public_data_link="https://notion.so/notimage.html",
             ),
         ]
-        with pytest.raises(Exception):
-            await conn._convert_image_blocks_to_base64(blocks)
+        await conn._convert_image_blocks_to_base64(blocks)  # a 200 HTML page is not retried: the image becomes text
+        assert blocks[0].format != DataFormat.BASE64
 
 
 # ===================================================================
@@ -4017,64 +4176,44 @@ class TestResolveChildReferenceBlocks:
 # ===================================================================
 
 class TestResolveTableRowChildren:
-    @pytest.mark.asyncio
-    async def test_no_table_row_blocks(self):
-        conn = _make_connector_fullcov()
-        blocks = [Block(id="b1", index=0, type=BlockType.TEXT, format=DataFormat.MARKDOWN, data="x")]
-        await conn._resolve_table_row_children(blocks)
+    """A row's sub-pages come from the graph (they sync as records with the row as parent), not from
+    one Notion call per row."""
 
-    @pytest.mark.asyncio
-    async def test_table_rows_without_source_id(self):
-        conn = _make_connector_fullcov()
-        blocks = [Block(id="b1", index=0, type=BlockType.TABLE_ROW, format=DataFormat.MARKDOWN, data="x")]
-        await conn._resolve_table_row_children(blocks)
+    @staticmethod
+    def _row(source_id: str = "row-1") -> Block:
+        return Block(id="b1", index=0, type=BlockType.TABLE_ROW, format=DataFormat.MARKDOWN, data="x",
+                     source_id=source_id)
 
     @pytest.mark.asyncio
     async def test_resolves_child_pages(self):
         conn = _make_connector_fullcov()
-        ds = MagicMock()
-        ds.retrieve_block_children = AsyncMock(return_value=_api_resp(True, {
-            "results": [
-                {"type": "child_page", "id": "child-1", "child_page": {"title": "Row Page"}},
-            ],
-            "has_more": False,
-        }))
-        conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        child_rec = ChildRecord(child_type=ChildType.RECORD, child_id="db-child-1", child_name="Row Page")
-        conn._batch_get_or_create_child_records = AsyncMock(return_value={"child-1": child_rec})
-
-        blocks = [
-            Block(id="b1", index=0, type=BlockType.TABLE_ROW, format=DataFormat.MARKDOWN, data="x", source_id="row-1"),
-        ]
+        child = _make_webpage_record(external_record_id="child-1", record_name="Row Page")
+        conn.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[child])
+        conn._get_fresh_datasource = AsyncMock(side_effect=AssertionError("no Notion call per row"))
+        blocks = [self._row()]
         await conn._resolve_table_row_children(blocks)
-        assert blocks[0].table_row_metadata is not None
-        assert blocks[0].table_row_metadata.children_records[0].child_id == "db-child-1"
+        assert blocks[0].table_row_metadata.children_records[0].child_id == child.id
+        conn.data_entities_processor.get_records_by_parent.assert_awaited_once_with(
+            conn.connector_id, "row-1", RecordType.WEBPAGE.value
+        )
 
     @pytest.mark.asyncio
     async def test_no_child_pages_found(self):
         conn = _make_connector_fullcov()
-        ds = MagicMock()
-        ds.retrieve_block_children = AsyncMock(return_value=_api_resp(True, {"results": [], "has_more": False}))
-        conn._get_fresh_datasource = AsyncMock(return_value=ds)
-
-        blocks = [
-            Block(id="b1", index=0, type=BlockType.TABLE_ROW, format=DataFormat.MARKDOWN, data="x", source_id="row-1"),
-        ]
+        conn.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
+        blocks = [self._row()]
         await conn._resolve_table_row_children(blocks)
         assert blocks[0].table_row_metadata is None
 
     @pytest.mark.asyncio
-    async def test_fetch_failure_returns_empty(self):
+    async def test_placeholder_children_are_not_linked(self):
         conn = _make_connector_fullcov()
-        ds = MagicMock()
-        ds.retrieve_block_children = AsyncMock(return_value=_api_resp(False))
-        conn._get_fresh_datasource = AsyncMock(return_value=ds)
-
-        blocks = [
-            Block(id="b1", index=0, type=BlockType.TABLE_ROW, format=DataFormat.MARKDOWN, data="x", source_id="row-1"),
-        ]
+        stub = _make_webpage_record(external_record_id="child-1")
+        stub.is_placeholder = True
+        conn.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[stub])
+        blocks = [self._row()]
         await conn._resolve_table_row_children(blocks)
-
+        assert blocks[0].table_row_metadata is None
 
 # ===================================================================
 # _fetch_block_children_recursive
@@ -4174,8 +4313,8 @@ class TestFetchCommentsForBlock:
         resp.data.json.return_value = {"object": "error", "message": "unauthorized"}
         ds.retrieve_comments = AsyncMock(return_value=resp)
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await conn._fetch_comments_for_block("block-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await conn._fetch_comments_for_block("block-1")
 
     @pytest.mark.asyncio
     async def test_error_object_in_response(self):
@@ -4208,8 +4347,8 @@ class TestFetchCommentsForBlock:
         ds = MagicMock()
         ds.retrieve_comments = AsyncMock(side_effect=Exception("network"))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await conn._fetch_comments_for_block("block-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await conn._fetch_comments_for_block("block-1")
 
     @pytest.mark.asyncio
     async def test_non_dict_data_returns_empty(self):
@@ -4231,8 +4370,8 @@ class TestFetchCommentsForBlock:
         resp.data.json.side_effect = Exception("parse error")
         ds.retrieve_comments = AsyncMock(return_value=resp)
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await conn._fetch_comments_for_block("block-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await conn._fetch_comments_for_block("block-1")
 
 
 # ===================================================================
@@ -4257,15 +4396,16 @@ class TestFetchCommentsForBlocks:
             [],
             Exception("block error"),
         ])
-        result = await conn._fetch_comments_for_blocks("page-1", ["block-1"])
-        assert len(result) == 0
+        # A block whose comments cannot be read fails the page, not just that block.
+        with pytest.raises(Exception, match="block error"):
+            await conn._fetch_comments_for_blocks("page-1", ["block-1"])
 
     @pytest.mark.asyncio
     async def test_overall_exception_returns_partial(self):
         conn = _make_connector_fullcov()
         conn._fetch_comments_for_block = AsyncMock(side_effect=Exception("total failure"))
-        result = await conn._fetch_comments_for_blocks("page-1", [])
-        assert result == []
+        with pytest.raises(Exception, match="total failure"):
+            await conn._fetch_comments_for_blocks("page-1", [])
 
 
 # ===================================================================
@@ -4562,7 +4702,7 @@ class TestExtractCommentAttachmentFileRecordsBasic:
         assert len(result) == 1
 
     @pytest.mark.asyncio
-    async def test_skips_duplicate_filenames(self):
+    async def test_same_named_files_stay_distinct(self):
         conn = _make_connector_fullcov()
         fr = _make_file_record()
         conn._transform_to_comment_file_record = AsyncMock(return_value=fr)
@@ -4577,7 +4717,9 @@ class TestExtractCommentAttachmentFileRecordsBasic:
             ],
         }
         result = await conn._extract_comment_attachment_file_records(comments, "page-1")
-        assert len(result) == 1
+        assert len(result) == 2
+        ids = [c.kwargs["external_id"] for c in conn._transform_to_comment_file_record.call_args_list]
+        assert ids == ["ca_c1_same.pdf", "ca_c1_same.pdf~2"]  # two files of one name stay two records
 
     @pytest.mark.asyncio
     async def test_no_comment_id_skipped(self):
@@ -4639,9 +4781,8 @@ class TestFetchPageAttachmentsAndComments:
     async def test_exception_returns_empty(self):
         conn = _make_connector_fullcov()
         conn._fetch_attachment_blocks_and_block_ids_recursive = AsyncMock(side_effect=Exception("boom"))
-        files, comments = await conn._fetch_page_attachments_and_comments("page-1", "")
-        assert files == []
-        assert comments == {}
+        with pytest.raises(Exception, match="boom"):
+            await conn._fetch_page_attachments_and_comments("page-1", "")
 
 
 # ===================================================================
@@ -4841,8 +4982,8 @@ class TestResolveBlockParentRecursive:
         ds = MagicMock()
         ds.retrieve_block = AsyncMock(return_value=_api_resp(False))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        parent_id, parent_type = await conn._resolve_block_parent_recursive("block-1")
-        assert parent_id is None
+        with pytest.raises(_DatabaseUnavailable):
+            await conn._resolve_block_parent_recursive("block-1")
 
     @pytest.mark.asyncio
     async def test_workspace_parent(self):
@@ -4859,8 +5000,8 @@ class TestResolveBlockParentRecursive:
     async def test_exception_returns_none(self):
         conn = _make_connector_fullcov()
         conn._get_fresh_datasource = AsyncMock(side_effect=Exception("fail"))
-        parent_id, parent_type = await conn._resolve_block_parent_recursive("block-1")
-        assert parent_id is None
+        with pytest.raises(_DatabaseUnavailable):
+            await conn._resolve_block_parent_recursive("block-1")
 
     @pytest.mark.asyncio
     async def test_block_parent_with_no_next_block_id(self):
@@ -5198,7 +5339,9 @@ class TestCreateWorkspaceRecordGroup:
         conn.workspace_id = "ws-1"
         conn.workspace_name = None
         await conn._create_workspace_record_group()
-        conn.data_entities_processor.on_new_record_groups.assert_not_awaited()
+        conn.data_entities_processor.on_new_record_groups.assert_awaited_once()
+        group = conn.data_entities_processor.on_new_record_groups.await_args.args[0][0][0]
+        assert group.name == NotionConnector._DEFAULT_WORKSPACE_NAME
 
     @pytest.mark.asyncio
     async def test_creates_record_group(self):
@@ -5278,6 +5421,8 @@ class TestProcessCommentAttachments:
         fr = _make_file_record(record_name="doc.pdf")
         conn._transform_to_comment_file_record = AsyncMock(return_value=fr)
         conn._normalize_filename_for_id = MagicMock(return_value="doc.pdf")
+        # The attachment links to the record sync stored for it.
+        conn.get_record_by_external_id = AsyncMock(return_value=fr)
 
         comment = {"attachments": [{"file": {"url": "https://s3/doc.pdf"}}]}
         file_records, attachments = await conn._process_comment_attachments(comment, "c1", "p1", "url")
@@ -5292,7 +5437,7 @@ class TestProcessCommentAttachments:
         assert len(file_records) == 0
 
     @pytest.mark.asyncio
-    async def test_duplicate_filenames_skipped(self):
+    async def test_same_named_files_get_distinct_ids(self):
         conn = _make_connector_fullcov()
         fr = _make_file_record()
         conn._transform_to_comment_file_record = AsyncMock(return_value=fr)
@@ -5303,7 +5448,9 @@ class TestProcessCommentAttachments:
             {"file": {"url": "https://s3/b.pdf"}},
         ]}
         file_records, attachments = await conn._process_comment_attachments(comment, "c1", "p1", None)
-        assert len(file_records) == 1
+        assert len(file_records) == 2
+        ids = [c.kwargs["external_id"] for c in conn._transform_to_comment_file_record.call_args_list]
+        assert ids == ["ca_c1_same.pdf", "ca_c1_same.pdf~2"]  # two files of one name stay two records
 
     @pytest.mark.asyncio
     async def test_transform_error_continues(self):
@@ -5790,8 +5937,9 @@ class TestFetchAsBlocks:
         parser = MagicMock()
         parser.parse_data_source_to_blocks = AsyncMock(return_value=([], []))
 
-        result = await conn._fetch_data_source_as_blocks("ds-1", parser)
-        assert result is not None
+        # The rows read so far would index as the whole table: the stream fails instead.
+        with pytest.raises(HTTPException):
+            await conn._fetch_data_source_as_blocks("ds-1", parser)
 
     @pytest.mark.asyncio
     async def test_fetch_data_source_query_exception(self):
@@ -5804,8 +5952,8 @@ class TestFetchAsBlocks:
         parser = MagicMock()
         parser.parse_data_source_to_blocks = AsyncMock(return_value=([], []))
 
-        result = await conn._fetch_data_source_as_blocks("ds-1", parser)
-        assert result is not None
+        with pytest.raises(HTTPException):
+            await conn._fetch_data_source_as_blocks("ds-1", parser)
 
     @pytest.mark.asyncio
     async def test_fetch_data_source_pagination(self):
@@ -5913,48 +6061,15 @@ class TestCreatePageLevelCommentGroups:
         assert [b.data for b in blocks] == ["x"]
 
 
-class _FakeHttpxStreamContext:
-    def __init__(self, chunks):
-        self._chunks = chunks
-
-    async def __aenter__(self):
-        response = MagicMock()
-        response.raise_for_status = MagicMock()
-
-        async def _aiter() -> AsyncGenerator[bytes, None]:
-            for chunk in self._chunks:
-                yield chunk
-
-        response.aiter_bytes = _aiter
-        return response
-
-    async def __aexit__(self, *_args):
-        return None
-
-
-class _FakeHttpxClient:
-    def __init__(self, **_kwargs):
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_args):
-        return None
-
-    def stream(self, _method, _url, **_kwargs):
-        return _FakeHttpxStreamContext([b"part-a", b"part-b"])
-
-
 class TestStreamRecordFileChunks:
     @pytest.mark.asyncio
     async def test_file_stream_yields_bytes(self):
         conn = _make_connector_fullcov()
         conn.data_source = MagicMock()
-        conn.get_signed_url = AsyncMock(return_value="https://signed.example/file.pdf")
+        conn._get_file_source = AsyncMock(return_value=("https://signed.example/file.pdf", True))
         record = _make_file_record()
 
-        with patch.object(httpx, "AsyncClient", _FakeHttpxClient):
+        with patch("app.connectors.sources.notion.connector.stream_content", _fake_file_stream):
             response = await conn.stream_record(record)
             chunks = []
             async for chunk in response.body_iterator:
@@ -5988,7 +6103,7 @@ class TestGetBlockAndCommentUrls:
             signed_url="https://fallback.example/f.pdf",
         )
         url = await conn._get_comment_attachment_url(record)
-        assert url == "https://fallback.example/f.pdf"
+        assert url is None  # the stored URL expired; never served
 
 
 class TestResolveDatabaseToDataSourcesParents:
@@ -6211,12 +6326,14 @@ class TestSyncObjectsByTypeExtended:
         conn._transform_to_webpage_record = AsyncMock(return_value=_make_webpage_record(record_type=RecordType.DATASOURCE))
         conn.data_entities_processor.on_new_records = AsyncMock()
 
-        with pytest.raises(RuntimeError, match="parent fail"):
-            await conn._sync_objects_by_type("data_source")
-        conn.logger.error.assert_called()
+        # Skipped for this run, not fatal: the checkpoint holds at it so the next sync reads it again.
+        await conn._sync_objects_by_type("data_source")
         conn.data_entities_processor.on_new_records.assert_not_awaited()
         conn._transform_to_webpage_record.assert_not_awaited()
-        conn.pages_sync_point.update_sync_point.assert_not_awaited()
+        conn.pages_sync_point.update_sync_point.assert_awaited_once()
+        assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {
+            "last_sync_time": "2025-06-15T00:00:00.000Z"}
+        assert "ds-1" in conn._failed_pages and conn._sync_incomplete is True
 
     @pytest.mark.asyncio
     async def test_data_source_gone_database_parent_is_skipped(self):
@@ -6367,7 +6484,7 @@ class TestStreamRecordJsonGenerators:
         mock_container = MagicMock()
         mock_container.model_dump_json.return_value = payload
         mock_container.blocks = []
-        conn._fetch_page_attachments_and_comments = AsyncMock(return_value=([], {}))
+        conn._attach_stream_comments = AsyncMock()
         conn._fetch_page_as_blocks = AsyncMock(return_value=mock_container)
         conn._resolve_child_reference_blocks = AsyncMock()
 
@@ -6399,7 +6516,7 @@ class TestStreamRecordJsonGenerators:
 
 class TestExtractCommentAttachmentFileRecords:
     @pytest.mark.asyncio
-    async def test_duplicate_attachment_skipped(self):
+    async def test_same_named_attachments_are_both_kept(self):
         conn = _make_connector_fullcov()
         conn._normalize_filename_for_id = MagicMock(return_value="same.pdf")
         fr = _make_file_record(external_record_id="ca_c1_same.pdf")
@@ -6414,7 +6531,9 @@ class TestExtractCommentAttachmentFileRecords:
             }, "page-1")],
         }
         result = await conn._extract_comment_attachment_file_records(comments, "page-1", "")
-        assert len(result) == 1
+        assert len(result) == 2
+        ids = [c.kwargs["external_id"] for c in conn._transform_to_comment_file_record.call_args_list]
+        assert ids == ["ca_c1_same.pdf", "ca_c1_same.pdf~2"]  # two files of one name stay two records
 
     @pytest.mark.asyncio
     async def test_block_level_attachment_error_continues(self):
@@ -6436,74 +6555,23 @@ class TestConvertImageBlocksToBase64:
             data="caption", source_id="img-block-1",
             public_data_link="https://example.com/photo.jpg",
         )
-
-        class _FakeResponse:
-            def __init__(self):
-                self.status = 200
-                self.headers = MagicMock()
-                self.headers.get = MagicMock(return_value="image/jpeg")
-
-            def raise_for_status(self):
-                return None
-
-            async def read(self):
-                return b"\xff\xd8\xff"
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *_args):
-                pass
-
-        class _FakeGetContext:
-            async def __aenter__(self):
-                return _FakeResponse()
-
-            async def __aexit__(self, *_args):
-                pass
-
-        class _FakeSession:
-            def get(self, *_args, **_kwargs):
-                return _FakeGetContext()
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *_args):
-                pass
-
-        with patch("app.connectors.sources.notion.connector.aiohttp.ClientSession", _FakeSession):
-            await conn._convert_image_blocks_to_base64([block], None)
+        conn._fetch_image = AsyncMock(return_value=PublicFetchResponse(
+            url="u", status_code=200, headers={"content-type": "image/jpeg"}, content=bytes([0xFF, 0xD8, 0xFF])))
+        await conn._convert_image_blocks_to_base64([block], None)
         assert block.format == DataFormat.BASE64
         assert "uri" in block.data
 
-    def _session_raising(self, exc):
-        class _FakeGetContext:
-            async def __aenter__(self):
-                raise exc
-
-            async def __aexit__(self, *_args):
-                pass
-
-        class _FakeSession:
-            def get(self, *_args, **_kwargs):
-                return _FakeGetContext()
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *_args):
-                pass
-
-        return _FakeSession
-
     @staticmethod
-    def _image_block():
+    def _image_block() -> Block:
         return Block(
             id="img-1", index=0, type=BlockType.IMAGE, format=DataFormat.TXT,
             data="caption", source_id="img-block-1",
             public_data_link="https://prod-files-secure.s3.amazonaws.com/x.png?X-Amz-Expires=3600",
         )
+
+    @staticmethod
+    def _status(code: int) -> AsyncMock:
+        return AsyncMock(return_value=PublicFetchResponse(url="u", status_code=code, headers={}, content=b""))
 
     @pytest.mark.asyncio
     async def test_expired_signed_url_403_is_retryable(self):
@@ -6511,14 +6579,9 @@ class TestConvertImageBlocksToBase64:
         a 403 means "refetch the block", not "this image is unusable"."""
         conn = _make_connector_fullcov()
         block = self._image_block()
-        exc = aiohttp.ClientResponseError(
-            request_info=MagicMock(), history=(), status=403, message="Request has expired"
-        )
+        conn._fetch_image = self._status(403)
 
-        with patch(
-            "app.connectors.sources.notion.connector.aiohttp.ClientSession",
-            self._session_raising(exc),
-        ), pytest.raises(Exception) as err:
+        with pytest.raises(Exception) as err:
             await conn._convert_image_blocks_to_base64([block], None)
 
         assert not isinstance(err.value, UnconvertibleImageError)
@@ -6532,15 +6595,9 @@ class TestConvertImageBlocksToBase64:
         conn = _make_connector_fullcov()
         block = self._image_block()
         block.data = "a caption"
-        exc = aiohttp.ClientResponseError(
-            request_info=MagicMock(), history=(), status=404, message="Not Found"
-        )
+        conn._fetch_image = self._status(404)
 
-        with patch(
-            "app.connectors.sources.notion.connector.aiohttp.ClientSession",
-            self._session_raising(exc),
-        ):
-            await conn._convert_image_blocks_to_base64([block], None)
+        await conn._convert_image_blocks_to_base64([block], None)
 
         assert block.type is BlockType.TEXT
         assert block.data == "a caption"
@@ -6635,36 +6692,29 @@ class TestSyncObjectsIndexingDisabled:
 
 class TestResolveTableRowChildrenFailures:
     @pytest.mark.asyncio
-    async def test_api_failure_returns_empty_children(self):
+    async def test_graph_failure_fails_the_stream(self):
         conn = _make_connector_fullcov()
-        ds = MagicMock()
-        ds.retrieve_block_children = AsyncMock(return_value=_api_resp(False, error="fail"))
-        conn._get_fresh_datasource = AsyncMock(return_value=ds)
+        conn.data_entities_processor.get_records_by_parent = AsyncMock(side_effect=RuntimeError("db down"))
         blocks = [Block(
             id="r1", index=0, type=BlockType.TABLE_ROW, format=DataFormat.JSON,
             data={}, source_id="row-page-1",
         )]
-        await conn._resolve_table_row_children(blocks)
-        assert blocks[0].table_row_metadata is None
+        with pytest.raises(RuntimeError):
+            await conn._resolve_table_row_children(blocks)
 
     @pytest.mark.asyncio
-    async def test_archived_child_page_skipped(self):
+    async def test_existing_children_records_are_kept(self):
         conn = _make_connector_fullcov()
-        ds = MagicMock()
-        ds.retrieve_block_children = AsyncMock(return_value=_api_resp(True, {
-            "results": [
-                {"type": "child_page", "id": "cp-1", "archived": True, "child_page": {"title": "Archived"}},
-            ],
-        }))
-        conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        conn._batch_get_or_create_child_records = AsyncMock(return_value={})
-        blocks = [Block(
+        child = _make_webpage_record(external_record_id="cp-1", record_name="Sub")
+        conn.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[child])
+        row = Block(
             id="r1", index=0, type=BlockType.TABLE_ROW, format=DataFormat.JSON,
             data={}, source_id="row-page-1",
-        )]
-        await conn._resolve_table_row_children(blocks)
-        conn._batch_get_or_create_child_records.assert_not_awaited()
-
+            table_row_metadata=TableRowMetadata(children_records=[
+                ChildRecord(child_type=ChildType.RECORD, child_id="row-record", child_name="Row")]),
+        )
+        await conn._resolve_table_row_children([row])
+        assert [c.child_id for c in row.table_row_metadata.children_records] == ["row-record", child.id]
 
 class TestNotionConnectorResilience:
     def test_declares_notion_rate_limit(self):
@@ -6771,6 +6821,7 @@ class TestNotionConnectorResilience:
 from app.config.constants.arangodb import CollectionNames, RecordRelations  # noqa: E402
 from app.connectors.sources.notion.connector import (  # noqa: E402
     RECORD_GONE,
+    _DatabaseArchived,
     _DatabaseUnavailable,
 )
 
@@ -6880,8 +6931,10 @@ class TestReindexSuppressesGoneRecords:
 
         await conn.reindex_records([gone, stale, same])
 
-        conn.data_entities_processor.on_new_records.assert_awaited_once_with([(updated, [])])
+        conn.data_entities_processor.on_record_content_update.assert_awaited_once_with(updated)
+        conn.data_entities_processor.on_new_records.assert_not_awaited()
         conn.data_entities_processor.reindex_existing_records.assert_awaited_once_with([same])
+        assert updated.version == 2
 
 
 class TestCheckAndFetchGoneVerdict:
@@ -6904,7 +6957,7 @@ class TestCheckAndFetchGoneVerdict:
 
 class TestSweepPlaceholderRecords:
     @staticmethod
-    def _conn_with_stubs(stubs, datasource=None):
+    def _conn_with_stubs(stubs: list, datasource: MagicMock | None = None) -> NotionConnector:
         conn = _make_connector_fullcov()
         conn.workspace_id = "ws-1"
         conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=stubs)
@@ -7134,7 +7187,7 @@ class TestSweepIsWiredIntoSync:
 
 class TestRetireDatabaseContainer:
     @staticmethod
-    def _conn(*, children=None, parents=None):
+    def _conn(*, children: list | None = None, parents: dict | None = None) -> NotionConnector:
         conn = _make_connector_fullcov()
         conn.data_entities_processor.get_records_by_parent = AsyncMock(
             return_value=children or []
@@ -7250,6 +7303,12 @@ class TestRetireDatabaseContainer:
         assert ds_child.parent_record_type == RecordType.WEBPAGE
         assert row.parent_external_record_id == "ds-real"
         assert row.parent_record_type == RecordType.DATASOURCE
+        # Only the parent field, so a rerun can't write back state indexing changed since.
+        sent = [node for c in conn._mock_tx.batch_update_nodes.await_args_list for node in c.args[0]]
+        assert sorted(sent, key=lambda n: n["_key"]) == sorted([
+            {"_key": ds_child.id, "externalParentId": "page-parent"},
+            {"_key": row.id, "externalParentId": "ds-real"},
+        ], key=lambda n: n["_key"])
         conn._mock_tx.delete_parent_child_edge_to_record.assert_any_await(ds_child.id)
         conn._mock_tx.delete_parent_child_edge_to_record.assert_any_await(row.id)
         conn._mock_tx.create_record_relation.assert_any_await(
@@ -7304,6 +7363,31 @@ class TestRetireLeftoverDatabaseRecords:
         await conn._retire_leftover_database_records()
 
         conn._retire_database_container_record.assert_awaited_once_with(leftover)
+        conn.data_entities_processor.note_kept_records.assert_not_called()
+        assert conn._sync_incomplete is False
+
+    @pytest.mark.asyncio
+    async def test_no_leftovers_keeps_the_run_complete(self) -> None:
+        conn = _make_connector_fullcov()
+        conn._retire_database_container_record = AsyncMock()
+
+        await conn._retire_leftover_database_records()
+
+        conn._retire_database_container_record.assert_not_awaited()
+        assert conn._sync_incomplete is False
+
+    @pytest.mark.asyncio
+    async def test_listing_failure_marks_the_run_incomplete(self) -> None:
+        conn = _make_connector_fullcov()
+        conn.data_entities_processor.get_records_by_record_type = AsyncMock(
+            side_effect=RuntimeError("store down")
+        )
+        conn._retire_database_container_record = AsyncMock()
+
+        await conn._retire_leftover_database_records()
+
+        conn._retire_database_container_record.assert_not_awaited()
+        assert conn._sync_incomplete is True
 
     @pytest.mark.asyncio
     async def test_per_record_failure_continues(self):
@@ -7324,6 +7408,10 @@ class TestRetireLeftoverDatabaseRecords:
         await conn._retire_leftover_database_records()
 
         assert conn._retire_database_container_record.await_count == 2
+        conn.data_entities_processor.note_kept_records.assert_called_once_with(
+            "notion-conn-1", [first.id]
+        )
+        assert conn._sync_incomplete is False
 
 
 class TestDatabaseParentLookupFailures:
@@ -7395,11 +7483,16 @@ class TestDatabaseParentLookupFailures:
         )
         connector._fetch_page_attachments_and_comments = AsyncMock(return_value=([], {}))
 
-        with pytest.raises(_DatabaseUnavailable):
-            await connector._sync_objects_by_type("page")
+        # A page whose parent cannot be read is not saved (that would clear its parent) and
+        # holds the checkpoint at its own edit time, so the next sync reads it again.
+        await connector._sync_objects_by_type("page")
 
         connector.data_entities_processor.on_new_records.assert_not_awaited()
-        connector.pages_sync_point.update_sync_point.assert_not_awaited()
+        connector.pages_sync_point.update_sync_point.assert_awaited_once()
+        assert connector.pages_sync_point.update_sync_point.await_args.args[1] == {
+            "last_sync_time": "2024-06-02T10:00:00Z"
+        }
+        assert connector._failed_pages == {"p-new"}
 
     @pytest.mark.asyncio
     async def test_data_source_stubs_wait_for_transient_parent_failure(self):
@@ -7439,8 +7532,101 @@ class TestDatabaseParentLookupFailures:
         assert spec[2] is None and spec[3] is None
 
 
-import re  # noqa: E402
+class TestDataSourceWhoseDatabaseIsGone:
+    """A listed data source whose database answers 404 keeps its stored record through a full
+    sync; one whose database is archived does not."""
 
+    _DATA_SOURCE = {
+        "id": "ds-1",
+        "object": "data_source",
+        "parent": {"type": "database_id", "database_id": "db-1"},
+    }
+
+    @staticmethod
+    def _conn(*, full_sync: bool = True, stored: bool = True, lookup_error: Exception) -> NotionConnector:
+        conn = _make_connector_fullcov()
+        dep = conn.data_entities_processor
+        dep.full_sync_running = MagicMock(return_value=full_sync)
+        dep.note_kept_records = MagicMock()
+        dep.get_record_by_external_id = AsyncMock(
+            return_value=_make_webpage_record(
+                id="r-ds", record_type=RecordType.DATASOURCE, external_record_id="ds-1",
+            ) if stored else None
+        )
+        conn._get_database_parent_ref = AsyncMock(side_effect=lookup_error)
+        conn._sync_incomplete = False
+        conn._failed_pages = set()
+        return conn
+
+    @pytest.mark.asyncio
+    async def test_a_404_database_notes_the_stored_data_source_kept(self) -> None:
+        conn = self._conn(lookup_error=_DatabaseGone("database db-1 not found"))
+
+        assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") is None
+
+        conn.data_entities_processor.note_kept_records.assert_called_once_with(
+            "notion-conn-1", ["r-ds"]
+        )
+        assert conn._sync_incomplete is False
+        assert "ds-1" not in conn._failed_pages
+
+    @pytest.mark.asyncio
+    async def test_a_data_source_never_stored_notes_nothing(self) -> None:
+        conn = self._conn(stored=False, lookup_error=_DatabaseGone("database db-1 not found"))
+
+        assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") is None
+
+        conn.data_entities_processor.note_kept_records.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_outside_a_full_sync_nothing_is_looked_up(self) -> None:
+        conn = self._conn(full_sync=False, lookup_error=_DatabaseGone("database db-1 not found"))
+
+        assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") is None
+
+        conn.data_entities_processor.get_record_by_external_id.assert_not_awaited()
+        conn.data_entities_processor.note_kept_records.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_archived_database_does_not_keep_the_data_source(self) -> None:
+        conn = self._conn(lookup_error=_DatabaseArchived("database db-1 is archived"))
+
+        assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") is None
+
+        conn.data_entities_processor.note_kept_records.assert_not_called()
+        assert conn._sync_incomplete is False
+
+    @pytest.mark.asyncio
+    async def test_a_transient_database_failure_fails_the_data_source(self) -> None:
+        conn = self._conn(lookup_error=RuntimeError("503"))
+
+        assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") == []
+
+        assert "ds-1" in conn._failed_pages
+        conn.data_entities_processor.note_kept_records.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_archived_or_trashed_database_payload_is_archived(self) -> None:
+        for flag in ("archived", "in_trash"):
+            conn = _make_connector_fullcov()
+            conn._get_fresh_datasource = AsyncMock(return_value=MagicMock(
+                retrieve_database=AsyncMock(return_value=_api_resp(True, {"id": "db-1", flag: True}))
+            ))
+            with pytest.raises(_DatabaseArchived):
+                await conn._retrieve_database_payload("db-1")
+
+    @pytest.mark.asyncio
+    async def test_a_404_database_is_gone_but_not_archived(self) -> None:
+        conn = _make_connector_fullcov()
+        conn._get_fresh_datasource = AsyncMock(return_value=MagicMock(
+            retrieve_database=AsyncMock(return_value=_api_resp(False, status=404))
+        ))
+        with pytest.raises(_DatabaseGone) as raised:
+            await conn._retrieve_database_payload("db-1")
+        assert not isinstance(raised.value, _DatabaseArchived)
+
+
+import re  # noqa: E402
 
 # ===================================================================
 # Delta checkpoint boundary: Notion truncates last_edited_time to the
@@ -7483,9 +7669,10 @@ class TestDeltaCheckpointBoundary:
 
     @pytest.mark.asyncio
     async def test_strictly_older_record_still_stops_the_scan(self):
-        """The early stop must survive: without it every sync re-enumerates everything."""
+        """The early stop must survive: without it every sync re-enumerates everything. It
+        comes after the overlap (10 min) that covers search indexing an edit late."""
         conn = _delta_connector("2024-06-01T10:05:00.000Z")
-        older = {"id": "p-old", "last_edited_time": "2024-06-01T10:04:00.000Z"}
+        older = {"id": "p-old", "last_edited_time": "2024-06-01T09:54:00.000Z"}
         conn._get_fresh_datasource = AsyncMock(return_value=MagicMock(
             search=AsyncMock(return_value=_make_api_response(
                 data={"results": [older], "has_more": True, "next_cursor": "c2"}
@@ -7504,7 +7691,7 @@ class TestDeltaCheckpointBoundary:
         results = [
             {"id": "p-band-1", "last_edited_time": "2024-06-01T10:05:00.000Z"},
             {"id": "p-band-2", "last_edited_time": "2024-06-01T10:05:00.000Z"},
-            {"id": "p-older", "last_edited_time": "2024-06-01T10:04:00.000Z"},
+            {"id": "p-overlap", "last_edited_time": "2024-06-01T09:56:00.000Z"},
             {"id": "p-oldest", "last_edited_time": "2024-06-01T09:00:00.000Z"},
         ]
         conn._get_fresh_datasource = AsyncMock(return_value=MagicMock(
@@ -7516,9 +7703,9 @@ class TestDeltaCheckpointBoundary:
 
         await conn._sync_objects_by_type("page")
 
-        assert conn._transform_to_webpage_record.await_count == 2
+        assert conn._transform_to_webpage_record.await_count == 3
         seen = [c.args[0]["id"] for c in conn._transform_to_webpage_record.await_args_list]
-        assert seen == ["p-band-1", "p-band-2"]
+        assert seen == ["p-band-1", "p-band-2", "p-overlap"]
 
 
 class TestFirstSyncCheckpointShape:

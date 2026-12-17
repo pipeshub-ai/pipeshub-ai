@@ -1,9 +1,11 @@
 """Tests for connector_builder module: ConnectorScope, SyncStrategy, ConnectorConfigBuilder, ConnectorBuilder, CommonFields."""
 
+import importlib
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.config.constants.arangodb import EXCLUDABLE_FILE_EXTENSIONS, ExtensionTypes
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -502,6 +504,30 @@ class TestCommonFields:
         # Should have options from ExtensionTypes enum
         assert len(field.options) > 0
 
+    def test_file_extension_filter_offers_excludable_types_after_indexable_ones(self) -> None:
+        ids = [opt.id for opt in CommonFields.file_extension_filter().options]
+        indexable = [e.value for e in ExtensionTypes]
+        # Indexable types keep their order and come first; the extras follow.
+        assert ids == indexable + list(EXCLUDABLE_FILE_EXTENSIONS)
+        assert len(ids) == len(set(ids))
+        for ext in ("zip", "7z", "db", "sqlite", "exe", "dll", "iso", "tmp", "bak", "lock", "log", "mp4", "mov", "mkv", "mp3", "wav", "flac", "ogg"):
+            assert ext in ids
+        # ExtensionTypes keeps meaning "indexable".
+        assert not set(EXCLUDABLE_FILE_EXTENSIONS) & set(indexable)
+        labels = {opt.id: opt.label for opt in CommonFields.file_extension_filter().options}
+        assert labels["zip"] == ".zip"
+        assert labels["pdf"] == ".pdf"
+
+    def test_file_extension_filter_with_extensions_keeps_exactly_that_list(self) -> None:
+        field = CommonFields.file_extension_filter(
+            extensions=[ExtensionTypes.PDF, ExtensionTypes.DOCX],
+            labels={"pdf": "Portable (.pdf)"},
+        )
+        assert [(o.id, o.label) for o in field.options] == [
+            ("pdf", "Portable (.pdf)"),
+            ("docx", ".docx"),
+        ]
+
     def test_batch_size_field(self):
         field = CommonFields.batch_size_field()
         assert field.name == "batchSize"
@@ -538,3 +564,19 @@ class TestDocumentationLinkInBuilder:
             .build()
         )
         assert len(config["documentationLinks"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("module", "name"),
+    [
+        ("app.connectors.sources.github.connector", "GithubConnector"),
+        ("app.connectors.sources.github_teams.connector", "GitHubTeamsConnector"),
+        ("app.connectors.sources.gitlab.connector", "GitLabConnector"),
+        ("app.connectors.sources.gitlab_personal.connector", "GitLabPersonalConnector"),
+    ],
+)
+def test_a_git_connector_excludes_by_path_glob_and_has_no_extension_filter(module: str, name: str) -> None:
+    cls = getattr(importlib.import_module(module), name)
+    fields = {f["name"] for f in cls._connector_metadata["config"]["filters"]["sync"]["schema"]["fields"]}
+    assert "exclude_paths" in fields
+    assert "file_extensions" not in fields

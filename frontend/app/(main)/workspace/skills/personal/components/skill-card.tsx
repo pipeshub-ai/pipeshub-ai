@@ -5,8 +5,11 @@ import { useTranslation } from 'react-i18next';
 import { Badge, Flex, Switch, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import type { SkillMetadata } from '../types';
+import { CONTENT_FLAGGED, type SkillMetadata, type SkillTrustStanding } from '../types';
 import { canToggleSkillAvailability } from '../skill-availability';
+import { skillReviewNoticeKey } from '@/config';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { touchTarget } from '@/app/components/ui/responsive';
 
 // ========================================
 // Status -> badge color
@@ -44,6 +47,7 @@ interface SkillCardProps {
 
 export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardProps) {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
   const isAdmin = useUserStore(selectIsAdmin) === true;
   const [isHovered, setIsHovered] = useState(false);
   const [toggling, setToggling] = useState(false);
@@ -83,27 +87,42 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
               flexShrink: 0,
             }}
           >
-            <MaterialIcon name={SOURCE_ICON[skill.source] ?? 'psychology'} size={16} color="var(--gray-10)" />
+            <MaterialIcon name={SOURCE_ICON[skill.source] ?? 'psychology'} size={16} color="var(--gray-11)" />
           </Flex>
           <Flex align="center" gap="2">
             {canToggleAvailability && (
-              <Switch
-                checked={!isDisabled}
-                disabled={toggling}
+              // A visible caption, not just the screen-reader name; the label row is the tap area on phones.
+              <Text
+                as="label"
                 size="1"
-                aria-label={t('workspace.skills.availability.label')}
-                style={{ cursor: toggling ? 'default' : 'pointer' }}
                 onClick={(e) => e.stopPropagation()}
-                onCheckedChange={async (nextEnabled) => {
-                  if (toggling) return;
-                  setToggling(true);
-                  try {
-                    await onToggleAvailability?.(skill, nextEnabled);
-                  } finally {
-                    setToggling(false);
-                  }
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 'var(--space-2)',
+                  color: 'var(--gray-11)',
+                  cursor: toggling ? 'default' : 'pointer',
+                  ...touchTarget(isMobile),
                 }}
-              />
+              >
+                {t('workspace.skills.availability.short')}
+                <Switch
+                  checked={!isDisabled}
+                  disabled={toggling}
+                  size="1"
+                  aria-label={t('workspace.skills.availability.label')}
+                  style={{ cursor: toggling ? 'default' : 'pointer' }}
+                  onCheckedChange={async (nextEnabled) => {
+                    if (toggling) return;
+                    setToggling(true);
+                    try {
+                      await onToggleAvailability?.(skill, nextEnabled);
+                    } finally {
+                      setToggling(false);
+                    }
+                  }}
+                />
+              </Text>
             )}
             {skill.status !== 'active' && (
               <Badge color={STATUS_COLOR[skill.status] ?? 'gray'} size="1">
@@ -131,10 +150,11 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
           >
             {skill.description}
           </Text>
+          {skill.review && skill.review.state !== 'trusted' && <ReviewNotice standing={skill.review} />}
           <Flex align="center" gap="2" style={{ marginTop: 4 }}>
-            <Text size="1" style={{ color: 'var(--gray-9)' }}>v{skill.version}</Text>
+            <Text size="1" style={{ color: 'var(--gray-11)' }}>v{skill.version}</Text>
             {skill.category && (
-              <Text size="1" style={{ color: 'var(--gray-9)' }}>· {skill.category}</Text>
+              <Text size="1" style={{ color: 'var(--gray-11)' }}>· {skill.category}</Text>
             )}
           </Flex>
         </Flex>
@@ -149,8 +169,23 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
 // Sub-components
 // ========================================
 
+/** Why agents cannot use an imported skill's current content (ADR-SEC-01), in the reader's language. */
+function ReviewNotice({ standing }: { standing: SkillTrustStanding }) {
+  const { t } = useTranslation();
+  const flagged = standing.reasonCode === CONTENT_FLAGGED;
+  return (
+    <Flex align="start" gap="1" data-testid="skill-review-notice" style={{ marginTop: 4 }}>
+      <MaterialIcon name={standing.state === 'denied' ? 'block' : flagged ? 'warning' : 'hourglass_top'} size={14} color="var(--amber-11)" />
+      <Text size="1" style={{ color: 'var(--amber-11)' }}>
+        {t(skillReviewNoticeKey(standing) ?? (flagged ? 'workspace.skills.scan.flagged' : 'workspace.skills.scan.notUsable'))}
+      </Text>
+    </Flex>
+  );
+}
+
 function ManageButton({ onClick, readOnly }: { onClick: () => void; readOnly: boolean }) {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
   const [isHovered, setIsHovered] = useState(false);
 
   return (
@@ -173,7 +208,7 @@ function ManageButton({ onClick, readOnly }: { onClick: () => void; readOnly: bo
         justifyContent: 'center',
         gap: 'var(--space-2)',
         width: '100%',
-        height: 'var(--space-6)',
+        height: isMobile ? 44 : 'var(--space-6)',
         borderRadius: 'var(--radius-2)',
         backgroundColor: isHovered ? 'var(--accent-a4)' : 'var(--accent-a3)',
         cursor: 'pointer',

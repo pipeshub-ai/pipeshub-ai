@@ -16,6 +16,10 @@ from app.agents.actions.knowledge_graph.location import (
     walk_ancestors,
 )
 from app.models.entities import Connectors, OriginTypes, Record, RecordType
+from app.modules.retrieval.selection_scope import SelectionScope
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.graph_read_errors import CASES, GRAPH_KEY, SENTINELS
+from tests.support.log_capture import assert_text_free, failure_line
 
 
 def _adj(
@@ -42,10 +46,10 @@ def _seg(seg_id: str, seg_type: str, name: str) -> dict[str, str]:
 
 
 class TestPickParent:
-    def test_prefers_record_relations_over_belongs_to(self) -> None:
+    def test_prefers_node_relations_over_belongs_to(self) -> None:
         edges = [
             {"parent_id": "rg1", "parent_type": "recordGroup", "via": "belongsTo"},
-            {"parent_id": "rec-p", "parent_type": "record", "via": "recordRelations"},
+            {"parent_id": "rec-p", "parent_type": "record", "via": "nodeRelations"},
             {"parent_id": "app1", "parent_type": "app", "via": "belongsTo"},
         ]
         chosen = pick_parent(edges)
@@ -78,8 +82,8 @@ class TestWalkAncestors:
                 "app1": ("app", "Jira"),
             },
             {
-                "rec3": [("rec2", "record", "recordRelations")],
-                "rec2": [("rec1", "record", "recordRelations")],
+                "rec3": [("rec2", "record", "nodeRelations")],
+                "rec2": [("rec1", "record", "nodeRelations")],
                 "rec1": [("rg2", "recordGroup", "belongsTo")],
                 "rg2": [("rg1", "recordGroup", "belongsTo")],
                 "rg1": [("app1", "app", "belongsTo")],
@@ -99,7 +103,7 @@ class TestWalkAncestors:
             },
             {
                 "story": [
-                    ("epic", "record", "recordRelations"),
+                    ("epic", "record", "nodeRelations"),
                     ("rg1", "recordGroup", "belongsTo"),
                 ],
                 "epic": [("rg1", "recordGroup", "belongsTo")],
@@ -113,8 +117,8 @@ class TestWalkAncestors:
         adj = _adj(
             {"a": ("record", "A"), "b": ("record", "B")},
             {
-                "a": [("b", "record", "recordRelations")],
-                "b": [("a", "record", "recordRelations")],
+                "a": [("b", "record", "nodeRelations")],
+                "b": [("a", "record", "nodeRelations")],
             },
         )
         trail = walk_ancestors("a", adj)
@@ -124,7 +128,7 @@ class TestWalkAncestors:
         # r0 ← r1 ← r2 ← r3; max_depth=2 walks two hops only
         adj = _adj(
             {f"r{i}": ("record", f"R{i}") for i in range(4)},
-            {f"r{i}": [(f"r{i + 1}", "record", "recordRelations")] for i in range(3)},
+            {f"r{i}": [(f"r{i + 1}", "record", "nodeRelations")] for i in range(3)},
         )
         trail = walk_ancestors("r0", adj, max_depth=2)
         assert [s["id"] for s in trail] == ["r2", "r1"]
@@ -132,7 +136,7 @@ class TestWalkAncestors:
     def test_missing_parent_node_stops_walk(self) -> None:
         adj = _adj(
             {"child": ("record", "Child")},
-            {"child": [("ghost", "record", "recordRelations")]},
+            {"child": [("ghost", "record", "nodeRelations")]},
         )
         assert walk_ancestors("child", adj) == []
 
@@ -255,7 +259,8 @@ class TestToLlmContext:
 
 
 def _jira_adjacency_payload() -> dict[str, Any]:
-    return _adj(
+    """The providers' shape: the story carries its own app (``connectorId``), which is in the adjacency."""
+    payload = _adj(
         {
             "story": ("record", "Story"),
             "epic": ("record", "Epic"),
@@ -264,13 +269,15 @@ def _jira_adjacency_payload() -> dict[str, Any]:
         },
         {
             "story": [
-                ("epic", "record", "recordRelations"),
+                ("epic", "record", "nodeRelations"),
                 ("rg1", "recordGroup", "belongsTo"),
             ],
             "epic": [("rg1", "recordGroup", "belongsTo")],
             "rg1": [("app1", "app", "belongsTo")],
         },
     )
+    payload["nodes"]["story"]["connectorId"] = "app1"
+    return payload
 
 
 @pytest.mark.asyncio
@@ -279,8 +286,8 @@ async def test_resolve_one_adjacency_and_one_permission_call() -> None:
     mock_provider.get_record_parent_adjacency = AsyncMock(
         return_value=_jira_adjacency_payload()
     )
-    mock_provider.filter_nodes_with_permission_role = AsyncMock(
-        return_value={"rg1", "epic"}
+    mock_provider.check_access = AsyncMock(
+        return_value=AccessCheck(node_ids=frozenset({"rg1", "epic"}))
     )
     locs = await resolve_ancestor_locations(
         ["story", "story"],  # dedupe walks; still one provider batch
@@ -289,9 +296,8 @@ async def test_resolve_one_adjacency_and_one_permission_call() -> None:
         user_key="uk",
     )
     mock_provider.get_record_parent_adjacency.assert_called_once()
-    mock_provider.filter_nodes_with_permission_role.assert_called_once()
-    called_nodes = mock_provider.filter_nodes_with_permission_role.call_args[0][0]
-    ids = {n["id"] for n in called_nodes}
+    mock_provider.check_access.assert_called_once()
+    ids = set(mock_provider.check_access.call_args.kwargs["node_ids"])
     assert ids == {"rg1", "epic"}  # app excluded from permission batch
     assert locs["story"] == (
         "Jira (App ID: app1) -> PROJ (Record Group ID: rg1) -> Epic (Record ID: epic)"
@@ -305,7 +311,7 @@ async def test_resolve_denied_middle_renders_prefix_only() -> None:
         return_value=_jira_adjacency_payload()
     )
     # rg1 accessible; epic (nearer the record) denied → App -> PROJ and stop.
-    mock_provider.filter_nodes_with_permission_role = AsyncMock(return_value={"rg1"})
+    mock_provider.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset({"rg1"})))
     locs = await resolve_ancestor_locations(
         ["story"],
         graph_provider=mock_provider,
@@ -322,7 +328,7 @@ async def test_resolve_all_ancestors_denied_renders_app_only() -> None:
     mock_provider.get_record_parent_adjacency = AsyncMock(
         return_value=_jira_adjacency_payload()
     )
-    mock_provider.filter_nodes_with_permission_role = AsyncMock(return_value=set())
+    mock_provider.check_access = AsyncMock(return_value=AccessCheck())
     locs = await resolve_ancestor_locations(
         ["story"],
         graph_provider=mock_provider,
@@ -344,7 +350,7 @@ async def test_resolve_kb_no_record_group() -> None:
             {"file1": [("kb1", "app", "belongsTo")]},
         )
     )
-    mock_provider.filter_nodes_with_permission_role = AsyncMock(return_value=set())
+    mock_provider.check_access = AsyncMock(return_value=AccessCheck())
     locs = await resolve_ancestor_locations(
         ["file1"],
         graph_provider=mock_provider,
@@ -353,7 +359,7 @@ async def test_resolve_kb_no_record_group() -> None:
     )
     assert locs["file1"] == "Engineering KB (App ID: kb1)"
     # Trail is app-only → no permission candidates → no filter call.
-    mock_provider.filter_nodes_with_permission_role.assert_not_called()
+    mock_provider.check_access.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -364,15 +370,57 @@ async def test_resolve_warns_when_no_ancestor_accessible(
     mock_provider.get_record_parent_adjacency = AsyncMock(
         return_value=_jira_adjacency_payload()
     )
-    mock_provider.filter_nodes_with_permission_role = AsyncMock(return_value=set())
+    mock_provider.check_access = AsyncMock(return_value=AccessCheck())
     with caplog.at_level(logging.WARNING, "app.agents.actions.knowledge_graph.location"):
         await resolve_ancestor_locations(
             ["story"],
             graph_provider=mock_provider,
             org_id="org",
-            user_key="uk",
+            user_key=GRAPH_KEY,
         )
-    assert any("0/2 ancestors accessible" in r.message for r in caplog.records)
+    assert [r.getMessage() for r in caplog.records] == [
+        "resolve_ancestor_locations: 0/2 ancestors accessible despite ACL-filtered hits — check user_key wiring"
+    ]
+    assert_text_free(caplog.records, *SENTINELS)  # the graph key is no identity support can match
+
+
+_LOCATION_LOGGER = "app.agents.actions.knowledge_graph.location"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "error_class", "level"), CASES)
+async def test_a_failed_access_check_is_one_text_free_line_and_trails_lose_names(
+    caplog: pytest.LogCaptureFixture, error, error_class, level,
+) -> None:
+    mock_provider = MagicMock()
+    mock_provider.get_record_parent_adjacency = AsyncMock(return_value=_jira_adjacency_payload())
+    mock_provider.check_access = AsyncMock(side_effect=error())
+    with caplog.at_level(logging.DEBUG, _LOCATION_LOGGER):
+        locs = await resolve_ancestor_locations(["story"], graph_provider=mock_provider, org_id="org", user_key=GRAPH_KEY)
+
+    assert locs["story"] == "Jira (App ID: app1)"
+    assert_text_free(caplog.records, *SENTINELS)
+    failure_line(caplog.records, "search.location_access_failed", error_class, level, *SENTINELS,
+                 handler="resolve_ancestor_trails")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "error_class", "level"), CASES)
+async def test_a_failed_adjacency_read_is_one_text_free_line_and_the_app_only_fallback(
+    caplog: pytest.LogCaptureFixture, error, error_class, level,
+) -> None:
+    mock_provider = MagicMock()
+    mock_provider.get_record_parent_adjacency = AsyncMock(side_effect=error())
+    docs = {"story": {"connectorId": "app1", "connectorName": "Jira"}}
+    with caplog.at_level(logging.DEBUG, _LOCATION_LOGGER):
+        locs = await resolve_ancestor_locations(
+            ["story"], graph_provider=mock_provider, org_id="org", user_key=GRAPH_KEY, record_docs=docs,
+        )
+
+    assert locs == {"story": "Jira (App ID: app1)"}
+    assert_text_free(caplog.records, *SENTINELS)
+    failure_line(caplog.records, "search.location_failed", error_class, level, *SENTINELS,
+                 handler="resolve_ancestor_trails")
 
 
 @pytest.mark.asyncio
@@ -383,7 +431,7 @@ async def test_resolve_without_user_key_renders_app_prefix_and_warns(
     mock_provider.get_record_parent_adjacency = AsyncMock(
         return_value=_jira_adjacency_payload()
     )
-    mock_provider.filter_nodes_with_permission_role = AsyncMock()
+    mock_provider.check_access = AsyncMock()
     with caplog.at_level(logging.WARNING, "app.agents.actions.knowledge_graph.location"):
         locs = await resolve_ancestor_locations(
             ["story"],
@@ -392,7 +440,7 @@ async def test_resolve_without_user_key_renders_app_prefix_and_warns(
             user_key="",
         )
     assert locs["story"] == "Jira (App ID: app1)"
-    mock_provider.filter_nodes_with_permission_role.assert_not_called()
+    mock_provider.check_access.assert_not_called()
     assert any("no user_key" in r.message for r in caplog.records)
 
 
@@ -458,3 +506,112 @@ async def test_resolve_empty_ids_no_provider_calls() -> None:
     )
     assert result == {}
     mock_provider.get_record_parent_adjacency.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_resolve_names_no_ancestor_when_the_check_fails() -> None:
+    """Trails lose names, never gain them."""
+    mock_provider = MagicMock()
+    mock_provider.get_record_parent_adjacency = AsyncMock(return_value=_jira_adjacency_payload())
+    mock_provider.check_access = AsyncMock(side_effect=RuntimeError("graph down"))
+    locs = await resolve_ancestor_locations(["story"], graph_provider=mock_provider, org_id="org", user_key="uk")
+    assert locs["story"] == "Jira (App ID: app1)"
+
+
+def _story_provider() -> MagicMock:
+    provider = MagicMock()
+    provider.get_record_parent_adjacency = AsyncMock(return_value=_jira_adjacency_payload())
+    provider.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset({"rg1", "epic"})))
+    return provider
+
+
+class TestAConnectionLimitTrimsTheTrail:
+    """A connected app's limit shows only the part of the trail it shares."""
+
+    @pytest.mark.asyncio
+    async def test_a_named_record_does_not_name_what_is_above_it(self) -> None:
+        limit = SelectionScope(records={"story": ("v-story", "app1")})
+
+        locs = await resolve_ancestor_locations(
+            ["story"], graph_provider=_story_provider(), org_id="org", user_key="uk",
+            record_docs={"story": {"connectorId": "app1", "connectorName": "Jira"}}, connection_limit=limit,
+        )
+
+        assert "story" not in locs
+
+    @pytest.mark.asyncio
+    async def test_a_record_under_a_named_record_keeps_that_parent(self) -> None:
+        limit = SelectionScope(records={"epic": ("v-epic", "app1"), "story": ("v-story", "app1")})
+
+        locs = await resolve_ancestor_locations(
+            ["story"], graph_provider=_story_provider(), org_id="org", user_key="uk", connection_limit=limit,
+        )
+
+        assert locs["story"] == "Epic (Record ID: epic)"
+
+    @pytest.mark.asyncio
+    async def test_a_named_group_starts_the_trail(self) -> None:
+        limit = SelectionScope(groups={"rg1": "app1"})
+
+        locs = await resolve_ancestor_locations(
+            ["story"], graph_provider=_story_provider(), org_id="org", user_key="uk", connection_limit=limit,
+        )
+
+        assert locs["story"] == "PROJ (Record Group ID: rg1) -> Epic (Record ID: epic)"
+
+    @pytest.mark.asyncio
+    async def test_a_whole_app_limit_keeps_the_whole_trail(self) -> None:
+        locs = await resolve_ancestor_locations(
+            ["story"], graph_provider=_story_provider(), org_id="org", user_key="uk",
+            connection_limit=SelectionScope(app_ids=frozenset({"app1"})),
+        )
+
+        assert locs["story"] == (
+            "Jira (App ID: app1) -> PROJ (Record Group ID: rg1) -> Epic (Record ID: epic)"
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_fallback_names_an_app_only_when_the_limit_covers_it_whole(self) -> None:
+        provider = MagicMock()
+        provider.get_record_parent_adjacency = AsyncMock(side_effect=RuntimeError("DB down"))
+        docs = {"story": {"connectorId": "app1", "connectorName": "Jira"}}
+
+        named = await resolve_ancestor_locations(
+            ["story"], graph_provider=provider, org_id="org", user_key="uk", record_docs=docs,
+            connection_limit=SelectionScope(records={"story": ("v-story", "app1")}),
+        )
+        whole = await resolve_ancestor_locations(
+            ["story"], graph_provider=provider, org_id="org", user_key="uk", record_docs=docs,
+            connection_limit=SelectionScope(app_ids=frozenset({"app1"})),
+        )
+
+        assert named == {}
+        assert whole == {"story": "Jira (App ID: app1)"}
+
+
+@pytest.mark.asyncio
+async def test_another_connectors_app_on_the_trail_is_named_only_when_the_viewer_reaches_it() -> None:
+    """A record of connector B filed under a group of connector A (or straight under A's app) walks toward A. The
+    retrieval check admitted the record, which says nothing about A: A (say, limited to its creator) is named only when
+    the access check admits it, and a node the viewer cannot read is stepped over as if it were not there, so the
+    trail falls back to the record's own app."""
+    adjacency = _adj(
+        {"appA": ("app", "Limited"), "rgA": ("recordGroup", "Theirs"), "appB": ("app", "Mine"), "rgB": ("recordGroup", "Ours")},
+        {"jb": [("rgA", "recordGroup", "belongsTo")], "rgA": [("appA", "app", "belongsTo")],
+         "jc": [("rgB", "recordGroup", "belongsTo")], "rgB": [("appB", "app", "belongsTo")],
+         "jd": [("appA", "app", "belongsTo")]},
+    )
+    docs = {"jb": {"connectorId": "appB"}, "jc": {"connectorId": "appB"}, "jd": {"connectorId": "appB"}}
+    mine = "Mine (App ID: appB)"
+    for admitted, want in (
+        (frozenset(), {"jb": mine, "jc": mine, "jd": mine}),
+        (frozenset({"appA", "rgB"}), {"jb": mine, "jc": f"{mine} -> Ours (Record Group ID: rgB)", "jd": "Limited (App ID: appA)"}),
+    ):
+        mock_provider = MagicMock()
+        mock_provider.get_record_parent_adjacency = AsyncMock(return_value=adjacency)
+        mock_provider.check_access = AsyncMock(return_value=AccessCheck(node_ids=admitted))
+        locs = await resolve_ancestor_locations(
+            ["jb", "jc", "jd"], graph_provider=mock_provider, org_id="org", user_key="uk", record_docs=docs,
+        )
+        assert locs == want
+        assert set(mock_provider.check_access.call_args.kwargs["node_ids"]) == {"rgA", "rgB", "appA"}  # the record's own app is not asked

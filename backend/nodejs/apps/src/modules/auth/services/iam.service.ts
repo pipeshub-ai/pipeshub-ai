@@ -5,20 +5,17 @@ import {
   NotFoundError,
 } from '../../../libs/errors/http.errors';
 import { HttpError } from '../../../libs/errors/http.errors';
+import { withCause } from '../../../libs/errors/base.error';
 import {
   keepDeliberateWording,
   markClientSafe,
   serverFailureMessage,
 } from '../../../libs/errors/reader-friendly';
-import { Logger } from '../../../libs/services/logger.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 
 @injectable()
 export class IamService {
-  constructor(
-    @inject('AppConfig') private authConfig: AppConfig,
-    @inject('Logger') private logger: Logger,
-  ) {}
+  constructor(@inject('AppConfig') private authConfig: AppConfig) {}
   async createOrg(orgData: any, authServiceToken: string) {
     try {
       const config = {
@@ -49,16 +46,19 @@ export class IamService {
         );
       }
       if (error instanceof HttpError) throw keepDeliberateWording(error);
-      this.logger.error('Creating the organisation failed', { error });
-      throw markClientSafe(
-        new InternalServerError(serverFailureMessage('create the organisation')),
+      // The error middleware logs it once, with this cause.
+      throw withCause(
+        markClientSafe(
+          new InternalServerError(
+            serverFailureMessage('create the organisation'),
+          ),
+        ),
+        error,
       );
     }
   }
 
   //Create a new user via IAM backend
-  //Note: Currently not used for SAML JIT provisioning as it requires admin authentication and doesn't handle group assignment.
-  //SAML JIT uses direct DB access via userController.provisionSamlUser()
   async createUser(userData: any, authServiceToken: string) {
     try {
       const config = {
@@ -84,9 +84,12 @@ export class IamService {
         );
       }
       if (error instanceof HttpError) throw keepDeliberateWording(error);
-      this.logger.error('Creating the user failed', { error });
-      throw markClientSafe(
-        new InternalServerError(serverFailureMessage('create the account')),
+      // The error middleware logs it once, with this cause.
+      throw withCause(
+        markClientSafe(
+          new InternalServerError(serverFailureMessage('create the account')),
+        ),
+        error,
       );
     }
   }
@@ -112,7 +115,6 @@ export class IamService {
         // throw new NotFoundError('Account not found');
         return { statusCode: 404, data: { message: 'Account not found' } };
       }
-      this.logger.debug(users);
       return { statusCode: 200, data: users[0] };
     } catch (error) {
       if (axios.isAxiosError(error)) {
@@ -125,9 +127,12 @@ export class IamService {
         );
       }
       if (error instanceof HttpError) throw keepDeliberateWording(error);
-      this.logger.error('Looking the user up by email failed', { error });
-      throw markClientSafe(
-        new InternalServerError(serverFailureMessage('look up the account')),
+      // The error middleware logs it once, with this cause.
+      throw withCause(
+        markClientSafe(
+          new InternalServerError(serverFailureMessage('look up the account')),
+        ),
+        error,
       );
     }
   }
@@ -151,6 +156,12 @@ export class IamService {
       }
       return { statusCode: 200, data: user };
     } catch (error) {
+      // A deleted or unknown account: answered the way getUserByEmail answers
+      // one, so callers' statusCode checks decide, instead of a raw axios error
+      // the error middleware can only turn into a 500.
+      if (axios.isAxiosError(error) && error.response?.status === 404) {
+        return { statusCode: 404, data: { message: 'Account not found' } };
+      }
       if (axios.isAxiosError(error)) {
         throw new AxiosError(
           error.response?.data?.message || 'Error getting user',
@@ -161,9 +172,12 @@ export class IamService {
         );
       }
       if (error instanceof HttpError) throw keepDeliberateWording(error);
-      this.logger.error('Looking the user up by id failed', { error });
-      throw markClientSafe(
-        new InternalServerError(serverFailureMessage('look up the account')),
+      // The error middleware logs it once, with this cause.
+      throw withCause(
+        markClientSafe(
+          new InternalServerError(serverFailureMessage('look up the account')),
+        ),
+        error,
       );
     }
   }
@@ -198,9 +212,12 @@ export class IamService {
         );
       }
       if (error instanceof HttpError) throw keepDeliberateWording(error);
-      this.logger.error('Updating the user failed', { error });
-      throw markClientSafe(
-        new InternalServerError(serverFailureMessage('update the account')),
+      // The error middleware logs it once, with this cause.
+      throw withCause(
+        markClientSafe(
+          new InternalServerError(serverFailureMessage('update the account')),
+        ),
+        error,
       );
     }
   }
@@ -232,9 +249,14 @@ export class IamService {
         );
       }
       if (error instanceof HttpError) throw keepDeliberateWording(error);
-      this.logger.error('Checking whether the user is an admin failed', { error });
-      throw markClientSafe(
-        new InternalServerError(serverFailureMessage('check the admin account')),
+      // The error middleware logs it once, with this cause.
+      throw withCause(
+        markClientSafe(
+          new InternalServerError(
+            serverFailureMessage('check the admin account'),
+          ),
+        ),
+        error,
       );
     }
   }

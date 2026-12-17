@@ -6,25 +6,6 @@ export type McpInstanceIdFlowNode = {
 };
 
 /**
- * `instanceId`s of every `mcp-*` node already on the flow — an agent may attach several
- * distinct MCP instances, but never two instances of the same `typeId` (enforced
- * server-side by `_parse_mcp_servers` in `app/api/routes/agent.py`) — see
- * `collectActiveMcpTypeIdsFromNodes` for that check.
- */
-export function collectActiveMcpInstanceIdsFromNodes(nodes: McpInstanceIdFlowNode[]): Set<string> {
-  const ids = new Set<string>();
-  for (const node of nodes) {
-    const nodeType = String(node.data?.type ?? '');
-    if (!nodeType.startsWith('mcp-')) continue;
-    const instanceId = String(
-      (node.data?.config as Record<string, unknown> | undefined)?.instanceId ?? ''
-    ).trim();
-    if (instanceId) ids.add(instanceId);
-  }
-  return ids;
-}
-
-/**
  * `typeId -> instanceId` for every `mcp-*` node already on the flow that has a `typeId`
  * (catalog-registered instances only — custom/self-hosted instances have none). The server
  * rejects attaching a second instance of the same `typeId` to one agent
@@ -47,8 +28,8 @@ export function collectActiveMcpTypeIdsFromNodes(nodes: McpInstanceIdFlowNode[])
 
 /**
  * True when attaching `instanceId`/`typeId` would collide with a DIFFERENT instance of the
- * same `typeId` already on the flow. Attaching the exact same instance again is reported by
- * `collectActiveMcpInstanceIdsFromNodes` instead — this only covers the cross-instance case.
+ * same `typeId` already on the flow. Dropping the same instance again merges into its node
+ * (see `mergeMcpDropIntoConfig`).
  */
 export function isMcpTypeIdConflict(
   typeIdToInstanceId: Map<string, string>,
@@ -60,24 +41,42 @@ export function isMcpTypeIdConflict(
   return Boolean(existingInstanceId && existingInstanceId !== instanceId);
 }
 
+/**
+ * Whether a tool may join an agent: a tool no admin approved cannot (the save
+ * refuses it, `mcp_tool_unapproved`); one changed since approval still can.
+ */
+export const isAttachableMcpTool = (tool: McpToolInfo): boolean => tool.approval?.status !== 'unapproved';
+
+function serverDragFields(entry: McpMyServerEntry): Record<string, string> {
+  const tools = (entry.tools || []).filter(isAttachableMcpTool);
+  return {
+    instanceId: entry._id,
+    name: entry.name,
+    displayName: entry.name || entry.typeId || 'MCP Server',
+    typeId: entry.typeId || '',
+    isAuthenticated: String(Boolean(entry.isAuthenticated)),
+    tools: JSON.stringify(tools.map(mcpToolInfoToFlowTool)),
+    toolCount: String(tools.length),
+  };
+}
+
+/** Whole server: attaches all of its tools, including ones it adds later. */
 export function buildMcpServerDragPayload(entry: McpMyServerEntry): Record<string, string> {
-  const displayName = entry.name || entry.typeId || 'MCP Server';
   return {
     'application/reactflow': `mcp-${entry._id}`,
     type: 'mcp-server',
-    instanceId: entry._id,
-    name: entry.name,
-    displayName,
-    typeId: entry.typeId || '',
-    isAuthenticated: String(Boolean(entry.isAuthenticated)),
-    tools: JSON.stringify(
-      (entry.tools || []).map((tool) => ({
-        name: tool.name,
-        fullName: tool.namespacedName || tool.name,
-        description: tool.description || '',
-      }))
-    ),
-    toolCount: String((entry.tools || []).length),
+    ...serverDragFields(entry),
+  };
+}
+
+/** One tool: added to the server's node, or a new node with just this tool. `tools` stays the
+ * server's full list so the node can offer the rest. */
+export function buildMcpToolDragPayload(entry: McpMyServerEntry, tool: McpToolInfo): Record<string, string> {
+  return {
+    'application/reactflow': `mcp-${entry._id}`,
+    type: 'mcp-tool',
+    ...serverDragFields(entry),
+    tool: JSON.stringify(mcpToolInfoToFlowTool(tool)),
   };
 }
 
@@ -87,11 +86,55 @@ export function getMcpSidebarStatus(entry: McpMyServerEntry): McpSidebarStatus {
   return entry.isAuthenticated ? 'authenticated' : 'needs_authentication';
 }
 
-/** Node-config shaped tool row (post-drop) — see `canvas-drop-handler.ts`'s `mcp-server` branch. */
+/** Node-config shaped tool row (post-drop) — see `canvas-drop-handler.ts`'s MCP branch. */
 export interface McpFlowTool {
   name: string;
   fullName: string;
   description?: string;
+}
+
+function mergeToolsByName(a: McpFlowTool[], b: McpFlowTool[]): McpFlowTool[] {
+  const byName = new Map<string, McpFlowTool>();
+  [...a, ...b].forEach((tool) => {
+    if (tool.name) byName.set(tool.name, tool);
+  });
+  return Array.from(byName.values());
+}
+
+/**
+ * Node config after dropping this instance again: the whole server turns on `allTools`; one
+ * tool is added to the selection (a no-op when the node already has everything).
+ */
+export function mergeMcpDropIntoConfig(
+  config: Record<string, unknown>,
+  serverTools: McpFlowTool[],
+  droppedTool: McpFlowTool | null
+): Record<string, unknown> {
+  const current = (config.tools as McpFlowTool[] | undefined) ?? [];
+  const availableTools = mergeToolsByName(
+    (config.availableTools as McpFlowTool[] | undefined) ?? current,
+    serverTools
+  );
+  if (!droppedTool || config.allTools === true) {
+    return { ...config, allTools: true, availableTools, tools: availableTools };
+  }
+  const tools = current.some((t) => t.name === droppedTool.name) ? current : [...current, droppedTool];
+  return { ...config, availableTools: mergeToolsByName(availableTools, [droppedTool]), tools };
+}
+
+/**
+ * Names of the MCP servers wired to the agent that have "All tools" off and nothing selected:
+ * saving one would give the agent none of its tools, so the server refuses it.
+ */
+export function findMcpServersWithoutTools(
+  nodes: (McpInstanceIdFlowNode & { id: string; data?: { label?: string } })[],
+  edges: { source: string; targetHandle?: string | null }[]
+): string[] {
+  const attached = new Set(edges.filter((e) => e.targetHandle === 'mcpServers').map((e) => e.source));
+  return nodes
+    .filter((n) => attached.has(n.id) && String(n.data?.type ?? '').startsWith('mcp-'))
+    .filter((n) => n.data?.config?.allTools !== true && !((n.data?.config?.tools as unknown[]) || []).length)
+    .map((n) => String(n.data?.config?.displayName || n.data?.label || ''));
 }
 
 export function mcpToolInfoToFlowTool(tool: McpToolInfo): McpFlowTool {
@@ -100,4 +143,17 @@ export function mcpToolInfoToFlowTool(tool: McpToolInfo): McpFlowTool {
     fullName: tool.namespacedName || tool.name,
     description: tool.description || '',
   };
+}
+
+/**
+ * Whether an MCP instance may not join the canvas: another instance of its type, unless tool
+ * ids are instance-scoped (P2.2). The same instance again merges into its node.
+ */
+export function isMcpAttachConflict(
+  typeIdToInstanceId: Map<string, string>,
+  instanceId: string,
+  typeId: string | null | undefined,
+  instanceScoped: boolean
+): boolean {
+  return !instanceScoped && isMcpTypeIdConflict(typeIdToInstanceId, instanceId, typeId);
 }

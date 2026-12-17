@@ -13,6 +13,7 @@ from app.modules.agents.qna.chat_state import (
     cleanup_old_tool_results,
     cleanup_state_after_retrieval,
     remember_record_ids,
+    remember_shown_results,
 )
 
 
@@ -54,6 +55,83 @@ def minimal_user_info():
 # build_initial_state
 # ===================================================================
 class TestBuildInitialState:
+    @pytest.mark.parametrize(("chat_query", "expected"), [
+        ({"query": "q", "artifact_owner_user_id": "u-caller"}, "u-caller"),
+        ({"query": "q", "artifact_owner_user_id": None}, "user-1"),
+        ({"query": "q"}, "user-1"),
+    ], ids=["set", "none", "absent"])
+    def test_artifacts_belong_to_the_run_user_unless_an_owner_is_set(
+        self, mock_deps, minimal_user_info, chat_query, expected,
+    ) -> None:
+        state = build_initial_state(chat_query=chat_query, user_info=minimal_user_info, **mock_deps)
+        assert state["artifact_owner_user_id"] == expected
+        assert state["user_id"] == "user-1"
+
+    @pytest.mark.parametrize(("chat_query", "expected"), [
+        ({"query": "q", "keywordSearchBudget": "short"}, "short"),
+        ({"query": "q", "keyword_search_budget": "full"}, "full"),
+        ({"query": "q"}, None),
+    ], ids=["camel-case", "snake-case", "absent"])
+    def test_keyword_search_budget_reaches_the_search_tools(
+        self, mock_deps, minimal_user_info, chat_query, expected,
+    ) -> None:
+        state = build_initial_state(chat_query=chat_query, user_info=minimal_user_info, **mock_deps)
+        assert state["keyword_search_budget"] == expected
+
+    @pytest.mark.parametrize(("chat_query", "expected"), [
+        ({"query": "q", "codeVectorScope": "summary"}, "summary"),
+        ({"query": "q", "code_vector_scope": "units"}, "units"),
+        ({"query": "q"}, None),
+    ], ids=["camel-case", "snake-case", "absent"])
+    def test_code_vector_scope_reaches_the_search_tools(
+        self, mock_deps, minimal_user_info, chat_query, expected,
+    ) -> None:
+        state = build_initial_state(chat_query=chat_query, user_info=minimal_user_info, **mock_deps)
+        assert state["code_vector_scope"] == expected
+
+    @pytest.mark.parametrize(("chat_query", "expected"), [
+        ({"query": "q", "deepResearch": True}, True),
+        ({"query": "q", "deepResearch": False}, False),
+        ({"query": "q"}, False),
+    ], ids=["on", "off", "absent"])
+    def test_deep_research_reaches_the_agent(self, mock_deps, minimal_user_info, chat_query, expected) -> None:
+        state = build_initial_state(chat_query=chat_query, user_info=minimal_user_info, **mock_deps)
+        assert state["deep_research"] is expected
+
+    @pytest.mark.parametrize(("chat_query", "expected"), [
+        ({"query": "q", "webSearchUnset": True}, True),
+        ({"query": "q"}, False),
+    ], ids=["unset", "absent"])
+    def test_an_org_without_web_search_reaches_the_agent(self, mock_deps, minimal_user_info, chat_query, expected) -> None:
+        state = build_initial_state(chat_query=chat_query, user_info=minimal_user_info, **mock_deps)
+        assert state["web_search_unset"] is expected
+
+    def test_the_resolved_web_config_keeps_every_stored_provider(self, mock_deps, minimal_user_info) -> None:
+        """The agent route resolves the fallbacks and page readers; they must reach the tools."""
+        others = [{"provider": "crawl4ai", "configuration": {"baseUrl": "http://crawl4ai:11235"}}, "junk"]
+        chat_query = {"query": "q", "webSearchConfig": {"provider": "serper", "configuration": {"apiKey": "k"}, "providers": others}}
+        state = build_initial_state(chat_query=chat_query, user_info=minimal_user_info, **mock_deps)
+        assert state["web_search_config"] == {
+            "provider": "serper", "configuration": {"apiKey": "k"},
+            "providers": [{"provider": "crawl4ai", "configuration": {"baseUrl": "http://crawl4ai:11235"}}],
+            "settings": {"includeImages": False, "maxImages": 3},
+        }
+
+    def test_agent_runs_keep_send_images_settings(self, mock_deps, minimal_user_info) -> None:
+        """Agent mode and custom agents build their tools from this dict; without the settings
+        "Send images to LLM" never reached them."""
+        chat_query = {"query": "q", "webSearchConfig": {
+            "provider": "serper", "configuration": {}, "settings": {"includeImages": True, "maxImages": 4},
+        }}
+        state = build_initial_state(chat_query=chat_query, user_info=minimal_user_info, **mock_deps)
+        assert state["web_search_config"]["settings"] == {"includeImages": True, "maxImages": 4}
+
+    @pytest.mark.parametrize("settings", [None, "junk", {"includeImages": "yes", "maxImages": "many"}])
+    def test_missing_or_bad_send_images_settings_read_as_off(self, mock_deps, minimal_user_info, settings) -> None:
+        chat_query = {"query": "q", "webSearchConfig": {"provider": "serper", "configuration": {}, "settings": settings}}
+        state = build_initial_state(chat_query=chat_query, user_info=minimal_user_info, **mock_deps)
+        assert state["web_search_config"]["settings"] == {"includeImages": False, "maxImages": 3}
+
     def test_default_values(self, mock_deps, minimal_chat_query, minimal_user_info):
         state = build_initial_state(
             chat_query=minimal_chat_query,
@@ -172,6 +250,23 @@ class TestBuildInitialState:
         assert state["instructions"] == "Focus on finance"
         assert state["custom_instructions"] == "Always respond in Spanish."
         assert state["project_instructions"] == "Cite the Q3 report for every financial claim."
+        assert state["project_id"] is None
+
+    def test_response_language_passthrough_and_default(self, mock_deps, minimal_user_info) -> None:
+        """Labs' answer language reaches the state only when the caller sends it; an
+        Agent Builder agent's query carries none, so its state stays without one."""
+        with_language = build_initial_state(
+            chat_query={"query": "q", "response_language": "Hindi"}, user_info=minimal_user_info, **mock_deps,
+        )
+        without = build_initial_state(chat_query={"query": "q"}, user_info=minimal_user_info, **mock_deps)
+        assert with_language["response_language"] == "Hindi"
+        assert without["response_language"] is None
+
+    def test_project_id_passthrough(self, mock_deps, minimal_user_info) -> None:
+        """The project the instructions came from, which the answer's label names."""
+        cq = {"query": "q", "projectInstructions": "Cite the Q3 report.", "projectId": "proj-1"}
+        state = build_initial_state(chat_query=cq, user_info=minimal_user_info, **mock_deps)
+        assert state["project_id"] == "proj-1"
 
     def test_with_toolsets(self, mock_deps, minimal_user_info):
         cq = {
@@ -445,6 +540,38 @@ class TestRememberRecordIds:
 
     def test_no_state_is_a_noop(self):
         remember_record_ids(None, ["r1"])
+
+    def test_keeps_names_in_the_order_shown_latest_last(self) -> None:
+        """`knowledgegraph__fetch_record` lists these, most recent first, when
+        the model asks for an id that does not resolve."""
+        state = {}
+
+        remember_record_ids(state, ["r1", "r2"], names={"r1": "Plan", "r2": "Notes"})
+        remember_record_ids(state, ["r3"])
+        remember_record_ids(state, ["r1"])
+
+        assert list(state["known_record_names"].items()) == [
+            ("r2", "Notes"), ("r3", ""), ("r1", "Plan"),
+        ]
+
+    def test_shown_results_are_remembered_but_trimmed_ones_are_not(self) -> None:
+        """Retrieval fills its map before trimming to the top blocks; a record
+        whose blocks were all trimmed never reached the model."""
+        state = {}
+        vr_map = {
+            "vr-1": {"id": "r1", "record_name": "Plan"},
+            "vr-2": {"id": "r2", "record_name": "Trimmed"},
+            "vr-3": {"_key": "r3", "recordName": "Keyword hit"},
+        }
+
+        remember_shown_results(
+            state,
+            [{"virtual_record_id": "vr-1"}, {"virtual_record_id": "vr-1"}, {"virtual_record_id": "vr-3"}],
+            vr_map,
+        )
+
+        assert state["known_record_names"] == {"r1": "Plan", "r3": "Keyword hit"}
+        assert state["known_record_ids"] == {"r1", "r3"}
 
 
 class TestCleanupOldToolResults:

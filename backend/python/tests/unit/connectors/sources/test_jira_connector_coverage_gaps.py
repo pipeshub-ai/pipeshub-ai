@@ -28,6 +28,7 @@ def _make_cloud_connector() -> JiraConnector:
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_new_app_roles = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
@@ -50,6 +51,7 @@ def _make_dc_connector() -> JiraDataCenterConnector:
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_new_app_roles = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
@@ -163,7 +165,7 @@ class TestCloudHandleDeletedIssueGaps:
         connector.data_entities_processor.on_new_app_roles = AsyncMock()
 
         with patch(
-            "app.connectors.sources.atlassian.jira_cloud.connector.AppRole",
+            "app.ee.permission_sync.jira_cloud.AppRole",
             side_effect=RuntimeError("lead lookup failed"),
         ):
             await connector._sync_project_lead_roles(
@@ -209,12 +211,13 @@ class TestDcInitAndAuditGaps:
         assert await conn._detect_and_handle_deletions(1_700_000_000_000) == 0
 
     @pytest.mark.asyncio
-    async def test_detect_and_handle_deletions_swallows_per_issue_errors(self):
+    async def test_detect_and_handle_deletions_tries_every_issue_and_keeps_the_checkpoint_on_a_failure(self):
         conn = _make_dc_connector()
         conn._fetch_deleted_issues_from_audit = AsyncMock(return_value=["PROJ-1", "PROJ-2"])
-        conn._handle_deleted_issue = AsyncMock(side_effect=[None, RuntimeError("boom")])
+        conn._handle_deleted_issue = AsyncMock(side_effect=[RuntimeError("boom"), None])
 
-        assert await conn._detect_and_handle_deletions(1_700_000_000_000) == 1
+        assert await conn._detect_and_handle_deletions(1_700_000_000_000) is None
+        assert conn._handle_deleted_issue.await_count == 2
 
     @pytest.mark.asyncio
     async def test_fetch_deleted_issues_from_audit_paginates(self):

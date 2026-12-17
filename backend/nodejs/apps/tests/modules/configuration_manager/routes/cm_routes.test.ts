@@ -93,9 +93,6 @@ describe('ConfigurationManager Routes', () => {
     container.bind<SyncEventProducer>('SyncEventProducer').toConstantValue(mockSyncEventService)
     container.bind<ConfigService>('ConfigService').toConstantValue(mockConfigService)
     container.bind<AuthMiddleware>('AuthMiddleware').toConstantValue(mockAuthMiddleware as any)
-    container.bind('SamlController').toConstantValue({
-      updateSamlStrategiesWithCallback: sinon.stub().resolves(),
-    })
   })
 
   afterEach(() => {
@@ -160,11 +157,13 @@ describe('ConfigurationManager Routes', () => {
       }))
 
     const paths = routes.map((r: any) => r.path)
-    expect(paths).to.include('/authConfig/azureAd')
     expect(paths).to.include('/authConfig/google')
     expect(paths).to.include('/authConfig/microsoft')
-    expect(paths).to.include('/authConfig/sso')
-    expect(paths).to.include('/authConfig/oauth')
+    // SAML, generic OAuth and Azure AD sign-in were removed in 1.0.
+    for (const removed of ['azureAd', 'sso', 'oauth']) {
+      expect(paths).to.not.include(`/authConfig/${removed}`)
+      expect(paths).to.not.include(`/internal/authConfig/${removed}`)
+    }
   })
 
   it('should register AI models config routes', () => {
@@ -466,7 +465,7 @@ describe('ConfigurationManager Routes', () => {
         (l: any) => l.route && l.route.path === '/connectors/sharepoint/config' && l.route.methods.post,
       )
       expect(layers.length).to.be.greaterThanOrEqual(1)
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       mockReq.user = undefined
@@ -480,7 +479,7 @@ describe('ConfigurationManager Routes', () => {
         (l: any) => l.route && l.route.path === '/connectors/onedrive/config' && l.route.methods.post,
       )
       expect(layers.length).to.be.greaterThanOrEqual(1)
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       mockReq.user = undefined
@@ -501,8 +500,8 @@ describe('ConfigurationManager Routes', () => {
       const routes = router.stack.filter((layer: any) => layer.route)
 
       for (const routeLayer of routes) {
-        expect(routeLayer.route.stack.length).to.be.greaterThanOrEqual(1,
-          `Route ${routeLayer.route.path} should have at least 1 handler`)
+        expect(routeLayer.route!.stack.length).to.be.greaterThanOrEqual(1,
+          `Route ${routeLayer.route!.path} should have at least 1 handler`)
       }
     })
 
@@ -710,9 +709,6 @@ describe('Configuration Manager Routes - inline handler branch coverage', () => 
     container.bind<AiConfigEventProducer>('AiConfigEventProducer').toConstantValue(mockAiConfigEventService as any)
     container.bind('SyncEventProducer').toConstantValue(mockSyncEventService as any)
     container.bind('ConfigService').toConstantValue(mockConfigService as any)
-    container.bind('SamlController').toConstantValue({
-      updateSamlStrategiesWithCallback: sinon.stub().resolves(),
-    })
 
     router = createConfigurationManagerRouter(container)
   })
@@ -822,23 +818,15 @@ describe('Configuration Manager Routes - inline handler branch coverage', () => 
       { path: '/internal/storageConfig', method: 'get' },
       { path: '/smtpConfig', method: 'post' },
       { path: '/smtpConfig', method: 'get' },
-      { path: '/authConfig/azureAd', method: 'get' },
-      { path: '/internal/authConfig/azureAd', method: 'get' },
-      { path: '/authConfig/azureAd', method: 'post' },
       { path: '/authConfig/microsoft', method: 'get' },
       { path: '/internal/authConfig/microsoft', method: 'get' },
       { path: '/authConfig/microsoft', method: 'post' },
       { path: '/authConfig/google', method: 'get' },
       { path: '/internal/authConfig/google', method: 'get' },
       { path: '/authConfig/google', method: 'post' },
-      { path: '/authConfig/sso', method: 'get' },
-      { path: '/internal/authConfig/sso', method: 'get' },
-      { path: '/authConfig/sso', method: 'post' },
-      { path: '/authConfig/oauth', method: 'get' },
-      { path: '/internal/authConfig/oauth', method: 'get' },
-      { path: '/authConfig/oauth', method: 'post' },
       { path: '/platform/settings', method: 'post' },
       { path: '/platform/settings', method: 'get' },
+      { path: '/platform/janitor', method: 'get' },
       { path: '/platform/feature-flags/available', method: 'get' },
       { path: '/aiModelsConfig', method: 'post' },
       { path: '/aiModelsConfig', method: 'get' },
@@ -926,9 +914,6 @@ describe('Configuration Manager Routes - handler coverage', () => {
     container.bind<AiConfigEventProducer>('AiConfigEventProducer').toConstantValue(mockAiConfigEventService as any)
     container.bind('SyncEventProducer').toConstantValue(mockSyncEventService as any)
     container.bind('ConfigService').toConstantValue(mockConfigService as any)
-    container.bind('SamlController').toConstantValue({
-      updateSamlStrategiesWithCallback: sinon.stub().resolves(),
-    })
 
     router = createConfigurationManagerRouter(container)
   })
@@ -988,16 +973,10 @@ describe('Configuration Manager Routes - handler coverage', () => {
         .filter((l: any) => l.route)
         .map((l: any) => l.route.path)
 
-      expect(paths).to.include('/authConfig/azureAd')
-      expect(paths).to.include('/internal/authConfig/azureAd')
       expect(paths).to.include('/authConfig/microsoft')
       expect(paths).to.include('/internal/authConfig/microsoft')
       expect(paths).to.include('/authConfig/google')
       expect(paths).to.include('/internal/authConfig/google')
-      expect(paths).to.include('/authConfig/sso')
-      expect(paths).to.include('/internal/authConfig/sso')
-      expect(paths).to.include('/authConfig/oauth')
-      expect(paths).to.include('/internal/authConfig/oauth')
     })
 
     it('should register AI models config routes', () => {
@@ -1169,9 +1148,6 @@ describe('AI Model Registry Proxy Routes', () => {
     container.bind<SyncEventProducer>('SyncEventProducer').toConstantValue(mockSyncEventService)
     container.bind<ConfigService>('ConfigService').toConstantValue(mockConfigService)
     container.bind<AuthMiddleware>('AuthMiddleware').toConstantValue(mockAuthMiddleware as any)
-    container.bind('SamlController').toConstantValue({
-      updateSamlStrategiesWithCallback: sinon.stub().resolves(),
-    })
   })
 
   afterEach(() => {
@@ -1225,8 +1201,8 @@ describe('AI Model Registry Proxy Routes', () => {
       expect(registryRoutes.length).to.equal(3)
 
       for (const routeLayer of registryRoutes) {
-        expect(routeLayer.route.stack.length).to.be.greaterThanOrEqual(2,
-          `Route ${routeLayer.route.path} should have auth + handler middleware`)
+        expect(routeLayer.route!.stack.length).to.be.greaterThanOrEqual(2,
+          `Route ${routeLayer.route!.path} should have auth + handler middleware`)
       }
     })
   })
@@ -1242,7 +1218,7 @@ describe('AI Model Registry Proxy Routes', () => {
       const layers = router.stack.filter(
         (l: any) => l.route && l.route.path === '/ai-models/registry' && l.route.methods.get
       )
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       await handler(mockReq, mockRes, mockNext)
@@ -1263,7 +1239,7 @@ describe('AI Model Registry Proxy Routes', () => {
       const layers = router.stack.filter(
         (l: any) => l.route && l.route.path === '/ai-models/registry' && l.route.methods.get
       )
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       mockReq.query = { search: 'openai', capability: 'embedding' }
@@ -1281,7 +1257,7 @@ describe('AI Model Registry Proxy Routes', () => {
       const layers = router.stack.filter(
         (l: any) => l.route && l.route.path === '/ai-models/registry' && l.route.methods.get
       )
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       await handler(mockReq, mockRes, mockNext)
@@ -1308,7 +1284,7 @@ describe('AI Model Registry Proxy Routes', () => {
         (l: any) =>
           l.route && l.route.path === '/ai-models/registry/:providerId/schema' && l.route.methods.get
       )
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       mockReq.params = { providerId: 'openAI' }
@@ -1329,13 +1305,17 @@ describe('AI Model Registry Proxy Routes', () => {
         (l: any) =>
           l.route && l.route.path === '/ai-models/registry/:providerId/schema' && l.route.methods.get
       )
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       mockReq.params = { providerId: 'unknown' }
       await handler(mockReq, mockRes, mockNext)
 
-      expect(mockRes.status.calledWith(404)).to.be.true
+      // Answered by the error middleware, in the envelope, with the status and words kept.
+      expect(mockRes.json.called).to.be.false
+      const passed = mockNext.firstCall.args[0]
+      expect(passed.statusCode).to.equal(404)
+      expect(passed.message).to.equal("Provider 'unknown' not found")
     })
   })
 })

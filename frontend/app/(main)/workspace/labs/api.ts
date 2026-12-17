@@ -10,10 +10,46 @@ const BYTES_PER_MB = 1024 * 1024;
 // Types
 // ========================================
 
-/** Shape returned / accepted by the settings endpoint */
+/** The admin's answer to the one-time notice about durable agent chat (UX1). */
+export type DurableDefaultChoice = 'adopted' | 'kept' | 'dismissed';
+export type DurableDefaultNotice = 'pending' | DurableDefaultChoice;
+
+/** Shape returned by the settings endpoint */
 export interface PlatformSettingsPayload {
   fileUploadMaxSizeBytes: number;
+  /** Every flag's effective value. */
   featureFlags: Record<string, boolean>;
+  /** Only the flags an admin changed; the rest follow their release default. */
+  featureFlagOverrides?: Record<string, boolean>;
+  notices?: { durableAgentDefault?: DurableDefaultNotice };
+  /** English language name agents answer in; '' leaves agents to their own prompt. Absent on older servers. */
+  responseLanguage?: string;
+}
+
+/** What a save sends: only what changed. A flag set to its release default follows that default again. */
+export interface PlatformSettingsChanges {
+  fileUploadMaxSizeBytes?: number;
+  featureFlags?: Record<string, boolean>;
+  notices?: { durableAgentDefault: DurableDefaultChoice };
+  /** '' clears the language. */
+  responseLanguage?: string;
+  /** What the page showed for each setting sent (UX2): the server refuses a save over someone else's newer choice. */
+  expected?: { featureFlags?: Record<string, boolean>; fileUploadMaxSizeBytes?: number; responseLanguage?: string };
+}
+
+/** The server's reason code when someone else changed a setting this save decides (UX2). */
+export const LABS_CHANGED = 'labs_changed';
+
+/** A save refused because another admin changed what it decides since the page loaded. */
+export function isLabsChanged(error: unknown): boolean {
+  const failure = error as {
+    statusCode?: number;
+    originalError?: { response?: { data?: { error?: { reasonCode?: unknown } } } };
+  } | null;
+  return (
+    failure?.statusCode === 409 &&
+    failure.originalError?.response?.data?.error?.reasonCode === LABS_CHANGED
+  );
 }
 
 /** A single available feature flag descriptor */
@@ -21,11 +57,25 @@ export interface AvailableFlag {
   key: string;
   label: string;
   description: string;
+  /** Translation key of the description, shown instead of it; its text can include `{{description}}`. */
+  descriptionKey?: string;
   defaultEnabled: boolean;
+  /** Labs shows these only after "Show advanced feature flags" is opened. */
+  advanced?: boolean;
+  /** A switch of the agent harness, which is in beta; listed only where the install turned the harness on. */
+  requiresAgentHarness?: boolean;
+  /** A feature in beta, whatever it needs (Scheduled runs, ADR-SCH-02): Labs marks it Beta. */
+  beta?: boolean;
 }
 
 export interface AvailableFlagsResponse {
   flags: AvailableFlag[];
+}
+
+/** Something the server says about a save it kept, such as a part it could not finish; `message` is written for the admin. */
+export interface SaveWarning {
+  code: string;
+  message: string;
 }
 
 // ========================================
@@ -34,6 +84,16 @@ export interface AvailableFlagsResponse {
 
 export const bytesToMb = (bytes: number): number => Math.round(bytes / BYTES_PER_MB);
 export const mbToBytes = (mb: number): number => mb * BYTES_PER_MB;
+
+/** The warnings in a save's response: none when the field is missing or not a list, and entries without a code or message are skipped. */
+export function readSaveWarnings(body: unknown): SaveWarning[] {
+  const warnings: unknown = (body as { warnings?: unknown } | null | undefined)?.warnings;
+  if (!Array.isArray(warnings)) return [];
+  return warnings.filter(
+    (warning): warning is SaveWarning =>
+      typeof warning?.code === 'string' && typeof warning.message === 'string' && warning.message !== '',
+  );
+}
 
 // ========================================
 // API
@@ -46,9 +106,10 @@ export const LabsApi = {
     return data;
   },
 
-  /** POST /platform/settings — accepts raw bytes */
-  async saveSettings(payload: PlatformSettingsPayload): Promise<void> {
-    await apiClient.post(SETTINGS_URL, payload, { suppressErrorToast: true });
+  /** POST /platform/settings — records only what is sent */
+  async saveSettings(changes: PlatformSettingsChanges): Promise<SaveWarning[]> {
+    const response = await apiClient.post(SETTINGS_URL, changes, { suppressErrorToast: true });
+    return readSaveWarnings(response?.data);
   },
 
   /** GET /platform/feature-flags/available — list of toggleable flags */

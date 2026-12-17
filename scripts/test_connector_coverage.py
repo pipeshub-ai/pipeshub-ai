@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import connector_coverage as cov  # noqa: E402
 
-PLACEHOLDERS = {"airtable", "calendar", "docs", "forms", "meet", "slides", "zendesk"}
+PLACEHOLDERS = {"airtable", "calendar", "docs", "forms", "meet", "slides"}
 
 
 class TestRegisteredConnectorsInThisRepo(unittest.TestCase):
@@ -76,6 +76,26 @@ class TestRegisteredConnectorsFollowTheImport(unittest.TestCase):
             """)
         with mock.patch.object(cov, "REPO", self.repo), mock.patch.object(cov, "FACTORY", factory):
             self.assertEqual(cov.registered_connectors(), {"real": "RealConnector"})
+
+
+
+class TestHeldOutSuites(unittest.TestCase):
+    def test_a_suite_no_ci_job_runs_is_not_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("snowflake", "postgres"):
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / f"{name}_integration_test.py").write_text("")
+            with mock.patch.object(cov, "INTEGRATION", Path(tmp)):
+                self.assertEqual(cov.tested_connectors(), {"postgres"})
+
+    def test_a_held_out_live_suite_counts_only_with_a_simulator_suite_beside_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, markers in (("zendesk", ("zendesk", "zendesk_sim")), ("google_drive_individual", ("google_drive_individual",))):
+                (Path(tmp) / name).mkdir()
+                for marker in markers:
+                    (Path(tmp) / name / f"{marker}_test.py").write_text(f"@pytest.mark.integration\n@pytest.mark.{marker}\n")
+            with mock.patch.object(cov, "INTEGRATION", Path(tmp)):
+                self.assertEqual(cov.tested_connectors(), {"zendesk"})
 
 
 if __name__ == "__main__":

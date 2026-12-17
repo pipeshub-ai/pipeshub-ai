@@ -3,17 +3,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-import os
 import re
-import tempfile
 import uuid
-from dataclasses import dataclass
+from collections import Counter
 from io import BytesIO
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple, TypeVar
 
-import pdfplumber
-
-from app.config.configuration_service import ConfigurationService
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -29,21 +24,126 @@ from app.models.blocks import (
     Point,
     TableMetadata,
 )
+from app.modules.parsers import parse_pool
+from app.modules.parsers.pdf.layout_pages import (
+    ParsedPageData,
+    parse_pdf_layout,
+    parse_pdf_layout_file,
+)
 from app.modules.parsers.pdf.opencv_layout_analyzer import (
-    DocumentRasterCache,
     LayoutRegion,
     LayoutRegionType,
-    extract_layout_regions,
 )
-from app.utils.indexing_helpers import generate_simple_row_text
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed, plan_page_ocr
+from app.services.messaging.config import messaging_env
+from app.services.paid_cache.access import remember_cache
+from app.services.resource_governor.kinds import ParseKind
+from app.utils.aimodels import INDEXING_SDK_RETRIES
+from app.utils.indexing_helpers import generate_simple_row_text, unique_column_keys
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.llm import get_llm_for_role
-from app.utils.table_enrichment import TableEnrichmentResult, enrich_table_grid, enrich_tables
+from app.utils.register_diagram import apply_register_pairs, register_pairs
+from app.utils.spool import SpoolHandle
+from app.utils.table_enrichment import (
+    TableEnrichmentResult,
+    enrich_table_grid,
+    enrich_tables,
+    normalize_grid,
+    tables_without_model,
+)
+from app.utils.table_row_memory import with_row_digest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from app.config.configuration_service import ConfigurationService
 
 
 _NUMBERED_LIST_ITEM_RE = re.compile(
     r"^\s*(?:\(\s*\d+\s*\)|\d+[.)])\s+\S",
 )
+
+# A heading: one short line set apart from body text by weight or size.
+_HEADING_MAX_CHARS = 160
+_HEADING_SIZE_RATIO = 1.15
+
+# Page numbers and running headers/footers. Docling keeps them out of the document
+# body, so they never become blocks; left in, a page number sits between every pair
+# of pages and a short repeated line ("3M Company") is indexed once per page.
+_MARGIN_BAND = 0.08
+_RUNNING_MAX_CHARS = 80
+_RUNNING_REPEATS = 3
+# A repeated line must also span this share of pages: a title continued over two or
+# three pages ("Consolidated Balance Sheets (continued)") is content, not furniture.
+_RUNNING_PAGE_SHARE = 0.2
+_PAGE_NUMBER_RE = re.compile(r"^(?:page\s+)?[-–—]?\s*\d{1,4}\s*[-–—]?(?:\s+of\s+\d{1,4})?$", re.IGNORECASE)
+# A lone number off the margins is a page number only when at least this many pages
+# share its offset from the page index; otherwise it is a diagram label, a list item
+# number or a contents entry.
+_PAGE_SEQUENCE_PAGES = 3
+
+
+def body_font_size(regions: list[LayoutRegion]) -> float:
+    """The median size of text regions: what an unremarkable line looks like."""
+    sizes = sorted(
+        r.font_size for r in regions if r.type == LayoutRegionType.TEXT and r.font_size > 0
+    )
+    return sizes[len(sizes) // 2] if sizes else 0.0
+
+
+def is_heading(region: LayoutRegion, body_size: float) -> bool:
+    text = region.text.strip()
+    if not text or len(text) > _HEADING_MAX_CHARS or "\n" in text:
+        return False
+    larger = body_size > 0 and region.font_size >= body_size * _HEADING_SIZE_RATIO
+    return region.is_bold or larger
+
+
+def running_noise(pages: list[ParsedPageData]) -> set[int]:
+    """``id(region)`` of page numbers and of short lines repeated in the top or
+    bottom margin of many pages."""
+    candidates = []
+    for pd in pages:
+        texts = [r for r in pd.regions if r.type == LayoutRegionType.TEXT and (r.text or "").strip()]
+        for region in texts:
+            text = region.text.strip()
+            if len(text) > _RUNNING_MAX_CHARS:
+                continue
+            # A page number follows the page's last line, wherever that falls
+            # (3M_2022_10K p.49 prints "49" a third of the way down a short page).
+            # OCR text has no position of its own, so only the edge rule can mark it.
+            in_margin = not region.from_ocr and (
+                region.bbox[1] <= pd.height * _MARGIN_BAND or region.bbox[3] >= pd.height * (1 - _MARGIN_BAND)
+            )
+            at_edge = (region is texts[0] or region is texts[-1]) and _PAGE_NUMBER_RE.match(text)
+            if in_margin or at_edge:
+                norm = re.sub(r"\d+", "#", " ".join(text.lower().split()))
+                candidates.append((region, text, norm, in_margin, pd.page_number))
+    repeats = Counter(norm for _, _, norm, in_margin, _ in candidates if in_margin)
+    needed = max(_RUNNING_REPEATS, len(pages) * _RUNNING_PAGE_SHARE)
+    offsets = Counter(
+        _page_offset(text, page) for _, text, _, _, page in candidates if _PAGE_NUMBER_RE.match(text)
+    )
+    # The first copy of a running line stays: a footer's "Data Last Update" or a
+    # filing's "Date Filed" is often stated nowhere else in the document.
+    first_copy = {}
+    for region, _, norm, in_margin, _ in candidates:
+        if in_margin:
+            first_copy.setdefault(norm, region)
+    return {
+        id(region)
+        for region, text, norm, in_margin, page in candidates
+        if (in_margin and repeats[norm] >= needed and first_copy[norm] is not region)
+        or (
+            _PAGE_NUMBER_RE.match(text)
+            and (in_margin or offsets[_page_offset(text, page)] >= _PAGE_SEQUENCE_PAGES)
+        )
+    }
+
+
+def _page_offset(text: str, page_number: int) -> int:
+    match = re.search(r"\d+", text)
+    return int(match.group()) - page_number if match else 0
 
 
 def _normalize_bbox_to_points(
@@ -59,12 +159,69 @@ def _normalize_bbox_to_points(
         Point(x=x0 / page_width, y=y1 / page_height),
     ]
 
-@dataclass
-class ParsedPageData:
-    page_number: int
-    width: float
-    height: float
-    regions: List[LayoutRegion]
+
+T = TypeVar("T")
+
+# A table row costs ~30 us to turn into a block, so this many rows is ~60 ms: below
+# it the thread hop costs more than it saves.
+_TABLE_OFFLOAD_MIN_ROWS = 2000
+
+
+async def _run_sized(fn: Callable[..., T], n_rows: int, *args: object) -> T:
+    """Run ``fn(*args)`` in a thread for a big table, inline for a small one."""
+    if n_rows >= _TABLE_OFFLOAD_MIN_ROWS:
+        return await asyncio.to_thread(fn, *args)
+    return fn(*args)
+
+
+def _plain_row_texts(raw_headers: list[str], data_rows: list[list]) -> list[str]:
+    """``column: value`` text for each row, with the first row's cells as column names."""
+    texts: list[str] = []
+    keys_by_width: dict[int, list[str]] = {}
+    for row in data_rows:
+        keys = keys_by_width.get(len(row))
+        if keys is None:
+            keys = keys_by_width[len(row)] = unique_column_keys(raw_headers, len(row))
+        row_dict = {
+            keys[i]: (cell.get("text", "") if isinstance(cell, dict) else str(cell or ""))
+            for i, cell in enumerate(row)
+        }
+        texts.append(generate_simple_row_text(row_dict))
+    return texts
+
+
+def _table_row_blocks(
+    row_texts: list[str],
+    first_index: int,
+    parent_index: int,
+    citation: CitationMetadata,
+    row_digests: Sequence[Optional[str]] = (),
+    row_citations: Sequence[Optional[CitationMetadata]] = (),
+) -> list[Block]:
+    """One TABLE_ROW block per non-empty row text, indexed from ``first_index``, with the row's digest when it has one.
+
+    ``row_citations[i]`` is row i's own box; a row without one cites the whole table (``citation``).
+    """
+    out: list[Block] = []
+    for i, row_text in enumerate(row_texts):
+        if not row_text:
+            continue
+        out.append(
+            Block(
+                id=str(uuid.uuid4()),
+                index=first_index + len(out),
+                type=BlockType.TABLE_ROW,
+                format=DataFormat.JSON,
+                comments=[],
+                parent_index=parent_index,
+                data=with_row_digest({
+                    "row_natural_language_text": row_text,
+                    "row_number": i + 1,
+                }, row_digests, i),
+                citation_metadata=(row_citations[i] if i < len(row_citations) else None) or citation,
+            )
+        )
+    return out
 
 
 class PDFPlumberOpenCVProcessor:
@@ -83,50 +240,53 @@ class PDFPlumberOpenCVProcessor:
         self.config = config
 
     async def parse_document(
-        self, doc_name: str, content: bytes | BytesIO
+        self, doc_name: str, content: bytes | BytesIO | SpoolHandle
     ) -> List[ParsedPageData]:
-        stream = content if isinstance(content, BytesIO) else BytesIO(content)
-        stream.seek(0)
-        pdf_bytes = stream.read()
+        if isinstance(content, SpoolHandle):
+            # The job carries the path and the worker opens the record's file: no copy of it in this process or in
+            # the job. The caller keeps the handle until this returns (the handler releases it after the parse).
+            pages_data = await parse_pool.submit(
+                parse_pdf_layout_file,
+                content.path,
+                label=doc_name,
+                size=content.size,
+                timeout=messaging_env.pdf_record_processing_timeout,
+                kind=ParseKind.PDF_LAYOUT,
+            )
+        else:
+            stream = content if isinstance(content, BytesIO) else BytesIO(content)
+            stream.seek(0)
+            pdf_bytes = stream.read()
 
-        def _parse_sync() -> List[ParsedPageData]:
-            out: List[ParsedPageData] = []
-            tmp_path: str | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    delete=False, suffix=".pdf", prefix="pipeshub_pdf_"
-                ) as tmp:
-                    tmp_path = tmp.name
-                    tmp.write(pdf_bytes)
-                    tmp.flush()
-                with pdfplumber.open(tmp_path) as pdf:
-                    raster_cache = DocumentRasterCache(tmp_path)
-                    for page_idx, page in enumerate(pdf.pages):
-                        regions = extract_layout_regions(
-                            page, pdf_path=tmp_path, raster_cache=raster_cache
-                        )
-                        out.append(
-                            ParsedPageData(
-                                page_number=page_idx + 1,
-                                width=float(page.width),
-                                height=float(page.height),
-                                regions=regions,
-                            )
-                        )
-            finally:
-                if tmp_path is not None:
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
-            return out
-
-        pages_data = await asyncio.to_thread(_parse_sync)
+            # The worker may run as long as the PDF record it parses for.
+            pages_data = await parse_pool.submit(
+                parse_pdf_layout,
+                pdf_bytes,
+                label=doc_name,
+                size=len(pdf_bytes),
+                timeout=messaging_env.pdf_record_processing_timeout,
+                kind=ParseKind.PDF_LAYOUT,
+            )
         for pd in pages_data:
             self.logger.debug(
                 f"Page {pd.page_number}: detected {len(pd.regions)} layout regions"
             )
         return pages_data
+
+    async def parse_document_with_page_ocr(
+        self, doc_name: str, content: bytes | BytesIO | SpoolHandle, *, private_ocr_done: bool = False,
+    ) -> PdfPagesParsed:
+        """``parse_document``, then the pages without a text layer read by OCR: the one place that does both.
+
+        Looking for those pages comes first, and the AI settings are read only when there are some, so a text PDF
+        pays almost nothing and an unreadable settings store stops the record before the layout parse.
+        """
+        if isinstance(content, BytesIO):
+            content.seek(0)
+            content = content.read()
+        plan = await plan_page_ocr(content, self.config, self.logger, private_ocr_done=private_ocr_done)
+        pages = await self.parse_document(doc_name, content)
+        return await plan.apply(content, pages)
 
     async def create_blocks(
         self,
@@ -137,36 +297,56 @@ class PDFPlumberOpenCVProcessor:
         blocks: List[Block] = []
         block_groups: List[BlockGroup] = []
 
+        pages = [
+            pd for pd in parsed_data if page_number is None or pd.page_number == page_number
+        ]
+
         # Pre-pass: collect every table region in walk order (grid extraction is pure
         # CPU/pdfplumber work), enrich them all concurrently, then build blocks below in
         # the same order as before - append order, and every index=len(blocks)
         # assignment, is unaffected by when the enrichment itself finished.
         table_regions: List[LayoutRegion] = []
         if not skip_llm_enrichment:
-            for pd in parsed_data:
-                if page_number is not None and pd.page_number != page_number:
-                    continue
+            for pd in pages:
                 for region in pd.regions:
                     if region.type == LayoutRegionType.TABLE and region.table_grid:
                         table_regions.append(region)
+        if table_regions and await tables_without_model(None):
+            # The org's AI mode turns table summaries off: plain rows, no model built.
+            skip_llm_enrichment = True
+            table_regions = []
 
         table_enrichments: dict[int, TableEnrichmentResult] = {}
         if table_regions:
             with track_indexing_enrichment(self.logger, label="pdfplumber"):
-                llm, _ = await get_llm_for_role(self.config, "indexing", reasoning_effort="low")
-                results = await enrich_tables(
-                    llm,
-                    [region.table_grid for region in table_regions],
-                    logger=self.logger,
+                try:
+                    llm, _ = await get_llm_for_role(
+                    self.config, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
                 )
-                table_enrichments = dict(zip((id(r) for r in table_regions), results))
+                except Exception as e:
+                    # Without an LLM the tables still index as plain rows; failing the
+                    # parse would send the whole document to OCR, which needs one too.
+                    self.logger.warning("No indexing LLM for table enrichment, keeping plain rows: %s", e)
+                    skip_llm_enrichment = True
+                else:
+                    # The table calls reach the paid-result cache through the ambient cache, as on the Docling path.
+                    remember_cache(self.config, self.logger)
+                    results = await enrich_tables(
+                        llm,
+                        [region.table_grid for region in table_regions],
+                        logger=self.logger,
+                    )
+                    table_enrichments = dict(zip((id(r) for r in table_regions), results))
 
-        for pd in parsed_data:
-            if page_number is not None and pd.page_number != page_number:
-                continue
+        body_size = body_font_size([r for pd in pages for r in pd.regions])
+        noise = running_noise(pages)
+        for pd in pages:
 
             for region in pd.regions:
-                if region.type == LayoutRegionType.TABLE:
+                if id(region) in noise:
+                    continue
+                # A table with no cell grid builds no group; its text goes out as a text block instead.
+                if region.type == LayoutRegionType.TABLE and region.table_grid:
                     await self._build_table_group(
                         region,
                         pd,
@@ -177,10 +357,15 @@ class PDFPlumberOpenCVProcessor:
                     )
                 elif region.type == LayoutRegionType.IMAGE:
                     self._build_image_block(region, pd, blocks)
+                    # Text-layer words inside the picture (chart labels and values)
+                    # would otherwise exist only as pixels.
+                    if region.text and region.text.strip():
+                        self._build_text_block(region, pd, blocks)
                 elif region.type == LayoutRegionType.LIST:
                     self._build_list_group(region, pd, blocks, block_groups)
                 else:
-                    self._build_text_block(region, pd, blocks)
+                    heading = region.heading or is_heading(region, body_size)
+                    self._build_text_block(region, pd, blocks, BlockSubType.HEADING if heading else None)
 
         return BlocksContainer(blocks=blocks, block_groups=block_groups)
 
@@ -192,6 +377,30 @@ class PDFPlumberOpenCVProcessor:
             page_number=page_data.page_number,
             bounding_boxes=points,
         )
+
+    def _row_citations(
+        self,
+        region: LayoutRegion,
+        page_data: ParsedPageData,
+        header_rows: int,
+        first_rows: Optional[dict[int, int]] = None,
+    ) -> list[Optional[CitationMetadata]]:
+        """A citation per data row (grid row ``header_rows + i``): the table's width, the row's height.
+
+        ``first_rows`` maps a grid row to an earlier row its box starts at (a register field row and its bit labels).
+        Empty when the region has no row spans that line up with its grid; a row whose
+        span falls outside the table gets None. Either way that row cites the whole table.
+        """
+        spans = region.table_row_spans
+        if not spans or not region.table_grid or len(spans) != len(region.table_grid):
+            return []
+        x0, y0, x1, y1 = region.bbox
+        out: list[Optional[CitationMetadata]] = []
+        first_rows = first_rows or {}
+        for g in range(header_rows, len(spans)):
+            top, bottom = max(spans[first_rows.get(g, g)][0], y0), min(spans[g][1], y1)
+            out.append(self._make_citation((x0, top, x1, bottom), page_data) if top < bottom else None)
+        return out
 
     def _build_text_block(
         self,
@@ -235,6 +444,7 @@ class PDFPlumberOpenCVProcessor:
             comments=[],
             citation_metadata=self._make_citation(region.bbox, page_data),
             image_metadata=ImageMetadata(
+                captions=[region.caption] if region.caption else [],
                 image_format=region.image_ext,
                 image_size={
                     "width": int(region.bbox[2] - region.bbox[0]),
@@ -268,27 +478,34 @@ class PDFPlumberOpenCVProcessor:
                 for cell in first_row
             ]
             data_rows = grid[1:] if grid else []
-            table_rows_text = []
-            for row in data_rows:
-                row_dict = {
-                    (raw_headers[i] if i < len(raw_headers) else f"Column_{i + 1}"): (
-                        cell.get("text", "") if isinstance(cell, dict) else str(cell or "")
-                    )
-                    for i, cell in enumerate(row)
-                }
-                table_rows_text.append(generate_simple_row_text(row_dict))
+            table_rows_text = await _run_sized(
+                _plain_row_texts, len(data_rows), raw_headers, data_rows
+            )
+            row_digests: list[Optional[str]] = []
+            header_rows = 1
         else:
             if enrichment is None:
                 # The pre-pass and this walk are meant to visit the same table
                 # regions; a miss means they drifted apart. Enrich inline so
                 # correctness never depends on the two walks staying in sync.
                 self.logger.warning("Table missed pre-enrichment; enriching inline")
-                llm, _ = await get_llm_for_role(self.config, "indexing", reasoning_effort="low")
-                enrichment = await enrich_table_grid(llm, grid, logger=self.logger)
+                llm, _ = await get_llm_for_role(
+                    self.config, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
+                remember_cache(self.config, self.logger)
+                # Outside the pre-pass's row budget: summary and headers only.
+                enrichment = await enrich_table_grid(
+                    llm, grid, logger=self.logger, describe_rows=False
+                )
 
             table_summary = enrichment.summary
             column_headers = enrichment.headers
             table_rows_text = enrichment.descriptions
+            row_digests = enrichment.row_digests
+            header_rows = enrichment.header_row_count
+
+        pairs = register_pairs(normalize_grid(grid))
+        table_rows_text = apply_register_pairs(table_rows_text, header_rows, pairs)
 
         num_rows = len(grid)
         num_cols = len(grid[0]) if grid else 0
@@ -315,26 +532,15 @@ class PDFPlumberOpenCVProcessor:
             citation_metadata=citation,
         )
 
-        row_indices: List[int] = []
-        for i, row_text in enumerate(table_rows_text):
-            if not row_text:
-                continue
-            idx = len(blocks)
-            block = Block(
-                id=str(uuid.uuid4()),
-                index=idx,
-                type=BlockType.TABLE_ROW,
-                format=DataFormat.JSON,
-                comments=[],
-                parent_index=bg.index,
-                data={
-                    "row_natural_language_text": row_text,
-                    "row_number": i + 1,
-                },
-                citation_metadata=citation,
-            )
-            blocks.append(block)
-            row_indices.append(idx)
+        row_citations = self._row_citations(
+            region, page_data, header_rows, {field: label for field, (label, _) in pairs.items()}
+        )
+        row_blocks = await _run_sized(
+            _table_row_blocks, len(table_rows_text), table_rows_text, len(blocks), bg.index, citation, row_digests,
+            row_citations,
+        )
+        row_indices = [b.index for b in row_blocks]
+        blocks.extend(row_blocks)
 
         bg.children = BlockGroupChildren.from_indices(block_indices=row_indices)
         block_groups.append(bg)

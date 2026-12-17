@@ -1,4 +1,7 @@
 import { apiClient } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { isUntoldFailure } from '@/lib/api/error-description';
+import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { toLookupUserIds } from '@/lib/utils/user-ids';
 import { USER_ROLES } from '../constants';
 import type {
@@ -7,6 +10,33 @@ import type {
   UsersListResponse,
   WithGroupsUser,
 } from './types';
+
+/** One item of a bulk action that the server refused, and its reason. */
+export interface BulkFailure {
+  id: string;
+  /** The server's reason when it was written for a reader, else empty. */
+  message: string;
+}
+
+export interface BulkResult {
+  succeeded: number;
+  failed: BulkFailure[];
+}
+
+/**
+ * Runs `run` for every id in parallel and keeps each refusal's reason. A
+ * cancelled request or a sign-out is left out of `failed`: nobody is told
+ * about those (sign-in takes over).
+ */
+async function settleEach(ids: string[], run: (id: string) => Promise<unknown>): Promise<BulkResult> {
+  const results = await Promise.allSettled(ids.map(run));
+  const failed: BulkFailure[] = [];
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled' || isUntoldFailure(r.reason)) return;
+    failed.push({ id: ids[i], message: getUserFacingErrorMessage(r.reason, '') });
+  });
+  return { succeeded: results.filter((r) => r.status === 'fulfilled').length, failed };
+}
 
 function mongoIdToString(id: UserByIdsDoc['_id']): string {
   return typeof id === 'string' ? id : id.toString();
@@ -46,10 +76,24 @@ export async function getUserGroupsForProfile(
 
 const BASE_URL = '/api/v1/users';
 
+export interface InviteUsersResult {
+  queued: boolean;
+  /** Counts are absent when the server predates them. */
+  invited?: number;
+  reinvited?: number;
+  restored?: number;
+  alreadyActive?: number;
+}
+
+/** What an address already is in the workspace: has signed in, or has a pending invite. */
+export type InviteAddressStatus = 'member' | 'invited';
+
+const INVITE_CHECK_BATCH = 500;
+
 export const UsersApi = {
   /**
    * List users with pagination and server-side filters.
-   * GET /api/v1/users?page=&limit=&search=&hasLoggedIn=&groupIds=
+   * GET /api/v1/users?page=&limit=&search=&hasLoggedIn=&groupIds=&joinedFrom=&joinedTo=&lastActiveFrom=&lastActiveTo=
    * Queries MongoDB directly with filters applied at the database level.
    */
   async listUsers(params?: {
@@ -59,6 +103,12 @@ export const UsersApi = {
     hasLoggedIn?: string;
     isBlocked?: string;
     groupIds?: string;
+    /** Epoch-ms bounds on the join date: `From` inclusive, `To` exclusive. */
+    joinedFrom?: string;
+    joinedTo?: string;
+    /** Epoch-ms bounds on last activity: `From` inclusive, `To` exclusive. */
+    lastActiveFrom?: string;
+    lastActiveTo?: string;
     /** `'true'` also returns service accounts, which are left out by default. */
     includeServiceAccounts?: string;
   }, options?: { suppressErrorToast?: boolean }): Promise<{ users: User[]; totalCount: number }> {
@@ -91,6 +141,7 @@ export const UsersApi = {
     config?: { suppressErrorToast?: boolean },
   ): Promise<void> {
     await apiClient.put(`${BASE_URL}/${userId}`, payload, config);
+    revalidateSwrNamespace(SWR_NS.userDirectory);
   },
 
   /**
@@ -98,6 +149,26 @@ export const UsersApi = {
    */
   async unblockUser(userId: string): Promise<void> {
     await apiClient.put(`${BASE_URL}/${userId}/unblock`);
+    revalidateSwrNamespace(SWR_NS.userDirectory);
+  },
+
+  /**
+   * Deactivate a member: their running work stops, schedules pause, tokens are revoked.
+   * PUT /api/v1/users/:userId/deactivate (admin)
+   */
+  async deactivateUser(userId: string): Promise<{ cancelledRuns: number; pausedSchedules: number }> {
+    const { data } = await apiClient.put<{ cancelledRuns: number; pausedSchedules: number }>(
+      `${BASE_URL}/${userId}/deactivate`,
+    );
+    return data;
+  },
+
+  /**
+   * Reactivate a deactivated member; nothing they had restarts.
+   * PUT /api/v1/users/:userId/reactivate (admin)
+   */
+  async reactivateUser(userId: string): Promise<void> {
+    await apiClient.put(`${BASE_URL}/${userId}/reactivate`);
   },
 
   /**
@@ -111,6 +182,12 @@ export const UsersApi = {
     hasLoggedIn?: string;
     isBlocked?: string;
     groupIds?: string;
+    /** Epoch-ms bounds on the join date: `From` inclusive, `To` exclusive. */
+    joinedFrom?: string;
+    joinedTo?: string;
+    /** Epoch-ms bounds on last activity: `From` inclusive, `To` exclusive. */
+    lastActiveFrom?: string;
+    lastActiveTo?: string;
     /** `'true'` also returns service accounts, which are left out by default. */
     includeServiceAccounts?: string;
   }): Promise<{ users: User[]; totalCount: number }> {
@@ -127,17 +204,35 @@ export const UsersApi = {
   },
 
   /**
+   * One person's row as the list shows it, wherever they fall in it (a "View profile" link can name anyone): found by
+   * their email, as a search would. Null when they are not listed here or a lookup fails.
+   */
+  async findListedUser(id: string): Promise<User | null> {
+    try {
+      const { email } = await UsersApi.getUser(id);
+      if (!email) return null;
+      const { users } = await UsersApi.listUsers({ search: email, limit: 25 }, { suppressErrorToast: true });
+      return users.find((u) => u.userId === id) ?? null;
+    } catch {
+      return null;
+    }
+  },
+
+  /**
    * Batch lookup users by their MongoDB IDs.
    * POST /api/v1/users/by-ids
    * Use this to enrich known user IDs with name/email without scanning
    * the whole user list.
    */
-  async getUsersByIds(ids: ReadonlyArray<string | null | undefined>): Promise<User[]> {
+  async getUsersByIds(
+    ids: ReadonlyArray<string | null | undefined>,
+    options?: { suppressErrorToast?: boolean },
+  ): Promise<User[]> {
     const userIds = toLookupUserIds(ids);
     if (userIds.length === 0) return [];
     const { data } = await apiClient.post<
       UserByIdsDoc[] | { users: UserByIdsDoc[] }
-    >(`${BASE_URL}/by-ids`, { userIds });
+    >(`${BASE_URL}/by-ids`, { userIds }, options);
     const raw = Array.isArray(data) ? data : data.users ?? [];
     return raw.map(userFromByIdsDoc);
   },
@@ -146,11 +241,15 @@ export const UsersApi = {
    * Invite users by email, optionally adding them to groups.
    * POST /api/v1/users/bulk/invite
    */
+  /**
+   * Answers 409 when every address already belongs to an active account, so
+   * nothing was sent.
+   */
   async inviteUsers(
     emails: string[],
     groupIds?: string[],
     role?: string,
-  ): Promise<{ queued: boolean }> {
+  ): Promise<InviteUsersResult> {
     const payload: { emails: string[]; groupIds?: string[]; role?: string } = { emails };
     if (groupIds && groupIds.length > 0) {
       payload.groupIds = groupIds;
@@ -159,12 +258,47 @@ export const UsersApi = {
       payload.role =
         role === USER_ROLES.ADMIN || role === 'admin' ? 'admin' : 'member';
     }
-    const { data } = await apiClient.post<{ queued?: boolean }>(
+    const { data } = await apiClient.post<Partial<InviteUsersResult>>(
       `${BASE_URL}/bulk/invite`,
       payload,
       { suppressErrorToast: true },
     );
-    return { queued: data?.queued === true };
+    const count = (n: unknown) => (typeof n === 'number' ? n : undefined);
+    return {
+      queued: data?.queued === true,
+      invited: count(data?.invited),
+      reinvited: count(data?.reinvited),
+      restored: count(data?.restored),
+      alreadyActive: count(data?.alreadyActive),
+    };
+  },
+
+  /**
+   * Which of these addresses already belong to the workspace, so the invite form
+   * can warn before anything is sent. Addresses that would get a fresh invite
+   * are left out. Sends nothing.
+   * POST /api/v1/users/bulk/invite/check
+   */
+  async checkInviteStatus(emails: string[]): Promise<Record<string, InviteAddressStatus>> {
+    const found: Record<string, InviteAddressStatus> = {};
+    // The server takes at most 1000 per request.
+    for (let i = 0; i < emails.length; i += INVITE_CHECK_BATCH) {
+      const { data } = await apiClient.post<{
+        existing?: Array<{ email?: unknown; status?: unknown }>;
+      }>(
+        `${BASE_URL}/bulk/invite/check`,
+        { emails: emails.slice(i, i + INVITE_CHECK_BATCH) },
+        // A warning is a courtesy: when the check fails the form simply shows none.
+        { suppressErrorToast: true },
+      );
+      for (const item of data?.existing ?? []) {
+        if (typeof item.email !== 'string') continue;
+        if (item.status === 'member' || item.status === 'invited') {
+          found[item.email.toLowerCase()] = item.status;
+        }
+      }
+    }
+    return found;
   },
 
   /**
@@ -187,8 +321,22 @@ export const UsersApi = {
    * Delete (remove) a user from the workspace.
    * DELETE /api/v1/users/:userId
    */
-  async deleteUser(userId: string): Promise<void> {
-    await apiClient.delete(`${BASE_URL}/${userId}`);
+  async deleteUser(userId: string, opts: { deleteData?: boolean } = {}): Promise<void> {
+    await apiClient.delete(`${BASE_URL}/${userId}`, opts.deleteData ? { params: { deleteData: 'true' } } : undefined);
+    revalidateSwrNamespace(SWR_NS.userDirectory);
+  },
+
+  /**
+   * How many OAuth apps this person created. Deleting them moves those apps
+   * to the admin who deletes them.
+   * GET /api/v1/oauth-clients?createdBy=:userId&limit=1
+   */
+  async countOAuthAppsCreatedBy(userId: string): Promise<number> {
+    const { data } = await apiClient.get<{ pagination?: { total?: number } }>(
+      '/api/v1/oauth-clients',
+      { params: { createdBy: userId, limit: 1 }, suppressErrorToast: true }
+    );
+    return data.pagination?.total ?? 0;
   },
 
   /**
@@ -200,45 +348,33 @@ export const UsersApi = {
   },
 
   // ── Bulk operations ───────────────────────────────────────────
+  // Each item is its own quiet call: the page shows one toast for the whole
+  // batch, naming who failed and why, instead of one toast per failure (only
+  // one shows at a time, so each would replace the last).
 
-  /**
-   * Remove multiple users from the workspace in parallel.
-   * Uses Promise.allSettled so partial failures don't block others.
-   */
-  async bulkRemoveUsers(
-    userIds: string[]
-  ): Promise<{ succeeded: number; failed: number }> {
-    const results = await Promise.allSettled(
-      userIds.map((id) => apiClient.delete(`${BASE_URL}/${id}`))
+  /** Remove several users from the workspace; one refusal does not stop the others. */
+  async bulkRemoveUsers(userIds: string[]): Promise<BulkResult> {
+    const result = await settleEach(userIds, (id) =>
+      apiClient.delete(`${BASE_URL}/${id}`, { suppressErrorToast: true })
     );
-    const succeeded = results.filter((r) => r.status === 'fulfilled').length;
-    return { succeeded, failed: results.length - succeeded };
+    if (result.succeeded > 0) revalidateSwrNamespace(SWR_NS.userDirectory);
+    return result;
+  },
+
+  /** Resend invites to several pending users. */
+  async bulkResendInvites(userIds: string[]): Promise<BulkResult> {
+    return settleEach(userIds, (id) =>
+      apiClient.post(`${BASE_URL}/${id}/resend-invite`, undefined, { suppressErrorToast: true })
+    );
   },
 
   /**
-   * Resend invites to multiple pending users in parallel.
-   */
-  async bulkResendInvites(
-    userIds: string[]
-  ): Promise<{ succeeded: number; failed: number }> {
-    const results = await Promise.allSettled(
-      userIds.map((id) => apiClient.post(`${BASE_URL}/${id}/resend-invite`))
-    );
-    const succeeded = results.filter((r) => r.status === 'fulfilled').length;
-    return { succeeded, failed: results.length - succeeded };
-  },
-
-  /**
-   * Cancel invites for multiple pending users in parallel.
+   * Cancel invites for several pending users.
    * Cancelling an invite is effectively deleting the pending user.
    */
-  async bulkCancelInvites(
-    userIds: string[]
-  ): Promise<{ succeeded: number; failed: number }> {
-    const results = await Promise.allSettled(
-      userIds.map((id) => apiClient.delete(`${BASE_URL}/${id}`))
+  async bulkCancelInvites(userIds: string[]): Promise<BulkResult> {
+    return settleEach(userIds, (id) =>
+      apiClient.delete(`${BASE_URL}/${id}`, { suppressErrorToast: true })
     );
-    const succeeded = results.filter((r) => r.status === 'fulfilled').length;
-    return { succeeded, failed: results.length - succeeded };
   },
 };

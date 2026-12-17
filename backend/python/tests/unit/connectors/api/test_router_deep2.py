@@ -24,6 +24,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.unit.connectors.services.local_run_stub import end_local_run, local_run
+
 _OAUTH_REGISTRY_PATCH = (
     "app.connectors.core.registry.oauth_config_registry.get_oauth_config_registry"
 )
@@ -191,8 +193,9 @@ class TestHandleOAuthCallbackDeep:
         mock_startup.get_token_refresh_service.return_value = mock_refresh_service
 
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings/connectors"), \
+             patch("app.connectors.api.router.resolve_oauth_base_url", new_callable=AsyncMock, return_value="https://app.example.com"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -245,8 +248,9 @@ class TestHandleOAuthCallbackDeep:
         mock_startup.get_token_refresh_service.return_value = mock_refresh_service
 
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings/connectors"), \
+             patch("app.connectors.api.router.resolve_oauth_base_url", new_callable=AsyncMock, return_value="https://app.example.com"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -292,7 +296,7 @@ class TestHandleOAuthCallbackDeep:
 
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings/connectors"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -331,20 +335,25 @@ class TestHandleOAuthCallbackDeep:
         mock_oauth_provider.handle_callback = AsyncMock(return_value=mock_token)
         mock_oauth_provider.close = AsyncMock()
 
-        # startup_service import itself fails
+        # Getting the refresh service fails: the callback still succeeds
+        get_refresh = MagicMock(side_effect=RuntimeError("startup error"))
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings/connectors"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
-             patch.dict("sys.modules", {"app.connectors.core.base.token_service.startup_service": MagicMock(startup_service=MagicMock(get_token_refresh_service=MagicMock(side_effect=RuntimeError("startup error"))))}):
+             patch(
+                 "app.connectors.core.base.token_service.startup_service.startup_service",
+                 MagicMock(get_token_refresh_service=get_refresh),
+             ):
             result = await handle_oauth_callback(
                 req, code="auth_code", state=state, error=None,
                 base_url="https://example.com", graph_provider=AsyncMock(),
             )
 
         assert result["success"] is True
+        get_refresh.assert_called_once_with()
 
     async def test_exception_updates_instance_and_returns_server_error(self):
         """Lines 4341-4365: general exception marks instance as unauthenticated."""
@@ -373,7 +382,7 @@ class TestHandleOAuthCallbackDeep:
 
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000):
@@ -414,7 +423,7 @@ class TestHandleOAuthCallbackDeep:
 
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000):
@@ -1254,8 +1263,70 @@ class TestToggleConnectorInstanceDeep:
 
         assert result["success"] is True
 
-    async def test_generic_exception_raises_500(self):
-        """Lines 5385-5387: generic exception in toggle raises 500."""
+    @staticmethod
+    def _sync_toggle(*, is_active: bool) -> tuple:
+        req = _make_request(is_admin=True, body={"type": "sync"})
+        graph_provider = AsyncMock()
+        graph_provider.get_document = AsyncMock(
+            return_value={"_key": "o1", "accountType": "free"}
+        )
+        req.app.state.connector_registry.get_connector_instance = AsyncMock(
+            return_value=_make_instance(
+                scope="team", created_by="u1", auth_type="API_TOKEN",
+                is_active=is_active, is_configured=True,
+            )
+        )
+        req.app.state.connector_registry.update_connector_instance = AsyncMock(
+            return_value=True
+        )
+        connector = AsyncMock()
+        req.app.container.connectors_map = {"c1": connector}
+        return req, graph_provider, connector
+
+    async def test_sync_disable_mid_sync_drops_the_connector_but_closes_it_after_the_run(self) -> None:
+        """Closing the client under the running sync crashed its tasks."""
+        from app.connectors.api.router import toggle_connector_instance
+
+        req, graph_provider, connector = self._sync_toggle(is_active=True)
+        req.app.container.messaging_producer.send_message = AsyncMock()
+
+        with local_run() as run, \
+             patch(_BETA_PATCH, new_callable=AsyncMock), \
+             patch(_TIMESTAMP_PATCH, return_value=1000):
+            result = await toggle_connector_instance("c1", req, graph_provider=graph_provider)
+
+            assert result["success"] is True
+            assert "c1" not in req.app.container.connectors_map
+            connector.cleanup.assert_not_awaited()
+            await end_local_run(run)
+
+        connector.cleanup.assert_awaited_once()
+
+    async def test_reverted_enable_drops_the_connector_but_closes_it_after_the_run(self) -> None:
+        from app.connectors.api.router import toggle_connector_instance
+
+        req, graph_provider, connector = self._sync_toggle(is_active=False)
+        req.app.container.messaging_producer.send_message = AsyncMock(
+            side_effect=RuntimeError("broker down")
+        )
+
+        with local_run() as run, \
+             patch(_BETA_PATCH, new_callable=AsyncMock), \
+             patch(_TIMESTAMP_PATCH, return_value=1000), \
+             patch("app.connectors.api.router._ensure_connector_initialized",
+                   new_callable=AsyncMock, return_value=connector), \
+             patch("app.connectors.api.router._revert_toggle",
+                   new_callable=AsyncMock, return_value=True):
+            with pytest.raises(HTTPException):
+                await toggle_connector_instance("c1", req, graph_provider=graph_provider)
+
+            assert "c1" not in req.app.container.connectors_map
+            connector.cleanup.assert_not_awaited()
+            await end_local_run(run)
+
+        connector.cleanup.assert_awaited_once()
+
+    async def test_a_failed_org_read_is_503(self):
         from app.connectors.api.router import toggle_connector_instance
 
         req = _make_request(is_admin=True, body={"type": "sync"})
@@ -1266,7 +1337,7 @@ class TestToggleConnectorInstanceDeep:
 
         with pytest.raises(HTTPException) as exc_info:
             await toggle_connector_instance("c1", req, graph_provider=graph_provider)
-        assert exc_info.value.status_code == 500
+        assert exc_info.value.status_code == 503
 
 
 # ===========================================================================
@@ -1293,6 +1364,7 @@ class TestDeleteConnectorInstanceDeep:
         graph_provider = AsyncMock()
         graph_provider.batch_upsert_nodes = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
 
         producer = req.app.container.messaging_producer
         call_count = 0
@@ -1328,7 +1400,7 @@ class TestDeleteConnectorInstanceDeep:
         )
 
         graph_provider = AsyncMock()
-        graph_provider.update_node = AsyncMock(side_effect=RuntimeError("graph DB error"))
+        graph_provider.update_nodes_if = AsyncMock(side_effect=RuntimeError("graph DB error"))
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
 
         producer = req.app.container.messaging_producer
@@ -1361,9 +1433,11 @@ class TestDeleteConnectorInstanceDeep:
 
         calls: list[str] = []
         graph_provider = AsyncMock()
-        graph_provider.update_node = AsyncMock(
-            side_effect=lambda key, collection, updates: calls.append(f"status={updates['status']}")
-        )
+        def mark(collection: str, updates_by_key: dict, conditions: list) -> list[str]:
+            calls.append(f"status={updates_by_key['c1']['status']}")
+            return ["c1"]
+
+        graph_provider.update_nodes_if = AsyncMock(side_effect=mark)
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
 
         producer = req.app.container.messaging_producer
@@ -1387,6 +1461,7 @@ class TestDeleteConnectorInstanceDeep:
         graph_provider.batch_upsert_nodes.assert_not_called()
 
     async def test_a_failed_delete_publish_leaves_the_connector_out_of_deleting(self) -> None:
+        from app.config.constants.arangodb import CollectionNames
         from app.connectors.api.router import delete_connector_instance
 
         req = _make_request(is_admin=True)
@@ -1396,8 +1471,9 @@ class TestDeleteConnectorInstanceDeep:
         )
         graph_provider = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
 
-        async def send(topic: str, message: dict) -> None:
+        async def send(topic: str, message: dict, **_: str) -> None:
             if message["eventType"].endswith(".delete"):
                 raise RuntimeError("broker down")
 
@@ -1405,13 +1481,71 @@ class TestDeleteConnectorInstanceDeep:
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch("app.connectors.api.router._validate_connector_deletion_permissions"), \
-             patch(_TIMESTAMP_PATCH, return_value=1000):
+             patch("app.connectors.services.connector_delete_request.get_epoch_timestamp_in_ms", return_value=1000):
             with pytest.raises(HTTPException) as exc_info:
                 await delete_connector_instance("c1", req, graph_provider=graph_provider)
 
         assert exc_info.value.status_code == 500
-        statuses = [c.args[2]["status"] for c in graph_provider.update_node.await_args_list]
-        assert statuses == ["DELETING", None]
+        statuses = [c.args[1]["c1"]["status"] for c in graph_provider.update_nodes_if.await_args_list]
+        assert statuses == ["DELETING"]
+        # Only the DELETING mark this request wrote is cleared, not a newer one.
+        graph_provider.update_node_fields_if_match.assert_awaited_once_with(
+            "c1",
+            CollectionNames.APPS.value,
+            {"status": None, "updatedAtTimestamp": 1000},
+            {"status": "DELETING", "updatedAtTimestamp": 1000},
+        )
+
+    async def test_a_failed_delete_cleanup_keeps_the_publish_error(self) -> None:
+        from app.connectors.api.router import delete_connector_instance
+
+        req = _make_request(is_admin=True)
+        instance = _make_instance(scope="team", created_by="u1", extra={"isActive": True})
+        req.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(
+            return_value=instance
+        )
+        graph_provider = AsyncMock()
+        graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
+        graph_provider.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("db down"))
+
+        async def send(topic: str, message: dict, **_: str) -> None:
+            if message["eventType"].endswith(".delete"):
+                raise RuntimeError("broker down")
+
+        req.app.container.messaging_producer.send_message = AsyncMock(side_effect=send)
+
+        with patch(_BETA_PATCH, new_callable=AsyncMock), \
+             patch("app.connectors.api.router._validate_connector_deletion_permissions"), \
+             patch(_TIMESTAMP_PATCH, return_value=1000), \
+             patch("app.connectors.services.connector_delete_request.get_epoch_timestamp_in_ms", return_value=1000):
+            with pytest.raises(HTTPException) as exc_info:
+                await delete_connector_instance("c1", req, graph_provider=graph_provider)
+
+        assert exc_info.value.status_code == 500
+        assert str(exc_info.value.__cause__) == "broker down"
+
+    async def test_a_request_that_loses_the_mark_answers_409_and_sends_nothing(self) -> None:
+        from app.connectors.api.router import delete_connector_instance
+
+        req = _make_request(is_admin=True)
+        # Read before a concurrent request marked it.
+        instance = _make_instance(scope="team", created_by="u1", extra={"isActive": True, "status": "IDLE"})
+        req.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(return_value=instance)
+        graph_provider = AsyncMock()
+        graph_provider.check_connector_in_use = AsyncMock(return_value=[])
+        graph_provider.update_nodes_if = AsyncMock(return_value=[])
+        graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
+        producer = req.app.container.messaging_producer
+        producer.send_message = AsyncMock()
+
+        with patch(_BETA_PATCH, new_callable=AsyncMock),              patch("app.connectors.api.router._validate_connector_deletion_permissions"):
+            with pytest.raises(HTTPException) as exc_info:
+                await delete_connector_instance("c1", req, graph_provider=graph_provider)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail == "Connector deletion is already in progress"
+        producer.send_message.assert_not_called()
 
 
 # ===========================================================================

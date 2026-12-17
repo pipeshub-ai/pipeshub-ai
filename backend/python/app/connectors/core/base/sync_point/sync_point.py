@@ -1,12 +1,15 @@
-import hashlib
 import logging
-import os
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from app.connectors.core.base.data_processor.source_accounts import settle_listings
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.interfaces.sync_point.isync_point import ISyncPoint
 from app.utils.encryption.encryption_service import EncryptionService
+from app.utils.encryption.secret_key_ring import (
+    deployment_cipher_key,
+    secret_key_configured,
+)
 
 
 class SyncDataPointType(Enum):
@@ -48,6 +51,31 @@ class FailedItems:
             return max_timestamp
         return min(max_timestamp, self._earliest_ms - 1)
 
+
+# S3, MinIO, GCS and Azure refuse requests from a clock more than 15 minutes off, so store times trail ours by less.
+LISTING_CLOCK_SKEW_MS = 15 * 60 * 1000
+
+
+def listing_checkpoint(checkpoint: int, listing_started_at: Optional[int]) -> Optional[int]:
+    """The time to save after a listing by name reached its end; None keeps the saved one.
+
+    A key changed during the listing, behind the point it had reached, is dated
+    after the listing started but can be older than the newest time it saw.
+    ``listing_started_at`` is None for a run resumed from a token saved before
+    the start was recorded.
+    """
+    if listing_started_at is None:
+        return None
+    return min(checkpoint, listing_started_at - LISTING_CLOCK_SKEW_MS)
+
+def sync_point_cipher() -> EncryptionService:
+    """The cipher of a sync point's sealed fields (delta links): writes under ``SECRET_KEY``, reads under the ring
+    (ADR-KEY-01). The rotation's sync-point step (``sync_point.rekey``) opens them with the same one."""
+    if not secret_key_configured():
+        raise ValueError("SECRET_KEY environment variable is required for encrypting sensitive sync point data")
+    return EncryptionService.get_instance("aes-256-gcm", deployment_cipher_key(), logging.getLogger("sync_point"))
+
+
 class SyncPoint(ISyncPoint):
     connector_id: str
     org_id: str
@@ -64,16 +92,7 @@ class SyncPoint(ISyncPoint):
         self.sync_data_point_type = sync_data_point_type
         self.connector_id = connector_id
 
-        # Initialize encryption service for delta links
-        secret_key = os.getenv("SECRET_KEY")
-        if not secret_key:
-            raise ValueError("SECRET_KEY environment variable is required for encrypting sensitive sync point data")
-
-        hashed_key = hashlib.sha256(secret_key.encode()).digest()
-        hex_key = hashed_key.hex()
-        self.encryption_service = EncryptionService.get_instance(
-            "aes-256-gcm", hex_key, logging.getLogger("sync_point")
-        )
+        self.encryption_service = sync_point_cipher()
 
     def _encrypt_sensitive_fields(self, data: Dict[str, Any], fields_to_encrypt: List[str]) -> Dict[str, Any]:
         """Encrypt specified fields before storage."""
@@ -116,6 +135,9 @@ class SyncPoint(ISyncPoint):
         return decrypted_data
 
     async def create_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None) -> Dict[str, Any]:
+        # A user listing left open is saved before the sync point moves past it, so a restart resumes judging it. Not
+        # judged here: a sync point may be saved between pages, and an account on a later page keeps its address.
+        await settle_listings(connector_id=self.connector_id, org_id=self.org_id, hold=True)
         full_sync_point_key = self._get_full_sync_point_key(sync_point_key)
 
         # Encrypt specified fields before storage
@@ -160,6 +182,17 @@ class SyncPoint(ISyncPoint):
 
     async def update_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None) -> Dict[str, Any]:
         return await self.create_sync_point(sync_point_key, sync_point_data, encrypt_fields)
+
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict[str, Any], sync_point_data: dict[str, Any]) -> bool:
+        """Compare-and-set: write ``sync_point_data`` only if every ``expected`` field of the stored point still holds
+        its value (``None`` matches a missing field). False when it does not, or the point does not exist yet (create it
+        with ``update_sync_point`` first). A ``None`` in the data removes that field."""
+        # This path does not go through ``create_sync_point``, so it skips that method's ``settle_listings(hold=True)``.
+        # That is harmless for the point it exists for (the GitLab deleted-item check's state), which holds no listing
+        # judgement: nothing here is a listing to settle. Do not use it for a point that does.
+        full_sync_point_key = self._get_full_sync_point_key(sync_point_key)
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.update_sync_point_if(full_sync_point_key, expected, sync_point_data)
 
     async def delete_sync_point(self, sync_point_key: str) -> Dict[str, Any]:
         full_sync_point_key = self._get_full_sync_point_key(sync_point_key)

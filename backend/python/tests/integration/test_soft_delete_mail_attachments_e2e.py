@@ -21,9 +21,10 @@ cannot pass, and the untouched mail and attachment must still be found after.
 Needs Docker services. A backend whose env var is set but cannot be reached
 fails, naming it; one that is not configured skips:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait neo4j-graph-it arango-graph-it
-  cd backend/python && pytest tests/integration/test_soft_delete_mail_attachments_e2e.py -m integration
+  cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \
+    pytest tests/integration/test_soft_delete_mail_attachments_e2e.py -m integration
 
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """
@@ -62,6 +63,8 @@ from app.services.graph_db.common.utils import TRASH_STATE_FIELDS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.test_trash_purge_e2e import _KV, DAY_MS, _Broker, _Lease
+from tests.support import it_backends
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -70,9 +73,7 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
-NEO4J_URI = os.environ.get("NEO4J_IT_URI", "bolt://localhost:17687")
 NEO4J_PASSWORD = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
-ARANGO_URL = os.environ.get("ARANGO_IT_URL", "http://localhost:18529")
 ARANGO_PASSWORD = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
 ARANGO_DB = "soft_delete_mail_attachments_it"
 
@@ -105,7 +106,8 @@ class _World:
 
 
 async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
-    monkeypatch.setenv("NEO4J_URI", NEO4J_URI)
+    neo4j_uri = it_backends.endpoint("NEO4J_IT_URI")
+    monkeypatch.setenv("NEO4J_URI", neo4j_uri)
     monkeypatch.setenv("NEO4J_USERNAME", "neo4j")
     monkeypatch.setenv("NEO4J_PASSWORD", NEO4J_PASSWORD)
     monkeypatch.setenv("NEO4J_DATABASE", "neo4j")
@@ -116,9 +118,10 @@ async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
 
 
 async def _connect_arango() -> IGraphDBProvider:
+    arango_url = it_backends.endpoint("ARANGO_IT_URL")
     config_service = MagicMock()
     config_service.get_config = AsyncMock(
-        return_value={"url": ARANGO_URL, "username": "root", "password": ARANGO_PASSWORD, "db": ARANGO_DB}
+        return_value={"url": arango_url, "username": "root", "password": ARANGO_PASSWORD, "db": ARANGO_DB}
     )
     provider = ArangoHTTPProvider(logger, config_service)
     if not await asyncio.wait_for(provider.connect(), timeout=60):
@@ -138,7 +141,7 @@ async def _remove(graph: IGraphDBProvider, w: _World) -> None:
             f"FOR d IN {collection} FILTER d._key IN @ids REMOVE d IN {collection}", {"ids": ids}
         )
     for edges in (CollectionNames.PERMISSION.value, CollectionNames.IS_OF_TYPE.value,
-                  CollectionNames.USER_APP_RELATION.value, CollectionNames.RECORD_RELATIONS.value):
+                  CollectionNames.USER_APP_RELATION.value, CollectionNames.NODE_RELATIONS.value):
         await graph.http_client.execute_aql(
             f"FOR e IN {edges} FILTER PARSE_IDENTIFIER(e._from).key IN @ids "
             f"OR PARSE_IDENTIFIER(e._to).key IN @ids REMOVE e IN {edges}",
@@ -154,10 +157,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         try:
             graph = await (_connect_neo4j(monkeypatch) if request.param == "neo4j" else _connect_arango())
         except Exception as exc:
-            env = "NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL"
-            if os.environ.get(env):
-                pytest.fail(f"{request.param} is configured ({env}) but not reachable: {exc!r}")
-            pytest.skip(f"{request.param} not configured ({env} unset) and not reachable locally: {exc!r}")
+            it_backends.unavailable("NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL", exc)
         disconnect = getattr(graph, "disconnect", None)
         if disconnect is not None:
             cleanup.push_async_callback(disconnect)
@@ -234,7 +234,7 @@ async def _seed(w: _World) -> None:
     await g.batch_create_edges(
         [edge(w.ids[mail], records, w.ids[attachment], records, relationshipType="ATTACHMENT")
          for attachment, mail in ATTACHMENTS.items()],
-        collection=CollectionNames.RECORD_RELATIONS.value,
+        collection=CollectionNames.NODE_RELATIONS.value,
     )
 
 
@@ -271,14 +271,13 @@ async def _found_by(w: _World, name: str) -> set[str]:
         found.add("search record check")
     if record_id in _ids_anywhere(await g.get_records_by_record_ids([record_id], w.org_id)):
         found.add("search hydration")
-    listed, _, _ = await g.list_all_records(
-        w.user_key, w.org_id, 0, 200, None, None, None, None, None, None, None, None, "recordName", "asc", "all",
+    access = await g.get_knowledge_hub_access_v3(w.user_key, w.org_id)
+    hub = await g.get_knowledge_hub_connector_page_v3(
+        w.connector_id, w.org_id, access["grantee_ids"], access["gated_app_ids"],
+        grants_by_connector=access["by_connector"], limit=100, flatten=True,
     )
-    if record_id in _ids_anywhere(listed):
-        found.add("All Records list")
-    hub = await g.get_knowledge_hub_search(w.org_id, w.user_key, 0, 100, "name", "asc")
-    if record_id in _ids_anywhere(hub.get("nodes", [])):
-        found.add("Knowledge Hub search")
+    if record_id in {row["id"] for row in hub["rows"]}:
+        found.add("Knowledge Hub listing")
     if name in ATTACHMENTS:
         children = await g.get_records_by_parent(w.connector_id, w.ext(ATTACHMENTS[name]))
         if record_id in _ids_anywhere(children):
@@ -288,7 +287,7 @@ async def _found_by(w: _World, name: str) -> set[str]:
 
 SURFACES = {
     "access check", "search permission map", "search vrid check", "search record check",
-    "search hydration", "All Records list", "Knowledge Hub search",
+    "search hydration", "Knowledge Hub listing",
 }
 
 
@@ -322,7 +321,7 @@ async def test_a_trashed_mail_takes_its_attachment_into_its_batch(world: _World)
     assert set(result["virtualRecordIds"]) == {world.vrid("mail"), world.vrid("attachment")}
     # Nothing is removed: the batch can be restored as it was.
     edges = await world.graph.get_edges_from_node(
-        f"{CollectionNames.RECORDS.value}/{world.ids['mail']}", CollectionNames.RECORD_RELATIONS.value
+        f"{CollectionNames.RECORDS.value}/{world.ids['mail']}", CollectionNames.NODE_RELATIONS.value
     )
     assert world.ids["attachment"] in {(e.get("_to") or e.get("to_id") or "").split("/")[-1] for e in edges}
     for name in ("other_mail", "other_attachment"):
@@ -348,7 +347,7 @@ class _Producer:
 
 
 def _processor(w: _World, monkeypatch: pytest.MonkeyPatch) -> DataSourceEntitiesProcessor:
-    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, w.graph), MagicMock())
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, w.graph), InMemoryConfigService())
     processor.messaging_producer = _Producer()
     processor.org_id = w.org_id
     monkeypatch.setattr(processor_module, "is_soft_delete_enabled", AsyncMock(return_value=True))

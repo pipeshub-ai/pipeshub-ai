@@ -27,6 +27,7 @@ Tests cover:
 
 import asyncio
 import logging
+import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -112,19 +113,17 @@ class TestInit:
 
 class TestGetSession:
     @pytest.mark.asyncio
-    async def test_creates_new_session(self, client):
+    async def test_creates_new_session(self, client) -> None:
         with patch("app.services.graph_db.arango.arango_http_client.aiohttp.ClientSession") as mock_cls:
-            mock_session = MagicMock()
-            mock_cls.return_value = mock_session
+            mock_cls.return_value = MagicMock(closed=False)
             session = await client._get_session()
-            assert session is mock_session
-            assert client._sessions[asyncio.get_running_loop()] is mock_session
+            assert session is mock_cls.return_value
+            assert client._sessions[asyncio.get_running_loop()] is session
 
     @pytest.mark.asyncio
-    async def test_reuses_existing_session(self, client):
+    async def test_reuses_existing_session(self, client) -> None:
         with patch("app.services.graph_db.arango.arango_http_client.aiohttp.ClientSession") as mock_cls:
-            mock_session = MagicMock(closed=False)
-            mock_cls.return_value = mock_session
+            mock_cls.return_value = MagicMock(closed=False)
             s1 = await client._get_session()
             s2 = await client._get_session()
             assert s1 is s2
@@ -192,6 +191,29 @@ class TestGetSession:
             await client._get_session()
             assert dead_loop not in client._sessions
 
+    @pytest.mark.asyncio
+    async def test_a_closed_session_is_replaced(self, client) -> None:
+        first, second = MagicMock(closed=False), MagicMock(closed=False)
+        with patch("app.services.graph_db.arango.arango_http_client.aiohttp.ClientSession", side_effect=[first, second]):
+            assert await client._get_session() is first
+            first.closed = True
+            assert await client._get_session() is second
+
+    def test_each_event_loop_keeps_its_own_session_open(self, client) -> None:
+        """Two worker loops taking turns must never close each other's session."""
+        with patch("app.services.graph_db.arango.arango_http_client.aiohttp.ClientSession", side_effect=lambda **_: MagicMock(closed=False, close=AsyncMock())):
+            loop_a, loop_b = asyncio.new_event_loop(), asyncio.new_event_loop()
+            try:
+                a1 = loop_a.run_until_complete(client._get_session())
+                b1 = loop_b.run_until_complete(client._get_session())
+                a2 = loop_a.run_until_complete(client._get_session())
+            finally:
+                loop_a.close()
+                loop_b.close()
+        assert a1 is a2 and a1 is not b1
+        a1.close.assert_not_called()
+        b1.close.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # connect
@@ -246,7 +268,15 @@ class TestDisconnect:
         mock_session.close.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_disconnect_without_session(self, client):
+    async def test_disconnect_closes_a_session_it_created(self, client) -> None:
+        with patch("app.services.graph_db.arango.arango_http_client.aiohttp.ClientSession", return_value=MagicMock(closed=False, close=AsyncMock())):
+            session = await client._get_session()
+        await client.disconnect()
+        session.close.assert_awaited_once()
+        assert len(client._sessions) == 0
+
+    @pytest.mark.asyncio
+    async def test_disconnect_without_session(self, client) -> None:
         await client.disconnect()
         assert client._sessions == {}
 
@@ -258,6 +288,33 @@ class TestDisconnect:
 
         await client.disconnect()
         assert client._sessions == {}
+
+    @pytest.mark.asyncio
+    async def test_disconnect_close_error_is_logged_not_raised(self, client, mock_logger) -> None:
+        with patch("app.services.graph_db.arango.arango_http_client.aiohttp.ClientSession", return_value=MagicMock(closed=False, close=AsyncMock(side_effect=Exception("error")))):
+            await client._get_session()
+        await client.disconnect()
+        assert len(client._sessions) == 0
+        mock_logger.warning.assert_called()
+
+    def test_disconnect_closes_each_session_on_the_loop_that_owns_it(self, client) -> None:
+        closed_on = []
+
+        async def close() -> None:
+            closed_on.append(asyncio.get_running_loop())
+
+        owner = asyncio.new_event_loop()
+        thread = threading.Thread(target=owner.run_forever, daemon=True)
+        thread.start()
+        try:
+            with patch("app.services.graph_db.arango.arango_http_client.aiohttp.ClientSession", return_value=MagicMock(closed=False, close=close)):
+                asyncio.run_coroutine_threadsafe(client._get_session(), owner).result(timeout=5)
+            asyncio.run(client.disconnect())
+        finally:
+            owner.call_soon_threadsafe(owner.stop)
+            thread.join(timeout=5)
+            owner.close()
+        assert closed_on == [owner]
 
 
 # ---------------------------------------------------------------------------
@@ -624,6 +681,26 @@ class TestExecuteAql:
             assert results == [{"_key": "x"}]
 
     @pytest.mark.asyncio
+    async def test_cursor_options_are_sent_only_when_given(self, client) -> None:
+        """The v2 knowledge-hub queries switch off one optimizer rule through
+        ``options``; every other caller must keep sending no options at all."""
+        mock_session = MagicMock()
+        mock_session.post.side_effect = [
+            MockResponse(201, json_data={"result": [], "hasMore": False}),
+            MockResponse(201, json_data={"result": [], "hasMore": False}),
+        ]
+        options = {"optimizer": {"rules": ["-move-calculations-down"]}}
+
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            await client.execute_aql("RETURN 1", options=options)
+            await client.execute_aql("RETURN 1")
+
+        with_options = mock_session.post.call_args_list[0].kwargs["json"]
+        without_options = mock_session.post.call_args_list[1].kwargs["json"]
+        assert with_options["options"] == options
+        assert "options" not in without_options
+
+    @pytest.mark.asyncio
     async def test_query_response_with_error(self, client):
         """Test error detected in response body despite 201 status."""
         error_data = {
@@ -872,6 +949,30 @@ class TestCollectionOperations:
             assert await client.collection_exists("col") is False
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("status", "exists"), [(200, True), (404, False)])
+    async def test_collection_exists_raising_answers_found_and_missing(self, client, status, exists) -> None:
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(status)
+
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            assert await client.has_collection("col", raise_on_error=True) is exists
+
+    @pytest.mark.asyncio
+    async def test_collection_exists_raising_raises_on_another_status_and_a_transport_error(self, client) -> None:
+        """A failed check is no missing collection: a caller that leaves a missing one out must not leave out one it
+        could not check."""
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(503)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            with pytest.raises(RuntimeError, match="HTTP 503"):
+                await client.collection_exists("col", raise_on_error=True)
+            assert await client.collection_exists("col") is False   # without it, as before
+        mock_session.get.side_effect = ConnectionError("reset")
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            with pytest.raises(ConnectionError):
+                await client.collection_exists("col", raise_on_error=True)
+
+    @pytest.mark.asyncio
     async def test_create_collection_success(self, client):
         mock_resp = MockResponse(200)
         mock_session = MagicMock()
@@ -982,6 +1083,22 @@ class TestTransactionOperations:
         with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
             with pytest.raises(Exception, match="Failed to abort transaction"):
                 await client.abort_transaction("txn123")
+
+    @pytest.mark.asyncio
+    async def test_an_open_transaction_reports_what_it_may_write_until_it_ends(self, client: ArangoHTTPClient) -> None:
+        session = MagicMock()
+        session.post.side_effect = [MockResponse(201, json_data={"result": {"id": f"t{n}"}}) for n in (1, 2)]
+        session.put.return_value = MockResponse(200)
+        session.delete.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            await client.begin_transaction(["r"], ["entityRelations"], exclusive=["records"])
+            await client.begin_transaction([], ["apps"])
+            assert client.transaction_writes("t1") == {"entityRelations", "records"}
+            assert client.transaction_writes("t2") == {"apps"}
+            await client.commit_transaction("t1")
+            await client.abort_transaction("t2")
+        assert client.transaction_writes("t1") is None and client.transaction_writes("t2") is None
+        assert client.transaction_writes("begun-elsewhere") is None
 
 
 # ---------------------------------------------------------------------------
@@ -1708,3 +1825,118 @@ class TestExecuteAqlMaxRuntime:
             await client.execute_aql("RETURN 1", max_runtime=max_runtime)
 
         assert mock_session.post.call_args.kwargs["json"].get("options") == options
+
+
+class TestUpdateCollectionSchemaSkipsUnchanged:
+    """A properties change takes the collection's exclusive lock (it queues every new transaction that declares the collection),
+    so a start that finds the rule in place must not send it."""
+
+    RULE = {"rule": {"type": "object", "properties": {"a": {"type": "string"}}}, "level": "strict", "message": "no"}
+
+    @pytest.mark.asyncio
+    async def test_no_put_when_the_live_schema_equals_the_wanted_one(self, client) -> None:
+        session = MagicMock()
+        live = {**self.RULE, "type": "json"}  # the server adds the type
+        session.get.return_value = MockResponse(200, json_data={"schema": live})
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_default_level_and_message_still_count_as_equal(self, client) -> None:
+        session = MagicMock()
+        session.get.return_value = MockResponse(200, json_data={"schema": {"rule": self.RULE["rule"], "level": "strict", "message": ""}})
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema={"rule": self.RULE["rule"]}) is True
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_put_when_the_rule_changed(self, client) -> None:
+        session = MagicMock()
+        session.get.return_value = MockResponse(200, json_data={"schema": {**self.RULE, "rule": {"type": "object"}}})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+        session.put.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_put_when_the_collection_has_no_schema_or_cannot_be_read(self, client) -> None:
+        for get in (MockResponse(200, json_data={}), MockResponse(500, json_data={})):
+            session = MagicMock()
+            session.get.return_value = get
+            session.put.return_value = MockResponse(200)
+            with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+                assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+            session.put.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_put_when_an_enum_value_changes_from_a_number_to_a_boolean(self, client) -> None:
+        wanted = {"rule": {"enum": [True, 2]}, "level": "strict", "message": "no"}
+        session = MagicMock()
+        session.get.return_value = MockResponse(200, json_data={"schema": {**wanted, "rule": {"enum": [1, 2]}, "type": "json"}})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=wanted) is True
+        session.put.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_outlasts_the_timeout_sends_no_put(self, client) -> None:
+        # A caller's timeout bounds its whole wait (a lease may run out after it): the read counts, and no write starts late.
+        class StalledRead(MockResponse):
+            async def __aenter__(self) -> MockResponse:
+                await asyncio.Event().wait()  # never answers
+                return self
+
+        session = MagicMock()
+        session.get.return_value = StalledRead(200, json_data={"schema": None})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=0.05) is False
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_put_gets_what_is_left_of_the_timeout_after_the_read(self, client, monkeypatch) -> None:
+        # The loop's clock is stood in for, so the read takes exactly 0.25 s of the 1 s whatever the host's load.
+        loop = asyncio.get_running_loop()
+        now = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+
+        class SlowRead(MockResponse):
+            async def __aenter__(self) -> MockResponse:
+                now[0] += 0.25
+                return self
+
+        session = MagicMock()
+        session.get.return_value = SlowRead(200, json_data={})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=1.0) is True
+        assert session.put.call_args.kwargs["timeout"].total == pytest.approx(0.75)
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_uses_the_whole_timeout_sends_no_put(self, client, monkeypatch) -> None:
+        loop = asyncio.get_running_loop()
+        now = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+
+        class SpentRead(MockResponse):
+            async def __aenter__(self) -> MockResponse:
+                now[0] += 1.0
+                return self
+
+        session = MagicMock()
+        session.get.return_value = SpentRead(200, json_data={})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=1.0) is False
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_times_out_with_no_caller_timeout_still_writes(self, client) -> None:
+        # Without a caller's deadline, a read the session timed out is an unreadable schema, as any other failed read.
+        session = MagicMock()
+        session.get.side_effect = TimeoutError()
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+        session.put.assert_called_once()

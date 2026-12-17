@@ -6,7 +6,7 @@ import asyncio
 from typing import Any
 import base64
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -23,13 +23,16 @@ from app.utils.chat_helpers import (
     create_record_instance_from_dict,
     enrich_virtual_record_id_to_result_with_fk_children,
     extract_bounding_boxes,
-    extract_start_end_text,
     generate_text_fragment_url,
     get_message_content,
     get_flattened_results,
     is_base64_image,
     record_to_message_content,
 )
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 def _all_live(record_ids: list[str], org_id: str, visibility: object = None) -> list[dict]:
@@ -200,6 +203,13 @@ class TestRecursiveBlockHelpers:
 
 
 class TestEnrichFkChildrenDeep:
+    @pytest.fixture(autouse=True)
+    def _access_unfiltered(self) -> Iterator[None]:
+        """These cover blob and DDL handling; the access filter has its own tests,
+        so every asked table is admitted."""
+        with patch("app.utils.chat_helpers.accessible_node_ids", AsyncMock(side_effect=lambda _provider, ids, *_args, **_kwargs: set(ids))):
+            yield
+
     @pytest.mark.asyncio
     async def test_fetches_related_blob_and_appends_table_ddl(self):
         graph = MagicMock()
@@ -373,6 +383,24 @@ class TestBuildMessageContentArrayGrouped:
         assert "cell" in flattened_text
         assert isinstance(mapper, CitationRefMapper)
 
+    def test_a_comment_hit_names_its_author_in_the_group_header(self) -> None:
+        flat = [{
+            "virtual_record_id": "vr_c",
+            "block_type": GroupType.TEXT_SECTION.value,
+            "group_caption": "Comment by Tammy Moreno",
+            "block_index": 1,
+            "block_group_index": 3,
+            "content": ("", [{"content": "within threshold", "block_index": 1,
+                              "block_type": BlockType.TEXT.value}]),
+            "metadata": {},
+        }]
+        vmap = {"vr_c": {"id": "c", "frontend_url": "https://fe.example", "context_metadata": "ctx"}}
+
+        parts, _ = build_message_content_array(flat, vmap, is_multimodal_llm=False, from_tool=True)
+
+        text = "".join(c.get("text", "") for sub in parts for c in sub if c.get("type") == "text")
+        assert "[text_section #3: Comment by Tammy Moreno]" in text
+
 
 # ---------------------------------------------------------------------------
 # record_to_message_content — multimodal image + FK footer
@@ -430,24 +458,19 @@ class TestRecordToMessageMultimodalAndFk:
 
 
 # ---------------------------------------------------------------------------
-# extract_start_end_text / generate_text_fragment_url
+# generate_text_fragment_url
 # ---------------------------------------------------------------------------
 
 
-class TestExtractStartEndAndFragmentUrl:
-    def test_end_text_fallback_when_no_second_match_but_long_first(self):
-        # One long alphabetic run; FRAGMENT_WORD_COUNT is 4 — forces elif branch on end_text
-        s = "one two three four five six seven eight"
-        start, end = extract_start_end_text(s)
-        assert start
-        assert end  # last four words subset
+class TestFragmentUrlFallback:
+    def test_generation_failure_falls_back_to_base_url(self, monkeypatch):
+        from app.utils.text_fragments import TextFragmentGenerator
 
-    def test_generate_fragment_url_exception_falls_back(self, monkeypatch):
-        def boom(_snippet):
+        def boom(self, snippet, source_format=None):
             raise RuntimeError("fail")
 
-        monkeypatch.setattr("app.utils.chat_helpers.extract_start_end_text", boom)
-        url = generate_text_fragment_url("https://ex.com/page", "one two three four")
+        monkeypatch.setattr(TextFragmentGenerator, "build_directive", boom)
+        url = generate_text_fragment_url("https://ex.com/page", "unique fallback snippet words")
         assert url == "https://ex.com/page"
 
 
@@ -522,7 +545,6 @@ async def test_get_flattened_results_prefetch_recon_resolves_block_id():
         "org-1",
         is_multimodal_llm=False,
         virtual_record_id_to_result={},
-        from_tool=False,
         from_retrieval_service=False,
         graph_provider=None,
     )
@@ -610,7 +632,6 @@ async def test_get_flattened_results_image_from_retrieval_service():
         "org",
         is_multimodal_llm=False,
         virtual_record_id_to_result={},
-        from_tool=False,
         from_retrieval_service=True,
     )
     imgs = [x for x in out if x.get("block_type") == BlockType.IMAGE.value]
@@ -649,13 +670,6 @@ class TestBuildGroupBlocksSkipsImages:
         assert isinstance(out, list)
 
 
-class TestExtractStartEndEmptyEndText:
-    def test_two_word_fragment_yields_blank_end_segment(self):
-        start, end = extract_start_end_text("Alpha Beta")
-        assert start == "Alpha Beta"
-        assert end == ""
-
-
 class TestBuildFkInfoOnlyChild:
     def test_child_relation_without_parents(self):
         s = build_fk_info(
@@ -676,6 +690,13 @@ class TestBuildFkInfoOnlyChild:
 
 
 class TestEnrichFkChildrenEdgeBranches:
+    @pytest.fixture(autouse=True)
+    def _access_unfiltered(self) -> Iterator[None]:
+        """These cover blob and DDL handling; the access filter has its own tests,
+        so every asked table is admitted."""
+        with patch("app.utils.chat_helpers.accessible_node_ids", AsyncMock(side_effect=lambda _provider, ids, *_args, **_kwargs: set(ids))):
+            yield
+
     @pytest.mark.asyncio
     async def test_related_vrid_skipped_when_already_flattened(self):
         graph = MagicMock()

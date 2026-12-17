@@ -12,18 +12,21 @@ Install:
   pip install cloudscraper requests   # optional fallbacks
 """
 
+import asyncio
 import ipaddress
 import os
 import random
 import re
 import socket
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Literal, override
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
 from app.utils.logger import create_logger
+from app.utils.web_fetch_proxy import WebFetchProxy, web_fetch_proxy
 
 if TYPE_CHECKING:
     from curl_cffi import CurlOpt
@@ -70,6 +73,18 @@ class FetchError(Exception):
         self.status_code = status_code
 
 
+class BlockedAddressError(FetchError):
+    """The URL names, or resolves to, an address or host name the policy refuses."""
+
+
+class UnresolvableHostError(FetchError):
+    """The hostname has no addresses here — as opposed to addresses that are not allowed."""
+
+
+# The harness's name for the same error (MCP hub, MCP client and OAuth discovery catch it).
+UnresolvedHostError = UnresolvableHostError
+
+
 # Hostnames that must never be fetched (SSRF / metadata endpoints).
 _BLOCKED_HOSTNAMES = frozenset(
     {
@@ -110,32 +125,54 @@ class PublicTarget:
 # Cloud metadata / platform endpoints that no range rule catches: Alibaba Cloud's metadata
 # service sits in CGNAT space (allowed when block_non_global is False) and Azure's WireServer
 # uses a public address. Link-local metadata (169.254.169.254, ...) and AWS's IPv6 IMDS
-# (fd00:ec2::254) are already covered by is_link_local / is_private.
+# (fd00:ec2::254) are already covered by is_link_local / is_private. IPv6 forms that carry one
+# of these (::ffff:168.63.129.16, ...) are caught by unwrapping them first — see
+# `_ip_is_blocked`.
 _CLOUD_METADATA_ADDRESSES = frozenset(
     {
         ipaddress.ip_address("100.100.100.200"),
         ipaddress.ip_address("168.63.129.16"),
+        # AWS's IPv6 IMDS is private (ULA), so only `allow_private` callers need it listed.
+        ipaddress.ip_address("fd00:ec2::254"),
     }
 )
 
 
-def _ip_is_blocked(ip: IPAddress, *, block_non_global: bool = True) -> bool:
+def _ip_is_blocked(ip: IPAddress, *, block_non_global: bool = True, allow_private: bool = False) -> bool:
     """True if the address must not be contacted by the generic HTTP fetcher.
 
-    NAT64 well-known-prefix addresses are unwrapped to their embedded IPv4 address and
-    re-checked against the same rules, instead of trusting `is_reserved` — so a NAT64-routed
-    private/loopback/metadata IPv4 address is still blocked, but a NAT64-routed public one
-    (e.g. a legitimate SaaS host resolved from an IPv6-only network) is not.
+    IPv6 addresses that carry an IPv4 address are judged by it, since the metadata list and
+    the IPv4 rules would otherwise never see it:
+
+    - IPv4-mapped (``::ffff:a.b.c.d``) and NAT64 well-known-prefix addresses reach that IPv4
+      host itself (a dual-stack socket, a NAT64 gateway), so its verdict is the verdict — a
+      mapped or NAT64-routed public host stays reachable, a metadata one does not.
+    - 6to4 and Teredo addresses go through relays but carry caller-chosen IPv4 bits, so they
+      are blocked when either the address itself or an embedded IPv4 address is.
 
     ``block_non_global`` also rejects addresses that are not globally routable but are not
     flagged private either, e.g. CGNAT ``100.64.0.0/10``. Known cloud metadata addresses are
     rejected regardless of it.
+
+    ``allow_private`` is for admin-configured targets that may legitimately sit on the
+    deployment's own network (RFC1918, ULA, CGNAT). Loopback, link-local, metadata,
+    multicast, reserved and unspecified addresses stay blocked.
     """
-    if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_WELL_KNOWN_PREFIX:
-        embedded_ipv4 = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-        return _ip_is_blocked(embedded_ipv4, block_non_global=block_non_global)
+    policy = {"block_non_global": block_non_global, "allow_private": allow_private}
+    if _has_zone(ip):
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _ip_is_blocked(ip.ipv4_mapped, **policy)
+        if ip in _NAT64_WELL_KNOWN_PREFIX:
+            return _ip_is_blocked(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF), **policy)
+        relayed = [ip.sixtofour] if ip.sixtofour is not None else list(ip.teredo or ())
+        if any(_ip_is_blocked(embedded, **policy) for embedded in relayed):
+            return True
     if ip in _CLOUD_METADATA_ADDRESSES:
         return True
+    if allow_private:
+        return bool(ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
     return bool(
         ip.is_private
         or ip.is_loopback
@@ -143,12 +180,11 @@ def _ip_is_blocked(ip: IPAddress, *, block_non_global: bool = True) -> bool:
         or ip.is_multicast
         or ip.is_reserved
         or ip.is_unspecified
+        # Deprecated IPv6 site-local (fec0::/10): Python calls it global, but it is a site's own network.
+        or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local)
         or (block_non_global and not ip.is_global)
     )
 
-
-# AWS's IPv6 metadata endpoint is a unique-local address, so no range rule singles it out.
-_AWS_IPV6_METADATA_ADDRESS = ipaddress.ip_address("fd00:ec2::254")
 
 PRIVATE_ADDRESS_SWITCH_ENV = "PIPESHUB_BLOCK_PRIVATE_ADDRESSES"
 SWITCH_ON_VALUES = frozenset({"true", "1", "yes", "on"})
@@ -175,41 +211,49 @@ def literal_ip(host: str) -> IPAddress | None:
         pass
     try:
         return ipaddress.ip_address(socket.inet_aton(host))
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, ValueError):  # ValueError: an embedded NUL
         return None
 
 
+def _has_zone(ip: IPAddress) -> bool:
+    """An IPv6 address with a zone (``fd00:ec2::254%eth0``). A zone only means something on a
+    link-local address, and the zoned form compares unequal to the plain one, so the metadata
+    list would never match it."""
+    return isinstance(ip, ipaddress.IPv6Address) and ip.scope_id is not None
+
+
 def is_never_allowed_address(ip: IPAddress) -> bool:
-    """Link-local and cloud metadata addresses: nothing a user or admin configures may
-    reach them, whatever else a deployment allows."""
+    """Link-local, unspecified and cloud metadata addresses, and any IPv6 address with a zone:
+    nothing a user or admin configures may reach them, whatever else a deployment allows."""
+    if _has_zone(ip):
+        return True
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped:
             ip = ip.ipv4_mapped
         elif ip in _NAT64_WELL_KNOWN_PREFIX:
             ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-    return ip.is_link_local or ip in _CLOUD_METADATA_ADDRESSES or ip == _AWS_IPV6_METADATA_ADDRESS
+    # 0.0.0.0 and :: name no host; the kernel dials them as "this machine", whatever listens there.
+    return ip.is_link_local or ip.is_unspecified or ip in _CLOUD_METADATA_ADDRESSES
 
 
-def _hostname_is_blocked(hostname: str) -> bool:
+def _hostname_is_blocked(hostname: str, *, allow_private: bool = False) -> bool:
     hn = hostname.lower().removesuffix(".")
     if hn in _BLOCKED_HOSTNAMES:
         return True
-    if hn.endswith(".localhost") or hn.endswith(".local"):
+    if hn.endswith(".localhost"):
         return True
-    return False
+    # mDNS names are LAN hosts: private, not loopback.
+    return hn.endswith(".local") and not allow_private
 
 
-def resolve_public_http_target(url: str, *, block_non_global: bool = True) -> PublicTarget:
-    """Resolve ``url`` and reject it if it could reach loopback, RFC1918, link-local,
-    cloud metadata or other non-public addresses. Every resolved address must pass,
-    so one private A record among public ones is enough to reject the URL.
-
-    This is the single blocked-host policy: ``validate_public_http_url``, ``fetch_url``
-    (per redirect hop) and ``app.utils.public_http`` all go through it.
-
-    Raises:
-        FetchError: if the URL's scheme/hostname/port/resolved address is disallowed.
-    """
+def _check_static(
+    url: str,
+    *,
+    refuses_address: Callable[[IPAddress], bool],
+    refuses_hostname: Callable[[str], bool],
+) -> tuple[str, str, int, IPAddress | None]:
+    """Everything the policy can decide without DNS: scheme, hostname blocklist, port
+    and a literal IP. Returns ``(scheme, hostname, port, literal_ip_or_None)``."""
     parsed = urlparse(url)
     if parsed.scheme not in _DEFAULT_PORTS:
         raise FetchError(f"Only HTTP/HTTPS URLs are allowed, got scheme {parsed.scheme!r}")
@@ -223,22 +267,78 @@ def resolve_public_http_target(url: str, *, block_non_global: bool = True) -> Pu
     except ValueError as e:
         raise FetchError("URL has an invalid port") from e
 
-    if _hostname_is_blocked(hostname):
-        raise FetchError(f"Blocked unsafe URL hostname: {hostname}")
+    if refuses_hostname(hostname):
+        raise BlockedAddressError(f"Blocked unsafe URL hostname: {hostname}")
 
-    try:
-        literal_ip = ipaddress.ip_address(hostname)
-    except ValueError:
-        literal_ip = None
+    # The legacy spellings too (2852039166 is 169.254.169.254): the resolver reads them as
+    # addresses, so a check that only knows dotted quads would pass them where nothing resolves (save time).
+    address = literal_ip(hostname)
+    if address is not None and refuses_address(address):
+        raise BlockedAddressError(f"Blocked unsafe URL address: {address}")
+    return parsed.scheme, hostname, port, address
+
+
+def _public_rule(
+    *, block_non_global: bool, allow_private: bool,
+) -> dict[str, Callable[..., bool]]:
+    return {
+        "refuses_address": partial(_ip_is_blocked, block_non_global=block_non_global, allow_private=allow_private),
+        "refuses_hostname": partial(_hostname_is_blocked, allow_private=allow_private),
+    }
+
+
+def check_http_url_without_resolving(
+    url: str, *, block_non_global: bool = True, allow_private: bool = False,
+) -> None:
+    """The DNS-free part of the policy, for validating a URL at save time. A connection
+    must still go through ``resolve_public_http_target``.
+
+    Raises:
+        FetchError: if the URL's scheme/hostname/port/literal address is disallowed.
+    """
+    _check_static(url, **_public_rule(block_non_global=block_non_global, allow_private=allow_private))
+
+
+def resolve_public_http_target(
+    url: str, *, block_non_global: bool = True, allow_private: bool = False,
+) -> PublicTarget:
+    """Resolve ``url`` and reject it if it could reach loopback, RFC1918, link-local,
+    cloud metadata or other non-public addresses. Every resolved address must pass,
+    so one private A record among public ones is enough to reject the URL.
+
+    This is the single blocked-host policy: ``validate_public_http_url``, ``fetch_url``
+    (per redirect hop) and ``app.utils.public_http`` all go through it.
+
+    Raises:
+        FetchError: if the URL's scheme/hostname/port/resolved address is disallowed.
+    """
+    return resolve_http_target(url, **_public_rule(block_non_global=block_non_global, allow_private=allow_private))
+
+
+def resolve_http_target(
+    url: str,
+    *,
+    refuses_address: Callable[[IPAddress], bool],
+    refuses_hostname: Callable[[str], bool],
+) -> PublicTarget:
+    """Resolve ``url`` once and reject it when its host name, or any address the name resolves to, is one the
+    caller's rule refuses. The answer names the addresses that were checked, for a caller that then connects
+    only to them (so a later DNS answer cannot move the connection).
+
+    Raises:
+        FetchError: a scheme other than http(s), no host, a bad port, an unresolvable name, or a refused
+            host name or address.
+    """
+    scheme, hostname, port, literal_ip = _check_static(
+        url, refuses_address=refuses_address, refuses_hostname=refuses_hostname,
+    )
     if literal_ip is not None:
-        if _ip_is_blocked(literal_ip, block_non_global=block_non_global):
-            raise FetchError(f"Blocked unsafe URL address: {literal_ip}")
-        return PublicTarget(parsed.scheme, hostname, port, (literal_ip,))
+        return PublicTarget(scheme, hostname, port, (literal_ip,))
 
     try:
         infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
     except socket.gaierror as e:
-        raise FetchError(f"Could not resolve hostname {hostname!r}: {e}") from e
+        raise UnresolvableHostError(f"Could not resolve hostname {hostname!r}: {e}") from e
 
     addresses: list[IPAddress] = []
     for info in infos:
@@ -246,14 +346,158 @@ def resolve_public_http_target(url: str, *, block_non_global: bool = True) -> Pu
             ip = ipaddress.ip_address(info[4][0])
         except ValueError:
             continue
-        if _ip_is_blocked(ip, block_non_global=block_non_global):
-            raise FetchError(f"Blocked unsafe URL: hostname {hostname!r} resolves to {ip}")
+        if refuses_address(ip):
+            raise BlockedAddressError(f"Blocked unsafe URL: hostname {hostname!r} resolves to {ip}")
         if ip not in addresses:
             addresses.append(ip)
 
     if not addresses:
-        raise FetchError(f"No addresses resolved for hostname {hostname!r}")
-    return PublicTarget(parsed.scheme, hostname, port, tuple(addresses))
+        raise UnresolvableHostError(f"No addresses resolved for hostname {hostname!r}")
+    return PublicTarget(scheme, hostname, port, tuple(addresses))
+
+
+class HostCheckError(ValueError):
+    """A host a user typed may not be connected to. The message is written for that user."""
+
+
+def public_address_refusal(host: str) -> str:
+    """What a user is told when a personal connector's host is not a public address.
+
+    One text for every way a host can fail (private, loopback, link-local, metadata, an
+    unknown name or a lookup that timed out), so it says nothing about the network behind
+    the name.
+    """
+    return (
+        f'"{host}" is not a public server address. Personal connectors can only connect to '
+        "servers on public addresses. Ask an administrator to set up a team connector for "
+        "servers on your network."
+    )
+
+
+async def vetted_addresses(
+    host: str, *, lookup_timeout_s: float = 5.0, public_only: bool = False
+) -> list[IPAddress]:
+    """The addresses to connect to for ``host`` (a database server, say), looked up once.
+
+    Connect to these, not to ``host``: a second lookup could answer differently. The rule
+    model endpoints follow (``model_egress.address_refusal``) applies: link-local and cloud
+    metadata addresses never, private or internal ones not while
+    PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on. Empty for a Unix socket path the deployment
+    allows, which has nothing to look up.
+
+    ``public_only`` is for a connector any user can create (personal scope): only public
+    addresses, whatever the deployment setting. It never loosens the deployment's rule.
+
+    Raises:
+        HostCheckError: the host is refused, doesn't resolve, or its lookup timed out. The
+            message does not say what a name resolves to, which would describe the
+            deployment's network.
+    """
+    try:
+        return await _vetted_addresses(host, lookup_timeout_s, public_only=public_only)
+    except HostCheckError as e:
+        if public_only:
+            raise HostCheckError(public_address_refusal(host)) from e
+        raise
+
+
+async def _vetted_addresses(host: str, lookup_timeout_s: float, *, public_only: bool) -> list[IPAddress]:
+    # model_egress imports this module.
+    from app.utils.model_egress import parse_answers
+
+    allow_private = not (public_only or private_addresses_blocked())
+    private_reason = (
+        f'"{host}" is a private or internal address, which this deployment does not allow '
+        f"({PRIVATE_ADDRESS_SWITCH_ENV})."
+    )
+    # Database drivers read a path as a local Unix socket.
+    if host.startswith("/"):
+        if not allow_private:
+            raise HostCheckError(private_reason)
+        return []
+    _check_hostname(host, allow_private=allow_private)
+
+    ip = literal_ip(host)
+    if ip is not None:
+        addresses = [ip]
+    else:
+        try:
+            infos = await asyncio.wait_for(
+                asyncio.to_thread(socket.getaddrinfo, host, None, type=socket.SOCK_STREAM),
+                lookup_timeout_s,
+            )
+        except (socket.gaierror, UnicodeError) as e:
+            raise HostCheckError(f'Could not find a server named "{host}". Check the host name.') from e
+        except TimeoutError as e:
+            raise HostCheckError(f'Looking up "{host}" timed out. Check the host name.') from e
+        addresses = parse_answers(infos)
+        if not addresses:
+            raise HostCheckError(f'Could not find a server named "{host}". Check the host name.')
+    check_addresses(host, addresses, public_only=public_only)
+    return addresses
+
+
+def check_addresses(host: str, addresses: list[IPAddress], *, public_only: bool = False) -> None:
+    """Apply ``vetted_addresses``' rule to addresses already looked up for ``host``.
+
+    Raises:
+        HostCheckError: when any of them may not be connected to.
+    """
+    # model_egress imports this module.
+    from app.utils.model_egress import address_refusal
+
+    allow_private = not (public_only or private_addresses_blocked())
+    try:
+        _check_hostname(host, allow_private=allow_private)
+        reason = address_refusal(addresses, allow_private=allow_private)
+        if reason is not None:
+            raise HostCheckError(f'"{host}" is {reason}.')
+    except HostCheckError as e:
+        if public_only:
+            raise HostCheckError(public_address_refusal(host)) from e
+        raise
+
+
+def _check_hostname(host: str, *, allow_private: bool) -> None:
+    if host.lower().removesuffix(".") == "metadata.google.internal":
+        raise HostCheckError(f'"{host}" is a cloud metadata address, which is never allowed.')
+    if not allow_private and _hostname_is_blocked(host):
+        raise HostCheckError(
+            f'"{host}" is a private or internal address, which this deployment does not allow '
+            f"({PRIVATE_ADDRESS_SWITCH_ENV})."
+        )
+
+
+def resolved_addresses(host: str) -> list[IPAddress]:
+    """Every address ``host`` resolves to; empty when it doesn't resolve."""
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        return []
+    addresses: list[IPAddress] = []
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if ip not in addresses:
+            addresses.append(ip)
+    return addresses
+
+
+def check_public_http_url_for_proxy(url: str) -> None:
+    """The address check for a hop sent through the deployment's proxy
+    (``app.utils.web_fetch_proxy``): refuse a blocked scheme, host name or literal address, and a
+    name that resolves here to a blocked address. A name that does not resolve here is left to
+    the proxy, which resolves it itself.
+
+    Raises:
+        FetchError: if the URL is refused.
+    """
+    try:
+        resolve_public_http_target(url)
+    except UnresolvableHostError:
+        return
 
 
 def validate_public_http_url(url: str, *, block_non_global: bool = True) -> None:
@@ -437,11 +681,13 @@ def _try_curl_cffi(
     *,
     follow_redirects: bool = True,
     pin: PublicTarget | None = None,
+    proxy: WebFetchProxy | None = None,
 ) -> FetchResult | None:
     """Try curl_cffi with rotating profiles or an explicit profile list.
 
     With ``follow_redirects=False`` a 3xx is returned as-is so the caller can validate the
-    next hop. With ``pin`` the request goes only to that validated address.
+    next hop. With ``pin`` the request goes only to that validated address; with ``proxy``
+    it goes through that proxy instead.
     """
     try:
         from curl_cffi import CurlOpt
@@ -450,6 +696,9 @@ def _try_curl_cffi(
         return None
 
     request_url, curl_options = (url, None) if pin is None else _curl_pinned_request(url, pin)
+    session_options: dict[str, object] = {"trust_env": pin is None}
+    if proxy is not None:
+        session_options = {"trust_env": False, "proxy": proxy.url, "verify": proxy.verify}
 
     if profiles is None:
         available = _get_profiles()
@@ -466,7 +715,7 @@ def _try_curl_cffi(
     for profile in profiles_to_try:
         try:
             with Session(
-                impersonate=profile, timeout=timeout, trust_env=pin is None, curl_options=curl_options
+                impersonate=profile, timeout=timeout, curl_options=curl_options, **session_options
             ) as session:
                 # Force HTTP/1.1 if requested (bypasses HTTP/2 fingerprinting)
                 if not use_http2:
@@ -564,6 +813,7 @@ def _try_requests(
     *,
     follow_redirects: bool = True,
     pin: PublicTarget | None = None,
+    proxy: WebFetchProxy | None = None,
 ) -> FetchResult | None:
     try:
         import requests as req
@@ -575,6 +825,10 @@ def _try_requests(
         if pin is not None:
             session.trust_env = False  # no environment proxies: a proxy would resolve the name again
             session.mount(f"{pin.scheme}://", _pinned_requests_adapter(pin))
+        elif proxy is not None:
+            session.trust_env = False
+            session.proxies = {"http": proxy.url, "https": proxy.url}
+            session.verify = proxy.verify
         session.headers.update(headers)
 
         # Add a realistic User-Agent (requests doesn't set one by default)
@@ -644,7 +898,9 @@ def fetch_url(
             link-local, CGNAT, metadata-style hosts, and related SSRF-prone targets
             before any network I/O, re-validate every redirect hop (at most
             ``_MAX_REDIRECTS``), and connect each hop only to its validated address,
-            without environment proxies or the cloudscraper strategy. Set False only
+            without environment proxies or the cloudscraper strategy. With
+            ``PIPESHUB_WEB_FETCH_VIA_PROXY`` on, a hop goes through the deployment's proxy
+            instead (see ``app.utils.web_fetch_proxy``). Set False only
             for URLs an operator configured, never for URLs a user, a model or a
             third-party document supplied.
 
@@ -674,8 +930,13 @@ def fetch_url(
     current_url = url
     for _ in range(_MAX_REDIRECTS + 1):
         _reject_http_userinfo(current_url)
-        target = resolve_public_http_target(current_url)
-        result = _run_pinned_with_failover(run, current_url, target)
+        proxy = web_fetch_proxy(current_url)
+        if proxy is not None:
+            check_public_http_url_for_proxy(current_url)
+            result = run(current_url, follow_redirects=False, pin=None, proxy=proxy)
+        else:
+            target = resolve_public_http_target(current_url)
+            result = _run_pinned_with_failover(run, current_url, target)
         location = _redirect_location(result)
         if location is None:
             return result
@@ -723,6 +984,7 @@ def _run_strategies(
     verbose: bool,
     follow_redirects: bool,
     pin: PublicTarget | None,
+    proxy: WebFetchProxy | None = None,
 ) -> FetchResult:
     req_headers = _build_headers(url, referer, headers)
     selected_profiles = [profile] if profile else None
@@ -738,6 +1000,7 @@ def _run_strategies(
                 profiles=selected_profiles,
                 follow_redirects=follow_redirects,
                 pin=pin,
+                proxy=proxy,
             ),
         ),
         "curl_cffi_h1": (
@@ -750,6 +1013,7 @@ def _run_strategies(
                 profiles=selected_profiles,
                 follow_redirects=follow_redirects,
                 pin=pin,
+                proxy=proxy,
             ),
         ),
         "cloudscraper": (
@@ -761,14 +1025,14 @@ def _run_strategies(
         "requests": (
             "requests",
             lambda: _try_requests(
-                url, req_headers, timeout, follow_redirects=follow_redirects, pin=pin
+                url, req_headers, timeout, follow_redirects=follow_redirects, pin=pin, proxy=proxy
             ),
         ),
     }
 
     if strategy is not None and strategy not in strategy_map:
         raise FetchError(f"Unknown fetch strategy: {strategy}")
-    if pin is not None:
+    if pin is not None or proxy is not None:
         # cloudscraper answers Cloudflare challenges by requesting URLs the challenge names
         # (cloudscraper/cloudflare.py follows its Location), past any hop check or pin.
         if strategy == "cloudscraper":

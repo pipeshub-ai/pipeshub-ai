@@ -1,5 +1,6 @@
 """Unit tests for app.services.redis.cluster_provider.ClusterRedisProvider."""
 
+import gc
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,7 +18,7 @@ def _config(**overrides) -> RedisConnectionConfig:
 
 @pytest.fixture
 def mock_cluster_cls():
-    with patch("app.services.redis.cluster_provider.RedisCluster") as mock_cls:
+    with patch("app.services.redis.cluster_provider._InitializedCluster") as mock_cls:
         mock_cls.side_effect = lambda **kwargs: MagicMock(**{"aclose": AsyncMock()})
         yield mock_cls
 
@@ -64,7 +65,75 @@ class TestCreateClient:
         # indexing worker's concurrent config reads into hard failures.
         provider = ClusterRedisProvider(_config())
         provider.create_client(ClientOptions(blocking=blocking, max_connections=10))
-        assert "max_connections" not in mock_cluster_cls.call_args.kwargs
+        assert mock_cluster_cls.call_args.kwargs["max_connections"] >= 2**31
+
+    def test_the_real_cluster_client_has_no_practical_per_node_cap(self) -> None:
+        # redis-py 6+ defaults RedisCluster to 100 connections per node, below
+        # the indexing worker's fan-out; the provider must not inherit that.
+        from redis.asyncio.cluster import RedisCluster
+
+        kwargs = ClusterRedisProvider(_config())._client_kwargs(ClientOptions(max_connections=10))
+        client = RedisCluster(**kwargs)
+        assert client.connection_kwargs["max_connections"] >= 2**31
+
+    def test_the_requested_retry_attempts_reach_the_client(self, mock_cluster_cls) -> None:
+        provider = ClusterRedisProvider(_config())
+        provider.create_client(ClientOptions(retry_attempts=1))
+
+        kwargs = mock_cluster_cls.call_args.kwargs
+        assert (kwargs["cluster_error_retry_attempts"], kwargs["retry"]._retries) == (1, 1)
+
+    def test_the_pipeline_loop_needs_one_attempt_but_zero_retries_are_honoured(
+        self, mock_cluster_cls
+    ) -> None:
+        provider = ClusterRedisProvider(_config())
+        provider.create_client(ClientOptions(retry_attempts=0))
+
+        kwargs = mock_cluster_cls.call_args.kwargs
+        # The pipeline's loop count stays at one (with none it never sends); the connection retry is the zero that was asked for.
+        assert (kwargs["cluster_error_retry_attempts"], kwargs["retry"]._retries) == (1, 0)
+
+    @pytest.mark.parametrize("attempts", [0, 1, 3])
+    def test_the_real_cluster_client_accepts_these_options(self, attempts: int) -> None:
+        """The mocked tests above cannot tell whether redis-py takes these
+        keyword arguments; building the real client (it connects lazily) can.
+        Later redis-py releases removed ``connection_error_retry_attempts``,
+        and an argument RedisCluster does not know raises TypeError here."""
+        from redis.asyncio.cluster import RedisCluster
+
+        provider = ClusterRedisProvider(_config(cluster_endpoints=["127.0.0.1:1"]))
+        kwargs = provider._client_kwargs(ClientOptions(retry_attempts=attempts))
+
+        client = RedisCluster(**kwargs)
+
+        assert client.retry is kwargs["retry"]
+        assert client.retry._retries == attempts
+
+    def test_every_option_is_one_the_installed_redis_cluster_takes(self) -> None:
+        import inspect
+
+        from redis.asyncio.cluster import RedisCluster
+
+        provider = ClusterRedisProvider(
+            _config(
+                cluster_endpoints=["127.0.0.1:1"],
+                username="u",
+                password="p",
+                tls=True,
+                tls_ca_path="/ca.pem",
+                nat_map={"10.0.0.1:7000": ("127.0.0.1", 7000)},
+            )
+        )
+        accepted = inspect.signature(RedisCluster.__init__).parameters
+
+        assert set(provider._client_kwargs(ClientOptions())) - set(accepted) == set()
+
+    def test_three_retries_unless_asked_otherwise(self, mock_cluster_cls) -> None:
+        provider = ClusterRedisProvider(_config())
+        provider.create_client()
+
+        kwargs = mock_cluster_cls.call_args.kwargs
+        assert (kwargs["cluster_error_retry_attempts"], kwargs["retry"]._retries) == (3, 3)
 
     def test_fresh_instance_each_call(self, mock_cluster_cls):
         provider = ClusterRedisProvider(_config())
@@ -148,6 +217,8 @@ class TestCreatePubsubClient:
         assert built[0]["port"] == 7001
         # A plain node connection, not a cluster one.
         assert "startup_nodes" not in built[0]
+        assert "cluster_error_retry_attempts" not in built[0]
+        assert "retry" not in built[0]
 
     def test_falls_back_to_the_configured_endpoint_before_discovery(
         self, mock_cluster_cls, monkeypatch
@@ -240,8 +311,9 @@ class TestLoadScriptUsesTheClientsOwnScriptLoad:
 
 
 class TestPublish:
-    """redis-py 5.x's async `RedisCluster` has no `publish()` (the sync one
-    does), and `PUBLISH` is keyless, so `execute_command` has no slot to route
+    """redis-py 5.x's async `RedisCluster` had no `publish()` (6+ added one,
+    and the pinned version no longer needs the workaround, but it still works
+    on both), and `PUBLISH` is keyless, so `execute_command` has no slot to route
     by unless told a target. Both facts are what made
     `RedisDistributedKeyValueStore.publish_cache_invalidation` fail with
     `'RedisCluster' object has no attribute 'publish'` against MemoryDB."""
@@ -263,12 +335,20 @@ class TestPublish:
             "PUBLISH", "chan", "payload", target_nodes=RedisCluster.DEFAULT_NODE
         )
 
-    def test_the_real_async_cluster_client_still_lacks_publish(self):
-        """If this starts failing, redis-py grew `publish()` on the async
-        cluster client and the `execute_command` workaround can be revisited."""
-        from redis.asyncio.cluster import RedisCluster
 
-        assert not hasattr(RedisCluster, "publish")
+class TestRespProtocol:
+    """redis-py 6+ defaults to RESP3, which returns FT.SEARCH / FT.INFO /
+    XREAD replies as maps. The vector store and streams code parse the RESP2
+    arrays, so every client the providers build must ask for protocol 2."""
+
+    def test_the_cluster_client_asks_for_resp2(self, mock_cluster_cls: MagicMock) -> None:
+        ClusterRedisProvider(_config()).create_client()
+        assert mock_cluster_cls.call_args.kwargs["protocol"] == 2
+
+    def test_the_pubsub_client_asks_for_resp2(self) -> None:
+        provider = ClusterRedisProvider(_config())
+        client = provider.create_pubsub_client()
+        assert client.connection_pool.connection_kwargs["protocol"] == 2
 
 
 class TestKeySlot:
@@ -314,6 +394,19 @@ class TestClose:
         c1.aclose.assert_awaited_once()
         c2.aclose.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_dropped_clients_are_not_kept(self, mock_cluster_cls: MagicMock) -> None:
+        """A caller that drops its own client must not leave it held by the provider for the life of the process."""
+        provider = ClusterRedisProvider(_config())
+        for _ in range(200):
+            provider.create_client()
+            provider.create_pubsub_client()
+        gc.collect()
+
+        # Only the provider's own per-thread client (the pub/sub endpoint lookup made it) is still held.
+        assert len(provider._created_clients) == len(provider._clients) == 1
+        assert len(provider._pubsub_clients) == 0
+
 
 class TestModeAndCluster:
     def test_is_cluster_true(self, mock_cluster_cls):
@@ -323,3 +416,30 @@ class TestModeAndCluster:
     def test_mode_is_cluster(self, mock_cluster_cls):
         provider = ClusterRedisProvider(_config())
         assert provider.mode == "cluster"
+
+
+class TestClientsLoadTheTopologyFirst:
+    async def test_a_command_waits_for_the_topology_before_it_is_routed(self, monkeypatch) -> None:
+        """redis-py routes a command before it initializes; on a cold client concurrent first commands were sent
+        unkeyed, and the reload after their MOVED closed connections in use (a won SET NX was re-sent and lost)."""
+        from redis.asyncio.cluster import RedisCluster
+
+        from app.services.redis import cluster_provider
+
+        order: list[str] = []
+
+        async def initialize(self, *args, **kwargs) -> object:
+            order.append("initialize")
+            return self
+
+        async def execute_command(self, *args, **kwargs) -> bool:
+            order.append(f"route {args[0]}")
+            return True
+
+        monkeypatch.setattr(RedisCluster, "initialize", initialize)
+        monkeypatch.setattr(RedisCluster, "execute_command", execute_command)
+        client = ClusterRedisProvider(_config(cluster_endpoints=["n1:7000"])).create_client()
+
+        assert isinstance(client, cluster_provider._InitializedCluster)
+        assert await client.execute_command("SET", "k", "v", nx=True) is True
+        assert order == ["initialize", "route SET"]

@@ -1,6 +1,6 @@
 """Unit tests for app.services.vector_db.collection_registry.CollectionRegistry."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -10,6 +10,7 @@ from app.services.vector_db.collection_manifest import (
     ManagedCollection,
 )
 from app.services.vector_db.collection_registry import CollectionRegistry
+from app.services.vector_db.const.const import CONTENT_REV_FIELD, EMBED_KEY_FIELD
 from app.services.vector_db.models import CollectionConfig, VectorCollectionInfo
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import (
@@ -29,19 +30,39 @@ def _make_config_service(*, down: bool = False):
     get_config answers it: ``default``, unless asked to raise."""
     store: dict = {}
 
-    async def get_config(key, default=None, raise_on_error=False):
+    async def get_config(key, default=None, raise_on_error=False, use_cache=False):
         if down:
             if raise_on_error:
                 raise RuntimeError("KV store unreachable")
             return default
         return store.get(key, default)
 
-    async def set_config(key, value):
+    async def set_config(key, value, **_):  # ttl_seconds, keep_in_cache: no expiry and no cache here
         store[key] = value
+        return True
 
     svc = MagicMock()
     svc.get_config = AsyncMock(side_effect=get_config)
     svc.set_config = AsyncMock(side_effect=set_config)
+    svc.list_keys_in_directory = AsyncMock(side_effect=lambda d: [k for k in store if k.startswith(d)])
+
+    async def delete_config(key, **_):  # noqa: ANN202
+        return store.pop(key, None) is not None
+
+    svc.delete_config = AsyncMock(side_effect=delete_config)
+
+    async def create_if_absent(key, value, **_k):  # noqa: ANN202
+        if key in store:
+            return False
+        store[key] = value
+        return True
+
+    async def create_key(key, value, overwrite=True, ttl=None):  # noqa: ANN202
+        store[key] = value
+        return True
+
+    svc.create_config_if_absent = AsyncMock(side_effect=create_if_absent)
+    svc.store.create_key = AsyncMock(side_effect=create_key)
     return svc
 
 
@@ -421,11 +442,11 @@ class TestDeleteCollection:
 
 
 # ---------------------------------------------------------------------------
-# recreate_all_collections
+# recreate_records_collections
 # ---------------------------------------------------------------------------
 
 
-class TestRecreateAllCollections:
+class TestRecreateRecordsCollections:
     @pytest.mark.asyncio
     async def test_drops_and_recreates_every_managed_collection(self):
         vdb = AsyncMock()
@@ -436,16 +457,30 @@ class TestRecreateAllCollections:
         await registry.ensure_collection(RecordContext(org_id="org-1"), embedding_size=768)
         vdb.create_collection.reset_mock()
 
-        recreated = await registry.recreate_all_collections(records_dimension=1024)
+        recreated = await registry.recreate_records_collections(records_dimension=1024)
 
         assert recreated == ["records"]
         vdb.delete_collection.assert_awaited_once_with("records")
         vdb.create_collection.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_the_rebuilt_collections_keyword_indexes_are_created_on_disk(self) -> None:
+        vdb = AsyncMock()
+        vdb.get_collection_info = AsyncMock(return_value=VectorCollectionInfo(name="records", exists=False))
+        vdb.existing_payload_indexes = AsyncMock(return_value=frozenset())
+        registry = _make_registry(vector_db_service=vdb)
+        await registry.ensure_collection(RecordContext(org_id="org-1"), embedding_size=768)
+        vdb.create_index.reset_mock()
+
+        await registry.recreate_records_collections(records_dimension=1024)
+
+        schemas = [c.kwargs["field_schema"] for c in vdb.create_index.await_args_list]
+        assert schemas and all(s.get("on_disk") is True for s in schemas if s.get("type") == "keyword")
+
+    @pytest.mark.asyncio
     async def test_noop_when_nothing_managed_and_nothing_live(self):
         registry = _make_registry(vector_db_service=_make_vdb(exists=False))
-        recreated = await registry.recreate_all_collections(records_dimension=1024)
+        recreated = await registry.recreate_records_collections(records_dimension=1024)
         assert recreated == []
 
     @pytest.mark.asyncio
@@ -462,11 +497,84 @@ class TestRecreateAllCollections:
         registry = _make_registry(vector_db_service=vdb)
         assert await registry.list_managed_collections() != []
 
-        recreated = await registry.recreate_all_collections(records_dimension=1024)
+        recreated = await registry.recreate_records_collections(records_dimension=1024)
 
         assert recreated == ["records"]
         vdb.delete_collection.assert_awaited_once_with("records")
         vdb.create_collection.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_the_entity_index_is_left_alone_when_the_manifest_lists_it(self) -> None:
+        """An earlier release adopted the entity index into the manifest on
+        some deployments. Rebuilt here it stayed empty: the loop that fills it
+        had every pass recorded as done."""
+        vdb = _make_vdb()
+        registry = _make_registry(vector_db_service=vdb)
+        entities = ManagedCollection(
+            name="entities",
+            collection_type="entities",
+            embedding_dimension=768,
+            strategy_name="single",
+        )
+        await registry.ensure_collection(RecordContext(org_id="org-1"), embedding_size=768)
+        await registry.manifest_store.record(entities)
+        vdb.create_collection.reset_mock()
+
+        recreated = await registry.recreate_records_collections(records_dimension=1024)
+
+        assert recreated == ["records"]
+        vdb.delete_collection.assert_awaited_once_with("records")
+        assert [
+            call.kwargs["collection_name"] for call in vdb.create_collection.await_args_list
+        ] == ["records"]
+        managed = {e.name: e for e in await registry.list_managed_collections(fresh=True)}
+        assert managed["entities"] == entities
+        assert managed["records"].embedding_dimension == 1024
+
+    @pytest.mark.asyncio
+    async def test_a_manifest_listing_only_the_entity_index_rebuilds_nothing(self) -> None:
+        vdb = _make_vdb()
+        registry = _make_registry(vector_db_service=vdb)
+        await registry.manifest_store.record(
+            ManagedCollection(
+                name="entities",
+                collection_type="entities",
+                embedding_dimension=768,
+                strategy_name="single",
+            )
+        )
+
+        assert await registry.recreate_records_collections(records_dimension=1024) == []
+
+        vdb.delete_collection.assert_not_awaited()
+        vdb.create_collection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_manifest_fails_the_rebuild(self) -> None:
+        """The KV store answers a failed read as "empty". Taken as that, the
+        rebuild recreated nothing and reported success, after the cleanup had
+        reset every record to be indexed again."""
+        vdb = _make_vdb(exists=True, dimension=768)
+        registry = _make_registry(
+            vector_db_service=vdb, config_service=_make_config_service(down=True)
+        )
+
+        with pytest.raises(RuntimeError, match="KV store unreachable"):
+            await registry.recreate_records_collections(records_dimension=1024)
+
+        vdb.delete_collection.assert_not_awaited()
+        vdb.create_collection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_adoption_probe_fails_the_rebuild(self) -> None:
+        """An empty manifest and a vector DB that cannot be asked what it holds
+        is not "nothing to rebuild" either."""
+        vdb = _make_vdb()
+        vdb.get_collection_info = AsyncMock(side_effect=Exception("connection refused"))
+        registry = _make_registry(vector_db_service=vdb)
+
+        with pytest.raises(Exception, match="connection refused"):
+            await registry.recreate_records_collections(records_dimension=1024)
 
     @pytest.mark.asyncio
     async def test_an_unreadable_manifest_raises_when_strict(self):
@@ -493,6 +601,52 @@ class TestRecreateAllCollections:
         registry = _make_registry(vector_db_service=vdb)
 
         assert await registry.list_managed_collections() == []
+
+
+class TestAdoptionLeavesTheEntityIndexOut:
+    """Adoption runs when the manifest is found empty and used to take every
+    collection that existed at that instant, so whether the entity index
+    became "managed" (and was dropped by each records rebuild) depended on
+    start-up timing."""
+
+    @staticmethod
+    def _vdb(*existing: str) -> AsyncMock:
+        vdb = AsyncMock()
+
+        async def get_collection_info(collection_name: str) -> VectorCollectionInfo:
+            present = collection_name in existing
+            return VectorCollectionInfo(
+                name=collection_name,
+                exists=present,
+                dense_dimension=768 if present else None,
+            )
+
+        vdb.get_collection_info = AsyncMock(side_effect=get_collection_info)
+        return vdb
+
+    @pytest.mark.asyncio
+    async def test_only_the_records_collection_is_adopted(self) -> None:
+        registry = _make_registry(vector_db_service=self._vdb("records", "entities"))
+
+        managed = await registry.list_managed_collections(fresh=True)
+
+        assert [(e.name, e.collection_type) for e in managed] == [("records", "records")]
+
+    @pytest.mark.asyncio
+    async def test_an_entity_index_on_its_own_is_not_adopted(self) -> None:
+        registry = _make_registry(vector_db_service=self._vdb("entities"))
+
+        assert await registry.list_managed_collections(fresh=True) == []
+
+    @pytest.mark.asyncio
+    async def test_a_rebuild_after_adoption_leaves_the_entity_index(self) -> None:
+        vdb = self._vdb("records", "entities")
+        registry = _make_registry(vector_db_service=vdb)
+
+        recreated = await registry.recreate_records_collections(records_dimension=1024)
+
+        assert recreated == ["records"]
+        vdb.delete_collection.assert_awaited_once_with("records")
 
 
 # ---------------------------------------------------------------------------
@@ -594,44 +748,211 @@ class TestARejectedManifestWriteIsRetried:
 
     @staticmethod
     def _registry(vdb):
-        from app.services.vector_db.collection_manifest import MANIFEST_CONFIG_KEY
+        from app.services.vector_db.collection_manifest import MANIFEST_ENTRY_PREFIX
 
         stored: dict = {}
         state = {"reject_next_write": True}
 
-        async def get_config(key, default=None, raise_on_error=False):
+        async def get_config(key, default=None, raise_on_error=False, use_cache=False):
             return stored.get(key, default)
 
-        async def set_config(key, value):
+        async def set_config(key, value, **_):
             if state["reject_next_write"]:
                 state["reject_next_write"] = False
                 return False  # what set_config answers on a store failure
             stored[key] = value
             return True
 
+        async def create_config_if_absent(key, value, **_) -> bool:
+            if state["reject_next_write"]:
+                state["reject_next_write"] = False
+                raise ConnectionError("the store rejected the write")  # create-if-absent raises on a store failure
+            if key in stored:
+                return False
+            stored[key] = value
+            return True
+
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=get_config)
         svc.set_config = AsyncMock(side_effect=set_config)
-        return _make_registry(vector_db_service=vdb, config_service=svc), stored, MANIFEST_CONFIG_KEY
+        svc.create_config_if_absent = AsyncMock(side_effect=create_config_if_absent)
+        svc.list_keys_in_directory = AsyncMock(side_effect=lambda d: [k for k in stored if k.startswith(d)])
+        return _make_registry(vector_db_service=vdb, config_service=svc), stored, MANIFEST_ENTRY_PREFIX + "records"
 
     @pytest.mark.asyncio
     async def test_retry_records_an_existing_collection_after_a_rejected_write(self):
         registry, stored, key = self._registry(_make_vdb(exists=True, dimension=1024))
         ctx = RecordContext(org_id="org-1")
 
-        with pytest.raises(RuntimeError, match="Could not save the collection manifest"):
+        with pytest.raises(ConnectionError):
             await registry.ensure_collection(ctx, embedding_size=1024)
         await registry.ensure_collection(ctx, embedding_size=1024)  # the retry, inside the TTL
 
-        assert "records" in (stored.get(key) or {}), "the retry did not record the collection"
+        assert key in stored, "the retry did not record the collection"
 
     @pytest.mark.asyncio
     async def test_retry_records_a_new_collection_after_a_rejected_write(self):
         registry, stored, key = self._registry(_make_vdb(exists=False))
         ctx = RecordContext(org_id="org-1")
 
-        with pytest.raises(RuntimeError, match="Could not save the collection manifest"):
+        with pytest.raises(ConnectionError):
             await registry.ensure_collection(ctx, embedding_size=1024)
         await registry.ensure_collection(ctx, embedding_size=1024)
 
-        assert "records" in (stored.get(key) or {}), "the retry did not record the collection"
+        assert key in stored, "the retry did not record the collection"
+
+
+# ---------------------------------------------------------------------------
+# fence_ready
+# ---------------------------------------------------------------------------
+
+
+class TestFenceReady:
+    @staticmethod
+    def _vdb(fail_fence: list[bool]) -> AsyncMock:
+        vdb = _make_vdb(exists=True, dimension=8)
+
+        async def create_index(collection_name, field_name, field_schema) -> None:
+            if field_name in (CONTENT_REV_FIELD, EMBED_KEY_FIELD) and fail_fence[0]:
+                raise RuntimeError("Unknown field")
+
+        vdb.create_index = AsyncMock(side_effect=create_index)
+        return vdb
+
+    @pytest.mark.asyncio
+    async def test_not_ready_when_a_fence_index_failed_and_ready_after_a_later_success(self) -> None:
+        import asyncio
+
+        fail = [True]
+        vdb = self._vdb(fail)
+        made: set[str] = set()
+        create = vdb.create_index.side_effect
+
+        async def create_and_note(collection_name, field_name, field_schema) -> None:
+            await create(collection_name, field_name, field_schema)
+            made.add(field_name)
+
+        vdb.create_index.side_effect = create_and_note
+        vdb.existing_payload_indexes = AsyncMock(side_effect=lambda name, fields: frozenset(made & set(fields)))
+        registry = _make_registry(vector_db_service=vdb)
+        now = [0.0]
+        registry._index_retry._clock = lambda: now[0]
+        ctx = RecordContext(org_id="org-1")
+
+        await registry.ensure_collection(ctx, embedding_size=8)
+        assert registry.fence_ready("records") is False
+
+        fail[0] = False
+        vdb.create_index.reset_mock()
+        await registry.ensure_collection(ctx, embedding_size=8)  # inside the backoff: not tried again
+        assert vdb.create_index.await_count == 0 and not registry._index_retries
+        now[0] = 61.0
+        await registry.ensure_collection(ctx, embedding_size=8)  # due: retried beside the write, only what is missing
+        await asyncio.gather(*list(registry._index_retries.values()))
+        assert registry.fence_ready("records") is True
+        assert {c.kwargs["field_name"] for c in vdb.create_index.await_args_list} == {
+            "metadata.contentRev", "metadata.embedKey",
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_duplicate_field_counts_as_indexed(self) -> None:
+        vdb = _make_vdb(exists=True, dimension=8)
+        vdb.create_index = AsyncMock(side_effect=RuntimeError("Index already exists"))
+        registry = _make_registry(vector_db_service=vdb)
+        await registry.ensure_collection(RecordContext(org_id="org-1"), embedding_size=8)
+        assert registry.fence_ready("records") is True
+
+    def test_a_collection_never_seen_is_ready(self) -> None:
+        assert _make_registry().fence_ready("records") is True
+
+
+# ---------------------------------------------------------------------------
+# The drop moves the epoch again once the delete has returned
+# ---------------------------------------------------------------------------
+
+
+class TestDropMovesTheEpochTwice:
+    @staticmethod
+    async def _registry_with_collection(vdb):  # noqa: ANN205
+        registry = _make_registry(vector_db_service=vdb)
+        await registry.ensure_collection(RecordContext(org_id="org-1"), embedding_size=768)
+        vdb.create_collection.reset_mock()
+        return registry
+
+    @pytest.mark.asyncio
+    async def test_a_writer_that_began_during_the_delete_can_no_longer_confirm(self) -> None:
+        from app.services.vector_db.collection_epoch import CollectionEpochs
+
+        vdb = AsyncMock()
+        vdb.get_collection_info = AsyncMock(return_value=VectorCollectionInfo(name="records", exists=False))
+        registry = await self._registry_with_collection(vdb)
+        epochs = registry._pins().epochs
+        captured: dict = {}
+
+        async def delete(name):  # noqa: ANN202
+            captured["fence"] = await epochs.capture(name)  # accepted under the first reset's token, while the delete runs
+
+        vdb.delete_collection = AsyncMock(side_effect=delete)
+        calls: list[str] = []
+        real = CollectionEpochs.begin_reset
+
+        async def counting(self, collection):  # noqa: ANN202
+            calls.append("begin")
+            return await real(self, collection)
+
+        with patch.object(CollectionEpochs, "begin_reset", counting):
+            await registry.recreate_records_collections(records_dimension=1024)
+        assert calls == ["begin", "begin"]
+        assert await epochs.moved(captured["fence"])  # fails its confirmation and the record-end check
+
+    @pytest.mark.asyncio
+    async def test_a_second_epoch_that_fails_twice_is_made_the_third_time(self) -> None:
+        from app.services.vector_db import collection_registry as module
+        from app.services.vector_db.collection_epoch import CollectionEpochs
+
+        vdb = AsyncMock()
+        vdb.get_collection_info = AsyncMock(return_value=VectorCollectionInfo(name="records", exists=False))
+        registry = await self._registry_with_collection(vdb)
+        real, state = CollectionEpochs.begin_reset, {"n": 0}
+
+        async def flaky(self, collection):  # noqa: ANN202
+            state["n"] += 1
+            if state["n"] in (2, 3):
+                raise RuntimeError("kv down")
+            return await real(self, collection)
+
+        with patch.object(CollectionEpochs, "begin_reset", flaky), patch.object(module, "_SECOND_RESET_WAITS", (0.0, 0.0)):
+            assert await registry.recreate_records_collections(records_dimension=1024) == ["records"]
+        assert state["n"] == 4
+        vdb.create_collection.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_second_epoch_that_cannot_be_made_confirms_the_first_reset_and_raises_before_recreating(self) -> None:
+        from app.services.vector_db import collection_registry as module
+        from app.services.vector_db.collection_epoch import CollectionEpochs
+
+        vdb = AsyncMock()
+        vdb.get_collection_info = AsyncMock(return_value=VectorCollectionInfo(name="records", exists=False))
+        registry = await self._registry_with_collection(vdb)
+        real, state = CollectionEpochs.begin_reset, {"n": 0}
+        confirmed: list = []
+        real_confirm = CollectionEpochs.confirm_reset
+
+        async def failing_after_first(self, collection):  # noqa: ANN202
+            state["n"] += 1
+            if state["n"] > 1:
+                raise RuntimeError("kv down")
+            return await real(self, collection)
+
+        async def confirm(self, ticket):  # noqa: ANN202
+            confirmed.append(ticket)
+            return await real_confirm(self, ticket)
+
+        with patch.object(CollectionEpochs, "begin_reset", failing_after_first), patch.object(
+            CollectionEpochs, "confirm_reset", confirm
+        ), patch.object(module, "_SECOND_RESET_WAITS", (0.0, 0.0)):
+            with pytest.raises(RuntimeError, match="kv down"):
+                await registry.recreate_records_collections(records_dimension=1024)
+        assert state["n"] == 4  # the first, then three attempts at the second
+        assert len(confirmed) == 1  # the drop did happen: its reset is confirmed, so its old token is retired
+        vdb.create_collection.assert_not_awaited()  # not created over a cleanup that is reported failed; the next writer creates it

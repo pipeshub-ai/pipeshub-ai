@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../fixtures/base.fixture';
 
 test.describe('Workspace Services', () => {
   test.beforeEach(async ({ page }) => {
@@ -12,42 +12,56 @@ test.describe('Workspace Services', () => {
   });
 
   test('displays infrastructure services section', async ({ page }) => {
-    const sectionHeading = page.locator('text=/Infrastructure Services/i').first();
+    const sectionHeading = page.locator('text=/Infrastructure services/i').first();
     await expect(sectionHeading).toBeVisible({ timeout: 5_000 });
   });
 
   test('displays application services section', async ({ page }) => {
-    const sectionHeading = page.locator('text=/Application Services/i').first();
+    const sectionHeading = page.locator('text=/Application services/i').first();
     await expect(sectionHeading).toBeVisible({ timeout: 5_000 });
   });
 
   test('shows core infrastructure service rows @smoke', async ({ page }) => {
-    await expect(page.locator('text=Redis').first()).toBeVisible({ timeout: 5_000 });
-    await expect(page.locator('text=MongoDB').first()).toBeVisible({ timeout: 5_000 });
-    // These show resolved names from the API (e.g. "Kafka" or "Redis Streams" instead of "Message Broker")
-    const broker = page.locator('text=/Kafka|Redis Streams|Message Broker/');
-    await expect(broker.first()).toBeVisible({ timeout: 5_000 });
-    const graphDb = page.locator('text=/ArangoDB|Neo4j|Graph Database/');
-    await expect(graphDb.first()).toBeVisible({ timeout: 5_000 });
-    const vectorDb = page.locator('text=/Qdrant|Vector Database/');
-    await expect(vectorDb.first()).toBeVisible({ timeout: 5_000 });
+    const healthResponse = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/api/v1/health',
+    );
+    await page.reload();
+    const { services, serviceNames } = await (await healthResponse).json();
+
+    // Every install has a cache, a broker, a graph, a vector store and one
+    // document store: MongoDB, or PostgreSQL on a PostgreSQL-only install.
+    const keys = Object.keys(services);
+    expect(keys).toEqual(expect.arrayContaining(['redis', 'messageBroker', 'graphDb', 'vectorDb']));
+    expect(keys.filter((k) => k === 'mongodb' || k === 'postgres')).toHaveLength(1);
+
+    // Each row shows the name the API resolved. On a PostgreSQL-only install
+    // "PostgreSQL" names two rows (document store and graph), so count them.
+    const rowsPerName = new Map<string, number>();
+    for (const key of keys) {
+      const name: string = serviceNames[key];
+      expect(name, `serviceNames.${key}`).toBeTruthy();
+      rowsPerName.set(name, (rowsPerName.get(name) ?? 0) + 1);
+    }
+    for (const [name, count] of rowsPerName) {
+      await expect(page.getByText(name, { exact: true })).toHaveCount(count, { timeout: 5_000 });
+    }
   });
 
   test('shows dynamic service names from deployment config', async ({ page }) => {
-    // The message broker should resolve to either "Kafka" or "Redis Streams"
-    const brokerName = page.locator('text=/Kafka|Redis Streams/');
+    // The message broker should resolve to "Kafka", "Redis Streams" or "PostgreSQL queue"
+    const brokerName = page.locator('text=/Kafka|Redis Streams|PostgreSQL queue/');
     await expect(brokerName.first()).toBeVisible({ timeout: 5_000 });
 
-    // The graph DB should resolve to either "ArangoDB" or "Neo4j"
-    const graphDbName = page.locator('text=/ArangoDB|Neo4j/');
+    // The graph DB should resolve to "ArangoDB", "Neo4j" or "PostgreSQL"
+    const graphDbName = page.locator('text=/^(ArangoDB|Neo4j|PostgreSQL)$/');
     await expect(graphDbName.first()).toBeVisible({ timeout: 5_000 });
   });
 
   test('shows application service rows', async ({ page }) => {
-    await expect(page.locator('text=Query Service').first()).toBeVisible({ timeout: 5_000 });
-    await expect(page.locator('text=Connector Service').first()).toBeVisible({ timeout: 5_000 });
-    await expect(page.locator('text=Indexing Service').first()).toBeVisible({ timeout: 5_000 });
-    await expect(page.locator('text=Docling Service').first()).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('text=Query service').first()).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('text=Connector service').first()).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('text=Indexing service').first()).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('text=Docling service').first()).toBeVisible({ timeout: 5_000 });
   });
 
   test('shows health status badges', async ({ page }) => {
@@ -75,7 +89,7 @@ test.describe('Workspace Services', () => {
   });
 
   test('displays service health policy info', async ({ page }) => {
-    const policyText = page.locator('text=/Service Health Policy/i');
+    const policyText = page.locator('text=/Service health policy/i');
     await expect(policyText).toBeVisible({ timeout: 5_000 });
   });
 
@@ -90,10 +104,100 @@ test.describe('Workspace Services', () => {
   test('redis row label reflects the configured redis mode', async ({ page }) => {
     // deployment.redisMode from /api/v1/health (health.routes.ts) is
     // 'standalone' by default; the row appends '(Cluster)' / '(MemoryDB)'
-    // only when the backend reports one of those modes.
+    // only when the backend reports one of those modes. REDIS_MODE=postgres
+    // keeps the cache in PostgreSQL and names the row "PostgreSQL cache".
     const redisRow = page
-      .locator('text=/^Redis( \\((Cluster|MemoryDB)\\))?$/')
+      .locator('text=/^(Redis( \\((Cluster|MemoryDB)\\))?|PostgreSQL cache)$/')
       .first();
     await expect(redisRow).toBeVisible({ timeout: 5_000 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Deterministic redis mode label, with /api/v1/health mocked
+// ---------------------------------------------------------------------------
+//
+// The test above asserts against whatever mode the live backend under test
+// happens to be running in. These mock the health endpoint's `deployment`
+// field directly so the "MemoryDB" (and "Cluster") label is exercised on
+// every CI run, regardless of what redis mode is actually configured for
+// the E2E environment.
+
+const MOCK_HEALTH_SERVICES_RESPONSE = {
+  status: 'healthy',
+  services: { query: 'healthy', connector: 'healthy', indexing: 'healthy', docling: 'healthy' },
+};
+
+async function mockHealthWithRedisMode(
+  page: import('@playwright/test').Page,
+  redisMode: string | undefined,
+): Promise<void> {
+  await page.route('**/api/v1/health', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        status: 'healthy',
+        services: {
+          redis: 'healthy',
+          mongodb: 'healthy',
+          messageBroker: 'healthy',
+          graphDb: 'healthy',
+          vectorDb: 'healthy',
+        },
+        serviceNames: {},
+        deployment: {
+          kvStoreType: 'redis',
+          messageBrokerType: 'kafka',
+          graphDbType: 'neo4j',
+          vectorDbType: 'qdrant',
+          redisMode,
+        },
+      }),
+    }),
+  );
+  await page.route('**/api/v1/health/services', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(MOCK_HEALTH_SERVICES_RESPONSE),
+    }),
+  );
+}
+
+test.describe('Workspace Services - Redis mode label (mocked deployment)', () => {
+  test('shows "Redis (MemoryDB)" when the backend reports redisMode=memorydb', async ({
+    page,
+  }) => {
+    await mockHealthWithRedisMode(page, 'memorydb');
+    await page.goto('/workspace/services/');
+    await page.waitForTimeout(1_500);
+
+    await expect(page.locator('text=Redis (MemoryDB)').first()).toBeVisible({
+      timeout: 5_000,
+    });
+  });
+
+  test('shows "Redis (Cluster)" when the backend reports redisMode=cluster', async ({
+    page,
+  }) => {
+    await mockHealthWithRedisMode(page, 'cluster');
+    await page.goto('/workspace/services/');
+    await page.waitForTimeout(1_500);
+
+    await expect(page.locator('text=Redis (Cluster)').first()).toBeVisible({
+      timeout: 5_000,
+    });
+  });
+
+  test('shows plain "Redis" when the backend omits redisMode', async ({ page }) => {
+    await mockHealthWithRedisMode(page, undefined);
+    await page.goto('/workspace/services/');
+    await page.waitForTimeout(1_500);
+
+    const redisRow = page.locator('text=/^Redis$/').first();
+    await expect(redisRow).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('text=Redis (MemoryDB)')).toHaveCount(0);
+    await expect(page.locator('text=Redis (Cluster)')).toHaveCount(0);
   });
 });

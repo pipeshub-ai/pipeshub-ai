@@ -1,9 +1,11 @@
 import 'reflect-metadata'
+import { readFileSync } from 'fs'
+import { join as pathJoin } from 'path'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import crypto from 'crypto'
 import { Types } from 'mongoose'
-import { OAuthAppService } from '../../../../src/modules/oauth_provider/services/oauth.app.service'
+import { OAuthAppService, isAppUsableInOrg } from '../../../../src/modules/oauth_provider/services/oauth.app.service'
 import {
   OAuthApp,
   OAuthAppStatus,
@@ -13,15 +15,17 @@ import {
   InvalidClientError,
   InvalidRedirectUriError,
 } from '../../../../src/libs/errors/oauth.errors'
-import { NotFoundError, BadRequestError } from '../../../../src/libs/errors/http.errors'
-import { PAT_APP_CLIENT_ID_PREFIX, SERVICE_TOKEN_APP_CLIENT_ID_PREFIX, FIRST_PARTY_DEVICE_CLIENT_ID } from '../../../../src/modules/oauth_provider/constants/constants'
-import { createMockLogger } from '../../../helpers/mock-logger'
+import { NotFoundError, BadRequestError, ConflictError } from '../../../../src/libs/errors/http.errors'
+import { ALLOWED_CUSTOM_REDIRECT_URIS, PAT_APP_CLIENT_ID_PREFIX, SERVICE_TOKEN_APP_CLIENT_ID_PREFIX, FIRST_PARTY_DEVICE_CLIENT_ID } from '../../../../src/modules/oauth_provider/constants/constants'
+import { Users } from '../../../../src/modules/user_management/schema/users.schema'
+import { createMockLogger, createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger'
 
 describe('OAuthAppService', () => {
   let service: OAuthAppService
   let mockLogger: any
   let mockEncryptionService: any
   let mockScopeValidatorService: any
+  let mockOAuthTokenService: any
 
   const fakeOrgId = new Types.ObjectId().toString()
   const fakeUserId = new Types.ObjectId().toString()
@@ -42,15 +46,219 @@ describe('OAuthAppService', () => {
       validateRequestedScopes: sinon.stub(),
       getAllowedScopeNamesForRole: sinon.stub().returns(['org:read', 'user:read']),
     }
+    mockOAuthTokenService = { revokeAllTokensForApp: sinon.stub().resolves() }
     service = new OAuthAppService(
       mockLogger,
       mockEncryptionService,
       mockScopeValidatorService,
+      mockOAuthTokenService,
     )
   })
 
-  afterEach(() => {
+  const snakeCaseKeys = createSnakeCaseLogKeyGuard()
+  after(() => snakeCaseKeys.report())
+
+  afterEach(function () {
+    snakeCaseKeys.check(this, mockLogger)
     sinon.restore()
+  })
+
+  /**
+   * An app that allows client_credentials must name the service account its
+   * tokens act as.
+   *
+   * That grant has no person in it, so without a service account the app
+   * falls back to whoever created it — and an app created by an
+   * administrator would carry administrator rights for as long as it exists,
+   * with nothing on screen saying so. Required at creation rather than
+   * offered, because a safety step nobody is asked about is one almost nobody
+   * takes.
+   */
+  describe('client_credentials requires a service account', () => {
+    const serviceAccountId = new Types.ObjectId().toString()
+
+    function stubServiceAccount(doc: unknown) {
+      return sinon.stub(Users, 'findOne').returns({
+        select: sinon.stub().returns({
+          lean: sinon.stub().returns({ exec: sinon.stub().resolves(doc) }),
+        }),
+      } as any)
+    }
+
+    it('refuses to create one without a service account', async () => {
+      const createStub = sinon.stub(OAuthApp, 'create')
+
+      let message = ''
+      try {
+        await service.createApp(fakeOrgId, fakeUserId, true, {
+          name: 'Nightly export',
+          allowedScopes: ['org:read'],
+          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+        })
+        expect.fail('Should have thrown')
+      } catch (error: any) {
+        message = error.message ?? ''
+      }
+
+      expect(message).to.contain('service account')
+      // Nothing was written: the refusal comes before the app exists.
+      expect(createStub.called).to.equal(false)
+    })
+
+    it('creates one bound to the service account it was given', async () => {
+      stubServiceAccount({ isDisabled: false })
+      const createStub = sinon
+        .stub(OAuthApp, 'create')
+        .resolves({ _id: new Types.ObjectId(), slug: 'x', allowedScopes: ['org:read'] } as any)
+
+      await service.createApp(fakeOrgId, fakeUserId, true, {
+        name: 'Nightly export',
+        allowedScopes: ['org:read'],
+        allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+        tokenIdentityUserId: serviceAccountId,
+      })
+
+      const args = createStub.firstCall.args[0] as any
+      expect(String(args.tokenIdentityUserId)).to.equal(serviceAccountId)
+      // And not the creator, which is the whole point.
+      expect(String(args.tokenIdentityUserId)).to.not.equal(fakeUserId)
+    })
+
+    it('refuses a disabled service account', async () => {
+      stubServiceAccount({ isDisabled: true })
+      const createStub = sinon.stub(OAuthApp, 'create')
+
+      let message = ''
+      try {
+        await service.createApp(fakeOrgId, fakeUserId, true, {
+          name: 'Nightly export',
+          allowedScopes: ['org:read'],
+          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+          tokenIdentityUserId: serviceAccountId,
+        })
+        expect.fail('Should have thrown')
+      } catch (error: any) {
+        message = error.message ?? ''
+      }
+
+      expect(message).to.contain('disabled')
+      expect(createStub.called).to.equal(false)
+    })
+
+    it('refuses a colleague\'s user id, not just a missing one', async () => {
+      // `kind: 'service'` is part of the lookup, so an ordinary user simply
+      // is not found. Without that, this would be a way to make an app's
+      // tokens act as a named person.
+      stubServiceAccount(null)
+      const createStub = sinon.stub(OAuthApp, 'create')
+
+      let message = ''
+      try {
+        await service.createApp(fakeOrgId, fakeUserId, true, {
+          name: 'Nightly export',
+          allowedScopes: ['org:read'],
+          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+          tokenIdentityUserId: new Types.ObjectId().toString(),
+        })
+        expect.fail('Should have thrown')
+      } catch (error: any) {
+        message = error.message ?? ''
+      }
+
+      // The part that tells someone what to do next, not just that it failed.
+      expect(message).to.contain('Workspace \u2192 Service accounts')
+      expect(createStub.called).to.equal(false)
+    })
+
+    it('refuses a member, because the binding is an admin decision', async () => {
+      // Changing this later needs an administrator (userAdminCheck on
+      // PUT /oauth-clients/:appId/token-identity), and creating an app does
+      // not, so without this a member could set at creation what they would
+      // be refused a minute later.
+      const createStub = sinon.stub(OAuthApp, 'create')
+
+      let message = ''
+      try {
+        await service.createApp(fakeOrgId, fakeUserId, false, {
+          name: 'Nightly export',
+          allowedScopes: ['org:read'],
+          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+          tokenIdentityUserId: serviceAccountId,
+        })
+        expect.fail('Should have thrown')
+      } catch (error: any) {
+        message = error.message ?? ''
+      }
+
+      expect(message.toLowerCase()).to.contain('admin')
+      expect(createStub.called).to.equal(false)
+    })
+
+    it('still lets a member create an authorization_code app', async () => {
+      const createStub = sinon
+        .stub(OAuthApp, 'create')
+        .resolves({ _id: new Types.ObjectId(), slug: 'x', allowedScopes: ['org:read'] } as any)
+
+      await service.createApp(fakeOrgId, fakeUserId, false, {
+        name: 'A normal app',
+        allowedScopes: ['org:read'],
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+        redirectUris: ['https://example.com/cb'],
+      })
+
+      expect(createStub.calledOnce).to.equal(true)
+    })
+
+    it('leaves authorization_code apps alone', async () => {
+      const createStub = sinon
+        .stub(OAuthApp, 'create')
+        .resolves({ _id: new Types.ObjectId(), slug: 'x', allowedScopes: ['org:read'] } as any)
+
+      // No service account, and no complaint: this grant acts as the person
+      // who authorised it, so there is nothing to inherit.
+      await service.createApp(fakeOrgId, fakeUserId, true, {
+        name: 'A normal app',
+        allowedScopes: ['org:read'],
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+        redirectUris: ['https://example.com/cb'],
+      })
+
+      const args = createStub.firstCall.args[0] as any
+      expect(args.tokenIdentityUserId).to.equal(undefined)
+    })
+  })
+
+  describe('validateDcrRedirectUris', () => {
+    const rejects = (uri: string) =>
+      expect(() => service.validateDcrRedirectUris([uri])).to.throw(InvalidRedirectUriError)
+
+    it('accepts https, loopback http and app schemes as real clients write them', () => {
+      service.validateDcrRedirectUris([
+        'https://claude.ai/api/mcp/auth_callback',
+        'http://127.0.0.1:33418/callback',
+        'http://localhost/callback',
+        'cursor://anysphere.cursor-retrieval/oauth/user-pipeshub/callback',
+        'vscode://vscode.github-authentication/did-authenticate',
+        'com.example.app:/oauth2redirect',
+      ])
+    })
+
+    it('refuses schemes that would hand the code to something other than the client', () => {
+      for (const uri of [
+        'mailto:client@example.com',
+        'tel:+15550100',
+        'sms:+15550100',
+        'javascript:alert(1)',
+        'data:text/html,hi',
+        'blob:https://example.com/x',
+        'about:blank',
+        'wss://example.com/cb',
+        'ftp://example.com/cb',
+        'http://example.com/cb',
+      ]) {
+        rejects(uri)
+      }
+    })
   })
 
   describe('createApp', () => {
@@ -72,7 +280,7 @@ describe('OAuthAppService', () => {
         updatedAt: new Date(),
       }
 
-      sinon.stub(OAuthApp, 'create').resolves(mockApp as any)
+      const create = sinon.stub(OAuthApp, 'create').resolves(mockApp as any)
 
       const result = await service.createApp(fakeOrgId, fakeUserId, true, {
         name: 'Test App',
@@ -81,6 +289,16 @@ describe('OAuthAppService', () => {
         redirectUris: ['https://example.com/callback'],
       })
 
+      // The one line for the event (the controller writes none); the app's name is a label an admin chose.
+      expect(mockLogger.info.args.map(([message, meta]: [string, any]) => [message, { ...meta, app_id: String(meta.app_id) }]))
+        .to.deep.equal([
+          ['OAuth app created', {
+            app_id: String(mockApp._id),
+            client_id: (create.firstCall.args[0] as any).clientId,
+            org_id: fakeOrgId,
+            name: 'Test App',
+          }],
+        ])
       expect(result).to.have.property('clientSecret')
       expect(result).to.have.property('clientId')
       expect(result.name).to.equal('Test App')
@@ -339,6 +557,183 @@ describe('OAuthAppService', () => {
     })
   })
 
+  describe('an org admin manages every app of the org', () => {
+    const creatorId = new Types.ObjectId().toString()
+    const adminId = new Types.ObjectId().toString()
+
+    function membersApp(): any {
+      return {
+        _id: new Types.ObjectId(fakeAppId),
+        slug: 'x',
+        clientId: 'member-app',
+        name: 'Look-alike',
+        orgId: new Types.ObjectId(fakeOrgId),
+        createdBy: new Types.ObjectId(creatorId),
+        redirectUris: [],
+        allowedGrantTypes: [],
+        allowedScopes: [],
+        status: OAuthAppStatus.ACTIVE,
+        isConfidential: true,
+        accessTokenLifetime: 3600,
+        refreshTokenLifetime: 2592000,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        save: sinon.stub().resolves(),
+      }
+    }
+
+    function stubFind(apps: unknown[]) {
+      const chainable = {
+        sort: sinon.stub().returnsThis(),
+        skip: sinon.stub().returnsThis(),
+        limit: sinon.stub().returnsThis(),
+        exec: sinon.stub().resolves(apps),
+      }
+      const findStub = sinon.stub(OAuthApp, 'find').returns(chainable as any)
+      sinon.stub(OAuthApp, 'countDocuments').resolves(apps.length)
+      return findStub
+    }
+
+    it('lists apps of every creator in the caller\'s org, with who created each', async () => {
+      const findStub = stubFind([membersApp()])
+      sinon.stub(Users, 'find').returns({
+        select: sinon.stub().returns({
+          lean: sinon.stub().returns({
+            exec: sinon.stub().resolves([
+              { _id: new Types.ObjectId(creatorId), fullName: 'Mallory', email: 'mallory@example.com' },
+            ]),
+          }),
+        }),
+      } as any)
+
+      const result = await service.listApps(fakeOrgId, adminId, {}, true)
+
+      const filter = findStub.firstCall.args[0] as Record<string, unknown>
+      expect(filter).to.not.have.property('createdBy')
+      expect(filter.orgId).to.deep.equal(new Types.ObjectId(fakeOrgId))
+      expect(result.data[0]).to.include({
+        createdBy: creatorId,
+        createdByName: 'Mallory',
+        createdByEmail: 'mallory@example.com',
+      })
+    })
+
+    it('narrows to one person\'s apps with createdBy', async () => {
+      const findStub = stubFind([])
+      await service.listApps(fakeOrgId, adminId, { createdBy: creatorId }, true)
+      const filter = findStub.firstCall.args[0] as Record<string, unknown>
+      expect(filter.createdBy).to.deep.equal(new Types.ObjectId(creatorId))
+    })
+
+    it('gives a member nothing for someone else\'s createdBy', async () => {
+      const findStub = stubFind([membersApp()])
+      const result = await service.listApps(fakeOrgId, fakeUserId, { createdBy: creatorId })
+      expect(findStub.called).to.equal(false)
+      expect(result.data).to.deep.equal([])
+      expect(result.pagination.total).to.equal(0)
+    })
+
+    it('still lists only a member\'s own apps', async () => {
+      const findStub = stubFind([])
+      await service.listApps(fakeOrgId, fakeUserId, {})
+      const filter = findStub.firstCall.args[0] as Record<string, unknown>
+      expect(filter.createdBy).to.deep.equal(new Types.ObjectId(fakeUserId))
+    })
+
+    it('suspends a member\'s app and revokes its tokens', async () => {
+      const app = membersApp()
+      const findOne = sinon.stub(OAuthApp, 'findOne').resolves(app)
+
+      await service.suspendApp(fakeAppId, fakeOrgId, adminId, true)
+
+      // Found by org alone, then written as the app's own creator: the admin is not the owner.
+      const first = findOne.firstCall.args[0] as Record<string, unknown>
+      expect(first).to.not.have.property('createdBy')
+      expect(first.orgId).to.deep.equal(new Types.ObjectId(fakeOrgId))
+      const write = findOne.secondCall.args[0] as unknown as Record<string, unknown>
+      expect(write.createdBy).to.deep.equal(new Types.ObjectId(creatorId))
+      expect(app.status).to.equal(OAuthAppStatus.SUSPENDED)
+      expect(mockOAuthTokenService.revokeAllTokensForApp.calledOnceWith('member-app')).to.be.true
+    })
+
+    it('deletes a member\'s app, recording the admin as who deleted it', async () => {
+      const app = membersApp()
+      sinon.stub(OAuthApp, 'findOne').resolves(app)
+
+      await service.deleteApp(fakeAppId, fakeOrgId, adminId, true)
+
+      expect(app.isDeleted).to.equal(true)
+      expect(String(app.deletedBy)).to.equal(adminId)
+      expect(mockOAuthTokenService.revokeAllTokensForApp.calledWith('member-app')).to.be.true
+    })
+
+    /** A store that holds the member's app: found by org alone, or by its own creator, never by anyone else as owner. */
+    function storeWithMembersApp() {
+      const app = membersApp()
+      sinon.stub(OAuthApp, 'findOne').callsFake(((filter: Record<string, unknown>) => {
+        const owner = filter.createdBy
+        const found = owner === undefined || (owner as { toString(): string }).toString() === creatorId
+        return Promise.resolve(found ? app : null)
+      }) as any)
+      return app
+    }
+
+    async function expectNotFound(call: () => Promise<unknown>) {
+      try {
+        await call()
+        expect.fail('Should have thrown')
+      } catch (error) {
+        expect(error).to.be.instanceOf(NotFoundError)
+      }
+    }
+
+    it('refuses an admin editing a member\'s app (redirect URIs would capture codes)', async () => {
+      const app = storeWithMembersApp()
+      await expectNotFound(() =>
+        service.updateApp(fakeAppId, fakeOrgId, adminId, true, {
+          redirectUris: ['https://attacker.example/cb'],
+        }),
+      )
+      expect(app.save.called).to.equal(false)
+      expect(mockOAuthTokenService.revokeAllTokensForApp.called).to.equal(false)
+    })
+
+    it('refuses an admin regenerating a member\'s secret', async () => {
+      const app = storeWithMembersApp()
+      await expectNotFound(() => service.regenerateSecret(fakeAppId, fakeOrgId, adminId))
+      expect(app.save.called).to.equal(false)
+    })
+
+    it('refuses an admin re-pointing a member\'s app at another identity', async () => {
+      const app = storeWithMembersApp()
+      await expectNotFound(() =>
+        service.setTokenIdentity(fakeAppId, fakeOrgId, adminId, new Types.ObjectId().toString()),
+      )
+      expect(app.save.called).to.equal(false)
+      expect(mockOAuthTokenService.revokeAllTokensForApp.called).to.equal(false)
+    })
+
+    it('lets an admin view and reactivate a member\'s app', async () => {
+      const app = storeWithMembersApp()
+      expect((await service.getAppById(fakeAppId, fakeOrgId, adminId, true)).clientId).to.equal('member-app')
+      app.status = OAuthAppStatus.SUSPENDED
+      await service.activateApp(fakeAppId, fakeOrgId, adminId, true)
+      expect(app.status).to.equal(OAuthAppStatus.ACTIVE)
+    })
+
+    it('does not let a member reach another member\'s app', async () => {
+      const findOne = sinon.stub(OAuthApp, 'findOne').resolves(null)
+      try {
+        await service.suspendApp(fakeAppId, fakeOrgId, fakeUserId, false)
+        expect.fail('Should have thrown')
+      } catch (error) {
+        expect(error).to.be.instanceOf(NotFoundError)
+      }
+      const filter = findOne.firstCall.args[0] as unknown as Record<string, unknown>
+      expect(filter.createdBy).to.deep.equal(new Types.ObjectId(fakeUserId))
+    })
+  })
+
   describe('getAppByClientId', () => {
     it('should return app when found and active', async () => {
       const mockApp = {
@@ -469,8 +864,8 @@ describe('OAuthAppService', () => {
       await service.listApps(fakeOrgId, fakeUserId, {})
 
       const expectedCreatedBy = new Types.ObjectId(fakeUserId)
-      const findFilter = findStub.firstCall.args[0] as Record<string, unknown>
-      const countFilter = countStub.firstCall.args[0] as Record<string, unknown>
+      const findFilter = findStub.firstCall.args[0] as unknown as Record<string, unknown>
+      const countFilter = countStub.firstCall.args[0] as unknown as Record<string, unknown>
       expect(findFilter.createdBy).to.deep.equal(expectedCreatedBy)
       expect(countFilter.createdBy).to.deep.equal(expectedCreatedBy)
     })
@@ -487,12 +882,167 @@ describe('OAuthAppService', () => {
 
       await service.listApps(fakeOrgId, fakeUserId, {})
 
-      const findFilter = findStub.firstCall.args[0] as Record<string, unknown>
+      const findFilter = findStub.firstCall.args[0] as unknown as Record<string, unknown>
       expect(findFilter.createdBy).to.deep.equal(new Types.ObjectId(fakeUserId))
     })
   })
 
+  // RFC 6749 §4.4: the client credentials grant MUST only be used by confidential clients.
+  describe('client_credentials is for confidential clients only', () => {
+    it('refuses to create a public client that allows client_credentials', async () => {
+      const createStub = sinon.stub(OAuthApp, 'create')
+
+      const error = await service
+        .createApp(fakeOrgId, fakeUserId, true, {
+          name: 'Nightly export',
+          allowedScopes: ['org:read'],
+          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+          tokenIdentityUserId: new Types.ObjectId().toString(),
+          isConfidential: false,
+        })
+        .then(() => expect.fail('Should have thrown'), (e: unknown) => e)
+
+      expect(error).to.be.instanceOf(BadRequestError)
+      expect((error as Error).message).to.contain('confidential')
+      expect(createStub.called).to.equal(false)
+    })
+
+    it('still creates a public authorization_code client', async () => {
+      const createStub = sinon
+        .stub(OAuthApp, 'create')
+        .resolves({ _id: new Types.ObjectId(), slug: 'x', allowedScopes: ['org:read'] } as any)
+
+      await service.createApp(fakeOrgId, fakeUserId, false, {
+        name: 'A CLI',
+        allowedScopes: ['org:read'],
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+        redirectUris: ['https://example.com/cb'],
+        isConfidential: false,
+      })
+
+      expect((createStub.firstCall.args[0] as any).isConfidential).to.equal(false)
+    })
+
+    it('refuses to add client_credentials to a public client', async () => {
+      const app = {
+        _id: fakeAppId,
+        isConfidential: false,
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+        allowedScopes: ['org:read'],
+        tokenIdentityUserId: new Types.ObjectId(),
+        save: sinon.stub().resolves(),
+      }
+      sinon.stub(OAuthApp, 'findOne').resolves(app as any)
+      sinon.stub(Users, 'findOne').returns({
+        select: sinon.stub().returns({
+          lean: sinon.stub().returns({ exec: sinon.stub().resolves({ isDisabled: false }) }),
+        }),
+      } as any)
+
+      const error = await service
+        .updateApp(fakeAppId, fakeOrgId, fakeUserId, true, {
+          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+        })
+        .then(() => expect.fail('Should have thrown'), (e: unknown) => e)
+
+      expect(error).to.be.instanceOf(BadRequestError)
+      expect((error as Error).message).to.contain('confidential')
+      expect(app.save.called).to.equal(false)
+    })
+  })
+
   describe('updateApp', () => {
+
+    /**
+     * Adding the grant is the same decision as making it at creation, and
+     * this route has no admin check of its own — so without these the gate on
+     * creation is bypassed by making an authorization_code app and editing it
+     * a moment later.
+     */
+    describe('gaining client_credentials', () => {
+      function appAllowing(grants: OAuthGrantType[], bound?: string) {
+        return {
+          _id: fakeAppId,
+          allowedGrantTypes: grants,
+          allowedScopes: ['org:read'],
+          tokenIdentityUserId: bound ? new Types.ObjectId(bound) : undefined,
+          knowledgeLimit: undefined,
+          save: sinon.stub().resolves(),
+        }
+      }
+
+      async function failureFrom(isAdmin: boolean, app: any): Promise<string> {
+        sinon.stub(OAuthApp, 'findOne').resolves(app)
+        try {
+          await service.updateApp(fakeAppId, fakeOrgId, fakeUserId, isAdmin, {
+            allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+          })
+          return ''
+        } catch (error: any) {
+          return error.message ?? ''
+        }
+      }
+
+      it('refuses a member', async () => {
+        const app = appAllowing([OAuthGrantType.AUTHORIZATION_CODE])
+        const message = await failureFrom(false, app)
+
+        expect(message.toLowerCase()).to.contain('admin')
+        expect(app.save.called).to.equal(false)
+      })
+
+      it('refuses an admin when nothing is bound', async () => {
+        const app = appAllowing([OAuthGrantType.AUTHORIZATION_CODE])
+        const message = await failureFrom(true, app)
+
+        expect(message).to.contain('service account')
+        expect(app.save.called).to.equal(false)
+      })
+
+      it('refuses an instance app, even for an admin with a usable bound account', async () => {
+        for (const extra of [{ isDynamic: true, clientId: 'dcr-client' }, { clientId: FIRST_PARTY_DEVICE_CLIENT_ID }]) {
+          const app: any = {
+            ...appAllowing([OAuthGrantType.AUTHORIZATION_CODE], new Types.ObjectId().toString()),
+            ...extra,
+          }
+          const users = sinon.stub(Users, 'findOne').returns({
+            select: sinon.stub().returns({
+              lean: sinon.stub().returns({ exec: sinon.stub().resolves({ isDisabled: false }) }),
+            }),
+          } as any)
+
+          const message = await failureFrom(true, app)
+
+          expect(message, extra.clientId).to.contain('cannot use client_credentials')
+          expect(users.called, extra.clientId).to.equal(false)
+          expect(app.save.called, extra.clientId).to.equal(false)
+          users.restore()
+          ;(OAuthApp.findOne as sinon.SinonStub).restore()
+        }
+      })
+
+      it('refuses when the bound account has since been disabled', async () => {
+        const app = appAllowing(
+          [OAuthGrantType.AUTHORIZATION_CODE],
+          new Types.ObjectId().toString(),
+        )
+        sinon.stub(Users, 'findOne').returns({
+          select: sinon.stub().returns({
+            lean: sinon.stub().returns({
+              exec: sinon.stub().resolves({ isDisabled: true }),
+            }),
+          }),
+        } as any)
+
+        const message = await failureFrom(true, app)
+
+        // Otherwise the update succeeds and every token request afterwards
+        // fails, which is a confusing way to find out.
+        expect(message).to.contain('disabled')
+        expect(app.save.called).to.equal(false)
+      })
+    })
+
     it('should throw NotFoundError when app not found', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves(null)
       try {
@@ -595,7 +1145,7 @@ describe('OAuthAppService', () => {
 
       await service.updateApp(fakeAppId, fakeOrgId, fakeUserId, false, { name: 'X' })
 
-      const filter = findStub.firstCall.args[0] as Record<string, unknown>
+      const filter = findStub.firstCall.args[0] as unknown as Record<string, unknown>
       expect(filter.createdBy).to.deep.equal(new Types.ObjectId(fakeUserId))
     })
   })
@@ -604,6 +1154,7 @@ describe('OAuthAppService', () => {
     it('should soft-delete the app', async () => {
       const mockApp = {
         _id: new Types.ObjectId(fakeAppId),
+        clientId: 'cid',
         isDeleted: false,
         status: OAuthAppStatus.ACTIVE,
         save: sinon.stub().resolves(),
@@ -611,10 +1162,33 @@ describe('OAuthAppService', () => {
       sinon.stub(OAuthApp, 'findOne').resolves(mockApp as any)
 
       await service.deleteApp(fakeAppId, fakeOrgId, fakeUserId)
+      expect(mockOAuthTokenService.revokeAllTokensForApp.calledOnceWith('cid')).to.be.true
       expect(mockApp.isDeleted).to.be.true
       expect(mockApp.deletedBy).to.deep.equal(new Types.ObjectId(fakeUserId))
       expect(mockApp.status).to.equal(OAuthAppStatus.REVOKED)
-      expect(mockApp.save.calledOnce).to.be.true
+      expect((mockApp as Record<string, unknown>).clientSecretEncrypted).to.equal('')
+      expect(mockApp.save.calledTwice).to.be.true
+    })
+
+    it('should leave the app as it was when its tokens cannot be revoked, so the delete can be retried', async () => {
+      const mockApp = {
+        _id: new Types.ObjectId(fakeAppId),
+        clientId: 'cid',
+        isDeleted: false,
+        status: OAuthAppStatus.ACTIVE,
+        save: sinon.stub().resolves(),
+      }
+      sinon.stub(OAuthApp, 'findOne').resolves(mockApp as any)
+      mockOAuthTokenService.revokeAllTokensForApp.rejects(new Error('redis down'))
+
+      try {
+        await service.deleteApp(fakeAppId, fakeOrgId, fakeUserId)
+        expect.fail('Should have thrown')
+      } catch (error) {
+        expect((error as Error).message).to.equal('redis down')
+      }
+      expect(mockApp.isDeleted).to.be.false
+      expect(mockApp.status).to.equal(OAuthAppStatus.ACTIVE)
     })
 
     it('should throw NotFoundError when app not found', async () => {
@@ -653,6 +1227,40 @@ describe('OAuthAppService', () => {
       expect(result).to.have.property('clientSecret')
       expect(mockEncryptionService.encrypt.called).to.be.true
       expect(mockApp.save.calledOnce).to.be.true
+      expect(mockOAuthTokenService.revokeAllTokensForApp.calledOnceWithExactly('cid')).to.be.true
+    })
+
+    it('keeps the new secret, never the old one, and returns none when revocation fails', async () => {
+      const mockApp = {
+        _id: new Types.ObjectId(fakeAppId),
+        slug: 'test',
+        clientId: 'cid',
+        clientSecretEncrypted: 'old-encrypted',
+        name: 'Test',
+        redirectUris: [],
+        allowedGrantTypes: [],
+        allowedScopes: [],
+        status: OAuthAppStatus.ACTIVE,
+        isConfidential: true,
+        accessTokenLifetime: 3600,
+        refreshTokenLifetime: 2592000,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        save: sinon.stub().resolves(),
+      }
+      sinon.stub(OAuthApp, 'findOne').resolves(mockApp as any)
+      mockOAuthTokenService.revokeAllTokensForApp.rejects(new Error('redis down'))
+
+      let thrown: unknown
+      try {
+        await service.regenerateSecret(fakeAppId, fakeOrgId, fakeUserId)
+      } catch (error) {
+        thrown = error
+      }
+      expect((thrown as Error)?.message).to.equal('redis down')
+      // Restoring the old secret would revive it, and could undo a concurrent rotation.
+      expect(mockApp.clientSecretEncrypted).to.not.equal('old-encrypted')
+      expect(mockApp.save.calledOnce).to.be.true
     })
 
     it('should throw NotFoundError when app not found', async () => {
@@ -688,9 +1296,30 @@ describe('OAuthAppService', () => {
 
       await service.suspendApp(fakeAppId, fakeOrgId, fakeUserId)
       expect(mockApp.status).to.equal(OAuthAppStatus.SUSPENDED)
+      // Suspending stops the tokens it already issued, not only new sign-ins.
+      expect(mockOAuthTokenService.revokeAllTokensForApp.calledOnceWith('cid')).to.be.true
     })
 
-    it('should throw BadRequestError when already suspended', async () => {
+    it('should put the status back when its tokens cannot be revoked, so the suspend can be retried', async () => {
+      const mockApp = {
+        _id: new Types.ObjectId(fakeAppId),
+        clientId: 'cid',
+        status: OAuthAppStatus.ACTIVE,
+        save: sinon.stub().resolves(),
+      }
+      sinon.stub(OAuthApp, 'findOne').resolves(mockApp as any)
+      mockOAuthTokenService.revokeAllTokensForApp.rejects(new Error('redis down'))
+
+      try {
+        await service.suspendApp(fakeAppId, fakeOrgId, fakeUserId)
+        expect.fail('Should have thrown')
+      } catch (error) {
+        expect((error as Error).message).to.equal('redis down')
+      }
+      expect(mockApp.status).to.equal(OAuthAppStatus.ACTIVE)
+    })
+
+    it('should throw ConflictError when already suspended', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: new Types.ObjectId(fakeAppId),
         status: OAuthAppStatus.SUSPENDED,
@@ -699,7 +1328,7 @@ describe('OAuthAppService', () => {
         await service.suspendApp(fakeAppId, fakeOrgId, fakeUserId)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
       }
     })
   })
@@ -741,7 +1370,7 @@ describe('OAuthAppService', () => {
       }
     })
 
-    it('should throw BadRequestError when already active', async () => {
+    it('should throw ConflictError when already active', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: new Types.ObjectId(fakeAppId),
         status: OAuthAppStatus.ACTIVE,
@@ -750,12 +1379,25 @@ describe('OAuthAppService', () => {
         await service.activateApp(fakeAppId, fakeOrgId, fakeUserId)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
       }
     })
   })
 
   describe('verifyClientCredentials', () => {
+    it('refuses a missing secret as invalid_client before any lookup', async () => {
+      const findOne = sinon.stub(OAuthApp, 'findOne')
+      for (const secret of [undefined, '']) {
+        try {
+          await service.verifyClientCredentials('cid', secret as any)
+          expect.fail('should have thrown')
+        } catch (error) {
+          expect(error).to.be.instanceOf(InvalidClientError)
+        }
+      }
+      expect(findOne.called).to.be.false
+    })
+
     it('should return app when credentials match', async () => {
       const secret = 'test-secret'
       const mockApp = {
@@ -788,6 +1430,37 @@ describe('OAuthAppService', () => {
         expect(error).to.be.instanceOf(InvalidClientError)
       }
     })
+
+    it('should refuse an app with no stored secret as invalid_client, without decrypting', async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves({
+        _id: new Types.ObjectId(),
+        clientId: 'cid',
+        clientSecretEncrypted: '',
+        status: OAuthAppStatus.ACTIVE,
+      } as any)
+      mockEncryptionService.decrypt.resetHistory()
+      try {
+        await service.verifyClientCredentials('cid', 'any-secret')
+        expect.fail('Should have thrown')
+      } catch (error) {
+        expect(error).to.be.instanceOf(InvalidClientError)
+      }
+      expect(mockEncryptionService.decrypt.called).to.equal(false)
+    })
+
+    // Without the guard, hashing an absent secret throws a TypeError, which the endpoints answer as their own failure.
+    for (const secret of [undefined, null, '', 42]) {
+      it(`should refuse a client_secret of ${JSON.stringify(secret)} as invalid_client, before any read`, async () => {
+        const findOne = sinon.stub(OAuthApp, 'findOne')
+        try {
+          await service.verifyClientCredentials('cid', secret as never)
+          expect.fail('Should have thrown')
+        } catch (error) {
+          expect(error).to.be.instanceOf(InvalidClientError)
+        }
+        expect(findOne.called).to.equal(false)
+      })
+    }
   })
 
   describe('validateRedirectUriForApp', () => {
@@ -807,6 +1480,160 @@ describe('OAuthAppService', () => {
     })
   })
 
+  describe('redirect URI scheme rules', () => {
+    const bad = [
+      'javascript://localhost/x',
+      'java\tscript://localhost/x',
+      'javascript:alert(1)',
+      'data:text/html,hi',
+      'vbscript://127.0.0.1/x',
+      'file://localhost/x',
+      'http://example.com/cb',
+    ]
+    const notScriptCapable = ['http://example.com/cb', 'ftp://localhost/x', 'ws://localhost/x', 'wss://localhost/x']
+    const scriptCapable = bad.filter((uri) => !notScriptCapable.includes(uri))
+    const good = [
+      'https://a.test/cb',
+      'http://localhost:3000/cb',
+      'http://127.0.0.1/cb',
+      'http://[::1]/cb',
+      ...ALLOWED_CUSTOM_REDIRECT_URIS,
+    ]
+    const create = (redirectUris: string[]) =>
+      (service as any).validateRedirectUris(redirectUris)
+
+    it('refuses non web-safe URIs on create and update', () => {
+      for (const uri of bad) {
+        expect(() => create([uri]), uri).to.throw(InvalidRedirectUriError)
+      }
+    })
+
+    it('accepts an app scheme on a loopback host on create and update', () => {
+      for (const uri of ['myapp://localhost/cb', 'myapp://127.0.0.1:9000/cb', 'myapp://[::1]/cb']) {
+        expect(() => create([uri]), uri).to.not.throw()
+        expect(() => (service as any).validateRedirectUris([uri], ['https://a.test/cb']), uri).to.not.throw()
+      }
+    })
+
+    it('still refuses blocked schemes on a loopback host', () => {
+      for (const uri of ['javascript://localhost/cb', 'data://localhost/cb', 'file://localhost/etc/passwd', 'ftp://localhost/cb', 'ws://localhost/cb']) {
+        expect(() => create([uri]), uri).to.throw(InvalidRedirectUriError)
+      }
+    })
+
+    it('still refuses an app scheme on another host', () => {
+      expect(() => create(['myapp://evil.test/cb'])).to.throw(InvalidRedirectUriError)
+    })
+
+    it('accepts https, loopback http and the allow-listed custom URIs', () => {
+      for (const uri of good) {
+        expect(() => create([uri]), uri).to.not.throw()
+      }
+    })
+
+    it('keeps the OpenAPI redirect URI pattern in step with the service', () => {
+      const spec = readFileSync(
+        pathJoin(__dirname, '../../../../src/modules/api-docs/pipeshub-openapi.yaml'),
+        'utf8',
+      )
+      const patterns = [...spec.matchAll(/^\s+pattern: '(\^\(\?:cursor:\/\/anysphere.*)'$/gm)]
+        .map((m) => new RegExp(m[1]!.replace(/''/g, "'")))
+      expect(patterns).to.have.length(2)
+      const refused = [
+        'javascript://localhost/x',
+        'data://localhost/cb',
+        'file://localhost/x',
+        'ftp://localhost/cb',
+        'ws://localhost/cb',
+        'WSS://127.0.0.1/cb',
+        'vbscript://[::1]/cb',
+        'myapp://evil.test/cb',
+        'http://example.com/cb',
+      ]
+      const accepted = ['https://a.test/cb', 'http://localhost:3000/cb', 'http://[::1]/cb', 'myapp://[::1]/cb', 'myapp://127.0.0.1:9000/cb']
+      for (const pattern of patterns) {
+        for (const uri of refused) {
+          expect(pattern.test(uri), uri).to.equal(false)
+          expect(() => create([uri]), uri).to.throw(InvalidRedirectUriError)
+        }
+        for (const uri of accepted) {
+          expect(pattern.test(uri), uri).to.equal(true)
+          expect(() => create([uri]), uri).to.not.throw()
+        }
+      }
+    })
+
+    it('refuses a stored URI that does not parse at authorize time', () => {
+      for (const uri of ['not a uri', '//no-scheme/cb', 'http://[::1/cb']) {
+        expect(() => service.validateRedirectUriForApp({ redirectUris: [uri] } as any, uri), uri)
+          .to.throw(InvalidRedirectUriError)
+      }
+    })
+
+    it('does not keep a stored URI that does not parse on update', () => {
+      expect(() => (service as any).validateRedirectUris(['not a uri'], ['not a uri']))
+        .to.throw(InvalidRedirectUriError)
+    })
+
+    it('refuses a stored script-capable URI at authorize time', () => {
+      for (const uri of scriptCapable) {
+        expect(() => service.validateRedirectUriForApp({ redirectUris: [uri] } as any, uri), uri)
+          .to.throw(InvalidRedirectUriError)
+      }
+    })
+
+    it('keeps accepting a stored URI that is not script-capable at authorize time', () => {
+      for (const uri of notScriptCapable) {
+        expect(() => service.validateRedirectUriForApp({ redirectUris: [uri] } as any, uri), uri).to.not.throw()
+      }
+    })
+
+    it('keeps a stored URI on update even if creation would refuse it', () => {
+      for (const uri of notScriptCapable) {
+        expect(() => (service as any).validateRedirectUris([uri], [uri]), uri).to.not.throw()
+      }
+    })
+
+    it('refuses a stored script-capable URI on update', () => {
+      for (const uri of scriptCapable) {
+        expect(() => (service as any).validateRedirectUris([uri], [uri]), uri).to.throw(InvalidRedirectUriError)
+      }
+    })
+
+    it('refuses on update a URI that is not stored on that app', () => {
+      for (const uri of notScriptCapable) {
+        expect(() => (service as any).validateRedirectUris([uri], ['https://a.test/cb']), uri).to.throw(InvalidRedirectUriError)
+      }
+    })
+
+    it('still accepts an app-specific scheme registered through DCR', () => {
+      for (const uri of ['com.example.app:/cb', 'cursor://anysphere.cursor-mcp/oauth/callback', 'vscode://x.y/cb']) {
+        expect(() => service.validateRedirectUriForApp({ redirectUris: [uri] } as any, uri), uri).to.not.throw()
+      }
+    })
+  })
+
+  describe('validateRedirectUriForApp loopback ports (RFC 8252)', () => {
+    const app = { redirectUris: ['http://localhost/callback', 'http://127.0.0.1:8080/cb', 'https://example.com/cb'] } as any
+
+    it('accepts any port for a loopback URI registered without one', () => {
+      expect(() => service.validateRedirectUriForApp(app, 'http://localhost:53682/callback')).to.not.throw()
+    })
+
+    it('keeps exact matching for everything else', () => {
+      for (const uri of [
+        'http://localhost:53682/other',
+        'http://localhost:53682/callback?x=1',
+        'http://127.0.0.1:9090/cb',
+        'https://example.com:8443/cb',
+        'http://evil.example/callback',
+        'https://localhost:53682/callback',
+      ]) {
+        expect(() => service.validateRedirectUriForApp(app, uri), uri).to.throw(InvalidRedirectUriError)
+      }
+    })
+  })
+
   describe('isGrantTypeAllowed', () => {
     it('should return true when grant type is allowed', () => {
       const app = { allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE] } as any
@@ -816,6 +1643,18 @@ describe('OAuthAppService', () => {
     it('should return false when grant type is not allowed', () => {
       const app = { allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE] } as any
       expect(service.isGrantTypeAllowed(app, 'client_credentials')).to.be.false
+    })
+
+    it('refuses client_credentials to an instance app that holds it from before', () => {
+      const grants = [OAuthGrantType.CLIENT_CREDENTIALS, OAuthGrantType.AUTHORIZATION_CODE]
+      for (const app of [
+        { allowedGrantTypes: grants, isDynamic: true, clientId: 'dcr-client' },
+        { allowedGrantTypes: grants, clientId: FIRST_PARTY_DEVICE_CLIENT_ID },
+      ] as any[]) {
+        expect(service.isGrantTypeAllowed(app, 'client_credentials'), app.clientId).to.be.false
+        expect(service.isGrantTypeAllowed(app, 'authorization_code'), app.clientId).to.be.true
+      }
+      expect(service.isGrantTypeAllowed({ allowedGrantTypes: grants, clientId: 'own' } as any, 'client_credentials')).to.be.true
     })
   })
 })
@@ -848,7 +1687,11 @@ describe('OAuthAppService - branch coverage', () => {
     )
   })
 
-  afterEach(() => {
+  const snakeCaseKeys = createSnakeCaseLogKeyGuard()
+  after(() => snakeCaseKeys.report())
+
+  afterEach(function () {
+    snakeCaseKeys.check(this, mockLogger)
     sinon.restore()
   })
 
@@ -905,7 +1748,7 @@ describe('OAuthAppService - branch coverage', () => {
       sinon.stub(OAuthApp, 'findOne').resolves(mockApp as any)
 
       const result = await service.getAppByClientId('client-1')
-      expect(result).to.equal(mockApp)
+      expect(result).to.deep.equal(mockApp)
     })
   })
 
@@ -953,7 +1796,7 @@ describe('OAuthAppService - branch coverage', () => {
       await service.listApps(VALID_ORG_ID, VALID_USER_ID, { status: OAuthAppStatus.ACTIVE })
       // Check the filter contains status
       const filterArg = findStub.firstCall.args[0]
-      expect(filterArg.status).to.deep.equal({ $eq: OAuthAppStatus.ACTIVE })
+      expect(filterArg!.status).to.deep.equal({ $eq: OAuthAppStatus.ACTIVE })
     })
 
     it('should apply search filter with regex escaping when provided', async () => {
@@ -967,8 +1810,8 @@ describe('OAuthAppService - branch coverage', () => {
       await service.listApps(VALID_ORG_ID, VALID_USER_ID, { search: 'test.app' })
       // Check the filter contains $or with regex
       const filterArg = findStub.firstCall.args[0]
-      expect(filterArg.$or).to.exist
-      expect(filterArg.$or).to.have.length(2)
+      expect(filterArg!.$or).to.exist
+      expect(filterArg!.$or).to.have.length(2)
     })
 
     it('should calculate totalPages correctly', async () => {
@@ -1124,7 +1967,7 @@ describe('OAuthAppService - branch coverage', () => {
       }
     })
 
-    it('should throw BadRequestError when already suspended', async () => {
+    it('should throw ConflictError when already suspended', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: { toString: () => 'app-1' },
         status: OAuthAppStatus.SUSPENDED,
@@ -1135,7 +1978,7 @@ describe('OAuthAppService - branch coverage', () => {
         await service.suspendApp(VALID_APP_ID, VALID_ORG_ID, VALID_USER_ID)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
         expect((error as Error).message).to.include('already suspended')
       }
     })
@@ -1172,7 +2015,7 @@ describe('OAuthAppService - branch coverage', () => {
       }
     })
 
-    it('should throw BadRequestError when already active', async () => {
+    it('should throw ConflictError when already active', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: { toString: () => 'app-1' },
         status: OAuthAppStatus.ACTIVE,
@@ -1183,7 +2026,7 @@ describe('OAuthAppService - branch coverage', () => {
         await service.activateApp(VALID_APP_ID, VALID_ORG_ID, VALID_USER_ID)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
         expect((error as Error).message).to.include('already active')
       }
     })
@@ -1352,7 +2195,7 @@ describe('OAuthAppService - branch coverage', () => {
         isConfidential: false,
       })
       expect(createStub.calledOnce).to.be.true
-      expect(createStub.firstCall.args[0].isDynamic).to.be.true
+      expect(createStub.firstCall.args[0]!.isDynamic).to.be.true
     })
   })
 
@@ -1389,3 +2232,19 @@ describe('OAuthAppService - branch coverage', () => {
   })
 })
 }
+
+describe('isAppUsableInOrg', () => {
+  const appOrgId = new Types.ObjectId()
+  const otherOrgId = new Types.ObjectId().toString()
+
+  it('allows the workspace that owns the app and refuses another one', () => {
+    const app = { orgId: appOrgId.toString(), clientId: 'c1' } as any
+    expect(isAppUsableInOrg(app, appOrgId.toString())).to.be.true
+    expect(isAppUsableInOrg(app, otherOrgId)).to.be.false
+  })
+
+  it('allows every workspace for dynamic apps and the first-party device app', () => {
+    expect(isAppUsableInOrg({ orgId: appOrgId, clientId: 'c1', isDynamic: true } as any, otherOrgId)).to.be.true
+    expect(isAppUsableInOrg({ orgId: appOrgId, clientId: FIRST_PARTY_DEVICE_CLIENT_ID } as any, otherOrgId)).to.be.true
+  })
+})

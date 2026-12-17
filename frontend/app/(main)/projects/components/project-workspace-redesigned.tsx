@@ -2,9 +2,10 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { Box, Button, DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, DropdownMenu, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { UserAvatar } from '@/app/components/ui/user-avatar';
@@ -12,7 +13,10 @@ import { ShareSidebar } from '@/app/components/share';
 import { ChatInput } from '@/chat/components/chat-input';
 import { ChatApi } from '@/chat/api';
 import type { AttachmentRef, AppliedFilters } from '@/chat/types';
-import { ProjectApi } from '@/chat/project-api';
+import { ProjectApi, projectDetailKey } from '@/chat/project-api';
+import { writeSwrKey } from '@/lib/api/swr-cache';
+import type { ComposerSendExtra } from '@/chat/chat-extension';
+import type { MentionNode } from '@/chat/utils/node-mentions';
 import type { ProjectDetail, ProjectKnowledgeScope } from '@/chat/project-types';
 import { createProjectShareAdapter } from '@/chat/share-adapter';
 import { useChatStore, ASSISTANT_CTX } from '@/chat/store';
@@ -20,16 +24,23 @@ import { fetchModelsForContext } from '@/chat/utils/fetch-models-for-context';
 import { buildChatHref } from '@/chat/build-chat-url';
 import { chatContentColumnStyle } from '@/chat/constants';
 import { useProjectScopeHydration } from '@/chat/hooks/use-project-scope-hydration';
+import { useNewChatComposerScope } from '@/chat/hooks/use-new-chat-composer-scope';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { toast } from '@/lib/store/toast-store';
-import { DeleteProjectDialog } from '@/chat/sidebar/dialogs';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { DeleteProjectDialog, EditProjectDialog, LeaveProjectDialog } from '@/chat/sidebar/dialogs';
+import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
+import { useCanHover } from '@/lib/hooks/use-can-hover';
+import { touchTarget } from '@/app/components/ui/responsive';
 import { useUserStore } from '@/lib/store/user-store';
 import { Link } from '@/lib/navigation';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { ProjectSettingsPanel, type SetupSectionKey } from './settings-panel';
 import { ChatDefaultsCard } from './chat-defaults-card';
 import { AboutCard } from './about-card';
+import { ProjectSharingSettings } from './project-sharing-settings';
+import { createSerialSaver } from '../utils/serial-saver';
+import { hasDirectMembership } from '../utils/membership';
 
 interface ProjectWorkspaceRedesignedProps {
   projectId: string;
@@ -47,7 +58,7 @@ function SuggestionPill({ icon, label, onClick }: { icon: string; label: string;
       style={{ border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)', background: 'var(--olive-2)' }}
     >
       <Flex align="center" gap="2">
-        <MaterialIcon name={icon} size={14} color="var(--slate-10)" />
+        <MaterialIcon name={icon} size={14} color="var(--slate-11)" />
         <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
           {label}
         </Text>
@@ -71,6 +82,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const pathname = usePathname();
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const stacked = useIsBelowDesktop();
+  const canHover = useCanHover();
   const profile = useUserStore((s) => s.profile);
 
   const bumpProjectsVersion = useChatStore((s) => s.bumpProjectsVersion);
@@ -108,6 +121,22 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [isLeaving, setIsLeaving] = useState(false);
+
+  // The tool list the user last asked for. Tool toggles can outrun the
+  // server, so every PATCH response is merged under this instead of
+  // replacing it (see `toolsSaver`).
+  const toolsRef = useRef<string[]>([]);
+  const confirmedToolsRef = useRef<string[]>([]);
+
+  interface ScopePatch {
+    knowledgeScope: ProjectKnowledgeScope;
+    appliedFilters: AppliedFilters;
+  }
+  const scopeRef = useRef<ScopePatch | null>(null);
+  const confirmedScopeRef = useRef<ScopePatch | null>(null);
 
   const load = useCallback(async () => {
     setIsLoading(true);
@@ -120,6 +149,14 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         ProjectApi.get(projectId),
         ProjectApi.listConversations(projectId, { page: 1, limit: 1 }),
       ]);
+      toolsRef.current = detail.tools ?? [];
+      confirmedToolsRef.current = detail.tools ?? [];
+      const initialScope: ScopePatch = {
+        knowledgeScope: detail.knowledgeScope ?? { apps: [], kb: [] },
+        appliedFilters: detail.appliedFilters ?? { apps: [], kb: [] },
+      };
+      scopeRef.current = initialScope;
+      confirmedScopeRef.current = initialScope;
       setProject(detail);
       setInstructionsDraft(detail.instructions ?? '');
       setConversationTotal(conv.pagination.totalCount);
@@ -138,6 +175,13 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   // Every settings edit below calls `setProject(...)`, so the composer's
   // allow-list follows the right-hand cards live.
   useProjectScopeHydration(project);
+  useNewChatComposerScope(projectId);
+
+  // The project chat and the project sidebar read this project from the shared
+  // cache: keep it equal to what is on screen here, without asking again.
+  useEffect(() => {
+    if (project) writeSwrKey(projectDetailKey(projectId), project);
+  }, [project, projectId]);
 
   // Preload org models so the composer's model pill (and the "Chat defaults"
   // card) aren't empty on a fresh session that never visited /chat first.
@@ -147,6 +191,28 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   const canEdit = project?.role === 'owner' || project?.role === 'editor';
   const isOwner = project?.role === 'owner';
+  const isMember =
+    (project?.role === 'editor' || project?.role === 'viewer') &&
+    hasDirectMembership(project?.members, profile?.userId);
+  const isArchived = Boolean(project?.isArchived);
+
+  /** A PATCH response, minus tool or knowledge scope lists that newer local changes have already moved past. */
+  const applyServerProject = useCallback(
+    (updated: ProjectDetail) => {
+      const pendingScope = scopeRef.current;
+      setProject({
+        ...updated,
+        tools: toolsRef.current,
+        ...(pendingScope
+          ? {
+              knowledgeScope: pendingScope.knowledgeScope,
+              appliedFilters: pendingScope.appliedFilters,
+            }
+          : {}),
+      });
+    },
+    [setProject],
+  );
   const shareAdapter = useMemo(
     () => (project && isOwner ? createProjectShareAdapter(project) : null),
     [project, isOwner],
@@ -159,53 +225,126 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       const updated = await ProjectApi.update(projectId, {
         instructions: instructionsDraft.trim(),
       });
-      setProject(updated);
+      applyServerProject(updated);
       setInstructionsDraft(updated.instructions ?? '');
       setIsEditingInstructions(false);
-    } catch {
-      toast.error(t('chat.projects.workspace.saveInstructionsFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.workspace.saveInstructionsFailed'));
     } finally {
       setIsSavingInstructions(false);
     }
-  }, [project, projectId, instructionsDraft, t]);
+  }, [project, projectId, instructionsDraft, applyServerProject, t]);
 
   const handleKbCreated = useCallback((kbId: string) => {
     setProject((prev) => (prev ? { ...prev, linkedKnowledgeBaseId: kbId } : prev));
   }, []);
 
-  const handleConnectorsChange = useCallback(
-    async (patch: { knowledgeScope: ProjectKnowledgeScope; appliedFilters: AppliedFilters }) => {
-      if (!project) return;
-      const previousScope = project.knowledgeScope;
-      const previousFilters = project.appliedFilters;
-      setProject({ ...project, knowledgeScope: patch.knowledgeScope, appliedFilters: patch.appliedFilters });
-      try {
-        const updated = await ProjectApi.update(projectId, patch);
-        setProject(updated);
-      } catch {
-        setProject((prev) =>
-          prev ? { ...prev, knowledgeScope: previousScope, appliedFilters: previousFilters } : prev,
-        );
-        toast.error(t('chat.projects.workspace.updateConnectorsFailed'));
-      }
+  const scopeSaver = useMemo(
+    () =>
+      createSerialSaver<ScopePatch, ProjectDetail>({
+        save: async (patch) => {
+          const updated = await ProjectApi.update(projectId, patch);
+          confirmedScopeRef.current = {
+            knowledgeScope: updated.knowledgeScope ?? { apps: [], kb: [] },
+            appliedFilters: updated.appliedFilters ?? { apps: [], kb: [] },
+          };
+          return updated;
+        },
+        onSaved: (updated) => {
+          const savedScope: ScopePatch = {
+            knowledgeScope: updated.knowledgeScope ?? { apps: [], kb: [] },
+            appliedFilters: updated.appliedFilters ?? { apps: [], kb: [] },
+          };
+          confirmedScopeRef.current = savedScope;
+          scopeRef.current = savedScope;
+          setProject((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  knowledgeScope: savedScope.knowledgeScope,
+                  appliedFilters: savedScope.appliedFilters,
+                }
+              : prev,
+          );
+        },
+        onError: (error, value) => {
+          const fallback = confirmedScopeRef.current;
+          scopeRef.current = fallback;
+          setProject((prev) =>
+            prev && fallback
+              ? {
+                  ...prev,
+                  knowledgeScope: fallback.knowledgeScope,
+                  appliedFilters: fallback.appliedFilters,
+                }
+              : prev,
+          );
+          const hadConnectorChange =
+            JSON.stringify(value.knowledgeScope.apps) !==
+            JSON.stringify(fallback?.knowledgeScope.apps);
+          toastApiFailure(
+            error,
+            hadConnectorChange
+              ? t('chat.projects.workspace.updateConnectorsFailed')
+              : t('chat.projects.workspace.updateCollectionsFailed', {
+                  defaultValue: 'Failed to update collections',
+                }),
+          );
+        },
+      }),
+    [projectId, setProject, t],
+  );
+
+  const handleScopeChange = useCallback(
+    (patch: ScopePatch) => {
+      scopeRef.current = patch;
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              knowledgeScope: patch.knowledgeScope,
+              appliedFilters: patch.appliedFilters,
+            }
+          : prev,
+      );
+      void scopeSaver.push(patch);
     },
-    [project, projectId, t],
+    [setProject, scopeSaver],
+  );
+
+  const handleConnectorsChange = handleScopeChange;
+  const handleCollectionsChange = handleScopeChange;
+
+  const toolsSaver = useMemo(
+    () =>
+      createSerialSaver<string[], ProjectDetail>({
+        save: async (tools) => {
+          const updated = await ProjectApi.update(projectId, { tools });
+          confirmedToolsRef.current = updated.tools ?? [];
+          return updated;
+        },
+        onSaved: (updated) => {
+          confirmedToolsRef.current = updated.tools ?? [];
+          toolsRef.current = updated.tools ?? [];
+          applyServerProject(updated);
+        },
+        onError: (error) => {
+          toolsRef.current = confirmedToolsRef.current;
+          setProject((prev) => (prev ? { ...prev, tools: confirmedToolsRef.current } : prev));
+          toastApiFailure(error, t('chat.projects.workspace.updateToolsFailed'));
+        },
+      }),
+    [projectId, setProject, applyServerProject, t],
   );
 
   const handleToolsChange = useCallback(
-    async (tools: string[]) => {
-      if (!project) return;
-      const previous = project.tools;
-      setProject({ ...project, tools });
-      try {
-        const updated = await ProjectApi.update(projectId, { tools });
-        setProject(updated);
-      } catch {
-        setProject((prev) => (prev ? { ...prev, tools: previous } : prev));
-        toast.error(t('chat.projects.workspace.updateToolsFailed'));
-      }
+    (update: (previous: string[]) => string[]) => {
+      const next = update(toolsRef.current);
+      toolsRef.current = next;
+      setProject((prev) => (prev ? { ...prev, tools: next } : prev));
+      void toolsSaver.push(next);
     },
-    [project, projectId, t],
+    [setProject, toolsSaver],
   );
 
   const handleTogglePin = useCallback(async () => {
@@ -215,30 +354,65 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       const updated = project.isPinned
         ? await ProjectApi.unpin(projectId)
         : await ProjectApi.pin(projectId);
-      setProject(updated);
+      applyServerProject(updated);
       upsertProjectInList({ ...updated, conversationCount: conversationTotal });
-    } catch {
-      toast.error(t('chat.projects.workspace.updatePinFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.workspace.updatePinFailed'));
     } finally {
       setIsMutating(false);
     }
-  }, [project, projectId, isMutating, conversationTotal, upsertProjectInList, t]);
+  }, [project, projectId, isMutating, conversationTotal, upsertProjectInList, applyServerProject, t]);
 
   const handleToggleArchive = useCallback(async () => {
     if (!project || isMutating) return;
     setIsMutating(true);
     try {
-      const updated = project.isArchived
+      const wasArchived = project.isArchived;
+      const updated = wasArchived
         ? await ProjectApi.unarchive(projectId)
         : await ProjectApi.archive(projectId);
-      setProject(updated);
+      applyServerProject(updated);
       bumpProjectsVersion();
-    } catch {
-      toast.error(t('chat.projects.workspace.updateArchiveFailed'));
+      toast.success(wasArchived ? t('chat.projects.restoreSuccess') : t('chat.projects.archiveSuccess'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.workspace.updateArchiveFailed'));
     } finally {
       setIsMutating(false);
     }
-  }, [project, projectId, isMutating, bumpProjectsVersion, t]);
+  }, [project, projectId, isMutating, bumpProjectsVersion, applyServerProject, t]);
+
+  const handleConfirmLeave = useCallback(async () => {
+    const myUserId = profile?.userId;
+    if (!myUserId) {
+      toast.error(t('chat.projects.leaveDialog.failed'));
+      return;
+    }
+    setIsLeaving(true);
+    try {
+      const { removed } = await ProjectApi.leave(projectId, myUserId);
+      if (!removed) {
+        setLeaveOpen(false);
+        toast.error(t('chat.projects.leaveDialog.inherited'));
+        return;
+      }
+      removeProjectFromList(projectId);
+      setLeaveOpen(false);
+      toast.success(t('chat.projects.leaveDialog.left'));
+      router.push('/projects/');
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.leaveDialog.failed'));
+    } finally {
+      setIsLeaving(false);
+    }
+  }, [profile?.userId, projectId, removeProjectFromList, router, t]);
+
+  const handleDetailsSaved = useCallback(
+    (updated: ProjectDetail) => {
+      applyServerProject(updated);
+      upsertProjectInList({ ...updated, tools: toolsRef.current, conversationCount: conversationTotal });
+    },
+    [applyServerProject, upsertProjectInList, conversationTotal],
+  );
 
   const handleConfirmDelete = useCallback(async () => {
     setIsDeleting(true);
@@ -247,8 +421,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       removeProjectFromList(projectId);
       setDeleteDialogOpen(false);
       router.push('/projects/');
-    } catch {
-      toast.error(t('chat.projects.deleteDialog.failed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.deleteDialog.failed'));
     } finally {
       setIsDeleting(false);
     }
@@ -257,25 +431,32 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const handleShareSuccess = useCallback(async () => {
     try {
       const refreshed = await ProjectApi.get(projectId);
-      setProject(refreshed);
-    } catch {
-      toast.error(t('chat.projects.workspace.shareRefreshFailed'));
+      applyServerProject(refreshed);
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.workspace.shareRefreshFailed'));
     }
-  }, [projectId, t]);
+  }, [projectId, applyServerProject, t]);
 
   // ── Composer: hands the message off to /chat via the pending-chat buffer ──
   const handleSend = useCallback(
-    (message: string, attachments?: AttachmentRef[]) => {
+    (message: string, attachments?: AttachmentRef[], nodes?: MentionNode[], extra?: ComposerSendExtra) => {
       if (!message.trim() && (!attachments || attachments.length === 0)) return;
+      // The server refuses new chats in an archived project; keep the draft.
+      if (isArchived) {
+        toast.error(t('chat.projects.archivedNoNewChats'));
+        return false;
+      }
       usePendingChatStore.getState().setPending({
         message,
         attachments,
+        extra,
+        ...(nodes && nodes.length > 0 ? { mentions: nodes } : {}),
         pageContext: {},
         referrerPage: pathname,
       });
       router.push(buildChatHref({ projectId }));
     },
-    [projectId, pathname, router],
+    [projectId, pathname, router, isArchived, t],
   );
 
   const handleUploadFile = useCallback(async (file: File, signal: AbortSignal): Promise<AttachmentRef> => {
@@ -342,7 +523,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         justify="between"
         gap="3"
         style={{
-          padding: isMobile ? 'var(--space-3) var(--space-4)' : 'var(--space-3) var(--space-6)',
+          padding: stacked ? 'var(--space-3) var(--space-4)' : 'var(--space-3) var(--space-6)',
           borderBottom: '1px solid var(--olive-3)',
           flexShrink: 0,
         }}
@@ -353,12 +534,12 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
             href="/projects/"
             style={{ display: 'flex', alignItems: 'center', gap: 4, textDecoration: 'none', flexShrink: 0 }}
           >
-            <MaterialIcon name="chevron_left" size={18} color="var(--slate-10)" />
-            <Text size="2" style={{ color: 'var(--slate-10)' }}>
+            <MaterialIcon name="chevron_left" size={18} color="var(--slate-11)" />
+            <Text size="2" style={{ color: 'var(--slate-11)' }}>
               {t('projects.pageTitle')}
             </Text>
           </Link>
-          <Text size="2" style={{ color: 'var(--slate-7)' }}>
+          <Text size="2" style={{ color: 'var(--slate-11)' }}>
             /
           </Text>
           <Text
@@ -371,8 +552,9 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         </Flex>
 
         <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-          {isOwner && (
-            <LoadingButton size="1" variant="soft" color="gray" onClick={() => setShareOpen(true)}>
+          {/* Phones move Share into the menu so the project name keeps room. */}
+          {isOwner && !isMobile && (
+            <LoadingButton size="1" variant="soft" color="gray" className="touch-hit" onClick={() => setShareOpen(true)}>
               <Flex align="center" gap="1">
                 <MaterialIcon name="ios_share" size={14} />
                 {t('chat.projects.workspace.share')}
@@ -383,7 +565,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
             <DropdownMenu.Trigger>
               <button
                 type="button"
-                aria-label="Project actions"
+                className="touch-hit"
+                aria-label={t('projects.actionsLabel')}
                 style={{
                   appearance: 'none',
                   border: 'none',
@@ -392,41 +575,46 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
                   padding: 4,
                   cursor: 'pointer',
                   display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  ...touchTarget(!canHover),
                 }}
               >
                 <MaterialIcon name="more_horiz" size={20} color="var(--slate-11)" />
               </button>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content align="end">
-              <DropdownMenu.Item onClick={() => void handleTogglePin()} disabled={isMutating}>
-                <Flex align="center" gap="2">
-                  <MaterialIcon name={project.isPinned ? 'star' : 'star_outline'} size={16} />
-                  <Text size="2">
-                    {project.isPinned ? t('chat.projects.unpinProject') : t('chat.projects.pinProject')}
-                  </Text>
-                </Flex>
-              </DropdownMenu.Item>
-              {isOwner && (
-                <DropdownMenu.Item onClick={() => void handleToggleArchive()} disabled={isMutating}>
-                  <Flex align="center" gap="2">
-                    <MaterialIcon name="archive" size={16} />
-                    <Text size="2">
-                      {project.isArchived
-                        ? t('chat.projects.unarchiveProject')
-                        : t('chat.projects.archiveProject')}
-                    </Text>
-                  </Flex>
-                </DropdownMenu.Item>
+              {isOwner && isMobile && (
+                <IconMenuItem icon="ios_share" onClick={() => setShareOpen(true)}>
+                  {t('chat.projects.workspace.share')}
+                </IconMenuItem>
+              )}
+              <IconMenuItem icon={project.isPinned ? 'keep_off' : 'keep'} onClick={() => void handleTogglePin()} disabled={isMutating}>
+                {project.isPinned ? t('chat.projects.unpinProject') : t('chat.projects.pinProject')}
+              </IconMenuItem>
+              {canEdit && !isArchived && (
+                <IconMenuItem icon="edit" onClick={() => setEditOpen(true)}>
+                  {t('chat.projects.editDetails')}
+                </IconMenuItem>
               )}
               {isOwner && (
-                <DropdownMenu.Item color="red" onClick={() => setDeleteDialogOpen(true)}>
-                  <Flex align="center" gap="2">
-                    <MaterialIcon name="delete" size={16} color="var(--red-11)" />
-                    <Text size="2" style={{ color: 'var(--red-11)' }}>
-                      {t('chat.projects.deleteProject')}
-                    </Text>
-                  </Flex>
-                </DropdownMenu.Item>
+                <IconMenuItem
+                  icon={project.isArchived ? 'unarchive' : 'archive'}
+                  onClick={() => void handleToggleArchive()}
+                  disabled={isMutating}
+                >
+                  {project.isArchived ? t('chat.projects.unarchiveProject') : t('chat.projects.archiveProject')}
+                </IconMenuItem>
+              )}
+              {isMember && (
+                <IconMenuItem icon="logout" color="red" onClick={() => setLeaveOpen(true)}>
+                  {t('chat.projects.leaveProject')}
+                </IconMenuItem>
+              )}
+              {isOwner && (
+                <IconMenuItem icon="delete" color="red" onClick={() => setDeleteDialogOpen(true)}>
+                  {t('chat.projects.deleteProject')}
+                </IconMenuItem>
               )}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
@@ -446,13 +634,13 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
       {/* Two-column body */}
       <Flex
-        direction={isMobile ? 'column' : 'row'}
+        direction={stacked ? 'column' : 'row'}
         gap="6"
         className="no-scrollbar"
         style={{
           flex: 1,
           minHeight: 0,
-          overflow: isMobile ? 'auto' : 'hidden',
+          overflow: stacked ? 'auto' : 'hidden',
           padding: isMobile ? 'var(--space-4)' : 'var(--space-6)',
         }}
       >
@@ -462,33 +650,98 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           align="center"
           className="no-scrollbar"
           style={{
-            flex: '1 1 60%',
+            // Stacked, it takes its content height, so Project setup follows the composer without a gap.
+            flex: stacked ? '0 0 auto' : '1 1 60%',
             minWidth: 0,
             minHeight: 0,
-            height: isMobile ? undefined : '100%',
-            overflowY: isMobile ? undefined : 'auto',
+            height: stacked ? undefined : '100%',
+            overflowY: stacked ? undefined : 'auto',
           }}
         >
-          {!isMobile && <Box style={{ flex: 4, minHeight: 0 }} />}
-          <Box style={{ ...chatContentColumnStyle(isMobile), width: '100%', flexShrink: 0 }}>
+          {!stacked && <Box style={{ flex: 4, minHeight: 0 }} />}
+          <Box
+            style={{
+              ...chatContentColumnStyle(),
+              // Stacked, the page already pads; the chat gutter would push the hero in past the cards below.
+              ...(stacked ? { paddingLeft: 0, paddingRight: 0 } : {}),
+              width: '100%',
+              flexShrink: 0,
+            }}
+          >
+            {isArchived && (
+              <Callout.Root color="amber" variant="soft" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
+                <Callout.Icon>
+                  <MaterialIcon name="archive" size={16} />
+                </Callout.Icon>
+                <Flex align="center" justify="between" gap="3" wrap="wrap" style={{ width: '100%' }}>
+                  <Callout.Text size="2">
+                    {isOwner ? t('chat.projects.archivedBanner') : t('chat.projects.archivedBannerMember')}
+                  </Callout.Text>
+                  {isOwner && (
+                    <Button size="1" variant="soft" color="amber" disabled={isMutating} onClick={() => void handleToggleArchive()}>
+                      {t('chat.projects.unarchiveProject')}
+                    </Button>
+                  )}
+                </Flex>
+              </Callout.Root>
+            )}
             <Flex direction="column" gap="1" style={{ marginBottom: 'var(--space-5)' }}>
               <Text size="6" weight="bold" style={{ color: 'var(--slate-12)' }}>
                 {t('chat.projects.workspace.heroTitle', { defaultValue: 'What should we work on?' })}
               </Text>
-              <Text size="2" style={{ color: 'var(--slate-10)' }}>
+              <Text size="2" style={{ color: 'var(--slate-11)' }}>
                 {t('chat.projects.workspace.heroSubtitle', {
                   defaultValue: "Every chat you start here inherits this project's instructions, files and tools.",
                 })}
               </Text>
+              {project.description?.trim() ? (
+                <Text
+                  as="p"
+                  size="2"
+                  style={{
+                    color: 'var(--slate-12)',
+                    whiteSpace: 'pre-wrap',
+                    overflowWrap: 'anywhere',
+                    marginTop: 'var(--space-2)',
+                  }}
+                >
+                  {project.description.trim()}
+                </Text>
+              ) : (
+                canEdit && !isArchived && (
+                  <Button
+                    size="1"
+                    variant="ghost"
+                    color="gray"
+                    onClick={() => setEditOpen(true)}
+                    style={{ alignSelf: 'flex-start', margin: 'var(--space-2) 0 0' }}
+                  >
+                    <MaterialIcon name="add" size={14} />
+                    {t('chat.projects.workspace.addDescription')}
+                  </Button>
+                )
+              )}
             </Flex>
-            <ChatInput
-              variant="full"
-              onSend={handleSend}
-              onUploadFile={handleUploadFile}
-              onDeleteFile={handleDeleteFile}
-              prefill={composerPrefill}
-            />
-            <Flex gap="2" wrap="wrap" style={{ marginTop: 'var(--space-3)' }}>
+            <Box
+              inert={isArchived || undefined}
+              aria-disabled={isArchived || undefined}
+              style={isArchived ? { opacity: 0.5, pointerEvents: 'none' } : undefined}
+            >
+              <ChatInput
+                variant="full"
+                startsNewChat
+                onSend={handleSend}
+                onUploadFile={handleUploadFile}
+                onDeleteFile={handleDeleteFile}
+                prefill={composerPrefill}
+              />
+            </Box>
+            <Flex
+              gap="2"
+              wrap="wrap"
+              inert={isArchived || undefined}
+              style={{ marginTop: 'var(--space-3)', ...(isArchived ? { opacity: 0.5 } : {}) }}
+            >
               <SuggestionPill
                 icon="description"
                 label={t('chat.projects.workspace.suggestSummariseDocument', {
@@ -501,27 +754,29 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
                 label={t('chat.projects.workspace.suggestPlanWork', { defaultValue: 'Plan a piece of work' })}
                 onClick={() => handleSuggestionClick('plan')}
               />
-              <SuggestionPill
-                icon="sync_alt"
-                label={t('chat.projects.workspace.suggestWriteInstructions', {
-                  defaultValue: 'Write the project instructions',
-                })}
-                onClick={() => handleSuggestionClick('instructions')}
-              />
+              {canEdit && (
+                <SuggestionPill
+                  icon="sync_alt"
+                  label={t('chat.projects.workspace.suggestWriteInstructions', {
+                    defaultValue: 'Write the project instructions',
+                  })}
+                  onClick={() => handleSuggestionClick('instructions')}
+                />
+              )}
             </Flex>
           </Box>
-          {!isMobile && <Box style={{ flex: 6, minHeight: 0 }} />}
+          {!stacked && <Box style={{ flex: 6, minHeight: 0 }} />}
         </Flex>
 
         {/* Right column */}
         <Box
           className="no-scrollbar"
           style={{
-            flex: isMobile ? '1 1 auto' : '0 0 300px',
-            width: isMobile ? '100%' : 300,
+            flex: stacked ? '0 0 auto' : '0 0 300px',
+            width: stacked ? '100%' : 300,
             minHeight: 0,
-            height: isMobile ? undefined : '100%',
-            overflowY: isMobile ? undefined : 'auto',
+            height: stacked ? undefined : '100%',
+            overflowY: stacked ? undefined : 'auto',
           }}
         >
           <Flex direction="column" gap="4">
@@ -543,11 +798,12 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               onSaveInstructions={() => void handleSaveInstructions()}
               onKbCreated={handleKbCreated}
               onConnectorsChange={(patch) => void handleConnectorsChange(patch)}
-              onToolsChange={(tools) => void handleToolsChange(tools)}
+              onCollectionsChange={(patch) => void handleCollectionsChange(patch)}
+              onToolsChange={handleToolsChange}
               onOpenShare={() => setShareOpen(true)}
             />
             <ChatDefaultsCard />
-            <AboutCard project={project} isOwner={isOwner} />
+            <AboutCard project={project} isOwner={isOwner} onOpenShare={() => setShareOpen(true)} />
           </Flex>
         </Box>
       </Flex>
@@ -558,14 +814,26 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           onOpenChange={setShareOpen}
           adapter={shareAdapter}
           onShareSuccess={() => void handleShareSuccess()}
+          headerContent={<ProjectSharingSettings project={project} onUpdated={handleDetailsSaved} />}
         />
       )}
+
+      <EditProjectDialog open={editOpen} onOpenChange={setEditOpen} project={project} onSaved={handleDetailsSaved} />
+
+      <LeaveProjectDialog
+        open={leaveOpen}
+        onOpenChange={setLeaveOpen}
+        projectName={project.name}
+        onConfirm={handleConfirmLeave}
+        isLeaving={isLeaving}
+      />
 
       <DeleteProjectDialog
         open={deleteDialogOpen}
         onOpenChange={setDeleteDialogOpen}
         onConfirm={handleConfirmDelete}
         isDeleting={isDeleting}
+        projectName={project.name}
       />
     </Flex>
   );

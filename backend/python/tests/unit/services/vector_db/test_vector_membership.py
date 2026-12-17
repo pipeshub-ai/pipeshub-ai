@@ -1,5 +1,6 @@
 """Tests for VRID-level connectorIds / recordGroupIds on vector points."""
 
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -16,14 +17,32 @@ from app.services.vector_db.membership import (
     remaining_record_keys,
     reset_membership_context,
     resolve_vector_membership,
-    rewrite_or_delete_virtual_record,
     set_membership_context,
     sync_vector_membership,
     vector_point_payload,
 )
+from app.services.vector_db.membership import (
+    rewrite_or_delete_virtual_record as _membership_rewrite,
+)
+from app.services.vector_db.models import ScrollResult
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+from tests.support.write_batch import with_write_path_defaults, write_batch
+
+if TYPE_CHECKING:
+    from app.modules.transformers.vectorstore import VectorStore
+
+async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
+    """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
+
+    async def drop_row(ids):  # noqa: ANN202
+        await graph.delete_nodes(keys=ids, collection="virtualRecordToDocIdMapping")
+
+    return await _membership_rewrite(vector_db, locator, graph, vrid, logger, release_mapping or drop_row)
+
+
+pytestmark = pytest.mark.usefixtures("bound_org")
 
 
 def _loc(names=("records",)) -> StaticCollectionLocator:
@@ -137,7 +156,7 @@ class TestResolveVectorMembership:
             edges=[],
         )
 
-        async def _edges(node_id, collection):
+        async def _edges(node_id, collection, **kwargs):
             if node_id.endswith("/r1"):
                 return [{"_to": f"{CollectionNames.RECORD_GROUPS.value}/space-a"}]
             return [{"_to": f"{CollectionNames.RECORD_GROUPS.value}/space-b"}]
@@ -259,18 +278,23 @@ class TestVectorPointPayloadContext:
 class TestVectorStoreWritesMembership:
     @pytest.mark.asyncio
     async def test_unique_index_writes_both_arrays(self):
+        import logging
+
         from langchain_core.documents import Document
 
+        from app.config.configuration_service import ConfigurationService
+        from app.config.providers.in_memory_store import InMemoryKeyValueStore
         from app.modules.transformers.vectorstore import VectorStore
         from app.services.vector_db.membership import set_membership_context
         from app.services.vector_db.models import VectorDBCapabilities
 
-        mock_vdb = AsyncMock()
+        mock_vdb = with_write_path_defaults(AsyncMock())
         mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
         mock_vdb.get_service_name = MagicMock(return_value="mock")
         vs = VectorStore(
             logger=MagicMock(),
-            config_service=AsyncMock(),
+            # every writer reads the epoch of its collection (the ids of its points depend on it)
+            config_service=ConfigurationService(logging.getLogger("m"), InMemoryKeyValueStore(logging.getLogger("m"))),
             graph_provider=AsyncMock(),
             collection_registry=_make_collection_registry(),
             vector_db_service=mock_vdb,
@@ -282,7 +306,7 @@ class TestVectorStoreWritesMembership:
 
         tokens = set_membership_context(["conn-1"], ["rg-1"])
         try:
-            await vs._embed_and_upsert_documents(
+            await write_batch(vs,
                 [Document(page_content="hello", metadata={"virtualRecordId": "vr-1"})],
                 "rec-1",
                 "records",
@@ -309,8 +333,11 @@ class TestBulkDeleteMembership:
             config_service=AsyncMock(),
             graph_provider=AsyncMock(),
             collection_registry=_make_collection_registry(),
-            vector_db_service=AsyncMock(),
+            vector_db_service=with_write_path_defaults(AsyncMock()),
         )
+        from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
+
+        pipeline.stored_content = StoredContentCleanup(pipeline.logger, pipeline.graph_provider, AsyncMock())
         pipeline.graph_provider.get_records_by_virtual_record_id = AsyncMock(
             return_value=[]
         )
@@ -320,12 +347,14 @@ class TestBulkDeleteMembership:
         )
         pipeline.vector_db_service.delete_points = AsyncMock()
         pipeline.vector_db_service.set_payload = AsyncMock()
+        pipeline.vector_db_service.other_orgs_hold_virtual_record = AsyncMock(return_value=False)
 
         result = await pipeline.bulk_delete_embeddings(["vr-1"])
 
         assert result["virtual_record_ids_processed"] == 1
         pipeline.vector_db_service.delete_points.assert_awaited_once()
         pipeline.vector_db_service.set_payload.assert_not_awaited()
+        pipeline.graph_provider.delete_nodes.assert_awaited_once()      # the last copy: the mapping goes too
 
     @pytest.mark.asyncio
     async def test_shared_instance_rewrites_arrays(self):
@@ -336,8 +365,11 @@ class TestBulkDeleteMembership:
             config_service=AsyncMock(),
             graph_provider=AsyncMock(),
             collection_registry=_make_collection_registry(),
-            vector_db_service=AsyncMock(),
+            vector_db_service=with_write_path_defaults(AsyncMock()),
         )
+        from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
+
+        pipeline.stored_content = StoredContentCleanup(pipeline.logger, pipeline.graph_provider, AsyncMock())
         pipeline.graph_provider.get_records_by_virtual_record_id = AsyncMock(
             return_value=["rec-2"]
         )
@@ -375,11 +407,14 @@ class TestDeletedRecordPayloadIncludesConnectorId:
                 "version": 2,
                 "virtualRecordId": "v1",
                 "connectorId": "conn-9",
+                "recordType": "TICKET",
             },
             None,
         )
         assert result["connectorId"] == "conn-9"
         assert result["virtualRecordId"] == "v1"
+        # A deleted issue must not request a code edge build (O-8).
+        assert result["recordType"] == "TICKET"
 
     @pytest.mark.asyncio
     async def test_neo4j_payload_has_connector_id(self):
@@ -394,10 +429,12 @@ class TestDeletedRecordPayloadIncludesConnectorId:
                 "version": 2,
                 "virtualRecordId": "v1",
                 "connectorId": "conn-9",
+                "recordType": "TICKET",
             },
             None,
         )
         assert result["connectorId"] == "conn-9"
+        assert result["recordType"] == "TICKET"
         assert result["virtualRecordId"] == "v1"
 
 
@@ -492,7 +529,7 @@ class TestSyncAndRewriteMembership:
             edges=[{"_to": f"{CollectionNames.RECORD_GROUPS.value}/thread-1"}],
         )
         # thread-1 belongs to channel-1, which has no parent of its own
-        async def edges_from(node_id, _collection):
+        async def edges_from(node_id, _collection, **kwargs):
             if node_id.endswith("/thread-1"):
                 return [{"_to": f"{CollectionNames.RECORD_GROUPS.value}/channel-1"}]
             if node_id.endswith("/channel-1"):
@@ -525,7 +562,7 @@ class TestSyncAndRewriteMembership:
             edges=[{"_to": f"{CollectionNames.RECORD_GROUPS.value}/thread-1"}],
         )
 
-        async def edges_from(node_id, _collection):
+        async def edges_from(node_id, _collection, **kwargs):
             if node_id.endswith("/thread-1"):
                 raise RuntimeError("graph unavailable")
             return [{"_to": f"{CollectionNames.RECORD_GROUPS.value}/thread-1"}]
@@ -541,6 +578,30 @@ class TestSyncAndRewriteMembership:
         # the rest of the membership is still current and must still be written
         assert payload[CONNECTOR_IDS_FIELD] == ["c1"]
         assert payload[RECORD_GROUP_IDS_FIELD] == ["thread-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_provider_that_answers_a_failed_walk_read_with_empty_does_not_publish_a_root(self) -> None:
+        """The default providers turn a read error into []: the walk must ask to be told, or the group it started from reads as the root."""
+        gp = _graph(
+            keys=["rec-1"],
+            records={"rec-1": {"connectorId": "c1", "recordGroupId": "thread-1", "connectorName": "SLACK"}},
+            edges=[{"_to": f"{CollectionNames.RECORD_GROUPS.value}/thread-1"}],
+        )
+
+        async def edges_from(node_id, _collection, *, raise_on_error=False, **kwargs) -> list[dict]:
+            if node_id.endswith("/thread-1"):  # the walk's first hop
+                if raise_on_error:
+                    raise RuntimeError("graph unavailable")
+                return []  # what the providers do otherwise
+            return [{"_to": f"{CollectionNames.RECORD_GROUPS.value}/thread-1"}]
+
+        gp.get_edges_from_node = AsyncMock(side_effect=edges_from)
+        vdb = AsyncMock()
+        vdb.filter_collection = AsyncMock(return_value=object())
+
+        await sync_vector_membership(vdb, _loc(), gp, "vr-1", MagicMock())
+
+        assert ROOT_RECORD_GROUP_IDS_FIELD not in vdb.set_payload.await_args.args[1]  # not "thread-1 is its own root"
 
     @pytest.mark.asyncio
     async def test_sync_does_not_walk_edges_for_other_connectors(self):
@@ -592,6 +653,8 @@ class TestSyncAndRewriteMembership:
         gp = _graph(keys=[])
         vdb = AsyncMock()
         vdb.filter_collection = AsyncMock(return_value=MagicMock())
+        vdb.scroll = AsyncMock(return_value=ScrollResult(points=[], next_offset=None))
+        vdb.other_orgs_hold_virtual_record = AsyncMock(return_value=None)  # answered by the scroll
 
         result = await rewrite_or_delete_virtual_record(
             vdb, _loc(), gp, "vr-1", MagicMock()
@@ -695,18 +758,23 @@ class TestSyncAndRewriteMembership:
         gp.delete_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_mapping_delete_failure_still_deletes_points(self):
+    async def test_the_points_go_before_the_release_of_the_mapping(self):
         gp = _graph(keys=[])
-        gp.delete_nodes = AsyncMock(side_effect=RuntimeError("arango down"))
+        release = AsyncMock(return_value=[])
         vdb = AsyncMock()
         vdb.filter_collection = AsyncMock(return_value=MagicMock())
+        vdb.other_orgs_hold_virtual_record = AsyncMock(return_value=False)
+        order: list[str] = []
+        vdb.delete_points = AsyncMock(side_effect=lambda **_k: order.append("points"))
+        release.side_effect = lambda ids: order.append("release") or []
 
         result = await rewrite_or_delete_virtual_record(
-            vdb, _loc(), gp, "vr-1", MagicMock()
+            vdb, _loc(), gp, "vr-1", MagicMock(), release_mapping=release
         )
 
         assert result == "deleted"
-        vdb.delete_points.assert_awaited_once()
+        assert order == ["points", "release"]
+        release.assert_awaited_once_with(["vr-1"])
 
 
 class TestVectorStoreBindMembership:
@@ -715,7 +783,7 @@ class TestVectorStoreBindMembership:
         from app.modules.transformers.vectorstore import VectorStore
         from app.services.vector_db.models import VectorDBCapabilities
 
-        mock_vdb = AsyncMock()
+        mock_vdb = with_write_path_defaults(AsyncMock())
         mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
         mock_vdb.get_service_name = MagicMock(return_value="mock")
         vs = VectorStore(
@@ -750,7 +818,7 @@ class TestVectorStoreBindMembership:
         from app.modules.transformers.vectorstore import VectorStore
         from app.services.vector_db.models import VectorDBCapabilities
 
-        mock_vdb = AsyncMock()
+        mock_vdb = with_write_path_defaults(AsyncMock())
         mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
         mock_vdb.get_service_name = MagicMock(return_value="mock")
         gp = AsyncMock()
@@ -1130,7 +1198,7 @@ class TestDeleteConfirmation:
         original = m.EMPTY_CONFIRM_DELAY_SECONDS
         m.EMPTY_CONFIRM_DELAY_SECONDS = 0
         try:
-            result = await m.rewrite_or_delete_virtual_record(
+            result = await rewrite_or_delete_virtual_record(
                 vdb, _loc(), gp, "vr-lag", MagicMock()
             )
         finally:
@@ -1147,11 +1215,12 @@ class TestDeleteConfirmation:
         gp.get_records_by_virtual_record_id = AsyncMock(return_value=[])
         vdb = AsyncMock()
         vdb.filter_collection = AsyncMock(return_value=MagicMock())
+        vdb.other_orgs_hold_virtual_record = AsyncMock(return_value=False)
 
         original = m.EMPTY_CONFIRM_DELAY_SECONDS
         m.EMPTY_CONFIRM_DELAY_SECONDS = 0
         try:
-            result = await m.rewrite_or_delete_virtual_record(
+            result = await rewrite_or_delete_virtual_record(
                 vdb, _loc(), gp, "vr-gone", None
             )
         finally:
@@ -1159,6 +1228,7 @@ class TestDeleteConfirmation:
 
         assert result == "deleted"
         vdb.delete_points.assert_awaited_once()
+        gp.delete_nodes.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_points_deleted_before_mapping(self):
@@ -1171,12 +1241,14 @@ class TestDeleteConfirmation:
         gp.delete_nodes = AsyncMock(side_effect=lambda **k: order.append("mapping"))
         vdb = AsyncMock()
         vdb.filter_collection = AsyncMock(return_value=MagicMock())
+        vdb.scroll = AsyncMock(return_value=ScrollResult(points=[], next_offset=None))
+        vdb.other_orgs_hold_virtual_record = AsyncMock(return_value=None)  # answered by the scroll
         vdb.delete_points = AsyncMock(side_effect=lambda **k: order.append("points"))
 
         original = m.EMPTY_CONFIRM_DELAY_SECONDS
         m.EMPTY_CONFIRM_DELAY_SECONDS = 0
         try:
-            await m.rewrite_or_delete_virtual_record(vdb, _loc(), gp, "vr-x", None)
+            await rewrite_or_delete_virtual_record(vdb, _loc(), gp, "vr-x", None)
         finally:
             m.EMPTY_CONFIRM_DELAY_SECONDS = original
 
@@ -1433,6 +1505,10 @@ class TestDeleteDuringIndexLeavesNoOrphans:
             # record_id is required: the delete branch is entered only after
             # positively confirming *that* record is gone, never inferred from
             # an empty VRID lookup.
+            async def release(_org, vrid) -> None:
+                await m.rewrite_or_delete_virtual_record(vdb, vs.collection_locator, gp, vrid, MagicMock(), AsyncMock(return_value=[]))
+
+            vs.release_abandoned_virtual_record = release
             await vs._resync_membership_after_write("vr-gone", "rec-gone")
         finally:
             m.EMPTY_CONFIRM_DELAY_SECONDS = original
@@ -1476,3 +1552,136 @@ class TestDeleteDuringIndexLeavesNoOrphans:
         await vs._resync_membership_after_write("vr-x", "rec-1")
 
         vdb.delete_points.assert_not_awaited()
+
+
+class TestOtherOrgsHoldPoints:
+    """A provider that answers the cross-org question itself (pgvector: its reads must name one org) is not scrolled."""
+
+    @pytest.mark.parametrize("answer", [True, False])
+    async def test_the_providers_answer_is_used_without_a_scroll(self, answer) -> None:
+        from app.services.vector_db.membership import _other_orgs_hold_points
+
+        vdb = AsyncMock()
+        vdb.other_orgs_hold_virtual_record = AsyncMock(return_value=answer)
+        assert await _other_orgs_hold_points(vdb, ["records"], "vr-1", "org-a") is answer
+        vdb.other_orgs_hold_virtual_record.assert_awaited_once_with("vr-1", "org-a")
+        vdb.scroll.assert_not_awaited()
+
+    async def test_none_falls_back_to_a_scroll_that_excludes_the_org(self) -> None:
+        from app.services.vector_db.membership import _other_orgs_hold_points
+
+        vdb = AsyncMock()
+        vdb.other_orgs_hold_virtual_record = AsyncMock(return_value=None)
+        vdb.filter_collection = AsyncMock(side_effect=lambda **kw: kw)
+        vdb.scroll = AsyncMock(return_value=ScrollResult(points=[VectorPoint(id="p", payload={})], next_offset=None))
+        assert await _other_orgs_hold_points(vdb, ["records"], "vr-1", "org-a") is True
+        assert vdb.scroll.await_args.kwargs["scroll_filter"] == {"must": {"virtualRecordId": "vr-1"}, "must_not": {"orgId": "org-a"}}
+
+
+class TestPostIndexResyncFailure:
+    """A resync that cannot run asks the per-connector backfill to walk the record's connector again, once: not for a store
+    outage (one WARNING per record with no traceback, and the stale marker is what is redone), not while a walk is already
+    pending, and not for a connector the backfill gave up on. Anything else stays an ERROR."""
+
+    def _vectorstore(self, vdb: MagicMock, app: dict | None = None) -> "tuple[VectorStore, AsyncMock]":
+        import logging
+
+        from app.modules.transformers.vectorstore import VectorStore
+        from app.services.vector_db.models import VectorDBCapabilities
+
+        gp = AsyncMock()
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
+        app_doc = {"_key": "c1", "vectorMembershipBackfilled": True} if app is None else app
+
+        async def get_document(key: str, collection: str, **_kwargs: object) -> dict | None:
+            return app_doc if collection == "apps" else {"connectorId": "c1"}
+
+        gp.get_document = AsyncMock(side_effect=get_document)
+        gp.get_edges_from_node = AsyncMock(return_value=[])
+        gp.update_node = AsyncMock()
+        vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
+        vdb.get_service_name = MagicMock(return_value="mock")
+        vdb.transient_search_error = MagicMock(return_value=None)
+        vdb.filter_collection = AsyncMock(return_value=MagicMock())
+        return VectorStore(
+            logger=logging.getLogger("test.resync"),
+            config_service=AsyncMock(),
+            graph_provider=gp,
+            collection_registry=_make_collection_registry(),
+            vector_db_service=vdb,
+        ), gp
+
+    @pytest.mark.asyncio
+    async def test_a_store_outage_is_one_warning_without_a_traceback_and_arms_no_walk(self, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=TimeoutError("Deadline Exceeded"))
+        vs, gp = self._vectorstore(vdb)
+
+        with caplog.at_level(logging.DEBUG, logger="test.resync"):
+            await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        lines = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert [(r.levelno, r.getMessage()) for r in lines] == [(logging.WARNING, "membership.resync_deferred")]
+        assert lines[0].exc_info is None and not getattr(lines[0], "exc_text", None)
+        assert lines[0].virtual_record_id == "vr-1" and lines[0].record_id == "rec-1"
+        gp.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_any_other_failure_stays_an_error_and_also_asks_for_a_repair(self, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=ValueError("bad payload"))
+        vs, gp = self._vectorstore(vdb)
+
+        with caplog.at_level(logging.DEBUG, logger="test.resync"):
+            await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        assert any(r.levelno == logging.ERROR and r.getMessage() == "membership.resync_failed" for r in caplog.records)
+        gp.update_node.assert_awaited_once_with("c1", "apps", {"vectorMembershipBackfilled": False})
+
+    @pytest.mark.asyncio
+    async def test_a_repair_that_cannot_be_asked_for_is_logged_and_does_not_fail_the_index(self, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=ValueError("bad payload"))
+        vs, gp = self._vectorstore(vdb)
+        gp.update_node = AsyncMock(side_effect=ConnectionError("graph down"))
+
+        with caplog.at_level(logging.DEBUG, logger="test.resync"):
+            await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        assert any(r.getMessage() == "membership.repair_request_failed" for r in caplog.records)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "app",
+        [
+            {"_key": "c1", "vectorMembershipBackfilled": True, "vectorMembershipBackfillExhausted": True},
+            {"_key": "c1", "vectorMembershipBackfilled": False},
+            {"_key": "c1"},
+        ],
+        ids=["the backfill gave up on it", "a walk is already pending", "it was never backfilled"],
+    )
+    async def test_a_connector_that_needs_no_new_walk_is_not_rearmed(self, app: dict) -> None:
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=ValueError("bad payload"))
+        vs, gp = self._vectorstore(vdb, app=app)
+        await vs._resync_membership_after_write("vr-1", "rec-1")
+        gp.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_records_failing_during_an_outage_leave_an_exhausted_connector_unselected(self) -> None:
+        """Every record indexed while the store times out fails its resync; none of them puts the connector back in the
+        backfill's selection (``vectorMembershipBackfilled != true``)."""
+        app = {"_key": "c1", "vectorMembershipBackfilled": True, "vectorMembershipBackfillExhausted": True}
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=TimeoutError("Deadline Exceeded"))
+        vs, gp = self._vectorstore(vdb, app=app)
+        for n in range(5):
+            await vs._resync_membership_after_write(f"vr-{n}", f"rec-{n}")
+        gp.update_node.assert_not_awaited()
+        assert app["vectorMembershipBackfilled"] is True

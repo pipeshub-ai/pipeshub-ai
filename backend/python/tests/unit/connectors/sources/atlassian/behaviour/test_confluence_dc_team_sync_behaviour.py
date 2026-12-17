@@ -6,11 +6,14 @@ The focus is on who ends up able to see what: users, groups, space grants,
 page restrictions, and the audit-log pass that catches restriction changes.
 """
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any, Optional
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -21,15 +24,22 @@ from atlassian_behaviour_fakes import (
     json_response,
     logged,
     record_logs,
+    run_full_sync,
 )
-from confluence_dc_removal_fakes import RemovalRecordsDb
+from confluence_dc_removal_fakes import RemovalRecordsDb, unlinked_by_full_sync
 from fastapi import HTTPException
 
+from app.config.constants.arangodb import (
+    AccessRule,
+    CollectionNames,
+    Connectors,
+    OriginTypes,
+)
 from app.connectors.sources.atlassian.confluence_datacenter.connector import (
     ConfluenceDataCenterConnector,
 )
 from app.connectors.sources.atlassian.core import confluence_dc_removal
-from app.models.entities import Record, RecordType
+from app.models.entities import AppUser, AppUserGroup, Record, RecordType, WebpageRecord
 from app.models.permission import EntityType, PermissionType
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
@@ -39,6 +49,7 @@ BASE = "https://confluence.example.com"
 API = "/rest/api"
 FAKE_PAT = "fake-pat-for-tests"
 AUDIT = "/rest/auditing/1.0/events"
+ACTIVE_USERS = f"{API}/admin/users/list/active"
 
 
 class TeamDb(RemovalRecordsDb):
@@ -47,6 +58,7 @@ class TeamDb(RemovalRecordsDb):
     def __init__(self) -> None:
         super().__init__()
         self.migrations: list[dict[str, Any]] = []
+        self.creator_link: Optional[SimpleNamespace] = None
 
     async def get_user_by_source_id(self, source_user_id: str, connector_id: str) -> object:
         return next((u for u in reversed(self.app_users) if u.source_user_id == source_user_id), None)
@@ -54,11 +66,19 @@ class TeamDb(RemovalRecordsDb):
     async def get_user_group_by_external_id(self, connector_id: str, external_id: str) -> object:
         return next((g for g, _ in reversed(self.user_groups) if g.source_user_group_id == external_id), None)
 
-    async def get_all_app_users(self, connector_id: str) -> list[Any]:
+    async def get_all_app_users(self, connector_id: str, *, raise_on_error: bool = False) -> list[Any]:
         return list(self.app_users)
 
     async def migrate_group_to_user_by_external_id(self, **kwargs: str) -> None:
         self.migrations.append(kwargs)
+
+    async def get_app_user_links(self, connector_id: str) -> list[SimpleNamespace]:
+        linked = {u.source_user_id: u for u in self.app_users}
+        links = [SimpleNamespace(id=u.id, source_user_id=sid, email=u.email) for sid, u in linked.items()]
+        return links + ([self.creator_link] if self.creator_link else [])
+
+    async def get_placeholder_records(self, connector_id: str) -> list[Any]:
+        return [r for r in self.records.values() if getattr(r, "is_placeholder", False)]
 
     def members_of(self, group_name: str) -> Optional[list[str]]:
         for group, members in reversed(self.user_groups):
@@ -72,8 +92,17 @@ class TeamStore(FakeCheckpointStore):
         super().__init__()
         self.db = db
 
-    async def get_user_group_by_name(self, connector_id: str, group_name: str) -> object:
-        return next((g for g, _ in reversed(self.db.user_groups) if g.name == group_name), None)
+    async def get_nodes_by_filters(
+        self,
+        collection: str,
+        filters: dict[str, Any],
+        return_fields: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
+        assert collection == CollectionNames.GROUPS.value
+        nodes = {g.source_user_group_id: g.to_arango_base_user_group() for g, _ in self.db.user_groups}
+        return [n for n in nodes.values() if all(n.get(k) == v for k, v in filters.items())]
 
 
 @pytest.fixture
@@ -144,6 +173,13 @@ def comment(cid: str, version: int = 1, **extra: object) -> dict[str, Any]:
     }
 
 
+def unparsable_backfill(request: httpx.Request) -> httpx.Response:
+    """The homepage's last-modified lookup reads fine; the full read that backfills it gets a body that is not JSON."""
+    if AtlassianApiStub.query(request).get("expand") == "history.lastUpdated,version,space":
+        return json_response(content("500"))
+    return httpx.Response(200, content=b"<html>proxy error</html>")
+
+
 def listing(results: list[dict[str, Any]], next_start: Optional[int] = None) -> dict[str, Any]:
     links: dict[str, Any] = {"base": BASE}
     if next_start is not None:
@@ -162,7 +198,7 @@ def restricted_to(users: list[dict[str, Any]] = (), groups: list[dict[str, Any]]
 
 
 def user(key: str, email: Optional[str]) -> dict[str, Any]:
-    data = {"userKey": key, "username": key, "displayName": key.title()}
+    data = {"type": "known", "userKey": key, "username": key, "displayName": key.title()}
     if email:
         data["email"] = email
     return data
@@ -220,7 +256,7 @@ def search(atlassian_api: AtlassianApiStub) -> ContentSearch:
 
 
 def with_directory(api: AtlassianApiStub, users: list[dict[str, Any]], groups: dict[str, list[dict[str, Any]]]) -> None:
-    api.on("GET", f"{API}/user/list", {"results": users})
+    api.on("GET", ACTIVE_USERS, {"results": users})
     api.on("GET", f"{API}/group", {"results": [{"type": "group", "name": name} for name in groups]})
     for name, members in groups.items():
         api.on("GET", f"{API}/group/{name}/member", {"results": members})
@@ -250,8 +286,8 @@ async def make_connector(
         ("/permissions", json_response([])),
     ):
         api.on_suffix("GET", suffix, body)
-    api.on("GET", f"{API}/server-information", {"version": "9.2.0", "versionNumbers": [9, 2, 0]})
-    api.on("GET", f"{API}/user/list", {"results": []})
+    api.on("GET", f"{API}/server-information", {"version": "10.2.0", "versionNumbers": [10, 2, 0]})
+    api.on("GET", ACTIVE_USERS, {"results": []})
     api.on("GET", f"{API}/group", {"results": []})
     api.on("GET", f"{API}/space", {"results": [space("ENG", 10)], "_links": {"base": BASE}})
     api.on("GET", AUDIT, {"entities": [], "pagingInfo": {"lastPage": True}})
@@ -289,7 +325,7 @@ class TestUsersAndGroups:
         pages = {"0": {"results": first}, "200": {"results": [user("last", "last@example.com")]}}
         connector = await make_connector(atlassian_api, db, store)
         atlassian_api.on(
-            "GET", f"{API}/user/list", lambda r: json_response(pages[AtlassianApiStub.query(r).get("start", "0")])
+            "GET", ACTIVE_USERS, lambda r: json_response(pages[AtlassianApiStub.query(r).get("start", "0")])
         )
 
         await connector._sync_users()
@@ -297,17 +333,224 @@ class TestUsersAndGroups:
         emails = {u.email for u in db.app_users}
         assert len(emails) == 200 and "last@example.com" in emails
         assert all(u.source_user_id != "no-mail" for u in db.app_users)
-        assert [AtlassianApiStub.query(r)["start"] for r in atlassian_api.calls("GET", f"{API}/user/list")] == ["0", "200"]
+        assert [AtlassianApiStub.query(r)["start"] for r in atlassian_api.calls("GET", ACTIVE_USERS)] == ["0", "200"]
         assert {m["group_external_id"] for m in db.migrations} >= {"u0", "last"}, (
             "access held by a stand-in group for an email-less user moves to the real user once their email is known"
         )
+
+    @pytest.mark.parametrize("version", ["9.3.0", "10.1.0", "11.1.0"])
+    async def test_a_disabled_account_with_an_active_users_address_is_not_linked(
+        self, atlassian_api, db, store, version
+    ) -> None:
+        # /user/list returns disabled accounts too; Data Center allows duplicate emails.
+        connector = await make_connector(atlassian_api, db, store)
+        numbers = [int(part) for part in version.split(".")]
+        atlassian_api.on("GET", f"{API}/server-information", {"version": version, "versionNumbers": numbers})
+        ana, disabled = user("ana", "ana@example.com"), user("ana-disabled", "ana@example.com")
+        atlassian_api.on("GET", f"{API}/user/list", {"results": [ana, disabled]})
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [ana]})
+
+        await connector._sync_users()
+
+        assert [u.source_user_id for u in db.app_users] == ["ana"]
+        assert atlassian_api.calls("GET", f"{API}/user/list") == []
+
+    @pytest.mark.parametrize("version", ["8.5.4", "9.0.0", "9.2.1"])
+    async def test_before_9_3_the_listed_users_are_linked(self, atlassian_api, db, store, version) -> None:
+        # These docs give no per-user status, so a disabled duplicate is linked too: a known limit, exact from 9.3.
+        connector = await make_connector(atlassian_api, db, store)
+        numbers = [int(part) for part in version.split(".")]
+        atlassian_api.on("GET", f"{API}/server-information", {"version": version, "versionNumbers": numbers})
+        ana, disabled = user("ana", "ana@example.com"), user("ana-disabled", "ana@example.com")
+        atlassian_api.on("GET", f"{API}/user/list", {"results": [ana, disabled]})
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [ana]})
+
+        await connector._sync_users()
+
+        assert [u.source_user_id for u in db.app_users] == ["ana", "ana-disabled"]
+        assert atlassian_api.calls("GET", ACTIVE_USERS) == []
+        assert db.withdrawn_users == []
+
+    @pytest.mark.parametrize("info", [
+        {},
+        {"versionNumbers": ["x"], "version": "x"},
+        json_response({}, status=500),
+    ])
+    async def test_an_unreadable_version_links_no_user(self, atlassian_api, db, store, info) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        atlassian_api.on("GET", f"{API}/server-information", info)
+        atlassian_api.on("GET", f"{API}/user/list", {"results": [user("ana", "ana@example.com")]})
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [user("ana", "ana@example.com")]})
+        logs = record_logs(connector)
+
+        await connector._sync_users()
+
+        assert db.app_users == []
+        assert atlassian_api.calls("GET", ACTIVE_USERS) == [] and atlassian_api.calls("GET", f"{API}/user/list") == []
+        assert any("version could not be read" in m for m in logged(logs))
+
+    async def test_a_version_that_could_not_be_read_is_asked_for_again_on_the_next_sync(
+        self, atlassian_api, db, store
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        atlassian_api.on("GET", f"{API}/server-information", json_response({}, status=503))
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [user("ana", "ana@example.com")]})
+        await connector._sync_users()
+        assert db.app_users == []
+
+        atlassian_api.on("GET", f"{API}/server-information", {"version": "10.2.0", "versionNumbers": [10, 2, 0]})
+        await connector._sync_users()
+
+        assert [u.source_user_id for u in db.app_users] == ["ana"]
+
+    @pytest.mark.parametrize("version", ["11.2.0", "12.0.0"])
+    async def test_a_newer_release_that_answers_the_active_list_links_its_users(
+        self, atlassian_api, db, store, version
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        numbers = [int(part) for part in version.split(".")]
+        atlassian_api.on("GET", f"{API}/server-information", {"version": version, "versionNumbers": numbers})
+        ana, disabled = user("ana", "ana@example.com"), user("ana-disabled", "ana@example.com")
+        atlassian_api.on("GET", f"{API}/user/list", {"results": [ana, disabled]})
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [ana]})
+
+        await connector._sync_users()
+
+        assert [u.source_user_id for u in db.app_users] == ["ana"]
+
+    @pytest.mark.parametrize(("answer", "why"), [
+        (json_response({"message": "not found"}, status=404), "404"),
+        (json_response({"message": "forbidden"}, status=403), "403"),
+        ({"users": [{"type": "known", "userKey": "ana", "email": "ana@example.com"}]}, "not a page of results"),
+        (json_response([]), "not a page of results"),
+    ])
+    async def test_a_newer_release_that_refuses_the_active_list_links_and_withdraws_no_user(
+        self, atlassian_api, db, store, answer, why
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        db.app_users.append(AppUser(
+            app_name=Connectors.CONFLUENCE_DATA_CENTER, connector_id=CONNECTOR_ID, source_user_id="bob",
+            org_id="org-1", email="bob@example.com", full_name="Bob",
+        ))
+        atlassian_api.on("GET", f"{API}/server-information", {"version": "11.2.0", "versionNumbers": [11, 2, 0]})
+        atlassian_api.on("GET", f"{API}/user/list", {"results": [user("ana", "ana@example.com")]})
+        atlassian_api.on("GET", ACTIVE_USERS, answer)
+        logs = record_logs(connector)
+
+        await connector._sync_users()
+
+        assert [u.source_user_id for u in db.app_users] == ["bob"], "nothing linked"
+        assert db.withdrawn_users == [], "a refused list is not a complete one"
+        assert atlassian_api.calls("GET", f"{API}/user/list") == []
+        assert any(why in m for m in logged(logs))
+
+    async def test_a_linked_user_the_active_list_no_longer_shows_is_withdrawn(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        db.creator_link = SimpleNamespace(id="creator-node", source_user_id="creator_admin-user-1", email="owner@example.com")
+        ana, bob = user("ana", "ana@example.com"), user("bob", "bob@example.com")
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [ana, bob]})
+        await connector._sync_users()
+        assert db.withdrawn_users == []
+
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [ana]})   # bob was disabled
+        await connector._sync_users()
+
+        assert [u.source_user_id for u in db.withdrawn_users] == ["bob"]
+
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [ana, bob]})   # and enabled again
+        await connector._sync_users()
+        assert db.app_users[-1].source_user_id == "bob"
+
+    async def test_an_active_list_entry_without_a_key_withdraws_nobody(self, atlassian_api, db, store) -> None:
+        """The 9.3-10.0 docs list no fields for an entry: one without a userKey may be a linked user, so nobody the
+        list seems to leave out is withdrawn."""
+        connector = await make_connector(atlassian_api, db, store)
+        ana, bob = user("ana", "ana@example.com"), user("bob", "bob@example.com")
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [ana, bob]})
+        await connector._sync_users()
+
+        keyless_bob = {k: v for k, v in bob.items() if k not in ("userKey", "key")}
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [ana, keyless_bob]})
+        await connector._sync_users()
+
+        assert db.withdrawn_users == []
+
+    @pytest.mark.parametrize("second_page", [
+        json_response({"message": "busy"}, status=503),
+        {"oops": True},
+        # an empty page that still links a next one is not the end of the list
+        {"results": [], "size": 0, "_links": {"base": BASE, "next": f"{ACTIVE_USERS}?start=2"}},
+    ])
+    async def test_a_cut_active_list_withdraws_nobody(self, atlassian_api, db, store, second_page) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        ana, bob = user("ana", "ana@example.com"), user("bob", "bob@example.com")
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [ana, bob]})
+        await connector._sync_users()
+
+        pages = {"0": {"results": [ana], "size": 1, "_links": {"base": BASE, "next": f"{ACTIVE_USERS}?start=1"}}}
+        atlassian_api.on(
+            "GET", ACTIVE_USERS,
+            lambda r: (lambda page: page if isinstance(page, httpx.Response) else json_response(page))(
+                pages.get(AtlassianApiStub.query(r).get("start", "0"), second_page)
+            ),
+        )
+        await connector._sync_users()
+
+        assert db.withdrawn_users == []
+
+    async def test_an_empty_active_list_withdraws_nobody(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [user("ana", "ana@example.com")]})
+        await connector._sync_users()
+
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": []})
+        await connector._sync_users()
+
+        assert db.withdrawn_users == []
+
+    async def test_an_entry_that_is_not_a_known_user_is_not_linked(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        untyped = {k: v for k, v in user("untyped", "untyped@example.com").items() if k != "type"}
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [
+            user("ana", "ana@example.com"),
+            {**user("odd", "odd@example.com"), "type": "something-new"},
+            {**user("anon", "anon@example.com"), "type": "anonymous"},
+            untyped,
+        ]})
+
+        await connector._sync_users()
+
+        assert [u.source_user_id for u in db.app_users] == ["ana"]
+
+    async def test_a_user_enabled_again_is_linked_on_the_next_sync(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        await connector._sync_users()
+        assert db.app_users == []
+
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [user("ana", "ana@example.com")]})
+        await connector._sync_users()
+
+        assert [u.source_user_id for u in db.app_users] == ["ana"]
+
+    async def test_a_capped_page_of_active_users_is_followed_by_the_rows_it_returned(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        alice, bob = user("alice", "alice@example.com"), user("bob", "bob@example.com")
+        pages = {
+            "0": {"results": [alice], "size": 1, "_links": {"base": BASE, "next": f"{ACTIVE_USERS}?start=200&limit=200"}},
+            "1": {"results": [bob], "size": 1, "_links": {"base": BASE}},
+        }
+        atlassian_api.on("GET", ACTIVE_USERS, lambda r: json_response(pages[AtlassianApiStub.query(r).get("start", "0")]))
+
+        await connector._sync_users()
+
+        assert sorted(u.email for u in db.app_users) == ["alice@example.com", "bob@example.com"]
 
     async def test_group_members_are_read_to_the_end_and_missing_emails_are_looked_up(self, atlassian_api, db, store) -> None:
         people = [user(f"m{i}", f"m{i}@example.com") for i in range(200)] + [user("ldap", "ldap@example.com")]
         connector = await make_connector(atlassian_api, db, store)
         user_pages = {"0": people[:200], "200": people[200:]}
         atlassian_api.on(
-            "GET", f"{API}/user/list",
+            "GET", ACTIVE_USERS,
             lambda r: json_response({"results": user_pages[AtlassianApiStub.query(r).get("start", "0")]}),
         )
         atlassian_api.on("GET", f"{API}/group", {"results": [{"type": "group", "name": "eng team"}]})
@@ -328,6 +571,35 @@ class TestUsersAndGroups:
         assert b"/group/eng%20team/member" in member_calls[0].url.raw_path
         (lookup,) = atlassian_api.calls("GET", f"{API}/user")
         assert AtlassianApiStub.query(lookup) == {"key": "ldap"}
+
+    async def test_a_failed_user_lookup_does_not_empty_the_group(self, atlassian_api, db, store) -> None:
+        ana = user("ana", "ana@example.com")
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ana], {"eng": [ana]})
+        await connector._sync_users()
+        await connector._sync_user_groups()
+        saves = len(db.user_groups)
+        assert db.members_of("eng") == ["ana@example.com"]
+
+        db.get_all_app_users = AsyncMock(side_effect=ConnectionError("database unavailable"))
+        await connector._sync_user_groups()
+
+        assert len(db.user_groups) == saves, "the group is not saved when its members could not be looked up"
+        assert db.members_of("eng") == ["ana@example.com"]
+
+    async def test_a_lookup_that_finds_no_users_still_empties_the_group(self, atlassian_api, db, store) -> None:
+        ana = user("ana", "ana@example.com")
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ana], {"eng": [ana]})
+        await connector._sync_users()
+        await connector._sync_user_groups()
+        assert db.members_of("eng") == ["ana@example.com"]
+
+        db.app_users.clear()
+        await connector._sync_user_groups()
+
+        assert db.user_groups[-1][0].name == "eng"
+        assert db.members_of("eng") == []
 
     async def test_groups_are_read_to_the_end(self, atlassian_api, db, store) -> None:
         connector = await make_connector(atlassian_api, db, store)
@@ -398,7 +670,7 @@ class TestUsersAndGroups:
                 return json_response({"results": people})
             return json_response({"message": "no group"}, status=404)
 
-        atlassian_api.on("GET", f"{API}/user/list", users)
+        atlassian_api.on("GET", ACTIVE_USERS, users)
         atlassian_api.on("GET", f"{API}/group", {"results": [{"type": "group", "name": "eng"}]})
         atlassian_api.on("GET", f"{API}/group/eng/member", members)
         await connector._sync_users()
@@ -515,6 +787,49 @@ class TestSpacePermissions:
         (grant,) = db.record_group_permissions["10"]
         assert (grant.entity_type, grant.external_id) == (EntityType.GROUP, "g-uuid-1")
 
+    @pytest.mark.parametrize(
+        "groups",
+        [
+            pytest.param([{"type": "group", "id": "g-uuid-2", "name": "readers"}], id="no-group-has-the-name"),
+            pytest.param(
+                [{"type": "group", "id": "g-uuid-1", "name": "writers"}, {"type": "group", "id": "g-uuid-2", "name": "writers"}],
+                id="name-is-ambiguous",
+            ),
+        ],
+    )
+    async def test_group_name_without_a_single_match_grants_nothing(
+        self, atlassian_api, db, store, search, groups
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        atlassian_api.on("GET", f"{API}/group", {"results": groups})
+        for g in groups:
+            atlassian_api.on("GET", f"{API}/group/{g['name']}/member", {"results": []})
+        atlassian_api.on(
+            "GET",
+            f"{API}/space/ENG/permissions",
+            json_response([{"operation": {"operationKey": "read", "targetType": "space"}, "subject": {"type": "group", "name": "writers"}}]),
+        )
+
+        await connector.run_sync()
+
+        assert db.record_group_permissions.get("10", []) == []
+
+    async def test_same_group_name_in_another_connector_grants_nothing(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        db.user_groups.append(
+            (AppUserGroup(app_name=Connectors.CONFLUENCE_DATA_CENTER, connector_id="other-connector",
+                          source_user_group_id="other-uuid", name="writers", org_id="org-1"), [])
+        )
+        atlassian_api.on(
+            "GET",
+            f"{API}/space/ENG/permissions",
+            json_response([{"operation": {"operationKey": "read", "targetType": "space"}, "subject": {"type": "group", "name": "writers"}}]),
+        )
+
+        await connector.run_sync()
+
+        assert db.record_group_permissions.get("10", []) == []
+
     async def test_old_server_without_permissions_api_is_not_asked(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
         atlassian_api.on("GET", f"{API}/server-information", {"version": "8.5.4", "versionNumbers": [8, 5, 4]})
@@ -534,6 +849,88 @@ class TestSpacePermissions:
         assert len(atlassian_api.calls("GET", f"{API}/server-information")) == 1, "probed once, then cached"
 
 
+def page_stub(cid: str) -> WebpageRecord:
+    """What the processor writes for a parent no sync has read yet."""
+    return WebpageRecord(
+        org_id="org-1", record_name=cid, record_type=RecordType.CONFLUENCE_PAGE, external_record_id=cid,
+        connector_name=Connectors.CONFLUENCE_DATA_CENTER, connector_id=CONNECTOR_ID, origin=OriginTypes.CONNECTOR,
+        version=0, is_placeholder=True, access_rule=AccessRule.RESTRICTED, external_record_group_id="10",
+    )
+
+
+class TestPlaceholderSweep:
+    async def test_a_parent_the_filters_left_out_is_filled_in_up_to_the_first_real_ancestor(
+        self, atlassian_api, db, store
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [user("alice", "alice@example.com")], {})
+        await connector._sync_users()
+        parent, grandparent = page_stub("10"), page_stub("5")
+        db.records.update({"10": parent, "5": grandparent, "404": page_stub("404")})
+        seeds = [parent, db.records["404"]]
+        db.get_placeholder_records = AsyncMock(return_value=seeds)
+        atlassian_api.on("GET", f"{API}/content/10", {**content("10", version=3), "ancestors": [{"id": "5", "type": "page"}]})
+        atlassian_api.on("GET", f"{API}/content/5", content("5"))
+        atlassian_api.on(
+            "GET", f"{API}/content/5/restriction/relevantViewRestrictions", restricted_to(users=[{"userKey": "alice"}])
+        )
+
+        await connector._sweep_placeholder_records("org-1")
+
+        page, top, gone = db.records["10"], db.records["5"], db.records["404"]
+        assert page.record_name == "Title 10" and page.id == parent.id
+        assert page.access_rule == AccessRule.STRICT, "an unrestricted parent no longer hides the pages under it"
+        assert page.is_placeholder is True, "out-of-scope content is still never indexed"
+        assert (page.parent_external_record_id, page.parent_record_type) == ("5", RecordType.CONFLUENCE_PAGE)
+        assert top.record_name == "Title 5" and top.access_rule == AccessRule.RESTRICTED
+        assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"]
+        assert gone.access_rule == AccessRule.RESTRICTED and db.record_permissions["404"] == [], (
+            "an ancestor the source no longer returns fails closed"
+        )
+
+    async def test_a_filled_in_parent_that_did_not_change_keeps_its_grants(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [user("alice", "alice@example.com")], {})
+        await connector._sync_users()
+        db.records["5"] = page_stub("5")
+        restriction = f"{API}/content/5/restriction/relevantViewRestrictions"
+        atlassian_api.on("GET", f"{API}/content/5", content("5", version=3))
+        atlassian_api.on("GET", restriction, restricted_to(users=[{"userKey": "alice"}]))
+        db.get_placeholder_records = AsyncMock(side_effect=lambda _cid: [db.records["5"]])
+        await connector._sweep_placeholder_records("org-1")
+        assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"]
+        reads_before = len(atlassian_api.calls("GET", restriction))
+        version, revision = db.records["5"].version, db.records["5"].external_revision_id
+
+        await connector._sweep_placeholder_records("org-1")
+
+        assert len(atlassian_api.calls("GET", restriction)) > reads_before, "its restrictions are read again"
+        assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"], "its grants stay"
+        assert (db.records["5"].version, db.records["5"].external_revision_id) == (version, revision), (
+            "an unchanged page keeps its version and revision"
+        )
+
+    async def test_a_reindexed_placeholder_stays_a_placeholder(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        stub = page_stub("5")
+        stub.external_revision_id = "3"
+        atlassian_api.on("GET", f"{API}/content/5", content("5", version=3))
+
+        result = await connector._check_and_fetch_updated_record("org-1", stub)
+
+        assert result is not None and result[0].is_placeholder is True, "a filtered ancestor is never indexed"
+
+    async def test_a_full_sync_ends_with_the_sweep(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        db.records["10"] = page_stub("10")
+        atlassian_api.on("GET", f"{API}/content/10", content("10"))
+
+        await connector.run_sync()
+
+        assert db.records["10"].record_name == "Title 10"
+        assert db.records["10"].access_rule == AccessRule.STRICT
+
+
 class TestPageRestrictions:
     async def test_restricted_page_is_limited_to_the_named_people(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
@@ -548,12 +945,13 @@ class TestPageRestrictions:
         await connector.run_sync()
 
         page = db.records["p1"]
-        assert page.inherit_permissions is False, "space members must not see a restricted page"
+        assert page.access_rule == AccessRule.RESTRICTED, "space members must not see a restricted page"
+        assert page.inherit_permissions is True, "a RESTRICTED page that does not inherit is hidden from everyone"
         grants = {(p.entity_type, p.email or p.external_id) for p in db.record_permissions["p1"]}
         assert grants == {(EntityType.USER, "alice@example.com"), (EntityType.GROUP, "contractor")}
         stand_in = [g for g, _ in db.user_groups if g.source_user_group_id == "contractor"]
         assert stand_in, "a user with no email yet keeps access through a stand-in group"
-        assert db.records["open"].inherit_permissions is True
+        assert db.records["open"].access_rule == AccessRule.STRICT
         assert db.record_permissions["open"] == []
 
     async def test_a_failed_restriction_lookup_does_not_open_up_a_restricted_page(self, atlassian_api, db, store, search) -> None:
@@ -563,12 +961,12 @@ class TestPageRestrictions:
         restriction = f"{API}/content/p1/restriction/relevantViewRestrictions"
         atlassian_api.on("GET", restriction, restricted_to(users=[{"userKey": "alice"}]))
         await connector.run_sync()
-        assert db.records["p1"].inherit_permissions is False
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
 
         atlassian_api.on("GET", restriction, json_response({"message": "rate limited"}, status=429))
         await connector.run_sync()
 
-        assert db.records["p1"].inherit_permissions is False
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
 
     async def test_a_new_page_with_unreadable_restrictions_waits_for_the_next_sync(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
@@ -605,9 +1003,13 @@ class TestPageRestrictions:
 
         await connector.run_sync()
 
-        assert db.records["p1"].inherit_permissions is False
-        assert db.records["att1"].inherit_permissions is False
-        assert db.records["c1"].inherit_permissions is False
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
+        for dependent in ("att1", "c1"):
+            record = db.records[dependent]
+            assert (record.inherit_permissions, record.parent_external_record_id) == (True, "p1"), (
+                f"{dependent} inherits from its page, never straight from the space"
+            )
+            assert db.record_permissions[dependent] == []
 
     async def test_page_restricted_to_a_group_named_only_by_name_stays_restricted(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
@@ -621,7 +1023,7 @@ class TestPageRestrictions:
 
         await connector.run_sync()
 
-        assert db.records["p1"].inherit_permissions is False
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
         assert [(p.entity_type, p.external_id) for p in db.record_permissions["p1"]] == [(EntityType.GROUP, "finance")]
 
 
@@ -636,7 +1038,7 @@ class TestPageRestrictions:
 
         await connector.run_sync()
 
-        assert db.records["p1"].inherit_permissions is False, "space members must not see it"
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED, "space members must not see it"
 
 
 class TestContentSync:
@@ -691,7 +1093,7 @@ class TestContentSync:
         await connector.run_sync()
 
         home = db.records["500"]
-        assert home.inherit_permissions is False
+        assert home.access_rule == AccessRule.RESTRICTED
         assert [p.email for p in db.record_permissions["500"]] == ["alice@example.com"]
 
     async def test_comment_replies_and_their_files_are_synced_with_the_page_grants(self, atlassian_api, db, store, search) -> None:
@@ -713,25 +1115,54 @@ class TestContentSync:
         c2file = db.records["c2file"]
         assert (c2file.parent_external_record_id, c2file.parent_record_type) == ("c2", RecordType.COMMENT)
         for rid in ("c1", "c2", "c2file", "img1"):
-            assert [p.email for p in db.record_permissions[rid]] == ["alice@example.com"], rid
+            assert db.record_permissions[rid] == [], rid
 
 
 class TestAuditLogRestrictionChanges:
-    async def test_first_sync_only_starts_the_audit_clock(self, atlassian_api, db, store, search) -> None:
+    async def test_the_first_sync_reads_the_audit_window_it_opened_when_it_started(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
 
         await connector.run_sync()
 
-        assert atlassian_api.calls("GET", AUDIT) == []
+        assert len(atlassian_api.calls("GET", AUDIT)) == 1, "the window opened at the start is read at the end"
         assert audit_key(store)["last_sync_time_ms"] > 0
+
+    async def test_a_restriction_added_while_the_first_sync_runs_is_applied(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [user("alice", "alice@example.com")], {})
+        search.add("page", 0, listing([content("p1")]))
+        # Restricted after the page was read, while the first sync still runs: only the audit log reports it.
+        atlassian_api.on("GET", AUDIT, {
+            "entities": [{
+                "type": {"category": "Pages and Blogs", "action": "Content restriction added"},
+                "affectedObjects": [{"name": "x", "type": "Page", "id": "p1"}, {"name": "Eng", "type": "Space", "id": "10"}],
+            }],
+            "pagingInfo": {"lastPage": True},
+        })
+        atlassian_api.on("GET", f"{API}/content/p1", {**content("p1"), "type": "page"})
+        restricted = {"n": 0}
+
+        def p1_restrictions(_request: httpx.Request) -> httpx.Response:
+            restricted["n"] += 1  # the content sync's read sees it open; the audit pass's read sees it restricted
+            return json_response(
+                restricted_to(users=[{"userKey": "alice"}]) if restricted["n"] > 1 else {"viewContentRestrictions": {"results": []}}
+            )
+
+        atlassian_api.on("GET", f"{API}/content/p1/restriction/relevantViewRestrictions", p1_restrictions)
+
+        await connector.run_sync()
+
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
+        assert [p.email for p in db.record_permissions["p1"]] == ["alice@example.com"]
 
     async def test_restriction_changes_from_the_audit_log_are_applied_to_synced_pages_only(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
         with_directory(atlassian_api, [user("alice", "alice@example.com")], {})
         search.add("page", 0, listing([content("p1"), content("p2")]))
         await connector.run_sync()
-        assert db.records["p1"].inherit_permissions is True
+        assert db.records["p1"].access_rule == AccessRule.STRICT
         first_clock = audit_key(store)["last_sync_time_ms"]
+        first_sync_reads = len(atlassian_api.calls("GET", AUDIT))  # the window the first sync opened at its start
         search.add("page", 0, listing([]))
 
         def event(obj_id: str, category: str = "Pages and Blogs", kind: str = "Page") -> dict[str, Any]:
@@ -752,13 +1183,13 @@ class TestAuditLogRestrictionChanges:
 
         await connector.run_sync()
 
-        audit_calls = atlassian_api.calls("GET", AUDIT)
+        audit_calls = atlassian_api.calls("GET", AUDIT)[first_sync_reads:]
         assert [AtlassianApiStub.query(r).get("pageCursor") for r in audit_calls] == [None, "cur-2"]
         assert AtlassianApiStub.query(audit_calls[0])["categories"] == "Pages and Blogs"
-        assert db.records["p1"].inherit_permissions is False
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
         assert [p.email for p in db.record_permissions["p1"]] == ["alice@example.com"]
         assert "filtered-out-page" not in db.records, "pages excluded by filters are not created by the audit pass"
-        assert db.records["p2"].inherit_permissions is True, "space-level 'Permissions' events are not page restrictions"
+        assert db.records["p2"].access_rule == AccessRule.STRICT, "space-level 'Permissions' events are not page restrictions"
         assert audit_key(store)["last_sync_time_ms"] > first_clock
 
     async def test_a_page_restricted_later_takes_its_stored_files_and_comments_with_it(self, atlassian_api, db, store, search) -> None:
@@ -768,7 +1199,8 @@ class TestAuditLogRestrictionChanges:
         atlassian_api.on("GET", f"{API}/content/p1/child/comment", {"results": [comment("c1")], "_links": {"base": BASE}})
         atlassian_api.on("GET", f"{API}/content/c1/child/attachment", {"results": [attachment("c1file")], "_links": {"base": BASE}})
         await connector.run_sync()
-        assert all(db.records[k].inherit_permissions is True for k in ("att1", "c1", "c1file"))
+        assert db.records["p1"].access_rule == AccessRule.STRICT
+        assert all(db.record_permissions[k] == [] for k in ("att1", "c1", "c1file"))
 
         search.add("page", 0, listing([]))
         event = {"type": {"category": "Pages and Blogs"}, "affectedObjects": [{"type": "Page", "id": "p1"}, {"type": "Space", "id": "10"}]}
@@ -777,11 +1209,16 @@ class TestAuditLogRestrictionChanges:
         atlassian_api.on("GET", f"{API}/content/p1/restriction/relevantViewRestrictions", restricted_to(users=[{"userKey": "alice"}]))
         await connector.run_sync()
 
-        assert db.records["p1"].inherit_permissions is False
-        updated = {r.external_record_id: (r.inherit_permissions, [p.email for p in perms]) for r, perms in db.permission_updates}
-        assert updated == {k: (False, ["alice@example.com"]) for k in ("att1", "c1", "c1file")}, (
-            "the page's files and comments stop inheriting the space's access and get the page's grants"
-        )
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
+        updated = {
+            r.external_record_id: (r.inherit_permissions, r.parent_external_record_id, [p.email for p in perms])
+            for r, perms in db.permission_updates
+        }
+        assert updated == {
+            "att1": (True, "p1", []),
+            "c1": (True, "p1", []),
+            "c1file": (True, "c1", []),
+        }, "the page's files and comments keep inheriting from the page and carry no grant of their own"
 
     async def test_a_failed_page_lookup_keeps_the_audit_clock_so_the_change_is_retried(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
@@ -834,19 +1271,22 @@ class TestReindex:
         atlassian_api.on("GET", f"{API}/content/att1", attachment("att1", version=2))
         atlassian_api.on("GET", f"{API}/content/c2file", attachment("c2file", version=4, container={"type": "page", "id": "p1"}))
 
+        stored_version = db.records["p1"].version
         await connector.reindex_records([db.records[k] for k in ("p1", "b1", "c2", "att1", "c2file")])
 
         updated = {r.external_record_id: r for r in db.content_updates}
         assert set(updated) == {"p1", "c2", "att1", "c2file"}
-        assert updated["p1"].version == db.records["p1"].version + 1
-        assert updated["p1"].inherit_permissions is False
+        assert updated["p1"].version == stored_version + 1
+        assert updated["p1"].access_rule == AccessRule.RESTRICTED
         assert (updated["c2"].parent_external_record_id, updated["c2"].parent_record_type) == ("c1", RecordType.COMMENT)
         assert (updated["c2file"].parent_external_record_id, updated["c2file"].parent_record_type) == ("c2", RecordType.COMMENT)
         restricted = {r.external_record_id for r, perms in db.permission_updates if [p.email for p in perms] == ["alice@example.com"]}
-        assert restricted == {"p1", "c2", "att1", "c2file"}
-        assert all(updated[k].inherit_permissions is False for k in ("c2", "att1", "c2file")), (
-            "a restricted page's files and comments do not pick up the space's access on reindex"
-        )
+        assert restricted == {"p1"}
+        inherited = {r.external_record_id for r, perms in db.permission_updates if perms == []}
+        assert {"c2", "att1", "c2file"} <= inherited
+        assert {k: (updated[k].inherit_permissions, updated[k].parent_external_record_id) for k in ("c2", "att1", "c2file")} == {
+            "c2": (True, "c1"), "att1": (True, "p1"), "c2file": (True, "c2"),
+        }, "a restricted page's files and comments inherit from the record above them, not from the space, on reindex"
         assert [r.external_record_id for r in db.reindexed] == ["b1"]
 
     async def test_comment_attachment_resolves_its_page_through_the_comment(self, atlassian_api, db, store, search) -> None:
@@ -860,7 +1300,7 @@ class TestReindex:
         (updated,) = db.content_updates
         assert updated.parent_node_id == db.records["c2"].id
         ((_, perms),) = db.permission_updates
-        assert [p.email for p in perms] == ["alice@example.com"]
+        assert perms == []
         assert atlassian_api.calls("GET", f"{API}/content/p1/restriction/relevantViewRestrictions")
 
     async def test_reindex_without_init_is_refused(self, db, store) -> None:
@@ -971,6 +1411,46 @@ class TestFiltersAndIndexingSwitches:
         assert atlassian_api.calls("GET", f"{API}/space/HR/permissions") == []
         blog_cql = [c for c in search.cql if c.startswith("type=blogpost")]
         assert len(blog_cql) == 1 and "id in (b1, b2)" in blog_cql[0] and "created <" in blog_cql[0]
+
+    async def test_date_filters_reach_the_search_as_set(self, atlassian_api, db, store, search) -> None:
+        def ms(*parts: int) -> int:
+            return int(datetime(*parts, tzinfo=timezone.utc).timestamp() * 1000)
+
+        filters = _filters(sync={
+            "modified": {"operator": "is_between", "type": "datetime", "value": {"start": ms(2024, 3, 1, 9, 30), "end": ms(2024, 6, 1, 18)}},
+            "created": {"operator": "is_between", "type": "datetime", "value": {"start": ms(2023, 1, 1), "end": ms(2024, 2, 1, 12)}},
+        })
+        connector = await make_connector(atlassian_api, db, store, filters=filters)
+        search.add("page", 0, listing([content("p1")]))
+
+        await connector.run_sync()
+
+        for ctype in ("page", "blogpost"):
+            cql = next(c for c in search.cql if c.startswith(f"type={ctype}"))
+            assert 'lastModified > "2024-03-01 09:30"' in cql
+            assert 'lastModified < "2024-06-01 18:00"' in cql, "not a day early"
+            assert 'created > "2023-01-01 00:00"' in cql
+            assert 'created < "2024-02-01 12:00"' in cql, "not a day early"
+
+    async def test_the_later_of_the_modified_filter_and_the_looked_back_checkpoint_bounds_the_search(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        search.add("page", 0, listing([content("p1")]))
+        await connector.run_sync()
+        checkpoint = store.values_for("confluence_pages/ENG")["last_sync_time"]
+        checkpoint_at = datetime.strptime(checkpoint, "%Y-%m-%dT%H:%M:%S.000Z").replace(tzinfo=timezone.utc)
+
+        inside_look_back = checkpoint_at - timedelta(hours=12)
+        connector.config_service.config["filters"] = _filters(sync={
+            "modified": {"operator": "is_after", "type": "datetime", "value": {"start": int(inside_look_back.timestamp() * 1000)}},
+        })
+        search.cql.clear()
+        await connector.run_sync()
+
+        cql = next(c for c in search.cql if c.startswith("type=page"))
+        assert f'lastModified > "{inside_look_back.strftime("%Y-%m-%d %H:%M")}"' in cql, "nothing from before the filter date"
+        assert cql.count("lastModified >") == 1
 
     async def test_switched_off_pages_and_files_are_kept_but_not_indexed(self, atlassian_api, db, store, search) -> None:
         filters = _filters(indexing={"pages": False, "page_attachments": False})
@@ -1174,7 +1654,7 @@ class TestAuditPassEdgeCases:
 
         await connector.run_sync()
 
-        assert db.records["b1"].inherit_permissions is False
+        assert db.records["b1"].access_rule == AccessRule.RESTRICTED
         assert db.records["b1"].record_type == RecordType.CONFLUENCE_BLOGPOST
         assert db.records["p1"] is before, "content whose type changed is left as it was"
 
@@ -1586,6 +2066,23 @@ class TestRemovalFromSource:
         assert "p1" not in db.records, "modified two months before the cutoff"
         assert {"p2", "p3"} <= set(db.records), "a day inside the margin: the filter's own search decides"
 
+    async def test_a_modified_date_filter_removes_what_it_leaves_out_by_more_than_a_day(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await self._two_pages_synced(atlassian_api, db, store, search)
+        cutoff = int(datetime(2024, 5, 2, tzinfo=timezone.utc).timestamp() * 1000)
+        connector.config_service.config["filters"] = {
+            "sync": {"values": {"modified": {"operator": "is_after", "type": "datetime", "value": {"start": cutoff}}}}
+        }
+        store.sync_points.clear()
+        older = {**content("p1"), "version": {"number": 1, "when": "2024-04-30T18:00:00.000Z"}}
+        search.existing["page"] = [older, content("p2", attachments=[attachment("a2")]), child_of("p3", "p2")]
+
+        await connector.run_sync()
+
+        assert "p1" not in db.records, "30 hours before the cutoff, which the search applies as set"
+        assert {"p2", "p3"} <= set(db.records), "14 hours before it: inside the time-zone margin"
+
     async def test_a_narrowed_space_filter_removes_the_space_and_a_re_added_space_is_read_in_full(
         self, atlassian_api, db, store, search
     ) -> None:
@@ -1603,6 +2100,20 @@ class TestRemovalFromSource:
         assert "10" not in db.record_groups
         assert not {"p1", "p2", "p3"} & set(db.records)
         assert store.values_for("confluence_pages/ENG")["last_sync_time"] == ""
+
+    async def test_a_space_filter_that_leaves_out_every_listed_space_removes_them_and_completes(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await self._two_pages_synced(atlassian_api, db, store, search)
+        connector.config_service.config["filters"] = {
+            "sync": {"values": {"space_keys": {"operator": "not_in", "type": "list", "value": ["ENG"]}}}
+        }
+
+        await connector.run_sync()
+
+        assert "10" not in db.record_groups
+        assert not {"p1", "p2", "p3"} & set(db.records)
+        assert connector.full_sync_coverage().complete is True, "the filters leaving every space out is no failed read"
 
     async def test_a_removed_space_leaves_no_type_docs_behind(self, atlassian_api, db, store, search) -> None:
         connector = await self._two_pages_synced(atlassian_api, db, store, search)
@@ -1728,3 +2239,903 @@ class TestRemovalFromSource:
 
         assert "10" in db.record_groups
         assert {"p1", "p2"} <= set(db.records)
+        assert connector.full_sync_coverage().complete is False
+
+
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # what the processor's licence gate answers for a company-wide connector with no key
+
+
+def _access_reads(api: AtlassianApiStub, *parts: str) -> list[str]:
+    return sorted({r.url.path for r in api.requests if any(part in r.url.path for part in parts)})
+
+
+class TestWithoutALicenceKey:
+    """The licence gate holds: the connector still syncs the content, and reads no access from the source."""
+
+    async def test_a_gated_sync_stores_the_pages_and_reads_no_access_from_confluence(self, atlassian_api, db, store, search) -> None:
+        db.skips_permission_writes = _no_licence
+        connector = await make_connector(atlassian_api, db, store)
+        alice = user("alice", "alice@example.com")
+        with_directory(atlassian_api, [alice], {"eng": [alice]})
+        search.add("page", 0, listing([content("p1")]))
+
+        await connector.run_sync()
+
+        assert db.records["p1"].record_type == RecordType.CONFLUENCE_PAGE
+        assert db.record_group_permissions == {"10": []}, "the space carries no grant of its own"
+        assert db.user_groups == []
+        assert _access_reads(atlassian_api, "/permissions", "/restriction", "/group", AUDIT) == []
+        # The space listing must not ask for the spaces' permissions either: the path alone does not show that.
+        space_lists = atlassian_api.calls("GET", f"{API}/space")
+        assert space_lists, "the spaces were listed"
+        expanded = [AtlassianApiStub.query(r).get("expand", "").split(",") for r in space_lists]
+        assert all("permissions" not in fields for fields in expanded), expanded
+
+
+ANA = user("ana", "ana@example.com")
+BOB = user("bob", "bob@example.com")
+P1_RESTRICTION = f"{API}/content/p1/restriction/relevantViewRestrictions"
+
+
+class TestAFullSyncUnlinksOnlyWhatLeftConfluence:
+    """A full sync takes the links of every stored node it did not write. What is still in
+    Confluence keeps them, whether the sync read it, kept it as stored, or could not read it."""
+
+    @staticmethod
+    async def _full_sync(connector, db, store) -> dict[str, set[str]]:
+        store.sync_points.clear()  # the full sync's prep deletes the checkpoints
+        db.kept_records.clear()
+        graph = await run_full_sync(connector, db)
+        return unlinked_by_full_sync(graph, db)
+
+    @staticmethod
+    def _among(unlinked: dict[str, set[str]], ids: set[str]) -> set[str]:
+        return set().union(*unlinked.values()) & ids
+
+    async def test_a_page_comment_and_group_gone_from_confluence_are_unlinked_and_nothing_else(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        comments = f"{API}/content/p1/child/comment"
+        atlassian_api.on("GET", comments, {"results": [comment("c1"), comment("c2")], "_links": {"base": BASE}})
+        search.add("page", 0, listing([content("p1", attachments=[attachment("a1")]), content("p2")]))
+        await connector.run_sync()
+        assert {"p1", "a1", "c1", "c2", "p2"} <= set(db.records)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        atlassian_api.on("GET", comments, {"results": [comment("c1")], "_links": {"base": BASE}})
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"p1", "a1", "c1", "p2", "10", "eng"}) == set()
+        assert self._among(unlinked, {"c2", "old"}) == {"c2", "old"}, "what left Confluence loses its links"
+
+    async def test_an_archived_page_keeps_its_links_with_its_files_and_comments(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        atlassian_api.on("GET", f"{API}/content/p1/child/comment", {"results": [comment("c1")], "_links": {"base": BASE}})
+        search.add("page", 0, listing([content("p1", attachments=[attachment("a1")]), content("p2")]))
+        await connector.run_sync()
+        assert {"p1", "a1", "c1"} <= set(db.records)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        search.add("page", 0, listing([content("p2")]))  # the search leaves archived pages out
+        search.existing["page"] = [content("p2")]
+        search.archived = [content("p1")]
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"p1", "a1", "c1"}) == set(), "an archived page is still in Confluence"
+        assert self._among(unlinked, {"old"}) == {"old"}
+
+    async def test_an_archived_page_keeps_its_replies_and_comment_files(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        atlassian_api.on("GET", f"{API}/content/p1/child/comment", {"results": [comment("c1")], "_links": {"base": BASE}})
+        atlassian_api.on("GET", f"{API}/content/c1/child/comment", {"results": [comment("r1")], "_links": {"base": BASE}})
+        atlassian_api.on("GET", f"{API}/content/c1/child/attachment", {"results": [attachment("ca1")], "_links": {"base": BASE}})
+        search.add("page", 0, listing([content("p1"), content("p2")]))
+        await connector.run_sync()
+        assert {"p1", "c1", "r1", "ca1"} <= set(db.records)
+        search.add("page", 0, listing([content("p2")]))
+        search.existing["page"] = [content("p2")]
+        search.archived = [content("p1")]
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        kept = {r.external_record_id for r in db.records.values() if r.id in db.kept_records}
+        assert {"p1", "c1", "r1", "ca1"} <= kept
+        assert self._among(unlinked, {"p1", "c1", "r1", "ca1"}) == set()
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_deleted_child_page_of_an_archived_page_is_still_removed(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        search.add("page", 0, listing([content("p1"), child_of("p3", "p1")]))
+        await connector.run_sync()
+        p3 = db.records["p3"].id
+        search.add("page", 0, listing([]))
+        search.existing["page"] = []
+        search.archived = [content("p1")]
+
+        await self._full_sync(connector, db, store)
+
+        assert "p3" not in db.records, "gone from both listings"
+        assert p3 not in db.kept_records
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_an_incremental_run_does_not_walk_archived_pages(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        search.add("page", 0, listing([content("p1", attachments=[attachment("a1")]), content("p2")]))
+        await connector.run_sync()
+        search.add("page", 0, listing([]))
+        search.existing["page"] = [content("p2")]
+        search.archived = [content("p1")]
+        parents: list[str] = []
+        read_children = db.get_records_by_parent
+
+        async def spy(connector_id: str, parent_external_record_id: str, *args: object, **kwargs: object) -> list[Record]:
+            parents.append(parent_external_record_id)
+            return await read_children(connector_id, parent_external_record_id, *args, **kwargs)
+
+        db.get_records_by_parent = spy
+
+        await connector.run_sync()
+
+        assert {"p1", "a1"} <= set(db.records)
+        assert db.kept_records == []
+        assert "p1" not in parents
+
+    @staticmethod
+    async def _archived_restricted_page(atlassian_api, db, store, search, *users: str) -> ConfluenceDataCenterConnector:
+        """p1 (file a1, comment c1) restricted to ``users``, then archived; p2 stays current."""
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA, BOB], {})
+        atlassian_api.on("GET", f"{API}/content/p1/child/comment", {"results": [comment("c1")], "_links": {"base": BASE}})
+        atlassian_api.on("GET", P1_RESTRICTION, restricted_to(users=[{"type": "known", "userKey": u} for u in users]))
+        search.add("page", 0, listing([content("p1", attachments=[attachment("a1")]), content("p2")]))
+        await connector.run_sync()
+        assert len(db.record_permissions["p1"]) == len(users)
+        search.add("page", 0, listing([content("p2")]))
+        search.existing["page"] = [content("p2")]
+        search.archived = [content("p1")]
+        return connector
+
+    @pytest.mark.parametrize("now", [["ana"], ["ana", "bob"]], ids=["narrowed", "unchanged"])
+    async def test_an_archived_page_gets_its_current_restrictions_with_its_files_and_comments(
+        self, atlassian_api, db, store, search, now
+    ) -> None:
+        connector = await self._archived_restricted_page(atlassian_api, db, store, search, "ana", "bob")
+        atlassian_api.on("GET", P1_RESTRICTION, restricted_to(users=[{"type": "known", "userKey": u} for u in now]))
+        db.permission_updates.clear()
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert {p.email for p in db.record_permissions["p1"]} == {f"{u}@example.com" for u in now}
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
+        updated = {r.external_record_id: (r.inherit_permissions, perms) for r, perms in db.permission_updates}
+        assert updated == {"a1": (True, []), "c1": (True, [])}, "its file and comment take the page's access"
+        assert self._among(unlinked, {"p1", "a1", "c1"}) == set()
+        assert connector.full_sync_coverage().complete is True
+        assert len(atlassian_api.calls("GET", P1_RESTRICTION)) == 2, "one read on its first sync, one on the full sync"
+
+    @pytest.mark.parametrize("failure", ["restriction-read", "record-lookup", "record-gone"])
+    async def test_an_archived_page_whose_restrictions_cannot_be_read_unlinks_nothing(
+        self, atlassian_api, db, store, search, failure
+    ) -> None:
+        connector = await self._archived_restricted_page(atlassian_api, db, store, search, "ana", "bob")
+        if failure == "restriction-read":
+            atlassian_api.on("GET", P1_RESTRICTION, json_response({"message": "busy"}, status=503))
+        else:
+            atlassian_api.on("GET", P1_RESTRICTION, restricted_to(users=[{"type": "known", "userKey": "ana"}]))
+            db.get_typed_record_by_external_id = (
+                AsyncMock(side_effect=ConnectionError("database unavailable"))
+                if failure == "record-lookup"
+                # Deleted between the stored scan and the refresh: its new access is not written.
+                else AsyncMock(return_value=None)
+            )
+        p1, c1 = db.records["p1"].id, db.records["c1"].id
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert connector.full_sync_coverage().complete is False, "a full sync is still owed"
+        assert unlinked == {"records": set(), "record_groups": set(), "groups": set()}
+        assert {p.email for p in db.record_permissions["p1"]} == {"ana@example.com", "bob@example.com"}
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
+        assert {p1, c1} <= set(db.kept_records)
+
+    async def test_a_stand_in_group_named_only_by_an_archived_page_keeps_its_links(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await self._archived_restricted_page(atlassian_api, db, store, search, "contractor")
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"contractor", "p1"}) == set()
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_run_that_is_not_a_full_sync_reads_no_archived_page_restrictions(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await self._archived_restricted_page(atlassian_api, db, store, search, "ana", "bob")
+        reads = len(atlassian_api.calls("GET", P1_RESTRICTION))
+        store.sync_points.clear()  # read in full, as a space added to the filters is
+
+        await connector.run_sync()
+
+        assert len(atlassian_api.calls("GET", P1_RESTRICTION)) == reads
+        assert {p.email for p in db.record_permissions["p1"]} == {"ana@example.com", "bob@example.com"}
+
+    async def test_a_reused_stand_in_group_keeps_its_links(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        search.add("page", 0, listing([content("p1"), content("p2")]))
+        p1, p2 = (f"{API}/content/{p}/restriction/relevantViewRestrictions" for p in ("p1", "p2"))
+        atlassian_api.on("GET", p1, restricted_to(users=[{"type": "known", "userKey": "contractor"}]))
+        atlassian_api.on("GET", p2, restricted_to(users=[{"type": "known", "userKey": "ghost"}]))
+        await connector.run_sync()
+        assert {"contractor", "ghost"} <= {g.source_user_group_id for g, _ in db.user_groups}
+        atlassian_api.on("GET", p2, restricted_to(users=[{"type": "known", "userKey": "ana"}]))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"contractor", "p1"}) == set(), "p1 still names the user without an email"
+        assert self._among(unlinked, {"ghost"}) == {"ghost"}, "a stand-in no restriction names any more goes"
+        assert connector.full_sync_coverage().complete is True
+
+    @pytest.mark.parametrize("failure", ["member-listing", "member-lookup"])
+    async def test_a_group_whose_members_could_not_be_read_keeps_its_links(
+        self, atlassian_api, db, store, search, failure
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        atlassian_api.on(
+            "GET", f"{API}/space/ENG/permissions",
+            json_response([{"operation": {"operationKey": "read", "targetType": "space"}, "subject": {"type": "group", "name": "eng"}}]),
+        )
+        await connector.run_sync()
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        if failure == "member-listing":
+            atlassian_api.on("GET", f"{API}/group/eng/member", json_response({"message": "busy"}, status=503))
+        else:
+            db.get_all_app_users = AsyncMock(side_effect=ConnectionError("database unavailable"))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"eng"}) == set(), "its stored members and its space grant stay"
+        assert "ana@example.com" in db.members_of("eng")
+        assert (EntityType.GROUP, "eng", PermissionType.READ) in {
+            (p.entity_type, p.external_id, p.type) for p in db.record_group_permissions["10"]
+        }
+        assert self._among(unlinked, {"old"}) == {"old"}
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_group_listing_cut_short_unlinks_no_group(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        first = {"results": [{"name": f"g{i}"} for i in range(50)]}
+        pages = {"0": first, "50": {"results": [{"name": "late"}, {"name": "old"}]}}
+        groups = f"{API}/group"
+        atlassian_api.on("GET", groups, lambda r: json_response(pages[AtlassianApiStub.query(r).get("start", "0")]))
+        await connector.run_sync()
+        assert {"late", "old"} <= {g.source_user_group_id for g, _ in db.user_groups}
+        pages["50"] = json_response({"message": "busy"}, status=503)
+        atlassian_api.on(
+            "GET", groups,
+            lambda r: pages["50"] if AtlassianApiStub.query(r).get("start") == "50" else json_response(first),
+        )
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"late", "old"}) == set(), "a group the listing did not reach may still be there"
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_space_listing_cut_short_unlinks_no_space(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        spaces = {
+            "0": json_response({"results": [space("ENG", 10)], "_links": {"base": BASE, "next": f"{API}/space?limit=25&start=25"}}),
+            "25": json_response({"results": [space("HR", 20)], "_links": {"base": BASE}}),
+        }
+        atlassian_api.on("GET", f"{API}/space", lambda r: spaces[AtlassianApiStub.query(r).get("start", "0")])
+        hr_page = {**content("h1", space_id=20), "space": {"id": 20, "key": "HR"}}
+
+        def by_space(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[[httpx.Request], httpx.Response]:
+            def answer(request: httpx.Request) -> httpx.Response:
+                q = AtlassianApiStub.query(request)
+                if q.get("spaceKey") == "HR" or "space='HR'" in q.get("cql", ""):
+                    return json_response(listing([hr_page] if q.get("status") != "archived" else []))
+                return handler(request)
+            return answer
+
+        atlassian_api.on("GET", f"{API}/content/search", by_space(search))
+        atlassian_api.on("GET", f"{API}/content", by_space(search.database))
+        await connector.run_sync()
+        assert "20" in db.record_groups and "h1" in db.records
+        spaces["25"] = json_response({"message": "busy"}, status=503)
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"20", "h1"}) == set(), "a space the listing did not reach may still be there"
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_space_whose_grants_could_not_be_read_keeps_its_links(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        atlassian_api.on("GET", f"{API}/space", {"results": [space("ENG", 10), space("EMPTY", 30)], "_links": {"base": BASE}})
+        grants = f"{API}/space/EMPTY/permissions"
+        atlassian_api.on(
+            "GET", grants,
+            json_response([{"operation": {"operationKey": "read", "targetType": "space"}, "subject": {"type": "group", "name": "eng"}}]),
+        )
+        await connector.run_sync()
+        assert db.record_group_permissions["30"]
+        atlassian_api.on("GET", grants, json_response({"message": "busy"}, status=503))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"30"}) == set(), "a space with no pages whose grants were kept stays linked"
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_space_whose_grants_could_not_be_read_or_kept_unlinks_nothing(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        atlassian_api.on("GET", f"{API}/space", {"results": [space("ENG", 10), space("EMPTY", 30)], "_links": {"base": BASE}})
+        grants = f"{API}/space/EMPTY/permissions"
+        atlassian_api.on(
+            "GET", grants,
+            json_response([{"operation": {"operationKey": "read", "targetType": "space"}, "subject": {"type": "group", "name": "eng"}}]),
+        )
+        await connector.run_sync()
+        atlassian_api.on("GET", grants, json_response({"message": "busy"}, status=503))
+        db.note_kept_record_group = AsyncMock(side_effect=ConnectionError("database unavailable"))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"30"}) == set()
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_group_that_cannot_be_noted_kept_unlinks_no_group(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        await connector.run_sync()
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        atlassian_api.on("GET", f"{API}/group/eng/member", json_response({"message": "busy"}, status=503))
+        db.fail_note_kept_group = True
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"eng", "old"}) == set()
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_group_that_fails_to_save_unlinks_no_group(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        await connector.run_sync()
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        save = db.on_new_user_groups
+
+        async def failing_for_eng(groups: list[tuple[Any, list[Any]]]) -> None:
+            if any(g.name == "eng" for g, _ in groups):
+                raise ConnectionError("database unavailable")
+            await save(groups)
+
+        db.on_new_user_groups = failing_for_eng
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"eng", "old"}) == set()
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_group_deleted_before_its_members_are_read_is_saved_empty(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        await connector.run_sync()
+        atlassian_api.on("GET", f"{API}/group/eng/member", json_response({"message": "no group"}, status=404))
+        db.note_kept_user_group = AsyncMock()
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert db.members_of("eng") == []
+        assert self._among(unlinked, {"eng"}) == set(), "written by this sync"
+        db.note_kept_user_group.assert_not_awaited()
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_stand_in_group_is_noted_kept_only_when_reused(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        search.add("page", 0, listing([content("p1")]))
+        atlassian_api.on(
+            "GET", f"{API}/content/p1/restriction/relevantViewRestrictions",
+            restricted_to(users=[{"type": "known", "userKey": "contractor"}]),
+        )
+        lookups: list[Optional[AppUserGroup]] = []
+        notes: list[list[Any]] = []
+        lookup, note = db.get_user_group_by_external_id, db.note_kept_user_groups
+
+        async def spy_lookup(connector_id: str, external_id: str) -> object:
+            found = await lookup(connector_id, external_id)
+            lookups.append(found)
+            return found
+
+        def spy_note(connector_id: str, groups: list[Any]) -> None:
+            notes.append(groups)
+            note(connector_id, groups)
+
+        db.get_user_group_by_external_id, db.note_kept_user_groups = spy_lookup, spy_note
+
+        await connector.run_sync()
+        assert lookups[0] is None, "the first sync creates the stand-in"
+        assert notes == [[g] for g in lookups if g is not None]
+
+        lookups.clear()
+        notes.clear()
+        await self._full_sync(connector, db, store)
+
+        assert lookups and all(g is not None for g in lookups)
+        assert notes == [[g] for g in lookups]
+
+    async def test_a_page_whose_restrictions_could_not_be_read_keeps_its_links(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        atlassian_api.on("GET", f"{API}/content/p1/child/comment", {"results": [comment("c1")], "_links": {"base": BASE}})
+        search.add("page", 0, listing([content("p1", attachments=[attachment("a1")]), content("p2")]))
+        await connector.run_sync()
+        assert {"p1", "a1", "c1"} <= set(db.records)
+        atlassian_api.on(
+            "GET", f"{API}/content/p1/restriction/relevantViewRestrictions", json_response({"message": "busy"}, status=503)
+        )
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"p1", "a1", "c1"}) == set()
+
+    async def test_a_page_that_failed_to_save_keeps_its_links(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        search.add("page", 0, listing([content("p1", attachments=[attachment("a1")]), content("p2")]))
+        await connector.run_sync()
+        db.fail_lookup_for = {"p1"}
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"p1", "a1"}) == set()
+
+    async def test_a_page_listing_cut_short_unlinks_no_page(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        search.add("page", 0, listing([content("p1")], next_start=50))
+        search.add("page", 50, listing([content("p2")]))
+        await connector.run_sync()
+        assert {"p1", "p2"} <= set(db.records)
+        search.add("page", 50, json_response({"message": "busy"}, status=503))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"p2"}) == set()
+
+    async def test_attachments_whose_listing_failed_keep_their_links(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        truncated = content("p1", attachments=[attachment("a1")])
+        truncated["children"]["attachment"]["size"] = 2
+        search.add("page", 0, listing([truncated]))
+        files = f"{API}/content/p1/child/attachment"
+        atlassian_api.on("GET", files, {"results": [attachment("a1"), attachment("a2")], "_links": {"base": BASE}})
+        await connector.run_sync()
+        assert {"a1", "a2"} <= set(db.records)
+        atlassian_api.on("GET", files, json_response({"message": "busy"}, status=503))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"a1", "a2"}) == set()
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_attachments_whose_listing_raised_keep_their_links(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        truncated = content("p1", attachments=[attachment("a1")])
+        truncated["children"]["attachment"]["size"] = 2
+        search.add("page", 0, listing([truncated]))
+        files = f"{API}/content/p1/child/attachment"
+        atlassian_api.on("GET", files, {"results": [attachment("a1"), attachment("a2")], "_links": {"base": BASE}})
+        await connector.run_sync()
+
+        def unreachable(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection reset", request=request)
+
+        atlassian_api.on("GET", files, unreachable)
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"a1", "a2"}) == set()
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_comments_whose_listing_failed_keep_their_links(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        comments = f"{API}/content/p1/child/comment"
+        atlassian_api.on("GET", comments, {"results": [comment("c1")], "_links": {"base": BASE}})
+        atlassian_api.on("GET", f"{API}/content/c1/child/comment", {"results": [comment("r1")], "_links": {"base": BASE}})
+        search.add("page", 0, listing([content("p1")]))
+        await connector.run_sync()
+        assert {"c1", "r1"} <= set(db.records)
+        atlassian_api.on("GET", comments, json_response({"message": "busy"}, status=503))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"c1", "r1"}) == set()
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_replies_whose_listing_failed_keep_their_links(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        replies = f"{API}/content/c1/child/comment"
+        atlassian_api.on("GET", f"{API}/content/p1/child/comment", {"results": [comment("c1")], "_links": {"base": BASE}})
+        atlassian_api.on("GET", replies, {"results": [comment("r1")], "_links": {"base": BASE}})
+        search.add("page", 0, listing([content("p1")]))
+        await connector.run_sync()
+        assert {"c1", "r1"} <= set(db.records)
+        atlassian_api.on("GET", replies, json_response({"message": "busy"}, status=503))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"c1", "r1"}) == set()
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_comment_without_an_author_keeps_the_run_complete(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        authorless = {**comment("cx"), "version": {"number": 1, "when": "2024-05-02T10:00:00.000Z"}}
+        atlassian_api.on("GET", f"{API}/content/p1/child/comment", {"results": [comment("c1"), authorless], "_links": {"base": BASE}})
+        search.add("page", 0, listing([content("p1")]))
+        await connector.run_sync()
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert "cx" not in db.records
+        assert connector.full_sync_coverage().complete is True, "a comment skipped for its shape is skipped every run"
+        assert self._among(unlinked, {"p1", "c1", "old"}) == {"old"}
+
+    @staticmethod
+    def _space_with_homepage(atlassian_api) -> None:
+        def spaces(request: httpx.Request) -> httpx.Response:
+            if AtlassianApiStub.query(request).get("expand") == "homepage":
+                return json_response({"results": [{**space("ENG", 10), "homepage": {"id": 500, "title": "Home"}}]})
+            return json_response({"results": [space("ENG", 10)], "_links": {"base": BASE}})
+
+        atlassian_api.on("GET", f"{API}/space", spaces)
+
+    @pytest.mark.parametrize("failure", ["error-status", "unparsable"])
+    async def test_a_stored_homepage_whose_backfill_failed_keeps_its_links(
+        self, atlassian_api, db, store, search, failure
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        self._space_with_homepage(atlassian_api)
+        atlassian_api.on("GET", f"{API}/content/500", content("500"))
+        search.add("page", 0, listing([content("p1")]))
+        search.existing["page"] = [content("p1"), content("500")]
+        await connector.run_sync()
+        assert "500" in db.records
+        atlassian_api.on("GET", f"{API}/content/500", unparsable_backfill if failure == "unparsable" else json_response({"message": "busy"}, status=503))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"500", "p1"}) == set()
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_stored_homepage_whose_lookup_fails_after_a_failed_backfill_keeps_its_links(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        self._space_with_homepage(atlassian_api)
+        atlassian_api.on("GET", f"{API}/content/500", content("500"))
+        search.add("page", 0, listing([content("p1")]))
+        search.existing["page"] = [content("p1"), content("500")]
+        await connector.run_sync()
+        assert "500" in db.records
+        atlassian_api.on("GET", f"{API}/content/500", json_response({"message": "busy"}, status=503))
+        read_stored = db.get_record_by_external_id
+
+        async def unavailable_for_homepage(
+            connector_id: str, external_record_id: str, *, raise_on_error: bool = False
+        ) -> Record | None:
+            # As the real stores: a failed read raises only when asked to, and otherwise reads as never stored.
+            if external_record_id == "500":
+                if raise_on_error:
+                    raise RuntimeError("database unavailable")
+                return None
+            return await read_stored(connector_id, external_record_id, raise_on_error=raise_on_error)
+
+        db.get_record_by_external_id = unavailable_for_homepage
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"500"}) == set()
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_an_archived_walk_ends_on_a_cycle_and_notes_each_record_once(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        atlassian_api.on("GET", f"{API}/content/p1/child/comment", {"results": [comment("c1")], "_links": {"base": BASE}})
+        search.add("page", 0, listing([content("p1"), content("p2")]))
+        await connector.run_sync()
+        search.add("page", 0, listing([content("p2")]))
+        search.existing["page"] = [content("p2")]
+        search.archived = [content("p1")]
+        read_children = db.get_records_by_parent
+        p1 = db.records["p1"]
+        loop_back = p1.model_copy(update={"id": "loop-back", "record_type": RecordType.COMMENT})
+
+        async def cyclic(connector_id: str, parent_external_record_id: str, *args: object, **kwargs: object) -> list[Record]:
+            children = await read_children(connector_id, parent_external_record_id, *args, **kwargs)
+            return [*children, loop_back] if parent_external_record_id == "c1" else children
+
+        db.get_records_by_parent = cyclic
+
+        await asyncio.wait_for(self._full_sync(connector, db, store), timeout=10)
+
+        assert sorted(db.kept_records) == sorted([p1.id, db.records["c1"].id, "loop-back"])
+
+    async def test_a_homepage_never_stored_and_never_readable_keeps_the_run_complete(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        self._space_with_homepage(atlassian_api)
+        atlassian_api.on("GET", f"{API}/content/500", json_response({"message": "forbidden"}, status=403))
+        search.add("page", 0, listing([content("p1")]))
+        search.existing["page"] = [content("p1"), content("500")]
+        await connector.run_sync()
+        assert "500" not in db.records
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert connector.full_sync_coverage().complete is True, "nothing stored was left unwritten"
+        assert self._among(unlinked, {"p1", "old"}) == {"old"}
+
+    async def test_a_space_listing_that_comes_back_empty_unlinks_no_space(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        search.add("page", 0, listing([content("p1")]))
+        await connector.run_sync()
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        atlassian_api.on("GET", f"{API}/space", {"results": [], "_links": {"base": BASE}})
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"10", "p1", "old"}) == set(), "an empty listing is the account failing"
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_database_listing_that_cannot_be_read_keeps_the_space_linked(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        search.add("page", 0, listing([content("p1"), content("p2")]))
+        await connector.run_sync()
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        search.existing["page"] = json_response({"message": "busy"}, status=503)
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"p1", "p2", "10", "old"}) == set()
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_new_page_that_fails_to_sync_by_id_keeps_the_run_complete(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        search.add("page", 0, listing([content("p1")]))
+        await connector.run_sync()
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        search.existing["page"] = [content("p1"), content("p9")]
+
+        def by_id(request: httpx.Request) -> httpx.Response:
+            if "id in (p9)" in AtlassianApiStub.query(request)["cql"]:
+                return json_response(listing([content("p9")]))
+            return search(request)
+
+        atlassian_api.on("GET", f"{API}/content/search", by_id)
+        db.fail_lookup_for = {"p9"}
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert connector.full_sync_coverage().complete is True, "p9 was never stored, so nothing is left unwritten"
+        assert self._among(unlinked, {"p1", "old"}) == {"old"}
+
+    @pytest.mark.parametrize("failure", ["no-title", "save-raises"])
+    async def test_a_never_stored_page_that_always_fails_keeps_full_syncs_complete(
+        self, atlassian_api, db, store, search, failure
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        search.add("page", 0, listing([content("p2")]))
+        await connector.run_sync()
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        if failure == "no-title":
+            search.add("page", 0, listing([{**content("p3"), "title": ""}, content("p2")]))
+        else:
+            search.add("page", 0, listing([content("p9"), content("p2")]))
+            db.fail_lookup_for = {"p9"}
+
+        for _ in range(3):
+            unlinked = await self._full_sync(connector, db, store)
+            assert connector.full_sync_coverage().complete is True, "a page never stored leaves nothing unwritten"
+        assert self._among(unlinked, {"p2", "old"}) == {"old"}
+
+    async def test_each_full_sync_reports_its_own_coverage(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        search.add("page", 0, listing([content("p1")]))
+        await connector.run_sync()
+        search.existing["page"] = json_response({"message": "busy"}, status=503)
+
+        await self._full_sync(connector, db, store)
+        assert connector.full_sync_coverage().complete is False
+
+        del search.existing["page"]
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert connector.full_sync_coverage().complete is True
+        assert self._among(unlinked, {"p1", "eng", "old"}) == {"old"}
+
+    async def test_an_archived_page_the_filters_now_leave_out_is_removed_not_kept(
+        self, atlassian_api, db, store, search, monkeypatch
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        search.add("page", 0, listing([content("p1", attachments=[attachment("a1")]), content("p2")]))
+        await connector.run_sync()
+        p1 = db.records["p1"].id
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        search.add("page", 0, listing([content("p2")]))
+        search.existing["page"] = [content("p2")]
+        search.archived = [content("p1")]
+        filtered_out = connector._listed_item_filtered_out
+        monkeypatch.setattr(
+            connector, "_listed_item_filtered_out", lambda item_id, *args: item_id == "p1" or filtered_out(item_id, *args)
+        )
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert "p1" not in db.records
+        assert p1 not in db.kept_records, "a page being removed is not also kept"
+        assert connector.full_sync_coverage().complete is True
+        assert self._among(unlinked, {"p2", "old"}) == {"old"}
+
+    async def test_a_group_listed_with_an_id_is_kept_by_that_id(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        groups = f"{API}/group"
+        atlassian_api.on("GET", f"{API}/user/list", {"results": [ANA]})
+        atlassian_api.on("GET", groups, {"results": [
+            {"type": "group", "name": "eng", "id": "gid-eng"}, {"type": "group", "name": "old", "id": "gid-old"},
+        ]})
+        for name in ("eng", "old"):
+            atlassian_api.on("GET", f"{API}/group/{name}/member", {"results": [ANA]})
+        await connector.run_sync()
+        assert {"gid-eng", "gid-old"} <= {g.source_user_group_id for g, _ in db.user_groups}
+        atlassian_api.on("GET", groups, {"results": [{"type": "group", "name": "eng", "id": "gid-eng"}]})
+        atlassian_api.on("GET", f"{API}/group/eng/member", json_response({"message": "busy"}, status=503))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert self._among(unlinked, {"gid-eng", "gid-old"}) == {"gid-old"}
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_stored_records_that_cannot_be_read_unlink_nothing(
+        self, atlassian_api, db, store, search, monkeypatch
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        search.add("page", 0, listing([content("p1"), content("p2")]))
+        await connector.run_sync()
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+        monkeypatch.setattr(connector, "_stored_content", AsyncMock(side_effect=ConnectionError("database unavailable")))
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert connector.full_sync_coverage().complete is False
+        assert self._among(unlinked, {"p1", "p2", "10", "old"}) == set()
+
+    @pytest.mark.parametrize("failure", ["error-status", "raises"])
+    async def test_a_stored_homepage_whose_space_cannot_be_read_keeps_its_links(
+        self, atlassian_api, db, store, search, failure
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        self._space_with_homepage(atlassian_api)
+        atlassian_api.on("GET", f"{API}/content/500", content("500"))
+        search.add("page", 0, listing([content("p1")]))
+        search.existing["page"] = [content("p1"), content("500")]
+        await connector.run_sync()
+        assert "500" in db.records
+
+        def homepage_unreadable(request: httpx.Request) -> httpx.Response:
+            if AtlassianApiStub.query(request).get("expand") != "homepage":
+                return json_response({"results": [space("ENG", 10)], "_links": {"base": BASE}})
+            if failure == "raises":
+                raise httpx.ConnectError("connection reset", request=request)
+            return json_response({"message": "busy"}, status=503)
+
+        atlassian_api.on("GET", f"{API}/space", homepage_unreadable)
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert connector.full_sync_coverage().complete is False
+        assert self._among(unlinked, {"500", "p1"}) == set()
+
+    async def test_a_stored_homepage_whose_restrictions_could_not_be_read_keeps_its_links(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        self._space_with_homepage(atlassian_api)
+        atlassian_api.on("GET", f"{API}/content/500", content("500"))
+        search.add("page", 0, listing([content("p1")]))
+        search.existing["page"] = [content("p1"), content("500")]
+        await connector.run_sync()
+        assert "500" in db.records
+        atlassian_api.on(
+            "GET", f"{API}/content/500/restriction/relevantViewRestrictions", json_response({"message": "busy"}, status=503)
+        )
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert connector.full_sync_coverage().complete is False
+        assert self._among(unlinked, {"500", "p1"}) == set()
+
+    async def test_a_homepage_never_stored_whose_restrictions_cannot_be_read_keeps_the_run_complete(
+        self, atlassian_api, db, store, search
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        self._space_with_homepage(atlassian_api)
+        atlassian_api.on("GET", f"{API}/content/500", content("500"))
+        atlassian_api.on(
+            "GET", f"{API}/content/500/restriction/relevantViewRestrictions", json_response({"message": "busy"}, status=503)
+        )
+        search.add("page", 0, listing([content("p1")]))
+        search.existing["page"] = [content("p1"), content("500")]
+        await connector.run_sync()
+        assert "500" not in db.records
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert connector.full_sync_coverage().complete is True, "nothing stored was left unwritten"
+        assert self._among(unlinked, {"p1", "old"}) == {"old"}
+
+    @pytest.mark.parametrize("failure", [
+        "page-file-fails", "comment-fails", "comment-file-lookup-fails", "reply-fails",
+        "comments-raise", "replies-raise", "comments-bad-cursor", "replies-bad-cursor",
+    ])
+    async def test_a_file_comment_or_reply_left_unread_unlinks_nothing(
+        self, atlassian_api, db, store, search, failure
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA], "old": [ANA]})
+        comments, replies = f"{API}/content/p1/child/comment", f"{API}/content/c1/child/comment"
+        atlassian_api.on("GET", comments, {"results": [comment("c1")], "_links": {"base": BASE}})
+        atlassian_api.on("GET", replies, {"results": [comment("r1")], "_links": {"base": BASE}})
+        atlassian_api.on("GET", f"{API}/content/c1/child/attachment", {"results": [attachment("ca1")], "_links": {"base": BASE}})
+        search.add("page", 0, listing([content("p1", attachments=[attachment("a1")])]))
+        await connector.run_sync()
+        assert {"p1", "a1", "c1", "r1", "ca1"} <= set(db.records)
+        with_directory(atlassian_api, [ANA], {"eng": [ANA]})
+
+        def unreachable(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection reset", request=request)
+
+        listings = {"comments": (comments, "c1"), "replies": (replies, "r1")}
+        lookups = {"page-file-fails": "a1", "comment-fails": "c1", "comment-file-lookup-fails": "ca1", "reply-fails": "r1"}
+        listing_of, _, how = failure.partition("-")
+        if failure in lookups:
+            db.fail_lookup_for = {lookups[failure]}
+        elif how == "raise":
+            atlassian_api.on("GET", listings[listing_of][0], unreachable)
+        else:
+            path, cid = listings[listing_of]
+            atlassian_api.on("GET", path, {"results": [comment(cid)], "_links": {"base": BASE, "next": f"{path}?cursor=abc"}})
+
+        unlinked = await self._full_sync(connector, db, store)
+
+        assert connector.full_sync_coverage().complete is False
+        assert self._among(unlinked, {"p1", "a1", "c1", "r1", "ca1", "old"}) == set()

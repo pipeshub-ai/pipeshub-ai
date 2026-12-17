@@ -14,11 +14,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.agent_loop_lib.agent import Agent
-from app.agent_loop_lib.agent.loops import ReActLoop
+from app.agent_loop_lib.agent.loops import LoopStrategy, ReActLoop, ReflexionLoop
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.core.context import CancellationToken
 from app.agent_loop_lib.core.messages import (
     AssistantMessage,
+    SystemMessage,
     ToolCall,
     ToolMessage,
     UserMessage,
@@ -30,6 +31,7 @@ from app.agent_loop_lib.tools.base import ParameterType, Tool, ToolOutput, ToolP
 from app.agent_loop_lib.tools.builtin.planning.task_complete import TaskCompleteTool
 from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.agent_loop_lib.transport.registry import TransportRegistry
+from harness_core.models.output_bound import shortened
 from tests.unit.agents.adapter.support.scripted_transport import (
     ScriptedStep,
     ScriptedTransport,
@@ -81,6 +83,7 @@ def _build(
     max_turns: int,
     cancellation_token: CancellationToken | None = None,
     extra_tools: tuple[Tool, ...] = (),
+    loop: LoopStrategy | None = None,
 ) -> Agent:
     registry = ToolRegistry()
     for registered in (tool, *extra_tools):
@@ -91,7 +94,7 @@ def _build(
         name="agent-under-test",
         system_prompt="You are a helpful assistant.",
         model=ModelSpec(provider="scripted", model="scripted-model"),
-        loop=ReActLoop(),
+        loop=loop or ReActLoop(),
         max_turns=max_turns,
     )
     runtime = AgentRuntime(
@@ -150,12 +153,77 @@ class TestFinalAnswerTurn:
 
         assert len(transport.calls) == 4
         final_call = transport.calls[-1]
-        instruction = final_call["messages"][-1]
-        assert isinstance(instruction, UserMessage)
-        assert "maximum number of steps" in instruction.content
-        assert "Do not call any more tools" in instruction.content
+        carrier = final_call["messages"][-1]
+        assert isinstance(carrier, ToolMessage)
+        assert carrier.tool_call_id == "last"
+        assert carrier.step_footer.startswith("\n\n[loop: step 3/3")
+        assert "maximum number of steps" in carrier.step_footer
+        assert "Do not call any more tools" in carrier.step_footer
+        # A cut-short run still hands over the deliverable it was asked for, not a refusal.
+        assert "still produce your best version of it" in carrier.step_footer
+        # Labelled unfinished only where it is, not wholesale (a finished, checked deliverable is not "partial").
+        assert "if any of it is unfinished or unchecked, say which part" in carrier.step_footer
         # Still sent: providers reject tool history without tool definitions.
         assert [schema.name for schema in final_call["tools"]] == ["run_query"]
+        assert final_call["tool_choice"] == "none"
+        assert [call["tool_choice"] for call in transport.calls[:-1]] == [None, None, None]
+
+    async def test_a_streamed_final_turn_also_asks_for_no_tool_calls(self) -> None:
+        transport = ScriptedTransport(script=[
+            *_tool_turns(2),
+            ScriptedStep(message=AssistantMessage(content=_ANSWER), text_chunks=[_ANSWER]),
+        ])
+        agent = _build(transport, _CountingTool(), max_turns=2)
+
+        _ = [event async for event in agent.stream(_GOAL)]
+
+        assert [call["tool_choice"] for call in transport.calls] == [None, None, "none"]
+
+    async def test_the_instruction_never_poses_as_the_user_after_tool_output(self) -> None:
+        # Azure OpenAI's content filter rejects an imperative user message
+        # right after tool results, which turned this turn into a 400.
+        transport = ScriptedTransport(script=[
+            *_tool_turns(3),
+            ScriptedStep(message=AssistantMessage(content=_ANSWER)),
+        ])
+        agent = _build(transport, _CountingTool(), max_turns=3)
+
+        await agent.run(_GOAL)
+
+        final_messages = transport.calls[-1]["messages"]
+        assert not any(isinstance(m, UserMessage) and m.injected for m in final_messages)
+        stored = await agent.context.messages()
+        assert not any(isinstance(m, UserMessage) and m.injected for m in stored)
+        stored_result = next(m for m in stored if isinstance(m, ToolMessage) and m.tool_call_id == "last")
+        assert "maximum number of steps" not in stored_result.step_footer
+
+    async def test_without_a_tool_result_last_the_instruction_goes_in_the_system_prompt(self) -> None:
+        """No tool result to hang the footer on, so the note must not be sent
+        as the user either: `add_loop_note`'s own docstring says an
+        instruction posing as the user after tool output reads as a prompt
+        attack, and a `SystemMessage` among the messages is refused outright
+        by Anthropic's Messages API. The system prompt is the one channel
+        every transport accepts."""
+        async def always_critique(_turn: object) -> str:
+            return "Self-critique: try a narrower query."
+
+        transport = ScriptedTransport(script=[
+            *_tool_turns(2),
+            ScriptedStep(message=AssistantMessage(content=_ANSWER)),
+        ])
+        agent = _build(transport, _CountingTool(), max_turns=2, loop=ReflexionLoop(always_critique))
+
+        result = await agent.run(_GOAL)
+
+        assert result.output == _ANSWER
+        final_call = transport.calls[-1]
+        assert "maximum number of steps" in final_call["system"]
+        # Not smuggled back in as a message on any channel.
+        for message in final_call["messages"]:
+            assert "maximum number of steps" not in str(getattr(message, "content", ""))
+            assert not isinstance(message, SystemMessage)
+        stored = await agent.context.messages()
+        assert not any("maximum number of steps" in str(getattr(m, "content", "")) for m in stored)
 
     async def test_tool_calls_in_the_final_turn_are_not_executed(self) -> None:
         transport = ScriptedTransport(script=[*_tool_turns(3), _tool_turn(call_id="ignored")])
@@ -171,10 +239,13 @@ class TestFinalAnswerTurn:
         # The saved history must stay valid to send to a provider again.
         assert await _unanswered_tool_calls(agent) == []
 
-    async def test_text_written_beside_a_dropped_call_is_the_answer(self) -> None:
-        reply = "The members are Trent Smith, Tyler Hewitt and Annabella Warren. Let me double-check."
+    async def test_text_before_a_dropped_call_is_not_the_answer(self) -> None:
+        # A model that ignores "no more tools" says what it will look up next
+        # and calls a tool; that sentence is not an answer to the question.
+        reply = "I'll check the late-July call record for the exact search-route tuning settings."
         transport = ScriptedTransport(script=[
-            *_tool_turns(2),
+            _tool_turn(call_id="a"),
+            _tool_turn(call_id="b"),
             ScriptedStep(message=AssistantMessage(content=reply, tool_calls=[
                 ToolCall(id="ignored", name="run_query", arguments={"sql": "SELECT 2"}),
             ]), text_chunks=[reply]),
@@ -182,13 +253,14 @@ class TestFinalAnswerTurn:
         tool = _CountingTool()
         agent = _build(transport, tool, max_turns=2)
 
-        events = [event async for event in agent.stream(_GOAL)]
+        _ = [event async for event in agent.stream(_GOAL)]
 
+        result = agent.last_stream_result
         assert tool.executions == 2
-        # It was already streamed, so it must not be swapped for older narration.
-        assert agent.last_stream_result.output == reply
-        streamed = "".join(e.payload.get("delta", "") for e in events if e.event_type == EventType.TEXT_MESSAGE_CONTENT)
-        assert streamed.endswith(reply)
+        assert result.output != reply
+        # The same tail as an empty final reply: what it gathered, flagged as cut short (BUDGETEND).
+        assert result.success is True and result.truncated_by == "turns"
+        assert "step limit" in result.output
         assert await _unanswered_tool_calls(agent) == []
 
     async def test_a_run_ending_call_in_the_final_turn_still_ends_the_run(self) -> None:
@@ -227,8 +299,8 @@ class TestFinalAnswerTurn:
 
         result = await _build(transport, _CountingTool(), max_turns=2).run(_GOAL)
 
-        assert result.success is False
-        assert "Exceeded max_turns=2" in result.error
+        assert result.success is True and result.truncated_by == "turns"
+        assert "step limit" in result.output
 
     async def test_no_final_turn_when_the_last_turn_did_not_call_tools(self) -> None:
         partial = "Here is the first part of a long answer that was cut off at the output limit"
@@ -240,7 +312,8 @@ class TestFinalAnswerTurn:
         result = await _build(transport, _CountingTool(), max_turns=2).run(_GOAL)
 
         assert len(transport.calls) == 2
-        assert result.output == partial
+        # P4.17 UX-6: a reply still cut when the turns ran out says so.
+        assert result.output == shortened(partial)
 
     async def test_cancellation_before_the_final_turn_ends_the_run_as_cancelled(self) -> None:
         token = CancellationToken()
@@ -283,10 +356,43 @@ class TestDeadlineWarningInARun:
 
         warned = [
             call for call in transport.calls
-            if "turns remaining" in str(getattr(call["messages"][-1], "content", ""))
+            if "last tool round" in getattr(call["messages"][-1], "step_footer", "")
         ]
         assert len(warned) == 1
-        warning = warned[0]["messages"][-1].content
         assert warned[0] is transport.calls[2]
+        assert isinstance(warned[0]["messages"][-1], ToolMessage)
+        warning = warned[0]["messages"][-1].step_footer
         assert "task_complete" not in warning
-        assert "Reply with your final answer" in warning
+        assert "reply with your final answer as plain text" in warning
+
+
+class TestBudgetStop:
+    """BUDGETEND: the legacy loop's PRE_TURN budget guard ends the run on one answer-only turn, never a failure."""
+
+    async def test_a_turn_the_budget_refuses_answers_from_what_was_gathered(self) -> None:
+        from app.agent_loop_lib.modules.providers.budget.tracker import BudgetTracker
+        from harness_core.kernel.core.responses import TokenUsage
+
+        spent = _tool_turn(call_id="a")
+        transport = ScriptedTransport(script=[
+            ScriptedStep(message=spent.message, usage=TokenUsage(input_tokens=500, output_tokens=10)),
+            ScriptedStep(message=AssistantMessage(content=_ANSWER), text_chunks=[_ANSWER]),
+        ])
+        tool = _CountingTool()
+        registry = ToolRegistry()
+        registry.register_tool(tool)
+        transports = TransportRegistry()
+        transports.register("scripted", lambda: transport)
+        spec = AgentSpec(
+            name="agent-under-test", system_prompt="You are a helpful assistant.",
+            model=ModelSpec(provider="scripted", model="scripted-model"), loop=ReActLoop(), max_turns=8,
+        )
+        runtime = AgentRuntime(
+            transport_registry=transports, tool_registry=registry, budget=BudgetTracker(max_input_tokens=100),
+        )
+        result = await Agent(spec, runtime).run(_GOAL)
+        assert result.success is True and result.truncated_by == "budget"
+        assert result.output == _ANSWER
+        assert tool.executions == 1
+        assert transport.calls[-1]["tool_choice"] == "none"
+        assert "spending limit" in transport.calls[-1]["messages"][-1].step_footer

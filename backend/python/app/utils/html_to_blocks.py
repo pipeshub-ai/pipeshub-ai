@@ -6,7 +6,15 @@ from typing import Literal
 from urllib.parse import urljoin
 
 import trafilatura
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import (
+    BeautifulSoup,
+    Comment,
+    Declaration,
+    Doctype,
+    NavigableString,
+    ProcessingInstruction,
+    Tag,
+)
 
 # ---------------------------------------------------------------------------
 # Data models
@@ -41,8 +49,10 @@ SPLIT_TAGS = {             # HTML tags that should always start a new block
 SKIP_TAGS = {              # tags whose subtree we ignore completely
     "script", "style", "noscript", "nav", "footer",
     "header", "aside", "form", "svg",
-    "meta", "head",
+    "meta", "head", "template",
 }
+# Classes that hide text from sight but not from screen readers ("Skip to main content").
+SCREEN_READER_ONLY_CLASSES = frozenset({"sr-only", "visually-hidden", "screen-reader-text"})
 BLOCK_LEVEL_TAGS = {       # block-level tags that need separator but not a new block
     "div", "section", "article", "main", "details", "summary",
     "dl", "dt", "dd", "figure", "address",
@@ -94,6 +104,9 @@ def _strip_boilerplate(soup: BeautifulSoup) -> None:
         el.decompose()
     for el in list(soup.find_all(attrs={"aria-hidden": "true"})):
         el.decompose()
+    for el in list(soup.find_all(class_=True)):
+        if not el.decomposed and SCREEN_READER_ONLY_CLASSES.intersection(el.get("class", [])):
+            el.decompose()
 
     for el in list(soup.find_all(True)):
         if el.decomposed:
@@ -140,6 +153,9 @@ def _walk(node: Tag, base_url: str, blocks: list[Block], buffer: list[str]) -> N
     for child in node.children:
         # ── Plain text node ──────────────────────────────────────────────
         if isinstance(child, NavigableString):
+            # Markup notes, not page text, such as React's `<!--$-->` Suspense markers.
+            if isinstance(child, (Comment, Declaration, Doctype, ProcessingInstruction)):
+                continue
             text = str(child)
             if text.strip():      # skip pure-whitespace text nodes
                 buffer.append(text)
@@ -156,14 +172,7 @@ def _walk(node: Tag, base_url: str, blocks: list[Block], buffer: list[str]) -> N
             # Flush pending text first
             _flush_buffer(buffer, blocks)
 
-            # Prefer srcset's first candidate, fall back to src
-            src = (child.get("src") or "").strip()
-            srcset = child.get("srcset", "")
-            if srcset:
-                first_candidate = srcset.split(",")[0].split()[0]
-                src = first_candidate or src
-
-            url = _resolve_url(src, base_url)
+            url = _resolve_url(_img_source(child), base_url)
             if url:
                 alt = _clean(child.get("alt", ""))
                 blocks.append(ImageBlock(url=url, alt=alt))
@@ -179,6 +188,9 @@ def _walk(node: Tag, base_url: str, blocks: list[Block], buffer: list[str]) -> N
             _flush_buffer(buffer, blocks)
             for br in child.find_all("br"):
                 br.replace_with("\n")
+            # A browser's text match stops at an image, so the text on each side is a separate run.
+            for img in child.find_all("img"):
+                img.insert_before("\n")
             inner = child.get_text("")
             if inner:
                 for chunk in _split_long_text(inner):
@@ -198,11 +210,22 @@ def _walk(node: Tag, base_url: str, blocks: list[Block], buffer: list[str]) -> N
         _walk(child, base_url, blocks, buffer)
 
 
+def _img_source(img: Tag) -> str:
+    """The address an ``<img>`` shows: its ``srcset``'s first candidate, else its ``src``.
+    One rule for images on their own and images inside a block, which used to read only
+    ``src`` and so lost an image given by ``srcset`` alone."""
+    src = (img.get("src") or "").strip()
+    # A candidate's URL runs to the first whitespace and may itself hold commas
+    # ("/resize/w_800,h_600/chart.png 2x"); only commas ending it separate candidates.
+    tokens = (img.get("srcset") or "").split()
+    first = tokens[0].rstrip(",") if tokens else ""
+    return first or src
+
+
 def _walk_images_only(node: Tag, base_url: str, blocks: list[Block]) -> None:
     """Collect images nested inside an already-processed block element."""
     for img in node.find_all("img"):
-        src = (img.get("src") or "").strip()
-        url = _resolve_url(src, base_url)
+        url = _resolve_url(_img_source(img), base_url)
         if url:
             alt = _clean(img.get("alt", ""))
             blocks.append(ImageBlock(url=url, alt=alt))

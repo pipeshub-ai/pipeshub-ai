@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { act, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 
 const api = vi.hoisted(() => ({
@@ -22,9 +22,16 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: routerPush, replace: vi.fn() }),
 }));
 
+// The reveal hook reaches '@/lib/api', which loads '@/config' while the mock below is still being built.
+vi.mock('@/lib/hooks/use-secret-reveal-available', () => ({
+  REVEAL_PARAMS: { reveal: 'true' },
+  useSecretRevealAvailable: () => false,
+  useRevealScope: () => () => () => true,
+}));
+
 vi.mock('@/config', async () => {
   const { OAuthAppSelector } = await import('../authenticate-tab/oauth-app-selector');
-  return { OAuthAppSelector, PermissionLockIcon: () => null };
+  return { OAuthAppSelector, PermissionLockIcon: () => null, ConnectorConfigureExtras: () => null };
 });
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/app/components/ui/ConnectorIcon', () => ({ ConnectorIcon: () => null }));
@@ -55,8 +62,8 @@ import {
 
 const SECRET = 'tok_live_do_not_log';
 
-const nextButton = () => screen.getByRole('button', { name: 'Next →' });
-const saveButton = () => screen.getByRole('button', { name: 'Save Configuration' });
+const nextButton = () => screen.getByRole('button', { name: /^(Next|Create connector)$/ });
+const saveButton = () => screen.getByRole('button', { name: 'Save configuration' });
 
 function startCreate(connector = makeConnector()) {
   useConnectorsStore.getState().openPanel(connector, undefined, 'team');
@@ -73,7 +80,7 @@ async function startEdit(overrides: Parameters<typeof makeInstance>[0] = {}) {
 
 function fillCredentials(values: { name?: string; url?: string; email?: string; token?: string }) {
   if (values.name !== undefined) {
-    fireEvent.change(screen.getByPlaceholderText('e.g. Production Slack'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. Production Jira'), {
       target: { value: values.name },
     });
   }
@@ -118,10 +125,10 @@ describe('ConnectorPanel: opening', () => {
     startCreate();
 
     expect(await screen.findByRole('status')).toHaveProperty('textContent', 'Loading configuration…');
-    expect(screen.getAllByText('Jira Configuration').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Set up Jira').length).toBeGreaterThan(0);
 
     resolveSchema({ success: true, schema: makeSchema() });
-    expect(await screen.findByText('API Token Credentials')).toBeTruthy();
+    expect(await screen.findByText('API Token credentials')).toBeTruthy();
     expect(screen.queryByRole('status')).toBeNull();
     expect(api.getConnectorSchema).toHaveBeenCalledWith('Jira');
   });
@@ -136,43 +143,47 @@ describe('ConnectorPanel: opening', () => {
 
   it('keeps Configure locked while a new instance has no credentials yet', async () => {
     startCreate();
-    await screen.findByText('API Token Credentials');
+    await screen.findByText('API Token credentials');
 
-    const configureTab = screen.getByRole('tab', { name: /Configure Records/ });
+    const configureTab = screen.getByRole('tab', { name: /Configure records/ });
     expect(configureTab.hasAttribute('disabled')).toBe(true);
   });
 
   it('closes when the user cancels', async () => {
     startCreate();
-    await screen.findByText('API Token Credentials');
+    await screen.findByText('API Token credentials');
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(useConnectorsStore.getState().isPanelOpen).toBe(false);
-    expect(screen.queryAllByText('Jira Configuration')).toEqual([]);
+    expect(screen.queryAllByText('Set up Jira')).toEqual([]);
   });
 });
 
 describe('ConnectorPanel: validating credentials', () => {
   it("suggests the connector's name as the instance name", async () => {
     startCreate();
-    await screen.findByText('API Token Credentials');
-    expect((screen.getByPlaceholderText('e.g. Production Slack') as HTMLInputElement).value).toBe('Jira');
+    await screen.findByText('API Token credentials');
+    expect((screen.getByPlaceholderText('e.g. Production Jira') as HTMLInputElement).value).toBe('Jira');
   });
 
-  it('asks for an instance name before anything else', async () => {
+  it('keeps Next disabled without an instance name, and says why under the field once it is left', async () => {
     startCreate();
-    await screen.findByText('API Token Credentials');
+    await screen.findByText('API Token credentials');
     fillCredentials({ name: '   ' });
 
-    fireEvent.click(nextButton());
+    expect((nextButton() as HTMLButtonElement).disabled).toBe(true);
+    const nameInput = screen.getByPlaceholderText('e.g. Production Jira');
+    fireEvent.blur(nameInput);
 
     expect(await screen.findByText('Enter an instance name.')).toBeTruthy();
+    expect(nameInput.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.click(nextButton());
     expect(api.createConnectorInstance).not.toHaveBeenCalled();
   });
 
   it('names every missing required credential', async () => {
     startCreate();
-    await screen.findByText('API Token Credentials');
+    await screen.findByText('API Token credentials');
     fillCredentials({ name: 'Jira Eng' });
 
     fireEvent.click(nextButton());
@@ -185,7 +196,7 @@ describe('ConnectorPanel: validating credentials', () => {
 
   it('rejects a site address that is not a web URL', async () => {
     startCreate();
-    await screen.findByText('API Token Credentials');
+    await screen.findByText('API Token credentials');
     fillCredentials({ name: 'Jira Eng', url: 'ftp://files.acme.com', email: 'a@b.co', token: SECRET });
 
     fireEvent.click(nextButton());
@@ -196,7 +207,7 @@ describe('ConnectorPanel: validating credentials', () => {
 
   it('treats whitespace as an empty credential', async () => {
     startCreate();
-    await screen.findByText('API Token Credentials');
+    await screen.findByText('API Token credentials');
     fillCredentials({ name: 'Jira Eng', url: 'acme.atlassian.net', email: 'a@b.co', token: '   ' });
 
     fireEvent.click(nextButton());
@@ -209,7 +220,7 @@ describe('ConnectorPanel: creating an instance', () => {
   it('sends trimmed credentials, confirms, and moves on to Configure', async () => {
     api.getConnectorConfig.mockResolvedValue(makeConfig({ name: 'Jira Eng' }));
     startCreate();
-    await screen.findByText('API Token Credentials');
+    await screen.findByText('API Token credentials');
     fillCredentials({
       name: '  Jira Eng ',
       url: 'acme.atlassian.net',
@@ -242,7 +253,7 @@ describe('ConnectorPanel: creating an instance', () => {
     );
     expect(api.getConnectorConfig).toHaveBeenCalledWith('new-1');
     await waitFor(() => expect(useConnectorsStore.getState().panelActiveTab).toBe('configure'));
-    expect(screen.getByRole('tab', { name: /Configure Records/ }).getAttribute('aria-selected')).toBe(
+    expect(screen.getByRole('tab', { name: /Configure records/ }).getAttribute('aria-selected')).toBe(
       'true'
     );
   });
@@ -252,7 +263,7 @@ describe('ConnectorPanel: creating an instance', () => {
       vi.spyOn(console, m).mockImplementation(() => {})
     );
     startCreate();
-    await screen.findByText('API Token Credentials');
+    await screen.findByText('API Token credentials');
     fillCredentials({ name: 'Jira Eng', url: 'acme.atlassian.net', email: 'a@b.co', token: SECRET });
 
     fireEvent.click(nextButton());
@@ -276,7 +287,7 @@ describe('ConnectorPanel: creating an instance', () => {
       statusCode: 409,
     });
     startCreate();
-    await screen.findByText('API Token Credentials');
+    await screen.findByText('API Token credentials');
     fillCredentials({ name: 'Jira Eng', url: 'acme.atlassian.net', email: 'a@b.co', token: SECRET });
 
     fireEvent.click(nextButton());
@@ -299,7 +310,7 @@ describe('ConnectorPanel: creating an instance', () => {
     api.getConnectorSchema.mockResolvedValue({ success: true, schema: makeSchema({ OAUTH: oauthFields }) });
     api.getConnectorConfig.mockResolvedValue(makeConfig({ authType: 'OAUTH', isAuthenticated: false }));
     startCreate();
-    await screen.findByText('OAuth 2.0 Credentials');
+    await screen.findByText('OAuth 2.0 credentials');
     await waitFor(() => expect(screen.queryByText('Loading OAuth configurations…')).toBeNull());
     fillCredentials({ name: 'Jira Eng' });
     fireEvent.change(inputByLabel('Client ID'), { target: { value: 'cid' } });
@@ -312,7 +323,7 @@ describe('ConnectorPanel: creating an instance', () => {
       authType: 'OAUTH',
       config: { auth: { clientId: 'cid', clientSecret: SECRET, oauthInstanceName: 'Jira' } },
     });
-    expect(await screen.findByRole('button', { name: 'Authenticate Jira to Proceed' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Authenticate Jira to proceed' })).toBeTruthy();
   });
 });
 
@@ -338,27 +349,60 @@ describe('ConnectorPanel: members and OAuth apps', () => {
     expect(api.createConnectorInstance).not.toHaveBeenCalled();
   });
 
-  it('tells a member to ask an admin when no OAuth app exists for a personal connector', async () => {
+  it('lets a member enter their own OAuth app on a personal connector', async () => {
     signInAs('member');
     api.getConnectorSchema.mockResolvedValue({ success: true, schema: oauthOnly() });
     useConnectorsStore.getState().openPanel(makeConnector({ scope: 'personal' }), undefined, 'personal');
     renderInTheme(<ConnectorPanel />);
-    await screen.findByText(/No OAuth apps are registered yet/);
+    await waitFor(() => expect(screen.queryByText('Loading OAuth configurations…')).toBeNull());
+    expect(screen.queryByText(/No OAuth apps are registered yet/)).toBeNull();
+    expect(screen.getByText('Only you can see and use this OAuth app. You can choose it again for your other connectors of this type.')).toBeTruthy();
     fillCredentials({ name: 'My Jira' });
+    fireEvent.change(inputByLabel('Client ID'), { target: { value: 'my-client' } });
 
     fireEvent.click(nextButton());
 
-    await waitFor(() => expect(toasts()).toHaveLength(1));
-    expect(toasts()[0]).toMatchObject({
-      variant: 'warning',
-      title: 'No OAuth apps are available for this connector',
-      description: 'Ask your workspace administrator to create an OAuth app for Jira first, then try again.',
+    await waitFor(() => expect(api.createConnectorInstance).toHaveBeenCalledTimes(1));
+    expect(api.createConnectorInstance.mock.calls[0][0]).toMatchObject({
+      scope: 'personal',
+      config: { auth: { clientId: 'my-client', oauthInstanceName: 'Jira' } },
     });
-    expect(api.createConnectorInstance).not.toHaveBeenCalled();
+    expect(toasts().filter((toast) => toast.variant === 'warning')).toEqual([]);
+  });
+
+  it("hides a member's own OAuth app on a team connector", async () => {
+    signInAs('member');
+    api.getConnectorSchema.mockResolvedValue({ success: true, schema: oauthOnly() });
+    api.listOAuthConfigs.mockResolvedValue({
+      oauthConfigs: [
+        { _id: 'org-1', oauthInstanceName: 'Acme Jira' },
+        { _id: 'own-1', oauthInstanceName: 'My Jira app', personal: true },
+      ],
+    });
+    useConnectorsStore.getState().openPanel(makeConnector({ scope: 'personal' }), undefined, 'personal');
+    const view = renderInTheme(<ConnectorPanel />);
+    await waitFor(() => expect(useConnectorsStore.getState().oauthAppsList).toHaveLength(2));
+    view.unmount();
+
+    useConnectorsStore.getState().reset();
+    startCreate();
+    await waitFor(() => expect(useConnectorsStore.getState().oauthAppsListPhase).toBe('ready'));
+    expect(useConnectorsStore.getState().oauthAppsList.map((app) => app._id)).toEqual(['org-1']);
   });
 });
 
 describe('ConnectorPanel: editing saved credentials', () => {
+  const savedJiraConfig = () =>
+    api.getConnectorConfig.mockResolvedValue(
+      makeConfig({
+        config: {
+          auth: { values: { baseUrl: 'https://acme.atlassian.net', email: 'a@b.co', apiToken: 'old' } },
+          sync: {},
+          filters: {},
+        },
+      })
+    );
+
   it('saves changed credentials for an existing instance and moves on to Configure', async () => {
     api.getConnectorConfig.mockResolvedValue(
       makeConfig({
@@ -401,6 +445,149 @@ describe('ConnectorPanel: editing saved credentials', () => {
     await waitFor(() => expect(api.saveAuthConfig).toHaveBeenCalled());
     await waitFor(() => expect(nextButton().hasAttribute('disabled')).toBe(false));
     expect(useConnectorsStore.getState().panelActiveTab).toBe('authenticate');
+  });
+  describe('on an enabled connector', () => {
+    const savedJira = () =>
+      api.getConnectorConfig.mockResolvedValue(
+        makeConfig({
+          config: {
+            auth: { values: { baseUrl: 'https://acme.atlassian.net', email: 'a@b.co', apiToken: 'old' } },
+            sync: {},
+            filters: {},
+          },
+        })
+      );
+
+    it('offers to disable it, then saves what was entered', async () => {
+      savedJira();
+      await startEdit({ isActive: true, isAuthenticated: false, isConfigured: false });
+      fillCredentials({ token: 'new-token' });
+
+      fireEvent.click(nextButton());
+
+      expect(
+        await screen.findByText(
+          '"Jira (Engineering)" is currently enabled. To save the new credentials, it will be automatically disabled first. Do you want to proceed?'
+        )
+      ).toBeTruthy();
+      expect(api.saveAuthConfig).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
+
+      await waitFor(() => expect(api.saveAuthConfig).toHaveBeenCalledTimes(1));
+      expect(api.toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false);
+      expect(api.toggleConnector.mock.invocationCallOrder[0]).toBeLessThan(
+        api.saveAuthConfig.mock.invocationCallOrder[0]
+      );
+      expect(api.saveAuthConfig).toHaveBeenCalledWith('conn-1', {
+        auth: expect.objectContaining({ apiToken: 'new-token' }),
+        baseUrl: window.location.origin,
+      });
+    });
+
+    it('keeps what was entered when the admin cancels', async () => {
+      savedJira();
+      await startEdit({ isActive: true, isAuthenticated: false, isConfigured: false });
+      fillCredentials({ token: 'new-token' });
+      fireEvent.click(nextButton());
+      await screen.findByText('Connector is currently enabled');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+      await waitFor(() => expect(screen.queryByText('Connector is currently enabled')).toBeNull());
+      expect(api.toggleConnector).not.toHaveBeenCalled();
+      expect(api.saveAuthConfig).not.toHaveBeenCalled();
+      expect((inputByLabel('API token') as HTMLInputElement).value).toBe('new-token');
+      expect(useConnectorsStore.getState().panelActiveTab).toBe('authenticate');
+    });
+
+    it('drops what was entered when the panel moves to another connector before confirming', async () => {
+      savedJira();
+      await startEdit({ isActive: true, isAuthenticated: false, isConfigured: false });
+      fillCredentials({ token: 'new-token' });
+      fireEvent.click(nextButton());
+      await screen.findByText('Connector is currently enabled');
+
+      act(() => {
+        const other = makeInstance({ _key: 'conn-2', name: 'Jira (Sales)', isActive: true });
+        useConnectorsStore.getState().closePanel();
+        useConnectorsStore.getState().openPanel(other, other._key, 'team');
+      });
+
+      await waitFor(() => expect(screen.queryByText('Connector is currently enabled')).toBeNull());
+      expect(api.toggleConnector).not.toHaveBeenCalled();
+      expect(api.saveAuthConfig).not.toHaveBeenCalled();
+    });
+  });
+
+  it('leaves the tab of a connector opened while the save ran', async () => {
+    savedJiraConfig();
+    let finishSave: (value: unknown) => void = () => {};
+    api.saveAuthConfig.mockReturnValue(new Promise((resolve) => (finishSave = resolve)));
+    await startEdit({ isAuthenticated: false, isConfigured: false });
+    fillCredentials({ token: 'new-token' });
+    fireEvent.click(nextButton());
+    await waitFor(() => expect(api.saveAuthConfig).toHaveBeenCalledWith('conn-1', expect.anything()));
+
+    act(() => {
+      const other = makeInstance({ _key: 'conn-2', name: 'Jira (Sales)', isAuthenticated: false, isConfigured: false });
+      useConnectorsStore.getState().closePanel();
+      useConnectorsStore.getState().openPanel(other, other._key, 'team');
+    });
+    expect(useConnectorsStore.getState().panelActiveTab).toBe('authenticate');
+    await act(async () => finishSave({}));
+
+    await waitFor(() => expect(useConnectorsStore.getState().isSavingAuth).toBe(false));
+    expect(useConnectorsStore.getState().panelConnectorId).toBe('conn-2');
+    expect(useConnectorsStore.getState().panelActiveTab).toBe('authenticate');
+  });
+
+  it('leaves a panel reopened for the same connector while the save ran', async () => {
+    savedJiraConfig();
+    let finishSave: (value: unknown) => void = () => {};
+    api.saveAuthConfig.mockReturnValue(new Promise((resolve) => (finishSave = resolve)));
+    const instance = makeInstance({ isAuthenticated: false, isConfigured: false });
+    await startEdit({ isAuthenticated: false, isConfigured: false });
+    fillCredentials({ token: 'first-try' });
+    fireEvent.click(nextButton());
+    await waitFor(() => expect(api.saveAuthConfig).toHaveBeenCalledWith('conn-1', expect.anything()));
+
+    act(() => useConnectorsStore.getState().closePanel());
+    act(() => useConnectorsStore.getState().openPanel(instance, instance._key, 'team'));
+    await waitFor(() => expect(screen.queryByText('Loading configuration…')).toBeNull());
+    fillCredentials({ token: 'second-try' });
+    const loadsBefore = api.getConnectorConfig.mock.calls.length;
+    await act(async () => finishSave({}));
+
+    await waitFor(() => expect(useConnectorsStore.getState().isSavingAuth).toBe(false));
+    expect(api.getConnectorConfig.mock.calls.length).toBe(loadsBefore);
+    expect(useConnectorsStore.getState().panelActiveTab).toBe('authenticate');
+    expect((inputByLabel('API token') as HTMLInputElement).value).toBe('second-try');
+  });
+
+  it('leaves the loading and error state of a connector opened without closing the panel', async () => {
+    savedJiraConfig();
+    let failSave: (reason: unknown) => void = () => {};
+    api.saveAuthConfig.mockReturnValue(new Promise((_, reject) => (failSave = reject)));
+    await startEdit({ isAuthenticated: false, isConfigured: false });
+    fillCredentials({ token: 'new-token' });
+    fireEvent.click(nextButton());
+    await waitFor(() => expect(api.saveAuthConfig).toHaveBeenCalledWith('conn-1', expect.anything()));
+    const loadsBefore = api.getConnectorConfig.mock.calls.length;
+
+    act(() => {
+      const other = makeInstance({ _key: 'conn-2', name: 'Jira (Sales)', isAuthenticated: false, isConfigured: false });
+      useConnectorsStore.getState().openPanel(other, other._key, 'team');
+    });
+    await waitFor(() => expect(useConnectorsStore.getState().isLoadingConfig).toBe(false));
+    await act(async () => failSave({ type: 'VALIDATION_ERROR', message: 'Token rejected by Jira.' }));
+
+    await waitFor(() => expect(useConnectorsStore.getState().isSavingAuth).toBe(false));
+    const s = useConnectorsStore.getState();
+    expect(s.panelConnectorId).toBe('conn-2');
+    expect(s.saveError).toBeNull();
+    expect(s.isLoadingConfig).toBe(false);
+    expect(api.getConnectorConfig.mock.calls.slice(loadsBefore).map((call) => call[0])).not.toContain('conn-1');
   });
 });
 
@@ -456,10 +643,11 @@ describe('ConnectorPanel: saving the sync configuration', () => {
         '"Jira (Engineering)" is currently enabled. To save configuration changes, it will be automatically disabled first. Do you want to proceed?'
       )
     ).toBeTruthy();
+    expect(screen.getByText(/Changes to sharing in Jira won't reach PipesHub until you enable it again/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Disable & Proceed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
 
-    await waitFor(() => expect(api.toggleConnector).toHaveBeenCalledWith('conn-1', 'sync'));
+    await waitFor(() => expect(api.toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false));
     await waitFor(() => expect(api.saveFiltersSyncConfig).toHaveBeenCalledTimes(1));
     expect(api.toggleConnector.mock.invocationCallOrder[0]).toBeLessThan(
       api.saveFiltersSyncConfig.mock.invocationCallOrder[0]
@@ -493,9 +681,9 @@ describe('ConnectorPanel: OAuth instance not yet signed in', () => {
 
     expect(useConnectorsStore.getState().panelActiveTab).toBe('authorize');
     expect(screen.getByText('Sign in with your provider')).toBeTruthy();
-    expect(screen.getByRole('tab', { name: /Configure Records/ }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('tab', { name: /Configure records/ }).hasAttribute('disabled')).toBe(true);
     expect(
-      screen.getByRole('button', { name: 'Continue to configuration →' }).hasAttribute('disabled')
+      screen.getByRole('button', { name: /^Continue to configuration/ }).hasAttribute('disabled')
     ).toBe(true);
   });
 });

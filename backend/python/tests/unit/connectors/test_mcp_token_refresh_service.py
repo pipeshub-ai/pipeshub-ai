@@ -1,6 +1,8 @@
 """Unit tests for app.connectors.core.base.token_service.mcp_token_refresh_service."""
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,6 +14,31 @@ from app.connectors.core.base.token_service.mcp_token_refresh_service import (
     PROACTIVE_REFRESH_WINDOW_SECONDS,
     MCPTokenRefreshService,
 )
+from app.utils import logging_fields
+from app.utils.logger import log_record_fields
+from app.utils.structured_logging import DefaultLoggingProvider
+from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Iterator
+
+
+@pytest.fixture(autouse=True)
+def _no_cluster_lock() -> "Iterator[None]":
+    """The shared-store refresh lock has its own tests; here the config service is a bare mock."""
+    from contextlib import asynccontextmanager
+
+    class _Lock:
+        async def held(self) -> bool:
+            return True
+
+    @asynccontextmanager
+    async def _held(*_args: object, **_kwargs: object) -> "AsyncIterator[_Lock]":
+        yield _Lock()
+
+    with patch("app.agents.mcp.token_refresh._cluster_refresh_lock", _held):
+        yield
+
 
 CONFIG_PATH = "/services/mcp/credentials/inst-1/user-1"
 
@@ -46,7 +73,7 @@ class TestLoadTokenFromConfig:
     @pytest.mark.asyncio
     async def test_not_authenticated_returns_false(self, service: MCPTokenRefreshService, mock_config_service: MagicMock) -> None:
         mock_config_service.get_config = AsyncMock(return_value={"isAuthenticated": False})
-        token, has_oauth = await service._load_token_from_config(CONFIG_PATH)
+        token, has_oauth, _ = await service._load_token_from_config(CONFIG_PATH)
         assert has_oauth is False
         assert token is None
 
@@ -55,7 +82,7 @@ class TestLoadTokenFromConfig:
         mock_config_service.get_config = AsyncMock(
             return_value={"isAuthenticated": True, "oauthTokens": {"accessToken": "tok"}}
         )
-        _, has_oauth = await service._load_token_from_config(CONFIG_PATH)
+        _, has_oauth, _ = await service._load_token_from_config(CONFIG_PATH)
         assert has_oauth is False
 
     @pytest.mark.asyncio
@@ -63,7 +90,7 @@ class TestLoadTokenFromConfig:
         mock_config_service.get_config = AsyncMock(
             return_value={"isAuthenticated": True, "oauthTokens": _oauth_token_dict()}
         )
-        token, has_oauth = await service._load_token_from_config(CONFIG_PATH)
+        token, has_oauth, _ = await service._load_token_from_config(CONFIG_PATH)
         assert has_oauth is True
         assert token.access_token == "access-1"
         assert token.refresh_token == "refresh-1"
@@ -71,7 +98,7 @@ class TestLoadTokenFromConfig:
     @pytest.mark.asyncio
     async def test_non_dict_record_returns_false(self, service: MCPTokenRefreshService, mock_config_service: MagicMock) -> None:
         mock_config_service.get_config = AsyncMock(return_value=None)
-        _, has_oauth = await service._load_token_from_config(CONFIG_PATH)
+        _, has_oauth, _ = await service._load_token_from_config(CONFIG_PATH)
         assert has_oauth is False
 
 
@@ -167,12 +194,16 @@ class TestPerformTokenRefresh:
         assert mock_refresh.await_args.kwargs["client_id"] == "shared-cid"
 
 
+# The in-process count is left for a refused request shape (a grant or client refusal is token_refresh's shared rule).
+REFUSED_REQUEST = oauth_client_module.MCPRefreshTokenInvalidError("refused", error_code="invalid_scope")
+
+
 class TestHandleRefreshTokenInvalid:
     @pytest.mark.asyncio
     async def test_deactivates_only_on_threshold_rejection(
         self, service: MCPTokenRefreshService, mock_config_service: MagicMock
     ) -> None:
-        error = oauth_client_module.MCPRefreshTokenInvalidError("refresh_token is invalid")
+        error = REFUSED_REQUEST
 
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES - 1):
             await service._handle_refresh_token_invalid(CONFIG_PATH, error)
@@ -194,12 +225,24 @@ class TestHandleRefreshTokenInvalid:
     async def test_tolerates_missing_record_on_deactivation(
         self, service: MCPTokenRefreshService, mock_config_service: MagicMock
     ) -> None:
-        error = oauth_client_module.MCPRefreshTokenInvalidError("invalid_grant")
+        error = REFUSED_REQUEST
         mock_config_service.get_config = AsyncMock(return_value=None)
 
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES):
             await service._handle_refresh_token_invalid(CONFIG_PATH, error)
 
+        mock_config_service.set_config.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_the_shared_rule_counts_is_not_counted_again(
+        self, service: MCPTokenRefreshService, mock_config_service: MagicMock
+    ) -> None:
+        for error in (oauth_client_module.MCPRefreshTokenInvalidError("refresh_token is invalid"),
+                      oauth_client_module.MCPOAuthError("refused", error_code="invalid_client", status=401)):
+            for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES):
+                await service._handle_refresh_token_invalid(CONFIG_PATH, error)
+
+        assert CONFIG_PATH not in service._invalid_refresh_failures
         mock_config_service.set_config.assert_not_awaited()
 
 
@@ -343,6 +386,27 @@ class TestRefreshAllTokensInternal:
         refresh.assert_awaited_once_with(CONFIG_PATH)
 
     @pytest.mark.asyncio
+    async def test_already_scheduled_credentials_are_not_re_read(
+        self, service: MCPTokenRefreshService, mock_config_service: MagicMock,
+    ) -> None:
+        mock_config_service.list_keys_in_directory = AsyncMock(
+            return_value=[CONFIG_PATH, "/services/mcp/credentials/inst-2/user-1"]
+        )
+        mock_config_service.get_config = AsyncMock(
+            return_value={"isAuthenticated": True, "oauthTokens": _oauth_token_dict()}
+        )
+        scheduled = asyncio.get_running_loop().create_future()
+        service._refresh_tasks[CONFIG_PATH] = scheduled
+
+        with patch.object(service, "_refresh_credential", new=AsyncMock()) as refresh:
+            await service._refresh_all_tokens_internal()
+
+        refresh.assert_awaited_once_with("/services/mcp/credentials/inst-2/user-1")
+        read_paths = [c.args[0] for c in mock_config_service.get_config.await_args_list]
+        assert CONFIG_PATH not in read_paths
+        scheduled.cancel()
+
+    @pytest.mark.asyncio
     async def test_per_credential_errors_do_not_abort_scan(
         self, service: MCPTokenRefreshService, mock_config_service: MagicMock,
     ) -> None:
@@ -364,19 +428,67 @@ class TestRefreshAllTokensInternal:
 
 
 class TestLoadTokenParseFailure:
+    """A saved record the background refresh can't parse is never refreshed ahead of expiry, so it is said once an
+    hour as misconfigured, with the org, never at DEBUG only (F26e: main skipped it silently)."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_gate(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        monkeypatch.setattr("app.utils.logger.get_provider", lambda: DefaultLoggingProvider())
+        monkeypatch.setattr(logging_fields, "_log_once_last", {})
+        caplog.set_level(logging.DEBUG)
+
+    @staticmethod
+    def _checks(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
+        return [{"level": r.levelno, **log_record_fields(r)} for r in caplog.records
+                if r.getMessage() == "credential_refresh.check_failed"]
+
     @pytest.mark.asyncio
-    async def test_invalid_oauth_token_shape_returns_false(
-        self, service: MCPTokenRefreshService, mock_config_service: MagicMock,
+    async def test_invalid_oauth_token_shape_returns_false_and_says_so(
+        self, service: MCPTokenRefreshService, mock_config_service: MagicMock, caplog: pytest.LogCaptureFixture,
     ) -> None:
         mock_config_service.get_config = AsyncMock(
             return_value={
                 "isAuthenticated": True,
+                "orgId": "org-1",
                 "oauthTokens": {"refreshToken": "rt"},  # missing required accessToken
             }
         )
-        token, has_oauth = await service._load_token_from_config(CONFIG_PATH)
-        assert has_oauth is False
-        assert token is None
+        token, has_oauth, org_id = await service._load_token_from_config(CONFIG_PATH)
+
+        assert (token, has_oauth, org_id) == (None, False, "org-1")
+        [check] = self._checks(caplog)
+        assert check.items() >= {
+            "level": logging.ERROR, "outcome": "failure", "error_class": "misconfigured", "reason": "malformed_token",
+            "error_type": "MCPMalformedTokenError", "mcp_server_id": "inst-1", "owner_id": "user-1", "org_id": "org-1",
+        }.items()
+        assert "access_token" in str(check["error_message"])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("oauth", [
+        {"expiresIn": "soon-FIELD-MARKER-26E"}, {"expiresIn": 10**20}, {"createdAt": "bad-FIELD-MARKER-26E"},
+    ], ids=["expires_in_text", "expires_in_past_the_bound", "created_at_text"])
+    async def test_a_scan_says_it_once_an_hour_with_the_org_and_goes_on(
+        self, caplog: pytest.LogCaptureFixture, oauth: dict[str, object],
+    ) -> None:
+        bad, good = CONFIG_PATH, "/services/mcp/credentials/inst-2/user-1"
+        tokens = {"accessToken": "at", "refreshToken": "rt", "tokenUrl": "https://auth.example.com/token"}
+        store = FakeConfigService({
+            "/services/mcp/instances/inst-1": {"_id": "inst-1"}, "/services/mcp/instances/inst-2": {"_id": "inst-2"},
+            bad: {"isAuthenticated": True, "orgId": "org-1", "oauthTokens": {**tokens, "expiresIn": 3600, **oauth}},
+            good: {"isAuthenticated": True, "orgId": "org-1", "oauthTokens": tokens},
+        })
+        service = MCPTokenRefreshService(store)
+
+        with patch.object(service, "_refresh_credential", new=AsyncMock()) as refresh:
+            await service._refresh_all_tokens_internal()
+            await service._refresh_all_tokens_internal()
+
+        assert [(c["level"], c["error_class"], c["reason"], c["trigger"], c["org_id"]) for c in self._checks(caplog)] == [
+            (logging.ERROR, "misconfigured", "malformed_token", "scan", "org-1"),
+            (logging.DEBUG, "misconfigured", "malformed_token", "scan", "org-1"),
+        ]
+        assert [call.args[0] for call in refresh.await_args_list] == [good, good]  # the scan goes on to the next
+        assert "FIELD-MARKER-26E" not in caplog.text
 
 
 class TestRefreshCredential:
@@ -398,6 +510,8 @@ class TestRefreshCredential:
             await service._refresh_credential(CONFIG_PATH)
 
         perform.assert_awaited_once()
+        # Another replica may already have rotated this token; the shared refresh checks.
+        assert perform.await_args.kwargs["stale_access_token"] == "access-1"
         schedule.assert_awaited_once_with(CONFIG_PATH, new_token)
 
     @pytest.mark.asyncio
@@ -416,6 +530,24 @@ class TestRefreshCredential:
 
         perform.assert_not_awaited()
         schedule.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_token_without_an_expiry_is_left_alone(
+        self, service: MCPTokenRefreshService, mock_config_service: MagicMock,
+    ) -> None:
+        mock_config_service.get_config = AsyncMock(
+            return_value={"isAuthenticated": True, "oauthTokens": _oauth_token_dict(expires_in=0)}
+        )
+
+        with (
+            patch.object(service, "_perform_token_refresh", new=AsyncMock()) as perform,
+            patch.object(service, "schedule_token_refresh", new=AsyncMock()) as schedule,
+        ):
+            await service._refresh_credential(CONFIG_PATH)
+
+        # Refreshing on every pass would spend refresh tokens; a 401 refreshes it when needed.
+        perform.assert_not_awaited()
+        schedule.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_invalid_refresh_token_is_handled(
@@ -471,7 +603,7 @@ class TestHandleRefreshTokenInvalidPersistenceError:
     async def test_set_config_failure_is_logged_not_raised(
         self, service: MCPTokenRefreshService, mock_config_service: MagicMock,
     ) -> None:
-        error = oauth_client_module.MCPRefreshTokenInvalidError("invalid_grant")
+        error = REFUSED_REQUEST
         mock_config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
         mock_config_service.set_config = AsyncMock(side_effect=RuntimeError("write failed"))
 

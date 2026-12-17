@@ -13,10 +13,12 @@ from typing import Any
 from app.agent_loop_lib.tools.base import Tool, ToolOutput, ToolParameter
 from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.agents.agent_loop.lazy_tools_wiring import (
+    HARNESS_TOOLSET,
     MCP_PARENT,
     META_TOOL_NAMES,
     PipesHubGlobalCatalogFallback,
     group_connector_toolsets,
+    harness_granted,
     lazy_tools_enabled,
     lazy_tools_scope,
     lazy_tools_threshold,
@@ -280,11 +282,28 @@ class TestRegisterLazyToolMetaTools:
         register_lazy_tool_meta_tools(registry)
         assert set(META_TOOL_NAMES) <= set(registry.names())
 
+    def test_search_tools_ranks_with_the_toolset_aware_index(self) -> None:
+        """The model names the app as often as the action; tool_preloading keeps the plain index."""
+        from app.agent_loop_lib.tools.index import ToolsetAwareToolIndex
+
+        registry = ToolRegistry()
+        register_lazy_tool_meta_tools(registry)
+        assert isinstance(registry.resolve_by_name("search_tools")._index, ToolsetAwareToolIndex)
+
     def test_second_call_on_same_registry_is_a_no_op(self) -> None:
         registry = ToolRegistry()
         register_lazy_tool_meta_tools(registry)
         register_lazy_tool_meta_tools(registry)  # must not raise
         assert set(META_TOOL_NAMES) <= set(registry.names())
+
+    def test_find_records_by_entity_is_reported_as_waiting_for_search_entities(self) -> None:
+        registry = ToolRegistry()
+        register_lazy_tool_meta_tools(registry)
+        deferral = registry.deferral("knowledgegraph__find_records_by_entity")
+        assert deferral is not None
+        assert (deferral.unlocked_by, deferral.condition) == (
+            "knowledgegraph__search_entities", "returns at least one entity",
+        )
 
 
 class TestMakeLazyToolsDecider:
@@ -326,6 +345,29 @@ class TestMakeLazyToolsDecider:
         assert set(META_TOOL_NAMES) <= set(names)
         assert {g.name for g in registry.children_of("connectors")} == {"jira", "slack"}
 
+    def test_uncounted_names_do_not_push_a_grant_over_the_threshold(self, monkeypatch) -> None:
+        monkeypatch.setenv("PIPESHUB_ENABLE_LAZY_TOOLS", "true")
+        monkeypatch.setenv("PIPESHUB_LAZY_TOOLS_THRESHOLD", "2")
+        grant = ["jira_create_issue", "jira_search_issues", "slack_send_message"]
+
+        counted = make_lazy_tools_decider(apply=True)
+        uncounted = make_lazy_tools_decider(apply=True, uncounted_names=frozenset({"slack_send_message"}))
+
+        assert counted(_registry_with_connectors(), grant)[1] == "lazy"
+        names, disclosure = uncounted(_registry_with_connectors(), grant)
+        assert (names, disclosure) == (grant, "eager"), "still granted, just not counted"
+
+    def test_uncounted_names_change_nothing_once_the_rest_is_over(self, monkeypatch) -> None:
+        monkeypatch.setenv("PIPESHUB_ENABLE_LAZY_TOOLS", "true")
+        monkeypatch.setenv("PIPESHUB_LAZY_TOOLS_THRESHOLD", "1")
+        decide = make_lazy_tools_decider(apply=True, uncounted_names=frozenset({"slack_send_message"}))
+
+        names, disclosure = decide(
+            _registry_with_connectors(), ["jira_create_issue", "jira_search_issues", "slack_send_message"],
+        )
+
+        assert disclosure == "lazy" and "slack_send_message" in names
+
     def test_essential_names_are_excluded_from_grouping(self, monkeypatch) -> None:
         monkeypatch.setenv("PIPESHUB_ENABLE_LAZY_TOOLS", "true")
         monkeypatch.setenv("PIPESHUB_LAZY_TOOLS_THRESHOLD", "1")
@@ -360,6 +402,65 @@ class TestMakeLazyToolsDecider:
 
         assert names.count("list_toolsets") == 1
 
+    def test_ds3_a_second_decision_on_a_grouped_registry_is_still_lazy(self, monkeypatch) -> None:
+        """P4.10 DS-3: the answer depends on the grant, not on which decision grouped the registry first
+        (a domain child's before the top level's; the durable loop deciding again)."""
+        monkeypatch.setenv("PIPESHUB_ENABLE_LAZY_TOOLS", "true")
+        monkeypatch.setenv("PIPESHUB_LAZY_TOOLS_THRESHOLD", "1")
+        registry = _registry_with_connectors()
+        decide = make_lazy_tools_decider(apply=True)
+        grant = ["jira_create_issue", "jira_search_issues", "slack_send_message"]
+
+        _, first = decide(registry, grant)
+        _, second = decide(registry, [*grant, "write_todos"])
+
+        assert (first, second) == ("lazy", "lazy")
+        assert group_connector_toolsets(registry, grant) is True
+
+
+
+def _registry_with_internal_tools(*internal: str) -> ToolRegistry:
+    """The connector registry plus the internal-tools toolset the harness grants on every turn."""
+    registry = _registry_with_connectors()
+    for name in internal:
+        registry.register_tool(_ConnectorTool("internaltools", name))
+    registry.register_toolset(HARNESS_TOOLSET, "Internal tools", [f"internaltools_{n}" for n in internal])
+    return registry
+
+
+class TestHarnessGrantedToolsAreNotCounted:
+    """FIX-MS2 (ADR-OWD-07 D-DISC-1): the threshold counts the person's own tools. A tool the harness grants on
+    every turn (the internal-tools question cards, the lazy meta tools, the artifact reader, the plan tool) never
+    moves a turn between eager and lazy disclosure."""
+
+    CONNECTORS = ["jira_create_issue", "jira_search_issues", "slack_send_message"]
+
+    def _mode(self, monkeypatch, threshold: int, *internal: str) -> str:
+        monkeypatch.setenv("PIPESHUB_ENABLE_LAZY_TOOLS", "true")
+        monkeypatch.setenv("PIPESHUB_LAZY_TOOLS_THRESHOLD", str(threshold))
+        grant = [*self.CONNECTORS, *(f"internaltools_{n}" for n in internal), *META_TOOL_NAMES,
+                 "retrieve_artifact_content", "write_todos"]
+        return make_lazy_tools_decider(apply=True)(_registry_with_internal_tools(*internal), grant)[1]
+
+    def test_a_grant_at_the_threshold_stays_eager_with_every_harness_tool(self, monkeypatch) -> None:
+        assert self._mode(monkeypatch, 3, "ask_user_question", "another_card", "a_third_card") == "eager"
+
+    def test_another_always_granted_internal_tool_leaves_the_mode_unchanged(self, monkeypatch) -> None:
+        for threshold, expected in ((3, "eager"), (2, "lazy")):
+            before = self._mode(monkeypatch, threshold, "ask_user_question", "another_card")
+            after = self._mode(monkeypatch, threshold, "ask_user_question", "another_card", "propose_next_thing")
+            assert before == after == expected
+
+    def test_the_persons_own_tools_still_cross_it(self, monkeypatch) -> None:
+        assert self._mode(monkeypatch, 2, "ask_user_question") == "lazy"
+
+    def test_harness_granted_names_the_internal_toolset_and_the_harness_tools(self) -> None:
+        registry = _registry_with_internal_tools("ask_user_question")
+        grant = [*self.CONNECTORS, "internaltools_ask_user_question", "search_tools", "retrieve_artifact_content"]
+        assert harness_granted(registry, grant) == frozenset(
+            {"internaltools_ask_user_question", "search_tools", "retrieve_artifact_content"}
+        )
+
 
 class _FakeToolsetRegistry:
     def __init__(self, toolsets: dict[str, dict[str, Any]]) -> None:
@@ -370,7 +471,12 @@ class _FakeToolsetRegistry:
 
 
 def _toolset_meta(*, tools: list[dict[str, str]], is_internal: bool = False) -> dict[str, Any]:
-    return {"isInternal": is_internal, "class": None, "tools": tools}
+    return {
+        "isInternal": is_internal,
+        "provider": "platform" if is_internal else "connector",
+        "class": None,
+        "tools": tools,
+    }
 
 
 class TestPipesHubGlobalCatalogFallback:
@@ -447,6 +553,47 @@ class TestPipesHubGlobalCatalogFallback:
 
         assert hits[0].reason == "not_authenticated"
         assert "authenticate" in hits[0].description.lower()
+        assert "Your actions" in hits[0].description
+
+    async def test_search_reports_a_misconfigured_toolset_with_its_fix(self, monkeypatch) -> None:
+        fake_registry = _FakeToolsetRegistry({
+            "jira": _toolset_meta(tools=[
+                {"name": "create_issue", "description": "Create a Jira issue"},
+            ]),
+        })
+        monkeypatch.setattr(
+            "app.agents.registry.toolset_registry.get_toolset_registry", lambda: fake_registry,
+        )
+        message = "The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net"
+        context = SimpleNamespace(
+            toolset_load_failures={"jira": "misconfigured"}, toolset_misconfigurations={"jira": message},
+            mcp_tool_load_failures=[], mcp_servers=[],
+        )
+
+        hits = await PipesHubGlobalCatalogFallback(context).search("jira issue", limit=5)
+
+        assert hits[0].reason == "misconfigured"
+        assert message in hits[0].description
+        assert "administrator" in hits[0].description
+
+    async def test_a_service_account_agent_is_sent_to_the_agent_builder(self, monkeypatch) -> None:
+        fake_registry = _FakeToolsetRegistry({
+            "jira": _toolset_meta(tools=[
+                {"name": "create_issue", "description": "Create a Jira issue"},
+            ]),
+        })
+        monkeypatch.setattr(
+            "app.agents.registry.toolset_registry.get_toolset_registry", lambda: fake_registry,
+        )
+        context = SimpleNamespace(
+            toolset_load_failures={"jira": "not_authenticated"},
+            mcp_tool_load_failures=[], mcp_servers=[], is_service_account=True,
+        )
+
+        hits = await PipesHubGlobalCatalogFallback(context).search("jira issue", limit=5)
+
+        assert "agent builder" in hits[0].description
+        assert "Your actions" not in hits[0].description
 
     async def test_search_defaults_to_not_attached_without_context(self, monkeypatch) -> None:
         fake_registry = _FakeToolsetRegistry({
@@ -487,14 +634,33 @@ class TestPipesHubGlobalCatalogFallback:
         hits = await fallback.search("jira issues", limit=5)
 
         assert len(hits) == 1
-        assert hits[0].name == "mcp_rovo__search_issues"
+        # The name the tool registers under once reachable, not the attachment's saved
+        # `fullName` (which reflects however names were built when the agent was saved).
+        assert hits[0].name == "mcp_rovomcp_search_issues"
         assert hits[0].reason == "mcp_unavailable"
         assert "unavailable" in hits[0].description.lower()
-        # `name`, not `displayName` — `mcp_tool_loader.py::_mcp_group_name`
-        # normalizes `ResolvedMCPServer.name`, so reporting
-        # `mcp_atlassian_rovo` here would name a group no later
-        # `fetch_tools` call could resolve.
+        # `name`, not `displayName` — the loader groups by `ResolvedMCPServer.name`, so
+        # reporting `mcp_atlassian_rovo` here would name a group no later `fetch_tools`
+        # call could resolve.
         assert hits[0].toolset == "mcp_rovomcp"
+
+    async def test_reports_the_names_the_loader_assigned_this_request(self, monkeypatch) -> None:
+        """A second same-type instance gets tagged names; the fallback must report those."""
+        monkeypatch.setattr(
+            "app.agents.registry.toolset_registry.get_toolset_registry",
+            lambda: _FakeToolsetRegistry({}),
+        )
+        context = make_context(
+            mcp_servers=[{
+                "instanceId": "inst-2", "name": "Rovo", "tools": [{"name": "search_issues", "description": "Search Jira"}],
+            }],
+            mcp_tool_load_failures=[{"instanceId": "inst-2", "name": "Rovo", "reason": "discovery_failed"}],
+        )
+        context.tool_state["mcp_names"] = {"inst-2": {"namespace": "atlassian_rovo_ab12", "group": "mcp_rovo_ab12"}}
+
+        hits = await PipesHubGlobalCatalogFallback(context).search("jira", limit=5)
+
+        assert (hits[0].name, hits[0].toolset) == ("mcp_atlassian_rovo_ab12_search_issues", "mcp_rovo_ab12")
 
     async def test_mcp_hit_without_full_name_falls_back_to_the_namespaced_name(
         self, monkeypatch,

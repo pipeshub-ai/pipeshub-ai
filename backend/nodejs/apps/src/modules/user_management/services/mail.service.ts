@@ -1,7 +1,19 @@
 import axios from 'axios';
 import { injectable, inject } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
-import { BadRequestError } from '../../../libs/errors/http.errors';
+import {
+  BadGatewayError,
+  BadRequestError,
+  GatewayTimeoutError,
+  HttpError,
+  InternalServerError,
+  ServiceUnavailableError,
+} from '../../../libs/errors/http.errors';
+import {
+  isReaderWritten,
+  markClientSafe,
+  serverFailureMessage,
+} from '../../../libs/errors/reader-friendly';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { MailProducer } from '../../mail/services/mail.producer';
 import {
@@ -29,6 +41,31 @@ const SEND_MAIL_TIMEOUT_MS = 30_000;
 interface SendMailResponse {
   statusCode: number;
   data: any;
+}
+
+// The mail service's own failure statuses, kept: a 503 or 504 is worth retrying, a 502 is the SMTP server's fault.
+const MAIL_SERVICE_FAILURES: Partial<Record<number, typeof BadGatewayError>> = {
+  502: BadGatewayError,
+  503: ServiceUnavailableError,
+  504: GatewayTimeoutError,
+};
+
+/**
+ * The error to raise when a send failed. The mail route's own wording is kept
+ * when it names a fault the reader can act on (such as wrong SMTP credentials);
+ * anything else becomes the generic line for `operation`, with the mail
+ * service's 502, 503 or 504 kept, else a 500.
+ */
+export function mailFailureError(
+  result: SendMailResponse,
+  operation: string,
+): HttpError {
+  if (typeof result.data === 'string' && isReaderWritten(result.data)) {
+    return markClientSafe(new BadGatewayError(result.data));
+  }
+  const Failure =
+    MAIL_SERVICE_FAILURES[result.statusCode] ?? InternalServerError;
+  return markClientSafe(new Failure(serverFailureMessage(operation)));
 }
 
 @injectable()
@@ -120,9 +157,7 @@ export class MailService {
       const response = await axios.request(config);
       return { statusCode: 200, data: response.data };
     } catch (error: any) {
-      this.logger.error('Error sending mail', {
-        error: error?.response?.data ?? error?.message,
-      });
+      this.logger.error('Error sending mail', { error });
       return {
         statusCode: error?.response?.status || 500,
         data:

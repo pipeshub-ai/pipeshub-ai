@@ -114,7 +114,11 @@ describe('tokens_manager/controllers connector stop + busy guard', () => {
       };
     });
 
-    const run = async (status: string, isLocked = false) => {
+    const run = async (
+      status: string,
+      isLocked = false,
+      owner: Record<string, string> = {},
+    ) => {
       const exec = sinon
         .stub(connectorUtils, 'executeConnectorCommand')
         .callsFake(async (uri: string) => {
@@ -126,7 +130,7 @@ describe('tokens_manager/controllers connector stop + busy guard', () => {
           }
           return {
             statusCode: 200,
-            data: { connector: { status, isLocked, isActive: true } },
+            data: { connector: { status, isLocked, isActive: true, ...owner } },
           } as any;
         });
       await resyncConnectorRecords(recordRelationService, appConfig)(
@@ -170,6 +174,44 @@ describe('tokens_manager/controllers connector stop + busy guard', () => {
 
     it('refuses one while the connector is locked', async () => {
       await refuses('IDLE', true);
+    });
+
+    it("refuses someone else's personal connector", async () => {
+      // A share recipient can read the connector; syncing it stays the owner's.
+      await run('IDLE', false, { scope: 'personal', createdBy: 'u-2' });
+      expect(next.calledOnce).to.be.true;
+      expect(next.firstCall.args[0]?.statusCode).to.equal(403);
+      expect(recordRelationService.resyncConnectorRecords.called).to.be.false;
+    });
+
+    it('lets the owner resync their personal connector', async () => {
+      await run('IDLE', false, { scope: 'personal', createdBy: 'u-1' });
+      expect(next.called).to.be.false;
+      expect(recordRelationService.resyncConnectorRecords.calledOnce).to.be.true;
+    });
+
+    it('leaves team connectors to the existing checks', async () => {
+      await run('IDLE', false, { scope: 'team', createdBy: 'u-2' });
+      expect(next.called).to.be.false;
+      expect(recordRelationService.resyncConnectorRecords.calledOnce).to.be.true;
+    });
+
+    // The path value is the caller's and the message is logged: it names the entity only.
+    it('refuses a connector that is not active without quoting the path value', async () => {
+      req.params.connectorId = 'n5n-fake-ada@example.com';
+      await run('IDLE');
+      expect(next.firstCall.args[0]?.message).to.equal('Connector not allowed');
+    });
+
+    it('a connector read with no connector body is a 500 that does not quote the path value', async () => {
+      sinon.stub(connectorUtils, 'executeConnectorCommand').callsFake(async (uri: string) =>
+        (uri.endsWith('/connectors/active')
+          ? { statusCode: 200, data: { connectors: [{ _key: 'c-1' }] } }
+          : { statusCode: 200, data: {} }) as any,
+      );
+      await resyncConnectorRecords(recordRelationService, appConfig)(req, res, next);
+      expect(next.firstCall.args[0]?.statusCode).to.equal(500);
+      expect(next.firstCall.args[0]?.message).to.equal('Failed to fetch connector state');
     });
 
     it('lets an idle connector through to the resync', async () => {

@@ -1,7 +1,8 @@
 import { injectable, inject } from 'inversify';
-import { ClientSession } from 'mongoose';
 import { Logger } from '../../../libs/services/logger.service';
-import { OutboxEvent } from '../../../libs/services/outbox/outbox.schema';
+import { sessionOf } from '../../../libs/repositories/mongo';
+import type { Tx } from '../../../libs/repositories/uow';
+import { getOutboxRepository } from '../../../libs/repositories/outbox';
 import { IMessageProducer } from '../../../libs/types/messaging.types';
 
 export enum AccountType {
@@ -19,9 +20,12 @@ export enum EventType {
   OrgCreatedEvent = 'orgCreated',
   OrgUpdatedEvent = 'orgUpdated',
   OrgDeletedEvent = 'orgDeleted',
+  /** Asks the connectors service to erase a deleted organisation past its grace window. */
+  OrgPurgedEvent = 'orgPurged',
   NewUserEvent = 'userAdded',
   UpdateUserEvent = 'userUpdated',
   DeleteUserEvent = 'userDeleted',
+  PurgeUserEvent = 'userPurged',
 }
 
 export interface Event {
@@ -30,9 +34,11 @@ export interface Event {
   payload:
     | OrgAddedEvent
     | OrgDeletedEvent
+    | OrgPurgedEvent
     | OrgUpdatedEvent
     | UserAddedEvent
     | UserDeletedEvent
+    | UserPurgedEvent
     | UserUpdatedEvent;
 }
 
@@ -51,6 +57,13 @@ export interface OrgDeletedEvent {
   orgId: string;
 }
 
+export interface OrgPurgedEvent {
+  orgId: string;
+  /** True: count only. */
+  dryRun: boolean;
+  requestedAt: number;
+}
+
 export interface UserAddedEvent {
   orgId: string;
   userId: string;
@@ -61,12 +74,56 @@ export interface UserAddedEvent {
   email: string;
   designation?: string;
   syncAction: SyncAction;
+  /**
+   * What sort of principal this is. Carried so the permission graph can tell a
+   * machine identity from a person: the graph has no other way to know, and
+   * the Python services that read it cannot reach this collection.
+   *
+   * Optional because every other producer emits a person. The consumer treats
+   * its absence as `human`, so an older producer stays correct.
+   */
+  kind?: 'human' | 'service';
+  /**
+   * Whether an administrator has switched this account off. Carried because
+   * the permission graph has no other way to learn it: it lives in this
+   * collection, and the services that read the graph cannot reach it.
+   *
+   * Optional, and only ever sent for a service account. The consumer leaves
+   * the stored value alone when it is absent, so an event that says nothing
+   * about this — a rename, say — cannot switch an account back on.
+   */
+  isDisabled?: boolean;
+  /** A removed account brought back inside its grace window: the connectors service gives back what its delete handed over. */
+  restored?: boolean;
 }
 
 export interface UserDeletedEvent {
   orgId: string;
   userId: string;
   email: string;
+  /** Absent (older publishers, service accounts): only the graph user is switched off, as before. */
+  reason?: 'delete' | 'suspend' | 'orgDeleted';
+  /** The admin who took over what the person owned (`delete` only). */
+  heirUserId?: string | null;
+  /** Epoch ms of the removal (`delete` only). */
+  deletedAt?: number;
+  /** `delete` only: hand over only what others reach; the purge deletes the rest. */
+  deleteData?: boolean;
+}
+
+/** A removed account past its grace window: the connectors service erases what it holds for it and writes a result. */
+export interface UserPurgedEvent {
+  orgId: string;
+  userId: string;
+  email: string;
+  heirUserId: string | null;
+  deletedAt: number;
+  /** Count only, change nothing. */
+  dryRun: boolean;
+  /** The personal connectors the previous answer said were deleting; one that is back to normal had its delete fail. */
+  connectorDeletes?: string[];
+  /** Delete what only the person reached (knowledge bases, agents, templates, skills) instead of handing it over. */
+  deleteData?: boolean;
 }
 
 export interface UserUpdatedEvent {
@@ -78,6 +135,17 @@ export interface UserUpdatedEvent {
   fullName?: string;
   designation?: string;
   email: string;
+  /**
+   * Whether an administrator has switched this account off. Carried because
+   * the permission graph has no other way to learn it: it lives in this
+   * collection, and the services that read the graph cannot reach it.
+   *
+   * Optional: sent when a service account changes and when a person is
+   * deactivated or reactivated. The consumer leaves the stored value alone
+   * when it is absent, so an event that says nothing about this — a rename,
+   * say — cannot switch an account back on.
+   */
+  isDisabled?: boolean;
 }
 
 /**
@@ -106,6 +174,26 @@ export function orderingKeyFor(event: Event): string {
   if (user !== '') return `user:${org}:${user}`;
   if (org !== '') return `org:${org}`;
   return 'global';
+}
+
+/** Writes an `entity-events` event to the outbox (see `EntitiesEventProducer.publishEvent`), for callers outside the container. */
+export async function appendEntityEvent(event: Event, tx?: Tx): Promise<void> {
+  await getOutboxRepository().append(
+    {
+      topic: 'entity-events',
+      key: event.eventType,
+      orderingKey: orderingKeyFor(event),
+      value: JSON.stringify(event),
+      headers: {
+        eventType: event.eventType,
+        timestamp: event.timestamp.toString(),
+      },
+      status: 'pending' as const,
+      attempts: 0,
+      nextAttemptAt: new Date(),
+    },
+    tx,
+  );
 }
 
 @injectable()
@@ -146,9 +234,9 @@ export class EntitiesEventProducer {
    * explaining why. Writing it down instead makes delivery late rather than
    * lost.
    *
-   * Pass the `session` of the transaction that made the change, where the
+   * Pass the `tx` of the unit of work that made the change, where the
    * caller has one. The event is then stored by the same commit that stored
-   * the change, so the two cannot disagree. Without a session the write still
+   * the change, so the two cannot disagree. Without a transaction the write still
    * happens, just not atomically: the remaining gap is the microseconds
    * between two database writes, rather than the length of a broker outage.
    *
@@ -156,27 +244,13 @@ export class EntitiesEventProducer {
    * not a broker hiccup to be logged past; it means the caller's own operation
    * has not fully happened, and the caller should hear about it.
    */
-  async publishEvent(event: Event, session?: ClientSession): Promise<void> {
-    const doc = {
-      topic: this.topic,
-      key: event.eventType,
-      orderingKey: orderingKeyFor(event),
-      value: JSON.stringify(event),
-      headers: {
-        eventType: event.eventType,
-        timestamp: event.timestamp.toString(),
-      },
-      status: 'pending' as const,
-      attempts: 0,
-      nextAttemptAt: new Date(),
-    };
-
-    await OutboxEvent.create([doc], session ? { session } : {});
+  async publishEvent(event: Event, tx?: Tx): Promise<void> {
+    await appendEntityEvent(event, tx);
 
     this.logger.debug('Event queued for delivery', {
       eventType: event.eventType,
       topic: this.topic,
-      transactional: Boolean(session),
+      transactional: Boolean(sessionOf(tx)),
     });
   }
 }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import json
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -97,6 +98,37 @@ class TestWithStorageRetry:
             await _blob()._with_storage_retry("x", attempt)
         assert calls == 3
         assert _no_sleep.await_count == 2
+        assert feedback.drain().unavailable == {"storage": 1}
+
+    @pytest.mark.asyncio
+    async def test_an_advisory_call_is_retried_but_never_reported(self, feedback, _no_sleep) -> None:
+        """A call whose result is optional (the paid-result cache) must not tell the brake that storage is down."""
+        calls = 0
+
+        async def attempt() -> object:
+            nonlocal calls
+            calls += 1
+            raise _connect_error()
+
+        with pytest.raises(aiohttp.ClientConnectorError):
+            await _blob()._with_storage_retry("x", attempt, report_downstream=False)
+        assert calls == 3
+        assert feedback.drain().is_empty
+
+        async def slow() -> object:
+            raise TimeoutError()
+
+        with pytest.raises(TimeoutError):
+            await _blob()._with_storage_retry("x", slow, report_downstream=False)
+        assert feedback.drain().is_empty
+
+    @pytest.mark.asyncio
+    async def test_a_required_call_still_reports_a_refused_connection(self, feedback) -> None:
+        async def attempt() -> object:
+            raise _connect_error()
+
+        with pytest.raises(aiohttp.ClientConnectorError):
+            await _blob()._with_storage_retry("x", attempt)
         assert feedback.drain().unavailable == {"storage": 1}
 
     @pytest.mark.asyncio
@@ -198,6 +230,7 @@ def _response(status: int, body: dict | None = None) -> MagicMock:
     resp = MagicMock()
     resp.status = status
     resp.json = AsyncMock(return_value=body or {})
+    resp.read = AsyncMock(return_value=json.dumps(body or {}).encode())
     resp.text = AsyncMock(return_value="")
     return resp
 
@@ -367,3 +400,32 @@ class TestLocalUploadStatuses:
             ) == (None, None)
 
         assert len(keys) == 1
+
+
+class TestRecordUploadRejection:
+    """A record the storage service refuses fails at once, with the service's reason."""
+
+    @pytest.mark.asyncio
+    async def test_a_too_large_record_raises_a_rejection_with_the_reason(self, feedback) -> None:
+        body = {"error": {"message": "One of the files is larger than the 30 MB limit."}}
+        blob, keys, session = _local_upload_blob([_response(400, body)])
+
+        with patch.object(bs_mod, "get_shared_session", return_value=session), pytest.raises(
+            bs_mod.StorageRequestRejectedError, match="30 MB limit"
+        ) as raised:
+            await _local_upload(blob, "record")
+
+        assert raised.value.status == 400
+        assert raised.value.too_large
+        assert len(keys) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_refused_service_token_is_not_a_rejection(self, feedback) -> None:
+        blob, _keys, session = _local_upload_blob([_response(401)])
+
+        with patch.object(bs_mod, "get_shared_session", return_value=session), pytest.raises(
+            aiohttp.ClientError
+        ) as raised:
+            await _local_upload(blob, "record")
+
+        assert not isinstance(raised.value, bs_mod.StorageRequestRejectedError)

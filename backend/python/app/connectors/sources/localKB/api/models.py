@@ -5,11 +5,14 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
-from app.config.constants.arangodb import ProgressStatus
-
 
 class PermissionRole(str, Enum):
-    """Valid permission roles for knowledge base access"""
+    """Roles a stored KB grant may carry.
+
+    ORGANIZER, FILEORGANIZER and COMMENTER cannot be granted (see
+    GrantablePermissionRole); they stay here so grants already stored with them
+    still deserialise and read as access.
+    """
     OWNER = "OWNER"
     ORGANIZER = "ORGANIZER"
     FILEORGANIZER = "FILEORGANIZER"
@@ -18,17 +21,11 @@ class PermissionRole(str, Enum):
     READER = "READER"
 
 
-class RecordType(str, Enum):
-    """Valid record types"""
-    FILE = "FILE"
-    DRIVE = "DRIVE"
-    WEBPAGE = "WEBPAGE"
-    COMMENT = "COMMENT"
-    MESSAGE = "MESSAGE"
-    MAIL = "MAIL"
-    OTHERS = "OTHERS"
-
-
+class GrantablePermissionRole(str, Enum):
+    """Roles a new grant may use."""
+    OWNER = "OWNER"
+    WRITER = "WRITER"
+    READER = "READER"
 
 
 class SortOrder(str, Enum):
@@ -74,7 +71,7 @@ class CreatePermissionRequest(BaseModel):
     requesterId : str = Field(..., description ="User id granting others access", min_length=1)
     userIds: Optional[List[str]] = Field(None, description="List of user IDs to grant permissions to", min_items=0)
     teamIds: Optional[List[str]] = Field(None, description="List of team IDs to grant permissions to", min_items=0)
-    role: PermissionRole = Field(..., description="Role to grant")
+    role: GrantablePermissionRole = Field(..., description="Role to grant")
 
 
 class UpdatePermissionRequest(BaseModel):
@@ -82,7 +79,7 @@ class UpdatePermissionRequest(BaseModel):
     requesterId : str = Field(..., description ="User id granting others access", min_length=1)
     userIds : Optional[List[str]] = Field(None, description ="User id", min_items=0)
     teamIds : Optional[List[str]] = Field(None, description ="Team id", min_items=0)
-    role: PermissionRole = Field(..., description="New role")
+    role: GrantablePermissionRole = Field(..., description="New role")
 
 class RemovePermissionRequest(BaseModel):
     """Request model for removing a permission"""
@@ -103,16 +100,6 @@ class DeleteRecordRequest(BaseModel):
     recordIds: List[str] = Field(..., description="List of user IDs to grant permissions to",min_items=1)
 
 # Response Models
-class FileRecordResponse(BaseModel):
-    """Response model for file record information"""
-    id: str = Field(..., description="File record ID")
-    name: str = Field(..., description="File name")
-    extension: Optional[str] = Field(None, description="File extension")
-    mimeType: Optional[str] = Field(None, description="MIME type")
-    sizeInBytes: Optional[int] = Field(None, description="File size in bytes")
-    isFile: bool = Field(..., description="Whether this is a file")
-    webUrl: Optional[str] = Field(None, description="Web URL")
-
 class FolderResponse(BaseModel):
     """Response model for folder information"""
     id: str = Field(..., description="Folder ID")
@@ -120,36 +107,6 @@ class FolderResponse(BaseModel):
     createdAtTimestamp: Optional[int] = Field(None, description="Creation timestamp")
     # path: Optional[str] = Field(None, description="Folder path")
     webUrl: Optional[str] = Field(None, description="Web URL")
-
-class PermissionContents(BaseModel):
-    """Response model for permission information"""
-    role: Optional[PermissionRole] = Field(None, description="Permission role (None for team permissions)")
-    type: str = Field(..., description="Permission type")
-
-
-class RecordResponse(BaseModel):
-    """Response model for record information"""
-    id: str = Field(..., description="Record ID")
-    externalRecordId: str = Field(..., description="External record ID")
-    externalRevisionId: Optional[str] = Field(None, description="External revision ID")
-    recordName: str = Field(..., description="Record name")
-    recordType: RecordType = Field(..., description="Record type")
-    origin: str = Field(..., description="Origin")
-    connectorName: Optional[str] = Field(..., description="Connector name")
-    indexingStatus: ProgressStatus = Field(..., description="Indexing status")
-    createdAtTimestamp: int = Field(..., description="Creation timestamp")
-    updatedAtTimestamp: int = Field(..., description="Update timestamp")
-    sourceCreatedAtTimestamp: Optional[int] = Field(None, description="Source creation timestamp")
-    sourceLastModifiedTimestamp: Optional[int] = Field(None, description="Source modification timestamp")
-    orgId: str = Field(..., description="Organization ID")
-    version: int = Field(..., description="Version")
-    isDeleted: bool = Field(..., description="Deletion status")
-    deletedByUserId: Optional[str] = Field(None, description="User who deleted")
-    isLatestVersion: Optional[bool] = Field(..., description="Whether this is the latest version")
-    webUrl: Optional[str] = Field(None, description="Web URL")
-    fileRecord: Optional[FileRecordResponse] = Field(None, description="Associated file record")
-    folder: Optional[FolderResponse] = Field(None, description="Folder information")
-    permission: Optional[PermissionContents] = Field(None, description="Permission information")
 
 class KnowledgeBaseResponse(BaseModel):
     """Response model for knowledge base information"""
@@ -160,6 +117,7 @@ class KnowledgeBaseResponse(BaseModel):
     updatedAtTimestamp: int = Field(..., description="Update timestamp")
     createdBy: str = Field(..., description="Created by user ID")
     userRole: Optional[str] = Field(None, description="User's role in this KB")
+    status: Optional[str] = Field(None, description="DELETING while the knowledge base is being deleted; absent otherwise")
     folders: Optional[List[FolderResponse]] = Field(None, description="List of folders")
 
 class KnowledgeBasePaginationResponse(BaseModel):
@@ -178,9 +136,14 @@ class KnowledgeBaseFiltersResponse(BaseModel):
     available: Dict[str, List[str]] = Field(..., description="Available filter options")
 
 
+class KnowledgeBaseListItem(KnowledgeBaseResponse):
+    """A knowledge base in the list: at most 100 of its folders, the first by id"""
+    foldersTruncated: bool = Field(False, description="Whether the knowledge base has more folders than the list returns")
+
+
 class ListKnowledgeBaseResponse(BaseModel):
     """Response model for paginated knowledge base listing"""
-    knowledgeBases: List[KnowledgeBaseResponse] = Field(..., description="List of knowledge bases")
+    knowledgeBases: List[KnowledgeBaseListItem] = Field(..., description="List of knowledge bases")
     pagination: KnowledgeBasePaginationResponse = Field(..., description="Pagination information")
     filters: KnowledgeBaseFiltersResponse = Field(..., description="Filter information")
 
@@ -197,53 +160,12 @@ class PermissionResponse(BaseModel):
     updatedAtTimestamp: int = Field(..., description="Update timestamp")
 
 
-class FolderContentsResponse(BaseModel):
-    """Response model for folder contents"""
-    folder: FolderResponse = Field(..., description="Folder information")
-    contents: List[RecordResponse] = Field(..., description="List of records in folder")
-    totalItems: int = Field(..., description="Total number of items")
-
-
 class PaginationResponse(BaseModel):
     """Response model for pagination information"""
     page: int = Field(..., description="Current page")
     limit: int = Field(..., description="Records per page")
     totalCount: int = Field(..., description="Total number of records")
     totalPages: int = Field(..., description="Total number of pages")
-
-
-class AppliedFiltersResponse(BaseModel):
-    """Response model for applied filters"""
-    search: Optional[str] = Field(None, description="Search term")
-    recordTypes: Optional[List[str]] = Field(None, description="Applied record type filters")
-    origins: Optional[List[str]] = Field(None, description="Applied origin filters")
-    connectors: Optional[List[str]] = Field(None, description="Applied connector filters")
-    indexingStatus: Optional[List[str]] = Field(None, description="Applied indexing status filters")
-    permissions: Optional[List[str]] = Field(None, description="Applied permission filters")
-    source: Optional[str] = Field(None, description="Applied source filter")
-    dateRange: Optional[Dict[str, Optional[int]]] = Field(None, description="Applied date range")
-
-
-class AvailableFiltersResponse(BaseModel):
-    """Response model for available filters"""
-    recordTypes: List[str] = Field(..., description="Available record types")
-    origins: List[str] = Field(..., description="Available origins")
-    connectors: List[str] = Field(..., description="Available connectors")
-    indexingStatus: List[str] = Field(..., description="Available indexing statuses")
-    permissions: List[str] = Field(..., description="Available permissions")
-
-
-class FiltersResponse(BaseModel):
-    """Response model for filters"""
-    applied: AppliedFiltersResponse = Field(..., description="Applied filters")
-    available: AvailableFiltersResponse = Field(..., description="Available filters")
-
-
-class ListRecordsResponse(BaseModel):
-    """Response model for listing records"""
-    records: List[RecordResponse] = Field(..., description="List of records")
-    pagination: PaginationResponse = Field(..., description="Pagination information")
-    filters: FiltersResponse = Field(..., description="Filter information")
 
 
 class CreateKnowledgeBaseResponse(BaseModel):
@@ -277,7 +199,7 @@ class UpdateRecordResponse(BaseModel):
     location: str = Field(..., description="The location of the record, e.g., 'kb_root' or 'folder'.")
     folderId: Optional[str] = Field(None, description="The ID of the parent folder, if the record is in a folder.")
     kb: Dict[str, Any] = Field(..., description="Information about the knowledge base containing the record.")
-    userPermission: str = Field(..., description="The permission role of the user who performed the update.")
+    userPermission: Optional[str] = Field(None, description="The permission role of the user who performed the update. Null when it could not be read.")
 
 class DeleteRecordResponse(BaseModel):
     """Response model for deleting a record"""
@@ -406,19 +328,18 @@ class TrashRetention(BaseModel):
     minAgeMs: int = Field(..., description="Items stay at least this long before the cleanup may remove them")
 
 
+class TrashPagination(PaginationResponse):
+    """Paging of the recently deleted list, whose total stops counting at a cap"""
+    totalCapped: bool = Field(False, description="More items than the cap; totalCount is the cap")
+    nextCursor: Optional[str] = Field(None, description="Pass as cursor for the next page; null on the last page")
+
+
 class ListTrashResponse(BaseModel):
     """One page of a collection's recently deleted items"""
     success: bool = Field(True, description="Success status")
     items: list[TrashItem] = Field(..., description="Deleted items, newest first")
-    pagination: PaginationResponse = Field(..., description="Pagination information")
+    pagination: TrashPagination = Field(..., description="Pagination information")
     retention: TrashRetention | None = Field(None, description="Retention; none when it can't be read")
-
-
-class ListAllRecordsResponse(ListRecordsResponse):
-    """Response model for listing all records (across KBs)"""
-    pass
-
-
 class FileUploadResponse(BaseModel):
     """Response model for file upload"""
     success: bool = Field(..., description="Success status")
@@ -446,6 +367,7 @@ class FolderInfo(BaseModel):
 
 class SkippedFileInfo(BaseModel):
     filePath: str = Field("", description="Path of the skipped file")
+    recordKey: Optional[str] = Field(None, description="Record key of the skipped file; one upload can hold two files with the same path")
     name: str = Field("", description="Name of the skipped file")
     reason: str = Field("DUPLICATE_NAME", description="Why the file was skipped")
 
@@ -457,6 +379,7 @@ class UploadRecordsinKBResponse(BaseModel):
     foldersCreated: int = Field(None, description="Total created folders")
     createdFolders: List[FolderInfo] = Field(None, description="Created folders info")
     failedFiles : List[str] = Field(None, description="Failed files")
+    failedRecordKeys: list[str] = Field(default_factory=list, description="Record keys of the files that got no record and were not skipped")
     skippedFiles: List[SkippedFileInfo] = Field(default_factory=list, description="Files skipped because a record with the same name already exists")
     kbId : str = Field(None, description="Knowledge base id")
     parentFolderId : Optional[str] = Field(None, description="Parent folder Id")
@@ -474,6 +397,7 @@ class UploadRecordsinFolderResponse(BaseModel):
     foldersCreated: int = Field(None, description="Total created folders")
     createdFolders: List[FolderInfo] = Field(None, description="Created folders info")
     failedFiles : List[str] = Field(None, description="Failed files")
+    failedRecordKeys: list[str] = Field(default_factory=list, description="Record keys of the files that got no record and were not skipped")
     skippedFiles: List[SkippedFileInfo] = Field(default_factory=list, description="Files skipped because a record with the same name already exists")
     kbId : str = Field(None, description="Knowledge base id")
     parentFolderId : Optional[str] = Field(None, description="Parent folder Id")

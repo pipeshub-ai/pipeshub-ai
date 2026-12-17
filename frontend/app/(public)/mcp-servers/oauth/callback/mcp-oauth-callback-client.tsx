@@ -6,17 +6,14 @@ import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
-import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { failOnSessionEnd } from '@/lib/api/session-cache';
+import { integrationHandoffLink, type DesktopIntegrationFamily } from '@/lib/auth/desktop-oauth';
+import DesktopHandoffNotice from '@/app/(public)/auth/desktop-handoff-notice';
 import {
   postMcpOAuthErrorToOpener,
   postMcpOAuthSuccessToOpener,
 } from '@/app/(main)/workspace/mcp-servers/oauth/mcp-oauth-window-messages';
-
-function userFacingCallbackError(e: unknown, fallback: string): string {
-  if (isProcessedError(e)) return e.message;
-  if (e instanceof Error && e.message.trim()) return e.message;
-  return fallback;
-}
 
 type CallbackStatus = 'processing' | 'success' | 'error';
 
@@ -28,17 +25,27 @@ function closePopup() {
   }
 }
 
+type CompleteCallback = (params: { code: string; state: string }) => Promise<{
+  success: boolean;
+  instanceId?: string | null;
+  errorMessage?: string | null;
+}>;
+
 /**
- * Completes MCP server OAuth in a popup: exchanges `code`+`state` via the Node proxy
- * (`GET /api/v1/mcp-servers/oauth/callback`), notifies the opener with
- * `MCP_OAUTH_SUCCESS` / `MCP_OAUTH_ERROR`, then closes the window.
+ * Completes an OAuth sign-in in a popup: exchanges `code`+`state` via the Node proxy
+ * (MCP's `GET /api/v1/mcp-servers/oauth/callback` unless `completeCallback` names another
+ * feature's), notifies the opener with `MCP_OAUTH_SUCCESS` / `MCP_OAUTH_ERROR`, then closes the window.
  */
-export function McpOAuthCallbackClient() {
+export function McpOAuthCallbackClient({
+  completeCallback = McpServersApi.completeOAuthCallback,
+  desktopFamily = 'mcp',
+}: { completeCallback?: CompleteCallback; desktopFamily?: DesktopIntegrationFamily } = {}) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<CallbackStatus>('processing');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const ranRef = useRef(false);
+  const [handoffLink, setHandoffLink] = useState<string | null>(null);
 
   const closeWindow = useCallback(() => {
     closePopup();
@@ -47,6 +54,15 @@ export function McpOAuthCallbackClient() {
   useEffect(() => {
     if (ranRef.current) return;
     ranRef.current = true;
+
+    // Started from the desktop app: hand code+state to it rather than completing here with
+    // this browser's session, which may be signed out or belong to someone else.
+    const handoff = integrationHandoffLink(desktopFamily, new URLSearchParams(window.location.search));
+    if (handoff) {
+      setHandoffLink(handoff);
+      window.location.href = handoff;
+      return;
+    }
 
     const run = async () => {
       try {
@@ -68,7 +84,8 @@ export function McpOAuthCallbackClient() {
           throw new Error(t('workspace.mcpServers.oauth.noState'));
         }
 
-        const data = await McpServersApi.completeOAuthCallback({ code, state });
+        // A sign-out (e.g. in another tab) drops the answer: fail into the error state rather than spin forever.
+        const data = await failOnSessionEnd(completeCallback({ code, state }));
 
         if (!data?.success) {
           const friendlyMessage = data?.errorMessage;
@@ -86,7 +103,7 @@ export function McpOAuthCallbackClient() {
           closeWindow();
         }, 900);
       } catch (e) {
-        const detail = userFacingCallbackError(e, t('workspace.mcpServers.oauth.retryHint'));
+        const detail = getUserFacingErrorMessage(e, t('workspace.mcpServers.oauth.retryHint'));
         setStatus('error');
         setError(detail);
         postMcpOAuthErrorToOpener(detail);
@@ -94,7 +111,11 @@ export function McpOAuthCallbackClient() {
     };
 
     void run();
-  }, [closeWindow, t]);
+  }, [closeWindow, completeCallback, desktopFamily, t]);
+
+  if (handoffLink) {
+    return <DesktopHandoffNotice deepLink={handoffLink} titleKey="auth.desktopHandoff.integrationTitle" />;
+  }
 
   const shellStyle = {
     minHeight: '100vh',
@@ -121,7 +142,7 @@ export function McpOAuthCallbackClient() {
             <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--gray-12)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
               {t('workspace.mcpServers.oauth.completingTitle')}
             </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-10)', lineHeight: '24px', maxWidth: 432 }}>
+            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px', maxWidth: 432 }}>
               {t('workspace.mcpServers.oauth.processingHint')}
             </Text>
           </Flex>
@@ -148,7 +169,7 @@ export function McpOAuthCallbackClient() {
             <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--accent-11)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
               {t('workspace.mcpServers.oauth.successTitle')}
             </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-10)', lineHeight: '24px' }}>
+            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px' }}>
               {message}
             </Text>
           </Flex>
@@ -172,10 +193,10 @@ export function McpOAuthCallbackClient() {
             <MaterialIcon name="error_outline" size={21} color="var(--red-11)" />
           </Box>
           <Flex direction="column" align="center" gap="1">
-            <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--red-10)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
+            <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--red-11)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
               {t('workspace.mcpServers.oauth.failedTitle')}
             </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-10)', lineHeight: '24px', wordBreak: 'break-word' }}>
+            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px', wordBreak: 'break-word' }}>
               {error}
             </Text>
           </Flex>

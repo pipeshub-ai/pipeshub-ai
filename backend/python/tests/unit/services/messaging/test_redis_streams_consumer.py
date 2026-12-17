@@ -12,12 +12,16 @@ Tests for RedisStreamsConsumer:
 import asyncio
 import json
 import logging
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.core import envelope, org_context
 from app.services.messaging.config import RedisStreamsConfig, StreamMessage
 from app.services.messaging.redis_streams.consumer import RedisStreamsConsumer
+from tests.support.undecodable_json import UNDECODABLE
+from tests.unit.services.messaging.message_log_helpers import in_delivery
 
 
 @pytest.fixture
@@ -106,21 +110,7 @@ class TestInitialize:
                 await c.initialize()
 
 
-class TestEphemeralGroupCreation:
-    """Where a group starts reading matters: a disposable group is recreated on every
-    process start, so anchoring it at the head would replay all retained history."""
-
-    @pytest.mark.asyncio
-    async def test_disposable_group_starts_at_the_tail(self, logger, config) -> None:
-        config.ephemeral_group = True
-        c = RedisStreamsConsumer(logger, config)
-        mock_redis = AsyncMock()
-
-        with patch.object(c._provider, "create_client", return_value=mock_redis):
-            await c.initialize()
-
-        assert mock_redis.xgroup_create.call_args.kwargs["id"] == "$"
-
+class TestGroupCreation:
     @pytest.mark.asyncio
     async def test_stable_group_still_starts_at_the_head(self, logger, config) -> None:
         """Unchanged for entity/sync/records: they must still see retained history."""
@@ -211,11 +201,11 @@ class TestProcessMessage:
         handler = AsyncMock(return_value=True)
         consumer.message_handler = handler
 
-        result = await consumer._process_message_with_classification(
+        result = await in_delivery(consumer._process_message_with_classification(
             "test-stream",
             "1-0",
             {"value": json.dumps({"eventType": "TEST", "payload": {"id": 1}})},
-        )
+        ))
 
         assert result == (True, False)
         handler.assert_awaited_once()
@@ -229,9 +219,9 @@ class TestProcessMessage:
         consumer.message_handler = handler
 
         inner = json.dumps({"eventType": "test", "payload": {"key": "val"}})
-        result = await consumer._process_message_with_classification(
+        result = await in_delivery(consumer._process_message_with_classification(
             "s", "1-0", {"value": json.dumps(inner)}
-        )
+        ))
 
         assert result == (True, False)
         called_msg = handler.call_args[0][0]
@@ -239,19 +229,20 @@ class TestProcessMessage:
         assert called_msg.payload == {"key": "val"}
 
     @pytest.mark.asyncio
-    async def test_returns_false_for_invalid_json(self, consumer):
+    @pytest.mark.parametrize("value", ["not-json{{{", *UNDECODABLE.values()], ids=["syntax", *UNDECODABLE])
+    async def test_returns_false_for_invalid_json(self, consumer, value):
         consumer.message_handler = AsyncMock()
-        result = await consumer._process_message_with_classification(
-            "s", "1-0", {"value": "not-json{{{"}
-        )
+        result = await in_delivery(consumer._process_message_with_classification(
+            "s", "1-0", {"value": value}
+        ))
         assert result == (False, True)
 
     @pytest.mark.asyncio
     async def test_returns_false_when_no_handler(self, consumer):
         consumer.message_handler = None
-        result = await consumer._process_message_with_classification(
+        result = await in_delivery(consumer._process_message_with_classification(
             "s", "1-0", {"value": json.dumps({"eventType": "test", "payload": {"k": "v"}})}
-        )
+        ))
         assert result == (False, True)
 
     @pytest.mark.asyncio
@@ -260,7 +251,7 @@ class TestProcessMessage:
         handler = AsyncMock(return_value=True)
         consumer.message_handler = handler
 
-        result = await consumer._process_message_with_classification("s", "1-0", {"value": "{}"})
+        result = await in_delivery(consumer._process_message_with_classification("s", "1-0", {"value": "{}"}))
 
         # StreamMessage(**{}) will fail validation (missing eventType, payload)
         assert result[0] is False
@@ -269,9 +260,9 @@ class TestProcessMessage:
     @pytest.mark.asyncio
     async def test_returns_false_on_handler_exception(self, consumer):
         consumer.message_handler = AsyncMock(side_effect=Exception("handler error"))
-        result = await consumer._process_message_with_classification(
+        result = await in_delivery(consumer._process_message_with_classification(
             "s", "1-0", {"value": json.dumps({"eventType": "test", "payload": {"k": "v"}})}
-        )
+        ))
         assert result[0] is False
 
     @pytest.mark.asyncio
@@ -280,7 +271,7 @@ class TestProcessMessage:
         handler = AsyncMock(return_value=True)
         consumer.message_handler = handler
 
-        result = await consumer._process_message_with_classification("s", "1-0", {"_init": "1"})
+        result = await in_delivery(consumer._process_message_with_classification("s", "1-0", {"_init": "1"}))
 
         assert result == (True, False)
         handler.assert_not_awaited()
@@ -291,7 +282,7 @@ class TestProcessMessage:
         handler = AsyncMock(return_value=True)
         consumer.message_handler = handler
 
-        result = await consumer._process_message_with_classification("s", "1-0", {})
+        result = await in_delivery(consumer._process_message_with_classification("s", "1-0", {}))
 
         assert result == (True, False)
         handler.assert_not_awaited()
@@ -301,7 +292,7 @@ class TestProcessMessage:
         """When JSON parses to None (literal null), message should be skipped."""
         consumer.message_handler = AsyncMock(return_value=True)
 
-        result = await consumer._process_message_with_classification("s", "1-0", {"value": "null"})
+        result = await in_delivery(consumer._process_message_with_classification("s", "1-0", {"value": "null"}))
 
         assert result == (False, True)
         consumer.message_handler.assert_not_awaited()
@@ -469,7 +460,6 @@ class TestStop:
         """
         mock_redis = AsyncMock()
         consumer.redis = mock_redis
-        consumer.config.ephemeral_group = False
         consumer.running = True
         consumer.consume_task = None
 
@@ -477,40 +467,6 @@ class TestStop:
 
         mock_redis.xgroup_delconsumer.assert_not_awaited()
         mock_redis.xgroup_destroy.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_stop_destroys_only_a_disposable_group(self, consumer) -> None:
-        """A per-process group is destroyed; Redis never expires groups by itself."""
-        mock_redis = AsyncMock()
-        consumer.redis = mock_redis
-        consumer.config.ephemeral_group = True
-        consumer.running = True
-        consumer.consume_task = None
-
-        await consumer.stop()
-
-        mock_redis.xgroup_destroy.assert_awaited_once_with(
-            consumer.config.topics[0], consumer.config.group_id,
-        )
-
-    @pytest.mark.asyncio
-    async def test_group_is_destroyed_before_the_client_closes(self, consumer) -> None:
-        """Order matters: the consume loop's own cleanup() closes the client, so a
-        destroy issued afterwards would silently no-op against a closed connection."""
-        calls = []
-        mock_redis = AsyncMock()
-        mock_redis.xgroup_destroy = AsyncMock(side_effect=lambda *a, **k: calls.append("destroy"))
-        mock_redis.aclose = AsyncMock(side_effect=lambda *a, **k: calls.append("aclose"))
-        consumer.redis = mock_redis
-        consumer.config.ephemeral_group = True
-        consumer.running = True
-        consumer.consume_task = None
-
-        await consumer.stop()
-
-        assert calls == ["destroy", "aclose"], calls
-        # Nulled, so a second cleanup (loop finally + stop) cannot double-issue.
-        assert consumer.redis is None
 
     @pytest.mark.asyncio
     async def test_stop_without_redis(self, consumer):
@@ -1303,3 +1259,74 @@ class TestEmptyTopicListDoesNotSpin:
         sleep.assert_awaited_once_with(2.0)
         # And it must not have tried to read.
         consumer.redis.xreadgroup.assert_not_called()
+
+
+class TestOrgContextWrapper:
+    """The consumer binds the org for the handler only."""
+
+    KEY = envelope.derive_key("consumer-test-secret")
+
+    @pytest.fixture(autouse=True)
+    def _keys(self) -> Iterator[None]:
+        async def keys() -> tuple[bytes, ...]:
+            return (self.KEY,)
+
+        envelope.configure(keys)
+        yield
+        envelope.configure(None)
+
+    async def _run(self, consumer, fields) -> tuple[tuple[bool, bool], list]:
+        seen = []
+
+        async def handler(msg) -> bool:
+            try:
+                seen.append((org_context.current().org_id, msg.payload))
+            except org_context.MissingOrgContext:
+                seen.append(("MissingOrgContext", msg.payload))
+            return True
+
+        consumer.message_handler = handler
+        result = await in_delivery(
+            consumer._process_message_with_classification("topic-a", "1-0", {"value": json.dumps(fields)})
+        )
+        return result, seen
+
+    async def test_signed_message_binds_the_signed_org_and_resets_after(self, consumer) -> None:
+        ctx = org_context.OrgContext("org_a", "u1", "user", "jwt", "r1")
+        msg = envelope.sign(self.KEY, "topic-a", {"orgId": "org_a", "k": 1}, ctx, event_type="T")
+        result, seen = await self._run(consumer, msg)
+        assert result == (True, False) and seen == [("org_a", {"orgId": "org_a", "k": 1})]
+        with pytest.raises(org_context.MissingOrgContext):
+            org_context.current()
+
+    async def test_ctx_org_differs_from_payload_org_is_dead_lettered_without_running_the_handler(self, consumer) -> None:
+        ctx = org_context.OrgContext("org_a", "u1", "user", "jwt", "r1")
+        msg = envelope.sign(self.KEY, "topic-a", {"orgId": "org_b"}, ctx, event_type="T")
+        result, seen = await self._run(consumer, msg)
+        assert result == (False, True) and seen == []
+
+    async def test_signed_message_resent_with_another_event_type_is_dead_lettered(self, consumer) -> None:
+        ctx = org_context.OrgContext("org_a", "u1", "user", "jwt", "r1")
+        msg = envelope.sign(self.KEY, "topic-a", {"k": 1}, ctx, event_type="T")
+        msg["eventType"] = "deleteRecord"
+        result, seen = await self._run(consumer, msg)
+        assert result == (False, True) and seen == []
+
+    async def test_forged_ctx_is_dead_lettered(self, consumer) -> None:
+        ctx = org_context.OrgContext("org_a", "u1", "user", "jwt", "r1")
+        msg = envelope.sign(self.KEY, "topic-a", {"k": 1}, ctx, event_type="T")
+        msg["ctx"]["orgId"] = "org_b"
+        assert (await self._run(consumer, msg))[0] == (False, True)
+
+    async def test_unsigned_message_falls_back_to_payload_org_before_the_flag(self, consumer) -> None:
+        result, seen = await self._run(consumer, {"eventType": "T", "payload": {"orgId": "org_a"}})
+        assert result == (True, False) and seen[0][0] == "org_a"
+
+    async def test_unsigned_message_without_org_runs_unbound(self, consumer) -> None:
+        _, seen = await self._run(consumer, {"eventType": "T", "payload": {"k": 1}})
+        assert seen[0][0] == "MissingOrgContext"
+
+    async def test_unsigned_message_is_dead_lettered_after_the_flag(self, consumer, monkeypatch) -> None:
+        monkeypatch.setenv("ENVELOPE_CTX_REQUIRED", "true")
+        result, seen = await self._run(consumer, {"eventType": "T", "payload": {"orgId": "org_a"}})
+        assert result == (False, True) and seen == []

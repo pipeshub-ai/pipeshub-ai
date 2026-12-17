@@ -24,7 +24,7 @@ from connectors.postgres.postgres_source_helper import PostgresSourceHelper
 from helper.graph_provider import GraphProviderProtocol
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
-# Defaults match deployment/docker-compose/docker-compose.integration.*.yml.
+# Defaults match deployment/docker-compose/integration/docker-compose.integration.*.yml.
 DEFAULT_USER = "pipeshubtest"
 DEFAULT_PASSWORD = "pipeshubtest123"
 DEFAULT_DB = "pipeshub_connector_test"

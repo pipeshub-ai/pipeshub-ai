@@ -79,6 +79,15 @@ class TestCatchesMistakes(unittest.TestCase):
         # The real marker is now unassigned too, so both halves of the rename show up.
         self.assertTrue(any("'beta' is in no shard" in p for p in problems), problems)
 
+    def test_an_unassigned_connector_is_reported(self) -> None:
+        workflow = MATRIX + '      CONN_SHARD_1: "alpha"\n      CONN_SHARD_2: "gamma"\n'
+        problems, _ = run(workflow=workflow)
+        self.assertTrue(
+            any("'beta' is in no shard" in p and "Add it to a CONN_SHARD_* line" in p
+                for p in problems),
+            problems,
+        )
+
     def test_a_lopsided_split_is_reported(self) -> None:
         workflow = MATRIX + '      CONN_SHARD_1: "alpha or beta or gamma"\n      CONN_SHARD_2: ""\n'
         problems, _ = run(workflow=workflow)
@@ -160,6 +169,25 @@ class TestCatchesMistakes(unittest.TestCase):
         )
         strong_ok, _ = run(workflow=stronger, pytest_ini=pytest_ini)
         self.assertEqual(strong_ok, [])
+        # A long core line, past what trying every assignment covers, still excludes a plain `and not cifs`.
+        many = " ".join(f"and not m{i}" for i in range(16))
+        core_line = f'            core)         MARKERS="integration and not (alpha or beta or gamma) {many} and not cifs" ;;\n'
+        long_line = WORKFLOW + core_line + core_line
+        long_ok, _ = run(workflow=long_line, pytest_ini=pytest_ini)
+        self.assertEqual(long_ok, [])
+
+    def test_the_page_ocr_shard_runs_its_marker_exactly_once(self) -> None:
+        with_job = WORKFLOW.replace('"core"]', '"core","parsing_page_ocr"]')
+        core = '            core)         MARKERS="integration and not (alpha or beta or gamma){}" ;;\n'
+        case = '            parsing_page_ocr) MARKERS="parsing_page_ocr" ;;\n'
+
+        def step(*lines: str) -> str:
+            return '          case "$SHARD" in\n' + "".join(lines) + "          esac\n"
+
+        sound = with_job + step(core.format(" and not parsing_page_ocr"), case) * 2
+        self.assertEqual(run(workflow=sound)[0], [])
+        twice, _ = run(workflow=with_job + step(core.format(""), case) * 2)
+        self.assertTrue(any("run twice" in p for p in twice), twice)
 
     def test_the_demo_shard_runs_the_demo_exactly_once(self) -> None:
         with_job = WORKFLOW.replace('"core"]', '"core","demo"]')

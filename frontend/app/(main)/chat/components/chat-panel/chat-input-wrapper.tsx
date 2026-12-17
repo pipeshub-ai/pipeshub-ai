@@ -1,16 +1,17 @@
 'use client';
 
 import { useCallback, useEffect } from 'react';
-import { useThreadRuntime } from '@assistant-ui/react';
+import { useAui } from '@assistant-ui/react';
 import { ChatInput } from '../chat-input';
+import type { MentionNode } from '@/chat/utils/node-mentions';
 import { useChatStore, ctxKeyFromAgent } from '@/chat/store';
 import { useEffectiveAgentId } from '@/chat/hooks/use-effective-agent-id';
 import { fetchModelsForContext } from '@/chat/utils/fetch-models-for-context';
 import { ChatApi } from '@/chat/api';
+import { useComposerPrefill } from '@/chat/commands';
 import {
   buildAssistantApiFilters,
   type AttachmentRef,
-  type ChatCollectionAttachment,
   type SearchRequest,
 } from '@/chat/types';
 import {
@@ -18,6 +19,17 @@ import {
   isSearchNoAccessibleDocumentsNotFound,
 } from '@/lib/api';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
+import { InteractionWaitingBar } from '../interaction-waiting-bar';
+import { JobAskFloat } from '../job-ask/job-ask-float';
+import { sendChatMessage } from '../../send-chat-message';
+import { i18n } from '@/lib/i18n';
+import { toast } from '@/lib/store/toast-store';
+import { readAccessNotices } from '@/app/components/feedback/access-notice';
+import { chatSlots } from '@/config';
+import type { ComposerSendExtra } from '../../chat-extension';
+import { queueSend, shouldQueueSend } from '../../utils/queued-send';
+import { QueueList } from './queue-list';
+import { SEARCH_FETCH_LIMIT } from '../search-results/narrowing';
 
 // Module-level abort controller for cancelling in-flight searches
 let currentSearchAbort: AbortController | null = null;
@@ -30,9 +42,20 @@ let lastEffectiveAgentIdForQueryMode: string | null = null;
  * Must be used inside AssistantRuntimeProvider.
  */
 export function ChatInputWrapper() {
-  const threadRuntime = useThreadRuntime();
+  // "Try it" from the skills editor (SLASH1): taken once, so a later visit to the chat starts empty.
+  const prefill = useComposerPrefill((s) => s.prefill);
+  useEffect(() => {
+    if (prefill) useComposerPrefill.setState({ prefill: null });
+  }, [prefill]);
+  const aui = useAui();
   const effectiveAgentId = useEffectiveAgentId();
   const isAgentChat = Boolean(effectiveAgentId);
+  const composerSend = chatSlots.useComposerSend({ isAgentChat, agentId: effectiveAgentId ?? null });
+  const queueSends = composerSend.queueSends !== false;
+  const openSlotId = useChatStore((s) => s.activeSlotId);
+  const isTemporaryChat = useChatStore((s) =>
+    s.activeSlotId ? Boolean(s.slots[s.activeSlotId]?.isTemporaryChat) : false,
+  );
 
   useEffect(() => {
     if (effectiveAgentId) {
@@ -78,29 +101,43 @@ export function ChatInputWrapper() {
     currentSearchAbort = searchController;
 
     store.setIsSearching(true);
-    store.setSearchError(null);
+    // The query first, so the heading shows while loading and a closed search can be told apart.
+    store.setSearchResults([], null, query);
 
-    const streamFilters = buildAssistantApiFilters(store.settings.filters);
     const request: SearchRequest = {
       query,
-      limit: 10,
-      filters: {
-        apps: streamFilters.apps,
-        kb: streamFilters.kb,
-      },
+      limit: SEARCH_FETCH_LIMIT,
+      filters: buildAssistantApiFilters(store.settings.filters),
     };
+
+    // Closing search (clearSearchResults) or a newer search makes this answer stale.
+    const isStale = () =>
+      myGeneration !== searchSubmitGeneration || useChatStore.getState().searchQuery !== query;
 
     try {
       const response = await ChatApi.search(request, searchController.signal);
+      if (isStale()) return;
       store.setSearchResults(
         response.searchResponse.searchResults,
         response.searchId,
-        query
+        query,
+        response,
       );
     } catch (error: unknown) {
-      if (isRequestCancelledError(error)) return;
+      if (isRequestCancelledError(error) || isStale()) return;
       if (isSearchNoAccessibleDocumentsNotFound(error)) {
-        store.setSearchResults([], null, query);
+        // Keep the server's reason ("No documents are available…") for the empty state.
+        store.setSearchResults([], null, query, {
+          message: (error as Error).message,
+          // Codes say whether "nothing" is because a source is still syncing.
+          searchResponse: { searchResults: [], accessNotices: (error as { details?: { accessNotices?: unknown } }).details?.accessNotices },
+        });
+        return;
+      }
+      // "We couldn't check which documents you have access to": said in the reader's language, not the server's.
+      const noticed = readAccessNotices((error as { details?: { accessNotices?: unknown } }).details?.accessNotices);
+      if (noticed.some((n) => n.code === 'check_unavailable')) {
+        store.setSearchError(i18n.t('accessNotice.check_unavailable'));
         return;
       }
       store.setSearchError((error as Error)?.message || 'Search failed');
@@ -146,99 +183,74 @@ export function ChatInputWrapper() {
     [effectiveAgentId],
   );
 
-  const handleSend = async (message: string, attachments?: AttachmentRef[]) => {
+  const handleSend = async (
+    message: string,
+    attachments?: AttachmentRef[],
+    mentions?: MentionNode[],
+    extra?: ComposerSendExtra,
+  ) => {
     if (!message.trim() && (!attachments || attachments.length === 0)) return;
 
-    const store = useChatStore.getState();
+    let store = useChatStore.getState();
 
     // Search mode: direct API call, no slots/runtime (disabled for agent-scoped chat)
-    // Attachments are not supported in search mode — silently ignored.
     if (store.settings.mode === 'search' && !isAgentChat) {
       if (message.trim()) handleSearchSubmit(message.trim());
+      if (attachments && attachments.length > 0) {
+        toast.info(
+          i18n.t('chat.attachments.notUsedInSearch', {
+            defaultValue: "Search doesn't use attachments, so your files weren't included.",
+          }),
+        );
+      }
       return;
     }
+
+    const intercepted = composerSend.intercept(message, attachments, extra, mentions);
+    const handled = intercepted && (await intercepted);
+    // `false` tells the composer to keep the draft.
+    if (handled === 'keep') return false;
+    if (handled) return;
+    // The extension may have waited (a confirm dialog): decide on the chat as it is now.
+    store = useChatStore.getState();
 
     // ── Chat mode ──
-    // Block a second send while a run is in flight, but allow Enter after
-    // Stop (`stopping`) so a follow-up can start with a new runId before
-    // the old run's grace timer fires.
+    // A question asked while the answer runs, or behind questions already
+    // waiting, joins the queue above the box; a full queue keeps it in the box.
     const active = store.activeSlotId ? store.slots[store.activeSlotId] : undefined;
-    if (active?.isStreaming && !active.stopping) {
-      return;
+    if (queueSends && store.activeSlotId && shouldQueueSend(active)) {
+      const mentionIds = mentions && mentions.length > 0 ? mentions.map((node) => node.id) : undefined;
+      return queueSend(store.activeSlotId, { query: message, attachments, ...(mentionIds ? { mentionIds } : {}) }) ? undefined : false;
     }
-
-    // Ensure a slot exists for new chats
-    let activeSlotId = store.activeSlotId;
-    if (!activeSlotId) {
-      activeSlotId = store.createSlot(null);
-      store.setActiveSlot(activeSlotId);
-      const urlParams =
-        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-      const rawAgentId = urlParams?.get('agentId');
-      const agentIdFromUrl = rawAgentId?.trim() ? rawAgentId : null;
-      if (agentIdFromUrl) {
-        store.updateSlot(activeSlotId, {
-          threadAgentId: agentIdFromUrl,
-          agentStreamTools:
-            store.agentStreamTools === null ? null : [...store.agentStreamTools],
-        });
-      } else {
-        // A thread can't be scoped to both an agent and a project.
-        const rawProjectId = urlParams?.get('projectId');
-        const projectIdFromUrl = rawProjectId?.trim() ? rawProjectId : null;
-        if (projectIdFromUrl) {
-          store.updateSlot(activeSlotId, { projectId: projectIdFromUrl });
-        }
-      }
-    }
-
-    const { settings, collectionNamesCache } = store;
-
-    // Collections for message metadata + slot UI; `settings.filters` is not cleared on send.
-    const hubApps = settings.filters.apps ?? [];
-    const recordGroups = settings.filters.kb ?? [];
-    const collectionsAtSendTime: ChatCollectionAttachment[] = [
-      ...hubApps.map((id) => ({
-        id,
-        name: collectionNamesCache[id] || 'Collection',
-        kind: 'collectionRoot' as const,
-      })),
-      ...recordGroups.map((id) => ({
-        id,
-        name: collectionNamesCache[id] || 'Collection',
-        kind: 'recordGroup' as const,
-      })),
-    ];
-
-    if (collectionsAtSendTime.length > 0) {
-      store.updateSlot(activeSlotId, {
-        pendingCollections: collectionsAtSendTime,
-      });
-    }
-
-    // Attachments were uploaded the moment they were added to the composer,
-    // so by the time we reach here every ref is already server-assigned.
-    // Forward verbatim to the runtime; no upload step at send time.
-    threadRuntime.append({
-      role: 'user',
-      content: [{ type: 'text', text: message }],
-      metadata: {
-        custom: {
-          collections: collectionsAtSendTime.length > 0 ? collectionsAtSendTime : undefined,
-          attachments: attachments && attachments.length > 0 ? attachments : undefined,
-        },
-      },
-      startRun: true,
+    // Nothing sent (a run still going, or one from before a refresh still writing): `false` keeps the
+    // refused text in the composer.
+    const sent = sendChatMessage(aui, message, attachments, mentions, {
+      beforeAppend: () => composerSend.beforeAppend(extra),
+      custom: () => composerSend.messageCustom(extra),
+      afterAppend: () => composerSend.afterAppend(),
     });
+    return sent ? undefined : false;
   };
 
   return (
-    <ChatInput
-      onSend={handleSend}
-      onUploadFile={handleUploadFile}
-      onDeleteFile={handleDeleteFile}
-      isAgentChat={isAgentChat}
-      agentId={effectiveAgentId}
-    />
+    <>
+      <JobAskFloat />
+      <InteractionWaitingBar />
+      {composerSend.accessories}
+      <QueueList slotId={openSlotId} />
+      <ChatInput
+        onSend={handleSend}
+        placeholder={composerSend.placeholder ?? (isTemporaryChat ? i18n.t('chat.temporaryChatPlaceholder') : undefined)}
+        sendDuringRun={composerSend.sendDuringRun}
+        queueDuringRun={queueSends}
+        onUploadFile={handleUploadFile}
+        onDeleteFile={handleDeleteFile}
+        isAgentChat={isAgentChat}
+        agentId={effectiveAgentId}
+        prefill={prefill}
+        persistDraft
+        useWorkspacePlaceholder
+      />
+    </>
   );
 }

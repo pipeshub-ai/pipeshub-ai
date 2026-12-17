@@ -5,6 +5,7 @@ import {
   postUserAccountAuthenticate,
 } from '@/lib/api/post-user-account-authenticate';
 import { UserAccountLoginApi } from '@/app/(main)/workspace/authentication/api';
+import { getSignupSource } from '@/lib/utils/signup-source';
 
 export type { AuthMethod, SignInResponse } from '@/lib/api/auth-public-types';
 
@@ -24,31 +25,12 @@ export interface ResetPasswordResponse {
   accessToken?: string;
 }
 
-export interface OAuthCodeExchangePayload {
-  code: string;
-  provider: 'oauth' | 'google' | 'microsoft' | 'azureAd';
-  redirectUri: string;
-}
-
 // ─── Auth API ─────────────────────────────────────────────────────────────────
-
-export interface SignUpResponse {
-  accessToken: string;
-  refreshToken: string;
-  user?: {
-    id: string;
-    name?: string;
-    email?: string;
-    phone?: string;
-    created_at?: string;
-    updated_at?: string;
-  };
-}
 
 export const AuthApi = {
   /**
-   * Register a new user account.
-   * Returns an accessToken on success.
+   * Create the organization and its first admin. The response carries no
+   * session; sign in afterwards with the same email and password.
    */
   async signUp(payload: {
     email: string;
@@ -56,8 +38,9 @@ export const AuthApi = {
     firstName: string;
     lastName: string;
     registeredName: string;
-  }): Promise<SignUpResponse> {
-    const { data } = await publicAuthClient.post<SignUpResponse>(
+    contactOptOut?: boolean;
+  }): Promise<void> {
+    await publicAuthClient.post(
       '/api/v1/org',
       {
         contactEmail: payload.email,
@@ -65,9 +48,10 @@ export const AuthApi = {
         adminFullName: `${payload.firstName} ${payload.lastName}`.trim(),
         password: payload.password,
         accountType: 'business',
+        ...(payload.contactOptOut ? { contactOptOut: true } : {}),
+        ...getSignupSource(),
       },
     );
-    return data;
   },
 
   /**
@@ -113,7 +97,8 @@ export const AuthApi = {
 
   /**
    * Step 2 – authenticate with email + password.
-   * On success the server returns { accessToken, refreshToken }.
+   * On success the server returns the access token; the web app's refresh
+   * token arrives as an HttpOnly cookie (the desktop's in the body).
    */
   async signInWithPassword(
     email: string,
@@ -167,17 +152,6 @@ export const AuthApi = {
   },
 
   /**
-   * Exchange a long-lived refreshToken for a new accessToken.
-   */
-  async refreshAccessToken(refreshToken: string): Promise<{ accessToken: string }> {
-    const { data } = await publicAuthClient.post<{ accessToken: string }>(
-      '/api/v1/userAccount/token/refresh',
-      { refreshToken },
-    );
-    return data;
-  },
-
-  /**
    * Authenticate using a Google ID token / credential obtained client-side
    * (e.g. via @react-oauth/google). Sends `credentials` + `method: 'google'`
    * to the backend which validates the token and returns app tokens.
@@ -190,31 +164,25 @@ export const AuthApi = {
   },
 
   /**
-   * Authenticate using Microsoft / Azure AD tokens obtained client-side
-   * (e.g. via MSAL). Sends both `accessToken` and `idToken` to the backend.
-   * Use `method: 'azureAd'` for Azure AD enterprise tenants.
+   * Authenticate using Microsoft tokens obtained client-side (e.g. via MSAL).
+   * Sends both `accessToken` and `idToken` to the backend.
    */
   async signInWithMicrosoft(
     credentials: { accessToken: string; idToken: string },
-    method: 'microsoft' | 'azureAd' = 'microsoft',
   ): Promise<SignInResponse> {
     return postUserAccountAuthenticate(
-      { credentials, method },
+      { credentials, method: 'microsoft' },
       getAuthSessionRequestConfig(),
     );
   },
 
-  /**
-   * Authenticate using a generic OAuth provider's access token.
-   * The token is obtained after the callback page exchanges the authorization
-   * code via /oauth/exchange. This method sends it to /authenticate with
-   * method: 'oauth' so the backend can resolve the user and issue app JWTs.
-   */
-  async signInWithOAuth(accessToken: string): Promise<SignInResponse> {
-    return postUserAccountAuthenticate(
-      { method: 'oauth', credentials: { accessToken } },
-      getAuthSessionRequestConfig(),
+  /** Redeem the single-use code a browser SAML sign-in left in this browser's HttpOnly cookie. */
+  async exchangeSamlCode(codeVerifier?: string): Promise<SignInResponse> {
+    const { data } = await publicAuthClient.post<SignInResponse>(
+      '/api/v1/saml/exchange',
+      codeVerifier ? { codeVerifier } : {},
     );
+    return data;
   },
 
   /** Redeem the single-use code a desktop SAML sign-in hands back by deep link. */
@@ -224,35 +192,6 @@ export const AuthApi = {
       { code, codeVerifier },
     );
     return data;
-  },
-
-  /**
-   * Exchange OAuth authorization code for application tokens.
-   */
-  async exchangeOAuthCode(
-    payload: OAuthCodeExchangePayload,
-  ): Promise<SignInResponse> {
-    const sessionToken =
-      typeof window !== 'undefined'
-        ? sessionStorage.getItem('auth_session_token')
-        : null;
-
-    const { data } = await publicAuthClient.post<SignInResponse & {
-      access_token?: string;
-      refresh_token?: string;
-    }>(
-      '/api/v1/userAccount/oauth/exchange',
-      payload,
-      sessionToken
-        ? { headers: { 'x-session-token': sessionToken } }
-        : undefined,
-    );
-
-    return {
-      ...data,
-      accessToken: data.accessToken ?? data.access_token,
-      refreshToken: data.refreshToken ?? data.refresh_token,
-    };
   },
 };
 

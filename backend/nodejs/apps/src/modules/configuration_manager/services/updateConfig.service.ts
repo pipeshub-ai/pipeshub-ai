@@ -5,6 +5,7 @@ import {
   InternalServerError,
 } from '../../../libs/errors/http.errors';
 import { HttpError } from '../../../libs/errors/http.errors';
+import { withCause } from '../../../libs/errors/base.error';
 import {
   keepDeliberateWording,
   markClientSafe,
@@ -54,7 +55,7 @@ export class ConfigService {
 
       config = {
         method: 'post' as const,
-        url: `${this.appConfig.authBackend}/api/v1/saml/updateAppConfig`,
+        url: `${this.appConfig.authBackend}/api/v1/userAccount/updateAppConfig`,
         headers: {
           Authorization: `Bearer ${scopedToken}`,
           'Content-Type': 'application/json',
@@ -128,9 +129,11 @@ export class ConfigService {
         );
       }
       if (error instanceof HttpError) throw keepDeliberateWording(error);
-      this.logger.error('Updating the configuration failed', { error });
-      throw markClientSafe(
-        new InternalServerError(serverFailureMessage('save that setting')),
+      throw withCause(
+        markClientSafe(
+          new InternalServerError(serverFailureMessage('save that setting')),
+        ),
+        error,
       );
     }
   }

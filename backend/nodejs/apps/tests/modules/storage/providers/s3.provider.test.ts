@@ -11,7 +11,7 @@ import {
   PresignedUrlError,
 } from '../../../../src/libs/errors/storage.errors'
 
-import { S3 } from 'aws-sdk'
+import type { S3Service as S3 } from '../../../../src/modules/storage/providers/s3-client'
 import mongoose from 'mongoose'
 import AmazonS3Adapter from '../../../../src/modules/storage/providers/s3.provider'
 import {
@@ -1906,6 +1906,6 @@ describe('AmazonS3Adapter - IAM role mode', () => {
 
     const result = await adapter.generatePresignedUrlForDirectUpload('folder/file.pdf')
     expect(result.statusCode).to.equal(200)
-    expect(result.data.url).to.equal('https://put-presigned.com')
+    expect(result.data!.url).to.equal('https://put-presigned.com')
   })
 })

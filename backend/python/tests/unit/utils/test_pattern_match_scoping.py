@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+from collections.abc import Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,12 +11,16 @@ import pytest
 from app.agents.actions.storage_search.storage_search import (
     StoragePatternMatch,
     _grep_search_regexes,
+    _listing_command_error,
     _rank_candidates,
     _run_subprocess,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 from app.utils.pattern_match import (
     _MAX_GREP_OUTPUT_CHARS,
+    _fuse_ranked,
+    _merge_command_hits,
+    keyword_match_rank,
     _MAX_GREP_STDOUT_BYTES,
     _cap_grep_output,
     _ensure_null_delimited_pipeline,
@@ -80,6 +85,84 @@ class TestRanking:
         assert [r.pattern for r in regexes] == ["billion"]
 
 
+class TestRankFusion:
+    def test_a_record_two_commands_rank_beats_one_a_broad_command_ranks_first(self) -> None:
+        found: dict = {}
+        _fuse_ranked(found, [
+            {"virtual_record_id": "broad-only", "matched_terms": "5", "match_count": "40"},
+            {"virtual_record_id": "both", "matched_terms": "2", "match_count": "3"},
+        ])
+        _fuse_ranked(found, [{"virtual_record_id": "both", "matched_terms": "2", "match_count": "2"}])
+
+        order = sorted(found.values(), key=keyword_match_rank, reverse=True)
+
+        assert [r["virtual_record_id"] for r in order] == ["both", "broad-only"]
+        assert found["both"]["match_count"] == "3"
+
+    def test_one_command_ranks_its_connectors_hits_together(self) -> None:
+        connector_a = [
+            {"virtual_record_id": "answer", "matched_terms": "5", "match_count": "9"},
+            {"virtual_record_id": "also", "matched_terms": "4", "match_count": "6"},
+        ]
+        connector_b = [
+            {"virtual_record_id": "noise", "matched_terms": "1", "match_count": "1"},
+            {"virtual_record_id": "answer", "matched_terms": "5", "match_count": "9"},
+        ]
+        found: dict = {}
+        _fuse_ranked(found, connector_a + connector_b)
+
+        order = sorted(found.values(), key=keyword_match_rank, reverse=True)
+
+        assert [r["virtual_record_id"] for r in order] == ["answer", "also", "noise"]
+        assert found["answer"]["fusion_score"] == pytest.approx(1 / 60)
+
+    def test_equal_match_counts_share_a_place(self) -> None:
+        found: dict = {}
+        _fuse_ranked(found, [
+            {"virtual_record_id": "a", "matched_terms": "2", "match_count": "3"},
+            {"virtual_record_id": "b", "matched_terms": "2", "match_count": "3"},
+            {"virtual_record_id": "c", "matched_terms": "1", "match_count": "1"},
+        ])
+
+        assert [found[v]["fusion_score"] for v in "abc"] == pytest.approx([1 / 60, 1 / 60, 1 / 62])
+
+    @staticmethod
+    def _merged_order(
+        monkeypatch: pytest.MonkeyPatch, mode: str | None, feature: str | None = None,
+    ) -> list[str]:
+        for name, value in (("HIGH_ACCURACY_MODE", mode), ("GREP_RANK_FUSION", feature)):
+            if value is None:
+                monkeypatch.delenv(name, raising=False)
+            else:
+                monkeypatch.setenv(name, value)
+        found: dict = {}
+        _merge_command_hits(found, [
+            {"virtual_record_id": "broad-only", "matched_terms": "5", "match_count": "40"},
+            {"virtual_record_id": "both", "matched_terms": "2", "match_count": "3"},
+        ])
+        _merge_command_hits(found, [{"virtual_record_id": "both", "matched_terms": "2", "match_count": "2"}])
+        return [r["virtual_record_id"] for r in sorted(found.values(), key=keyword_match_rank, reverse=True)]
+
+    def test_commands_are_fused_only_in_high_accuracy_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert self._merged_order(monkeypatch, "true") == ["both", "broad-only"]
+
+    @pytest.mark.parametrize("mode", [None, "false", "1", ""])
+    def test_otherwise_the_best_match_counts_rank_first(self, monkeypatch: pytest.MonkeyPatch, mode: str | None) -> None:
+        assert self._merged_order(monkeypatch, mode) == ["broad-only", "both"]
+
+    @pytest.mark.parametrize(("mode", "feature"), [(None, "true"), ("false", "true"), ("true", "")])
+    def test_its_own_switch_or_high_accuracy_mode_turns_fusion_on(
+        self, monkeypatch: pytest.MonkeyPatch, mode: str | None, feature: str,
+    ) -> None:
+        assert self._merged_order(monkeypatch, mode, feature) == ["both", "broad-only"]
+
+    @pytest.mark.parametrize("feature", ["false", "0"])
+    def test_its_own_switch_turns_fusion_off_in_high_accuracy_mode(
+        self, monkeypatch: pytest.MonkeyPatch, feature: str,
+    ) -> None:
+        assert self._merged_order(monkeypatch, "true", feature) == ["broad-only", "both"]
+
+
 def test_hint_shows_matched_text():
     hint = render_pattern_match_hint(
         [{"virtual_record_id": "v1"}],
@@ -89,15 +172,33 @@ def test_hint_shows_matched_text():
 
 
 class TestCapGrepOutput:
-    def test_zero_counts_dropped_before_default_head(self):
-        assert _cap_grep_output('grep -rci "x" .') == (
-            "grep -rci \"x\" . | grep -v ':0$' | head -200"
+    def test_a_counting_grep_lists_matching_files_instead(self) -> None:
+        assert _cap_grep_output('grep -rci "x" .') == 'grep -rcil "x" .'
+        assert _cap_grep_output('grep -rli "x" .') == 'grep -rli "x" .'
+        assert _cap_grep_output('grep -r --count -e "x" .') == 'grep -rl --count -e "x" .'
+
+    @pytest.mark.parametrize("command", [
+        'rg -c "x" .',
+        'grep -rcL "x" .',
+        'grep -rcZ "x" .',
+        'grep -rn "x" .',
+        'grep -rliZ "x" . | xargs -0 ls',
+    ])
+    def test_otherwise_zero_counts_are_filtered(self, command: str) -> None:
+        assert _cap_grep_output(command) == command + " | grep -v ':0$'"
+
+    def test_a_head_or_tail_cut_is_dropped(self) -> None:
+        assert _cap_grep_output('grep -rliZ "x" . | head -5 | xargs -0 grep -Hci "y" | tail -3') == (
+            'grep -rliZ "x" . | xargs -0 grep -Hcil "y"'
         )
 
-    def test_existing_head_kept_after_filter(self):
-        assert _cap_grep_output('grep -rci "x" . | head -5') == (
-            "grep -rci \"x\" . | grep -v ':0$' | head -5"
-        )
+    @pytest.mark.parametrize("command", [
+        'grep -rci "x" .',
+        'grep -rliZ "x" . | xargs -0 grep -Hci "y" | head -50',
+    ])
+    def test_find_records_accepts_the_command(self, command: str) -> None:
+        # find_records refuses anything but a listing; a refused command finds nothing.
+        assert _listing_command_error(_cap_grep_output(command)) is None
 
 
 @pytest.mark.skipif(shutil.which("grep") is None or shutil.which("xargs") is None,
@@ -125,8 +226,7 @@ async def test_match_after_many_non_matching_files_is_found(tmp_path):
     )
 
     assert ok
-    assert "record_ffffffff-0000-0000-0000-000000000000.json:1" in output
-    assert ":0\n" not in output
+    assert output.split() == ["./zzz-last/record_ffffffff-0000-0000-0000-000000000000.json"]
 
 
 class TestResolveSearchPaths:
@@ -343,6 +443,77 @@ async def test_failed_scoped_grep_falls_back_to_full_grep(tmp_path):
     assert tool.find_records.await_args.kwargs["command"] == 'grep -rci "x" .'
 
 
+class TestConnectorsOfASelection:
+    @pytest.mark.asyncio
+    async def test_a_selection_greps_only_the_apps_it_touches(self) -> None:
+        from app.utils.pattern_match import resolve_connector_ids_for_search
+
+        graph = MagicMock()
+        graph.get_org_apps = AsyncMock(return_value=[{"_key": "every-app"}])
+        connectors = await resolve_connector_ids_for_search(graph, "o", {
+            "apps": ["app-whole"], "kb": [], "records": ["folder-1"], "selectionApps": ["app-touched"],
+        })
+        assert connectors == ["app-whole", "app-touched"]
+        graph.get_org_apps.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_selection_that_touches_nothing_greps_nothing(self) -> None:
+        from app.utils.pattern_match import resolve_connector_ids_for_search
+
+        graph = MagicMock()
+        graph.get_org_apps = AsyncMock(return_value=[{"_key": "every-app"}])
+        assert await resolve_connector_ids_for_search(graph, "o", {"records": ["gone"]}) == []
+        graph.get_org_apps.assert_not_awaited()
+
+
+class TestHiddenCollections:
+    """A project's file collection (an App with isHidden) is reached only by a
+    turn that names it, as semantic search reaches it."""
+
+    @staticmethod
+    def _graph() -> MagicMock:
+        graph = MagicMock()
+        graph.get_org_apps = AsyncMock(return_value=[
+            {"_key": "app-1", "type": "SLACK"},
+            {"_key": "kb-visible", "type": "KB", "isHidden": False},
+            {"_key": "kb-project", "type": "KB", "isHidden": True},
+            {"_key": "kb-legacy", "type": "KB"},
+        ])
+        return graph
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("filters", [None, {}, {"apps": [], "kb": []}])
+    async def test_an_unscoped_grep_leaves_out_a_hidden_collection(self, filters) -> None:
+        connectors = await resolve_connector_ids_for_search(self._graph(), "o", filters)
+
+        assert connectors == ["app-1", "kb-visible", "kb-legacy"]
+
+    @pytest.mark.asyncio
+    async def test_a_project_chat_greps_its_own_hidden_collection(self) -> None:
+        graph = self._graph()
+
+        connectors = await resolve_connector_ids_for_search(
+            graph, "o", {"apps": [], "kb": ["kb-project"], "strictScope": True},
+        )
+
+        assert connectors == ["kb-project"]
+        graph.get_org_apps.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_unscoped_chat_never_scans_a_hidden_collection(self) -> None:
+        from app.utils import pattern_match as pm
+
+        scan = AsyncMock(return_value=[])
+        with patch.object(pm, "check_pattern_match_eligible", AsyncMock(return_value=True)), \
+                patch.object(pm, "run_pattern_match", scan):
+            await pm.execute_pattern_match_pipeline(
+                query="zephyrquokka7741 budget", config_service=MagicMock(), org_id="o", user_id="u",
+                graph_provider=self._graph(), filters={"apps": [], "kb": []}, logger_instance=MagicMock(),
+            )
+
+        assert "kb-project" not in scan.await_args.kwargs["connector_ids"]
+
+
 class TestMergeAdjudication:
     """merge_pattern_match_results adjudicates exactly as semantic search does."""
 
@@ -350,6 +521,8 @@ class TestMergeAdjudication:
         from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(
             app_ids_trusted=frozenset(trusted_apps),
             record_group_ids_trusted=frozenset(trusted_groups),
@@ -367,6 +540,73 @@ class TestMergeAdjudication:
         )
 
     @pytest.mark.asyncio
+    async def test_a_selection_below_app_level_bounds_what_is_cited(self) -> None:
+        """Grep reads the whole app; only a hit inside the selection may be cited."""
+        from app.modules.retrieval import selection_scope
+        from app.services.graph_db.interface.graph_db_provider import AccessCheck
+
+        selection_scope._memo.clear()
+        graph = self._graph()
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key"})
+        graph.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset({"folder-1"})))
+        graph.get_selection_nodes = AsyncMock(return_value={
+            "groups": [], "records": [{"id": "r1", "vrid": "v1", "connectorId": "app-1"}],
+        })
+        graph.filter_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
+
+        await self._merge(
+            graph, [{"virtual_record_id": "v1"}, {"virtual_record_id": "v2"}],
+            filters={"apps": [], "kb": [], "records": ["folder-1"], "allowedApps": ["app-1"]},
+        )
+
+        # A person in two orgs has a user in each; the scope is built from this org's.
+        assert graph.get_user_by_user_id.await_args.kwargs.get("org_id") == "o"
+        call = graph.filter_accessible_virtual_record_ids.await_args.kwargs
+        assert call["scope_connector_ids"] == frozenset({"app-1"})
+        selection, allowed = call["scopes"]
+        assert selection.admits({"id": "r1"}) and not selection.admits({"id": "r2", "connectorId": "app-1"})
+        assert allowed.admits({"id": "x", "connectorId": "app-1"})
+        selection_scope._memo.clear()
+
+    @pytest.mark.asyncio
+    async def test_a_selection_without_a_resolvable_user_cites_nothing(self) -> None:
+        graph = self._graph()
+        graph.get_user_by_user_id = AsyncMock(return_value=None)
+        graph.filter_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
+
+        assert await self._merge(
+            graph, [{"virtual_record_id": "v1"}], filters={"records": ["folder-1"]},
+        ) == []
+        graph.filter_accessible_virtual_record_ids.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_strict_turn_with_only_a_selection_cites_what_the_selection_holds(self) -> None:
+        """No app named, but a folder selected: the folder's scope stands in for the apps."""
+        from app.modules.retrieval import selection_scope
+        from app.services.graph_db.interface.graph_db_provider import AccessCheck
+
+        selection_scope._memo.clear()
+        graph = self._graph()
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key"})
+        graph.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset({"folder-1"})))
+        graph.get_selection_nodes = AsyncMock(return_value={
+            "groups": [], "records": [{"id": "r1", "vrid": "v1", "connectorId": "app-1"}],
+        })
+        graph.filter_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
+
+        results = await self._merge(
+            graph, [{"virtual_record_id": "v1"}],
+            filters={"apps": [], "kb": [], "records": ["folder-1"], "strictScope": True},
+        )
+
+        assert [r["virtual_record_id"] for r in results] == ["v1"]
+        call = graph.filter_accessible_virtual_record_ids.await_args.kwargs
+        assert call["scope_connector_ids"] == frozenset({"app-1"})
+        (selection,) = call["scopes"]
+        assert not selection.admits({"id": "r2", "connectorId": "app-1"})
+        selection_scope._memo.clear()
+
+    @pytest.mark.asyncio
     async def test_uses_trusted_containers_and_request_scope(self):
         graph = self._graph(trusted_apps={"app-1"}, trusted_groups={"rg-1"})
         graph.filter_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
@@ -380,6 +620,7 @@ class TestMergeAdjudication:
             trusted_app_ids=frozenset({"app-1"}),
             trusted_group_ids=frozenset({"rg-1"}),
             scope_connector_ids=frozenset({"app-1"}),
+            scopes=[],
         )
         assert [r["virtual_record_id"] for r in results] == ["v1"]
 
@@ -393,6 +634,18 @@ class TestMergeAdjudication:
         assert graph.filter_accessible_virtual_record_ids.await_args.kwargs[
             "scope_connector_ids"
         ] is None
+
+    @pytest.mark.asyncio
+    async def test_empty_strict_scope_keeps_no_hit(self) -> None:
+        graph = self._graph()
+        graph.filter_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
+
+        results = await self._merge(
+            graph, [{"virtual_record_id": "v1"}], filters={"apps": [], "kb": [], "strictScope": True},
+        )
+
+        assert results == []
+        graph.filter_accessible_virtual_record_ids.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_container_lookup_failure_means_full_adjudication(self):
@@ -495,6 +748,8 @@ class TestMergeMatchesFetchRules:
     @staticmethod
     def _graph(records):
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers())
         graph.filter_accessible_virtual_record_ids = AsyncMock(
             return_value={"v-ok": "r-ok", "v-demo": "r-demo", "v-new": "r-new"},
@@ -551,3 +806,102 @@ class TestMergeMatchesFetchRules:
 
         assert sorted(r["virtual_record_id"] for r in results) == ["v-demo", "v-ok"]
         lookup.assert_not_awaited()
+
+
+class TestOneGrepForAllConnectors:
+    """run_pattern_match greps every connector with one run of the command."""
+
+    @staticmethod
+    def _setup(tmp_path) -> tuple[MagicMock, Callable[[object, str], Awaitable[tuple[str | None, str | None]]]]:
+        base = tmp_path / "records"
+        for cid, vrid in (("c1", "a0a0a0a0"), ("c2", "b0b0b0b0")):
+            (base / cid / "doc").mkdir(parents=True)
+            (base / cid / "doc" / f"record_{vrid}.json").write_text(_record_json(cid, "pipeshub valuation"))
+        graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
+        graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers())
+        graph.filter_accessible_virtual_record_ids = AsyncMock(
+            side_effect=lambda vrids, *_a, **_k: {v: f"rec-{v}" for v in vrids}
+        )
+        graph.get_records_by_record_ids = AsyncMock(side_effect=lambda record_ids, **_k: [
+            {"_key": r, "recordName": r} for r in record_ids
+        ])
+
+        async def resolve(_self, cid) -> tuple[str | None, str | None]:
+            path = base / cid
+            return (str(path), None) if path.is_dir() else (None, "Error: no records directory")
+
+        return graph, resolve
+
+    @pytest.mark.skipif(shutil.which("grep") is None, reason="needs grep")
+    @pytest.mark.asyncio
+    async def test_one_run_one_access_check_and_no_per_connector_runs(self, tmp_path) -> None:
+        graph, resolve = self._setup(tmp_path)
+        real_run = _run_subprocess
+        runs = []
+
+        # Run unconfined so the test needs no Landlock; the confined batch has its own tests.
+        async def spy(command, **kwargs) -> tuple[bool, str]:
+            runs.append((command, kwargs["confine_to"]))
+            return await real_run(command, **{**kwargs, "confine_to": None})
+
+        with patch.object(StoragePatternMatch, "_resolve_connector_path", resolve), \
+             patch.object(StoragePatternMatch, "find_records", AsyncMock()) as per_cid, \
+             patch("app.agents.actions.storage_search.storage_search._landlock_abi", lambda: 7), \
+             patch("app.agents.actions.storage_search.storage_search._run_subprocess", side_effect=spy):
+            records = await run_pattern_match(
+                config_service=MagicMock(), org_id="org1", user_id="u1", graph_provider=graph,
+                command='grep -rli "valuation" .', connector_ids=["c1", "missing", "c2"],
+                logger_instance=MagicMock(),
+            )
+
+        assert [r["virtual_record_id"] for r in records] == ["a0a0a0a0", "b0b0b0b0"]
+        assert runs == [(
+            'grep -rli "valuation" ./c1 ./c2',
+            (str(tmp_path / "records" / "c1"), str(tmp_path / "records" / "c2")),
+        )]
+        per_cid.assert_not_awaited()
+        assert graph.filter_accessible_virtual_record_ids.await_count == 1
+        assert graph.get_records_by_record_ids.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_a_run_per_connector_with_a_records_directory(self, tmp_path) -> None:
+        graph, resolve = self._setup(tmp_path)
+
+        async def find_records(connector_id, command, **_kwargs) -> tuple[bool, str]:
+            return True, json.dumps({"records": [{"virtual_record_id": connector_id}]})
+
+        with patch.object(StoragePatternMatch, "_resolve_connector_path", resolve), \
+             patch.object(StoragePatternMatch, "find_records_batch", AsyncMock(return_value=None)), \
+             patch.object(StoragePatternMatch, "find_records", AsyncMock(side_effect=find_records)) as per_cid:
+            records = await run_pattern_match(
+                config_service=MagicMock(), org_id="org1", user_id="u1", graph_provider=graph,
+                command='grep -rli "valuation" .', connector_ids=["c1", "missing", "c2"],
+                logger_instance=MagicMock(),
+            )
+
+        assert [r["virtual_record_id"] for r in records] == ["c1", "c2"]
+        assert [c.kwargs["connector_id"] for c in per_cid.await_args_list] == ["c1", "c2"]
+
+    @pytest.mark.asyncio
+    async def test_group_rows_are_fetched_once_for_every_connector(self, tmp_path) -> None:
+        containers = AccessibleContainers(record_group_ids_trusted=frozenset({"rg1"}))
+        graph = MagicMock()
+        graph.get_accessible_containers = AsyncMock(return_value=containers)
+        graph.get_nodes_by_field_in = AsyncMock(return_value=[])
+
+        with patch("app.utils.pattern_match.StoragePatternMatch") as spm, \
+             patch("app.utils.pattern_match._validate_command", return_value=(True, "")):
+            tool = spm.return_value
+            tool._resolve_connector_path = AsyncMock(return_value=(str(tmp_path), None))
+            tool.find_records_batch = AsyncMock(return_value=None)
+            tool.find_records = AsyncMock(return_value=(True, json.dumps({"records": []})))
+            await run_pattern_match(
+                config_service=MagicMock(), org_id="org1", user_id="u1",
+                graph_provider=graph, command='grep -rci "x" .', connector_ids=["c1", "c2", "c3"],
+                logger_instance=MagicMock(),
+            )
+
+        assert graph.get_nodes_by_field_in.await_count == 1
+        assert tool.find_records.await_count == 3

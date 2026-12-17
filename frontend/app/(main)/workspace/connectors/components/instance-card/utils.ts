@@ -9,6 +9,16 @@ import type {
   InstanceSyncStatus,
 } from '../../types';
 
+/**
+ * When the connector last finished a sync; undefined until a run finishes. The doc's last write
+ * is no stand-in: creating the connector or any settings change moves it.
+ */
+export function lastSyncedAt(
+  instance: Pick<ConnectorInstance, 'lastSyncFinishedAtTimestamp' | 'updatedAtTimestamp'>,
+): number | undefined {
+  return instance.lastSyncFinishedAtTimestamp ?? undefined;
+}
+
 // ========================================
 // Config-derived helpers
 // ========================================

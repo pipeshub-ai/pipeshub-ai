@@ -72,6 +72,40 @@ def process_identity() -> str:
     return f"{executor_identity()}-p{os.getpid()}"
 
 
+def leader_owner_identity() -> str:
+    """The owner name for a leader lease: stable across a restart of this process, so a lease that a
+    killed process left behind is taken back at once instead of after its TTL. With several workers in
+    one container the stable name would be shared, so each worker gets its own (and waits out the TTL).
+    The host name leads even when CONNECTOR_SYNC_EXECUTOR_ID is set, so hosts that share that id never
+    share a lease."""
+    # Deferred: edition_services imports this module.
+    from app.edition_services import max_connector_workers
+
+    identity = process_identity() if max_connector_workers() > 1 else executor_identity()
+    return f"{os.getenv('HOSTNAME') or socket.gethostname()}:{identity}"
+
+
+# What an unreadable replica count stands for: more than one, so nothing destructive assumes it is alone.
+_UNREADABLE_REPLICAS = 2
+
+
+def app_max_replicas() -> int:
+    """How many app replicas the deployment may run at once (``PIPESHUB_APP_MAX_REPLICAS``, set by the Helm chart). Unset
+    is one (Compose, the desktop app); a value that is not a whole number counts as more than one."""
+    raw = (os.getenv("PIPESHUB_APP_MAX_REPLICAS") or "").strip()
+    if not raw:
+        return 1
+    if not (raw.isascii() and raw.isdigit()):
+        return _UNREADABLE_REPLICAS
+    return max(int(raw), 1)
+
+
+def connector_processes(workers: int) -> int:
+    """How many connectors processes may run at once: ``workers`` in each replica. More than one means a sync can be
+    running in another process, where this one cannot see it."""
+    return workers * app_max_replicas()
+
+
 def max_concurrent_syncs() -> int:
     """How many syncs one process may run at once.
 
@@ -160,6 +194,9 @@ class SyncLease:
     lost: asyncio.Event = field(default_factory=asyncio.Event)
     stop_requested: asyncio.Event = field(default_factory=asyncio.Event)
     stop_requested_at_ms: int | None = None
+    #: Set when the coordinator releases this lease: the moment this run stops
+    #: counting as running, even if a newer run for the same connector starts.
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
     def lease_key(self) -> str:
@@ -201,7 +238,8 @@ class LocalSyncCoordinator:
         self.ttl_sec = 0
         self.heartbeat_sec = 0
         self._held: dict[str, SyncLease] = {}
-        self._tasks = SyncTaskManager(label="Sync")
+        # Each sync logs its own sync_run.start and sync_run.end.
+        self._tasks = SyncTaskManager(label="Sync", lifecycle_level=logging.DEBUG)
         #: Set once shutdown starts cancelling syncs, so their finalizers do not
         #: hand back requests the next boot's resume will start anyway.
         self.shutting_down = False
@@ -230,6 +268,7 @@ class LocalSyncCoordinator:
         if self._held.get(lease.connector_id) is lease:
             del self._held[lease.connector_id]
         self._tasks.deregister(lease.connector_id, lease.task)
+        lease.ended.set()
         return True
 
     async def cancel_and_wait(self, connector_id: str) -> None:
@@ -248,6 +287,10 @@ class LocalSyncCoordinator:
         # about tasks answers "nothing is running" for seconds after admission,
         # which silently dropped a Stop issued in that window.
         return connector_id in self._held or self._tasks.is_running(connector_id)
+
+    def lease_here(self, connector_id: str) -> SyncLease | None:
+        """The lease of the sync now holding this connector in this process, if any."""
+        return self._held.get(connector_id)
 
     async def is_running(self, connector_id: str) -> bool:
         return self.is_running_here(connector_id)
@@ -309,7 +352,7 @@ class LocalSyncCoordinator:
 
 
 class SyncCoordinator(Protocol):
-    """What the start path needs, whichever edition supplies it.
+    """What the start path needs, whichever implementation supplies it.
 
     A Protocol rather than a union: an alternative implementation may not be
     importable in this build, so a union naming it would not resolve.
@@ -335,6 +378,7 @@ class SyncCoordinator(Protocol):
         self, lease: "SyncLease", coro: Coroutine
     ) -> "asyncio.Task | None": ...
     def is_running_here(self, connector_id: str) -> bool: ...
+    def lease_here(self, connector_id: str) -> "SyncLease | None": ...
     async def is_running(self, connector_id: str) -> bool: ...
     def running_count(self) -> int: ...
     async def request_stop(self, connector_id: str) -> bool: ...

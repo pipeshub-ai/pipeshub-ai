@@ -1,12 +1,13 @@
 'use client';
 
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { Flex, Tabs, Box, Button, Text } from '@radix-ui/themes';
 import React, { useEffect, useCallback, useRef, useState } from 'react';
 import { ConnectorIcon, MaterialIcon } from '@/app/components/ui';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import {
   WorkspaceRightPanel,
   useWorkspaceRightPanelBodyRefresh,
@@ -15,6 +16,7 @@ import {
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { DisableFirstDialog } from './disable-first-dialog';
 import { AuthenticateTab } from './authenticate-tab';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 import { AuthorizeTab } from './authorize-tab';
 import { ConfigureTab } from './configure-tab';
 import { SelectRecordsPage } from './select-records-page';
@@ -30,12 +32,15 @@ import {
   resolveOAuthFieldVisibility,
 } from '../utils/auth-helpers';
 import { trimAuthPayloadForApi, trimConnectorConfig, stripLinkedOAuthAppCredentials } from '../utils/trim-config';
-import { collectSyncCustomFieldErrors } from '../utils/sync-custom-fields-validation';
+import { withServerReason } from '../utils/failure-messages';
+import { collectSyncCustomFieldErrors, syncCustomFieldErrorMessage } from '../utils/sync-custom-fields-validation';
+import { connectorTypeKey, localizeSyncField } from '../utils/localize-sync-field';
 import {
   visibleAuthSchemaFields,
   collectAuthFieldErrors,
 } from './authenticate-tab/auth-step-validation';
 import { useConnectorOAuthPopup } from './authenticate-tab/use-connector-oauth-popup';
+import { useCanEditLinkedOAuthApp, useCanEnterOAuthClient } from './authenticate-tab/use-can-enter-oauth-client';
 import {
   collectSyncFilterErrors,
   hasAnySyncFiltersSelected,
@@ -44,15 +49,18 @@ import {
 import type { PanelTab } from '../types';
 import { getConnectorDocumentationUrl } from '../utils/connector-metadata';
 import { isLocalFsConfigReadOnly } from '../utils/local-fs-helpers';
+import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
 
-/** Non-admin OAuth instances must pick an OAuth app before save. */
+let connectionCheckSeq = 0;
+
+/** Someone who may not enter an OAuth client (a member on a team connector) must pick an OAuth app before save. */
 function oauthAppSelectionError(
   selectedAuthType: string,
   oauthConfigId: unknown,
   isProfileInitialized: boolean,
-  isAdmin: boolean
+  mayEnterOAuthClient: boolean | null
 ): string | null {
-  if (selectedAuthType !== 'OAUTH' || !isProfileInitialized || isAdmin !== false) {
+  if (selectedAuthType !== 'OAUTH' || !isProfileInitialized || mayEnterOAuthClient !== false) {
     return null;
   }
   if (
@@ -87,6 +95,8 @@ export function ConnectorPanel() {
   const router = useRouter();
   const { t } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin);
+  const mayEnterOAuthClient = useCanEnterOAuthClient();
+  const mayEditLinkedOAuthApp = useCanEditLinkedOAuthApp();
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
   const addToast = useToastStore((s) => s.addToast);
   const {
@@ -126,6 +136,8 @@ export function ConnectorPanel() {
     bumpCatalogRefresh,
     oauthAuthorizeUiEpoch,
     selectedScope,
+    connectionCheck,
+    setConnectionCheck,
   } = useConnectorsStore();
 
   const openInstancePanel = useConnectorsStore((s) => s.openInstancePanel);
@@ -133,6 +145,38 @@ export function ConnectorPanel() {
   const [syncSaveConfirmOpen, setSyncSaveConfirmOpen] = useState(false);
   const [syncSaveConfirmKind, setSyncSaveConfirmKind] = useState<'manual' | 'wide_sync'>('wide_sync');
   const [disableFirstConfigSaveOpen, setDisableFirstConfigSaveOpen] = useState(false);
+  /**
+   * Credentials that passed the check, kept while the admin confirms disabling the connector they
+   * were entered for. The panel stays mounted when it closes, so they name that connector.
+   */
+  const [authAwaitingDisable, setAuthAwaitingDisable] = useState<{
+    connectorId: string;
+    auth: Record<string, unknown>;
+  } | null>(null);
+  // Stays a moment after it clears, so the dialog closes with its animation.
+  const { value: shownAuthAwaitingDisable, open: authAwaitingDisableOpen } = useLingeringValue(authAwaitingDisable);
+  /** Counts edit-mode auth saves, so only the latest one clears the saving state. */
+  const authSaveGenRef = useRef(0);
+  /**
+   * Counts panel sessions: closing, opening or switching connector starts a new one, so a save
+   * from a closed session can't touch a reopened panel for the same connector. A store
+   * subscription runs as the store changes, before any save can finish after it.
+   */
+  const panelSessionRef = useRef(0);
+  useEffect(
+    () =>
+      useConnectorsStore.subscribe((state, prev) => {
+        if (state.isPanelOpen !== prev.isPanelOpen || state.panelConnectorId !== prev.panelConnectorId) {
+          panelSessionRef.current += 1;
+        }
+      }),
+    []
+  );
+  useEffect(() => {
+    if (authAwaitingDisable && (!isPanelOpen || authAwaitingDisable.connectorId !== panelConnectorId)) {
+      setAuthAwaitingDisable(null);
+    }
+  }, [isPanelOpen, panelConnectorId, authAwaitingDisable]);
 
   const connectorPanelNestedModalHost = useWorkspaceDrawerNestedModalHost(isPanelOpen);
 
@@ -183,6 +227,8 @@ export function ConnectorPanel() {
   const connectorTypeName = registryConnectors.find((c) => c.type === connectorType)?.name ?? connectorName;
 
   const prevPanelTabRef = useRef<PanelTab | null>(null);
+  // Only the latest refresh may apply its data or end the loading state.
+  const refreshSeqRef = useRef(0);
   /** Bumped when the panel open-fetch effect re-runs or the drawer closes so stale requests cannot flip loaders. */
   const panelOpenFetchGen = useRef(0);
 
@@ -285,12 +331,14 @@ export function ConnectorPanel() {
     const id = useConnectorsStore.getState().panelConnectorId;
     const type = useConnectorsStore.getState().panelConnector?.type;
     if (!id || !type) return;
+    const seq = ++refreshSeqRef.current;
     try {
       setIsLoadingConfig(true);
       const [schemaRes, configRes] = await Promise.all([
         ConnectorsApi.getConnectorSchema(type),
         ConnectorsApi.getConnectorConfig(id),
       ]);
+      if (seq !== refreshSeqRef.current) return;
       const s = useConnectorsStore.getState();
       if (s.panelConnectorId !== id || s.panelConnector?.type !== type) return;
       setSchemaAndConfig(schemaRes.schema, configRes);
@@ -298,7 +346,7 @@ export function ConnectorPanel() {
       // leave existing form; user can retry
     } finally {
       const s = useConnectorsStore.getState();
-      if (s.panelConnectorId === id && s.panelConnector?.type === type) {
+      if (seq === refreshSeqRef.current && s.panelConnectorId === id && s.panelConnector?.type === type) {
         setIsLoadingConfig(false);
       }
     }
@@ -367,7 +415,7 @@ export function ConnectorPanel() {
       formData.auth,
       connectorConfig,
       isCreateMode,
-      isAdmin,
+      { mayEditLinkedOAuthApp, mayEnterOAuthClient },
       disableCredEdit
     );
 
@@ -392,7 +440,7 @@ export function ConnectorPanel() {
       selectedAuthType,
       oauthConfigIdStr,
       isProfileInitialized,
-      isAdmin
+      mayEnterOAuthClient
     );
     if (oauthErrEarly) {
       mergeFormErrors({ oauthConfigId: oauthErrEarly });
@@ -401,34 +449,10 @@ export function ConnectorPanel() {
           .querySelector('[data-ph-oauth-app-select]')
           ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       });
-      if (
-        isCreateMode &&
-        selectedScope === 'personal' &&
-        selectedAuthType === 'OAUTH' &&
-        isProfileInitialized &&
-        isAdmin === false &&
-        connectorType
-      ) {
-        const oauthSnap = useConnectorsStore.getState();
-        const listReady =
-          oauthSnap.oauthAppsListPhase === 'ready' &&
-          oauthSnap.oauthAppsListConnectorType === connectorType &&
-          oauthSnap.oauthAppsListFetchError == null;
-        if (listReady && oauthSnap.oauthAppsList.length === 0) {
-          addToast({
-            variant: 'warning',
-            title: t('workspace.connectors.toasts.oauthAppUnavailableTitle'),
-            description: t('workspace.connectors.toasts.oauthAppUnavailableDescription', {
-              name: connectorTypeName || t('workspace.connectors.toasts.thisConnectorFallback'),
-            }),
-            duration: 4500,
-          });
-        }
-      }
       return false;
     }
 
-    if (selectedAuthType === 'OAUTH' && isAdmin === true && !oauthConfigIdStr) {
+    if (selectedAuthType === 'OAUTH' && mayEnterOAuthClient === true && !oauthConfigIdStr) {
       const oauthAppName = (formData.auth.oauthInstanceName as string | undefined)?.trim();
       if (!oauthAppName) {
         mergeFormErrors({
@@ -480,20 +504,151 @@ export function ConnectorPanel() {
     connectorConfig,
     isProfileInitialized,
     isAdmin,
+    mayEditLinkedOAuthApp,
+    mayEnterOAuthClient,
     isCreateMode,
-    selectedScope,
-    connectorType,
-    connectorTypeName,
     instanceName,
     mergeFormErrors,
     setInstanceNameError,
     setSaveError,
-    addToast,
+    t,
+  ]);
+
+  /** Try the credentials before saving them; on failure the reason is shown on the Authenticate tab. */
+  const passesConnectionCheck = useCallback(
+    async (auth: Record<string, unknown>): Promise<boolean> => {
+      const id = ++connectionCheckSeq;
+      const isStale = () => useConnectorsStore.getState().connectionCheck.id !== id;
+      setConnectionCheck({ status: 'checking', message: null, id });
+      let message: string;
+      try {
+        const result = await ConnectorsApi.testConnection(connectorType, {
+          auth,
+          ...(selectedAuthType ? { authType: selectedAuthType } : {}),
+          ...(panelConnectorId ? { connectorId: panelConnectorId } : {}),
+        });
+        if (isStale()) return false;
+        if (result.success) {
+          setConnectionCheck({ status: 'idle', message: null });
+          return true;
+        }
+        message = result.message;
+      } catch (err: unknown) {
+        if (isStale()) return false;
+        message = getUserFacingErrorMessage(
+          err,
+          t('workspace.connectors.authTab.connectionCheck.requestFailed')
+        );
+      }
+      setConnectionCheck({ status: 'failed', message });
+      requestAnimationFrame(() => {
+        document
+          .querySelector('[data-ph-connection-check-error]')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+      return false;
+    },
+    [connectorType, panelConnectorId, selectedAuthType, setConnectionCheck, t]
+  );
+
+  /** Edit mode: PUT /config/auth, then reload so the Configure tab reflects the saved credentials. */
+  const saveEditedAuth = useCallback(async (editId: string, finalAuth: Record<string, unknown>) => {
+    // The loading, error and tab state is the panel's, shared by every connector it shows: a save
+    // that finishes after the panel moved on to another connector leaves that state alone.
+    const editType = connectorType;
+    const session = panelSessionRef.current;
+    const isStillOpen = () => {
+      const s = useConnectorsStore.getState();
+      return (
+        panelSessionRef.current === session &&
+        s.panelConnectorId === editId &&
+        s.panelConnector?.type === editType
+      );
+    };
+    const saveGen = ++authSaveGenRef.current;
+    setIsSavingAuth(true);
+    try {
+      setSaveError(null);
+
+      await ConnectorsApi.saveAuthConfig(editId, {
+        auth: {
+          ...finalAuth,
+          connectorScope: selectedScope,
+        },
+        baseUrl: browserOAuthBaseUrl(),
+      });
+
+      if (!isStillOpen()) {
+        return;
+      }
+      let configRes: Awaited<ReturnType<typeof ConnectorsApi.getConnectorConfig>> | null = null;
+      try {
+        setIsLoadingConfig(true);
+        const [schemaRes, fetched] = await Promise.all([
+          ConnectorsApi.getConnectorSchema(connectorType),
+          ConnectorsApi.getConnectorConfig(editId),
+        ]);
+        configRes = fetched;
+        if (isStillOpen()) {
+          setSchemaAndConfig(schemaRes.schema, configRes);
+        }
+      } catch {
+        // Non-fatal — user can reopen panel
+      } finally {
+        if (isStillOpen()) {
+          setIsLoadingConfig(false);
+        }
+      }
+
+      if (!isStillOpen()) {
+        return;
+      }
+      if (isOAuthType(selectedAuthType)) {
+        setPanelActiveTab(
+          isConnectorConfigAuthenticated(configRes) ? 'configure' : 'authorize'
+        );
+      } else {
+        setPanelActiveTab('configure');
+      }
+    } catch (err: unknown) {
+      if (isStillOpen()) {
+        setSaveError(getUserFacingErrorMessage(err, t('workspace.connectors.toasts.authSaveError')));
+      }
+    } finally {
+      if (authSaveGenRef.current === saveGen) {
+        setIsSavingAuth(false);
+      }
+    }
+  }, [
+    connectorType,
+    selectedScope,
+    selectedAuthType,
+    setSchemaAndConfig,
+    setIsLoadingConfig,
+    setPanelActiveTab,
+    setIsSavingAuth,
+    setSaveError,
     t,
   ]);
 
   const handleSaveAuth = useCallback(async () => {
     if (!resolveAuthenticateOrReturn()) {
+      return;
+    }
+
+    const trimmedAuth = trimAuthPayloadForApi(formData.auth);
+    const finalAuth = useConnectorsStore.getState().disableCredentialEditWhenLinked
+      ? stripLinkedOAuthAppCredentials(trimmedAuth)
+      : trimmedAuth;
+
+    if (connectorSchema?.supportsConnectionCheck && !(await passesConnectionCheck(finalAuth))) {
+      return;
+    }
+
+    // The server refuses new credentials on an enabled connector: offer to disable it here, so
+    // the admin keeps what they entered instead of leaving the panel to disable it.
+    if (!isCreateMode && useConnectorsStore.getState().panelConnector?.isActive) {
+      setAuthAwaitingDisable({ connectorId: panelConnectorId!, auth: finalAuth });
       return;
     }
     setIsSavingAuth(true);
@@ -502,12 +657,6 @@ export function ConnectorPanel() {
       // Create mode: POST /connectors
       try {
         setSaveError(null);
-
-        const trimmedAuth = trimAuthPayloadForApi(formData.auth);
-        const disableCredEditFlag = useConnectorsStore.getState().disableCredentialEditWhenLinked;
-        const finalAuth = disableCredEditFlag
-          ? stripLinkedOAuthAppCredentials(trimmedAuth)
-          : trimmedAuth;
 
         const result = (await ConnectorsApi.createConnectorInstance({
           connectorType,
@@ -520,7 +669,7 @@ export function ConnectorPanel() {
               connectorScope: selectedScope,
             },
           },
-          baseUrl: window.location.origin,
+          baseUrl: browserOAuthBaseUrl(),
         })) as {
           connector?: { connectorId?: string };
           _key?: string;
@@ -555,8 +704,8 @@ export function ConnectorPanel() {
             ConnectorsApi.getConnectorConfig(newConnectorId),
           ]);
           setSchemaAndConfig(schemaRes.schema, configRes);
-        } catch {
-          setSaveError(t('workspace.connectors.errors.createdConfigUnavailable'));
+        } catch (error) {
+          setSaveError(withServerReason(t('workspace.connectors.errors.createdConfigUnavailable'), error));
         } finally {
           setIsLoadingConfig(false);
         }
@@ -578,65 +727,15 @@ export function ConnectorPanel() {
         setIsSavingAuth(false);
       }
     } else {
-      // Edit mode: PUT /config/auth
-      try {
-        setSaveError(null);
-
-        const editTrimmedAuth = trimAuthPayloadForApi(formData.auth);
-        const editDisableCredFlag = useConnectorsStore.getState().disableCredentialEditWhenLinked;
-        const editFinalAuth = editDisableCredFlag
-          ? stripLinkedOAuthAppCredentials(editTrimmedAuth)
-          : editTrimmedAuth;
-
-        await ConnectorsApi.saveAuthConfig(panelConnectorId!, {
-          auth: {
-            ...editFinalAuth,
-            connectorScope: selectedScope,
-          },
-          baseUrl: window.location.origin,
-        });
-
-        const editId = panelConnectorId!;
-        const editType = connectorType;
-        let configRes: Awaited<ReturnType<typeof ConnectorsApi.getConnectorConfig>> | null = null;
-        try {
-          setIsLoadingConfig(true);
-          const [schemaRes, fetched] = await Promise.all([
-            ConnectorsApi.getConnectorSchema(connectorType),
-            ConnectorsApi.getConnectorConfig(panelConnectorId!),
-          ]);
-          configRes = fetched;
-          const s = useConnectorsStore.getState();
-          if (s.panelConnectorId === editId && s.panelConnector?.type === editType) {
-            setSchemaAndConfig(schemaRes.schema, configRes);
-          }
-        } catch {
-          // Non-fatal — user can reopen panel
-        } finally {
-          const s = useConnectorsStore.getState();
-          if (s.panelConnectorId === editId && s.panelConnector?.type === editType) {
-            setIsLoadingConfig(false);
-          }
-        }
-
-        if (isOAuthType(selectedAuthType)) {
-          setPanelActiveTab(
-            isConnectorConfigAuthenticated(configRes) ? 'configure' : 'authorize'
-          );
-        } else {
-          setPanelActiveTab('configure');
-        }
-      } catch (err: unknown) {
-        const message = getUserFacingErrorMessage(err, t('workspace.connectors.toasts.authSaveError'));
-        setSaveError(message);
-      } finally {
-        setIsSavingAuth(false);
-      }
+      await saveEditedAuth(panelConnectorId!, finalAuth);
     }
   }, [
     isCreateMode,
+    saveEditedAuth,
     selectedScope,
     resolveAuthenticateOrReturn,
+    connectorSchema,
+    passesConnectionCheck,
     instanceName,
     connectorType,
     selectedAuthType,
@@ -672,14 +771,11 @@ export function ConnectorPanel() {
     const trimmedCustomValues = trimConnectorConfig(
       formData.sync.customValues
     ) as Record<string, unknown>;
+    const typeKey = connectorTypeKey(connectorType);
     const syncFieldErrors = collectSyncCustomFieldErrors(
-      syncCustomFields,
+      syncCustomFields.map((field) => localizeSyncField(field, typeKey, t)),
       trimmedCustomValues,
-      (field, error) => t(`workspace.actions.validation.${error}`, {
-        field: field.displayName,
-        minLength: field.validation?.minLength,
-        maxLength: field.validation?.maxLength,
-      })
+      (field, error) => syncCustomFieldErrorMessage(t, field, error)
     );
 
     const syncErrorPatch: Record<string, string | null | undefined> = {};
@@ -725,7 +821,7 @@ export function ConnectorPanel() {
           sync: { values: formData.filters.sync },
           indexing: { values: formData.filters.indexing },
         },
-        baseUrl: window.location.origin,
+        baseUrl: browserOAuthBaseUrl(),
       });
 
       // After successful save, navigate to the connector type page
@@ -791,14 +887,11 @@ export function ConnectorPanel() {
     const trimmedCustomValues = trimConnectorConfig(
       formData.sync.customValues
     ) as Record<string, unknown>;
+    const typeKey = connectorTypeKey(connectorType);
     const syncFieldErrors = collectSyncCustomFieldErrors(
-      syncCustomFields,
+      syncCustomFields.map((field) => localizeSyncField(field, typeKey, t)),
       trimmedCustomValues,
-      (field, error) => t(`workspace.actions.validation.${error}`, {
-        field: field.displayName,
-        minLength: field.validation?.minLength,
-        maxLength: field.validation?.maxLength,
-      })
+      (field, error) => syncCustomFieldErrorMessage(t, field, error)
     );
 
     const syncErrorPatch: Record<string, string | null | undefined> = {};
@@ -852,6 +945,8 @@ export function ConnectorPanel() {
     performSaveConfig,
     setSaveError,
     addToast,
+    connectorType,
+    t,
   ]);
 
   const handleConfirmSyncSave = useCallback(() => {
@@ -902,14 +997,19 @@ export function ConnectorPanel() {
     authTypeForConfigureGate,
     instanceAuthenticated,
     isSavingAuth,
+    isCheckingConnection: connectionCheck.status === 'checking',
     isSavingConfig,
     isLoadingSchema,
     isLoadingConfig,
     configReadOnly,
+    instanceNameMissing: isCreateMode && !instanceName.trim(),
     onNext: handleSaveAuth,
     onSave: handleSaveConfig,
     labels: {
+      instanceNameRequired: t('workspace.actions.errors.instanceNameRequired'),
       next: t('common.next'),
+      createConnector: t('workspace.connectors.createConnector'),
+      testingConnection: t('workspace.connectors.authTab.connectionCheck.testing'),
       saving: t('action.saving'),
       cancel: t('action.cancel'),
       loadingConfig: t('workspace.connectors.loadingConfig'),
@@ -973,22 +1073,16 @@ export function ConnectorPanel() {
       headerActions={headerActions}
       hideFooter={panelView === 'select-records'}
       primaryLabel={footerConfig.primaryLabel}
+      primaryIconEnd={footerConfig.primaryIconEnd}
       primaryDisabled={footerConfig.primaryDisabled}
       primaryLoading={footerConfig.primaryLoading}
       primaryTooltip={footerConfig.primaryTooltip}
       onPrimaryClick={footerConfig.onPrimary}
       secondaryLabel={footerConfig.secondaryLabel}
+      secondaryIcon={footerConfig.secondaryIcon}
       onSecondaryClick={footerConfig.onSecondary}
     >
-      {isLoading ? (
-        <Flex
-          align="center"
-          justify="center"
-          style={{ height: 200 }}
-        >
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.connectors.loadingConfig')} />
-        </Flex>
-      ) : panelView === 'select-records' ? (
+      {panelView === 'select-records' && !isLoading ? (
         <SelectRecordsPage />
       ) : (
         <Flex direction="column" style={{ height: '100%' }}>
@@ -1001,9 +1095,19 @@ export function ConnectorPanel() {
               setPanelActiveTab(tab);
             }}
           >
-            <Tabs.List
+            <AnimatedTabsList
               style={{
                 borderBottom: '1px solid var(--gray-a6)',
+                // Stays in view while the panel body scrolls. The body has padding, so reach up over it
+                // (margin) and give it back inside the bar (padding). Solid, so rows scrolling under it do not show through.
+                justifyContent: 'center',
+                position: 'sticky',
+                top: 'calc(-1 * var(--space-4))',
+                zIndex: 5,
+                // Same on the sides, so the bar spans the panel edge to edge
+                margin: 'calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0',
+                padding: 'var(--space-4) var(--space-4) 0',
+                background: 'var(--olive-2)',
               }}
             >
               <Tabs.Trigger value="authenticate">
@@ -1019,8 +1123,12 @@ export function ConnectorPanel() {
               >
                 {t('workspace.connectors.tabs.configureRecords')}
               </Tabs.Trigger>
-            </Tabs.List>
+            </AnimatedTabsList>
 
+            {/* Loading replaces only the body, so the tab bar (and its sliding underline) stays mounted */}
+            {isLoading ? (
+              <FormFieldsSkeleton label={t('workspace.connectors.loadingConfig')} />
+            ) : (
             <Box style={{ paddingTop: 16 }}>
               <Tabs.Content value="authenticate">
                 <AuthenticateTab />
@@ -1038,6 +1146,7 @@ export function ConnectorPanel() {
                 <ConfigureTab readOnly={configReadOnly} />
               </Tabs.Content>
             </Box>
+            )}
           </Tabs.Root>
         </Flex>
       )}
@@ -1064,7 +1173,22 @@ export function ConnectorPanel() {
         connectorId={panelConnectorId}
         connectorName={connectorName || connectorTypeName}
         actionLabel={t('workspace.connectors.disableFirstDialog.actions.saveConfig')}
+        disabledNoticeSource={connectorType}
         onProceed={performSaveConfig}
+        container={connectorPanelNestedModalHost}
+      />
+    )}
+    {shownAuthAwaitingDisable && shownAuthAwaitingDisable.connectorId === panelConnectorId && (
+      <DisableFirstDialog
+        open={authAwaitingDisableOpen}
+        onOpenChange={(open) => {
+          if (!open) setAuthAwaitingDisable(null);
+        }}
+        connectorId={shownAuthAwaitingDisable.connectorId}
+        connectorName={connectorName || connectorTypeName}
+        actionLabel={t('workspace.connectors.disableFirstDialog.actions.saveAuth')}
+        disabledNoticeSource={connectorType}
+        onProceed={() => saveEditedAuth(shownAuthAwaitingDisable.connectorId, shownAuthAwaitingDisable.auth)}
         container={connectorPanelNestedModalHost}
       />
     )}
@@ -1083,11 +1207,14 @@ export function ConnectorPanel() {
 
 interface FooterConfig {
   primaryLabel: string;
+  /** Material icon shown after the primary label, e.g. 'arrow_forward' for a Continue step. */
+  primaryIconEnd?: string;
   primaryDisabled: boolean;
   primaryLoading: boolean;
   primaryTooltip?: string;
   onPrimary?: () => void;
   secondaryLabel: string;
+  secondaryIcon?: string;
   onSecondary?: () => void;
 }
 
@@ -1099,10 +1226,12 @@ function getFooterConfig({
   authTypeForConfigureGate,
   instanceAuthenticated,
   isSavingAuth,
+  isCheckingConnection,
   isSavingConfig,
   isLoadingSchema,
   isLoadingConfig,
   configReadOnly,
+  instanceNameMissing,
   onNext,
   onSave,
   labels,
@@ -1118,14 +1247,20 @@ function getFooterConfig({
   authTypeForConfigureGate: string;
   instanceAuthenticated: boolean;
   isSavingAuth: boolean;
+  isCheckingConnection: boolean;
   isSavingConfig: boolean;
   isLoadingSchema: boolean;
   isLoadingConfig: boolean;
   configReadOnly: boolean;
+  /** Creating an instance without a name: Next waits for one. */
+  instanceNameMissing: boolean;
   onNext: () => void;
   onSave: () => void;
   labels: {
+    instanceNameRequired: string;
     next: string;
+    createConnector: string;
+    testingConnection: string;
     saving: string;
     cancel: string;
     loadingConfig: string;
@@ -1155,11 +1290,20 @@ function getFooterConfig({
 
   if (panelActiveTab === 'authenticate') {
     return {
-      primaryLabel: `${labels.next} →`,
-      /** Validation runs on click; only disable while the save request is in flight. */
-      primaryDisabled: isSavingAuth,
-      primaryLoading: isSavingAuth,
-      primaryTooltip: isSavingAuth ? labels.saving : undefined,
+      // A new connector is created on this step, so say so; an existing one just moves on
+      primaryLabel: isCheckingConnection ? labels.testingConnection : hasConnectorId ? labels.next : labels.createConnector,
+      /**
+       * The required name gates this button like every other create form. The other
+       * credential fields are checked on click, since which of them apply
+       * depends on the connector's schema.
+       */
+      primaryDisabled: isSavingAuth || isCheckingConnection || instanceNameMissing,
+      primaryLoading: isSavingAuth || isCheckingConnection,
+      primaryTooltip: isSavingAuth
+        ? labels.saving
+        : instanceNameMissing
+          ? labels.instanceNameRequired
+          : undefined,
       onPrimary: onNext,
       secondaryLabel: labels.cancel,
     };
@@ -1168,6 +1312,7 @@ function getFooterConfig({
   if (panelActiveTab === 'authorize') {
     return {
       primaryLabel: labels.continueToConfigure,
+      primaryIconEnd: 'arrow_forward',
       primaryDisabled: !instanceAuthenticated || isOAuthPopupBusy,
       primaryLoading: isOAuthPopupBusy,
       primaryTooltip: isOAuthPopupBusy
@@ -1177,6 +1322,7 @@ function getFooterConfig({
           : undefined,
       onPrimary: onContinueFromAuthorize,
       secondaryLabel: labels.backToAuth,
+      secondaryIcon: 'arrow_back',
       onSecondary: () => {
         void onBackFromAuthorize();
       },
@@ -1208,6 +1354,7 @@ function getFooterConfig({
     primaryTooltip: configTooltip,
     onPrimary: onSave,
     secondaryLabel: labels.backFromConfigure,
+    secondaryIcon: 'arrow_back',
     onSecondary: () => {
       void onBackFromConfigure();
     },

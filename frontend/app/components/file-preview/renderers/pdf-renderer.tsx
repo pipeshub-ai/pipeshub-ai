@@ -4,32 +4,72 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
-  PdfLoader,
   PdfHighlighter,
   Highlight,
   AreaHighlight,
   Popup,
 } from 'react-pdf-highlighter';
 import type { IHighlight } from 'react-pdf-highlighter';
+import { OwnedPdfLoader } from './owned-pdf-loader';
 import type { PDFRendererProps, PreviewCitation } from '../types';
+import { RECORD_RANGE_LOADER_OPTIONS } from '@/lib/record-content/range-options';
 
 // Constants matching the demo (scaled "paper" space for citation rects)
 const PDF_PAGE_WIDTH = 967;
 const PDF_PAGE_HEIGHT = 747.2272727272727;
 const SCROLL_DELAY_MS = 300;
+// One array, so an empty highlight list never looks like a change to PdfHighlighter.
+const NO_HIGHLIGHTS: IHighlight[] = [];
 const NAVIGATION_SETTLE_MS = 500;
 
-// PdfLoader passes its props straight to pdf.js getDocument(), but its prop
+// OwnedPdfLoader passes its props straight to pdf.js getDocument(), but its prop
 // types omit this option, hence the spread. Turning eval off stops a crafted
 // PDF font from running script in the page.
 const PDF_LOADER_SAFE_OPTIONS = { isEvalSupported: false };
 
+// The worker ships with the app. PdfLoader's default is a CDN copy of another pdf.js
+// version, which pdf.js refuses, the CSP's worker-src blocks, and an offline install can't reach.
+// PdfLoader only loads when it has a url, and pdf.js ignores the url once it has a range transport.
+const RANGE_MODE_URL = 'record-range:';
+
+const PDF_WORKER_SRC = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
+
 type PdfJsViewer = {
   currentPageNumber: number;
   currentScaleValue: string;
+  currentScale?: number;
   pagesCount?: number;
   container?: HTMLElement;
 };
+
+/**
+ * PdfHighlighter with pdf.js's default text layer.
+ *
+ * react-pdf-highlighter 7 builds its PDFViewer with `textLayerMode: 2`, which pdf.js 4 reads as
+ * ENABLE_PERMISSIONS: the text layer then cancels every copy and puts nothing on the clipboard, so
+ * text could be selected but not copied. This is the library's `init` without that option.
+ */
+class CopyablePdfHighlighter extends PdfHighlighter<IHighlight> {
+  async init() {
+    const { pdfDocument } = this.props;
+    const pdfjs = await import('pdfjs-dist/web/pdf_viewer.mjs');
+    const eventBus = new pdfjs.EventBus();
+    const linkService = new pdfjs.PDFLinkService({ eventBus, externalLinkTarget: pdfjs.LinkTarget.BLANK });
+    if (!this.containerNodeRef.current) throw new Error('PdfHighlighter container is not mounted');
+    this.viewer =
+      this.viewer ||
+      new pdfjs.PDFViewer({
+        container: this.containerNodeRef.current,
+        eventBus,
+        removePageBorders: true,
+        linkService,
+      });
+    linkService.setDocument(pdfDocument);
+    linkService.setViewer(this.viewer);
+    this.viewer.setDocument(pdfDocument);
+    this.attachRef(eventBus);
+  }
+}
 
 function toValidPageNumber(value: unknown): number | null {
   const normalized =
@@ -40,11 +80,6 @@ function toValidPageNumber(value: unknown): number | null {
         : NaN;
   if (!Number.isFinite(normalized) || normalized < 1) return null;
   return Math.trunc(normalized);
-}
-
-/** `window.PdfViewer` is the PdfHighlighter instance; `.viewer` is the pdf.js `PDFViewer`. */
-function getPdfJsViewer() {
-  return (window as unknown as { PdfViewer?: { viewer?: PdfJsViewer } }).PdfViewer?.viewer;
 }
 
 function clampToPageBounds(
@@ -138,12 +173,13 @@ function citationToHighlight(citation: PreviewCitation): IHighlight | null {
  * Citation highlights are positioned using bounding box coordinates,
  * and the active citation is scrolled into view.
  *
- * Page tracking and navigation work by accessing the internal PDFViewer
- * exposed by react-pdf-highlighter via window.PdfViewer.
+ * Page tracking and navigation work through the pdf.js PDFViewer that the
+ * PdfHighlighter instance holds as `.viewer` (read through a ref).
  */
 export function PDFRenderer({
   fileUrl,
   fileName,
+  rangeTransport,
   pagination,
   citations,
   activeCitationId,
@@ -151,7 +187,15 @@ export function PDFRenderer({
   onHighlightClick,
 }: PDFRendererProps) {
   const scrollViewerTo = useRef<(highlight: IHighlight) => void>(() => {});
+  const highlighterRef = useRef<CopyablePdfHighlighter | null>(null);
+  // The pdf.js viewer, once PdfHighlighter has built it.
+  const getPdfJsViewer = useCallback(
+    () => highlighterRef.current?.viewer as PdfJsViewer | undefined,
+    [],
+  );
   const [viewerReadyEpoch, setViewerReadyEpoch] = useState(0);
+  // The same readiness as isViewerReady, as state so render can read it.
+  const [viewerReady, setViewerReady] = useState(false);
 
   // Stable ref to latest pagination callbacks — avoids effects re-running on every render
   const paginationRef = useRef(pagination);
@@ -165,6 +209,7 @@ export function PDFRenderer({
   // Holds a citation highlight to scroll to once the viewer becomes ready.
   const pendingCitationScroll = useRef<IHighlight | null>(null);
   const navigatingTimeoutRef = useRef<number | null>(null);
+  const pendingScrollTimeoutRef = useRef<number | null>(null);
 
   const clearNavigatingSoon = useCallback(() => {
     if (navigatingTimeoutRef.current !== null) {
@@ -180,6 +225,9 @@ export function PDFRenderer({
     () => () => {
       if (navigatingTimeoutRef.current !== null) {
         window.clearTimeout(navigatingTimeoutRef.current);
+      }
+      if (pendingScrollTimeoutRef.current !== null) {
+        window.clearTimeout(pendingScrollTimeoutRef.current);
       }
     },
     [],
@@ -221,7 +269,7 @@ export function PDFRenderer({
 
       clearNavigatingSoon();
     },
-    [clearNavigatingSoon],
+    [clearNavigatingSoon, getPdfJsViewer],
   );
 
   // Convert citations to highlights
@@ -231,6 +279,18 @@ export function PDFRenderer({
       .map(citationToHighlight)
       .filter((h): h is IHighlight => h !== null);
   }, [citations]);
+
+  // react-pdf-highlighter 7 builds its viewer after an async import, and draws highlights on
+  // every change of this prop: a change before the viewer exists throws reading getPageView.
+  const shownHighlights = useMemo(
+    () =>
+      viewerReady && activeCitationId
+        ? highlights.filter((h) => h.id === activeCitationId)
+        : NO_HIGHLIGHTS,
+    // citationClickVersion: a repeat click on the same citation must hand over a new array,
+    // since the library redraws the layer (and replays the pulse) only when the identity changes.
+    [activeCitationId, highlights, viewerReady, citationClickVersion],
+  );
 
   // Inject custom highlight CSS
   useEffect(() => {
@@ -334,15 +394,22 @@ export function PDFRenderer({
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (scrollEl) scrollEl.removeEventListener('scroll', handleScroll);
     };
-  }, []);
+  }, [getPdfJsViewer]);
 
   // New document: reset the viewer; keep lastReported at 0 so the page sync effect
   // runs and applies `currentPage` (e.g. citation initial page) once `pagesinit` is done.
   useEffect(() => {
     lastReportedPage.current = 0;
     isViewerReady.current = false;
+    // A citation scroll parked or scheduled for the previous document must not move this one.
+    pendingCitationScroll.current = null;
+    if (pendingScrollTimeoutRef.current !== null) {
+      window.clearTimeout(pendingScrollTimeoutRef.current);
+      pendingScrollTimeoutRef.current = null;
+    }
+    setViewerReady(false);
     setViewerReadyEpoch((n) => n + 1);
-  }, [fileUrl]);
+  }, [fileUrl, rangeTransport]);
 
   // When toolbar prev/next (or any host-driven page change) updates `currentPage`,
   // use pdf.js `currentPageNumber` so navigation works for pages that are not yet
@@ -370,11 +437,16 @@ export function PDFRenderer({
     }
 
     clearNavigatingSoon();
-  }, [pagination?.currentPage, pagination?.totalPages, viewerReadyEpoch, clearNavigatingSoon]);
+  }, [pagination?.currentPage, pagination?.totalPages, viewerReadyEpoch, clearNavigatingSoon, getPdfJsViewer]);
 
   // react-pdf-highlighter only applies `pdfScaleValue` on `pagesinit`; re-apply when
   // scale (or a new document) changes once the global pdf.js viewer is present.
-  const scale = pagination?.scale ?? 1;
+  // No scale yet (the person has not zoomed): fit the page to the panel, never above 100 %,
+  // so a phone shows the whole slide and a page that already fits stays as it was.
+  // shortcut: react-pdf-highlighter re-applies `page-width` on resize without the 100 % cap; cap it there if a wide panel complains.
+  const scale = pagination?.scale;
+  const scaleValue = scale === undefined ? 'page-width' : String(scale);
+  const onScaleChange = pagination?.onScaleChange;
   useEffect(() => {
     const viewer = getPdfJsViewer();
     if (!viewer) return;
@@ -386,20 +458,27 @@ export function PDFRenderer({
       if (!isLaidOut) return;
     }
     try {
-      viewer.currentScaleValue = String(scale);
+      viewer.currentScaleValue = scaleValue;
+      if (scale === undefined && typeof viewer.currentScale === 'number') {
+        if (viewer.currentScale > 1) viewer.currentScaleValue = '1';
+        onScaleChange?.(Math.round(viewer.currentScale * 100) / 100);
+      }
     } catch {
       // Ignore transient pdf.js layout errors while the viewer is mounting/unmounting.
     }
-  }, [scale, fileUrl]);
+  }, [scale, scaleValue, fileUrl, rangeTransport, viewerReadyEpoch, onScaleChange, getPdfJsViewer]);
 
   // Scroll to a citation when activeCitationId changes or when highlights load.
   // If the viewer isn't ready yet (PDF still loading), park the scroll in
   // pendingCitationScroll and execute it from the scrollRef callback below.
   useEffect(() => {
-    if (!activeCitationId || highlights.length === 0) return;
-
-    const targetHighlight = highlights.find((h) => h.id === activeCitationId);
-    if (!targetHighlight) return;
+    const targetHighlight = activeCitationId
+      ? highlights.find((h) => h.id === activeCitationId)
+      : undefined;
+    if (!targetHighlight) {
+      pendingCitationScroll.current = null;
+      return;
+    }
 
     if (!isViewerReady.current) {
       // Defer: execute once viewer signals ready via scrollRef
@@ -412,7 +491,8 @@ export function PDFRenderer({
     }, SCROLL_DELAY_MS);
 
     return () => clearTimeout(timer);
-  }, [activeCitationId, highlights, navigateToHighlightSafely]);
+    // fileUrl: a new document re-parks its own matching citation after the reset above.
+  }, [fileUrl, rangeTransport, activeCitationId, highlights, navigateToHighlightSafely]);
 
   // Detect page count for pagination
   const handleDocumentLoaded = useCallback(
@@ -422,7 +502,7 @@ export function PDFRenderer({
     [pagination],
   );
 
-  if (!fileUrl) {
+  if (!fileUrl && !rangeTransport) {
     return (
       <Flex
         align="center"
@@ -435,7 +515,7 @@ export function PDFRenderer({
           padding: 'var(--space-5)',
         }}
       >
-        <MaterialIcon name="description" size={48} color="var(--olive-9)" />
+        <MaterialIcon name="description" size={48} color="var(--olive-11)" />
         <Text size="2" color="gray" align="center">
           PDF file URL not available
         </Text>
@@ -457,9 +537,13 @@ export function PDFRenderer({
         overflow: 'hidden',
       }}
     >
-      <PdfLoader
-        url={fileUrl}
+      <OwnedPdfLoader
+        url={rangeTransport ? RANGE_MODE_URL : fileUrl}
+        workerSrc={PDF_WORKER_SRC}
         {...PDF_LOADER_SAFE_OPTIONS}
+        {...(rangeTransport
+          ? { range: rangeTransport, length: rangeTransport.length, ...RECORD_RANGE_LOADER_OPTIONS }
+          : {})}
         beforeLoad={
           <Flex
             align="center"
@@ -487,7 +571,7 @@ export function PDFRenderer({
               padding: 'var(--space-5)',
             }}
           >
-            <MaterialIcon name="error_outline" size={48} color="var(--olive-9)" />
+            <MaterialIcon name="error_outline" size={48} color="var(--olive-11)" />
             <Text size="2" color="gray" align="center">
               Failed to load PDF file
             </Text>
@@ -503,7 +587,8 @@ export function PDFRenderer({
               numPages={pdfDocument.numPages}
               onReport={handleDocumentLoaded}
             />
-            <PdfHighlighter<IHighlight>
+            <CopyablePdfHighlighter
+              ref={highlighterRef}
               pdfDocument={pdfDocument}
               enableAreaSelection={(event: MouseEvent) => event.altKey}
               onScrollChange={() => {}}
@@ -511,6 +596,7 @@ export function PDFRenderer({
                 scrollViewerTo.current = scrollTo;
                 if (!isViewerReady.current) {
                   isViewerReady.current = true;
+                  setViewerReady(true);
                   setViewerReadyEpoch((n) => n + 1);
                 }
 
@@ -518,12 +604,16 @@ export function PDFRenderer({
                 if (pendingCitationScroll.current) {
                   const highlight = pendingCitationScroll.current;
                   pendingCitationScroll.current = null;
-                  setTimeout(() => {
+                  if (pendingScrollTimeoutRef.current !== null) {
+                    window.clearTimeout(pendingScrollTimeoutRef.current);
+                  }
+                  pendingScrollTimeoutRef.current = window.setTimeout(() => {
+                    pendingScrollTimeoutRef.current = null;
                     navigateToHighlightSafely(scrollTo, highlight);
                   }, 100);
                 }
               }}
-              pdfScaleValue={String(pagination?.scale ?? 1)}
+              pdfScaleValue={scaleValue}
               onSelectionFinished={() => null}
               highlightTransform={(
                 highlight,
@@ -573,15 +663,11 @@ export function PDFRenderer({
                   </Popup>
                 );
               }}
-              highlights={
-                activeCitationId
-                  ? highlights.filter((h) => h.id === activeCitationId)
-                  : []
-              }
+              highlights={shownHighlights}
             />
           </>
         )}
-      </PdfLoader>
+      </OwnedPdfLoader>
     </Box>
   );
 }

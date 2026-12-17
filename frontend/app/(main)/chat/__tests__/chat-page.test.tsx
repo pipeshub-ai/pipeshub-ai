@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
@@ -11,9 +13,11 @@ import type { ConversationMessage } from '../types';
 let searchParams = new URLSearchParams();
 const routerPush = vi.fn();
 const routerReplace = vi.fn();
+// One object, as Next's useRouter gives: effects that depend on the router must not re-run per render.
+const router = { push: (...args: unknown[]) => routerPush(...args), replace: (...args: unknown[]) => routerReplace(...args) };
 vi.mock('next/navigation', () => ({
   useSearchParams: () => searchParams,
-  useRouter: () => ({ push: routerPush, replace: routerReplace }),
+  useRouter: () => router,
 }));
 
 const append = vi.fn();
@@ -21,16 +25,19 @@ vi.mock('@assistant-ui/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@assistant-ui/react')>()),
   AssistantRuntimeProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useExternalStoreRuntime: () => ({}),
-  useThreadRuntime: () => ({ append }),
+  useAui: () => ({ thread: () => ({ append }) }),
 }));
 
 vi.mock('../components', async () => {
   const { useChatStore } = await import('../store');
+  const { forkMode } = await vi.importActual<typeof import('../components/continue-privately')>('../components/continue-privately');
   return {
+    forkMode,
     // Stands in for the real list: shows the text of each message in the open thread.
-    MessageList: () => {
+    MessageList: ({ composer }: { composer?: React.ReactNode }) => {
       const messages = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.messages : undefined));
       return (
+        <>
         <ul aria-label="Messages">
           {(messages ?? []).map((m, i) => (
             <li key={i}>
@@ -40,10 +47,22 @@ vi.mock('../components', async () => {
             </li>
           ))}
         </ul>
+        {composer}
+        </>
       );
     },
     ChatInputWrapper: () => <textarea aria-label="Message composer" />,
     SearchResultsView: () => <div>Search results</div>,
+    ContinuePrivately: ({ onContinued, isOwner, mode, agentKey }: { onContinued: (id: string) => void; isOwner: boolean; mode?: string; agentKey?: string | null }) =>
+      mode === 'own' ? (
+        <button type="button" data-testid="own-fork" data-agent={agentKey ?? ''} onClick={() => onContinued('conv-copy')}>
+          Fork
+        </button>
+      ) : (
+        <button type="button" data-owner={String(isOwner)} onClick={() => onContinued('conv-copy')}>
+          Continue privately
+        </button>
+      ),
     DemoSuggestions: ({ onPick }: { onPick: (s: { id: string; text: string }) => void }) => (
       <button type="button" onClick={() => onPick({ id: 'demo-1', text: 'What is our refund policy?' })}>
         What is our refund policy?
@@ -63,10 +82,14 @@ vi.mock('@/app/(main)/workspace/connectors/demo-data/components', () => ({
   DemoDataRemovalNotice: () => <div>Demo removal notice</div>,
 }));
 
-vi.mock('@/config', () => ({
-  AgentChatHeader: ({ displayName }: { displayName: string | null }) => (
-    <header aria-label="Agent header">{displayName ?? 'Agent'}</header>
+vi.mock('@/config', async (importOriginal) => ({
+  chatModelOptions: (await import('@/app/(main)/chat/utils/chat-model-options')).chatModelOptions,
+  chatExtension: (await importOriginal<typeof import('@/config')>()).chatExtension,
+  chatSlots: (await importOriginal<typeof import('@/config')>()).chatSlots,
+  AgentChatHeader: ({ displayName, readOnly }: { displayName: string | null; readOnly?: boolean }) => (
+    <header aria-label="Agent header" data-read-only={String(Boolean(readOnly))}>{displayName ?? 'Agent'}</header>
   ),
+  ConversationHeaderOverlay: (props: { shareGroup: React.ReactNode }) => <>{props.shareGroup}</>,
 }));
 
 const fetchConversations = vi.fn();
@@ -88,6 +111,11 @@ vi.mock('@/app/(main)/agents/api', async (importOriginal) => ({
   },
 }));
 
+const listInstances = vi.fn();
+vi.mock('@/app/(main)/workspace/api-toolsets/api', () => ({
+  ApiToolsetsApi: { listInstances: (...args: unknown[]) => listInstances(...args) },
+}));
+
 const fetchModelsForContext = vi.fn();
 vi.mock('@/chat/utils/fetch-models-for-context', () => ({
   fetchModelsForContext: (...args: unknown[]) => fetchModelsForContext(...args),
@@ -104,11 +132,19 @@ vi.mock('@/app/components/file-preview', () => ({
 }));
 
 const getSharedMembers = vi.fn();
+const createChatShareAdapter = vi.fn();
 vi.mock('../share-adapter', () => ({
-  createChatShareAdapter: () => ({ getSharedMembers: () => getSharedMembers() }),
+  createChatShareAdapter: (...args: unknown[]) => {
+    createChatShareAdapter(...args);
+    return { getSharedMembers: () => getSharedMembers() };
+  },
+  toChatSharedMembers: (sharedWith: unknown) => getSharedMembers(sharedWith),
 }));
 vi.mock('@/app/components/share', () => ({
-  ShareSidebar: ({ open }: { open: boolean }) => (open ? <div role="dialog" aria-label="Share conversation" /> : null),
+  ShareSidebar: ({ open, initialSearch }: { open: boolean; initialSearch?: string }) =>
+    open ? (
+      <div role="dialog" aria-label="Share conversation" data-initial-search={initialSearch ?? ''} />
+    ) : null,
   ShareHeaderGroup: ({ members, onShareClick }: { members: { name: string }[]; onShareClick: () => void }) => (
     <div>
       {members.map((m) => <span key={m.name}>{m.name}</span>)}
@@ -126,11 +162,12 @@ vi.mock('@/app/components/ui/lottie-loader', () => ({
 }));
 vi.mock('@/app/components/workspace-menu/hooks/use-github-stars', () => ({ useGitHubStars: () => '1.2k' }));
 vi.mock('@/app/components/sidebar/sidebar-expand-button', () => ({ SidebarExpandButton: () => null }));
+vi.mock('@/app/components/sidebar/use-nav-hidden', () => ({ useNavHidden: () => false }));
 vi.mock('@/app/components/ui/service-gate', () => ({
   ServiceGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
-vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
+vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBelowDesktop: () => false }));
 
 const getUsersByIds = vi.fn();
 vi.mock('@/app/(main)/workspace/users/api', () => ({
@@ -138,8 +175,12 @@ vi.mock('@/app/(main)/workspace/users/api', () => ({
 }));
 
 const getProject = vi.fn();
-vi.mock('@/chat/project-api', () => ({ ProjectApi: { get: (...args: unknown[]) => getProject(...args) } }));
+vi.mock('@/chat/project-api', () => ({
+  ProjectApi: { get: (...args: unknown[]) => getProject(...args) },
+  projectDetailKey: (id: string) => ['projects/detail', id] as const,
+}));
 vi.mock('@/chat/hooks/use-project-scope-hydration', () => ({ useProjectScopeHydration: () => {} }));
+vi.mock('@/chat/hooks/use-hydrate-unread-conversations', () => ({ useHydrateUnreadConversations: () => {} }));
 
 const toastError = vi.fn();
 vi.mock('@/lib/store/toast-store', () => ({
@@ -154,6 +195,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 }));
 
 import ChatPage from '../page';
+import { chatExtension } from '@/config';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { processError } from '@/lib/api/api-error';
 import { showErrorToast } from '@/lib/api/error-toast';
@@ -163,6 +205,10 @@ import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useCommandStore } from '@/lib/store/command-store';
+import { clearSessionCache } from '@/lib/api/session-cache';
+import { refreshSwrKey, writeSwrKey } from '@/lib/api/swr-cache';
+import { agentDetailKey } from '@/app/(main)/agents/api';
+import { projectDetailKey } from '@/chat/project-api';
 
 // ── Fixtures ───────────────────────────────────────────────────────
 
@@ -185,7 +231,35 @@ function apiMessage(overrides: Partial<ConversationMessage>): ConversationMessag
   } as ConversationMessage;
 }
 
-function conversationDetail({ isOwner = true, messages }: { isOwner?: boolean; messages?: ConversationMessage[] } = {}) {
+/** A full server `access` view for the given role. */
+function accessView(role: 'owner' | 'write' | 'read', overrides: Record<string, unknown> = {}) {
+  return {
+    role,
+    isOwner: role === 'owner',
+    accessLevel: role,
+    canSend: role !== 'read',
+    canManage: role === 'owner',
+    canInvite: role === 'owner',
+    ...overrides,
+  };
+}
+
+/** `isOwner` gives the short `access` pair; pass `access` for a full view. */
+function conversationDetail({
+  isOwner = true,
+  messages,
+  access,
+  status = 'complete',
+  sharedWith = [],
+  isShared = sharedWith.length > 0,
+}: {
+  isOwner?: boolean;
+  messages?: ConversationMessage[];
+  access?: Record<string, unknown>;
+  status?: string;
+  sharedWith?: { userId: string; accessLevel: string; _id: string }[];
+  isShared?: boolean;
+} = {}) {
   const msgs = messages ?? [
     apiMessage({ _id: 'u1', messageType: 'user_query', content: 'How many vacation days do I get?' }),
     apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'You get 25 days a year.' }),
@@ -196,15 +270,28 @@ function conversationDetail({ isOwner = true, messages }: { isOwner?: boolean; m
       title: 'Vacation',
       initiator: 'u',
       messages: msgs,
-      status: 'complete',
+      status,
       modelInfo: undefined,
-      isShared: false,
-      sharedWith: [],
-      access: { isOwner, accessLevel: isOwner ? 'owner' : 'read' },
+      isShared,
+      sharedWith,
+      access: access ?? { isOwner, accessLevel: isOwner ? 'owner' : 'read' },
     },
     messages: msgs,
     pagination: PAGINATION,
   };
+}
+
+const AGENT_WITH_TOOLS = {
+  _key: 'agent-a',
+  name: 'Agent A',
+  toolsets: [{ name: 'jira', tools: [{ name: 'search', fullName: 'jira.search' }] }],
+};
+
+/** What the shared API client rejects with on an HTTP error. */
+function httpFailure(status: number) {
+  const failure = new AxiosError(`Request failed with status code ${status}`);
+  failure.response = { status, statusText: '', data: {}, headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() } } as never;
+  return processError(failure as AxiosError<never>);
 }
 
 function renderPage(params = '') {
@@ -224,10 +311,12 @@ afterEach(() => cleanup());
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Agent and project details are cached for 60 s; each case starts from an empty cache.
+  clearSessionCache();
   useChatStore.getState().reset();
   useUserStore.setState({ profile: null });
   usePendingChatStore.setState({ pending: null });
-  useFeatureFlagsStore.setState({ flags: {} } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+  useFeatureFlagsStore.setState({ flags: {}, continuePrivately: false } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
   useServicesHealthStore.setState({ apiServerReachable: true });
   demoDataActive = false;
   demoDataStatus = null;
@@ -236,11 +325,29 @@ beforeEach(() => {
   fetchModelsForContext.mockResolvedValue(undefined);
   getSharedMembers.mockResolvedValue([]);
   getUsersByIds.mockResolvedValue([]);
+  listInstances.mockResolvedValue([]);
 });
 
 // ── Tests ──────────────────────────────────────────────────────────
 
 describe('Chat page — new chat', () => {
+  it('links the footer to the GitHub repository and the docs introduction', () => {
+    const { container } = renderPage();
+
+    const hrefs = Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+    expect(hrefs).toContain('https://github.com/pipeshub-ai/pipeshub-ai');
+    expect(hrefs).toContain('https://docs.pipeshub.com/introduction');
+  });
+
+  it("the composer's column passes touches through its own box, so on a phone the strip above the box scrolls the chat", () => {
+    renderPage();
+    const column = screen.getByRole('textbox', { name: 'Message composer' }).closest<HTMLElement>('.chat-composer-column');
+    expect(column?.style.pointerEvents).toBe('none');
+    // What is in it takes them again (jsdom applies no stylesheet: the rule itself).
+    const css = readFileSync(resolve(__dirname, '../../../globals.css'), 'utf8');
+    expect(css).toMatch(/\.chat-composer-column > \* \{\s*pointer-events: auto;\s*\}/);
+  });
+
   it('greets the user by name and offers the composer', () => {
     useUserStore.setState({
       profile: {
@@ -320,6 +427,73 @@ describe('Chat page — new chat', () => {
     expect(state.collectionNamesCache['kb-1']).toBe('Plans');
     expect(usePendingChatStore.getState().pending).toBeNull();
   });
+
+  it('sends a handed-over question with the row fields the extension makes of what its send carried', async () => {
+    const extra = { mentions: [{ type: 'agent', id: 'ag-1' }] };
+    const handoff = vi.spyOn(chatExtension.send, 'handoffCustom').mockReturnValue({ mentions: extra.mentions });
+    usePendingChatStore.getState().setPending({
+      message: '<@agent:ag-1> what changed?',
+      extra,
+      pageContext: {},
+      referrerPage: '/projects',
+    });
+
+    renderPage('projectId=p1');
+
+    await waitFor(() => expect(append).toHaveBeenCalledTimes(1));
+    expect(handoff).toHaveBeenCalledWith(extra);
+    expect(append.mock.calls[0][0]).toMatchObject({
+      content: [{ type: 'text', text: '<@agent:ag-1> what changed?' }],
+      metadata: { custom: { mentions: extra.mentions } },
+    });
+    handoff.mockRestore();
+  });
+
+  it('sends a handed-over question with the sources it names, so its bubble shows them as chips', async () => {
+    const report = { id: 'q3', name: 'Q3 Report', nodeType: 'record', connector: 'KB' };
+    usePendingChatStore.getState().setPending({
+      message: 'what changed in Q3 Report',
+      mentions: [report],
+      pageContext: {},
+      referrerPage: '/projects',
+    });
+
+    renderPage('projectId=p1');
+
+    await waitFor(() => expect(append).toHaveBeenCalledTimes(1));
+    expect(append.mock.calls[0][0]).toMatchObject({ metadata: { custom: { mentionIds: ['q3'] } } });
+    expect(useChatStore.getState().collectionMetaCache.q3).toMatchObject({ name: 'Q3 Report', nodeType: 'record' });
+  });
+
+  it('opens scoped to the rows handed over from All Records, replacing the selection and sending nothing', async () => {
+    useChatStore.getState().setFilters({ apps: ['jira-1'], kb: [] });
+    usePendingChatStore.getState().setPending({
+      message: '',
+      pageContext: {
+        selectedNodes: [
+          { id: 'folder-a', name: 'A', nodeType: 'folder', connector: 'KB' },
+          { id: 'rec-b1', name: 'b1.md', nodeType: 'record', connector: 'KB' },
+          { id: 'group-pt', name: 'PT', nodeType: 'recordGroup', connector: 'Jira' },
+          { id: 'kb-alpha', name: 'GS-Alpha', nodeType: 'app', connector: 'KB' },
+        ],
+      },
+      referrerPage: '/knowledge-base',
+    });
+
+    renderPage();
+
+    await waitFor(() => expect(usePendingChatStore.getState().pending).toBeNull());
+    const state = useChatStore.getState();
+    expect(state.settings.filters).toEqual({
+      apps: ['kb-alpha'],
+      kb: [],
+      recordGroups: ['group-pt'],
+      records: ['folder-a', 'rec-b1'],
+    });
+    expect(state.collectionNamesCache).toMatchObject({ 'folder-a': 'A', 'rec-b1': 'b1.md', 'group-pt': 'PT' });
+    expect(state.collectionMetaCache['rec-b1']).toMatchObject({ nodeType: 'record' });
+    expect(append).not.toHaveBeenCalled();
+  });
 });
 
 describe('Chat page — opening a conversation', () => {
@@ -330,7 +504,7 @@ describe('Chat page — opening a conversation', () => {
     renderPage('conversationId=conv-1');
 
     expect(screen.getByRole('status').textContent).toBe('Loading');
-    await waitFor(() => expect(fetchConversation).toHaveBeenCalledWith('conv-1'));
+    await waitFor(() => expect(fetchConversation).toHaveBeenCalledWith('conv-1', undefined, undefined, expect.anything()));
 
     await act(async () => resolve(conversationDetail()));
 
@@ -338,9 +512,177 @@ describe('Chat page — opening a conversation', () => {
     expect(screen.getByText('You get 25 days a year.')).toBeTruthy();
     expect(screen.queryByRole('status')).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+    // The pane header names the chat, from the loaded conversation when the sidebar has no row for it.
+    expect(screen.getByText('Vacation')).toBeTruthy();
   });
 
-  it('restores the collections the last question was scoped to', async () => {
+  it('UX3 PS-2: a project conversation opened without ?projectId keeps its project, so a follow-up is project-scoped', async () => {
+    const detail = conversationDetail();
+    fetchConversation.mockResolvedValueOnce({
+      ...detail,
+      conversation: { ...detail.conversation, projectId: 'proj-7' },
+    });
+    renderPage('conversationId=conv-1');
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    const slots = Object.values(useChatStore.getState().slots);
+    expect(slots.find((slot) => slot.convId === 'conv-1')?.projectId).toBe('proj-7');
+  });
+
+  describe('a run that is still going on the server', () => {
+    const running = (extra: Parameters<typeof conversationDetail>[0] = {}) =>
+      conversationDetail({
+        status: 'Inprogress',
+        messages: [apiMessage({ _id: 'u1', messageType: 'user_query', content: 'Write the long essay', runId: 'live-run' } as never)],
+        ...extra,
+      });
+    const openSlot = () => {
+      const { slots, activeSlotId } = useChatStore.getState();
+      return slots[activeSlotId as string];
+    };
+
+    it("keeps the id to cancel from the question it has not answered", async () => {
+      fetchConversation.mockResolvedValueOnce(running());
+      renderPage('conversationId=conv-1');
+      expect(await screen.findByText('Write the long essay')).toBeTruthy();
+
+      expect(openSlot().remoteRunInProgress).toBe(true);
+      expect(openSlot().remoteRunId).toBe('live-run');
+      expect(openSlot().remoteStopRequested).toBe(false);
+    });
+
+    it('offers no id to someone who does not own the chat', async () => {
+      fetchConversation.mockResolvedValueOnce(running({ isOwner: false }));
+      renderPage('conversationId=conv-1');
+      expect(await screen.findByText('Write the long essay')).toBeTruthy();
+
+      expect(openSlot().remoteRunInProgress).toBe(true);
+      expect(openSlot().remoteRunId).toBeNull();
+    });
+
+    it('keeps a pending Stop pending when the chat loads again before the run ends', async () => {
+      fetchConversation.mockResolvedValueOnce(running());
+      renderPage('conversationId=conv-1');
+      expect(await screen.findByText('Write the long essay')).toBeTruthy();
+      act(() => useChatStore.getState().updateSlot(useChatStore.getState().activeSlotId as string, { remoteStopRequested: true }));
+
+      fetchConversation.mockResolvedValueOnce(
+        running({ messages: [apiMessage({ _id: 'u1', messageType: 'user_query', content: 'Write the long essay again', runId: 'live-run' } as never)] }),
+      );
+      await act(async () => useChatStore.getState().invalidateConversation('conv-1'));
+      expect(await screen.findByText('Write the long essay again')).toBeTruthy();
+
+      expect(openSlot().remoteRunId).toBe('live-run');
+      expect(openSlot().remoteStopRequested).toBe(true);
+    });
+
+    it('offers no id once the chat has settled', async () => {
+      fetchConversation.mockResolvedValueOnce(conversationDetail());
+      renderPage('conversationId=conv-1');
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+
+      expect(openSlot().remoteRunId).toBeNull();
+    });
+  });
+
+  it('loads the open conversation again when it is invalidated, as a notification about it does', async () => {
+    fetchConversation.mockResolvedValueOnce(conversationDetail());
+    renderPage('conversationId=conv-1');
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+
+    fetchConversation.mockResolvedValueOnce(
+      conversationDetail({
+        messages: [
+          apiMessage({ _id: 'u1', messageType: 'user_query', content: 'How many vacation days do I get?' }),
+          apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'You get 25 days a year.' }),
+          apiMessage({ _id: 'u2', messageType: 'user_query', content: 'And sick days?' }),
+          apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Ten paid sick days.' }),
+        ],
+      }),
+    );
+    await act(async () => useChatStore.getState().invalidateConversation('conv-1'));
+
+    expect(await screen.findByText('Ten paid sick days.')).toBeTruthy();
+    expect(fetchConversation).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a history response fetched before an invalidation that arrived while it was loading', async () => {
+    let resolveFirst: (v: ReturnType<typeof conversationDetail>) => void = () => {};
+    fetchConversation.mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }));
+    fetchConversation.mockResolvedValueOnce(
+      conversationDetail({
+        messages: [
+          apiMessage({ _id: 'u1', messageType: 'user_query', content: 'How many vacation days do I get?' }),
+          apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'You get 25 days a year.' }),
+          apiMessage({ _id: 'u2', messageType: 'user_query', content: 'And sick days?' }),
+          apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Ten paid sick days.' }),
+        ],
+      }),
+    );
+    renderPage('conversationId=conv-1');
+    await waitFor(() => expect(fetchConversation).toHaveBeenCalledTimes(1));
+
+    await act(async () => useChatStore.getState().invalidateConversation('conv-1'));
+    await act(async () => resolveFirst(conversationDetail()));
+
+    expect(await screen.findByText('Ten paid sick days.')).toBeTruthy();
+    expect(fetchConversation).toHaveBeenCalledTimes(2);
+  });
+
+  it('never initializes from a stale response after the refetch limit, and loads again shortly after', async () => {
+    const pending: Array<(v: ReturnType<typeof conversationDetail>) => void> = [];
+    for (let i = 0; i < 4; i++) {
+      fetchConversation.mockImplementationOnce(() => new Promise((r) => { pending.push(r); }));
+    }
+    fetchConversation.mockResolvedValueOnce(
+      conversationDetail({
+        messages: [
+          apiMessage({ _id: 'u1', messageType: 'user_query', content: 'How many vacation days do I get?' }),
+          apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'You get 25 days a year.' }),
+          apiMessage({ _id: 'u2', messageType: 'user_query', content: 'And sick days?' }),
+          apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Ten paid sick days.' }),
+        ],
+      }),
+    );
+    renderPage('conversationId=conv-1');
+
+    // Every allowed request is overtaken by an invalidation before it answers.
+    for (let i = 0; i < 4; i++) {
+      await waitFor(() => expect(pending).toHaveLength(i + 1));
+      await act(async () => useChatStore.getState().invalidateConversation('conv-1'));
+      await act(async () => pending[i](conversationDetail()));
+    }
+
+    // The fourth (stale) answer is not applied: nothing is shown yet and the slot is still loading.
+    expect(screen.queryByText('You get 25 days a year.')).toBeNull();
+    const slot = Object.values(useChatStore.getState().slots).find((x) => x.convId === 'conv-1');
+    expect(slot?.isInitialized).toBe(false);
+
+    // The fresh load scheduled after the limit brings the current conversation.
+    expect(await screen.findByText('Ten paid sick days.', {}, { timeout: 3000 })).toBeTruthy();
+    expect(fetchConversation).toHaveBeenCalledTimes(5);
+  });
+
+  it('does not mark the slot loaded when an overtaken request fails after the refetch limit', async () => {
+    const pending: Array<(e: Error) => void> = [];
+    for (let i = 0; i < 4; i++) {
+      fetchConversation.mockImplementationOnce(() => new Promise((_r, reject) => { pending.push(reject); }));
+    }
+    fetchConversation.mockResolvedValueOnce(conversationDetail());
+    renderPage('conversationId=conv-1');
+
+    for (let i = 0; i < 4; i++) {
+      await waitFor(() => expect(pending).toHaveLength(i + 1));
+      await act(async () => useChatStore.getState().invalidateConversation('conv-1'));
+      await act(async () => pending[i](new Error('network')));
+    }
+
+    const slot = Object.values(useChatStore.getState().slots).find((x) => x.convId === 'conv-1');
+    expect(slot?.isInitialized).toBe(false);
+    expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 3000 })).toBeTruthy();
+    expect(fetchConversation).toHaveBeenCalledTimes(5);
+  });
+
+  it('restores what the last question was scoped to, at every level of the hierarchy', async () => {
     fetchConversation.mockResolvedValue(
       conversationDetail({
         messages: [
@@ -349,10 +691,13 @@ describe('Chat page — opening a conversation', () => {
             content: 'What changed?',
             appliedFilters: {
               apps: [
-                { id: 'legacy-kb-root', name: 'Collections', nodeType: 'app', connector: 'KB' },
+                { id: 'knowledgeBase_org-1', name: 'Collections', nodeType: 'app', connector: 'KB' },
                 { id: 'drive-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' },
+                { id: 'kb-3', name: 'Policies', nodeType: 'app', connector: 'KB' },
               ],
               kb: [{ id: 'kb-9', name: 'Handbook', nodeType: 'recordGroup', connector: 'KB' }],
+              recordGroups: [{ id: 'space-1', name: 'Engineering', nodeType: 'recordGroup', connector: 'CONFLUENCE' }],
+              records: [{ id: 'folder-1', name: 'Specs', nodeType: 'folder', connector: 'DRIVE' }],
             },
           }),
           apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'Two policies.' }),
@@ -364,8 +709,114 @@ describe('Chat page — opening a conversation', () => {
 
     await screen.findByText('Two policies.');
     const { settings, collectionNamesCache } = useChatStore.getState();
-    expect(settings.filters).toEqual({ apps: ['drive-1'], kb: ['kb-9'] });
-    expect(collectionNamesCache).toMatchObject({ 'drive-1': 'Drive', 'kb-9': 'Handbook' });
+    expect(settings.filters).toEqual({
+      apps: ['drive-1', 'kb-3', 'kb-9'],
+      kb: [],
+      recordGroups: ['space-1'],
+      records: ['folder-1'],
+    });
+    expect(collectionNamesCache).toMatchObject({
+      'drive-1': 'Drive',
+      'kb-3': 'Policies',
+      'kb-9': 'Handbook',
+      'space-1': 'Engineering',
+      'folder-1': 'Specs',
+    });
+    expect(collectionNamesCache).not.toHaveProperty('knowledgeBase_org-1');
+  });
+
+  it('restores the filters of the latest question the extension allows, on a load and on coming back', async () => {
+    const scope = (id: string, name: string) => ({ apps: [{ id, name, nodeType: 'app', connector: 'DRIVE' }], kb: [] });
+    // The extension allows every question but the one scoped to `drive-2`.
+    const allows = vi
+      .spyOn(chatExtension.history, 'restoresFiltersOf')
+      .mockImplementation((question) => (question as { appliedFilters?: { apps: { id: string }[] } }).appliedFilters?.apps[0]?.id !== 'drive-2');
+    try {
+      fetchConversation.mockResolvedValue(
+        conversationDetail({
+          messages: [
+            apiMessage({ _id: 'u1', content: 'What changed?', appliedFilters: scope('drive-1', 'Drive') }),
+            apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'One policy.' }),
+            apiMessage({ _id: 'u2', content: 'And since?', appliedFilters: scope('drive-2', 'Other drive') }),
+            apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Two policies.' }),
+          ],
+        }),
+      );
+      const view = renderPage('conversationId=conv-1');
+      await screen.findByText('Two policies.');
+      expect(useChatStore.getState().settings.filters).toEqual({ apps: ['drive-1'], kb: [], recordGroups: [], records: [] });
+      expect(useChatStore.getState().collectionNamesCache['drive-2']).toBeUndefined();
+      // The page tells the extension whether the viewer owns the conversation: here they do.
+      expect(allows).toHaveBeenCalledWith(expect.objectContaining({ _id: 'u1' }), { isOwner: true });
+
+      searchParams = new URLSearchParams('');
+      view.rerender(<Theme><ChatPage /></Theme>);
+      expect(await screen.findByText('What do you want to explore today?')).toBeTruthy();
+      act(() => useChatStore.getState().setFilters({ apps: ['elsewhere'], kb: [] }));
+      searchParams = new URLSearchParams('conversationId=conv-1');
+      view.rerender(<Theme><ChatPage /></Theme>);
+      await screen.findByText('Two policies.');
+      expect(useChatStore.getState().settings.filters).toEqual({ apps: ['drive-1'], kb: [], recordGroups: [], records: [] });
+    } finally {
+      allows.mockRestore();
+    }
+  });
+
+  it('a chat without an agent reopens unnarrowed when its latest question carried no scope, not on an older one', async () => {
+    fetchConversation.mockResolvedValue(
+      conversationDetail({
+        messages: [
+          apiMessage({ _id: 'u1', content: 'What changed?', appliedFilters: { apps: [{ id: 'drive-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], kb: [] } }),
+          apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'One policy.' }),
+          apiMessage({ _id: 'u2', content: 'And since?' }),
+          apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Two policies.' }),
+        ],
+      }),
+    );
+    renderPage('conversationId=conv-1');
+    await screen.findByText('Two policies.');
+    expect(useChatStore.getState().settings.filters).toEqual({ apps: [], kb: [] });
+  });
+
+  describe('an agent chat reopens with the scope of its latest question', () => {
+    const hosts = { apps: [], kb: [{ id: 'kb-1', name: 'Hosts', nodeType: 'app', connector: 'KB' }] };
+    const open = async (latest: Partial<ConversationMessage>) => {
+      getAgent.mockResolvedValue({ agent: AGENT_WITH_TOOLS, toolFullNames: [] });
+      fetchAgentConversation.mockResolvedValue(
+        conversationDetail({
+          messages: [
+            apiMessage({ _id: 'u1', content: 'Which hosts?', appliedFilters: hosts }),
+            apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'One host.' }),
+            apiMessage({ _id: 'u2', content: 'And customers?', ...latest }),
+            apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Two customers.' }),
+          ],
+        }),
+      );
+      renderPage('agentId=agent-a&conversationId=conv-1');
+      await screen.findByText('Two customers.');
+      await waitFor(() => expect(getAgent).toHaveBeenCalled());
+      await act(async () => { await Promise.resolve(); });
+    };
+
+    it("the agent's own sources when it was sent with no scope, as an API caller sends it", async () => {
+      await open({});
+      expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+    });
+
+    it("the agent's own sources when it was stored with every list empty, as older API questions were", async () => {
+      await open({ appliedFilters: { apps: [], kb: [], recordGroups: [], records: [], recordsExact: [] } });
+      expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+    });
+
+    it("a card's reply sent with no scope keeps the scope of the question it answers", async () => {
+      await open({ content: 'User selections: Hosts' });
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['kb-1'] });
+    });
+
+    it('its own narrowing when it had one, ids only included', async () => {
+      await open({ appliedFilters: { apps: [], kb: [{ id: 'kb-2' } as never] } });
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['kb-2'] });
+    });
   });
 
   it("hides the composer on a conversation someone shared with the user", async () => {
@@ -377,8 +828,81 @@ describe('Chat page — opening a conversation', () => {
     expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
   });
 
+  it('shows no composer while an existing chat is still loading, so a recipient never sees it', async () => {
+    let finishLoading!: (detail: ReturnType<typeof conversationDetail>) => void;
+    fetchConversation.mockReturnValue(new Promise((resolve) => { finishLoading = resolve as typeof finishLoading; }));
+    renderPage('conversationId=conv-1');
+
+    await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
+    expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+
+    await act(async () => finishLoading(conversationDetail({ isOwner: false })));
+    await screen.findByText('You get 25 days a year.');
+    expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+  });
+
+  it('shows the composer to the owner once their chat has loaded', async () => {
+    let finishLoading!: (detail: ReturnType<typeof conversationDetail>) => void;
+    fetchConversation.mockReturnValue(new Promise((resolve) => { finishLoading = resolve as typeof finishLoading; }));
+    renderPage('conversationId=conv-1');
+
+    await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
+    expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+
+    await act(async () => finishLoading(conversationDetail({ isOwner: true })));
+    expect(await screen.findByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  describe('access views from the server', () => {
+    it('a write-role access view still gets no composer when the user is not the owner', async () => {
+      fetchConversation.mockResolvedValue(
+        conversationDetail({ access: accessView('write', { isOwner: false }) }),
+      );
+      renderPage('conversationId=conv-1');
+
+      await screen.findByText('You get 25 days a year.');
+      expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+      expect(screen.queryByTestId('read-only-banner')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
+    });
+
+    it('the owner gets Share and no other access control', async () => {
+      fetchConversation.mockResolvedValue(conversationDetail({ access: accessView('owner') }));
+      renderPage('conversationId=conv-1');
+
+      await screen.findByText('You get 25 days a year.');
+      expect(await screen.findByRole('button', { name: 'Share' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Who can access this chat' })).toBeNull();
+    });
+
+    it('the owner keeps the composer and Share', async () => {
+      fetchConversation.mockResolvedValue(conversationDetail({ access: accessView('owner') }));
+      renderPage('conversationId=conv-1');
+
+      await screen.findByText('You get 25 days a year.');
+      expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+      expect(await screen.findByRole('button', { name: 'Share' })).toBeTruthy();
+      expect(createChatShareAdapter).toHaveBeenCalledWith('conv-1', undefined);
+    });
+
+    it('slot state the default access check ignores does not hide the composer', async () => {
+      fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true }));
+      renderPage('conversationId=conv-1');
+      await screen.findByText('You get 25 days a year.');
+
+      act(() => {
+        const { activeSlotId } = useChatStore.getState();
+        useChatStore.getState().updateSlot(activeSlotId as string, { accessLost: true });
+      });
+
+      expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+      expect(screen.queryByTestId('read-only-banner')).toBeNull();
+    });
+  });
+
   it('lets the owner see who it is shared with and open sharing', async () => {
-    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true }));
+    const sharedWith = [{ userId: 'u2', accessLevel: 'read', _id: 's1' }];
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true, sharedWith }));
     getSharedMembers.mockResolvedValue([
       { id: 'me', name: 'Asha Rao', isOwner: true, type: 'user', avatarUrl: '' },
       { id: 'u2', name: 'Ben Cho', isOwner: false, type: 'user', avatarUrl: '' },
@@ -387,9 +911,129 @@ describe('Chat page — opening a conversation', () => {
 
     expect(await screen.findByText('Ben Cho')).toBeTruthy();
     expect(screen.queryByText('Asha Rao')).toBeNull();
+    // The members come from the conversation already loaded, not a second download of it.
+    expect(getSharedMembers).toHaveBeenCalledWith(sharedWith);
+    expect(fetchConversation).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Share' }));
     expect(screen.getByRole('dialog', { name: 'Share conversation' })).toBeTruthy();
+  });
+
+  it('PR1-DK-1: no "Continue privately" while the server says the deployment cannot serve it', async () => {
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: false, isShared: true }));
+    renderPage('conversationId=conv-1');
+    await screen.findByText('You get 25 days a year.');
+    expect(screen.queryByRole('button', { name: 'Continue privately' })).toBeNull();
+  });
+
+  it('UI-1: a participant who does not own a shared conversation can continue it privately', async () => {
+    useFeatureFlagsStore.setState({ continuePrivately: true } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: false, isShared: true }));
+    renderPage('conversationId=conv-1');
+
+    const button = await screen.findByRole('button', { name: 'Continue privately' });
+    expect(button.getAttribute('data-owner')).toBe('false');
+  });
+
+  it('UI-1: the owner of a shared conversation can too; a personal conversation offers nothing', async () => {
+    useFeatureFlagsStore.setState({ continuePrivately: true } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true, isShared: true }));
+    renderPage('conversationId=conv-1');
+    expect((await screen.findByRole('button', { name: 'Continue privately' })).getAttribute('data-owner')).toBe('true');
+    cleanup();
+    useChatStore.getState().reset();
+
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true, isShared: false }));
+    renderPage('conversationId=conv-1');
+    await screen.findByText('You get 25 days a year.');
+    expect(screen.queryByRole('button', { name: 'Continue privately' })).toBeNull();
+  });
+
+  it('QAFIX-4: the owner’s own conversation mounts the /fork confirmation, with no header button', async () => {
+    useFeatureFlagsStore.setState({ continuePrivately: true } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true, isShared: false }));
+    renderPage('conversationId=conv-1');
+    await screen.findByText('You get 25 days a year.');
+    expect(screen.getByTestId('own-fork').getAttribute('data-agent')).toBe('');
+    expect(screen.queryByRole('button', { name: 'Continue privately' })).toBeNull();
+  });
+
+  it('UI-3: continuing privately opens the copy and refreshes the conversation list', async () => {
+    useFeatureFlagsStore.setState({ continuePrivately: true } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: false, isShared: true }));
+    renderPage('conversationId=conv-1');
+    const versionBefore = useChatStore.getState().conversationsVersion;
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue privately' }));
+
+    expect(routerPush).toHaveBeenCalledWith('/chat/?conversationId=conv-copy');
+    expect(useChatStore.getState().conversationsVersion).toBe(versionBefore + 1);
+  });
+
+  it('keeps who the conversation is shared with on its slot', async () => {
+    const sharedWith = [{ userId: 'u2', accessLevel: 'read', _id: 's1' }];
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true, sharedWith }));
+
+    renderPage('conversationId=conv-1');
+
+    await waitFor(() => {
+      const state = useChatStore.getState();
+      expect(state.slots[state.activeSlotId ?? '']?.sharedWith).toEqual(sharedWith);
+    });
+  });
+
+  it('looks nobody up for the header of a chat shared with nobody', async () => {
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true }));
+
+    renderPage('conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Share' })).toBeTruthy();
+    expect(getSharedMembers).not.toHaveBeenCalled();
+  });
+
+  it('updates the header avatars after a share without fetching the conversation again', async () => {
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: true }));
+    getSharedMembers.mockResolvedValue([{ id: 'u2', name: 'Ben Cho', isOwner: false, type: 'user', avatarUrl: '' }]);
+    renderPage('conversationId=conv-1');
+    expect(await screen.findByRole('button', { name: 'Share' })).toBeTruthy();
+
+    // What the adapter does with the share answer.
+    act(() => {
+      const { activeSlotId, updateSlot } = useChatStore.getState();
+      updateSlot(activeSlotId ?? '', { sharedWith: [{ userId: 'u2', accessLevel: 'read', _id: 's1' }] });
+    });
+
+    expect(await screen.findByText('Ben Cho')).toBeTruthy();
+    expect(fetchConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows no members and makes no lookups for a viewer of a shared chat', async () => {
+    const sharedWith = [{ userId: 'me', accessLevel: 'read', _id: 's1' }];
+    fetchConversation.mockResolvedValue(conversationDetail({ isOwner: false, sharedWith }));
+
+    renderPage('conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
+    expect(getSharedMembers).not.toHaveBeenCalled();
+  });
+
+  it("switching from an owned chat builds the new chat's members once, never the old one's", async () => {
+    const sharedA = [{ userId: 'ua', accessLevel: 'read', _id: 'sa' }];
+    const sharedB = [{ userId: 'ub', accessLevel: 'read', _id: 'sb' }];
+    fetchConversation.mockImplementation(async (id: string) =>
+      conversationDetail({ isOwner: true, sharedWith: id === 'conv-1' ? sharedA : sharedB }),
+    );
+    const { rerender } = renderPage('conversationId=conv-1');
+    await waitFor(() => expect(getSharedMembers).toHaveBeenCalledWith(sharedA));
+    getSharedMembers.mockClear();
+
+    searchParams = new URLSearchParams('conversationId=conv-2');
+    rerender(<Theme><ChatPage /></Theme>);
+
+    await waitFor(() => expect(getSharedMembers).toHaveBeenCalledWith(sharedB));
+    expect(getSharedMembers).toHaveBeenCalledTimes(1);
   });
 
   it('shows a single message when the server refuses to open the conversation', async () => {
@@ -409,7 +1053,7 @@ describe('Chat page — opening a conversation', () => {
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
     expect(toastError).toHaveBeenCalledTimes(1);
-    expect(toastError.mock.calls[0][0]).toBe('Server Error');
+    expect(toastError.mock.calls[0][0]).toBe('Server error');
   });
 
   it('tells the user when the conversation cannot be read, instead of showing an empty chat', async () => {
@@ -435,6 +1079,153 @@ describe('Chat page — opening a conversation', () => {
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  describe('a load that fails and may pass', () => {
+    const networkError = () => processError(new AxiosError('Network Error') as AxiosError<never>);
+    const FAILED = "Couldn't load this chat";
+    const openSlot = () => useChatStore.getState().slots[useChatStore.getState().activeSlotId as string];
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    it('the first: says so in place of the chat, without a toast, and opens it by itself', async () => {
+      fetchConversation.mockRejectedValueOnce(networkError()).mockResolvedValue(conversationDetail());
+      renderPage('conversationId=conv-1');
+
+      expect(await screen.findByText(FAILED)).toBeTruthy();
+      expect(screen.getByText('Check your connection and try again.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+      expect(screen.queryByRole('list', { name: 'Messages' })).toBeNull();
+      expect(fetchConversation).toHaveBeenCalledWith('conv-1', undefined, undefined, expect.objectContaining({ quietWhenTransient: true }));
+
+      expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 3_000 })).toBeTruthy();
+      expect(screen.queryByText(FAILED)).toBeNull();
+      expect(fetchConversation).toHaveBeenCalledTimes(2);
+      expect(toastError).not.toHaveBeenCalled();
+      expect(openSlot().failedLoad ?? null).toBeNull();
+    });
+
+    it('a busy server (429): says it is busy, not to check the connection, and opens it by itself (round 3)', async () => {
+      const failure = new AxiosError('Too many requests');
+      failure.response = { status: 429, statusText: '', data: {}, headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() } } as never;
+      fetchConversation.mockRejectedValueOnce(processError(failure as AxiosError<never>)).mockResolvedValue(conversationDetail());
+      renderPage('conversationId=conv-1');
+
+      expect(await screen.findByText(FAILED)).toBeTruthy();
+      expect(screen.getByText('PipesHub is busy right now. Please try again in a few seconds.')).toBeTruthy();
+      expect(screen.queryByText('Check your connection and try again.')).toBeNull();
+      expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 3_000 })).toBeTruthy();
+    });
+
+    it('the first of an agent chat, whose loader is the same', async () => {
+      getAgent.mockResolvedValue({ agent: AGENT_WITH_TOOLS, toolFullNames: [] });
+      fetchAgentConversation.mockRejectedValueOnce(networkError()).mockResolvedValue(conversationDetail());
+      renderPage('agentId=agent-a&conversationId=conv-1');
+      expect(await screen.findByText(FAILED)).toBeTruthy();
+      expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 3_000 })).toBeTruthy();
+      expect(fetchAgentConversation).toHaveBeenCalledWith('agent-a', 'conv-1', expect.objectContaining({ quietWhenTransient: true }));
+    });
+
+    it('Try again tries at once, and is busy while it does', async () => {
+      let answer: (v: ReturnType<typeof conversationDetail>) => void = () => {};
+      fetchConversation.mockRejectedValueOnce(networkError()).mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+      renderPage('conversationId=conv-1');
+      const button = (await screen.findByRole('button', { name: 'Try again' })) as HTMLButtonElement;
+      fireEvent.click(button);
+      await waitFor(() => expect(fetchConversation).toHaveBeenCalledTimes(2));
+      expect((screen.getByRole('button', { name: /Try again/ }) as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => answer(conversationDetail()));
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    });
+
+    it('focus and online together bring one try forward, and no second while it is under way', async () => {
+      let answer: (v: ReturnType<typeof conversationDetail>) => void = () => {};
+      fetchConversation.mockRejectedValueOnce(networkError()).mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+      renderPage('conversationId=conv-1');
+      await screen.findByText(FAILED);
+      act(() => useChatStore.getState().updateSlot(useChatStore.getState().activeSlotId as string, { failedLoad: { count: 5, at: Date.now() - 5_000 } }));
+      act(() => {
+        window.dispatchEvent(new Event('online'));
+        window.dispatchEvent(new Event('focus'));
+      });
+      await waitFor(() => expect(fetchConversation).toHaveBeenCalledTimes(2));
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(fetchConversation).toHaveBeenCalledTimes(2);
+      // A notification about the chat meanwhile: what is under way is thrown away, and read once more after it.
+      fetchConversation.mockResolvedValue(conversationDetail());
+      await act(async () => useChatStore.getState().invalidateConversation('conv-1'));
+      expect(fetchConversation).toHaveBeenCalledTimes(2);
+      await act(async () => answer(conversationDetail()));
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+      expect(fetchConversation).toHaveBeenCalledTimes(3);
+    });
+
+    it('opens on coming back from another chat, not only on a window focus', async () => {
+      fetchConversation.mockRejectedValueOnce(networkError()).mockImplementation(async () => conversationDetail());
+      const view = renderPage('conversationId=conv-1');
+      await screen.findByText(FAILED);
+      searchParams = new URLSearchParams('');
+      view.rerender(<Theme><ChatPage /></Theme>);
+      expect(await screen.findByText('What do you want to explore today?')).toBeTruthy();
+      await new Promise((r) => setTimeout(r, 1_300));
+      expect(fetchConversation).toHaveBeenCalledTimes(1);
+
+      searchParams = new URLSearchParams('conversationId=conv-1');
+      view.rerender(<Theme><ChatPage /></Theme>);
+      expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 500 })).toBeTruthy();
+      expect(fetchConversation).toHaveBeenCalledTimes(2);
+    });
+
+    it('a later one keeps the chat on screen, without a toast or a loader, and loads it again by itself', async () => {
+      fetchConversation.mockResolvedValueOnce(conversationDetail());
+      renderPage('conversationId=conv-1');
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+
+      let answer: (v: ReturnType<typeof conversationDetail>) => void = () => {};
+      fetchConversation.mockRejectedValueOnce(networkError()).mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+      await act(async () => useChatStore.getState().invalidateConversation('conv-1'));
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+      await waitFor(() => expect(fetchConversation).toHaveBeenCalledTimes(3), { timeout: 3_000 });
+      // The try under way: what is drawn stays drawn.
+      expect(screen.getByText('You get 25 days a year.')).toBeTruthy();
+      expect(screen.queryByText(FAILED)).toBeNull();
+      expect(screen.queryByText('Loading')).toBeNull();
+
+      await act(async () => answer(conversationDetail({ messages: [apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'You get 30 days a year.' })] })));
+      expect(await screen.findByText('You get 30 days a year.')).toBeTruthy();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it('one that answers while an answer is written here keeps its rows, and loads once that has ended', async () => {
+      fetchConversation.mockResolvedValueOnce(conversationDetail());
+      renderPage('conversationId=conv-1');
+      await screen.findByText('You get 25 days a year.');
+      let answer: (v: ReturnType<typeof conversationDetail>) => void = () => {};
+      fetchConversation.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+      await act(async () => useChatStore.getState().invalidateConversation('conv-1'));
+      const id = useChatStore.getState().activeSlotId as string;
+      const sent = [{ id: 'mine', role: 'user' as const, content: [{ type: 'text' as const, text: 'And sick days?' }] }];
+      await act(async () => useChatStore.getState().updateSlot(id, { isStreaming: true, messages: sent }));
+      await act(async () => answer(conversationDetail()));
+      expect(await screen.findByText('And sick days?')).toBeTruthy();
+      expect(openSlot().messages).toBe(sent);
+
+      fetchConversation.mockResolvedValue(conversationDetail());
+      await act(async () => useChatStore.getState().updateSlot(id, { isStreaming: false }));
+      expect(await screen.findByText('You get 25 days a year.', {}, { timeout: 3_000 })).toBeTruthy();
+    });
+
+    it('one the server refused is not tried again, and is told as before', async () => {
+      fetchConversation.mockRejectedValue(httpFailure(404));
+      renderPage('conversationId=conv-1');
+      await waitFor(() => expect(fetchConversation).toHaveBeenCalledTimes(1));
+      await new Promise((r) => setTimeout(r, 1_300));
+      expect(fetchConversation).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(FAILED)).toBeNull();
+      expect(openSlot().failedLoad ?? null).toBeNull();
+    });
   });
 
   it('reuses the already-loaded thread when the user comes back to it', async () => {
@@ -500,6 +1291,36 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
     expect(routerReplace).toHaveBeenLastCalledWith('/chat/?agentId=agent-7');
   });
 
+  it('FIX-RAIL1: a New chat link leaves a first turn still answering running, and coming back shows it whole', async () => {
+    let slotId = '';
+    act(() => {
+      const store = useChatStore.getState();
+      slotId = store.createSlot(null);
+      store.updateSlot(slotId, {
+        isStreaming: true,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Still answering' }] }],
+      });
+      store.setActiveSlot(slotId);
+      store.connectNewConversation(slotId, 'conv-live', 'Live chat');
+    });
+    const view = renderPage('conversationId=conv-live');
+    expect(screen.getByText('Still answering')).toBeTruthy();
+
+    // The new interface's New chat is a plain link to /chat/: no newChat command runs.
+    searchParams = new URLSearchParams('');
+    view.rerender(<Theme><ChatPage /></Theme>);
+
+    expect(await screen.findByText('What do you want to explore today?')).toBeTruthy();
+    expect(useChatStore.getState().activeSlotId).toBeNull();
+    expect(useChatStore.getState().slots[slotId]).toMatchObject({ isStreaming: true, convId: 'conv-live' });
+    expect(useChatStore.getState().conversations.map((c) => c.id)).toContain('conv-live');
+
+    searchParams = new URLSearchParams('conversationId=conv-live');
+    view.rerender(<Theme><ChatPage /></Theme>);
+    expect(await screen.findByText('Still answering')).toBeTruthy();
+    expect(useChatStore.getState().activeSlotId).toBe(slotId);
+  });
+
   it('puts the new conversation id in the address bar once the server assigns it', async () => {
     renderPage();
     await act(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
@@ -517,23 +1338,27 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
 });
 
 describe('Chat page — agent chats', () => {
-  it("shows the agent's name and who built it, and warns about tools that no longer exist", async () => {
+  const CREATOR_ID = '507f1f77bcf86cd799439011';
+
+  it("shows the agent's name, never who built it, and warns about tools that no longer exist", async () => {
     getAgent.mockResolvedValue({
       agent: {
         _key: 'agent-7',
         name: 'Support Bot',
-        createdBy: 'creator-1',
+        createdBy: CREATOR_ID,
         toolsets: [{ name: 'jira', tools: [{ name: 'jira.search', fullName: 'jira.search', deprecated: true }] }],
       },
       toolFullNames: ['jira.search'],
     });
-    getUsersByIds.mockResolvedValue([{ name: 'Priya Shah', email: 'priya@acme.test' }]);
+    getUsersByIds.mockResolvedValue([{ userId: CREATOR_ID, name: 'Priya Shah', email: 'priya@acme.test' }]);
 
     renderPage('agentId=agent-7');
 
     expect(await screen.findByText('Support Bot')).toBeTruthy();
-    expect(await screen.findByText('Priya Shah')).toBeTruthy();
-    expect(getUsersByIds).toHaveBeenCalledWith(['creator-1']);
+    // Who built an agent is on its own pages: nothing in its chats says so, and nothing looks it up.
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(screen.queryByText('Priya Shah')).toBeNull();
+    expect(getUsersByIds).not.toHaveBeenCalled();
     expect(toastError).toHaveBeenCalledWith(
       'This agent has tools that are no longer available. Open the Agent Builder to remove them.',
       expect.objectContaining({ action: expect.objectContaining({ label: 'Open Agent Builder' }) }),
@@ -541,19 +1366,392 @@ describe('Chat page — agent chats', () => {
     const { action } = toastError.mock.calls[0][1] as { action: { onClick: () => void } };
     action.onClick();
     expect(routerPush).toHaveBeenCalledWith('/agents/edit?agentKey=agent-7');
-    expect(fetchModelsForContext).toHaveBeenCalledWith(expect.any(String), { force: true });
+    expect(getAgent).toHaveBeenCalledTimes(1);
+    expect(getAgent).toHaveBeenCalledWith('agent-7', { quiet: true });
+    // The composer (`ChatInputWrapper`) loads the agent's models; the page no longer forces a second fetch.
+    expect(fetchModelsForContext).not.toHaveBeenCalled();
   });
 
-  it('opens an agent conversation through the agent API and never offers sharing', async () => {
+  it('reuses the loaded agent when the user comes back within 60 s', async () => {
+    getAgent.mockResolvedValue({ agent: { _key: 'agent-7', name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+    renderPage('agentId=agent-7');
+    expect(await screen.findByText('Support Bot')).toBeTruthy();
+
+    cleanup();
+    useChatStore.getState().reset();
+    renderPage('agentId=agent-7');
+
+    expect(await screen.findByText('Support Bot')).toBeTruthy();
+    expect(getAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the agent filled in when the agent sidebar mounts after the page', async () => {
+    getAgent.mockResolvedValue({
+      agent: { _key: 'agent-7', name: 'Support Bot', toolsets: [], knowledge: [] },
+      toolFullNames: ['jira.search'],
+    });
+    renderPage('agentId=agent-7');
+    expect(await screen.findByText('Support Bot')).toBeTruthy();
+
+    act(() => useChatStore.getState().setAgentSidebarAgentId('agent-7'));
+
+    expect(useChatStore.getState().agentContextDisplayName).toBe('Support Bot');
+    expect(useChatStore.getState().agentToolCatalogFullNames).toEqual(['jira.search']);
+    expect(useChatStore.getState().agentContextAccess).not.toBeNull();
+    expect(getAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('fills a cached agent in once per open, with one API actions lookup, when the sidebar mounts alongside', async () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_API_TOOLSETS: true } } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    getAgent.mockResolvedValue({
+      agent: { _key: 'agent-7', name: 'Support Bot', toolsets: [], apiToolsetTools: [{ instanceId: 'i1', operationId: 'op' }] },
+      toolFullNames: [],
+    });
+    // Stands in for the agent sidebar, which claims the agent from its own effect in the same commit.
+    function AgentSidebarStandIn() {
+      useEffect(() => {
+        useChatStore.getState().setAgentSidebarAgentId('agent-7');
+        return () => useChatStore.getState().setAgentSidebarAgentId(null);
+      }, []);
+      return null;
+    }
+    const openWithSidebar = () => {
+      searchParams = new URLSearchParams('agentId=agent-7');
+      return render(<Theme><AgentSidebarStandIn /><ChatPage /></Theme>);
+    };
+
+    openWithSidebar();
+    expect(await screen.findByText('Support Bot')).toBeTruthy();
+    await waitFor(() => expect(listInstances).toHaveBeenCalledTimes(1));
+    cleanup();
+    expect(useChatStore.getState().agentContextDisplayName).toBeNull();
+
+    openWithSidebar();
+    expect(await screen.findByText('Support Bot')).toBeTruthy();
+    await act(async () => { await Promise.resolve(); });
+
+    expect(listInstances).toHaveBeenCalledTimes(2);
+    expect(getAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the agent's fields when the user leaves the chat page", async () => {
+    getAgent.mockResolvedValue({ agent: AGENT_WITH_TOOLS, toolFullNames: ['jira.search'] });
+    renderPage('agentId=agent-a');
+    await waitFor(() => expect(useChatStore.getState().agentChatToolGroups).toHaveLength(1));
+    act(() => useChatStore.getState().setAgentKnowledgeScope({ apps: ['app-1'], kb: [] }));
+
+    cleanup();
+
+    const state = useChatStore.getState();
+    expect(state.agentToolCatalogFullNames).toEqual([]);
+    expect(state.agentChatToolGroups).toEqual([]);
+    expect(state.agentKnowledgeScope).toBeNull();
+    expect(state.agentDeprecatedToolNames).toEqual([]);
+    expect(state.agentContextDisplayName).toBeNull();
+    expect(state.agentContextAccess).toBeNull();
+  });
+
+  it('after the user fixes and saves the agent, coming back shows the saved agent and no stale warning', async () => {
+    const withRemovedTool = {
+      _key: 'agent-7',
+      name: 'Support Bot',
+      toolsets: [{ name: 'jira', tools: [{ name: 'jira.search', fullName: 'jira.search', deprecated: true }] }],
+    };
+    getAgent.mockResolvedValue({ agent: withRemovedTool, toolFullNames: ['jira.search'] });
+    renderPage('agentId=agent-7');
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+    cleanup();
+
+    // The builder saves the agent without the removed tool.
+    const saved = { ...withRemovedTool, name: 'Support Bot v2', toolsets: [] };
+    act(() => refreshSwrKey(agentDetailKey('agent-7')));
+    toastError.mockClear();
+    getAgent.mockResolvedValue({ agent: saved, toolFullNames: [] });
+    renderPage('agentId=agent-7');
+
+    expect(await screen.findByText('Support Bot v2')).toBeTruthy();
+    expect(screen.queryByText('Support Bot')).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(useChatStore.getState().agentToolCatalogFullNames).toEqual([]);
+  });
+
+  it('a deleted agent whose chat is open is shown as gone, with no request and no error toast', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    getAgent.mockResolvedValue({ agent: { _key: 'agent-7', name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+    renderPage('agentId=agent-7');
+    expect(await screen.findByText('Support Bot')).toBeTruthy();
+
+    // What AgentsApi.deleteAgent writes.
+    act(() => writeSwrKey(agentDetailKey('agent-7'), { agent: null, toolFullNames: [] }));
+
+    await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(getAgent).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
+    expect(useChatStore.getState().agentContextAccess).toBeNull();
+  });
+
+  it("clears the previous agent's tools, knowledge and access while the next agent loads", async () => {
+    getAgent.mockResolvedValueOnce({ agent: AGENT_WITH_TOOLS, toolFullNames: ['jira.search'] });
+    const { rerender } = renderPage('agentId=agent-a');
+    await waitFor(() => expect(useChatStore.getState().agentChatToolGroups).toHaveLength(1));
+    expect(useChatStore.getState().agentContextAccess).not.toBeNull();
+
+    getAgent.mockReturnValue(new Promise(() => {}));
+    searchParams = new URLSearchParams('agentId=agent-b');
+    rerender(<Theme><ChatPage /></Theme>);
+
+    await waitFor(() => expect(useChatStore.getState().agentChatToolGroups).toEqual([]));
+    const state = useChatStore.getState();
+    expect(state.agentToolCatalogFullNames).toEqual([]);
+    expect(state.agentKnowledgeDefaults).toEqual({ apps: [], kb: [] });
+    expect(state.agentContextAccess).toBeNull();
+    expect(state.agentContextDisplayName).toBeNull();
+  });
+
+  it('resets every agent field when the user leaves the agent for the main chat', async () => {
+    getAgent.mockResolvedValue({ agent: AGENT_WITH_TOOLS, toolFullNames: ['jira.search'] });
+    const { rerender } = renderPage('agentId=agent-a');
+    await waitFor(() => expect(useChatStore.getState().agentChatToolGroups).toHaveLength(1));
+    // What the user may have picked meanwhile.
+    act(() => {
+      useChatStore.getState().setAgentKnowledgeScope({ apps: ['app-1'], kb: [] });
+      useChatStore.getState().setAgentStreamTools(['jira.search']);
+    });
+
+    searchParams = new URLSearchParams();
+    rerender(<Theme><ChatPage /></Theme>);
+
+    await waitFor(() => expect(useChatStore.getState().agentChatToolGroups).toEqual([]));
+    const state = useChatStore.getState();
+    expect(state.agentKnowledgeScope).toBeNull();
+    expect(state.agentStreamTools).toBeNull();
+    expect(state.agentToolCatalogFullNames).toEqual([]);
+    expect(state.agentContextAccess).toBeNull();
+    expect(state.agentContextDisplayName).toBeNull();
+  });
+
+  it('shows the new agent, never the previous one, when switching to an agent already loaded', async () => {
+    getAgent.mockImplementation(async (id: string) => ({
+      agent: { _key: id, name: id === 'agent-a' ? 'Agent A' : 'Agent B', toolsets: [] },
+      toolFullNames: [],
+    }));
+    const { rerender } = renderPage('agentId=agent-b');
+    expect(await screen.findByText('Agent B')).toBeTruthy();
+    searchParams = new URLSearchParams('agentId=agent-a');
+    rerender(<Theme><ChatPage /></Theme>);
+    expect(await screen.findByText('Agent A')).toBeTruthy();
+
+    searchParams = new URLSearchParams('agentId=agent-b');
+    rerender(<Theme><ChatPage /></Theme>);
+
+    expect(await screen.findByText('Agent B')).toBeTruthy();
+    expect(screen.queryByText('Agent A')).toBeNull();
+    expect(getAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the loaded agent when a later refresh fails with a server error, and drops it on a 403', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      getAgent.mockResolvedValue({ agent: { _key: 'agent-7', name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+      renderPage('agentId=agent-7');
+      expect(await screen.findByText('Support Bot')).toBeTruthy();
+      cleanup();
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+
+      getAgent.mockRejectedValueOnce(httpFailure(500));
+      renderPage('agentId=agent-7');
+      await waitFor(() => expect(getAgent).toHaveBeenCalledTimes(2));
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(useChatStore.getState().agentContextDisplayName).toBe('Support Bot');
+      cleanup();
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+
+      getAgent.mockRejectedValueOnce(httpFailure(403));
+      renderPage('agentId=agent-7');
+      await waitFor(() => expect(getAgent).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens an agent conversation through the agent API and offers sharing to its owner', async () => {
     getAgent.mockResolvedValue({ agent: { name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
     fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: true }));
 
     renderPage('agentId=agent-7&conversationId=conv-1');
 
     expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
-    expect(fetchAgentConversation).toHaveBeenCalledWith('agent-7', 'conv-1');
+    expect(fetchAgentConversation).toHaveBeenCalledWith('agent-7', 'conv-1', expect.anything());
     expect(fetchConversation).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Share' })).toBeTruthy();
+  });
+
+  it('opens a shared agent conversation read-only: no Share button and no composer', async () => {
+    getAgent.mockResolvedValue({ agent: { name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+    fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: false }));
+
+    renderPage('agentId=agent-7&conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    expect(fetchAgentConversation).toHaveBeenCalledWith('agent-7', 'conv-1', expect.anything());
+    expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
+    expect(getSharedMembers).not.toHaveBeenCalled();
+  });
+
+  it('does not raise an error toast when the agent of an opened chat cannot be loaded', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    getAgent.mockRejectedValue(httpFailure(404));
+    fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: false }));
+
+    renderPage('agentId=agent-7&conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await waitFor(() => expect(getAgent).toHaveBeenCalledWith('agent-7', { quiet: true }));
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('still lets a new agent chat report an agent that cannot be loaded, once', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // A gone agent (404) shows a not-found state instead of a toast; a failed load is reported.
+    getAgent.mockRejectedValue(httpFailure(500));
+
+    renderPage('agentId=agent-7');
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+    // The sidebar resetting the agent fields re-runs the hydration, not the report.
+    act(() => useChatStore.getState().setAgentSidebarAgentId('agent-7'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a link to an agent that is gone shows a not-found state with a way back, not "Loading"', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    getAgent.mockRejectedValue({ type: 'NOT_FOUND', message: 'Agent not found', statusCode: 404 });
+
+    renderPage('agentId=agent-gone');
+
+    expect(await screen.findByText("This agent doesn't exist or you no longer have access")).toBeTruthy();
+    expect(screen.queryByText('Loading…')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to chats' }));
+    expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+  });
+
+  it('a server error is not reported as a missing agent', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    getAgent.mockRejectedValue({ type: 'SERVER_ERROR', message: 'Boom', statusCode: 500 });
+
+    renderPage('agentId=agent-7');
+
+    await waitFor(() => expect(getAgent).toHaveBeenCalled());
+    expect(screen.queryByText("This agent doesn't exist or you no longer have access")).toBeNull();
+  });
+
+  it('marks the agent header read-only on a chat someone shared with the user', async () => {
+    getAgent.mockRejectedValue(new Error('Request failed with status code 404'));
+    fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: false }));
+
+    renderPage('agentId=agent-7&conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    // Ownership is known only once the conversation has loaded; the header is up before that.
+    await waitFor(() => {
+      expect(screen.getByLabelText('Agent header').getAttribute('data-read-only')).toBe('true');
+    });
+  });
+
+  describe('New chat from a read-only shared agent chat', () => {
+    const CHAT = 'agentId=agent-7&conversationId=conv-1';
+
+    async function openSharedChat() {
+      fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: false, access: accessView('read') }));
+      window.history.replaceState(null, '', `/chat/?${CHAT}`);
+      renderPage(CHAT);
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+      await waitFor(() => expect(getAgent).toHaveBeenCalledWith('agent-7', { quiet: true }));
+      return screen.findByTestId('shared-read-only-note');
+    }
+
+    it('opens a plain new chat when the reader cannot open the agent, from the note and from ⌘N', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      // The server answers 404 for an agent that is not the reader's to open.
+      getAgent.mockRejectedValue(httpFailure(404));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+      expect(window.location.search).toBe('');
+
+      // The same page reached by the shortcut: the address still names the refused agent.
+      window.history.replaceState(null, '', `/chat/?${CHAT}`);
+      ctrl('n');
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+    });
+
+    it('treats a 403 for the agent the same way', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      getAgent.mockRejectedValue(httpFailure(403));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+    });
+
+    it("keeps the agent's new chat when the reader can open the agent", async () => {
+      getAgent.mockResolvedValue({ agent: { name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+      const note = await openSharedChat();
+      expect(await screen.findByText('Support Bot')).toBeTruthy();
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/?agentId=agent-7');
+    });
+
+    it("keeps the agent's new chat when reading the agent failed for a server error", async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      getAgent.mockRejectedValue(httpFailure(500));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/?agentId=agent-7');
+    });
+  });
+
+  it('keeps the agent name and menu on a shared agent chat whose agent the user can open', async () => {
+    getAgent.mockResolvedValue({ agent: { name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+    fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: false }));
+
+    renderPage('agentId=agent-7&conversationId=conv-1');
+
+    expect(await screen.findByText('Support Bot')).toBeTruthy();
+  });
+
+  it('leaves the agent header editable on the owner’s own agent chat', async () => {
+    getAgent.mockResolvedValue({ agent: { name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+    fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: true }));
+
+    renderPage('agentId=agent-7&conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    expect(screen.getByLabelText('Agent header').getAttribute('data-read-only')).toBe('false');
+  });
+
+  it('QAFIX-4: /fork on the owner\'s own agent conversation forks through the agent and opens the copy under it', async () => {
+    useFeatureFlagsStore.setState({ continuePrivately: true } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    getAgent.mockResolvedValue({ agent: { name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+    fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: true }));
+    renderPage('agentId=agent-7&conversationId=conv-1');
+    await screen.findByText('You get 25 days a year.');
+
+    const fork = screen.getByTestId('own-fork');
+    expect(fork.getAttribute('data-agent')).toBe('agent-7');
+    fireEvent.click(fork);
+    expect(routerPush).toHaveBeenCalledWith('/chat/?agentId=agent-7&conversationId=conv-copy');
   });
 
   it('still opens the chat when the agent cannot be loaded', async () => {
@@ -562,7 +1760,7 @@ describe('Chat page — agent chats', () => {
 
     renderPage('agentId=agent-7');
 
-    await waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+    await waitFor(() => expect(getAgent).toHaveBeenCalled());
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
     expect(useChatStore.getState().agentContextDisplayName).toBeNull();
   });
@@ -589,13 +1787,42 @@ describe('Chat page — projects and previews', () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('Failed to load this project'));
   });
 
+  it('treats a project deleted or left in this tab as gone: one toast, back to a plain chat, no request', async () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    getProject.mockResolvedValue({ id: 'p-1', name: 'Launch plan', color: '#f00' });
+    renderPage('projectId=p-1');
+    expect(await screen.findByText('Launch plan')).toBeTruthy();
+    cleanup();
+
+    // What ProjectApi.remove and ProjectApi.leave write, within the window of that load.
+    writeSwrKey(projectDetailKey('p-1'), null);
+    renderPage('projectId=p-1');
+
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/'));
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith('Failed to load this project');
+    expect(getProject).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports each project that fails to load, not only the first', async () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    getProject.mockRejectedValue(new Error('boom'));
+    const { rerender } = renderPage('projectId=p-1');
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+
+    searchParams = new URLSearchParams('projectId=p-2');
+    rerender(<Theme><ChatPage /></Theme>);
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(2));
+  });
+
   it('ignores the project in the address bar when projects are turned off', () => {
     renderPage('projectId=p-1');
     expect(getProject).not.toHaveBeenCalled();
     expect(screen.getByText('What do you want to explore today?')).toBeTruthy();
   });
 
-  it('opens a cited file beside the chat and closes it again', () => {
+  it('opens a cited file beside the chat and closes it again', async () => {
     renderPage();
     act(() =>
       useChatStore.setState({
@@ -608,7 +1835,8 @@ describe('Chat page — projects and previews', () => {
     expect(screen.getByRole('separator', { name: 'Resize chat and preview panels' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
-    expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull();
+    // It slides out before it goes.
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull());
   });
 
   it('shows the fullscreen preview when asked for it', () => {
@@ -620,5 +1848,21 @@ describe('Chat page — projects and previews', () => {
       } as Partial<ReturnType<typeof useChatStore.getState>>),
     );
     expect(screen.getByLabelText('Fullscreen preview').textContent).toBe('handbook.pdf');
+  });
+});
+
+describe('Chat page — search mode', () => {
+  it('keeps the results view for a search that failed or found nothing', async () => {
+    renderPage();
+    await screen.findByText('What do you want to explore today?');
+
+    act(() => {
+      const store = useChatStore.getState();
+      store.setMode('search');
+      store.setSearchResults([], null, 'zzqxw qqq');
+      store.setSearchError('Search is unavailable.');
+    });
+
+    expect(screen.getByText('Search results')).toBeTruthy();
   });
 });

@@ -32,10 +32,17 @@ import {
   getFilterFieldOptions,
   saveConnectorInstanceFilterOptions,
   toggleConnectorInstance,
+  CONNECTOR_TOGGLE_TIMEOUT_MS,
+  CONNECTOR_TOGGLE_READ_TIMEOUT_MS,
   getConnectorSchema,
+  testConnectorConnection,
+  getConnectorEgressIps,
   getActiveAgentInstances,
+  reindexConnector,
 } from '../../../../src/modules/tokens_manager/controllers/connector.controllers'
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema'
+import { Logger } from '../../../../src/libs/services/logger.service'
+import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
 
 describe('tokens_manager/controllers/connector.controllers', () => {
   let mockAppConfig: any
@@ -586,7 +593,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // =========================================================================
   describe('deleteConnectorInstance', () => {
     /** Minimal scheduler mock — all methods are no-ops by default. */
-    const makeScheduler = (overrides: Partial<any> = {}) => ({
+    const makeScheduler = (overrides: Partial<any> = {}): any => ({
       removeJobsForConnector: sinon.stub().resolves(),
       ...overrides,
     })
@@ -630,6 +637,45 @@ describe('tokens_manager/controllers/connector.controllers', () => {
         'conn-sched',
         'bbbbbbbbbbbbbbbbbbbbbbbb',
       )).to.be.true
+    })
+
+    it('marks reconcile pending when schedule removal fails after delete', async () => {
+      const scheduler = makeScheduler({
+        removeJobsForConnector: sinon.stub().rejects(new Error('redis timed out')),
+        markReconcilePending: sinon.stub().resolves(),
+      })
+      const handler = deleteConnectorInstance(mockAppConfig, scheduler)
+      req.params = { connectorId: 'conn-sched' }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 202,
+        data: { success: true, status: 'DELETING' },
+      })
+
+      await handler(req, res, next)
+      await flushSetImmediate()
+      await flushSetImmediate()
+
+      expect(res.status.calledWith(202)).to.be.true
+      expect(scheduler.markReconcilePending.calledOnceWithExactly(
+        'conn-sched',
+        'bbbbbbbbbbbbbbbbbbbbbbbb',
+      )).to.be.true
+    })
+
+    it('does not mark reconcile pending when the connector service refuses the delete', async () => {
+      const scheduler = makeScheduler({ markReconcilePending: sinon.stub().resolves() })
+      const handler = deleteConnectorInstance(mockAppConfig, scheduler)
+      req.params = { connectorId: 'conn-sched' }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 403,
+        data: { detail: 'Only the owner can delete this connector' },
+      })
+
+      await handler(req, res, next)
+      await flushSetImmediate()
+
+      expect(scheduler.removeJobsForConnector.called).to.be.false
+      expect(scheduler.markReconcilePending.called).to.be.false
     })
   })
 
@@ -905,6 +951,25 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // saveConnectorInstanceFilterOptions
   // =========================================================================
   describe('saveConnectorInstanceFilterOptions', () => {
+    it('logs a deprecation warning when it saves', async () => {
+      const warn = sinon.stub(Logger.prototype, 'warn')
+      const handler = saveConnectorInstanceFilterOptions(mockAppConfig)
+      req.params = { connectorId: 'c1' }
+      req.body = { filters: { mimetype: ['pdf'] } }
+      sinon.stub(UserGroups, 'find').returns({
+        select: sinon.stub().resolves([{ type: 'admin' }]),
+      } as any)
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { message: 'Filters saved' },
+      })
+
+      await handler(req, res, next)
+
+      expect(res.status.calledWith(200)).to.be.true
+      expect(warn.calledWithMatch(sinon.match('Deprecated POST /api/v1/connectors/:connectorId/filters'))).to.be.true
+    })
+
     it('should return an async handler function', () => {
       const handler = saveConnectorInstanceFilterOptions(mockAppConfig)
       expect(handler).to.be.a('function')
@@ -996,6 +1061,24 @@ describe('tokens_manager/controllers/connector.controllers', () => {
       expect(res.status.calledWith(200)).to.be.true
     })
 
+    it('refuses a sync toggle on a connector being deleted, without sending it on', async () => {
+      const handler = toggleConnectorInstance(mockAppConfig)
+      req.params = { connectorId: 'c1' }
+      req.body = { type: 'sync', enabled: true }
+      const call = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { connector: { _key: 'c1', type: 'Web', isActive: false, status: 'DELETING' } },
+      })
+
+      await handler(req, res, next)
+
+      expect(call.calledOnce).to.be.true
+      expect(call.firstCall.args[1]).to.equal('GET')
+      const err = next.firstCall.args[0]
+      expect(err.statusCode).to.equal(409)
+      expect(err.message).to.equal('This connector is being deleted.')
+    })
+
     it('should toggle without fullSync when not boolean', async () => {
       const handler = toggleConnectorInstance(mockAppConfig)
       req.params = { connectorId: 'c1' }
@@ -1044,6 +1127,77 @@ describe('tokens_manager/controllers/connector.controllers', () => {
       await handler(req, res, next)
 
       expect(res.status.calledWith(200)).to.be.true
+    })
+  })
+
+  describe('testConnectorConnection', () => {
+    it('forwards only the auth values and instance id, and passes a failed check through as 200', async () => {
+      const handler = testConnectorConnection(mockAppConfig)
+      req.params = { connectorType: 'PostgreSQL' }
+      req.body = { auth: { host: 'db', password: 'pw' }, connectorId: 'c1', extra: 'dropped' }
+      const execute = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { success: false, message: 'Timed out' },
+      })
+
+      await handler(req, res, next)
+
+      expect(execute.firstCall.args[0]).to.equal(
+        'http://connector-backend:8088/api/v1/connectors/registry/PostgreSQL/test-connection',
+      )
+      expect(execute.firstCall.args[3]).to.deep.equal({
+        auth: { host: 'db', password: 'pw' },
+        connectorId: 'c1',
+      })
+      expect(res.status.calledWith(200)).to.be.true
+      expect(res.json.calledWith({ success: false, message: 'Timed out' })).to.be.true
+      expect(next.called).to.be.false
+    })
+
+    it('forwards the chosen auth type', async () => {
+      const handler = testConnectorConnection(mockAppConfig)
+      req.params = { connectorType: 'Snowflake' }
+      req.body = { auth: { user: 'svc' }, authType: 'KEY_PAIR' }
+      const execute = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { success: true, message: 'Connected' },
+      })
+
+      await handler(req, res, next)
+
+      expect(execute.firstCall.args[3]).to.deep.equal({
+        auth: { user: 'svc' },
+        connectorId: undefined,
+        authType: 'KEY_PAIR',
+      })
+    })
+
+    it('passes a backend rejection to next', async () => {
+      const handler = testConnectorConnection(mockAppConfig)
+      req.params = { connectorType: 'Jira' }
+      req.body = { auth: {} }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 400,
+        data: { detail: 'Jira has no connection check' },
+      })
+
+      await handler(req, res, next)
+
+      expect(next.calledOnce).to.be.true
+    })
+  })
+
+  describe('getConnectorEgressIps', () => {
+    it('returns the connector service addresses', async () => {
+      const handler = getConnectorEgressIps(mockAppConfig)
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { success: true, egressIps: ['203.0.113.10'] },
+      })
+
+      await handler(req, res, next)
+
+      expect(res.json.calledWith({ success: true, egressIps: ['203.0.113.10'] })).to.be.true
     })
   })
 
@@ -1507,6 +1661,53 @@ describe('tokens_manager/controllers/connector.controllers', () => {
       expect(res.json.firstCall.args[0]).to.deep.equal({ redirectUrl: 'http://json-redirect.com' })
     })
 
+    for (const [error, status] of [['server_error', 400], ['temporarily_unavailable', 503], ['invalid_state', 400], ['constructor', 400], ['__proto__', 400]] as const) {
+      it(`answers ${status} when the sign-in fails with ${error}`, async () => {
+        const handler = handleOAuthCallback(mockAppConfig)
+        req.query = { code: 'auth-code', state: 'state-token' }
+        sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+          statusCode: 200,
+          data: { success: false, error, error_message: 'nope', redirect_url: 'http://r?oauth_error=x' },
+        })
+
+        await handler(req, res, next)
+
+        expect(res.status.calledWith(status)).to.be.true
+        expect(res.json.firstCall.args[0]).to.include({ success: false, error, errorMessage: 'nope', message: 'nope' })
+      })
+    }
+
+    it('answers 400 for a provider refusal and gives a generic message when none was sent', async () => {
+      const handler = handleOAuthCallback(mockAppConfig)
+      req.query = { code: 'auth-code', state: 'state-token' }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { success: false, error: 'access_denied', redirect_url: 'http://r?oauth_error=access_denied' },
+      })
+
+      await handler(req, res, next)
+
+      expect(res.status.calledWith(400)).to.be.true
+      const body = res.json.firstCall.args[0]
+      expect(body).to.include({ success: false, error: 'access_denied' })
+      expect(body.message).to.be.a('string').and.not.equal('')
+      expect(body).to.not.have.property('errorMessage')
+    })
+
+    it('keeps a successful sign-in at 200 with success true', async () => {
+      const handler = handleOAuthCallback(mockAppConfig)
+      req.query = { code: 'auth-code', state: 'state-token' }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { success: true, redirect_url: 'http://r/connectors/c1' },
+      })
+
+      await handler(req, res, next)
+
+      expect(res.status.calledWith(200)).to.be.true
+      expect(res.json.firstCall.args[0]).to.deep.equal({ redirectUrl: 'http://r/connectors/c1', success: true })
+    })
+
     it('should handle normal response without redirect', async () => {
       const handler = handleOAuthCallback(mockAppConfig)
       req.query = { code: 'auth-code', state: 'state-token' }
@@ -1615,6 +1816,76 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // =========================================================================
   // Branch coverage: toggleConnectorInstance - fullSync boolean branch
   // =========================================================================
+  describe('toggleConnectorInstance - schedule reconcile', () => {
+    it('leaves the connector to the hourly repair when its settings cannot be read', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] })
+      try {
+        const scheduler = {
+          scheduleJob: sinon.stub(),
+          removeJob: sinon.stub(),
+          getJobStatus: sinon.stub(),
+          markReconcilePending: sinon.stub().resolves(),
+          clearReconcilePending: sinon.stub().resolves(),
+        }
+        // The settings are read with a service token minted from scopedJwtSecret.
+        const handler = toggleConnectorInstance({ ...mockAppConfig, scopedJwtSecret: 'test' }, scheduler as any)
+        req.params = { connectorId: 'conn-1' }
+        req.body = { type: 'sync' }
+        sinon.stub(UserGroups, 'find').returns({ select: sinon.stub().resolves([{ type: 'admin' }]) } as any)
+        const command = sinon.stub(connectorUtils, 'executeConnectorCommand')
+        // The instance summary a sync toggle reads first, then the toggle itself.
+        command.onCall(0).resolves({ statusCode: 200, data: { connector: { isActive: true } } })
+        command.onCall(1).resolves({ statusCode: 200, data: { success: true } })
+        command.rejects(new Error('connector service busy'))
+
+        await handler(req, res, next)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        for (let i = 0; i < 4; i++) await clock.tickAsync(30_000)
+
+        const reads = command.getCalls().slice(2)
+        expect(reads).to.have.length(3)
+        // Each read is aborted on its own timeout, not left running behind a race.
+        for (const read of reads) expect(read.args[4]).to.deep.equal({ timeoutMs: 10_000 })
+        // Persisted, so a restart before the hourly repair still owes the change.
+        expect(scheduler.markReconcilePending.calledOnceWithExactly('conn-1', 'bbbbbbbbbbbbbbbbbbbbbbbb')).to.be.true
+        expect(scheduler.clearReconcilePending.called).to.be.false
+        expect(scheduler.scheduleJob.called || scheduler.removeJob.called).to.be.false
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('a pending mark that throws before it returns a promise is logged, never an unhandled rejection', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] })
+      const rejections: unknown[] = []
+      const onRejection = (reason: unknown) => rejections.push(reason)
+      process.on('unhandledRejection', onRejection)
+      try {
+        // A plain stub returns undefined, so `.catch` on its result throws; outside a test run that kills the process.
+        const scheduler = { markReconcilePending: sinon.stub(), clearReconcilePending: sinon.stub().resolves() }
+        const handler = toggleConnectorInstance(mockAppConfig, scheduler as any)
+        req.params = { connectorId: 'conn-1' }
+        req.body = { type: 'sync' }
+        sinon.stub(UserGroups, 'find').returns({ select: sinon.stub().resolves([{ type: 'admin' }]) } as any)
+        const command = sinon.stub(connectorUtils, 'executeConnectorCommand')
+        command.onCall(0).resolves({ statusCode: 200, data: { connector: { isActive: true } } })
+        command.onCall(1).resolves({ statusCode: 200, data: { success: true } })
+        command.rejects(new Error('connector service busy'))
+
+        await handler(req, res, next)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        for (let i = 0; i < 4; i++) await clock.tickAsync(30_000)
+        for (let i = 0; i < 2; i++) await new Promise<void>((resolve) => setImmediate(resolve))
+
+        expect(rejections).to.deep.equal([])
+        expect(scheduler.markReconcilePending.calledOnce).to.be.true
+      } finally {
+        process.removeListener('unhandledRejection', onRejection)
+        clock.restore()
+      }
+    })
+  })
+
   describe('toggleConnectorInstance - fullSync branch', () => {
     it('should include fullSync when it is a boolean true', async () => {
       const handler = toggleConnectorInstance(mockAppConfig)
@@ -1858,6 +2129,43 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     })
   })
 
+  describe('reindexConnector', () => {
+    it('forwards statusFilters and stages to the connector service', async () => {
+      const handler = reindexConnector(mockAppConfig)
+      req.params = { connectorId: 'conn-1' }
+      req.body = { statusFilters: ['FAILED'], stages: ['classify'] }
+      const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { success: true },
+      })
+
+      await handler(req, res, next)
+
+      expect(execStub.firstCall.args[0]).to.equal(
+        `${mockAppConfig.connectorBackend}/api/v1/connectors/conn-1/reindex`,
+      )
+      expect(execStub.firstCall.args[1]).to.equal(HttpMethod.POST)
+      expect(execStub.firstCall.args[3]).to.deep.equal({
+        statusFilters: ['FAILED'],
+        stages: ['classify'],
+      })
+      expect(res.status.calledWith(200)).to.be.true
+    })
+
+    it('omits stages from the forwarded body when not provided', async () => {
+      const handler = reindexConnector(mockAppConfig)
+      req.params = { connectorId: 'conn-1' }
+      req.body = { statusFilters: ['FAILED'] }
+      const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { success: true },
+      })
+
+      await handler(req, res, next)
+
+      expect(execStub.firstCall.args[3]).to.deep.equal({ statusFilters: ['FAILED'] })
+    })
+  })
 })
 
 type StubbedResponse = Response & {
@@ -2080,6 +2388,40 @@ describe('toggleConnectorInstance - Local FS desktop presence guard', () => {
     expect(res.status.calledWith(200)).to.be.true
   })
 
+  for (const [status, detail] of [
+    [404, 'This connector was removed, or you no longer have access to it.'],
+    [403, 'Only administrators can update team connectors'],
+  ] as const) {
+    it(`answers ${status}, not 500, when the caller cannot open the connector`, async () => {
+      req.body = { type: 'sync' }
+      const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: status,
+        data: { detail },
+      })
+
+      await toggleConnectorInstance(mockAppConfig, mockScheduler)(req, res, next)
+
+      expect(execStub.calledOnce).to.be.true
+      expect(res.status.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(status)
+      expect(error.message).to.equal(detail)
+    })
+  }
+
+  it('still answers 500 when the connectors service returns no connector', async () => {
+    req.body = { type: 'sync' }
+    const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+      statusCode: 200,
+      data: {},
+    })
+
+    await toggleConnectorInstance(mockAppConfig, mockScheduler)(req, res, next)
+
+    expect(execStub.calledOnce).to.be.true
+    expect(next.firstCall.args[0].statusCode).to.equal(500)
+  })
+
   it('does not fetch the instance for agent toggles', async () => {
     registerDesktopPresence(makePresence(false))
     req.body = { type: 'agent' }
@@ -2118,5 +2460,106 @@ describe('toggleConnectorInstance - Local FS desktop presence guard', () => {
 
     expect(execStub.calledTwice).to.be.true
     expect(presence.isLocalFsDeviceOnline.called).to.be.false
+  })
+})
+
+describe('toggleConnectorInstance - requested state, timeout and retries', () => {
+  let req: AuthenticatedUserRequest
+  let res: StubbedResponse
+  let next: sinon.SinonStub
+  let mockAppConfig: AppConfig
+  let mockScheduler: CrawlingSchedulerService
+
+  beforeEach(() => {
+    req = createToggleRequest()
+    res = createToggleResponse()
+    next = sinon.stub()
+    mockAppConfig = createToggleAppConfig()
+    mockScheduler = sinon.createStubInstance(CrawlingSchedulerService)
+  })
+
+  afterEach(() => {
+    sinon.restore()
+    registerDesktopPresence(null)
+  })
+
+  function stubInstanceThenToggle(instance: Record<string, unknown>, toggle: unknown = { statusCode: 200, data: { success: true } }) {
+    const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand')
+    execStub.onFirstCall().resolves({ statusCode: 200, data: { connector: { _key: 'conn-1', ...instance } } })
+    if (toggle instanceof Error) execStub.onSecondCall().rejects(toggle)
+    else execStub.onSecondCall().resolves(toggle as any)
+    return execStub
+  }
+
+  it('sends the requested state and allows a retry, since a second copy changes nothing', async () => {
+    req.body = { type: 'sync', enabled: true }
+    const execStub = stubInstanceThenToggle({ type: 'Confluence', isActive: false })
+
+    await toggleConnectorInstance(mockAppConfig, mockScheduler)(req, res, next)
+
+    // The instance read before it is bounded too, so the two stay under the proxy's wait.
+    expect(execStub.firstCall.args[4]).to.deep.equal({ timeoutMs: CONNECTOR_TOGGLE_READ_TIMEOUT_MS })
+    const toggle = execStub.secondCall
+    expect(toggle.args[0]).to.match(/\/api\/v1\/connectors\/conn-1\/toggle$/)
+    expect(toggle.args[3]).to.deep.equal({ type: 'sync', enabled: true })
+    expect(toggle.args[4]).to.deep.equal({ timeoutMs: CONNECTOR_TOGGLE_TIMEOUT_MS, retries: 3 })
+    expect(res.status.calledWith(200)).to.be.true
+  })
+
+  it('sends a flip only once, since a retried flip turns the connector back', async () => {
+    req.body = { type: 'sync' }
+    const execStub = stubInstanceThenToggle({ type: 'Confluence', isActive: true })
+
+    await toggleConnectorInstance(mockAppConfig, mockScheduler)(req, res, next)
+
+    const toggle = execStub.secondCall
+    expect(toggle.args[3]).to.deep.equal({ type: 'sync' })
+    expect(toggle.args[4]).to.deep.equal({ timeoutMs: CONNECTOR_TOGGLE_TIMEOUT_MS, retries: 1 })
+  })
+
+  it('sends an agent toggle with its state and timeout, without reading the instance', async () => {
+    req.body = { type: 'agent', enabled: false }
+    const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: { success: true } })
+
+    await toggleConnectorInstance(mockAppConfig, mockScheduler)(req, res, next)
+
+    expect(execStub.calledOnce).to.be.true
+    expect(execStub.firstCall.args[3]).to.deep.equal({ type: 'agent', enabled: false })
+    expect(execStub.firstCall.args[4]).to.deep.equal({ timeoutMs: CONNECTOR_TOGGLE_TIMEOUT_MS, retries: 3 })
+  })
+
+  it('does not ask for a desktop when an off Local FS connector is asked to stay off', async () => {
+    registerDesktopPresence(makePresence(false))
+    req.body = { type: 'sync', enabled: false }
+    const execStub = stubInstanceThenToggle({ type: 'Local FS', createdBy: 'owner-1', isActive: false, ownerDeviceId: 'dev-a' })
+
+    await toggleConnectorInstance(mockAppConfig, mockScheduler)(req, res, next)
+
+    expect(execStub.calledTwice).to.be.true
+    expect(res.status.calledWith(409)).to.be.false
+  })
+
+  it('still asks for a desktop when an off Local FS connector is asked to turn on', async () => {
+    registerDesktopPresence(makePresence(false))
+    req.body = { type: 'sync', enabled: true }
+    const execStub = stubInstanceThenToggle({ type: 'Local FS', createdBy: 'owner-1', isActive: false, ownerDeviceId: 'dev-a' })
+
+    await toggleConnectorInstance(mockAppConfig, mockScheduler)(req, res, next)
+
+    expect(execStub.calledOnce).to.be.true
+    expect(res.json.firstCall.args[0].details.code).to.equal('DESKTOP_OFFLINE')
+  })
+
+  it('answers a toggle that timed out with a 504', async () => {
+    req.body = { type: 'sync', enabled: true }
+    stubInstanceThenToggle(
+      { type: 'Confluence', isActive: false },
+      new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+    )
+
+    await toggleConnectorInstance(mockAppConfig, mockScheduler)(req, res, next)
+
+    expect(next.calledOnce).to.be.true
+    expect(next.firstCall.args[0].statusCode).to.equal(504)
   })
 })

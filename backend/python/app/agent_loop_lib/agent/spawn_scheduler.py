@@ -56,8 +56,11 @@ from typing import TYPE_CHECKING, Any
 from app.agent_loop_lib.agent import observability as obs
 from app.agent_loop_lib.core.scope import StateSlot
 from app.agent_loop_lib.core.types import AgentResult, Artifact, Goal, ToolCall
-from app.agent_loop_lib.tools.builtin.coordination.graph_utils import find_cycle as _shared_find_cycle
+from app.agent_loop_lib.tools.builtin.coordination.graph_utils import (
+    find_cycle as _shared_find_cycle,
+)
 from app.agent_loop_lib.tools.builtin.sandbox.input_staging import stage_input_files
+from app.utils.logging_fields import log_fields
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.scope import RunScope
@@ -93,6 +96,9 @@ class SpawnDependencyError(Exception):
     like any other exception `SpawnAgentTool.handle()` already catches
     and turns into an error `ToolResult` — no new exception-handling path
     needed at the call site."""
+
+    # `spawn_refusal`'s `tool_call.end` reason: a failed prerequisite, or one of the batch's validation errors.
+    spawn_refusal_reason = "dependency_failed"
 
 
 @dataclass
@@ -455,6 +461,9 @@ async def _run_dependent_spawn(
             prereq_sections.append(_format_dependency_section(dep_id, completed.result))
             artifact_files.update(_artifact_files(dep_id, completed.result.artifacts))
 
+        from app.agent_loop_lib.tools.builtin.coordination.parent_results import (
+            parent_request,
+        )
         from app.agent_loop_lib.tools.builtin.coordination.spawn_agent import (
             build_spawn_child,
             run_spawned_child,
@@ -469,6 +478,7 @@ async def _run_dependent_spawn(
             result = await run_spawned_child(
                 runtime, child_spec, goal, agent.run_ctx, team_id=team_id,
                 session_id=agent.session_id, parent_scope=agent.scope,
+                user_request=await parent_request(agent),
             )
         run_scope.get(SPAWN_RESULTS_SLOT)[task_id] = _CompletedSpawn(task_id=task_id, result=result)
         return result
@@ -496,6 +506,12 @@ async def _run_dependent_spawn(
 
 async def _fail_immediately(message: str) -> AgentResult:
     raise SpawnDependencyError(message)
+
+
+async def _with_call_ids(call: ToolCall, spawn: Any) -> AgentResult:
+    # The batch is launched before the executor binds the calls' ids, so each child binds its own.
+    with log_fields(tool=call.name, tool_call_id=call.id):
+        return await spawn
 
 
 async def cancel_pending_spawn_tasks(tasks: dict[str, asyncio.Task]) -> None:
@@ -570,13 +586,11 @@ async def schedule_spawn_batch(
         if error is not None:
             tasks[call.id] = asyncio.create_task(_fail_immediately(error))
             continue
-        tasks[call.id] = asyncio.create_task(
-            _run_dependent_spawn(
-                agent=agent, runtime=runtime, call=call, task_id=task_id,
-                deps=plan.depends_by_call_id.get(call.id, []),
-                events=events, run_scope=run_scope, team_id=team_id,
-            )
-        )
+        tasks[call.id] = asyncio.create_task(_with_call_ids(call, _run_dependent_spawn(
+            agent=agent, runtime=runtime, call=call, task_id=task_id,
+            deps=plan.depends_by_call_id.get(call.id, []),
+            events=events, run_scope=run_scope, team_id=team_id,
+        )))
 
     for call in spawn_calls:
         task_id = plan.task_id_by_call_id[call.id]

@@ -1,7 +1,10 @@
 """Unit tests for the shared embedding retry policy and the embedding server client."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+import logging
+from collections.abc import Callable, Iterator
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
+import httpx
 import openai
 import pytest
 
@@ -26,6 +29,8 @@ from app.utils.embedding_server_client import (
     _embedding_server_timeout,
     get_embedding_server_embeddings,
 )
+from app.utils.encryption.secret_key_ring import deployment_embedding_server_key
+from harness_core.deadline import CONNECT_TIMEOUT_S
 
 
 def _rate_limit_error(retry_after: str | None) -> openai.RateLimitError:
@@ -40,6 +45,47 @@ class TestRetriableErrors:
 
     def test_timeout_is_retriable(self):
         assert is_retriable_embedding_error(openai.APITimeoutError(request=MagicMock()))
+
+    def test_a_callers_own_attempt_deadline_is_retriable(self) -> None:
+        assert is_retriable_embedding_error(TimeoutError())
+
+    @pytest.mark.asyncio
+    async def test_a_retried_timeout_is_named_in_the_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A bare TimeoutError has no message, so the warning names its type instead."""
+        attempts = []
+
+        async def fn() -> str:
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise TimeoutError()
+            return "ok"
+
+        with patch("app.utils.embedding_retry.retry_delay_seconds", return_value=0), \
+                caplog.at_level(logging.WARNING, logger="app.utils.embedding_retry"):
+            assert await await_with_retry(
+                fn, max_retries=2, operation="aembed_query", service_name="retrieval"
+            ) == "ok"
+
+        (note,) = [r for r in caplog.records if r.getMessage() == "embedding.retry"]
+        assert (note.error_type, note.attempt, note.max_attempts) == ("TimeoutError", 1, 2)
+
+    def test_a_retried_timeout_is_named_in_the_sync_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        attempts = []
+
+        def fn() -> str:
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise TimeoutError()
+            return "ok"
+
+        with patch("app.utils.embedding_retry.retry_delay_seconds", return_value=0), \
+                patch("app.utils.embedding_retry.time.sleep"), \
+                caplog.at_level(logging.WARNING, logger="app.utils.embedding_retry"):
+            assert call_with_retry(
+                fn, max_retries=2, operation="embed_query", service_name="embedding-server"
+            ) == "ok"
+
+        assert "failed (attempt 1/2): TimeoutError;" in caplog.text
 
     def test_503_is_retriable(self):
         response = MagicMock()
@@ -284,18 +330,6 @@ class TestRetryExhaustion:
 
         assert calls["count"] == 2
 
-    @pytest.mark.asyncio
-    async def test_await_with_retry_runtime_error_when_loop_skipped(self):
-
-        with patch("app.utils.embedding_retry.range", return_value=iter([])):
-            with pytest.raises(RuntimeError, match="failed without exception"):
-                await await_with_retry(
-                    AsyncMock(return_value=None),
-                    max_retries=3,
-                    operation="aembed_query",
-                    service_name="EmbeddingServer",
-                )
-
 
 class TestSignalBackpressureIfRateLimited:
     def test_signals_coordinator_on_429_with_retry_after(self):
@@ -422,15 +456,23 @@ class TestEmbeddingServerEmbeddings:
         assert client.max_retries == EMBEDDING_SERVER_MAX_RETRIES
         assert client.timeout == EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS
         assert client.trust_remote_code is False
-        mock_openai_cls.assert_called_once_with(
-            model=DEFAULT_EMBEDDING_MODEL,
-            api_key="not-needed",
-            base_url=_embedding_server_base_url(),
-            check_embedding_ctx_length=False,
-            max_retries=0,
-            timeout=EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS,
-            extra_body=None,
-        )
+        documents_call, query_call = mock_openai_cls.call_args_list
+        expected = {
+            "model": DEFAULT_EMBEDDING_MODEL,
+            "api_key": deployment_embedding_server_key(),
+            "base_url": _embedding_server_base_url(),
+            "check_embedding_ctx_length": False,
+            "max_retries": 0,
+            "timeout": httpx.Timeout(EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_S),
+            "extra_body": None,
+        }
+        clients = {"http_client": ANY, "http_async_client": ANY}
+        assert documents_call.kwargs == {**expected, **clients}
+        assert query_call.kwargs == {
+            **expected,
+            **clients,
+            "default_headers": {"X-Embedding-Priority": "query"},
+        }
 
     @patch("app.utils.embedding_server_client.OpenAIEmbeddings")
     def test_init_with_explicit_params_and_trust_remote_code(self, mock_openai_cls):
@@ -445,15 +487,51 @@ class TestEmbeddingServerEmbeddings:
         assert client.max_retries == 4
         assert client.timeout == 120.0
         assert client.trust_remote_code is True
-        mock_openai_cls.assert_called_once_with(
-            model="custom-model",
-            api_key="not-needed",
-            base_url=_embedding_server_base_url(),
-            check_embedding_ctx_length=False,
-            max_retries=0,
-            timeout=120.0,
-            extra_body={"trust_remote_code": True},
-        )
+        documents_call, query_call = mock_openai_cls.call_args_list
+        expected = {
+            "model": "custom-model",
+            "api_key": deployment_embedding_server_key(),
+            "base_url": _embedding_server_base_url(),
+            "check_embedding_ctx_length": False,
+            "max_retries": 0,
+            "timeout": httpx.Timeout(120.0, connect=CONNECT_TIMEOUT_S),
+            "extra_body": {"trust_remote_code": True},
+        }
+        clients = {"http_client": ANY, "http_async_client": ANY}
+        assert documents_call.kwargs == {**expected, **clients}
+        assert query_call.kwargs == {
+            **expected,
+            **clients,
+            "default_headers": {"X-Embedding-Priority": "query"},
+        }
+
+    @patch("app.utils.embedding_server_client.OpenAIEmbeddings")
+    def test_queries_are_marked_and_documents_are_not(self, mock_openai_cls) -> None:
+        """The server encodes marked requests ahead of indexing batches."""
+        documents_client, query_client = MagicMock(), MagicMock()
+        mock_openai_cls.side_effect = [documents_client, query_client]
+        documents_client.embed_documents.return_value = [[0.1]]
+        query_client.embed_query.return_value = [0.2]
+
+        client = EmbeddingServerEmbeddings(max_retries=1)
+        client.embed_documents(["a passage"])
+        client.embed_query("a question")
+
+        documents_client.embed_documents.assert_called_once_with(["a passage"])
+        query_client.embed_query.assert_called_once_with("a question")
+        documents_client.embed_query.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("app.utils.embedding_server_client.OpenAIEmbeddings")
+    async def test_async_queries_are_marked_too(self, mock_openai_cls) -> None:
+        documents_client, query_client = MagicMock(), MagicMock()
+        mock_openai_cls.side_effect = [documents_client, query_client]
+        query_client.aembed_query = AsyncMock(return_value=[0.2])
+        documents_client.aembed_query = AsyncMock()
+
+        client = EmbeddingServerEmbeddings(max_retries=1)
+        assert await client.aembed_query("a question") == [0.2]
+        documents_client.aembed_query.assert_not_awaited()
 
     @patch("app.utils.embedding_server_client.OpenAIEmbeddings")
     def test_embed_documents_delegates_to_inner(self, mock_openai_cls):
@@ -492,6 +570,23 @@ class TestEmbeddingServerEmbeddings:
         assert result == [[0.7], [0.8]]
         mock_inner.aembed_documents.assert_awaited_once_with(["async", "docs"])
 
+    @patch("app.utils.embedding_retry.asyncio.sleep", new_callable=AsyncMock)
+    @patch("app.utils.embedding_server_client.OpenAIEmbeddings")
+    @pytest.mark.asyncio
+    async def test_aembed_documents_single_attempt_fails_at_once_without_a_backoff_sleep(
+        self, mock_openai_cls: MagicMock, sleep: AsyncMock
+    ) -> None:
+        mock_inner = MagicMock()
+        mock_inner.aembed_documents = AsyncMock(side_effect=openai.APIConnectionError(request=MagicMock()))
+        mock_openai_cls.return_value = mock_inner
+
+        client = EmbeddingServerEmbeddings(max_retries=3)
+        with pytest.raises(openai.APIConnectionError):
+            await client.aembed_documents(["x"], single_attempt=True)
+
+        assert mock_inner.aembed_documents.await_count == 1
+        sleep.assert_not_awaited()
+
     @patch("app.utils.embedding_server_client.OpenAIEmbeddings")
     @pytest.mark.asyncio
     async def test_aembed_query_delegates_to_inner(self, mock_openai_cls):
@@ -522,3 +617,180 @@ class TestGetEmbeddingServerEmbeddings:
             trust_remote_code=True,
         )
         assert result is mock_instance
+
+
+
+class _FakeEmbeddingServer:
+    """A real HTTP server answering what the client asks of the embedding server."""
+
+    def __init__(self, models: list[dict], counts: dict | None = None, fail_models: bool = False) -> None:
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        outer = self
+        self.requests: list[tuple[str, str, dict]] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, status: int, body: dict) -> None:
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self) -> None:
+                outer.requests.append(("GET", self.path, {"auth": self.headers.get("Authorization")}))
+                if fail_models:
+                    self._send(500, {"error": {"message": "down"}})
+                else:
+                    self._send(200, {"object": "list", "data": models})
+
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.requests.append(("POST", self.path, body))
+                self._send(200, {"model": body["model"], "counts": [(counts or {}).get(t, 1) for t in body["input"]]})
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.httpd = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def embedding_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., _FakeEmbeddingServer]]:
+    servers: list[_FakeEmbeddingServer] = []
+
+    def start(*args: object, **kwargs: object) -> _FakeEmbeddingServer:
+        server = _FakeEmbeddingServer(*args, **kwargs)
+        servers.append(server)
+        monkeypatch.setenv("EMBEDDING_SERVER_URL", server.url)
+        return server
+
+    yield start
+    for server in servers:
+        server.close()
+
+
+def _model(name: str, limit: int | None) -> dict:
+    return {"id": name, "object": "model", "created": 1, "owned_by": "pipeshub", "max_seq_length": limit}
+
+
+class TestMaxInputTokens:
+    @pytest.mark.asyncio
+    async def test_reads_the_limit_of_its_own_model_over_http(self, embedding_server) -> None:
+        server = embedding_server([_model("other", 128), _model("m", 512)])
+        client = EmbeddingServerEmbeddings(model="m")
+        assert await client.max_input_tokens() == 512
+        assert server.requests[0][:2] == ("GET", "/v1/models")
+        assert server.requests[0][2]["auth"] == f"Bearer {deployment_embedding_server_key()}"
+
+    @pytest.mark.asyncio
+    async def test_reads_the_prompt_overhead_next_to_the_limit(self, embedding_server) -> None:
+        embedding_server([{**_model("m", 512), "prompt_tokens": 9}])
+        client = EmbeddingServerEmbeddings(model="m")
+        assert client.prompt_tokens == 0
+        assert await client.max_input_tokens() == 512
+        assert client.prompt_tokens == 9
+
+    @pytest.mark.asyncio
+    async def test_none_when_the_server_does_not_say(self, embedding_server) -> None:
+        embedding_server([_model("m", None)])
+        assert await EmbeddingServerEmbeddings(model="m").max_input_tokens() is None
+        assert await EmbeddingServerEmbeddings(model="not-loaded").max_input_tokens() is None
+
+    @pytest.mark.asyncio
+    async def test_none_and_logged_when_the_server_errors(self, embedding_server, caplog: pytest.LogCaptureFixture) -> None:
+        embedding_server([], fail_models=True)
+        with caplog.at_level(logging.ERROR):
+            assert await EmbeddingServerEmbeddings(model="m").max_input_tokens() is None
+        assert "did not report" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_the_default_model_client_reports_the_limit(self, embedding_server) -> None:
+        from app.utils.aimodels import get_default_embedding_model
+
+        embedding_server([_model(DEFAULT_EMBEDDING_MODEL, 512)])
+        assert await get_default_embedding_model().max_input_tokens() == 512
+
+
+class TestReadPrecision:
+    @pytest.mark.asyncio
+    async def test_reads_the_precision_of_its_own_model(self, embedding_server) -> None:
+        embedding_server([{**_model("other", 128), "precision": "fp32"}, {**_model("m", 512), "precision": "int8-w"}])
+        client = EmbeddingServerEmbeddings(model="m")
+        assert client.precision is None
+        assert await client.read_precision() == "int8-w"
+        assert client.precision == "int8-w"
+
+    @pytest.mark.asyncio
+    async def test_none_when_the_server_does_not_say(self, embedding_server) -> None:
+        embedding_server([_model("m", 512)])
+        client = EmbeddingServerEmbeddings(model="m")
+        client.precision = "int8-w"
+        # A server that says nothing about the model (it is not loaded) does not erase what was known.
+        assert await client.read_precision() == "int8-w"
+        assert client.precision == "int8-w"
+
+    @pytest.mark.asyncio
+    async def test_none_and_logged_when_the_server_errors(self, embedding_server, caplog: pytest.LogCaptureFixture) -> None:
+        embedding_server([], fail_models=True)
+        with caplog.at_level(logging.WARNING):
+            assert await EmbeddingServerEmbeddings(model="m").read_precision() is None
+        assert "weight precision" in caplog.text
+
+
+class TestPrecisionAfterReconnect:
+    """A restarted server may load another precision; the stamp must follow it."""
+
+    @staticmethod
+    def _client(inner_calls):  # noqa: ANN205
+        with patch("app.utils.embedding_server_client.OpenAIEmbeddings") as cls:
+            inner = MagicMock()
+            inner.aembed_documents = AsyncMock(side_effect=inner_calls)
+            cls.return_value = inner
+            client = EmbeddingServerEmbeddings(model="m", max_retries=2)
+        client.precision = "int8-w"
+        return client
+
+    @pytest.mark.asyncio
+    async def test_rereads_after_a_lost_connection(self, embedding_server) -> None:
+        embedding_server([{**_model("m", 512), "precision": "fp32"}])
+        lost = openai.APIConnectionError(request=MagicMock())
+        client = self._client([lost, [[0.1]]])
+        with patch("app.utils.embedding_retry.asyncio.sleep", new=AsyncMock()):
+            assert await client.aembed_documents(["a"]) == [[0.1]]
+        assert client.precision == "fp32"
+
+    @pytest.mark.asyncio
+    async def test_does_not_reread_on_healthy_batches(self, embedding_server) -> None:
+        server = embedding_server([{**_model("m", 512), "precision": "fp32"}])
+        client = self._client([[[0.1]], [[0.2]]])
+        await client.aembed_documents(["a"])
+        await client.aembed_documents(["b"])
+        assert client.precision == "int8-w"
+        assert server.requests == []
+
+    @pytest.mark.asyncio
+    async def test_keeps_trying_while_the_read_fails(self, embedding_server) -> None:
+        embedding_server([], fail_models=True)
+        lost = openai.APIConnectionError(request=MagicMock())
+        client = self._client([lost, [[0.1]]])
+        with patch("app.utils.embedding_retry.asyncio.sleep", new=AsyncMock()):
+            await client.aembed_documents(["a"])
+        assert client._precision_stale is True
+
+
+class TestCountTokens:
+    def test_counts_come_from_the_servers_tokenizer(self, embedding_server) -> None:
+        server = embedding_server([], counts={"a": 3, "b": 9})
+        assert EmbeddingServerEmbeddings(model="m").count_tokens(["a", "b"]) == [3, 9]
+        method, path, body = server.requests[0]
+        assert (method, path, body["model"], body["input"]) == ("POST", "/v1/tokenize", "m", ["a", "b"])

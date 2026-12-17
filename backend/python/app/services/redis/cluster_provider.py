@@ -13,26 +13,51 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import weakref
 from typing import Any, AsyncIterator, Optional
 
 from redis.asyncio import Redis
 from redis.asyncio.cluster import ClusterNode, RedisCluster
+from redis.asyncio.retry import Retry
+from redis.backoff import default_backoff
 from redis.crc import key_slot
 
-from app.services.redis.config import ClientOptions, RedisConnectionConfig
+from app.services.redis.config import (
+    RESP_PROTOCOL,
+    ClientOptions,
+    RedisConnectionConfig,
+)
 from app.services.redis.connection_provider import IRedisConnectionProvider
 from app.utils.logger import create_logger
 
 logger = create_logger("redis_cluster_provider")
 
 
+class _InitializedCluster(RedisCluster):
+    """A ``RedisCluster`` that loads the topology before it routes a command.
+
+    redis-py's ``execute_command`` picks a command's routing before it initializes: on a client that has not
+    loaded the topology yet there is no default node, so a keyed command is sent unkeyed, comes back MOVED, and
+    the topology reload that follows closes connections that other first commands are still using. Those then
+    fail, and the retry re-sends a write (a ``SET NX``) that may already have won.
+    """
+
+    async def execute_command(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        await self.initialize()      # a no-op once loaded; concurrent first callers wait on its lock
+        return await super().execute_command(*args, **kwargs)
+
+
+# Matches what a non-blocking standalone client gets: no per-node cap in practice.
+_UNBOUNDED_NODE_CONNECTIONS = 2**31
+
 class ClusterRedisProvider(IRedisConnectionProvider):
     def __init__(self, config: RedisConnectionConfig) -> None:
         self._config = config
         self._lock = threading.Lock()
         self._clients: dict[int, tuple[RedisCluster, Optional[asyncio.AbstractEventLoop]]] = {}
-        self._created_clients: list[RedisCluster] = []
-        self._pubsub_clients: list[Redis] = []
+        # Weak: a caller that closes and drops its own client must not leave it here for the life of the process.
+        self._created_clients: weakref.WeakSet[RedisCluster] = weakref.WeakSet()
+        self._pubsub_clients: weakref.WeakSet[Redis] = weakref.WeakSet()
         self._created_lock = threading.Lock()
         logger.info(
             "Redis connection provider: mode=cluster endpoints=%s namespace=%s tls=%s "
@@ -63,15 +88,27 @@ class ClusterRedisProvider(IRedisConnectionProvider):
         # RedisCluster's per-node pool has no wait at all -- the first command
         # over the cap raises MaxConnectionsError instantly, which under the
         # indexing worker's fan-out turned every config read into a failure.
-        # redis-py's default (effectively unbounded) matches what standalone
-        # gives a non-blocking client today.
+        # The cap is set explicitly because redis-py 6+ lowered the default
+        # from 2**31 to 100 per node, below that fan-out.
         kwargs: dict[str, Any] = {
             "startup_nodes": self._startup_nodes(),
+            "max_connections": _UNBOUNDED_NODE_CONNECTIONS,
             "decode_responses": options.decode_responses,
+            "protocol": RESP_PROTOCOL,
             "socket_timeout": options.socket_timeout_seconds,
             "socket_connect_timeout": options.socket_connect_timeout_seconds,
             "read_from_replicas": self._config.scale_reads in ("slave", "all"),
             "require_full_coverage": True,
+            # At least 1: redis-py's cluster pipeline loops this many times,
+            # and with 0 it never sends and raises UnboundLocalError.
+            "cluster_error_retry_attempts": max(1, options.retry_attempts),
+            # Not connection_error_retry_attempts: later redis-py releases
+            # dropped it, and RedisCluster raises TypeError on it. A Retry is
+            # what that argument built in 5.x.
+            # Exactly the requested count, zero included: a best-effort client (``ADVISORY_OPTIONS``) must not try a timed-out command again.
+            # (``cluster_error_retry_attempts`` above is kept at one for older redis-py, whose pipeline loop needs it; redis-py 8.1 ignores it once
+            # ``retry`` is passed, so this is the count that counts.)
+            "retry": Retry(default_backoff(), options.retry_attempts),
         }
         if self._config.username:
             kwargs["username"] = self._config.username
@@ -104,7 +141,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
 
     def _track(self, client: RedisCluster) -> RedisCluster:
         with self._created_lock:
-            self._created_clients.append(client)
+            self._created_clients.add(client)
         return client
 
     def get_client(self) -> RedisCluster:
@@ -126,13 +163,13 @@ class ClusterRedisProvider(IRedisConnectionProvider):
                     return client
                 del self._clients[thread_id]
 
-            client = RedisCluster(**self._client_kwargs(ClientOptions()))
+            client = _InitializedCluster(**self._client_kwargs(ClientOptions()))
             self._track(client)
             self._clients[thread_id] = (client, current_loop)
             return client
 
     def create_client(self, options: ClientOptions | None = None) -> RedisCluster:
-        client = RedisCluster(**self._client_kwargs(options or ClientOptions()))
+        client = _InitializedCluster(**self._client_kwargs(options or ClientOptions()))
         return self._track(client)
 
     def create_pubsub_client(self) -> Redis:
@@ -155,12 +192,14 @@ class ClusterRedisProvider(IRedisConnectionProvider):
         kwargs.pop("read_from_replicas", None)
         kwargs.pop("require_full_coverage", None)
         kwargs.pop("address_remap", None)
+        kwargs.pop("cluster_error_retry_attempts", None)
+        kwargs.pop("retry", None)
         # A subscriber sits idle waiting for messages; any finite
         # socket_timeout kills the connection during that wait.
         kwargs["socket_timeout"] = None
         client = Redis(host=host, port=port, **kwargs)
         with self._created_lock:
-            self._pubsub_clients.append(client)
+            self._pubsub_clients.add(client)
         return client
 
     def _pubsub_endpoint(self) -> tuple[str, int]:
@@ -174,7 +213,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
         return startup.host, startup.port
 
     async def publish(self, channel: str, message: str) -> int:
-        # redis-py 5.x's async RedisCluster has no publish() and PUBLISH is
+        # redis-py 5.x's async RedisCluster has no publish() (6+ does) and PUBLISH is
         # keyless, so a bare execute_command has no slot to route by and
         # raises. Any node will do -- regular PUBLISH propagates cluster-wide.
         result = await self.get_client().execute_command(

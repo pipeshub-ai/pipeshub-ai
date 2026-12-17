@@ -23,8 +23,13 @@ publishes the events of every record in it that is gone from the graph and
 drops the rest. A record that still has a child, trashed or not, waits: the
 org is walked again while a walk both removed something and passed over such
 a record, so a trashed tree goes leaves first, one level per walk, in one run.
+A live child would hold its parent for ever; ``softDeletePurge.liveChildren``
+says whether such parents are held (``hold``), counted and logged (``dryRun``,
+the default) or have their live children re-pointed above them, as a hard
+delete does, so the next walk purges them (``detach``).
 A page the graph refuses is retried record by record, and a record that fails
-is counted (``purgeAttempts``) and left out after ``maxAttempts``. Then the
+is counted (``purgeAttempts``) and left out after ``maxAttempts``, until
+``stuckResetDays`` after its last failure gives it its attempts back. Then the
 record groups kept only for the trash (``isDeletedAtSource``) go once nothing
 belongs to them.
 
@@ -32,6 +37,14 @@ The purge runs whether ``ENABLE_SOFT_DELETE`` is on or off: turning the trash
 off makes new deletes hard deletes, and what is already in the trash is still
 removed on schedule. Only ``softDeletePurge.enabled`` pauses it; an unfinished
 run resumes from its cursor when it is on again.
+
+``softDeletePurge`` is each org's own setting, read inside that org: an org
+switched off is passed over, and its retention, page size and per-tick budget
+apply to its own walk. A run starts when any enabled org's schedule says it is
+due; the tick itself (``SOFT_DELETE_PURGE_TICK_SECONDS``) is service-wide, and so
+is the cap on one tick's work across every org
+(``SOFT_DELETE_PURGE_MAX_RUN_SECONDS``, two hours by default): when it is hit the
+run stops and the next tick resumes from its cursor.
 """
 
 from __future__ import annotations
@@ -50,6 +63,9 @@ from app.connectors.services.vector_cleanup_events import (
     build_stored_document_cleanup_events,
 )
 from app.connectors.sources.local_fs.connector import LOCAL_FS_STORAGE_PATH_PREFIX
+from app.core.org_context import for_org
+from app.core.org_jobs import all_org_ids
+from app.edition_services import get_data_entities_processor_cls
 from app.exceptions.graph_db_exceptions import GraphLockUnavailableError
 from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
@@ -57,6 +73,7 @@ from app.modules.indexing.vector_membership_backfill import (
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.graph_db.common.utils import is_storage_document_id
 from app.services.messaging.utils import MessagingUtils
+from app.services.permissions.structure_generation import note_org_structure_change
 from app.telemetry.modules.soft_delete_metrics import (
     record_purge_run,
     record_purged,
@@ -83,7 +100,10 @@ RECORD_EVENTS_TOPIC = "record-events"
 DAY_MS = 24 * 60 * 60 * 1000
 # Above a slow page's graph work, below the gap a dead leader leaves.
 LEASE_TTL_SECONDS = 600
+# One tick's work across every org: the default maxRunMinutes a single run had before the settings were per org.
+DEFAULT_MAX_RUN_SECONDS = 2 * 60 * 60
 GROUP_PAGE_SIZE = 100
+STUCK_RESET_PAGE_SIZE = 1000
 MAX_ERROR_LENGTH = 500
 
 
@@ -100,6 +120,15 @@ class Outcome:
     PAUSED = "paused"
     STOPPED = "stopped"
     LOST_LEASE = "lost_lease"
+
+
+class LiveChildren:
+    """``softDeletePurge.liveChildren``: what the purge does with a trashed record a live child holds."""
+
+    DETACH = "detach"
+    DRY_RUN = "dryRun"
+    HOLD = "hold"
+    ALL = (DETACH, DRY_RUN, HOLD)
 
 
 def _env_seconds(name: str) -> float | None:
@@ -139,14 +168,18 @@ class PurgeSettings:
     max_run_minutes: int = 120
     page_pause_ms: int = 200
     max_attempts: int = 5
+    live_children: str = LiveChildren.DRY_RUN
+    stuck_reset_days: int = 7
     interval_seconds: float | None = None
     min_age_seconds: float | None = None
+    stuck_reset_seconds: float | None = None
 
     @classmethod
     def from_config(cls, raw: object) -> PurgeSettings:
         raw = raw if isinstance(raw, dict) else {}
         defaults = cls()
         enabled = raw.get("enabled", defaults.enabled)
+        live_children = raw.get("liveChildren", defaults.live_children)
         return cls(
             enabled=enabled if isinstance(enabled, bool) else defaults.enabled,
             interval_days=_bounded_int(raw.get("intervalDays"), defaults.interval_days, 1, 365),
@@ -160,8 +193,12 @@ class PurgeSettings:
             max_run_minutes=_bounded_int(raw.get("maxRunMinutes"), defaults.max_run_minutes, 1, 24 * 60),
             page_pause_ms=_bounded_int(raw.get("pagePauseMs"), defaults.page_pause_ms, 0, 60_000),
             max_attempts=_bounded_int(raw.get("maxAttempts"), defaults.max_attempts, 1, 100),
+            # Detaching moves live records, so a value it does not know means leave them where they are.
+            live_children=live_children if live_children in LiveChildren.ALL else LiveChildren.HOLD,
+            stuck_reset_days=_bounded_int(raw.get("stuckResetDays"), defaults.stuck_reset_days, 1, 365),
             interval_seconds=_env_seconds("SOFT_DELETE_PURGE_INTERVAL_SECONDS"),
             min_age_seconds=_env_seconds("SOFT_DELETE_PURGE_MIN_AGE_SECONDS"),
+            stuck_reset_seconds=_env_seconds("SOFT_DELETE_PURGE_STUCK_RESET_SECONDS"),
         )
 
     @property
@@ -169,6 +206,12 @@ class PurgeSettings:
         if self.min_age_seconds is not None:
             return int(self.min_age_seconds * 1000)
         return self.min_age_days * DAY_MS
+
+    @property
+    def stuck_reset_ms(self) -> int:
+        if self.stuck_reset_seconds is not None:
+            return int(self.stuck_reset_seconds * 1000)
+        return self.stuck_reset_days * DAY_MS
 
     def is_due(self, last_started_at: int | None, now_ms: int) -> bool:
         """Whether a new run starts now, given when the last finished run started."""
@@ -181,7 +224,8 @@ class PurgeSettings:
 
 
 async def load_purge_settings(config_service: ConfigurationService) -> PurgeSettings:
-    settings = await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}, use_cache=False)
+    # Raising: a failed read answered with the defaults would purge an org on the default retention.
+    settings = await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}, use_cache=False, raise_on_error=True)
     return PurgeSettings.from_config(settings.get(SETTINGS_FIELD) if isinstance(settings, dict) else None)
 
 
@@ -189,7 +233,6 @@ async def load_purge_settings(config_service: ConfigurationService) -> PurgeSett
 class PurgeRun:
     run_id: str
     started_at: int
-    cutoff: int
     org_ids: list[str]
     org_index: int = 0
     after: list | None = None
@@ -206,7 +249,6 @@ class PurgeRun:
         return cls(
             run_id=str(raw["run_id"]),
             started_at=int(raw["started_at"]),
-            cutoff=int(raw["cutoff"]),
             org_ids=[str(o) for o in raw.get("org_ids") or []],
             org_index=int(raw.get("org_index") or 0),
             after=list(raw["after"]) if raw.get("after") else None,
@@ -288,12 +330,14 @@ class TrashPurger:
         clock: Callable[[], int] = get_epoch_timestamp_in_ms,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
+        detacher: Callable[[str, list[str]], Awaitable[dict[str, int]]] | None = None,
     ) -> None:
         self.logger = logger
         self.graph = graph_provider
         self.config_service = config_service
         self.producer = producer
         self.lock = lock
+        self.detacher = detacher
         self.clock = clock
         self.sleep = sleep
         self.monotonic = monotonic
@@ -306,9 +350,11 @@ class TrashPurger:
         if not await self.lock.try_acquire():
             return Outcome.NOT_LEADER
         try:
+            state = await self._read_state()
+            org_ids = state.run.org_ids if state.run else await self._org_ids()
             # Not the Labs flag: with the trash off, what is in it is still removed on schedule.
-            settings = await load_purge_settings(self.config_service)
-            if not settings.enabled:
+            enabled = [s for s in await self._org_settings(org_ids) if s.enabled]
+            if not enabled:
                 return Outcome.DISABLED
             if not await self._drain_outbox():
                 record_purge_run(Outcome.PAUSED)
@@ -317,97 +363,144 @@ class TrashPurger:
                 # Without it each page reads the whole trash; the next tick looks again.
                 self.logger.warning("Trash purge skipped this tick: the index it walks is not built yet")
                 return Outcome.INDEX_NOT_READY
-            state = await self._read_state()
             if state.run is None:
                 now = self.clock()
-                if not settings.is_due(state.last_started_at, now):
+                # One run walks every org, so it starts on the earliest schedule any enabled org asks for;
+                # each org still keeps its own retention, so an extra walk removes nothing early.
+                if not any(s.is_due(state.last_started_at, now) for s in enabled):
                     return Outcome.NOT_DUE
-                state.run = PurgeRun(
-                    run_id=uuid4().hex,
-                    started_at=now,
-                    cutoff=now - settings.min_age_ms,
-                    org_ids=await self._org_ids(),
-                )
+                state.run = PurgeRun(run_id=uuid4().hex, started_at=now, org_ids=org_ids)
                 state.last_started_at = now
                 await self._save_state(state)
-                self.logger.info(
-                    "Trash purge %s started: %d org(s), records in the trash since %d or earlier",
-                    state.run.run_id, len(state.run.org_ids), state.run.cutoff,
-                )
+                self.logger.info("Trash purge %s started: %d org(s)", state.run.run_id, len(state.run.org_ids))
             else:
                 self.logger.info("Trash purge %s resumed", state.run.run_id)
-            outcome = await self._work(state, settings)
+            outcome = await self._work(state)
             if outcome != Outcome.FINISHED:
                 record_purge_run(outcome)
             return outcome
         finally:
             await self.lock.release()
 
-    async def _work(self, state: PurgeState, settings: PurgeSettings) -> str:
+    async def _work(self, state: PurgeState) -> str:
         run = state.run
         assert run is not None
-        deadline = self.monotonic() + settings.max_run_minutes * 60
-        processed = 0
+        cap = self.monotonic() + (_env_seconds("SOFT_DELETE_PURGE_MAX_RUN_SECONDS") or DEFAULT_MAX_RUN_SECONDS)
         while run.org_index < len(run.org_ids):
             org_id = run.org_ids[run.org_index]
-            while True:
-                stop = await self._stop_reason(deadline, processed, settings)
-                if stop:
-                    self.logger.info(
-                        "Trash purge %s %s after %d record(s) this pass; it resumes from its cursor",
-                        run.run_id, stop, processed,
+            with for_org(org_id, job="trash_purge"):
+                # Each org's own settings: its switch, retention, page size and budget for this tick.
+                settings = await load_purge_settings(self.config_service)
+                cutoff = run.started_at - settings.min_age_ms
+                deadline = min(self.monotonic() + settings.max_run_minutes * 60, cap)
+                processed = 0
+                # An org switched off is passed over; the run goes on with the others.
+                while settings.enabled:
+                    stop = await self._stop_reason(deadline, processed, settings)
+                    if stop:
+                        self.logger.info(
+                            "Trash purge %s %s after %d record(s) this pass; it resumes from its cursor",
+                            run.run_id, stop, processed,
+                        )
+                        return stop
+                    if run.after is None and not run.pass_purged and not run.pass_held:
+                        await self._reset_stuck(org_id, run, settings, deadline)
+                    page = await self.graph.get_purgeable_trashed_records(
+                        org_id,
+                        cutoff,
+                        after=tuple(run.after) if run.after else None,
+                        limit=settings.page_size,
+                        max_attempts=settings.max_attempts,
                     )
-                    return stop
-                page = await self.graph.get_purgeable_trashed_records(
-                    org_id,
-                    run.cutoff,
-                    after=tuple(run.after) if run.after else None,
-                    limit=settings.page_size,
-                    max_attempts=settings.max_attempts,
-                )
-                rows = [row for row in page.get("records") or [] if row["id"] not in self._failed]
-                run.pass_held += int(page.get("held") or 0)
-                if rows:
-                    try:
-                        published = await self._purge_page(org_id, rows, run, settings)
-                    except GraphLockUnavailableError as exc:
-                        self.logger.warning("Trash purge %s paused: %s", run.run_id, exc)
+                    rows = [row for row in page.get("records") or [] if row["id"] not in self._failed]
+                    run.pass_held += int(page.get("held") or 0)
+                    live_held = [i for i in page.get("liveHeld") or [] if i not in self._failed]
+                    if live_held:
+                        run.pass_purged += await self._live_held(org_id, live_held, run, settings)
+                    if rows:
+                        try:
+                            published = await self._purge_page(org_id, rows, run, cutoff, settings)
+                        except GraphLockUnavailableError as exc:
+                            self.logger.warning("Trash purge %s paused: %s", run.run_id, exc)
+                            await self._save_state(state)
+                            return Outcome.PAUSED
+                        processed += len(rows)
+                        if not published:
+                            await self._save_state(state)
+                            return Outcome.PAUSED
+                    nxt = page.get("next")
+                    run.after = list(nxt) if nxt else None
+                    if run.after is None and run.pass_purged and run.pass_held:
+                        # Their children went in this walk, so some of them may go in the next.
+                        self.logger.debug(
+                            "Trash purge %s: walking org %s again for %d record(s) whose children were in the trash",
+                            run.run_id, org_id, run.pass_held,
+                        )
+                        run.pass_purged = run.pass_held = 0
                         await self._save_state(state)
-                        return Outcome.PAUSED
-                    processed += len(rows)
-                    if not published:
-                        await self._save_state(state)
-                        return Outcome.PAUSED
-                nxt = page.get("next")
-                run.after = list(nxt) if nxt else None
-                if run.after is None and run.pass_purged and run.pass_held:
-                    # Their children went in this walk, so some of them may go in the next.
-                    self.logger.debug(
-                        "Trash purge %s: walking org %s again for %d record(s) whose children were in the trash",
-                        run.run_id, org_id, run.pass_held,
-                    )
-                    run.pass_purged = run.pass_held = 0
+                        continue
                     await self._save_state(state)
-                    continue
-                await self._save_state(state)
-                if run.after is None:
-                    break
-                if settings.page_pause_ms:
-                    await self.sleep(settings.page_pause_ms / 1000)
-            removed, stop = await self._purge_kept_groups(org_id, deadline, processed, settings)
-            run.groups += removed
-            if stop:
-                # The org is not done: the next tick walks it again, which finds its trash
-                # already gone, then carries on with its groups.
-                await self._save_state(state)
-                self.logger.info("Trash purge %s %s while removing kept record groups", run.run_id, stop)
-                return stop
+                    if run.after is None:
+                        break
+                    if settings.page_pause_ms:
+                        await self.sleep(settings.page_pause_ms / 1000)
+                removed, stop = (
+                    await self._purge_kept_groups(org_id, deadline, processed, settings) if settings.enabled else (0, None)
+                )
+                run.groups += removed
+                if stop:
+                    # The org is not done: the next tick walks it again, which finds its trash
+                    # already gone, then carries on with its groups.
+                    await self._save_state(state)
+                    self.logger.info("Trash purge %s %s while removing kept record groups", run.run_id, stop)
+                    return stop
             run.org_index += 1
             run.after = None
             run.pass_purged = run.pass_held = 0
             await self._save_state(state)
-        await self._finish(state, settings)
+        await self._finish(state)
         return Outcome.FINISHED
+
+    async def _reset_stuck(self, org_id: str, run: PurgeRun, settings: PurgeSettings, deadline: float) -> None:
+        """Give records that failed every attempt long enough ago another round, before the walk that retries them."""
+        failed_before = run.started_at - settings.stuck_reset_ms
+        reset = 0
+        while True:
+            count = await self.graph.reset_stuck_purges(
+                org_id, settings.max_attempts, failed_before, limit=STUCK_RESET_PAGE_SIZE,
+            )
+            reset += count
+            if count < STUCK_RESET_PAGE_SIZE or self.monotonic() >= deadline:
+                break
+        if reset:
+            record_purged("reset", reset)
+            self.logger.warning(
+                "Trash purge: %d stuck record(s) of org %s get another %d attempts",
+                reset, org_id, settings.max_attempts,
+            )
+
+    async def _live_held(self, org_id: str, ids: list[str], run: PurgeRun, settings: PurgeSettings) -> int:
+        """Act on trashed records held only because a live child hangs under them; how many were freed."""
+        if settings.live_children == LiveChildren.HOLD:
+            return 0
+        if settings.live_children == LiveChildren.DRY_RUN or self.detacher is None:
+            record_purged("live_child_held", len(ids))
+            self.logger.info(
+                "Trash purge %s: %d trashed record(s) of org %s are held by a live child (%s mode), e.g. %s",
+                run.run_id, len(ids), org_id, settings.live_children, ", ".join(ids[:10]),
+            )
+            return 0
+        try:
+            out = await self.detacher(org_id, ids)
+        except Exception as exc:
+            # Not a purge failure: the parents stay held and the next run tries again.
+            self.logger.warning(
+                "Trash purge: could not detach the live children of %d trashed record(s) in org %s: %s",
+                len(ids), org_id, exc,
+            )
+            return 0
+        record_purged("detached", int(out.get("children") or 0))
+        return int(out.get("parents") or 0)
 
     async def _stop_reason(self, deadline: float, processed: int, settings: PurgeSettings) -> str | None:
         if not await self.lock.refresh():
@@ -418,7 +511,9 @@ class TrashPurger:
             return Outcome.PAUSED
         return None
 
-    async def _purge_page(self, org_id: str, rows: list[dict], run: PurgeRun, settings: PurgeSettings) -> bool:
+    async def _purge_page(
+        self, org_id: str, rows: list[dict], run: PurgeRun, cutoff: int, settings: PurgeSettings,
+    ) -> bool:
         """Purge one page; False when its events could not be published and stay owed."""
         ids = [row["id"] for row in rows]
         outbox_key = f"{OUTBOX_DIRECTORY}{run.run_id}-{uuid4().hex[:12]}"
@@ -426,7 +521,7 @@ class TrashPurger:
         await self._save_outbox(outbox_key, org_id, saved)
         try:
             result = await self.graph.purge_trashed_records(
-                ids, org_id, run.cutoff, max_attempts=settings.max_attempts
+                ids, org_id, cutoff, max_attempts=settings.max_attempts
             )
             purged, kept = list(result.get("purged") or []), list(result.get("kept") or [])
         except GraphLockUnavailableError:
@@ -437,7 +532,7 @@ class TrashPurger:
                 "Trash purge: the graph refused a page of %d record(s) in org %s; retrying one by one: %s",
                 len(ids), org_id, exc,
             )
-            purged, kept = await self._purge_one_by_one(org_id, ids, run, settings)
+            purged, kept = await self._purge_one_by_one(org_id, ids, run, cutoff, settings)
         run.purged += len(purged)
         run.pass_purged += len(purged)
         run.kept += len(kept)
@@ -468,14 +563,14 @@ class TrashPurger:
         return True
 
     async def _purge_one_by_one(
-        self, org_id: str, ids: list[str], run: PurgeRun, settings: PurgeSettings
+        self, org_id: str, ids: list[str], run: PurgeRun, cutoff: int, settings: PurgeSettings
     ) -> tuple[list[dict], list[str]]:
         purged: list[dict] = []
         kept: list[str] = []
         for record_id in ids:
             try:
                 result = await self.graph.purge_trashed_records(
-                    [record_id], org_id, run.cutoff, max_attempts=settings.max_attempts
+                    [record_id], org_id, cutoff, max_attempts=settings.max_attempts
                 )
             except GraphLockUnavailableError:
                 raise
@@ -487,7 +582,7 @@ class TrashPurger:
                     "Trash purge: could not remove record %s (org %s) from the graph: %s", record_id, org_id, exc
                 )
                 try:
-                    await self.graph.record_purge_failure([record_id], org_id, _short(exc))
+                    await self.graph.record_purge_failure([record_id], org_id, _short(exc), failed_at=self.clock())
                 except Exception as count_exc:
                     raise TrashPurgeError(
                         f"could not count the failed purge of record {record_id}: {count_exc}"
@@ -545,15 +640,18 @@ class TrashPurger:
                 self.logger.error("Trash purge: dropping malformed outbox entry %s", key)
                 await self._forget_outbox(key)
                 continue
-            # Still there means the page never reached the graph delete, or the
-            # record was restored; either way it owes nothing.
-            gone = {
-                record_id: cleanup
-                for record_id, cleanup in items.items()
-                if await self.graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True) is None
-            }
-            if gone and not await self._publish(org_id, gone):
-                return False
+            with for_org(org_id, job="trash_purge"):
+                # Still there means the page never reached the graph delete, or the
+                # record was restored; either way it owes nothing.
+                gone = {
+                    record_id: cleanup
+                    for record_id, cleanup in items.items()
+                    if await self.graph.get_document(
+                        record_id, CollectionNames.RECORDS.value, raise_on_error=True
+                    ) is None
+                }
+                if gone and not await self._publish(org_id, gone):
+                    return False
             self.logger.info(
                 "Trash purge: finished an interrupted page in org %s, %d record(s) cleaned up", org_id, len(gone)
             )
@@ -578,9 +676,11 @@ class TrashPurger:
             self.logger.warning("Trash purge: could not remove kept record groups in org %s: %s", org_id, exc)
         if removed:
             self.logger.info("Trash purge: removed %d record group(s) kept for the trash in org %s", removed, org_id)
+            # deleted record groups: a structural write made outside the transaction store, on connectors we cannot name
+            await note_org_structure_change(self.graph, org_id, self.logger)
         return removed, stop
 
-    async def _finish(self, state: PurgeState, settings: PurgeSettings) -> None:
+    async def _finish(self, state: PurgeState) -> None:
         run = state.run
         assert run is not None
         now = self.clock()
@@ -594,14 +694,16 @@ class TrashPurger:
             "Trash purge %s finished in %.0fs: %d purged, %d kept, %d failed, %d record group(s) removed",
             run.run_id, duration, run.purged, run.kept, run.failed, run.groups,
         )
-        await self._refresh_backlog(run.org_ids, settings, now)
+        await self._refresh_backlog(run.org_ids, now)
 
-    async def _refresh_backlog(self, org_ids: list[str], settings: PurgeSettings, now: int) -> None:
+    async def _refresh_backlog(self, org_ids: list[str], now: int) -> None:
         pending = stuck = 0
         oldest: int | None = None
         try:
             for org_id in org_ids:
-                stats = await self.graph.get_trash_purge_stats(org_id, settings.max_attempts)
+                with for_org(org_id, job="trash_purge"):
+                    settings = await load_purge_settings(self.config_service)
+                    stats = await self.graph.get_trash_purge_stats(org_id, settings.max_attempts)
                 stuck += stats["stuck"]
                 pending += stats["trashed"] - stats["stuck"]
                 if stats["oldestDeletedAt"] is not None:
@@ -611,21 +713,25 @@ class TrashPurger:
             return
         set_trash_backlog(pending, stuck, max(0.0, (now - oldest) / 1000) if oldest is not None else 0.0)
         if stuck:
+            record_purged("stuck", stuck)
             self.logger.error(
-                "Trash purge: %d record(s) failed %d purges and are left in the trash; see purgeLastError",
-                stuck, settings.max_attempts,
+                "Trash purge: %d record(s) failed every purge attempt and are left in the trash; see purgeLastError",
+                stuck,
             )
+
+    async def _org_settings(self, org_ids: list[str]) -> list[PurgeSettings]:
+        settings = []
+        for org_id in org_ids:
+            with for_org(org_id, job="trash_purge"):
+                settings.append(await load_purge_settings(self.config_service))
+        return settings
 
     async def _org_ids(self) -> list[str]:
         # Raising: an empty answer from a failed read would start, and finish, a run that purged nothing.
         try:
-            orgs = [
-                *await self.graph.get_all_orgs(active=False, raise_on_error=True),
-                *await self.graph.get_all_orgs(active=False, is_external=True, raise_on_error=True),
-            ]
+            return await all_org_ids(self.graph, "trash_purge")
         except Exception as exc:
             raise TrashPurgeError(f"could not list the organizations; no run started: {exc}") from exc
-        return sorted({str(o.get("_key") or o.get("id")) for o in orgs if o.get("_key") or o.get("id")})
 
     async def _read_state(self) -> PurgeState:
         raw = await self.config_service.get_config(STATE_KEY, use_cache=False, raise_on_error=True)
@@ -649,6 +755,22 @@ class TrashPurger:
             self.logger.warning("Trash purge: could not delete outbox entry %s", key)
 
 
+def live_child_detacher(
+    app_container: ConnectorAppContainer,
+) -> Callable[[str, list[str]], Awaitable[dict[str, int]]]:
+    """Re-points the live children of an org's trashed records through the edition's entities processor."""
+
+    async def detach(org_id: str, parent_ids: list[str]) -> dict[str, int]:
+        with for_org(org_id, job="trash_purge"):
+            processor = get_data_entities_processor_cls()(
+                app_container.logger(), await app_container.data_store(), app_container.config_service(),
+            )
+            await processor.initialize(org_agnostic=True)
+            return await processor.detach_live_children_of_trashed(parent_ids)
+
+    return detach
+
+
 async def run_trash_purge_loop(
     app_container: ConnectorAppContainer,
     graph_provider: IGraphDBProvider,
@@ -662,6 +784,7 @@ async def run_trash_purge_loop(
     await sleep(120.0 if grace is None else grace)
     owner = f"purge:{uuid4().hex}"
     lock: VectorMembershipBackfillLeaderLock | None = None
+    detacher = live_child_detacher(app_container)
     backoff = 1
     try:
         while True:
@@ -678,7 +801,9 @@ async def run_trash_purge_loop(
                             ttl_seconds=LEASE_TTL_SECONDS,
                             key=LEADER_KEY,
                         )
-                    purger = TrashPurger(logger, graph_provider, app_container.config_service(), producer, lock)
+                    purger = TrashPurger(
+                        logger, graph_provider, app_container.config_service(), producer, lock, detacher=detacher,
+                    )
                     await purger.tick()
                 backoff = 1
             except asyncio.CancelledError:

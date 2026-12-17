@@ -11,9 +11,11 @@ from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import ListOperator, SyncFilterKey
 from app.connectors.sources.atlassian.jira_data_center.connector import (
+    JiraDataCenterConnector,
+)
+from app.ee.permission_sync.jira_data_center import (
     GroupMemberships,
     GroupPickerPage,
-    JiraDataCenterConnector,
 )
 from app.models.entities import AppUser, RecordGroupType, RecordType, TicketRecord
 from app.models.permission import EntityType, PermissionType
@@ -34,6 +36,7 @@ def _make_connector() -> JiraDataCenterConnector:
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_new_app_roles = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
@@ -41,6 +44,7 @@ def _make_connector() -> JiraDataCenterConnector:
     dep.get_all_app_users = AsyncMock(return_value=[])
 
     dsp = MagicMock()
+    dsp.transaction.return_value.__aenter__.return_value.get_sync_point = AsyncMock(return_value=None)  # nothing stored yet
     cs = MagicMock()
     cs.get_config = AsyncMock()
     return JiraDataCenterConnector(logger, dep, dsp, cs, "conn-dc-gaps", "team", "u1")
@@ -195,47 +199,73 @@ class TestIssueDeletionGaps:
         conn = _make_connector()
         ds = MagicMock()
         ds.get_issue_v2 = AsyncMock(return_value=MagicMock(status=404))
-        tx = MagicMock()
-        tx.get_record_by_issue_key = AsyncMock(return_value=None)
-        conn.data_store_provider.transaction = MagicMock(return_value=_tx_ctx(tx))
+        conn.data_entities_processor = MagicMock()
+        conn.data_entities_processor.get_record_by_issue_key = AsyncMock(return_value=None)
+        conn.data_entities_processor.on_records_deleted_cascade = AsyncMock()
 
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=ds)):
             await conn._handle_deleted_issue("MISSING-1")
 
-        tx.delete_records_and_relations.assert_not_called()
+        conn.data_entities_processor.on_records_deleted_cascade.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handle_deleted_issue_get_issue_exception_is_ignored(self):
         conn = _make_connector()
         ds = MagicMock()
         ds.get_issue_v2 = AsyncMock(side_effect=RuntimeError("network"))
-        tx = MagicMock()
-        tx.get_record_by_issue_key = AsyncMock(return_value=None)
-        conn.data_store_provider.transaction = MagicMock(return_value=_tx_ctx(tx))
+        conn.data_entities_processor = MagicMock()
+        conn.data_entities_processor.get_record_by_issue_key = AsyncMock(return_value=None)
 
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=ds)):
             await conn._handle_deleted_issue("PROJ-9")
 
-    @pytest.mark.asyncio
-    async def test_handle_deleted_issue_outer_exception_logged(self):
-        conn = _make_connector()
-        conn.data_store_provider.transaction = MagicMock(side_effect=RuntimeError("tx boom"))
+        conn.data_entities_processor.get_record_by_issue_key.assert_awaited_once()
 
-        with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=MagicMock())):
+    @pytest.mark.asyncio
+    async def test_handle_deleted_issue_outer_exception_is_raised(self) -> None:
+        conn = _make_connector()
+        conn.data_entities_processor = MagicMock()
+        conn.data_entities_processor.get_record_by_issue_key = AsyncMock(side_effect=RuntimeError("db boom"))
+
+        with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=MagicMock())), \
+                pytest.raises(RuntimeError, match="db boom"):
             await conn._handle_deleted_issue("PROJ-1")
 
     @pytest.mark.asyncio
-    async def test_delete_direct_attachment_records_error_returns_zero(self):
+    async def test_a_failed_issue_delete_keeps_the_audit_checkpoint(self) -> None:
+        """Swallowed, the checkpoint moved past the audit event and the issue was never retried."""
         conn = _make_connector()
-        tx = MagicMock()
-        tx.get_records_by_parent = AsyncMock(side_effect=RuntimeError("db"))
+        conn.issues_sync_point.read_sync_point = AsyncMock(return_value={"last_sync_time": 1_700_000_000_000})
+        conn.issues_sync_point.update_sync_point = AsyncMock()
+        conn._fetch_deleted_issues_from_audit = AsyncMock(return_value=["PROJ-1", "PROJ-2"])
+        ds = MagicMock()
+        ds.get_issue_v2 = AsyncMock(return_value=MagicMock(status=404))
+        issues = {"PROJ-1": MagicMock(id="issue-1", external_record_id="100"),
+                  "PROJ-2": MagicMock(id="issue-2", external_record_id="200")}
+        conn.data_entities_processor = MagicMock()
+        conn.data_entities_processor.get_record_by_issue_key = AsyncMock(
+            side_effect=lambda connector_id, issue_key: issues[issue_key]
+        )
 
-        assert await conn._delete_direct_attachment_records("100", tx) == 0
+        async def cascade(record_ids: list[str], *_a: object, **_k: object) -> dict:
+            if record_ids == ["issue-1"]:
+                return {"success": False, "reason": "db"}
+            return {"success": True, "deleted_records": [{"record_id": "issue-2"}]}
+
+        conn.data_entities_processor.on_records_deleted_cascade = AsyncMock(side_effect=cascade)
+
+        with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=ds)):
+            await conn._handle_issue_deletions(1_600_000_000_000)
+
+        deleted = [c.args[0] for c in conn.data_entities_processor.on_records_deleted_cascade.await_args_list]
+        assert deleted == [["issue-1"], ["issue-2"]]
+        conn.issues_sync_point.update_sync_point.assert_not_awaited()
 
 
 class TestPermissionSchemeGaps:
     @pytest.mark.asyncio
-    async def test_permission_grants_non_list_normalized(self):
+    async def test_permission_grants_not_a_list_keep_the_stored_access(self):
+        """``permissions`` is an array in PermissionGrantsBean; anything else is a failed read, not "no grants"."""
         conn = _make_connector()
         conn.data_source = MagicMock()
         sch = _ok_resp({"id": 1})
@@ -247,7 +277,7 @@ class TestPermissionSchemeGaps:
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=ds)):
             perms = await conn._fetch_project_permission_scheme("PROJ", {})
 
-        assert perms == []
+        assert perms is None
         ds.get_permission_scheme_grants_v2.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -477,14 +507,37 @@ class TestUserAndGroupGaps:
         conn.data_entities_processor.on_new_user_groups.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_each_group_is_written_in_its_own_transaction(self) -> None:
+        # All groups of a large site in one transaction outlived its timeout and
+        # every group was rolled back.
+        conn = _make_connector()
+        conn.data_source = MagicMock()
+        groups = GroupPickerPage([
+            {"groupId": "g1", "name": "developers"},
+            {"groupId": "g2", "name": "designers"},
+            {"groupId": "g3", "name": "support"},
+        ])
+
+        with patch.object(conn, "_fetch_groups", new=AsyncMock(return_value=groups)),              patch.object(conn, "_fetch_group_members", new=AsyncMock(return_value=[])):
+            await conn._sync_user_groups([])
+
+        calls = conn.data_entities_processor.on_new_user_groups.await_args_list
+        assert [len(c.args[0]) for c in calls] == [1, 1, 1]
+        assert [c.args[0][0][0].source_user_group_id for c in calls] == ["g1", "g2", "g3"]
+
+    @pytest.mark.asyncio
     async def test_fetch_groups_bad_payload_shapes(self):
         conn = _make_connector()
         conn.data_source = MagicMock()
         ds = MagicMock()
-        ds.groups_picker_get_v2 = AsyncMock(return_value=_ok_resp([]))
+        ds.groups_picker_get_v2 = AsyncMock(return_value=_ok_resp({"groups": [], "total": 0}))
 
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=ds)):
             assert await conn._fetch_groups() == GroupPickerPage([])
+
+        ds.groups_picker_get_v2 = AsyncMock(return_value=_ok_resp([]))
+        with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=ds)):
+            assert await conn._fetch_groups() is None, "an answer that is not a page is not an empty list"
 
         ds.groups_picker_get_v2 = AsyncMock(return_value=_ok_resp({"groups": "bad"}))
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=ds)):
@@ -502,6 +555,17 @@ class TestUserAndGroupGaps:
 
 
 class TestIssueLinkAndEpicDiscoveryGaps:
+    def test_related_records_add_what_the_description_names(self) -> None:
+        conn = _make_connector()
+        issue = {"fields": {
+            "summary": "Ship it",
+            "description": "See https://github.com/acme/api/pull/3081 and OPS-12",
+            "issuelinks": [],
+        }}
+        related = conn._related_records(issue)
+        assert [r.weburl for r in related if r.weburl] == ["https://github.com/acme/api/pull/3081"]
+        assert [r.issue_key for r in related if r.issue_key] == ["OPS-12"]
+
     def test_parse_issue_links_skips_missing_linked_id(self):
         conn = _make_connector()
         issue = {
@@ -582,7 +646,7 @@ class TestIssueLinkAndEpicDiscoveryGaps:
         conn.data_entities_processor.on_new_app_roles = AsyncMock()
 
         with patch(
-            "app.connectors.sources.atlassian.jira_data_center.connector.AppRole",
+            "app.ee.permission_sync.jira_data_center.AppRole",
             side_effect=RuntimeError("role build failed"),
         ):
             await conn._sync_project_lead_roles([{"key": "P"}], [])
@@ -786,3 +850,88 @@ class TestRemainingQuickGaps:
             RecordGroupType.PROJECT,
         )
         assert records == []
+
+
+class TestPerAttachmentFailure:
+    """One attachment that cannot be built leaves out only itself: the issue and its other files are written, and a
+    full sync keeps the failed one as stored with its issue."""
+
+    _ATTACHMENTS = [
+        {"id": "1", "filename": "a.txt", "mimeType": "text/plain"},
+        {"id": "2", "filename": "b.txt", "mimeType": "text/plain"},
+        {"id": "3", "filename": "c.txt", "mimeType": "text/plain"},
+    ]
+
+    @staticmethod
+    def _connector(failing: set[str]) -> JiraDataCenterConnector:
+        conn = _make_connector()
+        conn.data_source = MagicMock()
+        conn.site_url = "https://jira.example"
+
+        async def _lookup(connector_id: str, external_record_id: str) -> None:
+            if external_record_id in failing:
+                raise RuntimeError("store lookup failed")
+
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(side_effect=_lookup)
+        mapper = MagicMock()
+        mapper.map_type.return_value = "Task"
+        mapper.map_status.return_value = "Open"
+        mapper.map_priority.return_value = "Low"
+        conn.value_mapper = mapper
+        return conn
+
+    def _issue(self) -> dict[str, Any]:
+        return {
+            "id": "100",
+            "key": "P-1",
+            "fields": {
+                "summary": "T",
+                "updated": "2024-01-01T00:00:00.000+0000",
+                "created": "2024-01-01T00:00:00.000+0000",
+                "issuetype": {"name": "Task"},
+                "attachment": [dict(a) for a in self._ATTACHMENTS],
+            },
+        }
+
+    @staticmethod
+    def _stored_file(external_id: str) -> MagicMock:
+        record = MagicMock()
+        record.id = f"rec-{external_id}"
+        record.external_record_id = external_id
+        record.parent_external_record_id = "100"
+        record.record_type = RecordType.FILE
+        return record
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("is_new_project", [True, False], ids=["full", "incremental"])
+    async def test_one_failing_attachment_leaves_the_others_written(self, is_new_project: bool) -> None:
+        conn = self._connector({"attachment_2"})
+
+        records = await conn._build_issue_records([self._issue()], "pid", [], is_new_project=is_new_project)
+
+        assert [r.external_record_id for r, _ in records] == ["100", "attachment_1", "attachment_3"]
+        assert conn._issues_not_written == {"100"}
+        conn.data_entities_processor.on_record_deleted.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_full_sync_keeps_the_failed_attachment_as_stored(self) -> None:
+        conn = self._connector({"attachment_2"})
+        records = await conn._build_issue_records([self._issue()], "pid", [], is_new_project=True)
+        assert [r.external_record_id for r, _ in records] == ["100", "attachment_1", "attachment_3"]
+        stored = [self._stored_file("attachment_2")]
+        conn.data_entities_processor.note_kept_record_group = AsyncMock()
+        conn.data_entities_processor.get_records_in_record_group = AsyncMock(return_value=stored)
+        conn.data_entities_processor.note_kept_records = MagicMock()
+
+        await conn._keep_stored_records("pid", conn._issues_not_written, close=conn._issues_failed_to_build)
+
+        conn.data_entities_processor.note_kept_records.assert_called_once_with("conn-dc-gaps", ["rec-attachment_2"])
+
+    @pytest.mark.asyncio
+    async def test_all_attachments_built_writes_them_all(self) -> None:
+        conn = self._connector(set())
+
+        records = await conn._build_issue_records([self._issue()], "pid", [], is_new_project=True)
+
+        assert [r.external_record_id for r, _ in records] == ["100", "attachment_1", "attachment_2", "attachment_3"]
+        assert conn._issues_not_written == set()

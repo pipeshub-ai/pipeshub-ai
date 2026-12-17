@@ -22,12 +22,14 @@ from app.config.constants.arangodb import (
     MimeTypes,
     OriginTypes,
     ProgressStatus,
+    Connectors,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
 from app.connectors.core.base.sync_point.sync_point import FailedItems
-from app.models.entities import Record, RecordGroupType, RecordType, TicketRecord, ItemType
-from app.models.permission import EntityType, Permission, PermissionType
+from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.models.entities import Record, RecordGroupType, RecordType, Status, TicketRecord, ItemType
+from app.models.work_state import StateCategory
 from app.models.blocks import (
     BlockGroup,
     BlocksContainer,
@@ -35,23 +37,42 @@ from app.models.blocks import (
     GroupSubType,
     GroupType,
 )
-from app.utils.time_conversion import parse_timestamp, string_to_datetime
+from app.utils.time_conversion import datetime_to_epoch_ms, parse_timestamp, string_to_datetime
+from app.ee.permission_sync.gitlab import GitLabIssuesPermissionsMixin
 
 from app.models.blocks import wire_block_group_parent_children
 
 from .common.utils import parse_item_id_from_url
+from .deleted_work_items import listed_iids
+from .work_periods import iteration_name
 from .models import GitlabLiterals, RecordUpdate
 
 # Work items split across two ACL groups: GitLab hides confidential issues from
 # Guests, so they cannot share a record group with the ordinary ones.
 _WORK_ITEMS_SUFFIX = "-work-items"
 _CONFIDENTIAL_SUFFIX = "-confidential-work-items"
+# GitLab's issue.state words. Any other state is kept as GitLab spells it.
+_ISSUE_STATUS = {"opened": Status.OPEN, "closed": Status.CLOSED}
+# The REST API gives no close reason, so a closed issue is done.
+_ISSUE_CATEGORY = {"opened": StateCategory.OPEN, "closed": StateCategory.DONE}
+
+
+def _title_of(value: object) -> str | None:
+    """A milestone's title; None when absent."""
+    title = value.get("title") if isinstance(value, dict) else None
+    return title.strip() or None if isinstance(title, str) else None
+
+
+def _people(value: object) -> list[dict[str, Any]]:
+    """The people on an issue that carry a GitLab user id."""
+    found = value if isinstance(value, list) else [value]
+    return [p for p in found if isinstance(p, dict) and p.get("id") is not None]
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
 
 
-class IssuesSync:
+class IssuesSync(GitLabIssuesPermissionsMixin):
     """Handles issue (work-item) synchronisation for ``GitLabConnector``."""
 
     def __init__(self, connector: "GitLabConnector") -> None:
@@ -77,25 +98,20 @@ class IssuesSync:
         updated_before = filter_before
         created_after, created_before = c.datetime_range_from_sync_filter("created")
 
-        issues_res = await c.runtime.ds_call(
+        issues_res = await c.listing.list(
             c.data_source.list_issues,
             project_id=project_id,
             updated_after=since_dt,
             updated_before=updated_before,
             created_after=created_after,
             created_before=created_before,
-            order_by=GitlabLiterals.UPDATED_AT.value,
-            sort="asc",
-            get_all=True,
         )
         if not issues_res.success:
             self.logger.error("Error fetching issues for project %s: %s", project_id, issues_res.error)
-            return
-        if not issues_res.data:
-            self.logger.debug("No issues found for project %s", project_id)
+            c.note_failed_read(f"issues of project {project_id}", issues_res)
             return
 
-        all_issues = issues_res.data
+        all_issues = issues_res.data or []
         self.logger.info("Fetched %s issues for project %s; processing in batches", len(all_issues), project_id)
 
         # The sweep owns checkpoint advancement. The listing is sorted
@@ -104,30 +120,62 @@ class IssuesSync:
         # items and they would never be re-fetched.
         watermarks: dict[str, int] = {}
         failed = FailedItems()
-        for i in range(0, len(all_issues), c.batch_size):
-            batch_records = await self._build_issue_records(all_issues[i : i + c.batch_size], failed)
-            if not await self.process_new_records(batch_records, watermarks):
-                self.logger.warning(
-                    "Issue batch failed for project %s at offset %s; stopping so the "
-                    "checkpoint stays behind the failure instead of skipping past it.",
-                    project_id, i,
-                )
-                return
+        if not await self.store_listed(project_id, all_issues, watermarks, failed):
+            c.note_sync_problem(f"issues of project {project_id}: a batch could not be stored")
+            return
         if failed.count:
             self.logger.warning(
                 "%s issue(s) in project %s could not be fully synced; the checkpoint stays "
                 "before the earliest one so the next sync retries them.",
                 failed.count, project_id,
             )
+            c.note_sync_problem(f"{failed.count} issue(s) of project {project_id} could not be synced")
         for group_id, last_sync_time in watermarks.items():
             await self._update_sync_checkpoint(group_id, failed.checkpoint(last_sync_time))
+
+        async def ingest(items: list[Any]) -> bool:
+            # The deletion check stores what GitLab shows and PipesHub lacks: the same path as the listing,
+            # and a throwaway watermark so it never moves a checkpoint.
+            # An item whose attachments could not be read is left unstored, so the check's next pass tries it again.
+            failed = FailedItems()
+            try:
+                return await self.store_listed(project_id, items, {}, failed, keep_partial=False)
+            finally:        # also when the check stops mid-batch: an earlier item's failure is still reported
+                if failed.count:
+                    c.note_sync_problem(f"{failed.count} issue(s) of project {project_id} could not be synced")
+
+        c.deletion_checks.schedule(
+            c.deleted_issues, project_id, created_after=created_after, created_before=created_before,
+            modified_after=filter_after, modified_before=filter_before, ingest=ingest,
+            listed=listed_iids(all_issues),
+        )
+
+    async def store_listed(
+        self, project_id: int, items: list[Any], watermarks: dict[str, int], failed: FailedItems,
+        *, keep_partial: bool = True,
+    ) -> bool:
+        """Build and store issues read from GitLab, ``batch_size`` at a time. The one place a listing's
+        exclusions live, so the deletion check's come-backs obey them too. ``False``: a batch could not be
+        stored (the caller keeps its checkpoint behind it)."""
+        c = self.c
+        for i in range(0, len(items), c.batch_size):
+            batch_records = await self._build_issue_records(items[i : i + c.batch_size], failed, keep_partial=keep_partial)
+            if not await self.process_new_records(batch_records, watermarks):
+                self.logger.warning(
+                    "Issue batch failed for project %s at offset %s; stopping so the "
+                    "checkpoint stays behind the failure instead of skipping past it.",
+                    project_id, i,
+                )
+                return False
+            c.deleted_issues.note_stored(project_id, batch_records)
+        return True
 
     # ------------------------------------------------------------------
     # Record building
     # ------------------------------------------------------------------
 
     async def _build_issue_records(
-        self, issue_batch: list[Any], failed: FailedItems | None = None
+        self, issue_batch: list[Any], failed: FailedItems | None = None, *, keep_partial: bool = True
     ) -> list[RecordUpdate]:
         """Build TicketRecord + attachment records from a batch of GitLab issues.
 
@@ -155,6 +203,8 @@ class IssuesSync:
                     getattr(issue, "iid", "?"), getattr(issue, "project_id", "?"), e,
                 )
                 count_failed_work_item(failed, issue)
+                if not keep_partial:
+                    record_updates_batch.pop()
                 continue
             # Attachments follow the parent issue's indexing flag
             if not issues_enabled:
@@ -209,7 +259,21 @@ class IssuesSync:
             # the token owner and sees it regardless, so the restriction has to be
             # re-imposed here or every Guest inherits it through the work-items group.
             is_confidential = bool(getattr(issue, "confidential", False))
-            suffix = _CONFIDENTIAL_SUFFIX if is_confidential else _WORK_ITEMS_SUFFIX
+            # self.scope is a ScopeHelper. The install scope is connector_scope.
+            personal = (
+                getattr(c, "connector_scope", None) == ConnectorScope.PERSONAL.value
+                or c.connector_name in (
+                    Connectors.GITLAB_PERSONAL,
+                    Connectors.GITLAB_PERSONAL.value,
+                )
+            )
+            # Ids, not emails: AppUser.source_user_id is the GitLab user id, and
+            # record_people resolves ASSIGNED_TO and REPORTED_BY edges against it.
+            assignees = _people(getattr(issue, "assignees", None))
+            author = next(iter(_people(getattr(issue, "author", None))), None)
+            iteration = iteration_name(getattr(issue, "iteration", None))
+            weight = getattr(issue, "weight", None)
+            suffix = _WORK_ITEMS_SUFFIX if personal or not is_confidential else _CONFIDENTIAL_SUFFIX
             external_group_id = f"{issue.project_id}{suffix}"
             ticket_record = TicketRecord(
                 id=existing_record.id if existing_record else str(uuid.uuid4()),
@@ -227,20 +291,41 @@ class IssuesSync:
                 record_group_type=RecordGroupType.PROJECT.value,
                 mime_type=MimeTypes.BLOCKS.value,
                 weburl=issue.web_url,
-                status=issue.state,
+                status=_ISSUE_STATUS.get(issue.state, issue.state),
                 external_revision_id=str(parse_timestamp(issue.updated_at)),
                 preview_renderable=False,
                 type=issue_type,
+                state_category=_ISSUE_CATEGORY.get(issue.state),
                 labels=list(issue.labels),
+                milestone=_title_of(getattr(issue, "milestone", None)),
+                iterations=[iteration] if iteration else [],
+                story_points=weight if isinstance(weight, (int, float)) and not isinstance(weight, bool) else None,
+                is_email_hidden=True,
+                assignee_source_id=[str(a["id"]) for a in assignees],
+                assignee=(assignees[0].get("name") or assignees[0].get("username")) if assignees else None,
+                reporter_source_id=str(author["id"]) if author else None,
+                reporter_name=(author.get("name") or author.get("username")) if author else None,
+                creator_name=(author.get("name") or author.get("username")) if author else None,
                 inherit_permissions=True,
+                resolved_at=datetime_to_epoch_ms(getattr(issue, "closed_at", None)),
+                # A calendar date, "2026-06-10": stored as midnight UTC.
+                due_date=datetime_to_epoch_ms(getattr(issue, "due_date", None), "%Y-%m-%d"),
             )
             # Author and assignees keep access whatever their role. Additive on top
             # of the restricted group, which is the direction the union-with-no-deny
             # model can express.
-            exceptions = (
+            exceptions = [] if personal else (
                 await self._confidential_exception_permissions(issue)
                 if is_confidential else []
             )
+            group_changed = (
+                existing_record is not None
+                and existing_record.external_record_group_id != external_group_id
+            )
+            # Replacing grants (not only adding) is what drops author and assignee
+            # edges after an issue leaves the confidential group.
+            if personal or is_confidential or group_changed:
+                ticket_record.rewrite_permissions = True
             return RecordUpdate(
                 record=ticket_record,
                 is_new=is_new,
@@ -248,7 +333,7 @@ class IssuesSync:
                 is_deleted=False,
                 metadata_changed=metadata_changed,
                 content_changed=content_changed,
-                permissions_changed=bool(exceptions),
+                permissions_changed=personal or is_confidential or group_changed or bool(exceptions),
                 old_permissions=[],
                 new_permissions=exceptions,
                 external_record_id=str(issue.id),
@@ -256,39 +341,6 @@ class IssuesSync:
         except Exception as e:
             self.logger.error("Error processing issue/task/incident to ticket: %s", e, exc_info=True)
             return None
-
-    async def _confidential_exception_permissions(self, issue: Any) -> list[Permission]:
-        """Principals who see a confidential issue regardless of their project role.
-
-        Resolved through the same path as member permissions, so an author without a
-        resolvable identity is parked on a pseudo-group rather than dropped.
-        """
-        c = self.c
-        candidates: list[int] = []
-        author = getattr(issue, "author", None) or {}
-        if isinstance(author, dict) and author.get("id") is not None:
-            candidates.append(int(author["id"]))
-        candidates.extend(
-            int(assignee["id"])
-            for assignee in getattr(issue, "assignees", None) or []
-            if isinstance(assignee, dict) and assignee.get("id") is not None
-        )
-
-        permissions: list[Permission] = []
-        seen: set[int] = set()
-        for user_id in candidates:
-            if user_id in seen:
-                continue
-            seen.add(user_id)
-            permission = await c.projects._create_permission_from_principal(
-                EntityType.USER.value,
-                str(user_id),
-                PermissionType.OWNER.value,
-                create_pseudo_group_if_missing=True,
-            )
-            if permission:
-                permissions.append(permission)
-        return permissions
 
     # ------------------------------------------------------------------
     # Record persistence + checkpoint advancement
@@ -352,7 +404,10 @@ class IssuesSync:
             raise HTTPException(
                 HttpStatusCode.BAD_REQUEST.value, "Web URL is required for indexing ticket"
             )
-        issue_number = parse_item_id_from_url(raw_url)
+        try:
+            issue_number = parse_item_id_from_url(raw_url)
+        except ValueError as e:
+            raise HTTPException(HttpStatusCode.BAD_REQUEST.value, "Web URL is not a ticket URL") from e
         external_group_id: str = getattr(record, "external_record_group_id")
         if not external_group_id:
             raise HTTPException(HttpStatusCode.BAD_REQUEST.value, "Project id not found.")

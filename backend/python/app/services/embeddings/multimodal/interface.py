@@ -23,6 +23,7 @@ class ImageEmbeddingResult:
     """Result of embedding a single image, keyed by its position in the
     input list so callers can zip results back to their source chunks even
     when some images fail or are skipped (e.g. oversized, invalid base64).
+    ``error`` says why without the provider's text: ``failure_reason(exc)`` or a fixed message.
     """
     index: int
     embedding: list[float] | None = None

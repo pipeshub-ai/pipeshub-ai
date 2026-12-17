@@ -39,19 +39,6 @@ if TYPE_CHECKING:
 
 # --- Import shims (must run before importing local_fs.connector). Same
 # pattern as tests/unit/connectors/sources/local_fs/test_connector.py. ---
-if "app.containers.connector" not in sys.modules:
-    _stub_container = types.ModuleType("app.containers.connector")
-
-    class _ContainerMeta(type):
-        def __getattr__(cls, name) -> None:
-            return None
-
-    class _ConnectorAppContainer(metaclass=_ContainerMeta):
-        pass
-
-    _stub_container.ConnectorAppContainer = _ConnectorAppContainer
-    sys.modules["app.containers.connector"] = _stub_container
-
 try:
     # redis is a pinned dependency (pyproject: redis==5.2.1) and provides every
     # name stubbed below. Stub only when it is genuinely absent: installing the
@@ -94,10 +81,6 @@ except ImportError:
     _redis.asyncio = _redis_asyncio
     sys.modules["redis"] = _redis
 
-if "etcd3" not in sys.modules:
-    _etcd3 = types.ModuleType("etcd3")
-    _etcd3.client = type("client", (), {})
-    sys.modules["etcd3"] = _etcd3
 # --- end shims ---
 
 from app.config.constants.arangodb import CollectionNames, MimeTypes
@@ -142,7 +125,7 @@ OWNER = User(email="owner@example.com", id="owner-e2e-1", org_id=ORG_ID)
 PRIOR_SYNC_TIME_MS = 1_700_000_000_000
 RESUME_CURSOR = "cursor-from-the-previous-run"
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("hard_delete_by_default")]  # these cover the hard delete
 
 
 # ---------------------------------------------------------------------------
@@ -208,13 +191,16 @@ class LocalFsTransactionStore(MockTransactionStore):
         self.txn = None
         self.graph_provider = _GraphProviderView(store)
 
-    async def get_app_by_id(self, connector_id: str) -> AppMetadata | None:
+    async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> AppMetadata | None:
         doc = self._s.get_node(CollectionNames.APPS.value, connector_id)
         return AppMetadata.from_db_document(doc) if doc is not None else None
 
-    async def get_user_by_user_id(self, user_id: str) -> User | None:
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
+    ) -> User | None:
         doc = self._s.get_node(CollectionNames.USERS.value, user_id)
-        if doc is None:
+        # Same contract as the real stores: with org_id, only a user of that organisation.
+        if doc is None or (org_id is not None and doc.get("orgId") != org_id):
             return None
         return User(
             id=doc["_key"],
@@ -230,7 +216,6 @@ class LocalFsTransactionStore(MockTransactionStore):
         connector_id,
         status_filters,
         limit=None,
-        offset=0,
         record_group_id=None,
         is_placeholder=None,
         after_key=None,
@@ -242,7 +227,7 @@ class LocalFsTransactionStore(MockTransactionStore):
             for d in self._s.collections.get(CollectionNames.RECORDS.value, {}).values()
             if d.get("orgId") == org_id
             and d.get("connectorId") == connector_id
-            and d.get("indexingStatus") in status_filters
+            and (not status_filters or d.get("indexingStatus") in status_filters)   # None or empty: any status, as the providers
             and matches_visibility(d, visibility)
         ]
         if exclude_statuses:
@@ -252,8 +237,6 @@ class LocalFsTransactionStore(MockTransactionStore):
         docs.sort(key=lambda d: d["_key"])
         if after_key is not None:
             docs = [d for d in docs if d["_key"] > after_key]
-        else:
-            docs = docs[offset:]
         if limit is not None:
             docs = docs[:limit]
         return [await self.get_file_record_by_id(d["_key"]) or self._doc_to_record(d) for d in docs]
@@ -283,7 +266,7 @@ class LocalFsTransactionStore(MockTransactionStore):
 
 class LocalFsDataStoreProvider(MockDataStoreProvider):
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[LocalFsTransactionStore]:
+    async def transaction(self, explicit: bool | None = None) -> AsyncIterator[LocalFsTransactionStore]:
         yield LocalFsTransactionStore(self._store)
 
 
@@ -767,28 +750,42 @@ class TestRunSync:
         assert guessable["mimeType"] == "text/plain"
         assert opaque["mimeType"] == MimeTypes.UNKNOWN.value
 
-    async def test_records_carry_an_owner_permission_edge(
-        self, connector: LocalFsConnector, graph_store
+    async def test_records_reach_the_owner_through_the_app(
+        self, connector: LocalFsConnector, processor, graph_store
     ) -> None:
-        # Without this edge the file is indexed but invisible to the only
-        # person who can see it, which no record-count assertion would catch.
-        await self._run(connector, [(_events_for("nested/a.txt"), False)])
+        # Records carry no grant of their own: each inherits up to the app, and
+        # the owner is the app's only user. A broken link anywhere in that chain
+        # leaves the file indexed but invisible to the only person who can see it.
+        linked = AsyncMock(wraps=processor.on_new_app_users)
+        with patch.object(processor, "on_new_app_users", linked):
+            await self._run(connector, [(_events_for("nested/a.txt"), False)])
 
-        perm_edges = graph_store.edges.get(CollectionNames.PERMISSION.value, [])
-        owner_ref = f"{CollectionNames.USERS.value}/{OWNER.id}"
-        # The synthesized parent folder needs one too, or the tree it hangs in
+        [app_users] = linked.await_args.args
+        assert [(u.source_user_id, u.email) for u in app_users] == [(OWNER.id, OWNER.email)]
+
+        inherits = {
+            edge["_from"]: edge["_to"]
+            for edge in graph_store.edges.get(CollectionNames.INHERIT_PERMISSIONS.value, [])
+        }
+        granted_to = {edge.get("_to") for edge in graph_store.edges.get(CollectionNames.PERMISSION.value, [])}
+        app_ref = f"{CollectionNames.APPS.value}/{CONNECTOR_ID}"
+        # The synthesized parent folder is part of the chain, or the tree it hangs in
         # is unreachable.
         for rel_path in ("nested/a.txt", "nested"):
             doc = _record_for(connector, graph_store, rel_path)
             assert doc is not None, f"{rel_path} was not indexed"
-            record_ref = f"{CollectionNames.RECORDS.value}/{doc['_key']}"
-            granted = [
-                edge
-                for edge in perm_edges
-                if edge.get("_to") == record_ref and edge.get("_from") == owner_ref
-            ]
-            assert granted, f"{rel_path} has no owner permission edge"
-            assert granted[0]["role"] == "OWNER"
+            node = f"{CollectionNames.RECORDS.value}/{doc['_key']}"
+            assert node not in granted_to, f"{rel_path} carries a grant of its own"
+            if rel_path == "nested/a.txt":
+                folder = _record_for(connector, graph_store, "nested")
+                assert folder is not None, "nested was not indexed"
+                assert inherits.get(node) == f"{CollectionNames.RECORDS.value}/{folder['_key']}", (
+                    f"{rel_path} does not inherit from its folder"
+                )
+            chain = [node]
+            while chain[-1] in inherits and len(chain) < 10:
+                chain.append(inherits[chain[-1]])
+            assert chain[-1] == app_ref, f"{rel_path} does not inherit up to the app: {chain}"
 
     async def test_owner_device_comes_from_the_app_document(
         self, connector: LocalFsConnector, graph_store

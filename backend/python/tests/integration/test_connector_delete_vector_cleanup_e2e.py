@@ -16,9 +16,10 @@ The invariant checked: every record the delete removed that had vectors gets a
 Needs Docker services. A backend whose env var is set but cannot be reached
 fails, naming it; one that is not configured skips:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait neo4j-graph-it arango-graph-it
-  cd backend/python && pytest tests/integration/test_connector_delete_vector_cleanup_e2e.py -m integration
+  cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \
+    pytest tests/integration/test_connector_delete_vector_cleanup_e2e.py -m integration
 
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """
@@ -38,7 +39,6 @@ import pytest
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
-    EventTypes,
     OriginTypes,
     ProgressStatus,
 )
@@ -53,17 +53,18 @@ from app.models.entities import FileRecord, MailRecord, RecordType
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support import it_backends
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+# These cover the hard delete; the trash test below turns the flag on itself.
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300), pytest.mark.usefixtures("hard_delete_by_default")]
 
-NEO4J_URI = os.environ.get("NEO4J_IT_URI", "bolt://localhost:17687")
 NEO4J_PASSWORD = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
-ARANGO_URL = os.environ.get("ARANGO_IT_URL", "http://localhost:18529")
 ARANGO_PASSWORD = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
 ARANGO_DB = "connector_delete_it"
 
@@ -75,10 +76,14 @@ class _Producer:
         self.events: list[dict] = []
 
     async def send_message(self, topic: str, message: dict, key: str | None = None) -> bool:
+        if topic == "record-title-events":
+            return True
         self.events.append(message)
         return True
 
     async def send_messages(self, topic: str, messages: list) -> list[bool]:
+        if topic == "record-title-events":
+            return [True] * len(messages)
         self.events.extend(m for _key, m in messages)
         return [True] * len(messages)
 
@@ -104,7 +109,8 @@ class _World:
 
 
 async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
-    monkeypatch.setenv("NEO4J_URI", NEO4J_URI)
+    neo4j_uri = it_backends.endpoint("NEO4J_IT_URI")
+    monkeypatch.setenv("NEO4J_URI", neo4j_uri)
     monkeypatch.setenv("NEO4J_USERNAME", "neo4j")
     monkeypatch.setenv("NEO4J_PASSWORD", NEO4J_PASSWORD)
     monkeypatch.setenv("NEO4J_DATABASE", "neo4j")
@@ -115,9 +121,10 @@ async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
 
 
 async def _connect_arango() -> IGraphDBProvider:
+    arango_url = it_backends.endpoint("ARANGO_IT_URL")
     config_service = MagicMock()
     config_service.get_config = AsyncMock(
-        return_value={"url": ARANGO_URL, "username": "root", "password": ARANGO_PASSWORD, "db": ARANGO_DB}
+        return_value={"url": arango_url, "username": "root", "password": ARANGO_PASSWORD, "db": ARANGO_DB}
     )
     provider = ArangoHTTPProvider(logger, config_service)
     if not await asyncio.wait_for(provider.connect(), timeout=60):
@@ -137,7 +144,7 @@ async def _remove(graph: IGraphDBProvider, w: _World) -> None:
             f"FOR d IN {collection} FILTER d._key IN @ids REMOVE d IN {collection}", {"ids": ids}
         )
     for edges in (CollectionNames.PERMISSION.value, CollectionNames.IS_OF_TYPE.value,
-                  CollectionNames.RECORD_RELATIONS.value):
+                  CollectionNames.NODE_RELATIONS.value):
         await graph.http_client.execute_aql(
             f"FOR e IN {edges} FILTER PARSE_IDENTIFIER(e._from).key IN @ids "
             f"OR PARSE_IDENTIFIER(e._to).key IN @ids REMOVE e IN {edges}",
@@ -151,16 +158,13 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         try:
             graph = await (_connect_neo4j(monkeypatch) if request.param == "neo4j" else _connect_arango())
         except Exception as exc:
-            env = "NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL"
-            if os.environ.get(env):
-                pytest.fail(f"{request.param} is configured ({env}) but not reachable: {exc!r}")
-            pytest.skip(f"{request.param} not configured ({env} unset) and not reachable locally: {exc!r}")
+            it_backends.unavailable("NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL", exc)
         disconnect = getattr(graph, "disconnect", None)
         if disconnect is not None:
             cleanup.push_async_callback(disconnect)
         suffix = uuid.uuid4().hex[:10]
         producer = _Producer()
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.messaging_producer = producer
         w = _World(
             graph=graph, processor=processor, producer=producer, org_id=f"org-del-{suffix}",
@@ -229,7 +233,7 @@ async def _seed(w: _World) -> None:
           "createdAtTimestamp": now, "updatedAtTimestamp": now}
          for mail, attachment in (("email", "attachment"), ("email", "attachment_2"),
                                   ("gmail_email", "gmail_attachment"))],
-        collection=CollectionNames.RECORD_RELATIONS.value,
+        collection=CollectionNames.NODE_RELATIONS.value,
     )
 
 
@@ -356,7 +360,7 @@ async def _seed_personal_mailbox(w: _World) -> str:
         [{"from_id": w.ids["personal_email"], "from_collection": records, "to_id": w.ids["personal_attachment"],
           "to_collection": records, "relationshipType": "ATTACHMENT",
           "createdAtTimestamp": now, "updatedAtTimestamp": now}],
-        collection=CollectionNames.RECORD_RELATIONS.value,
+        collection=CollectionNames.NODE_RELATIONS.value,
     )
     return app_id
 
@@ -392,8 +396,4 @@ async def test_an_outlook_personal_delete_by_external_id_with_the_trash_on_trash
     docs = [await world.graph.get_document(world.ids[n], records) for n in ("personal_email", "personal_attachment")]
     assert {(d["deleteSource"], d.get("deletedByUserId")) for d in docs} == {("CONNECTOR", None)}
     assert len({d["deleteBatchId"] for d in docs}) == 1
-    (event,) = world.producer.events
-    assert event["eventType"] == EventTypes.SOFT_DELETE_RECORDS.value
-    assert set(event["payload"]["virtualRecordIds"]) == {
-        world.vrid("personal_email"), world.vrid("personal_attachment"),
-    }
+    assert world.producer.events == [], "the trash keeps the vectors until the purge"

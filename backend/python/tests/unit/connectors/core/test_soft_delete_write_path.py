@@ -1,17 +1,17 @@
 """The record delete paths with ENABLE_SOFT_DELETE off and on.
 
-Off, every path is today's hard delete, unchanged. On, the same paths mark the
-records (one batch id per action) and publish ``softDeleteRecords`` for their
-vectors, never ``deleteRecord``, which is what removes blob and Mongo content.
+Off, every path is the hard delete, unchanged. On, the same paths mark the
+records (one batch id per action) and publish nothing for indexing: the
+vectors, blob and Mongo content stay until the purge.
 """
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
 from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
@@ -21,9 +21,7 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
-from app.connectors.services.vector_cleanup_events import (
-    MAX_VIRTUAL_RECORD_IDS_PER_EVENT,
-)
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.models.entities import FileRecord, Record, RecordType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
@@ -74,6 +72,79 @@ def flag(on: bool) -> AbstractContextManager[AsyncMock]:
     return patch(f"{MODULE}.is_soft_delete_enabled", AsyncMock(return_value=on))
 
 
+class _AutoCommitGraph:
+    """One record under a parent, on a graph where each statement lands as it runs
+    (Neo4j's default) and the connection drops after the first write."""
+
+    def __init__(self) -> None:
+        self.logger = MagicMock()
+        self.record: dict | None = {"_key": "r1", "connectorId": "c1", "virtualRecordId": "v1"}
+        self.parent_edge = True
+        self.writes = 0
+
+    def opens_explicit_transaction(self, explicit: bool | None) -> bool:
+        return False
+
+    async def begin_transaction(self, read: list | None = None, write: list | None = None,
+                                explicit: bool | None = None) -> str:
+        self.explicit = explicit
+        return "txn"
+
+    async def commit_transaction(self, txn: str) -> None:
+        pass
+
+    async def rollback_transaction(self, txn: str) -> None:
+        pass  # Nothing to undo: every statement already committed.
+
+    def is_write_conflict(self, error: BaseException) -> bool:
+        return False
+
+    def is_transient_error(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        return False
+
+    async def get_document(self, key: str, collection: str, *, transaction: str | None = None,
+                           raise_on_error: bool = False) -> dict | None:
+        return dict(self.record) if self.record else None
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list, return_fields: list | None = None,
+                                    transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
+        return [{"_key": v, **self.record} for v in values] if self.record else []
+
+    async def batch_update_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
+        return True  # the scope-generation bump of the connector the delete touched
+
+    def _statement(self) -> None:
+        self.writes += 1
+        if self.writes > 1:
+            raise RuntimeError("connection reset after the first statement")
+
+    async def delete_parent_child_edge_to_record(self, record_id: str, transaction: str | None = None) -> bool:
+        self._statement()
+        self.parent_edge = False
+        return True
+
+    async def delete_nodes(self, keys: list[str], collection: str, transaction: str | None = None) -> bool:
+        self._statement()
+        self.record, self.parent_edge = None, False  # DETACH DELETE
+        return True
+
+    async def delete_nodes_and_edges(self, keys: list[str], collection: str, graph_name: str = "knowledgeGraph",
+                                     transaction: str | None = None) -> None:
+        self._statement()
+        self.record, self.parent_edge = None, False
+
+    async def delete_blocks_for_records(self, record_ids: list[str], transaction: str | None = None) -> int:
+        self._statement()
+        return 0
+
+    async def delete_single_record(self, record_id: str, transaction: str | None = None) -> dict:
+        # DETACH DELETE: the record and every edge on it, including the parent
+        # edge, go in the same statement.
+        self._statement()
+        self.record, self.parent_edge = None, False
+        return {"success": True, "eventData": None}
+
+
 def _stored(record_id: str = "r1", **overrides) -> Record:
     fields = {
         "id": record_id, "org_id": "org-1", "record_name": "a.pdf", "record_type": RecordType.FILE,
@@ -95,12 +166,40 @@ class TestFlagOff:
         store = _with_store(proc, AsyncMock())
         # The stored document, as GraphTransactionStore.get_record_by_key returns it.
         store.get_record_by_key = AsyncMock(return_value={"_key": "r1", "connectorId": "c1", "virtualRecordId": "v1"})
-        with flag(False):
+        store.delete_single_record = AsyncMock(return_value={"success": True, "eventData": None})
+        orphans = [{"record_id": "child"}]
+        with flag(False), patch.object(proc, "_collect_orphans", AsyncMock(return_value=orphans)),                 patch.object(proc, "_reparent_orphans", AsyncMock()) as reparented:
             await proc.on_record_deleted("r1")
-        store.delete_parent_child_edge_to_record.assert_awaited_once_with("r1")
-        store.delete_record_by_key.assert_awaited_once_with("r1")
+        store.delete_single_record.assert_awaited_once_with("r1")
+        reparented.assert_awaited_once_with(store, orphans)
+        # The delete takes the parent edge with it; a separate edge delete is a
+        # statement that can commit on its own and leave the record live.
+        store.delete_parent_child_edge_to_record.assert_not_called()
+        store.delete_record_by_key.assert_not_called()
+        store.get_record_by_key.assert_awaited_once_with("r1", raise_on_error=True)
         store.soft_delete_records.assert_not_called()
         assert EventTypes.SOFT_DELETE_RECORDS.value not in _event_types(proc)
+
+    async def test_a_failed_record_read_deletes_nothing(self) -> None:
+        """The store answers None to a failed read as well as to a missing record; read
+        as "nothing stored", the record was deleted with no cleanup event for its vectors."""
+        proc = _processor()
+        store = _with_store(proc, AsyncMock())
+        store.get_record_by_key = AsyncMock(side_effect=RuntimeError("LockAcquisitionTimeout"))
+        with flag(False), pytest.raises(RuntimeError, match="LockAcquisitionTimeout"):
+            await proc.on_record_deleted("r1")
+        store.get_record_by_key.assert_awaited_once_with("r1", raise_on_error=True)
+        store.delete_record_by_key.assert_not_called()
+
+    async def test_a_failure_after_the_first_statement_leaves_no_live_record(self) -> None:
+        proc = _processor()
+        graph = _AutoCommitGraph()
+        proc.data_store_provider = GraphDataStore(proc.logger, graph)
+        with flag(False), contextlib.suppress(RuntimeError):
+            await proc.on_record_deleted("r1")
+        assert graph.explicit is True, "without an explicit transaction Neo4j commits each statement on its own"
+        assert graph.record is None, "the record stayed live, and searchable, after its parent edge was gone"
+        assert graph.parent_edge is False
 
     async def test_a_cascade_removes_the_subtree(self) -> None:
         proc = _processor()
@@ -155,10 +254,7 @@ class TestFlagOn:
         assert kwargs["batch_id"]
         store.delete_record_by_key.assert_not_called()
         store.delete_parent_child_edge_to_record.assert_not_called()
-        assert _event_types(proc) == [EventTypes.SOFT_DELETE_RECORDS.value]
-        payload = proc.messaging_producer.send_message.await_args.args[1]["payload"]
-        assert payload["virtualRecordIds"] == ["v1"]
-        assert payload["batchId"] == kwargs["batch_id"]
+        assert _event_types(proc) == []
 
     @pytest.mark.parametrize(("cascade", "follow"), [
         (True, ("PARENT_CHILD", "ATTACHMENT")),
@@ -179,10 +275,7 @@ class TestFlagOn:
         store.delete_records_recursive.assert_not_called()
         assert result["softDeleted"] is True
         assert [r["record_id"] for r in result["deleted_records"]] == ["f1", "a", "b"]
-        (event,) = [c.args[1] for c in proc.messaging_producer.send_message.await_args_list]
-        assert event["eventType"] == EventTypes.SOFT_DELETE_RECORDS.value
-        assert event["payload"]["virtualRecordIds"] == ["va", "vb"]
-        assert event["payload"]["deleteSource"] == "USER"
+        proc.messaging_producer.send_message.assert_not_called()
 
     async def test_each_action_gets_its_own_batch(self) -> None:
         proc = _processor()
@@ -194,49 +287,15 @@ class TestFlagOn:
         batches = {c.kwargs["batch_id"] for c in store.soft_delete_records.await_args_list}
         assert len(batches) == 2
 
-    async def test_many_vectors_are_sent_in_chunks(self) -> None:
+    async def test_the_trash_keeps_the_vectors(self) -> None:
+        """Search drops trashed records through the access check; the purge removes the vectors."""
         proc = _processor()
         store = _with_store(proc, AsyncMock())
-        count = MAX_VIRTUAL_RECORD_IDS_PER_EVENT + 1
-        store.soft_delete_records = AsyncMock(return_value=_soft_result([(f"r{i}", f"v{i}") for i in range(count)]))
+        store.soft_delete_records = AsyncMock(return_value=_soft_result([("r1", "v1")]))
         with flag(True):
-            await proc.on_records_deleted_cascade(["root"], "c1")
-        sizes = [len(c.args[1]["payload"]["virtualRecordIds"]) for c in proc.messaging_producer.send_message.await_args_list]
-        assert sizes == [MAX_VIRTUAL_RECORD_IDS_PER_EVENT, 1]
-
-    async def test_an_unpublished_cleanup_is_reported_not_raised(self) -> None:
-        proc = _processor()
-        store = _with_store(proc, AsyncMock())
-        store.soft_delete_records = AsyncMock(return_value=_soft_result([("r1", "v1")]))
-        proc.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("broker down"))
-        with flag(True), patch(f"{MODULE}.retry_async", AsyncMock(side_effect=RuntimeError("broker down"))):
             result = await proc.on_records_deleted_cascade(["r1"], "c1")
-        assert result["vectorCleanupPending"] is True
-        assert result["vectorCleanupFailedVirtualRecordIds"] == ["v1"]
-
-    async def test_a_cleanup_the_broker_refuses_is_reported_as_unpublished(self) -> None:
-        """send_message answers False without raising when the broker refuses the event."""
-        proc = _processor()
-        store = _with_store(proc, AsyncMock())
-        store.soft_delete_records = AsyncMock(return_value=_soft_result([("r1", "v1")]))
-        proc.messaging_producer.send_message = AsyncMock(return_value=False)
-
-        async def once(fn, **_kwargs) -> object:
-            return await fn()
-
-        with flag(True), patch(f"{MODULE}.retry_async", once):
-            result = await proc.on_records_deleted_cascade(["r1"], "c1")
-        assert result["vectorCleanupPending"] is True
-        assert result["vectorCleanupFailedVirtualRecordIds"] == ["v1"]
-
-    async def test_an_unpublished_cleanup_names_the_records_like_the_hard_path(self) -> None:
-        """KB folder delete reads vectorCleanupFailedRecordIds; the soft path must set it too."""
-        proc = _processor()
-        store = _with_store(proc, AsyncMock())
-        store.soft_delete_records = AsyncMock(return_value=_soft_result([("r1", "v1"), ("r2", "v2"), ("r3", None)]))
-        with flag(True), patch.object(proc, "_publish_soft_delete_events", AsyncMock(return_value=["v2"])):
-            result = await proc.on_records_deleted_cascade(["r1"], "c1")
-        assert result["vectorCleanupFailedRecordIds"] == ["r2"]
+        assert result["success"] is True and "vectorCleanupPending" not in result
+        proc.messaging_producer.send_message.assert_not_called()
 
     async def test_a_failed_mark_raises(self) -> None:
         """Nothing was marked, so nothing may be reported as deleted."""
@@ -262,56 +321,68 @@ class TestFlagOn:
 # ---------------------------------------------------------------------------
 
 
-def _request_result(marked: list[tuple[str, str | None]], *, success: bool = True) -> dict:
-    """``delete_record``'s soft result, as both providers shape it."""
-    if not success:
-        return {"success": False, "code": 403, "reason": "Only mailbox owner can delete emails"}
-    return {
-        "success": True, "record_id": marked[0][0], "connectorId": "c1", "orgId": "org-1", "softDeleted": True,
-        "batchId": "b-ext", "softDeletedRecords": [{"record_id": r, "virtual_record_id": v} for r, v in marked],
-        "virtualRecordIds": [v for _, v in marked if v], "eventData": None,
-    }
-
-
 class TestDeleteByExternalId:
-    async def test_flag_off_hard_deletes_as_before(self) -> None:
+    """The record is looked up and handed to the cascade: its ATTACHMENT
+    descendants go with it, its PARENT_CHILD children stay."""
+
+    async def test_flag_off_hard_deletes_the_record_and_its_attachments(self) -> None:
         proc = _processor()
         store = _with_store(proc, AsyncMock())
-        with flag(False):
+        store.get_record_by_external_id = AsyncMock(return_value=_stored("m1"))
+        store.delete_records_recursive = AsyncMock(return_value={"success": True, "successfully_deleted": 1})
+        with flag(False), patch.object(proc, "_records_above_survivors", AsyncMock(return_value=({}, {}))),                 patch.object(proc, "_reparent_orphans", AsyncMock()):
             await proc.delete_record_by_external_id("c1", "msg-1", "u1")
-        store.delete_record_by_external_id.assert_awaited_once_with("c1", "msg-1", "u1")
+
+        store.get_record_by_external_id.assert_awaited_once_with("c1", "msg-1")
+        store.delete_records_recursive.assert_awaited_once_with(
+            ["m1"], "c1", cascade_children=False, within_folder_id=None, include_trashed_roots=True,
+        )
+        store.soft_delete_records.assert_not_called()
         proc.messaging_producer.send_message.assert_not_called()
 
     async def test_flag_on_trashes_what_the_hard_delete_removes_as_a_connector_delete(self) -> None:
         proc = _processor()
         store = _with_store(proc, AsyncMock())
-        store.delete_record_by_external_id = AsyncMock(
-            return_value=_request_result([("m1", "vm"), ("a1", "va")])
-        )
+        store.get_record_by_external_id = AsyncMock(return_value=_stored("m1"))
+        store.soft_delete_records = AsyncMock(return_value=_soft_result([("m1", "vm"), ("a1", "va")]))
         with flag(True), patch(f"{MODULE}.record_soft_deleted") as counted:
             await proc.delete_record_by_external_id("c1", "msg-1", "u1")
 
-        store.delete_record_by_external_id.assert_awaited_once_with("c1", "msg-1", "u1", soft_delete=True)
+        call = store.soft_delete_records.await_args
+        assert call.args == (["m1"], "c1")
+        assert call.kwargs["delete_source"] == DeleteSource.CONNECTOR.value
+        assert call.kwargs["follow"] == ("ATTACHMENT",)
+        assert call.kwargs["include_trashed_roots"] is True
+        assert call.kwargs["deleted_by_user_id"] is None
+        store.delete_records_recursive.assert_not_called()
         counted.assert_called_once_with("CONNECTOR", 2)
-        assert _event_types(proc) == [EventTypes.SOFT_DELETE_RECORDS.value]
-        payload = proc.messaging_producer.send_message.await_args.args[1]["payload"]
-        assert payload["virtualRecordIds"] == ["vm", "va"]
-        assert (payload["batchId"], payload["deleteSource"]) == ("b-ext", "CONNECTOR")
+        assert _event_types(proc) == []
 
-    async def test_flag_on_a_message_not_stored_or_already_trashed_is_left_alone(self) -> None:
+    async def test_flag_on_a_message_not_stored_is_left_alone(self) -> None:
         proc = _processor()
-        _with_store(proc, AsyncMock()).delete_record_by_external_id = AsyncMock(return_value=None)
+        store = _with_store(proc, AsyncMock())
+        store.get_record_by_external_id = AsyncMock(return_value=None)
         with flag(True):
             await proc.delete_record_by_external_id("c1", "msg-1", "u1")
+        store.soft_delete_records.assert_not_called()
         proc.messaging_producer.send_message.assert_not_called()
 
-    async def test_flag_on_a_refused_delete_raises_on_either_backend(self) -> None:
-        """Arango raises inside the store; Neo4j reports the refusal. The sync sees a failure either way."""
+    async def test_flag_on_a_message_already_in_the_trash_publishes_nothing(self) -> None:
         proc = _processor()
-        _with_store(proc, AsyncMock()).delete_record_by_external_id = AsyncMock(
-            return_value=_request_result([], success=False)
-        )
-        with flag(True), pytest.raises(RuntimeError, match="mailbox owner"):
+        store = _with_store(proc, AsyncMock())
+        store.get_record_by_external_id = AsyncMock(return_value=_stored("m1"))
+        store.soft_delete_records = AsyncMock(return_value=_soft_result([]))
+        with flag(True):
+            await proc.delete_record_by_external_id("c1", "msg-1", "u1")
+        store.soft_delete_records.assert_awaited_once()
+        proc.messaging_producer.send_message.assert_not_called()
+
+    async def test_flag_on_a_failed_mark_raises(self) -> None:
+        proc = _processor()
+        store = _with_store(proc, AsyncMock())
+        store.get_record_by_external_id = AsyncMock(return_value=_stored("m1"))
+        store.soft_delete_records = AsyncMock(side_effect=RuntimeError("graph busy"))
+        with flag(True), pytest.raises(RuntimeError, match="graph busy"):
             await proc.delete_record_by_external_id("c1", "msg-1", "u1")
         proc.messaging_producer.send_message.assert_not_called()
 

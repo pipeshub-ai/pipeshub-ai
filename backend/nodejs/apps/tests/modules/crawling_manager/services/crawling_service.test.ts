@@ -3,7 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { CrawlingSchedulerService } from '../../../../src/modules/crawling_manager/services/crawling_service'
 import { CrawlingScheduleType } from '../../../../src/modules/crawling_manager/schema/enums'
-import { BadRequestError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, ConflictError, NotFoundError } from '../../../../src/libs/errors/http.errors'
 
 describe('CrawlingSchedulerService', () => {
   let mockRedisConfig: any
@@ -257,21 +257,18 @@ describe('CrawlingSchedulerService', () => {
   // scheduleJob
   // -------------------------------------------------------------------------
   describe('scheduleJob', () => {
-    it('should throw BadRequestError when schedule is disabled', async () => {
+    it('removes the schedule and returns null when it is sent disabled', async () => {
       if (!service) return
-      // Stub removeJobInternal to avoid queue operations
-      sinon.stub(service as any, 'removeJobInternal').resolves()
+      const removed = sinon.stub(service as any, 'removeJobInternal').resolves()
 
-      try {
-        await service.scheduleJob('google', 'conn-1', {
-          scheduleType: CrawlingScheduleType.DAILY,
-          isEnabled: false,
-          scheduleConfig: { hour: 2, minute: 0 },
-        } as any, 'org-1', 'user-1')
-        expect.fail('Should have thrown')
-      } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
-      }
+      const job = await service.scheduleJob('google', 'conn-1', {
+        scheduleType: CrawlingScheduleType.DAILY,
+        isEnabled: false,
+        scheduleConfig: { hour: 2, minute: 0 },
+      } as any, 'org-1', 'user-1')
+
+      expect(job).to.equal(null)
+      expect(removed.calledOnceWith('google', 'conn-1', 'org-1')).to.equal(true)
     })
 
     it('should throw BadRequestError when ONCE schedule time is in the past', async () => {
@@ -297,13 +294,13 @@ describe('CrawlingSchedulerService', () => {
   // resumeJob
   // -------------------------------------------------------------------------
   describe('resumeJob', () => {
-    it('should throw BadRequestError when no paused job found', async () => {
+    it('should throw ConflictError when no paused job found', async () => {
       if (!service) return
       try {
         await service.resumeJob('google', 'conn-1', 'org-1')
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
       }
     })
   })
@@ -334,7 +331,7 @@ describe('CrawlingSchedulerService', () => {
         minute: 0,
       } as any, 'org-1', 'user-1')
 
-      expect(job.id).to.equal('job-abc')
+      expect(job?.id).to.equal('job-abc')
       expect(queueStub.add.calledOnce).to.be.true
       const addArgs = queueStub.add.firstCall.args
       expect(addArgs[1].connector).to.equal('google')
@@ -354,7 +351,7 @@ describe('CrawlingSchedulerService', () => {
         scheduleConfig: { scheduledTime: futureTime },
       } as any, 'org-1', 'user-1')
 
-      expect(job.id).to.equal('job-abc')
+      expect(job?.id).to.equal('job-abc')
       const opts = queueStub.add.firstCall.args[2]
       expect(opts.delay).to.be.greaterThan(0)
       expect(opts.jobId).to.include('crawl-slack')
@@ -615,7 +612,7 @@ describe('CrawlingSchedulerService', () => {
   // pauseJob
   // -------------------------------------------------------------------------
   describe('pauseJob', () => {
-    it('should throw BadRequestError when no active job found', async () => {
+    it('should throw NotFoundError when no active job found', async () => {
       if (!service) return
       sinon.stub(service, 'getJobStatus').resolves(null)
 
@@ -623,11 +620,11 @@ describe('CrawlingSchedulerService', () => {
         await service.pauseJob('google', 'conn-1', 'org-1')
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(NotFoundError)
       }
     })
 
-    it('should throw BadRequestError when job is already paused', async () => {
+    it('should throw ConflictError when job is already paused', async () => {
       if (!service) return
       sinon.stub(service, 'getJobStatus').resolves({ state: 'paused' } as any)
 
@@ -635,7 +632,7 @@ describe('CrawlingSchedulerService', () => {
         await service.pauseJob('google', 'conn-1', 'org-1')
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
       }
     })
 
@@ -1516,7 +1513,7 @@ describe('CrawlingSchedulerService - additional coverage', () => {
 
       const result = await service.getAllJobs('org-1')
       expect(result.length).to.equal(1)
-      expect(result[0].state).to.equal('paused')
+      expect(result[0]!.state).to.equal('paused')
 
       ;(service as any).pausedJobs.delete('crawl-google-conn-1-org-1')
     })

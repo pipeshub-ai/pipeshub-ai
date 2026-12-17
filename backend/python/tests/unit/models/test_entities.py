@@ -11,14 +11,12 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors, MimeTypes, OriginTypes, ProgressStatus, RecordRelations
 from app.schema.node_schema_registry import get_node_schema
-from app.models.blocks import Block, BlockGroup, BlocksContainer, BlockType, GroupType, BlockGroupChildren, IndexRange
 from app.models.entities import (
     CodeFileRecord,
     DealRecord,
     FileRecord,
     LinkPublicStatus,
     LinkRecord,
-    LlmTextContent,
     MailRecord,
     MessageRecord,
     ProductRecord,
@@ -121,6 +119,21 @@ class TestTimestampDefaults:
             if k != "_key"
         }
         doc["lastRepublishedAt"] = 456
+        doc["republishCount"] = 2
+        jsonschema.validate(instance=doc, schema=schema)
+
+    def test_a_rate_limit_wait_is_declared_in_the_record_schema(self) -> None:
+        schema = get_node_schema(CollectionNames.RECORDS.value)
+        doc = {
+            k: v
+            for k, v in Record(**_record_kwargs(queued_at=123)).to_arango_base_record().items()
+            if k != "_key"
+        }
+        doc["retryNotBefore"] = 1_800_000_000_000
+        doc["rateLimitedSince"] = 1_799_990_000_000
+        jsonschema.validate(instance=doc, schema=schema)
+        doc["retryNotBefore"] = None
+        doc["rateLimitedSince"] = None
         jsonschema.validate(instance=doc, schema=schema)
 
 
@@ -307,6 +320,36 @@ class TestRecord:
         }
         rec = Record.from_arango_base_record(arango_doc)
         assert rec.parsing_status == ProgressStatus.NOT_STARTED.value
+
+    def test_uploaded_by_survives_a_graph_round_trip(self) -> None:
+        rec = Record(
+            org_id="org-1",
+            record_name="Upload",
+            record_type=RecordType.FILE,
+            external_record_id="ext-1",
+            version=1,
+            origin=OriginTypes.UPLOAD,
+            connector_name=Connectors.KNOWLEDGE_BASE,
+            connector_id="kb-1",
+            uploaded_by="user-7",
+        )
+        assert Record.from_arango_base_record(rec.to_arango_base_record()).uploaded_by == "user-7"
+
+    def test_uploaded_by_survives_a_file_record_graph_round_trip(self) -> None:
+        rec = FileRecord(
+            org_id="org-1",
+            record_name="Upload.pdf",
+            record_type=RecordType.FILE,
+            external_record_id="ext-1",
+            version=1,
+            origin=OriginTypes.UPLOAD,
+            connector_name=Connectors.KNOWLEDGE_BASE,
+            connector_id="kb-1",
+            is_file=True,
+            uploaded_by="user-7",
+        )
+        restored = FileRecord.from_arango_record(rec.to_arango_record(), rec.to_arango_base_record())
+        assert restored.uploaded_by == "user-7"
 
     def test_from_arango_base_record_unknown_connector(self):
         """Unknown connector name should fall back to KNOWLEDGE_BASE."""
@@ -574,6 +617,24 @@ class TestTicketRecord:
         ctx = rec.to_llm_context()
         assert "* Labels: bug, backend" in ctx
 
+    def test_to_llm_context_includes_milestone(self) -> None:
+        """The milestone is often the release an issue is aimed at; without it
+        an agent asked "which release?" guessed from comments."""
+        rec = TicketRecord(**_record_kwargs(
+            record_type=RecordType.TICKET,
+            connector_name=Connectors.GITHUB,
+            milestone="Airflow 3.5.0",
+        ))
+        assert "* Milestone: Airflow 3.5.0" in rec.to_llm_context()
+
+    def test_to_llm_context_without_milestone_has_no_line(self) -> None:
+        rec = TicketRecord(**_record_kwargs(
+            record_type=RecordType.TICKET,
+            connector_name=Connectors.GITHUB,
+            labels=["bug"],
+        ))
+        assert "Milestone" not in rec.to_llm_context()
+
     @pytest.mark.asyncio
     async def test_to_llm_context_with_live_fields_delegates_to_enrichment(self):
         rec = TicketRecord(**_record_kwargs(
@@ -589,6 +650,40 @@ class TestTicketRecord:
 
         assert ctx == "merged context"
         mock_enrich.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_to_llm_context_with_live_fields_passes_the_access_callback(self) -> None:
+        rec = TicketRecord(**_record_kwargs(
+            record_type=RecordType.TICKET,
+            connector_name=Connectors.JIRA,
+        ))
+        check = AsyncMock()
+        config_service = AsyncMock()
+
+        with patch(
+            "app.connectors.sources.atlassian.jira.enrichment.service.enrich_ticket_llm_context",
+            new=AsyncMock(return_value="x"),
+        ) as mock_enrich:
+            await rec.to_llm_context_with_live_fields(config_service=config_service, readable_issue_ids=check)
+
+        assert mock_enrich.await_args.args[2:] == (config_service, check, None)
+
+    @pytest.mark.asyncio
+    async def test_to_llm_context_with_live_fields_passes_the_address_policy_callback(self) -> None:
+        rec = TicketRecord(**_record_kwargs(
+            record_type=RecordType.TICKET,
+            connector_name=Connectors.JIRA,
+        ))
+        public_only_for = AsyncMock()
+        config_service = AsyncMock()
+
+        with patch(
+            "app.connectors.sources.atlassian.jira.enrichment.service.enrich_ticket_llm_context",
+            new=AsyncMock(return_value="x"),
+        ) as mock_enrich:
+            await rec.to_llm_context_with_live_fields(config_service=config_service, public_only_for=public_only_for)
+
+        assert mock_enrich.await_args.args[4] is public_only_for
 
     @pytest.mark.asyncio
     async def test_to_llm_context_with_live_fields_falls_back_on_error(self):
@@ -788,8 +883,7 @@ class TestLinkRecord:
             linked_record_id="rec-linked-1",
         ))
         ctx = rec.to_llm_context()
-        assert "URL" in ctx
-        assert "https://example.com" in ctx
+        assert "* URL: https://example.com" in ctx.splitlines()
         assert "Title" in ctx
         assert "Example Link" in ctx
         assert "Public Access" in ctx
@@ -1071,6 +1165,18 @@ class TestWebpageRecord:
         )
         assert rec.connector_name == Connectors.KNOWLEDGE_BASE
 
+    def test_from_arango_record_reads_the_stored_access_rule(self) -> None:
+        """A page read back as OPEN when it is stored RESTRICTED is never re-checked when its restriction is lifted."""
+        from app.config.constants.arangodb import AccessRule
+        from app.models.entities import WebpageRecord
+        rec = WebpageRecord.from_arango_record({}, self._record_doc(accessRule="RESTRICTED"))
+        assert rec.access_rule == AccessRule.RESTRICTED
+
+    def test_from_arango_record_without_an_access_rule_is_open(self) -> None:
+        from app.config.constants.arangodb import AccessRule
+        from app.models.entities import WebpageRecord
+        assert WebpageRecord.from_arango_record({}, self._record_doc()).access_rule == AccessRule.OPEN
+
 
 # ============================================================================
 # LinkRecord.from_arango_record tests (lines 703-709)
@@ -1129,6 +1235,15 @@ class TestLinkRecordFromArango:
         del link_doc["isPublic"]
         rec = LinkRecord.from_arango_record(link_doc, self._record_doc())
         assert rec.is_public == LinkPublicStatus.UNKNOWN
+
+    def test_from_arango_record_keeps_its_record_group(self) -> None:
+        # The storage path and access checks read the group; a link read back
+        # without it was filed and checked as if it belonged to no group.
+        rec = LinkRecord.from_arango_record(
+            self._link_doc(), self._record_doc(recordGroupId="rg-team", rootRecordGroupId="rg-root"),
+        )
+        assert rec.record_group_id == "rg-team"
+        assert rec.root_record_group_id == "rg-root"
 
 
 # ============================================================================
@@ -1297,12 +1412,33 @@ class TestTicketRecordFromArango:
         assert rec.reporter_email == "jane@test.com"
         assert rec.labels == ["critical"]
 
+    def test_milestone_survives_the_round_trip(self) -> None:
+        rec = TicketRecord.from_arango_record(
+            self._ticket_doc(milestone="Airflow 3.5.0"), self._record_doc()
+        )
+        assert rec.milestone == "Airflow 3.5.0"
+        back = TicketRecord.from_arango_record(rec.to_arango_record(), self._record_doc())
+        assert back.milestone == "Airflow 3.5.0"
+
     def test_from_arango_record_unknown_connector(self):
         rec = TicketRecord.from_arango_record(
             self._ticket_doc(),
             self._record_doc(connectorName="NONEXISTENT"),
         )
         assert rec.connector_name == Connectors.KNOWLEDGE_BASE
+
+    @pytest.mark.parametrize("hidden", [True, False])
+    def test_hidden_emails_survive_the_round_trip(self, hidden: bool) -> None:
+        """With the flag lost, the email fields (the source's user ids) would read as emails."""
+        rec = TicketRecord.from_arango_record(self._ticket_doc(), self._record_doc())
+        rec.is_email_hidden = hidden
+
+        back = TicketRecord.from_arango_record(rec.to_arango_record(), self._record_doc())
+
+        assert back.is_email_hidden is hidden
+
+    def test_a_ticket_doc_without_the_flag_reads_as_not_hidden(self) -> None:
+        assert TicketRecord.from_arango_record(self._ticket_doc(), self._record_doc()).is_email_hidden is False
 
 
 # ============================================================================
@@ -1355,6 +1491,13 @@ class TestProjectRecordFromArango:
             self._record_doc(connectorName="NONEXISTENT"),
         )
         assert rec.connector_name == Connectors.KNOWLEDGE_BASE
+
+    def test_from_arango_record_keeps_its_record_group(self) -> None:
+        rec = ProjectRecord.from_arango_record(
+            self._project_doc(), self._record_doc(recordGroupId="rg-team", rootRecordGroupId="rg-root"),
+        )
+        assert rec.record_group_id == "rg-team"
+        assert rec.root_record_group_id == "rg-root"
 
 
 # ============================================================================
@@ -1494,6 +1637,111 @@ class TestPullRequestRecord:
         assert rec.last_commit_sha == "abc123"
         assert isinstance(rec.created_at, int)
         assert isinstance(rec.updated_at, int)
+
+
+class TestPullRequestRecordToLlmContext:
+    """A PR's merge state, author and reviewers are stored on the record but
+    used to be left out of the model's context, so it guessed whether a PR
+    was merged. Tickets already show their status the same way."""
+
+    def _pr(self, **overrides):
+        from app.models.entities import PullRequestRecord
+        kwargs = {
+            "record_name": "Fix login redirect",
+            "record_type": RecordType.PULL_REQUEST,
+            "connector_name": Connectors.GITHUB,
+            "external_record_id": "123/pull/42",
+            **overrides,
+        }
+        return PullRequestRecord(**_record_kwargs(**kwargs))
+
+    @pytest.mark.parametrize("stored, shown", [
+        # The three values `_status_from_pr` in the GitHub connector writes.
+        ("DONE", "Merged"),
+        ("CANCELLED", "Closed without merging"),
+        ("OPEN", "Open"),
+    ])
+    def test_github_status_is_spelled_out(self, stored, shown):
+        ctx = self._pr(status=stored).to_llm_context()
+        assert "Pull Request Information:" in ctx
+        assert f"* Status: {shown}" in ctx
+
+    def test_milestone_is_shown(self) -> None:
+        ctx = self._pr(status="DONE", milestone="Airflow 3.5.0").to_llm_context()
+        assert "* Milestone: Airflow 3.5.0" in ctx
+
+    def test_milestone_survives_the_graph_document(self) -> None:
+        from app.models.entities import PullRequestRecord
+        rec = self._pr(status="OPEN", milestone="Airflow 3.5.0")
+        doc = rec.to_arango_record()
+        assert doc["milestone"] == "Airflow 3.5.0"
+        back = PullRequestRecord.from_arango_record(doc, rec.to_arango_base_record())
+        assert back.milestone == "Airflow 3.5.0"
+
+    def test_unknown_status_is_shown_as_stored(self):
+        """GitLab stores its own state words; they pass through unchanged."""
+        ctx = self._pr(status="opened").to_llm_context()
+        assert "* Status: opened" in ctx
+
+    def test_people_and_labels_are_shown(self):
+        ctx = self._pr(
+            status="DONE",
+            creator_name="octocat",
+            creator_email="octo@example.com",
+            merged_by="hubot",
+            assignee=["alice"],
+            review_name=["bob", "carol"],
+            labels=["bug", "backend"],
+        ).to_llm_context()
+        assert "* Author: octocat (octo@example.com)" in ctx
+        assert "* Merged By: hubot" in ctx
+        assert "* Assignees: alice" in ctx
+        assert "* Requested Reviewers: bob, carol" in ctx
+        assert "* Labels: bug, backend" in ctx
+
+    @pytest.mark.parametrize("connector", [Connectors.GITHUB, Connectors.GITHUB_TEAMS])
+    def test_github_reviewers_are_requested_reviewers(self, connector):
+        """GitHub's `requested_reviewers` only lists people yet to review."""
+        ctx = self._pr(connector_name=connector, review_name=["bob"]).to_llm_context()
+        assert "* Requested Reviewers: bob" in ctx
+
+    def test_gitlab_reviewers_are_plain_reviewers(self):
+        """GitLab's `reviewers` keeps people after they review, so calling
+        them "requested" would be wrong."""
+        ctx = self._pr(connector_name=Connectors.GITLAB, review_name=["bob"]).to_llm_context()
+        assert "* Reviewers: bob" in ctx
+        assert "Requested" not in ctx
+
+    def test_base_header_is_kept(self):
+        ctx = self._pr(status="OPEN").to_llm_context()
+        assert "Name: Fix login redirect" in ctx
+        assert "Type: PULL_REQUEST" in ctx
+        assert "External ID: 123/pull/42" in ctx
+
+    def test_no_section_when_nothing_is_stored(self):
+        """A placeholder PR (no fields yet) gets no empty section."""
+        ctx = self._pr().to_llm_context()
+        assert "Pull Request Information:" not in ctx
+
+    def test_from_arango_record_round_trips_into_context(self):
+        """The navigate/lookup header loads PRs through `from_arango_record`."""
+        from app.models.entities import PullRequestRecord
+        record_doc = {
+            "_key": "pr-1",
+            "orgId": "org-1",
+            "recordName": "Fix login redirect",
+            "recordType": "PULL_REQUEST",
+            "externalRecordId": "123/pull/42",
+            "version": 0,
+            "origin": "CONNECTOR",
+            "connectorName": "GITHUB",
+            "connectorId": "conn-1",
+        }
+        pr_doc = {"status": "CANCELLED", "creatorName": "octocat", "mergedBy": None}
+        ctx = PullRequestRecord.from_arango_record(pr_doc, record_doc).to_llm_context()
+        assert "* Status: Closed without merging" in ctx
+        assert "* Author: octocat" in ctx
+        assert "Merged By" not in ctx
 
 
 # ============================================================================
@@ -1694,6 +1942,31 @@ class TestAppUser:
         assert arango["fullName"] == "App User"
         assert arango["userId"] == "src-1"
 
+    def test_title_round_trips_through_graph_doc(self) -> None:
+        from app.models.entities import AppUser
+        au = AppUser(app_name=Connectors.GOOGLE_DRIVE, connector_id="c", source_user_id="s",
+                     email="u@test.com", full_name="U", title="Staff Engineer")
+        doc = au.to_arango_base_user()
+        assert doc["designation"] == "Staff Engineer"
+        assert AppUser.from_arango_user(doc).title == "Staff Engineer"
+
+    def test_missing_title_is_omitted_from_graph_doc(self) -> None:
+        from app.models.entities import AppUser
+        au = AppUser(app_name=Connectors.GOOGLE_DRIVE, connector_id="c", source_user_id="s",
+                     email="u@test.com", full_name="U")
+        assert "designation" not in au.to_arango_base_user()
+
+    def test_title_falls_back_to_legacy_field(self) -> None:
+        from app.models.entities import AppUser
+        doc = {"_key": "k", "email": "u@test.com", "fullName": "U", "userId": "s", "title": "Analyst"}
+        assert AppUser.from_arango_user(doc).title == "Analyst"
+
+    def test_source_role_is_not_stored_as_title(self) -> None:
+        from app.models.entities import AppUser
+        au = AppUser(app_name=Connectors.DROPBOX, connector_id="c", source_user_id="s",
+                     email="u@test.com", full_name="U", source_role="team_admin")
+        assert "designation" not in au.to_arango_base_user()
+
     def test_from_arango_user(self):
         from app.models.entities import AppUser
         data = {
@@ -1786,6 +2059,40 @@ class TestAppRole:
         assert ar.source_role_id == "role-1"
 
 
+class TestRecordHeaderWeekdays:
+    """Record headers carry each date's weekday, worked out in code.
+
+    Answers are asked for dates like "Mon, Jul 27, 3:45 PM PDT", but the
+    header gave only "2026-07-27 03:00:00 UTC", so the model guessed the
+    weekday. Monday 03:00 UTC is Sunday evening in California, so the weekday
+    is taken in the user's time zone when the run has one.
+    """
+
+    MON_0300_UTC = 1785121200000  # 2026-07-27 03:00:00 UTC, a Monday
+    TUE_1500_UTC = 1785250800000  # 2026-07-28 15:00:00 UTC
+
+    def _ctx(self) -> str:
+        return Record(**_record_kwargs(
+            source_created_at=self.MON_0300_UTC, source_updated_at=self.TUE_1500_UTC,
+        )).to_llm_context()
+
+    def test_header_dates_carry_their_weekday(self) -> None:
+        ctx = self._ctx()
+        assert "Created At: 2026-07-27 03:00:00 UTC (Mon, Jul 27, 2026, 3:00 AM UTC)" in ctx
+        assert "Last Updated At: 2026-07-28 15:00:00 UTC (Tue, Jul 28, 2026, 3:00 PM UTC)" in ctx
+
+    def test_weekday_is_taken_in_the_users_time_zone(self) -> None:
+        from app.utils.time_conversion import reset_llm_time_zone, set_llm_time_zone
+
+        token = set_llm_time_zone("America/Los_Angeles")
+        try:
+            ctx = self._ctx()
+        finally:
+            reset_llm_time_zone(token)
+        assert "Created At: 2026-07-27 03:00:00 UTC (Sun, Jul 26, 2026, 8:00 PM PDT)" in ctx
+        assert "Last Updated At: 2026-07-28 15:00:00 UTC (Tue, Jul 28, 2026, 8:00 AM PDT)" in ctx
+
+
 # ============================================================================
 # Record.to_llm_context edge cases (lines 232->235 branch, mime_type)
 # ============================================================================
@@ -1843,6 +2150,67 @@ class TestRecordToLlmContextEdgeCases:
 # ============================================================================
 # TicketRecord.to_llm_context with Enum values (lines 850-879)
 # ============================================================================
+
+
+class TestTicketRecordSourceStatus:
+    """Jira's own status name is shown beside the normalised one.
+
+    The value mapper stores Jira's "Backlog" and "To Do" both as NEW, and
+    "In Review" and "Testing" both as QA. With only the mapped value in its
+    context, the model answered "NEW" where Jira says "Backlog".
+    """
+
+    def _ticket(self, **overrides: object) -> TicketRecord:
+        from app.models.entities import Status
+        kwargs = {
+            "record_type": RecordType.TICKET,
+            "connector_name": Connectors.JIRA,
+            "status": Status.NEW,
+            **overrides,
+        }
+        return TicketRecord(**_record_kwargs(**kwargs))
+
+    def test_backlog_issue_shows_both_values(self) -> None:
+        ctx = self._ticket(source_status="Backlog").to_llm_context()
+        assert "* Status: NEW (Jira: Backlog)" in ctx
+
+    def test_in_review_issue_shows_both_values(self) -> None:
+        from app.models.entities import Status
+        ctx = self._ticket(status=Status.QA, source_status="In Review").to_llm_context()
+        assert "* Status: QA (Jira: In Review)" in ctx
+
+    def test_same_name_is_not_repeated(self) -> None:
+        from app.models.entities import Status
+        ctx = self._ticket(status=Status.IN_PROGRESS, source_status="In Progress").to_llm_context()
+        assert "* Status: IN_PROGRESS\n" in ctx + "\n"
+        assert "(Jira:" not in ctx
+
+    def test_unmapped_status_kept_as_is_is_not_repeated(self) -> None:
+        # map_status returns Jira's own name when it has no mapping for it.
+        ctx = self._ticket(status="Ready for Deploy", source_status="Ready for Deploy").to_llm_context()
+        assert "* Status: Ready for Deploy" in ctx
+        assert "(Jira:" not in ctx
+
+    def test_record_stored_before_the_field_shows_status_alone(self) -> None:
+        ctx = self._ticket().to_llm_context()
+        assert "* Status: NEW" in ctx
+        assert "(Jira:" not in ctx
+
+    def test_survives_the_graph_round_trip(self) -> None:
+        rec = self._ticket(id="t-1", org_id="org-1", source_status="Backlog")
+        ticket_doc = rec.to_arango_record()
+        assert ticket_doc["sourceStatus"] == "Backlog"
+        jsonschema.validate(instance=ticket_doc, schema=get_node_schema(CollectionNames.TICKETS.value))
+        record_doc = {
+            "_key": "t-1", "orgId": "org-1", "recordName": "[PROJ-1] Issue",
+            "recordType": "TICKET", "externalRecordId": "ext-123", "version": 1,
+            "origin": "CONNECTOR", "connectorName": Connectors.JIRA.value,
+            "webUrl": "https://example.atlassian.net/browse/PROJ-1", "connectorId": "conn-1",
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }
+        back = TicketRecord.from_arango_record(ticket_doc, record_doc)
+        assert back.source_status == "Backlog"
+        assert "* Status: NEW (Jira: Backlog)" in back.to_llm_context()
 
 
 class TestTicketRecordToLlmContextEnum:
@@ -2769,114 +3137,6 @@ class TestSQLTableRecordFromArango:
             self._record_doc(connectorName="POSTGRESQL"),
         )
         assert rec.connector_name == Connectors.POSTGRESQL
-# FileRecord.to_llm_full_context
-# ============================================================================
-
-
-def _make_file_record_with_blocks(blocks=None, block_groups=None, record_id="rec-1"):
-    container = BlocksContainer(
-        blocks=blocks or [],
-        block_groups=block_groups or [],
-    )
-    rec = FileRecord(**_record_kwargs(
-        id=record_id,
-        org_id="org-1",
-        is_file=True,
-        extension="txt",
-    ))
-    rec.block_containers = container
-    return rec
-
-
-class TestFileRecordToLlmFullContext:
-    def test_returns_list_of_llm_text_content(self):
-        rec = _make_file_record_with_blocks()
-        with patch("app.utils.chat_helpers.valid_group_labels", []):
-            items = rec.to_llm_full_context()
-        assert isinstance(items, list)
-        assert all(isinstance(i, LlmTextContent) for i in items)
-
-    def test_header_item_contains_record_id(self):
-        rec = _make_file_record_with_blocks(record_id="rec-42")
-        with patch("app.utils.chat_helpers.valid_group_labels", []):
-            items = rec.to_llm_full_context()
-        assert any("rec-42" in item.text for item in items)
-
-    def test_text_block_produces_content_item(self):
-        block = Block(type=BlockType.TEXT, data="Hello world", parent_index=None)
-        rec = _make_file_record_with_blocks(blocks=[block])
-        with patch("app.utils.chat_helpers.valid_group_labels", []):
-            items = rec.to_llm_full_context()
-        texts = [i.text for i in items]
-        assert any("Hello world" in t for t in texts)
-
-    def test_image_block_is_skipped(self):
-        image_block = Block(type=BlockType.IMAGE, data="img_data", parent_index=None)
-        text_block = Block(type=BlockType.TEXT, data="visible", parent_index=None)
-        rec = _make_file_record_with_blocks(blocks=[image_block, text_block])
-        with patch("app.utils.chat_helpers.valid_group_labels", []):
-            items = rec.to_llm_full_context()
-        texts = " ".join(i.text for i in items)
-        assert "img_data" not in texts
-        assert "visible" in texts
-
-    def test_table_block_with_children_none_produces_no_row_content(self):
-        """TABLE group with children=None → rows_to_be_included_list stays empty."""
-        row_block = Block(type=BlockType.TABLE_ROW, data={"row_natural_language_text": "row A"}, parent_index=0)
-        group = BlockGroup(
-            index=0,
-            type=GroupType.TABLE,
-            children=None,
-        )
-        rec = _make_file_record_with_blocks(blocks=[row_block], block_groups=[group])
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.TABLE.value]):
-            items = rec.to_llm_full_context()
-        texts = " ".join(i.text for i in items)
-        assert "row A" not in texts
-
-    def test_table_block_with_single_range_renders_rows(self):
-        """TABLE group with block_ranges=[0..0] → the row block text appears."""
-        row_block = Block(
-            type=BlockType.TABLE_ROW,
-            data={"row_natural_language_text": "row content"},
-            parent_index=0,
-        )
-        children = BlockGroupChildren(block_ranges=[IndexRange(start=0, end=0)])
-        group = BlockGroup(index=0, type=GroupType.TABLE, children=children)
-        rec = _make_file_record_with_blocks(blocks=[row_block], block_groups=[group])
-
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.TABLE.value]), \
-             patch("app.agents.actions.util.parse_file.LlmTextContent", LlmTextContent):
-            with patch("app.models.entities.compiled_template") as mock_tpl:
-                mock_tpl.return_value.render = MagicMock(return_value="TABLE_RENDERED")
-                items = rec.to_llm_full_context()
-
-        texts = " ".join(i.text for i in items)
-        assert "TABLE_RENDERED" in texts
-
-    def test_table_block_multi_range_expands_correctly(self):
-        """block_ranges=[0..1] expands to indices [0, 1]."""
-        row0 = Block(type=BlockType.TABLE_ROW, data={"row_natural_language_text": "r0"}, parent_index=0)
-        row1 = Block(type=BlockType.TABLE_ROW, data={"row_natural_language_text": "r1"}, parent_index=0)
-        children = BlockGroupChildren(block_ranges=[IndexRange(start=0, end=1)])
-        group = BlockGroup(index=0, type=GroupType.TABLE, children=children)
-        rec = _make_file_record_with_blocks(blocks=[row0, row1], block_groups=[group])
-
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.TABLE.value]):
-            with patch("app.models.entities.compiled_template") as mock_tpl:
-                captured = {}
-
-                def _render(**kwargs):
-                    captured.update(kwargs)
-                    return "RENDERED"
-
-                mock_tpl.return_value.render = MagicMock(side_effect=_render)
-                rec.to_llm_full_context()
-
-        blocks_passed = captured.get("blocks", [])
-        contents = [b["content"] for b in blocks_passed]
-        assert "r0" in contents
-        assert "r1" in contents
 
 
 class TestCodeFileRecordFromArango:
@@ -2910,123 +3170,6 @@ class TestRecordToLlmContextMimeTypeBranch:
         rec = Record(**_record_kwargs(mime_type=""))
         ctx = rec.to_llm_context()
         assert "MIME Type" not in ctx
-
-
-class TestFileRecordToLlmFullContextExtended:
-    def test_table_row_string_data_uses_str(self):
-        row = Block(type=BlockType.TABLE_ROW, data="row as string", parent_index=0)
-        children = BlockGroupChildren(block_ranges=[IndexRange(start=0, end=0)])
-        group = BlockGroup(index=0, type=GroupType.TABLE, children=children)
-        rec = _make_file_record_with_blocks(blocks=[row], block_groups=[group])
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.TABLE.value]):
-            with patch("app.models.entities.compiled_template") as mock_tpl:
-                mock_tpl.return_value.render = MagicMock(return_value="STR_ROW")
-                items = rec.to_llm_full_context()
-        assert any("STR_ROW" in i.text for i in items)
-
-    def test_table_row_skips_duplicate_block_group(self):
-        row0 = Block(type=BlockType.TABLE_ROW, data={"row_natural_language_text": "a"}, parent_index=0)
-        row1 = Block(type=BlockType.TABLE_ROW, data={"row_natural_language_text": "b"}, parent_index=0)
-        children = BlockGroupChildren(block_ranges=[IndexRange(start=0, end=0)])
-        group = BlockGroup(index=0, type=GroupType.TABLE, children=children)
-        rec = _make_file_record_with_blocks(blocks=[row0, row1], block_groups=[group])
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.TABLE.value]):
-            with patch("app.models.entities.compiled_template") as mock_tpl:
-                mock_tpl.return_value.render = MagicMock(return_value="TBL")
-                items = rec.to_llm_full_context()
-        texts = " ".join(i.text for i in items)
-        assert texts.count("TBL") == 1
-
-    def test_table_row_non_table_group_type_skipped(self):
-        row = Block(type=BlockType.TABLE_ROW, data={"row_natural_language_text": "x"}, parent_index=0)
-        group = BlockGroup(index=0, type=GroupType.LIST, children=None)
-        rec = _make_file_record_with_blocks(blocks=[row], block_groups=[group])
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.TABLE.value]):
-            items = rec.to_llm_full_context()
-        assert not any("row_natural_language_text" in i.text for i in items)
-
-    def test_table_row_out_of_range_index_skipped(self):
-        row = Block(type=BlockType.TABLE_ROW, data={"row_natural_language_text": "x"}, parent_index=0)
-        children = BlockGroupChildren(block_ranges=[IndexRange(start=5, end=5)])
-        group = BlockGroup(index=0, type=GroupType.TABLE, children=children)
-        rec = _make_file_record_with_blocks(blocks=[row], block_groups=[group])
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.TABLE.value]):
-            items = rec.to_llm_full_context()
-        assert not any("row_natural_language_text" in i.text for i in items)
-
-    def test_parent_block_group_renders_via_build_group_blocks(self):
-        child = Block(type=BlockType.TEXT, data="nested", parent_index=0)
-        group = BlockGroup(index=0, type=GroupType.LIST, data="list data")
-        rec = _make_file_record_with_blocks(
-            blocks=[child],
-            block_groups=[group],
-            record_id="vr-1",
-        )
-        rec.virtual_record_id = "vr-1"
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.LIST.value]), \
-             patch("app.utils.chat_helpers.build_group_blocks", return_value=[{"content": "GROUP_BODY"}]):
-            with patch("app.models.entities.compiled_template") as mock_tpl:
-                mock_tpl.return_value.render = MagicMock(return_value="GROUP_RENDERED")
-                items = rec.to_llm_full_context()
-        assert any("GROUP_RENDERED" in i.text for i in items)
-
-    def test_parent_block_skips_invalid_group_label(self):
-        child = Block(type=BlockType.TEXT, data="x", parent_index=0)
-        group = BlockGroup(index=0, type=GroupType.TABLE, data="t")
-        rec = _make_file_record_with_blocks(blocks=[child], block_groups=[group])
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.LIST.value]):
-            items = rec.to_llm_full_context()
-        assert not any("GROUP" in i.text for i in items if "Block Group" in i.text)
-
-    def test_parent_block_skips_when_parent_index_out_of_range(self):
-        child = Block(type=BlockType.TEXT, data="x", parent_index=99)
-        rec = _make_file_record_with_blocks(blocks=[child], block_groups=[])
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.LIST.value]):
-            items = rec.to_llm_full_context()
-        assert len(items) >= 1
-
-    def test_parent_block_skips_empty_group_blocks(self):
-        child = Block(type=BlockType.TEXT, data="x", parent_index=0)
-        group = BlockGroup(index=0, type=GroupType.LIST, data="list")
-        rec = _make_file_record_with_blocks(blocks=[child], block_groups=[group])
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.LIST.value]), \
-             patch("app.utils.chat_helpers.build_group_blocks", return_value=[]):
-            items = rec.to_llm_full_context()
-        assert not any("list" in i.text and "Block Group" in i.text for i in items)
-
-    def test_raises_runtime_error_on_failure(self):
-        rec = _make_file_record_with_blocks()
-        rec.block_containers = None
-        with pytest.raises(RuntimeError, match="Error in record_to_message_content"):
-            rec.to_llm_full_context()
-
-    def test_top_level_code_block_is_rendered(self):
-        # Code belongs to no group, so before it had its own branch it fell to
-        # `else: continue` and never reached the model.
-        block = Block(type=BlockType.CODE, data="print(1)", parent_index=None)
-        rec = _make_file_record_with_blocks(blocks=[block])
-        with patch("app.utils.chat_helpers.valid_group_labels", []):
-            items = rec.to_llm_full_context()
-        assert any("print(1)" in i.text for i in items)
-
-    def test_unsupported_block_type_hits_else_continue(self):
-        block = Block(type=BlockType.DIVIDER, data="---", parent_index=None)
-        rec = _make_file_record_with_blocks(blocks=[block])
-        with patch("app.utils.chat_helpers.valid_group_labels", []):
-            items = rec.to_llm_full_context()
-        assert not any("---" in i.text for i in items)
-
-    def test_parent_block_skips_duplicate_seen_group(self):
-        b1 = Block(type=BlockType.TEXT, data="first", parent_index=0)
-        b2 = Block(type=BlockType.TEXT, data="second", parent_index=0)
-        group = BlockGroup(index=0, type=GroupType.LIST, data="list")
-        rec = _make_file_record_with_blocks(blocks=[b1, b2], block_groups=[group])
-        with patch("app.utils.chat_helpers.valid_group_labels", [GroupType.LIST.value]), \
-             patch("app.utils.chat_helpers.build_group_blocks", return_value=[{"content": "G"}]):
-            with patch("app.models.entities.compiled_template") as mock_tpl:
-                mock_tpl.return_value.render = MagicMock(return_value="ONCE")
-                items = rec.to_llm_full_context()
-        assert " ".join(i.text for i in items).count("ONCE") == 1
 
 
 class TestLinkRecordToLlmContextStringPublicStatus:
@@ -3365,6 +3508,22 @@ class TestOrgCoverage:
         assert roundtrip.duns_id == "123"
 
 
+class TestOrgKeyForExtractedNames:
+    """A CRM account carries the key extracted organisation names are matched
+    on (KG-13 slice 3b); the org itself does not."""
+
+    def test_an_external_org_carries_its_key(self) -> None:
+        from app.models.entities import Org
+
+        doc = Org(id="a", name="Globex Corp.", is_external=True, parent_org_id="t").to_arango_org()
+        assert doc["normalizedName"] == "globex"
+
+    def test_the_org_itself_has_no_key(self) -> None:
+        from app.models.entities import Org
+
+        assert "normalizedName" not in Org(id="t", name="Northwind", is_external=False).to_arango_org()
+
+
 class TestAppMetadataCoverage:
     def test_from_db_document(self):
         from app.models.entities import AppMetadata
@@ -3414,6 +3573,29 @@ class TestAppMetadataCoverage:
         meta = AppMetadata.from_db_document(doc)
         assert meta.vector_membership_backfilled is True
         assert meta.vector_membership_backfill_after_key == "rec-9"
+
+    @pytest.mark.parametrize(("stored", "read"), [
+        ({"accessLimit": "CREATOR"}, "CREATOR"),
+        ({"accessLimit": "ORG"}, "ORG"),
+        ({"accessLimit": None}, None),  # ArangoDB keeps a cleared field as null
+        ({}, None),  # absent: the connector is not limited
+    ])
+    def test_from_db_document_reads_the_access_limit(self, stored, read) -> None:
+        from app.models.entities import AppMetadata
+
+        doc = {
+            "_key": "conn-99",
+            "name": "Drive",
+            "type": "connector",
+            "appGroup": "Google",
+            "scope": "team",
+            "createdAtTimestamp": 100,
+            "updatedAtTimestamp": 200,
+            **stored,
+        }
+        meta = AppMetadata.from_db_document(doc)
+        assert meta.access_limit == read
+        assert AppMetadata.model_validate(meta.model_dump()).access_limit == read
 
 
 class TestMeetingRecordCoverage:

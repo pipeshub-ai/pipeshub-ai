@@ -1,6 +1,7 @@
 'use client';
 
 import { create } from 'zustand';
+import { resetStoreOnSessionEnd } from '@/lib/api/session-cache';
 import { devtools } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 import type {
@@ -43,6 +44,28 @@ export const DEFAULT_ONBOARDING_STEPS: OnboardingStep[] = [
     required: false,
   },
 ];
+
+const AI_MODE_STEP: OnboardingStep = {
+  id: 'ai-mode',
+  title: 'onboarding.steps.aiMode.title',
+  description: 'onboarding.steps.aiMode.description',
+  required: false,
+};
+
+/**
+ * The steps for this deployment. The AI mode step comes after the AI-model and embedding
+ * steps, so the local models it re-points to exist by then, and only when private modes
+ * are switched on.
+ */
+export function onboardingStepsFor(privateModesAvailable: boolean): OnboardingStep[] {
+  if (!privateModesAvailable) return DEFAULT_ONBOARDING_STEPS;
+  const afterEmbedding = DEFAULT_ONBOARDING_STEPS.findIndex((step) => step.id === 'embedding-model') + 1;
+  return [
+    ...DEFAULT_ONBOARDING_STEPS.slice(0, afterEmbedding),
+    AI_MODE_STEP,
+    ...DEFAULT_ONBOARDING_STEPS.slice(afterEmbedding),
+  ];
+}
 
 // ===============================
 // Store Interface
@@ -230,3 +253,5 @@ export const useOnboardingStore = create<OnboardingStore>()(
     { name: 'onboarding-store' }
   )
 );
+
+resetStoreOnSessionEnd(useOnboardingStore);

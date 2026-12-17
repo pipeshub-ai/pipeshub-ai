@@ -36,8 +36,11 @@ export function FilePreviewSidebar({
   highlightBox,
   citations,
   initialCitationId,
+  jumpSeq,
   hideFileDetails,
   showDownload,
+  onDownload,
+  onChat,
   latestVersion,
   onVersionChange,
   isSwitchingVersion,
@@ -104,8 +107,11 @@ export function FilePreviewSidebar({
         highlightBox={highlightBox}
         citations={citations}
         initialCitationId={initialCitationId}
+        jumpSeq={jumpSeq}
         hideFileDetails={hideFileDetails}
         showDownload={showDownload}
+        onDownload={onDownload}
+        onChat={onChat}
         latestVersion={latestVersion}
         onVersionChange={onVersionChange}
         isSwitchingVersion={isSwitchingVersion}
@@ -116,6 +122,7 @@ export function FilePreviewSidebar({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Content
+        className="side-panel-slide"
         style={{
           position: 'fixed',
           top: 10,
@@ -130,12 +137,11 @@ export function FilePreviewSidebar({
           display: 'flex',
           flexDirection: 'column',
           transform: 'none',
-          animation: 'slideInFromRight 0.2s ease-out',
-          borderRadius: 'var(--Radius-2-max, 4px)',
+          borderRadius: '4px',
           border: '1px solid var(--olive-3)',
-          background: 'var(--effects-translucent)',
+          background: 'var(--frost-bg)',
           boxShadow: '0 20px 48px 0 rgba(0, 0, 0, 0.25)',
-          backdropFilter: 'blur(25px)',
+          backdropFilter: 'var(--frost-filter)',
         }}
       >
         <VisuallyHidden>
@@ -159,8 +165,11 @@ export function FilePreviewSidebar({
           highlightBox={highlightBox}
           citations={citations}
           initialCitationId={initialCitationId}
+          jumpSeq={jumpSeq}
           hideFileDetails={hideFileDetails}
           showDownload={showDownload}
+          onDownload={onDownload}
+          onChat={onChat}
           latestVersion={latestVersion}
           onVersionChange={onVersionChange}
           isSwitchingVersion={isSwitchingVersion}

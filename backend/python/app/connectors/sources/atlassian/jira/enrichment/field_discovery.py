@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from app.connectors.sources.atlassian.jira.enrichment.field_registry import (
@@ -12,7 +13,10 @@ from app.utils.logger import create_logger
 
 logger = create_logger("jira_field_discovery")
 
-_discovery_cache: dict[str, dict[str, str]] = {}
+# connector_id -> (monotonic time stored, ids). Entries expire so renamed or
+# recreated fields are picked up without a restart.
+_discovery_cache: dict[str, tuple[float, dict[str, str]]] = {}
+DISCOVERY_TTL_S = 24 * 3600.0
 
 
 def _field_schema_custom(field_def: dict[str, Any]) -> str | None:
@@ -48,8 +52,8 @@ async def discover_custom_field_ids(
 ) -> dict[str, str]:
     """Map CUSTOM_FIELD_SCHEMAS keys to ``customfield_XXXXX`` ids for this connector."""
     cached = _discovery_cache.get(connector_id)
-    if cached is not None:
-        return cached
+    if cached is not None and time.monotonic() - cached[0] < DISCOVERY_TTL_S:
+        return cached[1]
 
     if is_cloud:
         response = await data_source.get_fields()
@@ -62,22 +66,38 @@ async def discover_custom_field_ids(
             connector_id,
             response.status,
         )
-        return {}
+        # Keep the stale mapping (timestamp untouched, so the next call retries).
+        return cached[1] if cached is not None else {}
 
     fields_list = _parse_fields_response(response.json())
-    discovered: dict[str, str] = {}
+    discovered = {key: ids[0] for key, ids in custom_field_ids_by_key(fields_list).items()}
 
+    _discovery_cache[connector_id] = (time.monotonic(), discovered)
+    return discovered
+
+
+def custom_field_ids_by_key(
+    fields_list: list[dict[str, Any]],
+    keys: tuple[str, ...] | None = None,
+) -> dict[str, list[str]]:
+    """Every field matching each CUSTOM_FIELD_SCHEMAS key, in the order Jira lists them.
+
+    A site can have more than one match (Story Points on company-managed projects
+    and Story point estimate on team-managed ones), and an issue fills only one.
+    """
+    found: dict[str, list[str]] = {}
     for registry_key, rules in CUSTOM_FIELD_SCHEMAS.items():
+        if keys is not None and registry_key not in keys:
+            continue
         rule_list = rules if isinstance(rules, list) else [rules]
         for field_def in fields_list:
+            if not isinstance(field_def, dict):
+                continue
             schema_custom = _field_schema_custom(field_def)
             if not schema_custom or schema_custom in SKIPPED_CUSTOM_SCHEMAS:
                 continue
             if any(_matches_schema_rule(field_def, rule) for rule in rule_list):
                 field_id = field_def.get("id") or field_def.get("key")
-                if field_id:
-                    discovered[registry_key] = str(field_id)
-                    break
-
-    _discovery_cache[connector_id] = discovered
-    return discovered
+                if field_id and str(field_id) not in found.get(registry_key, []):
+                    found.setdefault(registry_key, []).append(str(field_id))
+    return found

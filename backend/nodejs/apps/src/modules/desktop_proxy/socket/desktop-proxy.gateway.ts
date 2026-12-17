@@ -1,13 +1,24 @@
 /**
  * Socket.IO gateway for desktop clients: authenticates the handshake on
- * `/rest-proxy` and routes Local FS messages to `LocalFsRelay`.
+ * `/rest-proxy`, keeps re-checking the session behind each connected socket,
+ * and routes Local FS messages to `LocalFsRelay`.
  */
 import { Server as HttpServer } from 'http';
 import { Namespace, Server, Socket } from 'socket.io';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
-import { BadRequestError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  UnauthorizedError,
+} from '../../../libs/errors/http.errors';
 import { Logger } from '../../../libs/services/logger.service';
+import {
+  HANDSHAKE_REFUSAL,
+  authRefusal,
+  sessionCheckUnavailable,
+} from '../../../libs/utils/socket-handshake-refusal';
+import { findSessionRefusal, findSessionRefusals } from '../../../config';
 import { LocalFsRelay } from './local-fs-relay';
+import { classifyError } from '../../../libs/utils/error-class';
 import {
   DesktopRegisterAck,
   DesktopRegisterPayload,
@@ -21,6 +32,9 @@ import {
 type RestProxySocketData = {
   userId: string;
   orgId: string;
+  /** `sst` (when the session began) and `email` of the handshake token, for re-checking the session later. */
+  sessionStart?: number;
+  email?: string;
   deviceId?: string;
   deviceName?: string;
 };
@@ -33,6 +47,12 @@ type ClientToServerEvents = {
   'localfs:content:chunk': (payload: LocalFsContentChunkPayload) => void;
   'localfs:content:abort': (payload: LocalFsContentAbortPayload) => void;
 };
+
+/** The edition's session rules; see findSessionRefusal in config.ts. */
+export interface DesktopSessionChecker {
+  findSessionRefusal: typeof findSessionRefusal;
+  findSessionRefusals: typeof findSessionRefusals;
+}
 
 type ServerToClientEvents = Record<string, never>;
 
@@ -47,6 +67,10 @@ type RestProxySocket = Socket<
 
 const NAMESPACE = '/rest-proxy';
 const SOCKET_PATH = '/socket.io-rest-proxy';
+// A socket outlives the token it connected with, so removing, disabling or
+// logging out a user has to reach the sockets already open too. This bounds
+// how long one survives that on any replica.
+const SESSION_RECHECK_INTERVAL_MS = 30_000;
 
 export class DesktopProxySocketGateway {
   private readonly logger = Logger.getInstance({
@@ -55,8 +79,16 @@ export class DesktopProxySocketGateway {
   private io: Server | null = null;
   private namespace: Namespace | null = null;
   private readonly localFsRelay = new LocalFsRelay();
+  private sessionRecheckTimer: NodeJS.Timeout | null = null;
+  private sessionRecheckRunning = false;
 
-  constructor(private readonly authTokenService: AuthTokenService) {}
+  constructor(
+    private readonly authTokenService: AuthTokenService,
+    private readonly sessions: DesktopSessionChecker = {
+      findSessionRefusal,
+      findSessionRefusals,
+    },
+  ) {}
 
   initialize(server: HttpServer): void {
     const rawOrigins = process.env.ALLOWED_ORIGINS;
@@ -80,29 +112,7 @@ export class DesktopProxySocketGateway {
     });
     this.namespace = this.io.of(NAMESPACE);
     this.namespace.use((socket: RestProxySocket, next) => {
-      const extractedToken = this.extractToken(this.getHandshakeToken(socket));
-      if (!extractedToken) {
-        next(new BadRequestError('Authentication token missing'));
-        return;
-      }
-      this.authTokenService
-        .verifyToken(extractedToken)
-        .then((decoded) => {
-          const userId = String(decoded.userId ?? '');
-          const orgId = String(decoded.orgId ?? '');
-          if (!userId || !orgId) {
-            // Otherwise the socket connects but can never be addressed,
-            // which reads as "desktop offline" forever.
-            next(new BadRequestError('Token is missing userId or orgId'));
-            return;
-          }
-          socket.data.userId = userId;
-          socket.data.orgId = orgId;
-          next();
-        })
-        .catch(() => {
-          next(new BadRequestError('Authentication token expired'));
-        });
+      void this.authenticateHandshake(socket).then(next);
     });
 
     this.namespace.on('connection', (socket: RestProxySocket) => {
@@ -136,10 +146,19 @@ export class DesktopProxySocketGateway {
       });
     });
 
+    this.sessionRecheckTimer = setInterval(() => {
+      void this.disconnectRevokedSessions();
+    }, SESSION_RECHECK_INTERVAL_MS);
+    this.sessionRecheckTimer.unref();
+
     this.logger.info('Desktop relay Socket.IO namespace initialized');
   }
 
   shutdown(): void {
+    if (this.sessionRecheckTimer) {
+      clearInterval(this.sessionRecheckTimer);
+      this.sessionRecheckTimer = null;
+    }
     this.namespace?.disconnectSockets(true);
     this.namespace = null;
     void this.io?.close();
@@ -203,6 +222,119 @@ export class DesktopProxySocketGateway {
       connectorId,
       payload,
     );
+  }
+
+  /**
+   * Resolves to the error refusing the handshake, or undefined to accept it.
+   * Its `data` says whether retrying can help (`retryable`). Refusals that mean
+   * "sign in again" also keep an auth-looking message, which clients that do
+   * not read `data` stop on; they retry the rest after a delay.
+   */
+  private async authenticateHandshake(
+    socket: RestProxySocket,
+  ): Promise<Error | undefined> {
+    const extractedToken = this.extractToken(this.getHandshakeToken(socket));
+    if (!extractedToken) {
+      return authRefusal(
+        new BadRequestError('Authentication token missing'),
+        HANDSHAKE_REFUSAL.TOKEN_MISSING,
+      );
+    }
+
+    let decoded: Awaited<ReturnType<AuthTokenService['verifyToken']>>;
+    try {
+      decoded = await this.authTokenService.verifyToken(extractedToken);
+    } catch (error) {
+      // The socket is refused here, so this is the one place it is logged.
+      this.logger.warn('socket.auth.rejected', {
+        error_class: classifyError(error),
+        error,
+      });
+      return authRefusal(
+        new BadRequestError('Authentication token expired'),
+        HANDSHAKE_REFUSAL.TOKEN_INVALID,
+      );
+    }
+
+    const userId = String(decoded.userId ?? '');
+    const orgId = String(decoded.orgId ?? '');
+    if (!userId || !orgId) {
+      // Otherwise the socket connects but can never be addressed,
+      // which reads as "desktop offline" forever.
+      return authRefusal(
+        new BadRequestError('Token is missing userId or orgId'),
+        HANDSHAKE_REFUSAL.TOKEN_INVALID,
+      );
+    }
+
+    // The same rules as every HTTP request: a signature that still verifies
+    // says nothing about whether the user was removed or disabled since.
+    let refusal: string | null;
+    try {
+      refusal = await this.sessions.findSessionRefusal(decoded, this.logger);
+    } catch (error) {
+      // Fail closed, as HTTP does. The message must not look like an auth
+      // failure, so the desktop client keeps retrying until the check works.
+      this.logger.error('Desktop handshake: session check failed', {
+        error,
+        org_id: orgId,
+        target_user_id: userId,
+      });
+      return sessionCheckUnavailable();
+    }
+    if (refusal) {
+      return authRefusal(
+        new UnauthorizedError(`Authentication refused: ${refusal}`),
+        HANDSHAKE_REFUSAL.SESSION_REFUSED,
+      );
+    }
+
+    socket.data.userId = userId;
+    socket.data.orgId = orgId;
+    socket.data.sessionStart =
+      typeof decoded.sst === 'number' ? decoded.sst : undefined;
+    socket.data.email =
+      typeof decoded.email === 'string' ? decoded.email : undefined;
+    return undefined;
+  }
+
+  /**
+   * Disconnects this replica's sockets whose session no longer holds. Each
+   * replica checks only the sockets it holds, so this needs no cross-replica
+   * fan-out. The client reconnects, and the handshake refuses it.
+   */
+  private async disconnectRevokedSessions(): Promise<void> {
+    if (!this.namespace || this.sessionRecheckRunning) return;
+    const sockets = (
+      [...this.namespace.sockets.values()] as RestProxySocket[]
+    ).filter((socket) => socket.data.userId !== '' && socket.data.orgId !== '');
+    if (sockets.length === 0) return;
+
+    this.sessionRecheckRunning = true;
+    try {
+      const refusals = await this.sessions.findSessionRefusals(
+        sockets.map((socket) => ({
+          userId: socket.data.userId,
+          orgId: socket.data.orgId,
+          sst: socket.data.sessionStart,
+          email: socket.data.email,
+        })),
+      );
+      sockets.forEach((socket, i) => {
+        if (!refusals[i]) return;
+        this.logger.info('Disconnecting desktop socket: session revoked', {
+          org_id: socket.data.orgId,
+          target_user_id: socket.data.userId,
+          reason: refusals[i],
+        });
+        socket.disconnect(true);
+      });
+    } catch (error) {
+      // Leave the sockets up: a database blip must not drop every desktop.
+      this.logger.error('Desktop session re-check failed', { error });
+    } finally {
+      this.sessionRecheckRunning = false;
+    }
   }
 
   private extractToken(token: string): string | null {

@@ -17,21 +17,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.pr_links import Linked
 from app.connectors.core.base.error.stream_errors import to_stream_error
+from app.connectors.sources.github_teams import comments as comments_module
 from app.connectors.sources.github_teams.comments import (
     CommentsHelper,
     _file_type_from_url,
     _image_format_from_bytes,
     _is_github_attachment_url,
 )
-from app.connectors.sources.github_teams.constants import PR_FILE_INLINE_CONTENT_MAX_BYTES
-from app.models.blocks import GroupSubType, GroupType
+from app.connectors.sources.github_teams.constants import PR_DIFF_TEXT_MAX_BYTES
+from app.models.blocks import GroupSubType
 from app.models.entities import FileRecord
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -58,6 +58,25 @@ class TestIsGithubAttachmentUrl:
 
     def test_wrong_host_rejected(self) -> None:
         assert _is_github_attachment_url("https://evil.com/user-attachments/files/1/x.pdf") is False
+
+    @pytest.mark.parametrize("url", [
+        # httpx resolves the dot segments, so each of these would reach another github.com path.
+        "https://github.com/user-attachments/files/../../victim/private/raw/main/secrets.env",
+        "https://github.com/user-attachments/assets/../../victim/private/raw/main/x.png",
+        "https://github.com/user-attachments/files/%2e%2e/%2E%2E/victim/private/raw/main/x",
+        "https://github.com/user-attachments/files/1/..",
+        "https://github.com/user-attachments/files/1/a%5c..%5cb",
+        "https://github.com/user-attachments/files/1/2/x.pdf",
+        "https://github.com/user-attachments/other/1",
+    ])
+    def test_a_url_that_can_leave_user_attachments_is_rejected(self, url: str) -> None:
+        assert _is_github_attachment_url(url) is False
+
+    def test_look_alike_host_rejected(self) -> None:
+        assert _is_github_attachment_url("https://github.com.evil.example/user-attachments/assets/x") is False
+
+    def test_plain_http_rejected(self) -> None:
+        assert _is_github_attachment_url("http://github.com/user-attachments/assets/x") is False
 
 
 class TestCleanGithubContent:
@@ -195,7 +214,7 @@ class TestFetchAttachmentContent:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def fake_stream(weburl: str, max_bytes: int | None = None):
+        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             yield b"chunk-1"
             yield b"chunk-2"
 
@@ -210,7 +229,7 @@ class TestFetchAttachmentContent:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def failing_stream(weburl: str, max_bytes: int | None = None):
+        async def failing_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             raise ValueError("over the limit")
             yield b""  # pragma: no cover - marks this an async generator
 
@@ -237,7 +256,7 @@ class TestFetchAttachmentContent:
         helper = CommentsHelper(c)
         fetched: list[str] = []
 
-        async def fake_stream(url: str, max_bytes: int | None = None):
+        async def fake_stream(url: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             fetched.append(url)
             yield b"x"
 
@@ -449,6 +468,76 @@ class TestReviewCommentThreading:
         assert len(comments) == 1  # one thread...
         assert len(comments[0]) == 2  # ...containing the root and its reply.
 
+    async def test_each_file_group_says_what_changed_as_data_beside_its_markdown(self) -> None:
+        """`data` stays the markdown string; the change itself is a typed slot readers need not parse."""
+        c = make_mock_connector()
+        helper = CommentsHelper(c)
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_comments": ok_response([]),
+            "get_pull_reviews": ok_response([]),
+            "get_pull_review_comments": ok_response([]),
+            "get_pull_file_changes": ok_response([
+                SimpleNamespace(filename="src/main.py", status="modified", patch="@@ -1 +1 @@\n-a\n+b",
+                                additions=1, deletions=1),
+                SimpleNamespace(filename="src/new.py", status="renamed", previous_filename="src/old.py",
+                                patch="@@", additions=0, deletions=0),
+                SimpleNamespace(filename="img.png", status="added", patch=None),  # binary: no counts given
+            ]),
+        })
+        record, pull_request = _pr_blocks_fixture()
+
+        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
+            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+        )
+
+        meta = {bg.file_change_metadata.path: bg.file_change_metadata for bg in block_groups
+                if bg.file_change_metadata}
+        assert (meta["src/main.py"].status, meta["src/main.py"].additions, meta["src/main.py"].deletions) == (
+            "modified", 1, 1)
+        assert (meta["src/new.py"].previous_path, meta["src/new.py"].additions) == ("src/old.py", 0)
+        assert (meta["img.png"].additions, meta["img.png"].deletions) == (None, None)
+        assert all(isinstance(bg.data, str) for bg in block_groups if bg.file_change_metadata)
+
+    async def test_the_pr_is_linked_to_the_code_files_it_changed(self) -> None:
+        """MODIFIES is written here, where the file list is read; code files are named by repo id and path."""
+        c = make_mock_connector()
+        c.data_entities_processor.on_pr_file_changes = AsyncMock(return_value=Linked(1, 0))
+        helper = CommentsHelper(c)
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_comments": ok_response([]),
+            "get_pull_reviews": ok_response([]),
+            "get_pull_review_comments": ok_response([]),
+            "get_pull_file_changes": ok_response([
+                SimpleNamespace(filename="src/main.py", status="modified", patch="@@", additions=1, deletions=0),
+            ]),
+        })
+        record, pull_request = _pr_blocks_fixture()
+        record.external_record_group_id = "1001-pull-requests"
+
+        await helper.build_pr_comment_and_diff_blocks("acme", "widgets", 1, pull_request, parent_index=0,
+                                                      record=record)
+
+        pr, changes, external_id = c.data_entities_processor.on_pr_file_changes.await_args.args
+        assert pr is record and [ch.path for ch in changes] == ["src/main.py"]
+        assert external_id("src/main.py") == "/1001/blob/src/main.py"
+
+    async def test_a_failed_link_write_does_not_fail_the_pr(self) -> None:
+        c = make_mock_connector()
+        c.data_entities_processor.on_pr_file_changes = AsyncMock(side_effect=RuntimeError("graph down"))
+        helper = CommentsHelper(c)
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_comments": ok_response([]),
+            "get_pull_reviews": ok_response([]),
+            "get_pull_review_comments": ok_response([]),
+            "get_pull_file_changes": ok_response([SimpleNamespace(filename="a.py", status="added", patch="@@")]),
+        })
+        record, pull_request = _pr_blocks_fixture()
+        record.external_record_group_id = "1001-pull-requests"
+
+        groups, _ = await helper.build_pr_comment_and_diff_blocks("acme", "widgets", 1, pull_request,
+                                                                  parent_index=0, record=record)
+        assert any(g.file_change_metadata for g in groups)
+
     async def test_independent_comments_on_same_path_are_separate_threads(self) -> None:
         """Two unrelated comments on one file are two conversations, not one."""
         c = make_mock_connector()
@@ -510,6 +599,31 @@ class TestReviewCommentThreading:
         # A file with no inline comments gets no empty section.
         other = next(bg for bg in block_groups if bg.name == "File change: untouched.py").data
         assert "Review comments" not in other
+
+    async def test_secrets_in_diffs_and_comments_are_redacted(self) -> None:
+        c = make_mock_connector()
+        helper = CommentsHelper(c)
+        key = "AKIAIOSFODNN7EXAMPLA"
+
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_comments": ok_response([_conv_comment(1, f"leaked {key}", _dt(1))]),
+            "get_pull_reviews": ok_response([]),
+            "get_pull_review_comments": ok_response([
+                _review_comment(rc_id=2, path="cfg.py", body=f"use {key}"),
+            ]),
+            "get_pull_file_changes": ok_response([
+                SimpleNamespace(filename="cfg.py", status="modified", patch=f"+AWS_KEY = '{key}'"),
+            ]),
+        })
+        record, pull_request = _pr_blocks_fixture()
+
+        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
+            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+        )
+
+        dumped = "".join(bg.model_dump_json() for bg in block_groups)
+        assert key not in dumped
+        assert "«REDACTED:aws-access-key»" in dumped
 
     async def test_review_comments_carry_author_identity(self) -> None:
         c = make_mock_connector()
@@ -642,7 +756,7 @@ class TestFetchAttachmentContentSizeLimit:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def too_big(weburl: str, max_bytes: int | None = None):
+        async def too_big(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             raise ValueError("over the limit")
             yield b""  # pragma: no cover
 
@@ -663,7 +777,7 @@ class TestFetchAttachmentContentSizeLimit:
         request = httpx.Request("GET", "https://github.com/user-attachments/files/1/x.pdf")
         response = httpx.Response(HttpStatusCode.FORBIDDEN.value, request=request)
 
-        async def boom(weburl: str, max_bytes: int | None = None):
+        async def boom(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             raise httpx.HTTPStatusError("forbidden", request=request, response=response)
             yield b""  # pragma: no cover
 
@@ -689,7 +803,7 @@ class TestAttachmentRecordBuilding:
 
     async def test_child_records_reuse_existing_and_create_new(self) -> None:
         c = make_mock_connector()
-        existing = SimpleNamespace(id="att-1", record_name="spec.pdf")
+        existing = SimpleNamespace(id="att-1", record_name="spec.pdf", is_deleted=False)
         c.data_entities_processor.get_record_by_external_id = AsyncMock(
             side_effect=[existing, None]
         )
@@ -707,7 +821,7 @@ class TestAttachmentRecordBuilding:
 
     async def test_block_comment_attachments_reuse_existing(self) -> None:
         c = make_mock_connector()
-        existing = SimpleNamespace(id="att-1", record_name="spec.pdf")
+        existing = SimpleNamespace(id="att-1", record_name="spec.pdf", is_deleted=False)
         c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
         helper = CommentsHelper(c)
         text = "[spec.pdf](https://github.com/user-attachments/files/9/spec.pdf)"
@@ -716,6 +830,22 @@ class TestAttachmentRecordBuilding:
 
         assert attachments[0].id == "att-1"
         assert remaining == []
+
+
+    async def test_an_attachment_in_the_trash_is_written_again_under_its_own_id(self) -> None:
+        """Linked again after it was removed (trash on): written again so the processor
+        brings it back and indexes it, and the parent's blocks point at that record."""
+        c = make_mock_connector()
+        trashed = SimpleNamespace(id="att-1", record_name="spec.pdf", is_deleted=True)
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=trashed)
+        helper = CommentsHelper(c)
+        text = "[spec.pdf](https://github.com/user-attachments/files/9/spec.pdf)"
+
+        children, remaining = await helper.make_child_records_of_attachments(text, _parent_ticket())
+        attachments, review_remaining = await helper.make_block_comment_of_attachments(text, _parent_ticket())
+
+        assert [u.record.id for u in remaining] == ["att-1"] and [ch.child_id for ch in children] == ["att-1"]
+        assert [u.record.id for u in review_remaining] == ["att-1"] and attachments[0].id == "att-1"
 
 
 class TestCommentBlockFailures:
@@ -750,24 +880,40 @@ class TestCommentBlockFailures:
             await helper.build_issue_comment_blocks("acme", "widgets", 1, 0, record)
         assert exc.value.status_code == HttpStatusCode.CONFLICT.value
 
-    async def test_reviews_failure_still_builds_conversation(self) -> None:
+    async def test_reviews_failure_fails_the_stream(self) -> None:
+        """Review text is part of the PR's indexed content. Building the PR without
+        it would index it as complete and, its revision unchanged, never again."""
         c = make_mock_connector()
         helper = CommentsHelper(c)
         c.runtime.ds_call.side_effect = _dispatch(c, {
             "list_issue_comments": ok_response([_conv_comment(1, "hello", _dt(1))]),
-            "get_pull_reviews": failed_response("403"),
-            "get_pull_review_comments": failed_response("403"),
+            "get_pull_reviews": failed_response("503", status_code=503),
+            "get_pull_review_comments": ok_response([]),
             "get_pull_file_changes": ok_response([]),
         })
         record, pull_request = _pr_blocks_fixture()
 
-        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
-            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
-        )
+        with pytest.raises(HTTPException) as exc:
+            await helper.build_pr_comment_and_diff_blocks(
+                "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+            )
+        assert exc.value.status_code >= 500
 
-        assert len(block_groups) == 1
-        assert "hello" in block_groups[0].data
-        assert block_groups[0].data.startswith("**Comment by alice")
+    async def test_review_comments_failure_fails_the_stream(self) -> None:
+        c = make_mock_connector()
+        helper = CommentsHelper(c)
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_comments": ok_response([]),
+            "get_pull_reviews": ok_response([]),
+            "get_pull_review_comments": failed_response("502", status_code=502),
+            "get_pull_file_changes": ok_response([]),
+        })
+        record, pull_request = _pr_blocks_fixture()
+
+        with pytest.raises(HTTPException):
+            await helper.build_pr_comment_and_diff_blocks(
+                "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+            )
 
     async def test_file_changes_failure_raises(self) -> None:
         c = make_mock_connector()
@@ -788,83 +934,6 @@ class TestCommentBlockFailures:
             )
         assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
 
-    async def test_oversized_file_omits_full_content(self) -> None:
-        c = make_mock_connector()
-        helper = CommentsHelper(c)
-        c.runtime.ds_call.side_effect = _dispatch(c, {
-            "list_issue_comments": ok_response([]),
-            "get_pull_reviews": ok_response([]),
-            "get_pull_review_comments": ok_response([]),
-            "get_pull_file_changes": ok_response([
-                SimpleNamespace(filename="big.bin", status="modified", patch="@@", changes=12),
-            ]),
-            "get_file_contents": ok_response(
-                SimpleNamespace(size=10**9, decoded_content=b"x", content=None),
-            ),
-        })
-        record, pull_request = _pr_blocks_fixture()
-        pull_request.head = SimpleNamespace(sha="abc")
-
-        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
-            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
-        )
-
-        group = next(bg for bg in block_groups if bg.name == "File change: big.bin")
-        assert "omitted" in group.data
-        assert "bytes" in group.data
-        assert group.type == GroupType.TEXT_SECTION
-        assert group.sub_type == GroupSubType.PR_FILE_CHANGE
-        assert "Full File Content:\n" not in group.data
-
-    async def test_listing_line_count_does_not_omit_small_file(self) -> None:
-        c = make_mock_connector()
-        helper = CommentsHelper(c)
-        c.runtime.ds_call.side_effect = _dispatch(c, {
-            "list_issue_comments": ok_response([]),
-            "get_pull_reviews": ok_response([]),
-            "get_pull_review_comments": ok_response([]),
-            "get_pull_file_changes": ok_response([
-                SimpleNamespace(filename="a.py", status="modified", patch="@@", changes=10**7),
-            ]),
-            "get_file_contents": ok_response(
-                SimpleNamespace(size=8, decoded_content=b"print(1)", content=None),
-            ),
-        })
-        record, pull_request = _pr_blocks_fixture()
-        pull_request.head = SimpleNamespace(sha="abc")
-
-        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
-            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
-        )
-        group = next(bg for bg in block_groups if bg.name == "File change: a.py")
-        assert "print(1)" in group.data
-        assert "omitted" not in group.data
-
-    async def test_decoded_byte_length_omits_when_contents_size_missing(self) -> None:
-        c = make_mock_connector()
-        helper = CommentsHelper(c)
-        huge = b"x" * (PR_FILE_INLINE_CONTENT_MAX_BYTES + 1)
-        c.runtime.ds_call.side_effect = _dispatch(c, {
-            "list_issue_comments": ok_response([]),
-            "get_pull_reviews": ok_response([]),
-            "get_pull_review_comments": ok_response([]),
-            "get_pull_file_changes": ok_response([
-                SimpleNamespace(filename="big.py", status="modified", patch="@@"),
-            ]),
-            "get_file_contents": ok_response(
-                SimpleNamespace(decoded_content=huge, content=None),
-            ),
-        })
-        record, pull_request = _pr_blocks_fixture()
-        pull_request.head = SimpleNamespace(sha="abc")
-
-        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
-            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
-        )
-        group = next(bg for bg in block_groups if bg.name == "File change: big.py")
-        assert "omitted" in group.data
-        assert huge.decode() not in group.data
-
     async def test_file_without_name_is_skipped(self) -> None:
         c = make_mock_connector()
         helper = CommentsHelper(c)
@@ -883,7 +952,9 @@ class TestCommentBlockFailures:
         )
         assert not any(bg.name and bg.name.startswith("File change") for bg in block_groups)
 
-    async def test_inline_file_content_is_included(self) -> None:
+    async def test_file_without_diff_is_named_and_not_fetched(self) -> None:
+        # GitHub leaves ``patch`` out when a diff is too large to show. The
+        # group says so; get_file_contents is not mocked, so a fetch fails the test.
         c = make_mock_connector()
         helper = CommentsHelper(c)
         c.runtime.ds_call.side_effect = _dispatch(c, {
@@ -891,9 +962,9 @@ class TestCommentBlockFailures:
             "get_pull_reviews": ok_response([]),
             "get_pull_review_comments": ok_response([]),
             "get_pull_file_changes": ok_response([
-                SimpleNamespace(filename="a.py", status="modified", patch="@@", size=10),
+                SimpleNamespace(filename="a.py", status="modified", patch=None, size=10,
+                                additions=900, deletions=0),
             ]),
-            "get_file_contents": ok_response(SimpleNamespace(decoded_content=b"print(1)", content=None)),
         })
         record, pull_request = _pr_blocks_fixture()
         pull_request.head = SimpleNamespace(sha="abc")
@@ -902,40 +973,217 @@ class TestCommentBlockFailures:
             "acme", "widgets", 1, pull_request, parent_index=0, record=record,
         )
         group = next(bg for bg in block_groups if bg.name == "File change: a.py")
-        assert "print(1)" in group.data
+        assert group.data == "[modified file]\n\nDiff too large to show."
 
-    async def test_decode_content_file_from_decoded_and_base64(self) -> None:
-        helper = CommentsHelper(make_mock_connector())
-        decoded = helper._decode_content_file(SimpleNamespace(decoded_content=b"hello", content=None))
-        assert decoded == "hello"
-        import base64
-        raw = base64.b64encode(b"world").decode()
-        assert helper._decode_content_file(SimpleNamespace(decoded_content=None, content=raw)) == "world"
-        assert helper._decode_content_file(SimpleNamespace(decoded_content=None, content=None)) is None
-
-    async def test_decode_content_file_exception_returns_none(self) -> None:
-        helper = CommentsHelper(make_mock_connector())
-
-        class _Bad:
-            path = "a.py"
-
-            @property
-            def decoded_content(self) -> bytes:
-                raise RuntimeError("decode failed")
-
-            content = "%%%not-base64%%%"
-
-        assert helper._decode_content_file(_Bad()) is None
-
-    async def test_commit_fetch_failure_returns_empty(self) -> None:
+    async def test_file_with_diff_is_not_fetched_or_inlined(self) -> None:
+        # The diff and review comments describe the change; the whole file at
+        # the PR head is not indexed again inside every PR that touches it.
         c = make_mock_connector()
         helper = CommentsHelper(c)
-        c.runtime.ds_call.side_effect = _dispatch(c, {"get_pull_commits": failed_response("500")})
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_comments": ok_response([]),
+            "get_pull_reviews": ok_response([]),
+            "get_pull_review_comments": ok_response([]),
+            "get_pull_file_changes": ok_response([
+                SimpleNamespace(filename="a.py", status="modified", patch="@@ -1 +1 @@\n-a\n+b"),
+            ]),
+        })
+        record, pull_request = _pr_blocks_fixture()
+        pull_request.head = SimpleNamespace(sha="abc")
 
-        blocks, bg = await helper.build_pr_commit_blocks("acme", "widgets", 1, index=1, parent_index=0)
+        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
+            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+        )
 
-        assert blocks == []
-        assert bg is None
+        group = next(bg for bg in block_groups if bg.name == "File change: a.py")
+        assert group.data == "[modified file]\n\nDiff:\n```diff\n@@ -1 +1 @@\n-a\n+b\n```"
+        assert group.sub_type == GroupSubType.PR_FILE_CHANGE
+
+    async def test_removed_file_without_diff_is_not_fetched(self) -> None:
+        c = make_mock_connector()
+        helper = CommentsHelper(c)
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_comments": ok_response([]),
+            "get_pull_reviews": ok_response([]),
+            "get_pull_review_comments": ok_response([]),
+            "get_pull_file_changes": ok_response([
+                SimpleNamespace(filename="gone.bin", status="removed", patch=None),
+            ]),
+        })
+        record, pull_request = _pr_blocks_fixture()
+        pull_request.head = SimpleNamespace(sha="abc")
+
+        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
+            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+        )
+        group = next(bg for bg in block_groups if bg.name == "File change: gone.bin")
+        assert "Full File Content" not in group.data
+
+    async def test_pure_rename_is_not_fetched_or_inlined(self) -> None:
+        # A rename with no line changes has no diff because nothing changed;
+        # its whole text would be the same file indexed once more.
+        c = make_mock_connector()
+        helper = CommentsHelper(c)
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_comments": ok_response([]),
+            "get_pull_reviews": ok_response([]),
+            "get_pull_review_comments": ok_response([]),
+            "get_pull_file_changes": ok_response([
+                SimpleNamespace(
+                    filename="src/new_name.py", previous_filename="src/old_name.py",
+                    status="renamed", patch=None, additions=0, deletions=0,
+                ),
+            ]),
+        })
+        record, pull_request = _pr_blocks_fixture()
+        pull_request.head = SimpleNamespace(sha="abc")
+
+        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
+            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+        )
+        group = next(bg for bg in block_groups if bg.name == "File change: src/new_name.py")
+        # GitHub counts a binary's lines as 0/0 even when it changed, so the
+        # record names the old path and claims nothing about the content.
+        assert group.data == "[renamed file]\n\nRenamed from src/old_name.py."
+
+    async def test_pure_copy_names_its_source_and_is_not_fetched(self) -> None:
+        group = await _single_file_group(SimpleNamespace(
+            filename="src/copy.py", previous_filename="src/original.py",
+            status="copied", patch=None, additions=0, deletions=0,
+        ))
+        assert group.data == "[copied file]\n\nCopied from src/original.py."
+        assert "no textual diff available" not in group.data
+
+    async def test_renamed_file_with_diff_records_its_old_path(self) -> None:
+        # A search for the old path should still find the PR that moved it.
+        group = await _single_file_group(SimpleNamespace(
+            filename="src/new.py", previous_filename="src/old.py",
+            status="renamed", patch="@@ -1 +1 @@\n-a\n+b", additions=1, deletions=1,
+        ))
+        assert group.data == "[renamed file]\n\nRenamed from src/old.py.\n\nDiff:\n```diff\n@@ -1 +1 @@\n-a\n+b\n```"
+
+    async def test_mode_change_without_diff_says_so(self) -> None:
+        group = await _single_file_group(SimpleNamespace(
+            filename="bin/run.sh", status="changed", patch=None, additions=0, deletions=0,
+        ))
+        assert group.data == "[changed file]\n\nFile mode or type changed."
+
+    async def test_mode_only_change_is_not_called_too_large(self) -> None:
+        # GitHub lists a file made executable as modified, 0/0, with no patch;
+        # an edited binary looks the same, so the label names both.
+        group = await _single_file_group(SimpleNamespace(
+            filename="mvnw", status="modified", patch=None, additions=0, deletions=0,
+            sha="1b9a3b1b4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e",
+        ))
+        assert group.data == "[modified file]\n\nBinary content or file mode changed."
+
+    async def test_empty_added_file_says_empty(self) -> None:
+        group = await _single_file_group(SimpleNamespace(
+            filename=".gitkeep", status="added", patch=None, additions=0, deletions=0,
+            sha="e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+        ))
+        assert group.data == "[added file]\n\nEmpty file."
+
+    async def test_added_binary_file_says_binary(self) -> None:
+        group = await _single_file_group(SimpleNamespace(
+            filename="logo.png", status="added", patch=None, additions=0, deletions=0,
+            sha="5f4dcc3b5aa765d61d8327deb882cf99a1b2c3d4",
+        ))
+        assert group.data == "[added file]\n\nBinary file."
+
+    async def test_removed_file_without_lines_is_binary_or_empty(self) -> None:
+        group = await _single_file_group(SimpleNamespace(
+            filename="old.bin", status="removed", patch=None, additions=0, deletions=0,
+        ))
+        assert group.data == "[removed file]\n\nBinary or empty file."
+
+    async def test_file_with_one_count_missing_keeps_the_generic_label(self) -> None:
+        # A missing count is unknown, so the listing is not trusted for a label.
+        group = await _single_file_group(SimpleNamespace(
+            filename="gen/big.py", status="modified", patch=None, additions=900,
+        ))
+        assert group.data == "[modified file]\n\n(no textual diff available — binary or too large)"
+
+    async def test_file_with_lines_but_no_diff_is_too_large(self) -> None:
+        group = await _single_file_group(SimpleNamespace(
+            filename="dist/app.min.js", status="added", patch=None, additions=1823, deletions=0,
+        ))
+        assert group.data == "[added file]\n\nDiff too large to show."
+
+    async def test_renamed_file_with_changes_but_no_diff_is_not_fetched(self) -> None:
+        # Renamed and edited, with a diff too large for GitHub to show.
+        c = make_mock_connector()
+        helper = CommentsHelper(c)
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_comments": ok_response([]),
+            "get_pull_reviews": ok_response([]),
+            "get_pull_review_comments": ok_response([]),
+            "get_pull_file_changes": ok_response([
+                SimpleNamespace(
+                    filename="gen/new.py", previous_filename="gen/old.py",
+                    status="renamed", patch=None, additions=4000, deletions=3000,
+                ),
+            ]),
+        })
+        record, pull_request = _pr_blocks_fixture()
+        pull_request.head = SimpleNamespace(sha="abc")
+
+        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
+            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+        )
+        group = next(bg for bg in block_groups if bg.name == "File change: gen/new.py")
+        assert group.data == (
+            "[renamed file]\n\nRenamed from gen/old.py.\n\n"
+            "Diff too large to show."
+        )
+
+    async def test_binary_file_without_diff_is_not_fetched(self) -> None:
+        c = make_mock_connector()
+        helper = CommentsHelper(c)
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issue_comments": ok_response([]),
+            "get_pull_reviews": ok_response([]),
+            "get_pull_review_comments": ok_response([]),
+            "get_pull_file_changes": ok_response([
+                SimpleNamespace(filename="logo.png", status="added", patch=None),
+            ]),
+        })
+        record, pull_request = _pr_blocks_fixture()
+        pull_request.head = SimpleNamespace(sha="abc")
+
+        block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
+            "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+        )
+        group = next(bg for bg in block_groups if bg.name == "File change: logo.png")
+        assert "Full File Content" not in group.data
+        assert "no textual diff available" in group.data
+
+    async def test_commit_fetch_failure_fails_the_stream(self) -> None:
+        c = make_mock_connector()
+        helper = CommentsHelper(c)
+        c.runtime.ds_call.side_effect = _dispatch(c, {"get_pull_commits": failed_response("500", status_code=500)})
+
+        with pytest.raises(HTTPException):
+            await helper.build_pr_commit_blocks("acme", "widgets", 1, index=1, parent_index=0)
+
+
+async def _single_file_group(file: SimpleNamespace) -> object:
+    """The file-change group for a PR with one changed file; any contents
+    request fails the test, since ``get_file_contents`` is not mocked."""
+    c = make_mock_connector()
+    helper = CommentsHelper(c)
+    c.runtime.ds_call.side_effect = _dispatch(c, {
+        "list_issue_comments": ok_response([]),
+        "get_pull_reviews": ok_response([]),
+        "get_pull_review_comments": ok_response([]),
+        "get_pull_file_changes": ok_response([file]),
+    })
+    record, pull_request = _pr_blocks_fixture()
+    pull_request.head = SimpleNamespace(sha="abc")
+    block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
+        "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+    )
+    return next(bg for bg in block_groups if bg.name == f"File change: {file.filename}")
 
 
 def _dispatch(c: object, mapping: dict[str, object]) -> object:
@@ -947,6 +1195,67 @@ def _dispatch(c: object, mapping: dict[str, object]) -> object:
         raise AssertionError(f"unmocked ds_call for {method!r}")
 
     return _fn
+
+
+async def _pr_file_groups(
+    files: list[SimpleNamespace], *, review_comments: list[SimpleNamespace] | None = None,
+) -> dict[str, object]:
+    """The file-change groups of a PR with *files*, by file name."""
+    c = make_mock_connector()
+    helper = CommentsHelper(c)
+    c.runtime.ds_call.side_effect = _dispatch(c, {
+        "list_issue_comments": ok_response([]),
+        "get_pull_reviews": ok_response([]),
+        "get_pull_review_comments": ok_response(review_comments or []),
+        "get_pull_file_changes": ok_response(files),
+    })
+    record, pull_request = _pr_blocks_fixture()
+    pull_request.head = SimpleNamespace(sha="abc")
+    block_groups, _ = await helper.build_pr_comment_and_diff_blocks(
+        "acme", "widgets", 1, pull_request, parent_index=0, record=record,
+    )
+    return {
+        bg.name.removeprefix("File change: "): bg
+        for bg in block_groups if bg.name and bg.name.startswith("File change: ")
+    }
+
+
+def _changed(name: str, patch: str | None, status: str = "modified") -> SimpleNamespace:
+    lines = patch.count("\n") + 1 if patch else 0
+    return SimpleNamespace(filename=name, status=status, patch=patch, additions=lines, deletions=lines)
+
+
+class TestPullRequestDiffLimit:
+    """A PR's diff text is capped, so one whose diff deletes or re-adds the whole
+    repository is indexed without its bulk instead of failing in storage."""
+
+    async def test_a_file_past_the_limit_is_named_without_its_text(self, monkeypatch) -> None:
+        monkeypatch.setattr(comments_module, "PR_DIFF_TEXT_MAX_BYTES", 100)
+        groups = await _pr_file_groups(
+            [_changed("a.py", "a" * 60), _changed("b.py", "b" * 60), _changed("c.py", "c" * 30)],
+            review_comments=[_review_comment(rc_id=1, path="b.py", body="why this change?")],
+        )
+
+        assert set(groups) == {"a.py", "b.py", "c.py"}
+        assert groups["a.py"].data == "[modified file]\n\nDiff:\n```diff\n" + "a" * 60 + "\n```"
+        # b.py doesn't fit in what a.py left; c.py, smaller, still does.
+        assert "b" * 60 not in groups["b.py"].data
+        assert "Diff: omitted (1 lines added, 1 removed; this pull request's changes exceed" in groups["b.py"].data
+        assert "https://github.com/acme/widgets/pull/1/files" in groups["b.py"].data
+        assert "why this change?" in groups["b.py"].data
+        assert groups["c.py"].data == "[modified file]\n\nDiff:\n```diff\n" + "c" * 30 + "\n```"
+
+    async def test_a_whole_repository_diff_stays_within_the_limit(self) -> None:
+        # The shape of apache/airflow#68316: a commit that deleted the
+        # repository, which GitHub lists as 3,000 removed files.
+        patch = "@@ -1,200 +0,0 @@\n" + "-    total = total + compute(item)\n" * 200
+        files = [_changed(f"src/f{i}.py", patch, status="removed") for i in range(3000)]
+        groups = await _pr_file_groups(files)
+
+        assert len(groups) == 3000
+        with_text = sum(patch in g.data for g in groups.values())
+        assert with_text == PR_DIFF_TEXT_MAX_BYTES // len(patch.encode())
+        assert sum("Diff: omitted" in g.data for g in groups.values()) == 3000 - with_text
 
 
 class TestAttachmentIndexingFilter:
@@ -995,3 +1304,143 @@ class TestAttachmentIndexingFilter:
         ru = helper._attachment_file_update(self._ATTACH, self._parent("TICKET"), None, None)
 
         assert ru.record.indexing_status != "AUTO_INDEX_OFF"
+
+
+class TestAttachmentMetByTwoWritersAtOnce:
+    """The issue or pull request sync and the stream of the same issue (indexing reads
+    it while the sync goes on) can each look for an attachment before either has stored
+    it. Each then created its own record, so the graph held two records for one upload.
+    The next full sync rewrote the one its lookup found and unlinked the other, which
+    lost its parent issue and the access it inherits."""
+
+    BODY = f"[spec.pdf]({_PDF_ATTACHMENT['href']})"
+
+    async def test_the_sync_and_the_stream_store_one_record(self) -> None:
+        c = make_mock_connector()
+        stored_parent = _parent_ticket()
+        # The sync builds the issue afresh; the processor swaps in the stored id later.
+        synced_parent = stored_parent.model_copy(update={"id": "freshly-built"})
+        # Both writers look before either has stored the attachment.
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: (
+                stored_parent if external_record_id == stored_parent.external_record_id else None))
+        helper = CommentsHelper(c)
+
+        synced = await helper.make_file_records_from_list([_PDF_ATTACHMENT], synced_parent)
+        children, streamed = await helper.make_child_records_of_attachments(self.BODY, stored_parent)
+        stored = {update.record.id: update.record for update in [*synced, *streamed]}
+
+        assert [r.external_record_id for r in stored.values()] == [
+            f"{_PDF_ATTACHMENT['href']}#{stored_parent.external_record_id}"
+        ], f"one attachment stored as {len(stored)} records: {sorted(stored)}"
+        assert [child.child_id for child in children] == list(stored)
+
+    async def test_a_new_attachment_gets_the_same_id_from_every_writer(self) -> None:
+        async def ids(helper: CommentsHelper) -> list[str]:
+            listed = await helper.make_file_records_from_list([_PDF_ATTACHMENT], _parent_ticket())
+            _, from_body = await helper.make_child_records_of_attachments(self.BODY, _parent_ticket())
+            _, from_review = await helper.make_block_comment_of_attachments(self.BODY, _parent_ticket())
+            return [u.record.id for u in [*listed, *from_body, *from_review]]
+
+        first = await ids(CommentsHelper(make_mock_connector()))
+        second = await ids(CommentsHelper(make_mock_connector()))
+        assert first == second
+        assert len(set(first)) == 1
+
+    async def test_a_stored_attachment_keeps_its_id(self) -> None:
+        c = make_mock_connector()
+        stored = SimpleNamespace(id="stored-node", source_created_at=1, is_deleted=False)
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(side_effect=[None, stored])
+        helper = CommentsHelper(c)
+
+        (update,) = await helper.make_file_records_from_list([_PDF_ATTACHMENT], _parent_ticket())
+
+        assert update.record.id == "stored-node"
+
+
+def _repo_lookup_then(c: MagicMock, repo: object, other: object = None) -> None:
+    """ds_call answers the repository lookup with ``repo`` and anything else with ``other``."""
+    def _call(method: object, *args: object, **kwargs: object) -> object:
+        if method is c.data_source.get_repo_by_id:
+            return repo
+        return other
+    c.runtime.ds_call.side_effect = _call
+
+
+class TestTokenOnlyForNonPublicRepos:
+    """A public repository's own uploads need no token, so the token would only fetch
+    someone else's upload and show it to that repository's readers."""
+
+    _RECORD = SimpleNamespace(external_record_group_id="42-work-items")
+
+    @pytest.mark.parametrize(("repo", "expected"), [
+        (SimpleNamespace(visibility="public"), False),
+        (SimpleNamespace(visibility="private"), True),
+        (SimpleNamespace(visibility="internal"), True),
+        (SimpleNamespace(private=False), False),
+        (SimpleNamespace(private=True), True),
+    ])
+    async def test_token_follows_the_citing_repository(self, repo: object, expected: bool) -> None:
+        c = make_mock_connector()
+        _repo_lookup_then(c, ok_response(repo))
+        assert await CommentsHelper(c)._with_token(self._RECORD) is expected
+
+    async def test_a_failed_repository_lookup_raises_its_source_error(self) -> None:
+        """Without the token a private upload answers 404 and would read as deleted;
+        with it the upload could reach the wrong people. Neither is safe to guess."""
+        c = make_mock_connector()
+        _repo_lookup_then(c, failed_response("rate limited", status_code=429))
+        with pytest.raises(HTTPException) as exc:
+            await CommentsHelper(c)._with_token(self._RECORD)
+        assert exc.value.status_code == 429
+
+    async def test_no_token_without_a_repository_id(self) -> None:
+        c = make_mock_connector()
+        assert await CommentsHelper(c)._with_token(None) is False
+        c.runtime.ds_call.assert_not_called()
+
+    async def test_an_attachment_is_not_reported_gone_when_the_lookup_fails(self) -> None:
+        c = make_mock_connector()
+        _repo_lookup_then(c, failed_response("unavailable", status_code=503))
+        record = SimpleNamespace(
+            id="f1", external_record_group_id="42-work-items",
+            external_record_id="https://github.com/user-attachments/files/1/a.pdf",
+        )
+        with pytest.raises(HTTPException) as exc:
+            async for _ in CommentsHelper(c).fetch_attachment_content(record):
+                pass
+        assert exc.value.status_code != HttpStatusCode.NOT_FOUND.value
+        c.data_source.get_attachment_files_content.assert_not_called()
+
+    async def test_an_image_in_a_public_issue_is_fetched_without_the_token(self) -> None:
+        c = make_mock_connector()
+        _repo_lookup_then(c, ok_response(SimpleNamespace(visibility="public")), ok_response(b"\x89PNG\r\n\x1a\n0"))
+        await CommentsHelper(c).embed_images_as_base64(
+            "![s](https://github.com/user-attachments/assets/1)", self._RECORD,
+        )
+        image_call = c.runtime.ds_call.call_args_list[-1]
+        assert image_call.args[0] is c.data_source.get_img_bytes
+        assert image_call.kwargs["with_token"] is False
+
+    async def test_a_file_in_a_private_issue_is_fetched_with_the_token(self) -> None:
+        c = make_mock_connector()
+        _repo_lookup_then(c, ok_response(SimpleNamespace(visibility="private")))
+        seen: list[bool] = []
+
+        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
+            seen.append(with_token)
+            yield b"x"
+
+        c.data_source.get_attachment_files_content = fake_stream
+        record = _attachment_record("https://github.com/user-attachments/files/1/x.pdf")
+        record.external_record_group_id = "42-work-items"
+        assert [chunk async for chunk in CommentsHelper(c).fetch_attachment_content(record)] == [b"x"]
+        assert seen == [True]
+
+    async def test_a_stored_url_that_leaves_user_attachments_is_not_fetched(self) -> None:
+        c = make_mock_connector()
+        c.data_source.get_attachment_files_content = MagicMock()
+        record = _attachment_record("https://github.com/user-attachments/files/../../victim/private/raw/main/x")
+        with pytest.raises(HTTPException):
+            [chunk async for chunk in CommentsHelper(c).fetch_attachment_content(record)]
+        c.data_source.get_attachment_files_content.assert_not_called()

@@ -6,9 +6,11 @@ import { Button, Flex, Text, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { runConnectorResync, stopConnectorSync } from '../../utils/connector-sync-actions';
 import { localFsDesktopToast } from '../../utils/local-fs-helpers';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 
 /**
  * A sync the backend is running right now, as opposed to the optimistic
@@ -31,14 +33,15 @@ export function isSyncRunning(status?: string | null): boolean {
 
 /** Simple label-value info row */
 export function InfoRow({ label, value }: { label: string; value: string }) {
+  const isMobile = useIsMobile();
   return (
-    <Flex align="center" gap="4">
+    <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'}>
       <Text
         size="1"
         weight="medium"
         style={{
-          color: 'var(--slate-10)',
-          width: 164,
+          color: 'var(--slate-11)',
+          width: isMobile ? 'auto' : 164,
           flexShrink: 0,
           textTransform: 'uppercase',
           letterSpacing: '0.04px',
@@ -98,12 +101,6 @@ export function PillDivider() {
 
 type SyncState = 'idle' | 'syncing' | 'failed';
 
-function syncErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.trim()) return error.message.trim();
-  if (typeof error === 'string' && error.trim()) return error.trim();
-  return fallback;
-}
-
 /** Self-contained button that triggers resync API and manages its own state */
 export function SyncButton({
   connectorId,
@@ -137,11 +134,7 @@ export function SyncButton({
       console.error('Sync failed', { connectorId, error });
       await new Promise((resolve) => setTimeout(resolve, 2000));
       setState('failed');
-      addToast({
-        variant: 'error',
-        title: 'Sync failed',
-        description: syncErrorMessage(error, 'An unexpected error occurred.'),
-      });
+      toastApiFailure(error, t('workspace.connectors.toasts.syncError'));
     }
   };
 
@@ -266,9 +259,9 @@ export function StopSyncButton({
       if (stopped) {
         setStopping(false);
       }
-    } catch {
+    } catch (error) {
       setStopping(false);
-      addToast({ variant: 'error', title: 'Failed to stop sync' });
+      toastApiFailure(error, t('workspace.connectors.toasts.stopSyncError'));
     } finally {
       setConfirmOpen(false);
     }
@@ -366,11 +359,7 @@ export function FullSyncButton({
       console.error('Full sync failed', { connectorId, error });
       await new Promise((resolve) => setTimeout(resolve, 2000));
       setState('failed');
-      addToast({
-        variant: 'error',
-        title: 'Full sync failed',
-        description: syncErrorMessage(error, 'An unexpected error occurred.'),
-      });
+      toastApiFailure(error, t('workspace.connectors.toasts.fullSyncError'));
     } finally {
       setConfirmOpen(false);
     }

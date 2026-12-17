@@ -2,8 +2,10 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils'
+import { Logger } from '../../../../src/libs/services/logger.service'
 import {
   listMcpCatalog,
+  listPopularMcpServers,
   getMcpCatalogTemplate,
   listMcpInstances,
   createMcpInstance,
@@ -29,6 +31,8 @@ import {
   reauthenticateAgentMcpInstance,
   getAgentMcpOAuthAuthorizationUrl,
 } from '../../../../src/modules/mcp_servers/controller/mcp_servers.controller'
+import { testControlPlane } from '../../control-plane/support/in-memory'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -80,13 +84,14 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
   // -------------------------------------------------------------------------
   const handlers: Array<{
     name: string
-    factory: (appConfig: any) => any
+    factory: (appConfig: any, controlPlane?: any) => any
     expectedPath: string
     expectedMethod: string
     params?: Record<string, string>
     hasBody?: boolean
   }> = [
     { name: 'listMcpCatalog', factory: listMcpCatalog, expectedPath: '/api/v1/mcp-servers/catalog', expectedMethod: 'GET' },
+    { name: 'listPopularMcpServers', factory: listPopularMcpServers, expectedPath: '/api/v1/mcp-servers/popular', expectedMethod: 'GET' },
     {
       name: 'getMcpCatalogTemplate',
       factory: getMcpCatalogTemplate,
@@ -239,12 +244,12 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
   for (const { name, factory, expectedPath, expectedMethod, params, hasBody } of handlers) {
     describe(name, () => {
       it('should return a handler function', () => {
-        const handler = factory(createMockAppConfig())
+        const handler = inRequestOrg(factory(createMockAppConfig(), testControlPlane()))
         expect(handler).to.be.a('function')
       })
 
       it('should call next with UnauthorizedError when userId is missing', async () => {
-        const handler = factory(createMockAppConfig())
+        const handler = inRequestOrg(factory(createMockAppConfig(), testControlPlane()))
         const req = createMockRequest({ user: {}, params })
         const res = createMockResponse()
         const next = sinon.stub()
@@ -257,7 +262,7 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
 
       it(`should forward ${expectedMethod} to ${expectedPath}`, async () => {
         executeStub.resolves({ statusCode: 200, data: { success: true } })
-        const handler = factory(createMockAppConfig())
+        const handler = inRequestOrg(factory(createMockAppConfig(), testControlPlane()))
         const body = hasBody ? { some: 'payload' } : undefined
         const req = createMockRequest({ params, body })
         const res = createMockResponse()
@@ -281,7 +286,7 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
       it('should call next with the mapped error when the backend call fails', async () => {
         const error = new Error('upstream unreachable')
         executeStub.rejects(error)
-        const handler = factory(createMockAppConfig())
+        const handler = inRequestOrg(factory(createMockAppConfig(), testControlPlane()))
         const req = createMockRequest({ params })
         const res = createMockResponse()
         const next = sinon.stub()
@@ -294,14 +299,29 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
     })
   }
 
+  it('createMcpInstance answers a 204 from the connectors service with 204, and its audit line does not throw', async () => {
+    handleResponseStub.callThrough()
+    executeStub.resolves({ statusCode: 204, data: undefined })
+    const handler = inRequestOrg(createMcpInstance(createMockAppConfig()))
+    const res = createMockResponse()
+    res.end = sinon.stub().returns(res)
+    const next = sinon.stub()
+
+    await handler(createMockRequest({ body: { some: 'payload' } }), res, next)
+
+    expect(res.status.calledOnceWithExactly(204)).to.be.true
+    expect(res.end.calledOnce).to.be.true
+    expect(next.called, 'no error after the 204').to.be.false
+  })
+
   // -------------------------------------------------------------------------
   // Query-string forwarding (handlers with non-trivial query params)
   // -------------------------------------------------------------------------
   describe('listMcpCatalog query params', () => {
-    it('should forward page, limit, and search', async () => {
+    it('should forward page, limit, search and category', async () => {
       executeStub.resolves({ statusCode: 200, data: { templates: [] } })
       const handler = listMcpCatalog(createMockAppConfig())
-      const req = createMockRequest({ query: { page: '2', limit: '10', search: 'jira' } })
+      const req = createMockRequest({ query: { page: '2', limit: '10', search: 'jira', category: 'projects' } })
       const res = createMockResponse()
       const next = sinon.stub()
 
@@ -311,6 +331,7 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
       expect(url).to.include('page=2')
       expect(url).to.include('limit=10')
       expect(url).to.include('search=jira')
+      expect(url).to.include('category=projects')
     })
 
     it('should omit empty/undefined query params', async () => {
@@ -324,6 +345,53 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
 
       const url: string = executeStub.firstCall.args[0]
       expect(url).to.equal('http://localhost:8088/api/v1/mcp-servers/catalog')
+    })
+  })
+
+  describe('resends and timeouts', () => {
+    async function optionsFor(factory: (appConfig: any) => any, method: string): Promise<Record<string, unknown>> {
+      executeStub.resolves({ statusCode: 200, data: {} })
+      const handler = inRequestOrg(factory(createMockAppConfig()))
+      await handler(createMockRequest({ method, params: { instanceId: 'inst-1', agentKey: 'a1' }, query: {} }), createMockResponse(), sinon.stub())
+      return executeStub.lastCall.args[4]
+    }
+
+    it('bounds every call and resends only plain reads', async () => {
+      expect(await optionsFor(listMcpInstances, 'GET')).to.deep.equal({ timeoutMs: 90_000, retries: 3 })
+      expect(await optionsFor(createMcpInstance, 'POST')).to.deep.equal({ timeoutMs: 90_000, retries: 1 })
+      expect(await optionsFor(deleteMcpInstance, 'DELETE')).to.deep.equal({ timeoutMs: 90_000, retries: 1 })
+    })
+
+    it('never resends a read that changes OAuth state', async () => {
+      expect((await optionsFor(handleMcpOAuthCallback, 'GET')).retries).to.equal(1)
+      expect((await optionsFor(getMcpOAuthAuthorizationUrl, 'GET')).retries).to.equal(1)
+      expect((await optionsFor(getAgentMcpOAuthAuthorizationUrl, 'GET')).retries).to.equal(1)
+    })
+  })
+
+  describe('listMcpInstances query params', () => {
+    it('forwards nothing but reveal: users\' own servers are not listed for administrators', async () => {
+      executeStub.resolves({ statusCode: 200, data: { instances: [] } })
+      const req = createMockRequest({ query: { includePersonal: 'true', orgId: 'other-org' } })
+
+      await listMcpInstances(createMockAppConfig())(req, createMockResponse(), sinon.stub<unknown[]>())
+
+      expect(executeStub.firstCall.args[0]).to.equal('http://localhost:8088/api/v1/mcp-servers/instances')
+    })
+  })
+
+  describe('getMcpInstanceTools query params', () => {
+    it('should forward cached, and nothing else', async () => {
+      executeStub.resolves({ statusCode: 200, data: { tools: [] } })
+      const handler = getMcpInstanceTools(createMockAppConfig())
+      const req = createMockRequest({ params: { instanceId: 'inst-1' }, query: { cached: 'true', other: 'x' } })
+      const res = createMockResponse()
+      const next = sinon.stub()
+
+      await handler(req, res, next)
+
+      const url: string = executeStub.firstCall.args[0]
+      expect(url).to.match(/\/instances\/inst-1\/tools\?cached=true$/)
     })
   })
 
@@ -396,6 +464,52 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
     })
   })
 
+  describe('reveal forwarding', () => {
+    const revealHandlers = [
+      { name: 'listMcpInstances', factory: listMcpInstances, path: '/api/v1/mcp-servers/instances' },
+      {
+        name: 'getMcpOAuthConfig',
+        factory: getMcpOAuthConfig,
+        path: '/api/v1/mcp-servers/instances/inst-1/oauth-config',
+      },
+    ]
+
+    for (const { name, factory, path } of revealHandlers) {
+      it(`${name} forwards reveal=true`, async () => {
+        executeStub.resolves({ statusCode: 200, data: {} })
+        const req = createMockRequest({ params: { instanceId: 'inst-1' }, query: { reveal: 'true' } })
+
+        await inRequestOrg(factory(createMockAppConfig()))(req, createMockResponse(), sinon.stub<unknown[]>())
+
+        expect(executeStub.firstCall.args[0]).to.equal(`http://localhost:8088${path}?reveal=true`)
+      })
+
+      for (const reveal of [['true'], ['false', 'true'], 'TRUE', '1', { a: 'true' }]) {
+        it(`${name} drops reveal=${JSON.stringify(reveal)}`, async () => {
+          executeStub.resolves({ statusCode: 200, data: {} })
+          const req = createMockRequest({ params: { instanceId: 'inst-1' }, query: { reveal } })
+
+          await inRequestOrg(factory(createMockAppConfig()))(req, createMockResponse(), sinon.stub<unknown[]>())
+
+          expect(executeStub.firstCall.args[0]).to.equal(`http://localhost:8088${path}`)
+        })
+      }
+
+      it(`${name} drops reveal for OAuth-app tokens`, async () => {
+        executeStub.resolves({ statusCode: 200, data: {} })
+        const req = createMockRequest({
+          params: { instanceId: 'inst-1' },
+          query: { reveal: 'true' },
+          user: { userId: 'user-1', orgId: 'org-1', isOAuth: true },
+        })
+
+        await inRequestOrg(factory(createMockAppConfig()))(req, createMockResponse(), sinon.stub<unknown[]>())
+
+        expect(executeStub.firstCall.args[0]).to.equal(`http://localhost:8088${path}`)
+      })
+    }
+  })
+
   describe('handleMcpOAuthCallback', () => {
     it('should forward code, state, and error query params without requiring instanceId', async () => {
       executeStub.resolves({ statusCode: 200, data: { success: true } })
@@ -408,6 +522,38 @@ describe('mcp_servers/controller/mcp_servers.controller', () => {
 
       const url: string = executeStub.firstCall.args[0]
       expect(url).to.equal('http://localhost:8088/api/v1/mcp-servers/oauth/callback?code=abc&state=xyz')
+    })
+
+    it('logs the callback without its code or state', async () => {
+      executeStub.resolves({ statusCode: 200, data: { success: true } })
+      // The controller takes its logger once, at load, and under mocha's parallel workers
+      // another file may have loaded it with `Logger.getInstance` stubbed: load a private copy.
+      const debug = sinon.stub()
+      const recorder = { debug, info: sinon.stub(), warn: sinon.stub(), error: sinon.stub() } as unknown as Logger
+      const modulePath = require.resolve('../../../../src/modules/mcp_servers/controller/mcp_servers.controller')
+      const original = require.cache[modulePath]
+      delete require.cache[modulePath]
+      const getInstance = sinon.stub(Logger, 'getInstance').returns(recorder)
+      let privateCopy: { handleMcpOAuthCallback: typeof handleMcpOAuthCallback }
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        privateCopy = require(modulePath)
+      } finally {
+        getInstance.restore()
+        if (original) require.cache[modulePath] = original
+        else delete require.cache[modulePath]
+      }
+      const handler = privateCopy.handleMcpOAuthCallback(createMockAppConfig())
+      const req = createMockRequest({ query: { code: 'code-secret', state: 'state-secret' } })
+
+      await handler(req, createMockResponse(), sinon.stub<unknown[]>())
+
+      const logged = JSON.stringify(debug.args)
+      expect(logged).to.contain('/oauth/callback')
+      expect(logged).to.not.contain('code-secret')
+      expect(logged).to.not.contain('state-secret')
+      // The Python service still gets both.
+      expect(executeStub.firstCall.args[0]).to.contain('code=code-secret&state=state-secret')
     })
 
     it('should forward provider error param', async () => {

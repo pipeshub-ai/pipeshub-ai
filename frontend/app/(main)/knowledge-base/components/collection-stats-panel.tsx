@@ -8,6 +8,7 @@ import { MaterialIcon } from '@/app/components/ui';
 import { IndexingStatsPanel } from '@/app/components/indexing-stats/indexing-stats-panel';
 import { useKnowledgeBaseStore } from '../store';
 import { KnowledgeBaseApi } from '../api';
+import { refusalMessage } from '@/lib/api/api-error';
 import { kbSessionToken } from '../utils/kb-session';
 import { useToastStore } from '@/lib/store/toast-store';
 import type { IndexingStatus } from '../types';
@@ -26,6 +27,8 @@ export function CollectionStatsPanel() {
   const [isRefreshBusy, setIsRefreshBusy] = useState(false);
   const [isReindexFailedBusy, setIsReindexFailedBusy] = useState(false);
   const [isManualIndexBusy, setIsManualIndexBusy] = useState(false);
+  const [isRetryClassificationBusy, setIsRetryClassificationBusy] = useState(false);
+  const [isRetryEntitiesBusy, setIsRetryEntitiesBusy] = useState(false);
 
   const collectionId = collectionStatsPanel.collectionId;
   const collectionName = collectionStatsPanel.collectionName;
@@ -98,7 +101,7 @@ export function CollectionStatsPanel() {
       console.error('Failed to reindex failed records', { collectionId, error });
       addToast({
         variant: 'error',
-        title: t('collections.stats.reindexFailedError'),
+        title: refusalMessage(error) ?? t('collections.stats.reindexFailedError'),
       });
     } finally {
       setIsReindexFailedBusy(false);
@@ -119,12 +122,54 @@ export function CollectionStatsPanel() {
       console.error('Failed to start manual indexing', { collectionId, error });
       addToast({
         variant: 'error',
-        title: t('collections.stats.manualIndexError'),
+        title: refusalMessage(error) ?? t('collections.stats.manualIndexError'),
       });
     } finally {
       setIsManualIndexBusy(false);
     }
   }, [collectionId, isManualIndexBusy, fetchStats, addToast, t]);
+
+  const handleRetryFailedClassification = useCallback(async () => {
+    if (!collectionId || isRetryClassificationBusy) return;
+    try {
+      setIsRetryClassificationBusy(true);
+      await KnowledgeBaseApi.reindexKnowledgeBase(collectionId, ['FAILED'], ['classify']);
+      addToast({
+        variant: 'success',
+        title: t('collections.stats.retryClassificationStart'),
+      });
+      await fetchStats(true);
+    } catch (error) {
+      console.error('Failed to retry classification', { collectionId, error });
+      addToast({
+        variant: 'error',
+        title: refusalMessage(error) ?? t('collections.stats.retryClassificationError'),
+      });
+    } finally {
+      setIsRetryClassificationBusy(false);
+    }
+  }, [collectionId, isRetryClassificationBusy, fetchStats, addToast, t]);
+
+  const handleRetryFailedEntities = useCallback(async () => {
+    if (!collectionId || isRetryEntitiesBusy) return;
+    try {
+      setIsRetryEntitiesBusy(true);
+      await KnowledgeBaseApi.reindexKnowledgeBase(collectionId, ['FAILED'], ['entities']);
+      addToast({
+        variant: 'success',
+        title: t('collections.stats.retryEntitiesStart'),
+      });
+      await fetchStats(true);
+    } catch (error) {
+      console.error('Failed to retry entity extraction', { collectionId, error });
+      addToast({
+        variant: 'error',
+        title: refusalMessage(error) ?? t('collections.stats.retryEntitiesError'),
+      });
+    } finally {
+      setIsRetryEntitiesBusy(false);
+    }
+  }, [collectionId, isRetryEntitiesBusy, fetchStats, addToast, t]);
 
   const handleNavigateToRecords = useCallback(
     (indexingStatuses?: IndexingStatus[]) => {
@@ -132,7 +177,9 @@ export function CollectionStatsPanel() {
 
       const params = new URLSearchParams();
       params.set('view', 'all-records');
-      params.set('kbIds', collectionId);
+      // A collection is an App, so it filters through connectorIds; no route
+      // accepts `kbIds`.
+      params.set('connectorIds', collectionId);
       if (indexingStatuses && indexingStatuses.length > 0) {
         params.set('indexingStatus', indexingStatuses.join(','));
       }
@@ -159,11 +206,15 @@ export function CollectionStatsPanel() {
         onRefresh={handleRefresh}
         onReindexFailed={handleReindexFailed}
         onManualIndex={handleManualIndex}
+        onRetryFailedClassification={handleRetryFailedClassification}
+        onRetryFailedEntities={handleRetryFailedEntities}
         onNavigateToRecords={handleNavigateToRecords}
         showSyncActions={true}
         isRefreshBusy={isRefreshBusy}
         isReindexFailedBusy={isReindexFailedBusy}
         isManualIndexBusy={isManualIndexBusy}
+        isRetryClassificationBusy={isRetryClassificationBusy}
+        isRetryEntitiesBusy={isRetryEntitiesBusy}
       />
     </WorkspaceRightPanel>
   );

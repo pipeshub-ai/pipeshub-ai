@@ -17,12 +17,15 @@ from app.agents.actions.knowledge_graph.models import LookupMatch
 from app.agents.actions.knowledge_graph.navigator import GraphNavigator
 from app.agents.actions.knowledge_graph.resolver import RecordResolver
 from app.connectors.api import router as connector_router
+from app.connectors.sources.localKB.handlers.kh_search import SearchPage
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.modules.demo_data.chat import EXCLUDED_APP_IDS_STATE_KEY
 from app.modules.retrieval.retrieval_service import RetrievalService
 from app.utils.fetch_full_record import UNAVAILABLE, _RecordResolver
+from harness_core.knowledge.publications import ReadGrant
+from tests.support.record_access import InMemoryRecordAccess
 
 OFF = frozenset({"demo-1"})
 
@@ -75,37 +78,60 @@ async def test_an_unreadable_setting_does_not_break_search() -> None:
 
 # --- Browsing ----------------------------------------------------------------
 
+_GATE = {"grantee_ids": ["user-key-1"], "gated_app_ids": ["jira-1", "demo-1"]}
+_GRANTS = {"jira-1": ["j-1"], "demo-1": ["d-1"]}
+
+
 def _hub(documents: dict[str, dict] | None = None) -> KnowledgeHubService:
+    """The demo App is in the person's gate and holds a grant, so only the
+    exclusion keeps it out. The listings are faked as they behave: each admits
+    only the Apps of the gate it is handed."""
+    documents = documents or {}
+
+    def root_listing(**kw: object) -> dict:
+        # Source names for the filter dropdown; the main listing stays empty.
+        rows = [{"id": a, "name": a} for a in kw["user_app_ids"]] if kw.get("names_only") else []
+        return {"partitions": [{"rows": rows, "hasMore": False, "total": len(rows), "ids": []}]}
+
+    def scoped_page(**kw: object) -> dict:
+        admitted = documents.get(kw["start_id"], {}).get("connectorId") in kw["gated_app_ids"]
+        return {"rows": [], "hasMore": False, "total": 0, "scope": {"admitted": admitted}}
+
     graph = MagicMock()
     graph.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
-    graph.get_user_app_ids = AsyncMock(return_value=["jira-1", "demo-1"])
-    graph.get_user_permission_app_ids = AsyncMock(return_value=[])
-    graph.get_knowledge_hub_root_nodes = AsyncMock(return_value={"nodes": [], "total": 0})
-    graph.get_knowledge_hub_children = AsyncMock(return_value={"nodes": [], "total": 0})
-    graph.get_knowledge_hub_search = AsyncMock(return_value={"nodes": [], "total": 0})
-    graph.get_document = AsyncMock(side_effect=lambda key, collection: (documents or {}).get(key))
+    graph.get_hidden_app_ids = AsyncMock(return_value=[])
+    graph.get_knowledge_hub_access_context_v2 = AsyncMock(return_value=_GATE)
+    graph.get_knowledge_hub_access_v3 = AsyncMock(return_value={**_GATE, "by_connector": _GRANTS})
+    graph.get_knowledge_hub_root_nodes_v2 = AsyncMock(side_effect=root_listing)
+    graph.get_knowledge_hub_connector_page_v3 = AsyncMock(side_effect=scoped_page)
+    graph.get_document = AsyncMock(side_effect=lambda key, collection: documents.get(key))
     return KnowledgeHubService(logger=MagicMock(), graph_provider=graph, excluded_app_ids=OFF)
 
 
 @pytest.mark.asyncio
 async def test_the_record_listing_search_leaves_the_demo_out() -> None:
     hub = _hub()
-    await hub.get_nodes(user_id="u1", org_id="org", q="pricing", flattened=True)
-    assert hub.graph_provider.get_knowledge_hub_search.await_args.kwargs["exclude_app_ids"] == OFF
+    empty = SearchPage(
+        rows=[], total=0, counts_by_type=None, start_index=0, end_index=0, next_cursor=None, prev_cursor=None,
+    )
+    with patch(
+        "app.connectors.sources.localKB.handlers.knowledge_hub_service.search_page",
+        AsyncMock(return_value=empty),
+    ) as search:
+        response = await hub.get_nodes(user_id="u1", org_id="org", q="pricing", flattened=True)
+    assert response.success is True
+    access = search.await_args.kwargs["access"]
+    assert access["gated_app_ids"] == ["jira-1"]
+    assert access["by_connector"] == {"jira-1": ["j-1"]}
 
 
 @pytest.mark.asyncio
 async def test_opening_a_demo_folder_by_id_shows_nothing() -> None:
     hub = _hub({"rg-1": {"connectorId": "demo-1"}})
-    hub._validate_node_existence_and_type = AsyncMock()
-    items, total, _ = await hub._get_children_nodes(
-        user_key="user-key-1", org_id="org", parent_id="rg-1", parent_type="recordGroup",
-        skip=0, limit=10, sort_by="name", sort_order="asc", q=None, node_types=None,
-        record_types=None, origins=None, connector_ids=None, indexing_status=None,
-        created_at=None, updated_at=None, size=None, only_containers=False, excluded_app_ids=OFF,
-    )
-    assert (items, total) == ([], 0)
-    hub.graph_provider.get_knowledge_hub_children.assert_not_called()
+    response = await hub.get_nodes(user_id="u1", org_id="org", parent_id="rg-1", parent_type="recordGroup")
+    page = hub.graph_provider.get_knowledge_hub_connector_page_v3.await_args.kwargs
+    assert page["gated_app_ids"] == ["jira-1"]
+    assert response.success is False and response.items == []
 
 
 @pytest.mark.asyncio
@@ -113,18 +139,30 @@ async def test_a_real_folder_still_opens() -> None:
     hub = _hub({"rg-2": {"connectorId": "jira-1"}})
     assert await hub._belongs_to("rg-2", "recordGroup", OFF) is False
     assert await hub._belongs_to("demo-1", "app", OFF) is True
+    response = await hub.get_nodes(user_id="u1", org_id="org", parent_id="rg-2", parent_type="recordGroup")
+    assert response.success is True
 
 
 # --- Tools that open records by id --------------------------------------------
 
+
+class _OwnAccess:
+    """The reader's own access (H1: fetch_full_record decides every id with a read gate)."""
+
+    async def decide(self, record_id: str) -> str:
+        return "own"
+
+    async def decide_grants(self, record_ids: list[str]) -> dict[str, ReadGrant]:
+        return dict.fromkeys(record_ids, ReadGrant("own"))
+
 @pytest.mark.asyncio
 async def test_fetch_record_treats_a_demo_record_as_unavailable() -> None:
     graph = MagicMock()
-    graph.check_record_access_with_details = AsyncMock(return_value={"ok": True})
+    _demo_record_owned().serve(graph)
     graph.get_document = AsyncMock(return_value={"connectorId": "demo-1", "indexingStatus": "COMPLETED"})
     resolver = _RecordResolver(
         virtual_record_id_to_result={}, graph_provider=graph, blob_store=MagicMock(),
-        config_service=MagicMock(), org_id="org", user_id="u1", frontend_url=None,
+        config_service=MagicMock(), org_id="org", user_id="u1", frontend_url=None, gate=_OwnAccess(),
     )
     with patch("app.utils.fetch_full_record.excluded_demo_connector_ids", AsyncMock(return_value=OFF)):
         _, record, reason = await resolver.resolve("rec-1")
@@ -147,10 +185,8 @@ async def test_lookup_record_drops_a_demo_match() -> None:
         graph_provider=graph, catalog=MagicMock(), org_id="org", user_id="u1", user_key="k",
         folder_mime_types=[], excluded_app_ids=OFF,
     )
-    resolver._fetch_candidates = AsyncMock(return_value=(
-        [_match("d", "PR #211"), _match("j", "Real")],
-        ["weburl"],
-    ))
+    resolver._by_weburl = AsyncMock(return_value=[_match("d", "PR #211"), _match("j", "Real")])
+    resolver._execute_strategy = AsyncMock(return_value=[_match("d", "PR #211"), _match("j", "Real")])
     matches, _ = await resolver._resolve_one("https://github.acme-demo.example/svc-export/pull/211")
     assert [m.id for m in matches] == ["j"]
 
@@ -180,6 +216,11 @@ async def test_the_source_catalog_never_lists_switched_off_demo_data() -> None:
 _HIDE = "app.modules.demo_data.access.excluded_demo_connector_ids"
 
 
+def _demo_record_owned() -> InMemoryRecordAccess:
+    """User ``u1`` of ``org`` owns ``rec-1``, a record of the demo connector."""
+    return InMemoryRecordAccess().readable("u1", "org", "rec-1", connectorId="demo-1")
+
+
 def _http_request() -> MagicMock:
     request = MagicMock()
     request.state.user = {"userId": "u1", "orgId": "org"}
@@ -192,7 +233,9 @@ def _http_request() -> MagicMock:
 @pytest.mark.parametrize(("excluded", "expect_404"), [(OFF, True), (frozenset(), False)])
 async def test_the_record_page_hides_a_switched_off_demo_record(excluded, expect_404) -> None:
     graph = MagicMock()
-    graph.check_record_access_with_details = AsyncMock(return_value={"record": {"id": "rec-1"}})
+    # The access check answers the record document, connector included (H4: the route reads it from there).
+    access = _demo_record_owned().serve(graph)
+    details = await access.check_record_access_with_details("u1", "org", "rec-1")
     graph.get_document = AsyncMock(return_value={"connectorId": "demo-1"})
     with patch(_HIDE, AsyncMock(return_value=excluded)):
         if expect_404:
@@ -201,17 +244,23 @@ async def test_the_record_page_hides_a_switched_off_demo_record(excluded, expect
             assert err.value.status_code == 404
         else:
             result = await connector_router.get_record_by_id(record_id="rec-1", request=_http_request(), graph_provider=graph)
-            assert result == {"record": {"id": "rec-1"}}
+            # Shown, with the stage track the record page reads (empty: no revision yet).
+            assert result == {
+                **details,
+                "record": {**dict.fromkeys(connector_router.RECORD_FIELDS_ANSWERED_AS_NULL), **details["record"]},
+                "stageStates": [],
+            }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("excluded", "expect_404"), [(OFF, True), (frozenset(), False)])
 async def test_the_file_stream_hides_a_switched_off_demo_record(excluded, expect_404) -> None:
     graph = MagicMock()
-    record = MagicMock(org_id="org", connector_id="demo-1")
+    # The record the route reads by id, as a stored Record carries it: the access check reads it off the record.
+    record = MagicMock(id="rec-1", org_id="org", connector_id="demo-1")
     graph.get_document = AsyncMock(return_value={"_key": "org"})
     graph.get_record_by_id = AsyncMock(return_value=record)
-    graph.check_record_access_with_details = AsyncMock(return_value={"ok": True})
+    _demo_record_owned().serve(graph)
     content = AsyncMock(return_value="bytes")
     with patch(_HIDE, AsyncMock(return_value=excluded)), \
             patch.object(connector_router, "_resolve_record_content_response", content), \
@@ -235,23 +284,20 @@ async def test_the_file_stream_hides_a_switched_off_demo_record(excluded, expect
 @pytest.mark.parametrize("flattened", [False, True], ids=["browse", "search"])
 async def test_a_deep_link_to_a_demo_folder_answers_like_a_missing_one(flattened) -> None:
     hub = _hub({"rg-1": {"connectorId": "demo-1"}})
-    hub._get_current_node_info = AsyncMock(return_value={"name": "Pricing"})
     response = await hub.get_nodes(
         user_id="u1", org_id="org", parent_id="rg-1", parent_type="recordGroup", flattened=flattened,
     )
     assert response.success is False and response.errorCode == 404
     assert response.currentNode is None and response.items == []
-    hub._get_current_node_info.assert_not_called()
+    # The same answer as for a node that is not there, so nothing confirms the folder.
+    assert response.error == "Node not found"
 
 
 @pytest.mark.asyncio
 async def test_the_source_filter_does_not_offer_switched_off_demo_data() -> None:
     hub = _hub()
-    hub.graph_provider.get_knowledge_hub_filter_options = AsyncMock(
-        return_value={"apps": [{"id": "demo-1", "name": "Acme"}, {"id": "jira-1", "name": "Jira"}]}
-    )
-    filters = await hub._get_available_filters("user-key-1", "org", OFF)
-    assert [a.id for a in filters.connectors] == ["jira-1"]
+    response = await hub.get_nodes(user_id="u1", org_id="org", include=["availableFilters"])
+    assert [a.id for a in response.filters.available.connectors] == ["jira-1"]
 
 
 # --- Concurrent record reads ---------------------------------------------------
@@ -259,11 +305,11 @@ async def test_the_source_filter_does_not_offer_switched_off_demo_data() -> None
 @pytest.mark.asyncio
 async def test_concurrent_reads_all_wait_for_the_setting() -> None:
     graph = MagicMock()
-    graph.check_record_access_with_details = AsyncMock(return_value={"ok": True})
+    _demo_record_owned().serve(graph)
     graph.get_document = AsyncMock(return_value={"connectorId": "demo-1", "indexingStatus": "COMPLETED"})
     resolver = _RecordResolver(
         virtual_record_id_to_result={}, graph_provider=graph, blob_store=MagicMock(),
-        config_service=MagicMock(), org_id="org", user_id="u1", frontend_url=None,
+        config_service=MagicMock(), org_id="org", user_id="u1", frontend_url=None, gate=_OwnAccess(),
     )
     resolver._download = AsyncMock(return_value={"id": "leak"})
 

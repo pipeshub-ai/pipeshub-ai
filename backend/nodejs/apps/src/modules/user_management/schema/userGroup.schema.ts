@@ -1,4 +1,4 @@
-import { generateUniqueSlug } from '../../../libs/utils/counter';
+import { generateUniqueSlug } from '../../../libs/repositories/slug/mongo';
 import { Document, Schema, Types, Model } from 'mongoose';
 import mongoose from 'mongoose';
 
@@ -12,6 +12,7 @@ export interface UserGroup extends Document {
   users: Array<Types.ObjectId>;
   isDeleted?: boolean;
   deletedBy?: Types.ObjectId;
+  deletedAt?: number;
 }
 const userGroupsSchema = new Schema<UserGroup>(
   {
@@ -33,6 +34,7 @@ const userGroupsSchema = new Schema<UserGroup>(
     users: [{ type: Schema.Types.ObjectId }],
     isDeleted: { type: Boolean, default: false },
     deletedBy: { type: Schema.Types.ObjectId, ref: 'users' },
+    deletedAt: { type: Number },
   },
   { timestamps: true },
 );
@@ -49,14 +51,10 @@ export const ACTIVE_GROUP_NAME_INDEX = {
   },
 } as const;
 
-userGroupsSchema.pre<UserGroup>('save', async function (next) {
-  try {
-    if (!this.slug) {
-      this.slug = await generateUniqueSlug('UserGroup');
-    }
-    next();
-  } catch (error) {
-    next(error as Error); // Pass any errors to the next middleware
+userGroupsSchema.pre<UserGroup>('save', async function () {
+  // Mongoose 9: async hooks signal failure by throwing, with no next callback.
+  if (!this.slug) {
+    this.slug = await generateUniqueSlug('UserGroup');
   }
 });
 

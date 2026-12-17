@@ -8,8 +8,13 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Literal, Optional
+from urllib.parse import unquote, urlsplit
 
 ScaleReads = Literal["master", "slave", "all"]
+
+# redis-py 6+ defaults to RESP3, which turns FT.* / XREAD replies into maps.
+# The vector store, streams and Lua helpers parse the RESP2 array shapes.
+RESP_PROTOCOL = 2
 
 # The spellings operators actually write. Matching only "true" meant
 # `REDIS_TLS_ENABLED=1` produced a *plaintext* connection still carrying the
@@ -18,6 +23,25 @@ ScaleReads = Literal["master", "slave", "all"]
 # verification. Both fail open with no error to notice.
 _TRUTHY = frozenset({"true", "1", "yes", "on"})
 _FALSY = frozenset({"false", "0", "no", "off"})
+
+
+def key_namespace_from_env(name: str = "REDIS_KEY_NAMESPACE") -> str:
+    """The key namespace from the environment, or ``""`` when unset.
+
+    A namespace with ``{`` or ``}`` in it is refused. The keys that must land in one Redis Cluster slot name their hash tag with
+    braces, and Redis hashes the text between the *first* ``{`` and the next ``}``: a brace in the namespace moves that tag, so
+    the keys of one record fall in different slots, the multi-key scripts that touch them fail with CROSSSLOT, and a crash charge
+    that fails there is lost. Standalone Redis would work, then break on the move to a cluster, so it is refused everywhere,
+    at start-up, not left to the first charge.
+    """
+    namespace = os.getenv(name, "") or ""
+    if "{" in namespace or "}" in namespace:
+        raise ValueError(
+            f"{name}={namespace!r} contains a curly brace. Redis Cluster reads the text between the first '{{' and the next '}}' "
+            "of a key as its hash tag, so a brace in the namespace moves the tag of every key that must share a slot "
+            "(CROSSSLOT). Use a namespace without '{' or '}'."
+        )
+    return namespace
 
 
 def _env_flag(name: str, default: bool) -> bool:  # noqa: FBT001
@@ -68,17 +92,20 @@ class ClientOptions:
     """
 
     decode_responses: bool = True
-    # Maps to the pool size when ``blocking=True`` (standalone builds a
-    # ``BlockingConnectionPool``). A consumer that parks one connection in
-    # ``XREADGROUP BLOCK`` while acking and claiming on the same client needs
-    # headroom here; redis-py's own default pool is effectively unbounded, so
-    # anything that previously relied on that must size this explicitly.
+    # The pool size when ``blocking=True``; any other standalone client gets
+    # redis-py's default size (100). Both queue when full rather than raise. A
+    # consumer that parks one connection in ``XREADGROUP BLOCK`` while acking
+    # and claiming on the same client needs headroom here.
     max_connections: int = 10
     socket_timeout_seconds: float = 5.0
     socket_connect_timeout_seconds: float = 5.0
     health_check_interval_seconds: int = 30
     retry_attempts: int = 3
     blocking: bool = False
+    # How long a command waits for a free connection when the client's pool is
+    # full, before the pool raises (every standalone client queues, see
+    # ``StandaloneRedisProvider``).
+    pool_timeout_seconds: float = 5.0
 
 
 @dataclass
@@ -148,6 +175,12 @@ class RedisConnectionConfig:
         if username is not None:
             base.username = username
         base.tls = base.tls or bool(tls)
+        # A sandbox-plane component logs in as its own ACL user, whatever login the stored config names (SEC-D-03).
+        from app.utils.encryption.component_key import component_redis_login
+
+        login = component_redis_login()
+        if login is not None:
+            base.username, base.password = login
         return base
 
     @staticmethod
@@ -171,6 +204,44 @@ class RedisConnectionConfig:
         )
 
     @staticmethod
+    def for_cache(config: object) -> "RedisConnectionConfig":
+        """The Redis that holds caches: ``REDIS_CACHE_URL`` when set, else the
+        main Redis (``from_redis_config``), so a single-Redis install is unchanged.
+
+        Only rebuildable entries go here (a lost key is a miss), so the cache
+        instance may run an evicting ``maxmemory-policy`` while the main one,
+        which holds the key-value store, broker streams, leases and counters,
+        stays on ``noeviction``. TLS comes from the scheme (``rediss://``);
+        the CA path, verification, timeout and key namespace from ``REDIS_*``.
+        The mode is ``REDIS_MODE``: on cluster the URL's host is the seed node.
+        """
+        url = os.getenv("REDIS_CACHE_URL", "").strip()
+        if not url:
+            return RedisConnectionConfig.from_redis_config(config)
+        parts = urlsplit(url)
+        err = (
+            "REDIS_CACHE_URL must look like redis://[user:password@]host[:port][/db] "
+            "(rediss:// for TLS)"
+        )
+        try:
+            port = parts.port or 6379
+        except ValueError as exc:
+            raise ValueError(err) from exc
+        path = parts.path.strip("/")
+        if parts.scheme not in ("redis", "rediss") or not parts.hostname or not (path == "" or path.isdigit()):
+            raise ValueError(err)
+        base = RedisConnectionConfig.from_env()
+        base.host = parts.hostname
+        base.port = port
+        # The cache is another server: credentials come from the URL only, never REDIS_USERNAME/PASSWORD.
+        base.username = unquote(parts.username) if parts.username else None
+        base.password = unquote(parts.password) if parts.password else None
+        base.db = int(path or "0")
+        base.tls = parts.scheme == "rediss"
+        base.cluster_endpoints = []
+        return base
+
+    @staticmethod
     def from_env(prefix: str = "REDIS_") -> "RedisConnectionConfig":
         """Build config from the standard ``REDIS_*`` environment variables."""
         endpoints_raw = os.getenv(f"{prefix}CLUSTER_ENDPOINTS", "")
@@ -187,7 +258,7 @@ class RedisConnectionConfig:
             ),
             tls_ca_path=os.getenv(f"{prefix}TLS_CA_PATH") or None,
             db=int(os.getenv(f"{prefix}DB", "0")),
-            key_namespace=os.getenv(f"{prefix}KEY_NAMESPACE", ""),
+            key_namespace=key_namespace_from_env(f"{prefix}KEY_NAMESPACE"),
             connect_timeout_seconds=float(os.getenv(f"{prefix}TIMEOUT", "10000")) / 1000,
             cluster_endpoints=endpoints,
             scale_reads=os.getenv(f"{prefix}CLUSTER_SCALE_READS", "master"),  # type: ignore[arg-type]

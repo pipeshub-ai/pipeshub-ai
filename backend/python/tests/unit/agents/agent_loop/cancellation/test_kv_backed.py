@@ -7,6 +7,8 @@ on a process that doesn't own the run. Uses a real in-memory fake store
 from __future__ import annotations
 
 import asyncio
+import logging
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -14,6 +16,9 @@ from app.agent_loop_lib.core.context import CancellationToken
 from app.agents.agent_loop.cancellation import kv_backed as kv_backed_module
 from app.agents.agent_loop.cancellation.kv_backed import KVBackedRunCancellationRegistry
 from app.agents.agent_loop.cancellation.registry import RunOwner
+from app.utils import logging_fields
+from tests.support.eventually import until
+from tests.support.settle import settle
 
 
 def _owner(
@@ -46,9 +51,50 @@ class _FakeKVStore:
 
 @pytest.fixture(autouse=True)
 def _fast_poll(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The real 1s poll interval would make the watcher tests below slow
+    """The real 2s poll interval would make the watcher tests below slow
     (or flaky under load); every test in this module gets a fast one."""
     monkeypatch.setattr(kv_backed_module, "_POLL_INTERVAL_SECONDS", 0.01)
+
+
+class _FlakyLiveMarkerStore(_FakeKVStore):
+    """Refuses live-marker writes while `down`; everything else works."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.down = False
+        self.failed_marks = 0
+
+    async def create_key(
+        self, key: str, value: str, overwrite: bool = True, ttl: int | None = None,
+    ) -> bool:
+        if self.down and key.endswith(kv_backed_module._LIVE_SUFFIX):
+            self.failed_marks += 1
+            raise ConnectionError("store unreachable")
+        return await super().create_key(key, value, overwrite=overwrite, ttl=ttl)
+
+
+class TestRegister:
+    async def test_a_register_cancelled_while_marking_the_run_live_leaves_no_entry(self) -> None:
+        """The caller's cleanup only runs once register returns, so a client that disconnects
+        during the marker write must not leave a local entry that answers 409 to a later run."""
+        store = _FakeKVStore()
+        writing = asyncio.Event()
+
+        async def _hanging(*_args: object, **_kwargs: object) -> bool:
+            writing.set()
+            await asyncio.Event().wait()
+            return True
+
+        store.create_key = _hanging  # type: ignore[method-assign]
+        registry = KVBackedRunCancellationRegistry(store)
+        task = asyncio.ensure_future(registry.register("run-1", CancellationToken(), _owner()))
+        await writing.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert await registry.is_active("run-1") is False
+        assert registry._watchers == {}
 
 
 class TestLocalHit:
@@ -72,7 +118,7 @@ class TestLocalHit:
 
         assert outcome == "cancelled"
         assert token.is_cancelled is True
-        assert store.data == {}
+        assert kv_backed_module._key("run-1") not in store.data
         await registry.unregister("run-1")
 
     async def test_mismatched_owner_is_forbidden_locally_without_touching_the_store(self) -> None:
@@ -85,7 +131,7 @@ class TestLocalHit:
 
         assert outcome == "forbidden"
         assert token.is_cancelled is False
-        assert store.data == {}
+        assert kv_backed_module._key("run-1") not in store.data
         await registry.unregister("run-1")
 
     async def test_mismatched_conversation_id_is_forbidden_locally_for_the_same_user_and_org(
@@ -102,7 +148,7 @@ class TestLocalHit:
 
         assert outcome == "forbidden"
         assert token.is_cancelled is False
-        assert store.data == {}
+        assert kv_backed_module._key("run-1") not in store.data
         await registry.unregister("run-1")
 
 
@@ -125,6 +171,34 @@ class TestCrossProcessCancel:
 
             await asyncio.wait_for(token.wait(), timeout=2.0)
             assert token.is_cancelled is True
+        finally:
+            await owner_registry.unregister("run-1")
+
+    async def test_a_cross_process_cancel_stops_a_running_sandbox_call(self) -> None:
+        from app.agent_loop_lib.sandbox.manager import (
+            SandboxCallStopped,
+            SandboxManager,
+        )
+
+        store = _FakeKVStore()
+        owner_registry = KVBackedRunCancellationRegistry(store)
+        other_registry = KVBackedRunCancellationRegistry(store)
+        token = CancellationToken()
+        await owner_registry.register("run-1", token, _owner())
+        manager = SandboxManager(stop_token=token)
+        running = asyncio.Event()
+
+        async def sandbox_call() -> str:
+            running.set()
+            await asyncio.sleep(60)
+            return "ran"
+
+        try:
+            call = asyncio.ensure_future(manager.unless_stopped(sandbox_call, tool="run_code"))
+            await running.wait()
+            assert await other_registry.cancel("run-1", _owner()) == "cancelled"
+            with pytest.raises(SandboxCallStopped):
+                await settle(call)
         finally:
             await owner_registry.unregister("run-1")
 
@@ -175,6 +249,7 @@ class TestCrossProcessCancel:
         async def _boom(*_args: object, **_kwargs: object) -> bool:
             raise RuntimeError("redis unreachable")
 
+        store.data[kv_backed_module._live_key("no-such-run")] = "live"
         store.create_key = _boom  # type: ignore[method-assign]
         registry = KVBackedRunCancellationRegistry(store)
 
@@ -182,18 +257,100 @@ class TestCrossProcessCancel:
 
         assert outcome == "not_found"
 
-    async def test_cancel_for_a_run_id_nobody_owns_anywhere_is_delivered_but_inert(self) -> None:
-        """No local entry on this worker, and no owning worker ever polls
-        the key — it just sits until TTL expiry. Not distinguishable from
-        the "delivered, watcher hasn't polled yet" case from the caller's
-        point of view, which is the documented behavior."""
+    async def test_cancel_for_a_run_id_nobody_owns_anywhere_is_not_found(self) -> None:
+        """No worker registered the run, so no worker marked it live: the caller hears that
+        no run was cancelled. The cancel is still published, inert, for an owner that writes no marker."""
         store = _FakeKVStore()
         registry = KVBackedRunCancellationRegistry(store)
 
         outcome = await registry.cancel("orphan-run", _owner())
 
+        assert outcome == "not_found"
+        assert list(store.data) == [kv_backed_module._key("orphan-run")]
+
+    async def test_a_run_on_a_worker_that_writes_no_marker_is_still_cancelled(self) -> None:
+        """During a rolling upgrade the owner may be an older worker that never marks its runs live."""
+        store = _FakeKVStore()
+        owner_registry = KVBackedRunCancellationRegistry(store)
+        other_registry = KVBackedRunCancellationRegistry(store)
+        token = CancellationToken()
+        await owner_registry.register("run-1", token, _owner())
+        del store.data[kv_backed_module._live_key("run-1")]
+        try:
+            assert await other_registry.cancel("run-1", _owner()) == "not_found"
+
+            await asyncio.wait_for(token.wait(), timeout=2.0)
+        finally:
+            await owner_registry.unregister("run-1")
+
+    async def test_a_marker_whose_first_write_failed_is_written_once_the_store_recovers(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Retried on the next poll tick, not at the next renewal minutes later."""
+        monkeypatch.setattr(kv_backed_module, "_LIVE_RENEW_SECONDS", 3600.0)
+        store = _FlakyLiveMarkerStore()
+        owner_registry = KVBackedRunCancellationRegistry(store)
+        other_registry = KVBackedRunCancellationRegistry(store)
+        token = CancellationToken()
+        store.down = True
+        await owner_registry.register("run-1", token, _owner())
+        try:
+            assert kv_backed_module._live_key("run-1") not in store.data
+            assert await until(lambda: store.failed_marks >= 2)
+
+            store.down = False
+            assert await until(lambda: kv_backed_module._live_key("run-1") in store.data)
+            assert await other_registry.cancel("run-1", _owner()) == "cancelled"
+            await asyncio.wait_for(token.wait(), timeout=2.0)
+        finally:
+            await owner_registry.unregister("run-1")
+
+    async def test_a_marker_that_expired_while_renewals_failed_is_written_again(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(kv_backed_module, "_LIVE_RENEW_SECONDS", 0.0)
+        store = _FlakyLiveMarkerStore()
+        owner_registry = KVBackedRunCancellationRegistry(store)
+        await owner_registry.register("run-1", CancellationToken(), _owner())
+        try:
+            store.down = True
+            del store.data[kv_backed_module._live_key("run-1")]  # its TTL ran out
+            assert await until(lambda: store.failed_marks >= 2)
+
+            store.down = False
+            assert await until(lambda: kv_backed_module._live_key("run-1") in store.data)
+        finally:
+            await owner_registry.unregister("run-1")
+
+    async def test_a_live_marker_that_cannot_be_read_still_publishes(self) -> None:
+        """An unreadable store must not turn a live run's stop into "nothing to cancel"."""
+        store = _FakeKVStore()
+        store.get_key = AsyncMock(side_effect=ConnectionError("etcd down"))  # type: ignore[method-assign]
+        registry = KVBackedRunCancellationRegistry(store)
+
+        outcome = await registry.cancel("run-1", _owner())
+
         assert outcome == "cancelled"
-        assert store.data[kv_backed_module._key("orphan-run")]
+        assert store.data[kv_backed_module._key("run-1")]
+
+    async def test_a_run_stays_marked_live_past_the_marker_ttl(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A run longer than the marker's TTL is still found: its watcher renews the marker."""
+        monkeypatch.setattr(kv_backed_module, "_LIVE_RENEW_SECONDS", 0.0)
+        store = _FakeKVStore()
+        owner_registry = KVBackedRunCancellationRegistry(store)
+        writes: list[str] = []
+        real_create = store.create_key
+
+        async def _recording(key: str, value: str, overwrite: bool = True, ttl: int | None = None) -> bool:
+            writes.append(key)
+            return await real_create(key, value, overwrite=overwrite, ttl=ttl)
+
+        store.create_key = _recording  # type: ignore[method-assign]
+        await owner_registry.register("run-1", CancellationToken(), _owner())
+        try:
+            assert await until(lambda: writes.count(kv_backed_module._live_key("run-1")) > 1)
+        finally:
+            await owner_registry.unregister("run-1")
 
 
 class TestUnregister:
@@ -212,6 +369,7 @@ class TestUnregister:
         assert watcher.done()
         assert "run-1" not in registry._watchers
         assert await store.get_key(kv_backed_module._key("run-1")) is None
+        assert await store.get_key(kv_backed_module._live_key("run-1")) is None
 
     async def test_a_cancel_published_after_unregister_finds_no_active_watcher(self) -> None:
         store = _FakeKVStore()
@@ -223,9 +381,72 @@ class TestUnregister:
 
         outcome = await other_registry.cancel("run-1", _owner())
 
-        # Published (there's no way for `other_registry` to know the run
-        # already ended), but nothing is left watching for it, and the run
-        # itself already completed normally — inert, not a bug.
-        assert outcome == "cancelled"
+        # unregister() removed the run's live marker, so a finished run is not "cancelled".
+        assert outcome == "not_found"
+        assert kv_backed_module._live_key("run-1") not in store.data
         await asyncio.sleep(0.05)
         assert token.is_cancelled is False
+
+
+class TestPollFailures:
+    """The store raises a failed read without logging it, so the poll is the
+    only layer that can report an unreachable store."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_log_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(logging_fields, "_log_once_last", {})
+
+    @staticmethod
+    async def _poll_failing(registry: KVBackedRunCancellationRegistry, run_id: str, ticks: int) -> None:
+        await registry.register(run_id, CancellationToken(), _owner())
+        await asyncio.sleep(kv_backed_module._POLL_INTERVAL_SECONDS * ticks)
+        await registry.unregister(run_id)
+
+    async def test_a_failing_poll_warns_once_then_stays_at_debug(self, caplog: pytest.LogCaptureFixture) -> None:
+        store = _FakeKVStore()
+        store.get_key = AsyncMock(side_effect=ConnectionError("Failed to get key: etcd down"))
+        registry = KVBackedRunCancellationRegistry(store)
+        caplog.set_level(logging.DEBUG, logger=kv_backed_module.__name__)
+
+        await self._poll_failing(registry, "run-1", ticks=10)
+        await self._poll_failing(registry, "run-2", ticks=10)
+
+        polls = [r for r in caplog.records if "poll failed" in r.getMessage()]
+        assert store.get_key.await_count >= 4
+        assert [r.levelno for r in polls if r.levelno >= logging.WARNING] == [logging.WARNING]
+        assert polls[0].levelno == logging.WARNING
+        assert polls[0].exc_info is not None
+        assert all(r.levelno == logging.DEBUG for r in polls[1:])
+
+    async def test_a_poll_failing_again_after_the_interval_warns_again(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        store = _FakeKVStore()
+        store.get_key = AsyncMock(side_effect=ConnectionError("Failed to get key: etcd down"))
+        registry = KVBackedRunCancellationRegistry(store)
+        caplog.set_level(logging.DEBUG, logger=kv_backed_module.__name__)
+
+        await self._poll_failing(registry, "run-1", ticks=5)
+        for key in logging_fields._log_once_last:
+            logging_fields._log_once_last[key] -= kv_backed_module._POLL_WARNING_INTERVAL_SECONDS + 1
+        await self._poll_failing(registry, "run-1", ticks=5)
+
+        warnings = [r for r in caplog.records if "poll failed" in r.getMessage() and r.levelno >= logging.WARNING]
+        assert len(warnings) == 2
+
+
+class TestLegacyCancelPayload:
+    async def test_legacy_payload_from_another_user_is_refused_by_the_watcher(self) -> None:
+        store = _FakeKVStore()
+        owner_registry = KVBackedRunCancellationRegistry(store)
+        token = CancellationToken()
+        await owner_registry.register("run-1", token, _owner(user_id="user-a"))
+        try:
+            legacy = RunOwner(user_id="user-b", org_id="org-1", conversation_id="conv-1")
+            from app.agents.agent_loop.cancellation.kv_backed import _key
+
+            await store.create_key(_key("run-1"), legacy.model_dump_json())
+            await asyncio.sleep(0.1)
+            assert token.is_cancelled is False
+        finally:
+            await owner_registry.unregister("run-1")

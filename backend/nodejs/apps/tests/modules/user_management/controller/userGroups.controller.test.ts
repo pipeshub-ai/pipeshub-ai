@@ -6,7 +6,17 @@ import { UserGroupController } from '../../../../src/modules/user_management/con
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
 import { UserDisplayPicture } from '../../../../src/modules/user_management/schema/userDp.schema';
+import { UniqueConstraintError } from '../../../../src/libs/repositories/errors';
 import { BadRequestError } from '../../../../src/libs/errors/http.errors';
+import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
+
+// A query the repository can read with or without `.lean()` / `.exec()`.
+const chain = (v: unknown): any =>
+  Object.assign(Promise.resolve(v), {
+    lean: () => chain(v),
+    exec: () => Promise.resolve(v),
+    select: () => chain(v),
+  });
 
 describe('UserGroupController', () => {
   let controller: UserGroupController;
@@ -84,6 +94,31 @@ describe('UserGroupController', () => {
       }
     });
 
+    const operatorBodies: Array<[string, Record<string, unknown>]> = [
+      ['name as an operator', { name: { $ne: null }, type: 'custom' }],
+      ['type as an operator', { name: 'Engineering', type: { $ne: null } }],
+      ['name as an array', { name: ['a'], type: 'custom' }],
+      ['name as a number', { name: 1, type: 'custom' }],
+    ];
+
+    for (const [label, body] of operatorBodies) {
+      it(`rejects ${label} with a 400 before any Mongo call`, async () => {
+        req.body = body;
+        const findOne = sinon.stub(UserGroups, 'findOne').resolves(null);
+        const save = sinon.stub(UserGroups.prototype, 'save').resolves({} as any);
+
+        try {
+          await controller.createUserGroup(req, res);
+          expect.fail('Should have thrown an error');
+        } catch (error: any) {
+          expect(error).to.be.instanceOf(BadRequestError);
+          expect(error.statusCode).to.equal(400);
+        }
+        expect(findOne.called).to.be.false;
+        expect(save.called).to.be.false;
+      });
+    }
+
     it('should throw BadRequestError when type is missing', async () => {
       req.body = { name: 'Engineering' };
 
@@ -116,6 +151,20 @@ describe('UserGroupController', () => {
         expect(error.message).to.equal('Group name or type "admin", "everyone", or "standard" cannot be created');
       }
     });
+
+    for (const name of ['Admin', 'EVERYONE', ' Standard ']) {
+      it(`refuses the reserved name ${JSON.stringify(name)} in any case`, async () => {
+        req.body = { name, type: 'custom' };
+
+        try {
+          await controller.createUserGroup(req, res);
+          expect.fail('Should have thrown an error');
+        } catch (error: any) {
+          expect(error).to.be.instanceOf(BadRequestError);
+          expect(error.message).to.equal('Group name or type "admin", "everyone", or "standard" cannot be created');
+        }
+      });
+    }
 
     it('should throw BadRequestError for unknown group type', async () => {
       req.body = { name: 'MyGroup', type: 'unknownType' };
@@ -158,7 +207,7 @@ describe('UserGroupController', () => {
             g.isDeleted === cast.isDeleted &&
             (!('orgId' in cast) || g.orgId.equals(cast.orgId as mongoose.Types.ObjectId)),
         );
-        return Promise.resolve(match ?? null);
+        return chain(match ?? null);
       }) as unknown as typeof UserGroups.findOne);
 
     beforeEach(() => {
@@ -206,6 +255,7 @@ describe('UserGroupController', () => {
       ];
 
       sinon.stub(UserGroups, 'find').returns({
+        sort: sinon.stub().returnsThis(),
         skip: sinon.stub().returns({
           limit: sinon.stub().returns({
             lean: sinon.stub().returns({
@@ -231,6 +281,7 @@ describe('UserGroupController', () => {
 
     it('should filter groups by search query', async () => {
       sinon.stub(UserGroups, 'find').returns({
+        sort: sinon.stub().returnsThis(),
         skip: sinon.stub().returns({
           limit: sinon.stub().returns({
             lean: sinon.stub().returns({
@@ -253,6 +304,7 @@ describe('UserGroupController', () => {
 
     it('escapes regex metacharacters in the group search query (OT-9)', async () => {
       sinon.stub(UserGroups, 'find').returns({
+        sort: sinon.stub().returnsThis(),
         skip: sinon.stub().returns({
           limit: sinon.stub().returns({
             lean: sinon.stub().returns({
@@ -274,6 +326,20 @@ describe('UserGroupController', () => {
       expect(re.test('a(b).*')).to.be.true;
       expect(re.test('aXbYZ')).to.be.false;
     });
+
+    it('rejects a limit above the server maximum with a 400, not a 500', async () => {
+      const find = sinon.stub(UserGroups, 'find');
+      req.query = { limit: '200' };
+
+      try {
+        await controller.getAllUserGroups(req, res);
+        expect.fail('Should have thrown an error');
+      } catch (error: any) {
+        expect(error.statusCode).to.equal(400);
+        expect(error.message).to.include('at most 100');
+      }
+      expect(find.called).to.be.false;
+    });
   });
 
   describe('getUserGroupById', () => {
@@ -290,6 +356,83 @@ describe('UserGroupController', () => {
       await controller.getUserGroupById(req, res);
 
       expect(res.json.calledWith(mockGroup)).to.be.true;
+    });
+
+    // Every service account is put in the built-in everyone group when it is
+    // created, and that group is one every member may read. The ids in `users`
+    // are the values an agent stores when it is bound to an account.
+    it('hides a service account in the group from a member', async () => {
+      const colleague = new mongoose.Types.ObjectId();
+      const account = new mongoose.Types.ObjectId();
+      req.params.groupId = 'everyone';
+
+      sinon.stub(UserGroups, 'findOne').returns({
+        lean: sinon.stub().returns({
+          exec: sinon.stub().resolves({
+            _id: 'everyone', name: 'everyone', type: 'everyone', orgId,
+            users: [colleague, account],
+          }),
+        }),
+      } as any);
+      sinon.stub(Users, 'find').returns({
+        select: sinon.stub().returns({
+          lean: sinon.stub().returns({ exec: sinon.stub().resolves([{ _id: account }]) }),
+        }),
+      } as any);
+      sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false);
+
+      await controller.getUserGroupById(req, res);
+
+      const sent = res.json.firstCall.args[0];
+      expect(sent.users.map((u: any) => u.toString())).to.deep.equal([colleague.toString()]);
+    });
+
+    it('keeps it for an administrator', async () => {
+      const colleague = new mongoose.Types.ObjectId();
+      const account = new mongoose.Types.ObjectId();
+      req.params.groupId = 'everyone';
+
+      sinon.stub(UserGroups, 'findOne').returns({
+        lean: sinon.stub().returns({
+          exec: sinon.stub().resolves({
+            _id: 'everyone', name: 'everyone', type: 'everyone', orgId,
+            users: [colleague, account],
+          }),
+        }),
+      } as any);
+      sinon.stub(Users, 'find').returns({
+        select: sinon.stub().returns({
+          lean: sinon.stub().returns({ exec: sinon.stub().resolves([{ _id: account }]) }),
+        }),
+      } as any);
+      sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true);
+
+      await controller.getUserGroupById(req, res);
+
+      expect(res.json.firstCall.args[0].users).to.have.length(2);
+    });
+
+    it('asks nobody about a group with no service account in it', async () => {
+      req.params.groupId = 'g1';
+      sinon.stub(UserGroups, 'findOne').returns({
+        lean: sinon.stub().returns({
+          exec: sinon.stub().resolves({
+            _id: 'g1', name: 'admin', type: 'admin', orgId,
+            users: [new mongoose.Types.ObjectId()],
+          }),
+        }),
+      } as any);
+      sinon.stub(Users, 'find').returns({
+        select: sinon.stub().returns({
+          lean: sinon.stub().returns({ exec: sinon.stub().resolves([]) }),
+        }),
+      } as any);
+      const isAdmin = sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false);
+
+      await controller.getUserGroupById(req, res);
+
+      expect(isAdmin.called).to.be.false;
+      expect(res.json.firstCall.args[0].users).to.have.length(1);
     });
 
     it('should throw NotFoundError when group not found', async () => {
@@ -322,10 +465,10 @@ describe('UserGroupController', () => {
     };
     let stored: StoredGroup[];
 
-    const group = (id: string, name: string, org: string): StoredGroup => ({
+    const group = (id: string, name: string, org: string, type = 'custom'): StoredGroup => ({
       _id: id,
       name,
-      type: 'custom',
+      type,
       orgId: new mongoose.Types.ObjectId(org),
       isDeleted: false,
       save: sinon.stub().resolves(),
@@ -348,7 +491,7 @@ describe('UserGroupController', () => {
             (filter.name === undefined || g.name === filter.name) &&
             (typeof filter._id === 'string' ? g._id === filter._id : g._id !== filter._id.$ne),
         );
-        return Promise.resolve(match ?? null);
+        return chain(match ?? null);
       }) as unknown as typeof UserGroups.findOne);
     });
 
@@ -407,6 +550,44 @@ describe('UserGroupController', () => {
       }
       expect(stored[0]!.name).to.equal('Design');
     });
+    it('refuses a rename to a reserved group name in another case', async () => {
+      stored.push(group('g1', 'Design', orgId));
+      req.params.groupId = 'g1';
+      req.body = { name: 'Everyone' };
+
+      try {
+        await controller.updateGroup(req, res);
+        expect.fail('Should have thrown an error');
+      } catch (error: unknown) {
+        expect(error).to.be.instanceOf(BadRequestError);
+      }
+      expect(stored[0]!.name).to.equal('Design');
+    });
+
+    it('lets a renamed standard group take back its own name', async () => {
+      stored.push(group('g1', 'Members', orgId, 'standard'));
+      req.params.groupId = 'g1';
+      req.body = { name: 'standard' };
+
+      await controller.updateGroup(req, res);
+
+      expect(stored[0]!.name).to.equal('standard');
+      expect(res.status.calledWith(200)).to.be.true;
+    });
+
+    it('still refuses another reserved name for a standard group', async () => {
+      stored.push(group('g1', 'Members', orgId, 'standard'));
+      req.params.groupId = 'g1';
+      req.body = { name: 'admin' };
+
+      try {
+        await controller.updateGroup(req, res);
+        expect.fail('Should have thrown an error');
+      } catch (error: unknown) {
+        expect(error).to.be.instanceOf(BadRequestError);
+      }
+      expect(stored[0]!.name).to.equal('Members');
+    });
   });
 
   describe('simultaneous requests and the unique name index', () => {
@@ -452,7 +633,7 @@ describe('UserGroupController', () => {
         const match = committed.find(
           (g) => g.orgId.equals(org) && g.isDeleted === filter.isDeleted && g.committedName === filter.name,
         );
-        return Promise.resolve(match ?? null);
+        return chain(match ?? null);
       }) as unknown as typeof UserGroups.findOne);
       sinon.stub(UserGroups.prototype, 'save').callsFake(function (this: { _id: mongoose.Types.ObjectId; name: string; orgId: mongoose.Types.ObjectId }) {
         return commit(String(this._id), this.name, this.orgId).then(() => this);
@@ -501,12 +682,12 @@ describe('UserGroupController', () => {
         name?: string;
         isDeleted: boolean;
       }) => {
-        if (typeof filter._id === 'string') return Promise.resolve(load(filter._id));
+        if (typeof filter._id === 'string') return chain(load(filter._id));
         const excluded = filter._id.$ne;
         const match = committed.find(
           (g) => g._id !== excluded && g.isDeleted === filter.isDeleted && g.committedName === filter.name,
         );
-        return Promise.resolve(match ?? null);
+        return chain(match ?? null);
       }) as unknown as typeof UserGroups.findOne);
 
       const results = await Promise.allSettled([
@@ -536,7 +717,10 @@ describe('UserGroupController', () => {
         await controller.createUserGroup(req, res);
         expect.fail('Should have thrown an error');
       } catch (error: unknown) {
-        expect(error).to.equal(slugClash);
+        // Typed by the repository, with the key name only; not turned into the name message.
+        expect(error).to.be.instanceOf(UniqueConstraintError);
+        expect((error as UniqueConstraintError).metadata?.key).to.equal('slug');
+        expect(error).to.not.be.instanceOf(BadRequestError);
       }
     });
   });
@@ -556,8 +740,9 @@ describe('UserGroupController', () => {
       };
 
       const findOne = sinon.stub(UserGroups, 'findOne');
-      findOne.onFirstCall().resolves(mockGroup as any);
-      findOne.onSecondCall().resolves(null);
+      findOne.onFirstCall().returns(chain(mockGroup));
+      findOne.onSecondCall().returns(chain(null));
+      findOne.onThirdCall().returns(chain(mockGroup));
 
       await controller.updateGroup(req, res);
 
@@ -580,8 +765,9 @@ describe('UserGroupController', () => {
       };
 
       const findOne = sinon.stub(UserGroups, 'findOne');
-      findOne.onFirstCall().resolves(mockGroup as any);
-      findOne.onSecondCall().resolves(null);
+      findOne.onFirstCall().returns(chain(mockGroup));
+      findOne.onSecondCall().returns(chain(null));
+      findOne.onThirdCall().returns(chain(mockGroup));
 
       await controller.updateGroup(req, res);
 
@@ -618,7 +804,7 @@ describe('UserGroupController', () => {
       req.params.groupId = 'nonexistent';
       req.body = { name: 'New Name' };
 
-      sinon.stub(UserGroups, 'findOne').resolves(null);
+      sinon.stub(UserGroups, 'findOne').callsFake((() => chain(null)) as any);
 
       try {
         await controller.updateGroup(req, res);
@@ -632,16 +818,16 @@ describe('UserGroupController', () => {
       req.params.groupId = 'g1';
       req.body = { name: 'New Name' };
 
-      sinon.stub(UserGroups, 'findOne').resolves({
+      sinon.stub(UserGroups, 'findOne').callsFake((() => chain({
         type: 'admin',
         isDeleted: false,
-      } as any);
+      })) as any);
 
       try {
         await controller.updateGroup(req, res);
         expect.fail('Should have thrown an error');
       } catch (error: any) {
-        expect(error.message).to.equal('Not Allowed');
+        expect(error.message).to.equal("The admin and everyone groups can't be renamed");
       }
     });
 
@@ -649,16 +835,16 @@ describe('UserGroupController', () => {
       req.params.groupId = 'g1';
       req.body = { name: 'New Name' };
 
-      sinon.stub(UserGroups, 'findOne').resolves({
+      sinon.stub(UserGroups, 'findOne').callsFake((() => chain({
         type: 'everyone',
         isDeleted: false,
-      } as any);
+      })) as any);
 
       try {
         await controller.updateGroup(req, res);
         expect.fail('Should have thrown an error');
       } catch (error: any) {
-        expect(error.message).to.equal('Not Allowed');
+        expect(error.message).to.equal("The admin and everyone groups can't be renamed");
       }
     });
   });
@@ -674,9 +860,7 @@ describe('UserGroupController', () => {
         save: sinon.stub().resolves(),
       };
 
-      sinon.stub(UserGroups, 'findOne').returns({
-        exec: sinon.stub().resolves(mockGroup),
-      } as any);
+      sinon.stub(UserGroups, 'findOne').callsFake((() => chain(mockGroup)) as any);
 
       await controller.deleteGroup(req, res);
 
@@ -688,9 +872,7 @@ describe('UserGroupController', () => {
     it('should throw NotFoundError when group not found', async () => {
       req.params.groupId = 'nonexistent';
 
-      sinon.stub(UserGroups, 'findOne').returns({
-        exec: sinon.stub().resolves(null),
-      } as any);
+      sinon.stub(UserGroups, 'findOne').callsFake((() => chain(null)) as any);
 
       try {
         await controller.deleteGroup(req, res);
@@ -703,12 +885,10 @@ describe('UserGroupController', () => {
     it('should throw ForbiddenError when deleting non-custom group', async () => {
       req.params.groupId = 'g1';
 
-      sinon.stub(UserGroups, 'findOne').returns({
-        exec: sinon.stub().resolves({
+      sinon.stub(UserGroups, 'findOne').callsFake((() => chain({
           type: 'admin',
           isDeleted: false,
-        }),
-      } as any);
+        })) as any);
 
       try {
         await controller.deleteGroup(req, res);
@@ -729,9 +909,7 @@ describe('UserGroupController', () => {
         save: sinon.stub().resolves(),
       };
 
-      sinon.stub(UserGroups, 'findOne').returns({
-        exec: sinon.stub().resolves(mockGroup),
-      } as any);
+      sinon.stub(UserGroups, 'findOne').callsFake((() => chain(mockGroup)) as any);
 
       await controller.deleteGroup(req, res);
 
@@ -864,6 +1042,53 @@ describe('UserGroupController', () => {
   });
 
   describe('getUsersInGroup', () => {
+    describe('HIDE_EMAIL', () => {
+      const saved = process.env.HIDE_EMAIL;
+      afterEach(() => {
+        if (saved === undefined) delete process.env.HIDE_EMAIL;
+        else process.env.HIDE_EMAIL = saved;
+      });
+
+      for (const [hide, shown] of [
+        ['true', false],
+        ['false', true],
+      ] as const) {
+        it(`members ${shown ? 'keep' : 'lose'} their email when it is ${hide}`, async () => {
+          process.env.HIDE_EMAIL = hide;
+          req.params.groupId = 'g1';
+          req.query = { page: '1', limit: '25' };
+          const id = new mongoose.Types.ObjectId();
+          sinon.stub(UserGroups, 'findOne').returns({
+            lean: sinon.stub().returns({
+              exec: sinon.stub().resolves({ _id: 'g1', users: [id] }),
+            }),
+          } as any);
+          sinon.stub(Users, 'find').returns({
+            select: sinon.stub().returns({
+              skip: sinon.stub().returns({
+                limit: sinon.stub().returns({
+                  lean: sinon.stub().returns({
+                    exec: sinon.stub().resolves([{ _id: id, fullName: 'Alice', email: 'alice@test.com' }]),
+                  }),
+                }),
+              }),
+            }),
+          } as any);
+          sinon.stub(Users, 'countDocuments').resolves(1);
+          sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false);
+          sinon.stub(UserDisplayPicture, 'find').returns({
+            lean: sinon.stub().returns({ exec: sinon.stub().resolves([]) }),
+          } as any);
+
+          await controller.getUsersInGroup(req, res);
+
+          const [user] = res.json.firstCall.args[0].users;
+          expect(user.fullName).to.equal('Alice');
+          expect(Object.prototype.hasOwnProperty.call(user, 'email')).to.equal(shown);
+        });
+      }
+    });
+
     it('should return paginated users with profilePicture', async () => {
       req.params.groupId = 'g1';
       req.query = { page: '1', limit: '25' };
@@ -890,6 +1115,7 @@ describe('UserGroupController', () => {
       } as any);
 
       sinon.stub(Users, 'countDocuments').resolves(1);
+      sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false);
 
       sinon.stub(UserDisplayPicture, 'find').returns({
         lean: sinon.stub().returns({
@@ -912,6 +1138,67 @@ describe('UserGroupController', () => {
       });
       expect(responseArg).to.have.property('pagination');
       expect(responseArg.pagination).to.deep.include({ page: 1, totalCount: 1 });
+    });
+
+    // This page carries each member's id, name and address, so a service
+    // account here is fully identifiable — and its id binds an agent to it.
+    it('leaves service accounts out for a member, count included', async () => {
+      req.params.groupId = 'everyone';
+      req.query = { page: '1', limit: '25' };
+
+      sinon.stub(UserGroups, 'findOne').returns({
+        lean: sinon.stub().returns({
+          exec: sinon.stub().resolves({ _id: 'everyone', users: [new mongoose.Types.ObjectId()] }),
+        }),
+      } as any);
+      const find = sinon.stub(Users, 'find').returns({
+        select: sinon.stub().returns({
+          skip: sinon.stub().returns({
+            limit: sinon.stub().returns({
+              lean: sinon.stub().returns({ exec: sinon.stub().resolves([]) }),
+            }),
+          }),
+        }),
+      } as any);
+      const count = sinon.stub(Users, 'countDocuments').resolves(0);
+      sinon.stub(UserDisplayPicture, 'find').returns({
+        lean: sinon.stub().returns({ exec: sinon.stub().resolves([]) }),
+      } as any);
+      sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false);
+
+      await controller.getUsersInGroup(req, res);
+
+      expect((find.firstCall.args[0] as any).kind).to.deep.equal({ $ne: 'service' });
+      expect((count.firstCall.args[0] as any).kind).to.deep.equal({ $ne: 'service' });
+    });
+
+    it('keeps them for an administrator', async () => {
+      req.params.groupId = 'everyone';
+      req.query = { page: '1', limit: '25' };
+
+      sinon.stub(UserGroups, 'findOne').returns({
+        lean: sinon.stub().returns({
+          exec: sinon.stub().resolves({ _id: 'everyone', users: [new mongoose.Types.ObjectId()] }),
+        }),
+      } as any);
+      const find = sinon.stub(Users, 'find').returns({
+        select: sinon.stub().returns({
+          skip: sinon.stub().returns({
+            limit: sinon.stub().returns({
+              lean: sinon.stub().returns({ exec: sinon.stub().resolves([]) }),
+            }),
+          }),
+        }),
+      } as any);
+      sinon.stub(Users, 'countDocuments').resolves(0);
+      sinon.stub(UserDisplayPicture, 'find').returns({
+        lean: sinon.stub().returns({ exec: sinon.stub().resolves([]) }),
+      } as any);
+      sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true);
+
+      await controller.getUsersInGroup(req, res);
+
+      expect((find.firstCall.args[0] as any).kind).to.equal(undefined);
     });
 
     it('should throw NotFoundError when group not found', async () => {
@@ -942,7 +1229,7 @@ describe('UserGroupController', () => {
       ];
 
       sinon.stub(UserGroups, 'find').returns({
-        select: sinon.stub().resolves(mockGroups),
+        select: sinon.stub().returns({ sort: sinon.stub().resolves(mockGroups) }),
       } as any);
 
       await controller.getGroupsForUser(req, res);

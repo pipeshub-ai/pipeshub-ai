@@ -1,0 +1,169 @@
+"""The records a connector or knowledge base delete removes, kept until their text has left the org's conversations.
+
+A connector or knowledge base delete removes its records with one graph cascade and names none of them afterwards, so
+the ids are listed before it (``connector_record_ids``) and recorded here first: a delete whose ids cannot be
+recorded does not start. Once the cascade returned, whatever its outcome, the intent is armed and settled at once:
+the ids the graph no longer holds are redacted through Node (``redact_record_text``). Ids the graph still holds stay
+in the intent while the connector is still being deleted (a cascade that stopped part way can leave records a later
+listing no longer finds), and go once the connector is gone or its delete was reverted. An intent not settled stays
+and the ``conversationRecordRedaction`` janitor task settles it, an unarmed one once it is a day old (its delete died
+before it returned).
+
+Under the janitor's own key-value directory, which the connectors service writes on every store.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from app.config.configuration_service import delete_config_confirmed
+from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import for_org
+from app.modules.indexing.conversation_redaction import (
+    gone_record_ids,
+    redact_record_text,
+)
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from logging import Logger
+
+    from app.config.configuration_service import ConfigurationService
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.janitor.node_call import NodeTransport
+
+DIRECTORY = "/services/janitor/conversationRecordRedaction/pending/"
+# Record ids in one entry: well inside every key-value store's value limit.
+CHUNK = 5000
+# An entry never armed is settled once this old: its delete died before the cascade returned.
+STALE_MS = 24 * 3600 * 1000
+# A connector or knowledge base whose delete has not finished.
+_DELETING = "DELETING"
+
+
+class RedactionIntentError(RuntimeError):
+    """The key-value store did not record the intent; the delete must not start."""
+
+
+async def record_redaction_intent(
+    config_service: ConfigurationService, *, org_id: str, connector_id: str, record_ids: Sequence[str],
+    armed: bool = False, confirmed: bool = False,
+) -> list[str]:
+    """Record the ids before the graph delete (``armed`` once it is over: the janitor settles the entries at once;
+    ``confirmed`` for a delete that already happened, whose ids are redacted whatever the graph holds then); the
+    entries' keys. Raises ``RedactionIntentError`` when one is not stored."""
+    ids = list(dict.fromkeys(r for r in record_ids if isinstance(r, str) and r))
+    keys: list[str] = []
+    now = get_epoch_timestamp_in_ms()
+    for i in range(0, len(ids), CHUNK):
+        key = f"{DIRECTORY}{org_id}/{connector_id}/{uuid4().hex}"
+        entry = {"orgId": org_id, "connectorId": connector_id, "recordIds": ids[i:i + CHUNK], "requestedAt": now, "armed": armed,
+                 **({"confirmed": True} if confirmed else {})}
+        if not await config_service.set_config(key, entry):
+            raise RedactionIntentError("could not record the records whose conversation text the delete removes")
+        keys.append(key)
+    return keys
+
+
+async def settle_entry(
+    config_service: ConfigurationService, graph: IGraphDBProvider, key: str, entry: dict[str, Any],
+    transport: NodeTransport | None = None, *, dry_run: bool = False,
+) -> int:
+    """Redact the entry's ids the graph no longer holds. While its connector is still being deleted, the ids the graph
+    still holds stay in the entry: a cascade that stopped part way can leave records a later listing no longer finds.
+    Once the connector is gone or its delete was reverted, nothing is left to wait for, and the entry goes. How many
+    records it redacted (would redact, with ``dry_run``, which changes nothing). Raises when the graph, Node or the store
+    could not answer; the entry then stays for a retry (every step is idempotent)."""
+    org_id = entry.get("orgId")
+    ids = entry.get("recordIds")
+    held: list[str] = []
+    gone: list[str] = []
+    if isinstance(org_id, str) and org_id and isinstance(ids, list):
+        with for_org(org_id, job="conversation_redaction"):
+            # A confirmed delete (a record delete given up on) redacts its ids whatever the graph holds now: an id pushed
+            # again is a new life, and the text is the earlier one's, as the inline step redacts it.
+            gone = (
+                [i for i in dict.fromkeys(ids) if isinstance(i, str) and i] if entry.get("confirmed") is True
+                else await gone_record_ids(graph, ids)
+            )
+            if dry_run:
+                return len(gone)
+            if gone:
+                await redact_record_text(config_service, org_id, gone, transport)
+            gone_set = set(gone)
+            held = [i for i in dict.fromkeys(ids) if isinstance(i, str) and i and i not in gone_set]
+            if held:
+                app = await graph.get_document(
+                    str(entry.get("connectorId") or ""), CollectionNames.APPS.value, raise_on_error=True,
+                )
+                if app is None:
+                    # The connector is gone: a later cascade (a retry's, whose own intent may not name these ids) can
+                    # have removed held records after the read above. Read them again before the entry goes.
+                    late = await gone_record_ids(graph, held)
+                    if late:
+                        await redact_record_text(config_service, org_id, late, transport)
+                        gone = [*gone, *late]
+                    held = []
+                elif app.get("status") != _DELETING:
+                    held = []
+    if held:
+        if not await config_service.set_config(key, {**entry, "recordIds": held}):
+            raise RedactionIntentError("a redaction intent's remaining records were not kept")
+        return len(gone)
+    if dry_run:
+        return 0
+    if not await delete_config_confirmed(config_service, key):
+        raise RedactionIntentError("a settled redaction intent was not removed")
+    return len(gone)
+
+
+async def settle_after_delete(
+    config_service: ConfigurationService, graph: IGraphDBProvider, logger: Logger, keys: Sequence[str],
+) -> None:
+    """Arm and settle the delete's entries once its cascade returned. Never raises: an entry not settled stays, armed
+    where that write went through, for the janitor task."""
+    for key in keys:
+        try:
+            entry = await config_service.get_config(key, use_cache=False, raise_on_error=True)
+            if not isinstance(entry, dict):
+                continue
+            entry = {**entry, "armed": True}
+            await config_service.set_config(key, entry)
+            await settle_entry(config_service, graph, key, entry)
+        except Exception as exc:
+            logger.warning("conversation_redaction.intent_left", extra={"error_type": type(exc).__name__})
+
+
+async def due_entries(
+    config_service: ConfigurationService, *, now_ms: int, limit: int, org_id: str | None = None,
+    after: str | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Up to ``limit`` entries to settle (one org's only, with ``org_id``), in key order after ``after``: armed ones,
+    and unarmed ones a day old. Raises when the store cannot answer."""
+    due: list[tuple[str, dict[str, Any]]] = []
+    directory = DIRECTORY if org_id is None else f"{DIRECTORY}{org_id}/"
+    for key in sorted(await config_service.list_keys_in_directory(directory)):
+        if after is not None and key <= after:
+            continue
+        entry = await config_service.get_config(key, use_cache=False, raise_on_error=True)
+        if not isinstance(entry, dict):
+            continue
+        requested = entry.get("requestedAt")
+        stale = isinstance(requested, int) and now_ms - requested >= STALE_MS
+        if entry.get("armed") is True or stale:
+            due.append((key, entry))
+            if len(due) >= limit:
+                break
+    return due
+
+
+__all__ = [
+    "DIRECTORY",
+    "RedactionIntentError",
+    "due_entries",
+    "record_redaction_intent",
+    "settle_after_delete",
+    "settle_entry",
+]

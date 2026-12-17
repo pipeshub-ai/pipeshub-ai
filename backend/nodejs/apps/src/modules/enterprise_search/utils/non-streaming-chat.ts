@@ -1,36 +1,54 @@
-import mongoose, { ClientSession } from 'mongoose';
 import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
-import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../libs/errors/backend-error';
 import {
+  unansweredCallError,
+  unansweredKind,
+} from '../../../libs/errors/backend-error';
+import {
+  BadGatewayError,
+  GatewayTimeoutError,
   HttpError,
   InternalServerError,
-  NotFoundError,
+  NotImplementedError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { isReaderWritten } from '../../../libs/errors/reader-friendly';
 import { Logger } from '../../../libs/services/logger.service';
-import { CONVERSATION_STATUS } from '../constants/constants';
-import { ChatSession } from '../schema/chat.session.schema';
+import {
+  getConversationRepository,
+  type MessageDto,
+  type NewSession,
+} from '../../../libs/repositories/conversation';
 import {
   AIServiceResponse,
   IAIModel,
   IAIResponse,
-  IChatSession,
-  IChatSessionDocument,
+  TurnSession,
   IMessage,
 } from '../types/conversation.interfaces';
+import { RunLostError } from '../services/conversation/domain/errors';
+import { LeaseLostError } from '../services/conversation/turn/run-lease';
+import type { TurnAnswerHooks } from '../services/conversation/turn/turn-extension';
+import {
+  inShortTransaction,
+  TurnRun,
+} from '../services/conversation/turn/turn-run';
 import { AiChatRequest, ChatTarget } from './ai-chat-payload';
+import { refusalFrom } from './ai-stream';
 import {
   CHAT_ERROR_MESSAGES,
   userFacingAIResponseError,
   userFacingChatError,
+  userFacingStatusError,
 } from './chat-error-messages';
 import {
   appendMessages,
-  formatPreviousConversations,
-  getMessages,
+  asTurnSession,
+  isClassifiedFailureAnswer,
   markAgentConversationFailed,
   markConversationFailed,
   saveCompleteConversation,
+  searchDegradedMeta,
 } from './utils';
 
 /**
@@ -49,87 +67,50 @@ const logger = Logger.getInstance({ service: 'Non-streaming chat' });
 /** Set on success and failure so a caller can find the conversation a failed turn left behind. */
 export const CONVERSATION_ID_HEADER = 'X-Conversation-Id';
 
-// Read per call: tests and the replica-set suite toggle it without reloading this module.
-const isReplicaSet = (): boolean =>
-  process.env.REPLICA_SET_AVAILABLE === 'true';
+const DEFAULT_RUN_DEADLINE_S = 90;
 
-const inShortTransaction = async <T>(
-  work: (session: ClientSession | null) => Promise<T>,
-): Promise<T> => {
-  if (!isReplicaSet()) return work(null);
-  const session = await mongoose.startSession();
-  try {
-    let result: T | undefined;
-    await session.withTransaction(async () => {
-      result = await work(session);
-    });
-    return result as T;
-  } finally {
-    await session.endSession();
-  }
+/**
+ * How long a non-streaming turn waits for its answer. Below the ~100 s a proxy
+ * in front of the API (Cloudflare) holds a request, so the client gets our 504
+ * and a failed turn instead of the proxy's HTML page and a turn left running.
+ */
+export const nonStreamingRunDeadlineMs = (): number => {
+  // AbortSignal.timeout() takes whole milliseconds and throws on a fraction.
+  const ms = Math.round(
+    Number(process.env.NON_STREAMING_RUN_DEADLINE_S) * 1000,
+  );
+  return Number.isSafeInteger(ms) && ms > 0
+    ? ms
+    : DEFAULT_RUN_DEADLINE_S * 1000;
 };
 
-const withSession = (
-  session: ClientSession | null,
-): { session: ClientSession } | undefined =>
-  session ? { session } : undefined;
-
+/** Creates the session and its first message in one short unit of work. */
 export const openConversation = (
-  fields: Partial<IChatSession>,
+  fields: NewSession,
   userMessage: IMessage,
-): Promise<IChatSessionDocument> =>
-  inShortTransaction(async (session) => {
-    const conversation = (await new ChatSession(fields).save(
-      withSession(session),
-    )) as IChatSessionDocument;
-    await appendMessages(
-      conversation._id as mongoose.Types.ObjectId,
-      conversation.orgId,
+): Promise<{
+  conversation: TurnSession;
+  userRow: MessageDto;
+}> =>
+  inShortTransaction(async (tx) => {
+    const session = await getConversationRepository().createSession(fields, tx);
+    const [userRow] = await appendMessages(
+      session._id,
+      session.orgId,
       [userMessage],
-      session,
+      tx,
     );
-    return conversation;
-  });
-
-export interface ContinuedConversation {
-  conversation: IChatSessionDocument;
-  /** History before this turn, in the shape the AI backend expects. */
-  previousConversations: ReturnType<typeof formatPreviousConversations>;
-}
-
-export const continueConversation = (
-  filter: Record<string, unknown>,
-  userMessage: IMessage,
-): Promise<ContinuedConversation> =>
-  inShortTransaction(async (session) => {
-    const conversation = await ChatSession.findOne(
-      filter,
-      null,
-      withSession(session),
-    );
-    if (!conversation) {
-      throw new NotFoundError('Conversation not found');
+    if (!userRow) {
+      throw new InternalServerError('Failed to save the question');
     }
-    const history = await getMessages(
-      conversation._id as mongoose.Types.ObjectId,
-      {},
-      session,
-    );
-    await appendMessages(
-      conversation._id as mongoose.Types.ObjectId,
-      conversation.orgId,
-      [userMessage],
-      session,
-    );
-    conversation.status = CONVERSATION_STATUS.INPROGRESS;
-    conversation.failReason = undefined;
-    conversation.lastActivityAt = Date.now();
-    await conversation.save(withSession(session));
-    return {
-      conversation,
-      previousConversations: formatPreviousConversations(history as IMessage[]),
-    };
+    return { conversation: asTurnSession(session), userRow };
   });
+
+/** Who is asking. */
+export interface TurnViewer {
+  userId: string;
+  orgId: string;
+}
 
 const STATUS_CODE_NAMES: Record<number, string> = {
   400: 'BAD_REQUEST',
@@ -143,32 +124,54 @@ const STATUS_CODE_NAMES: Record<number, string> = {
   429: 'TOO_MANY_REQUESTS',
 };
 
-/** A 4xx from the AI backend carries a message written for the user, so its status is kept. */
-const rejectionFor = (statusCode: number, failReason: string): HttpError =>
-  statusCode >= 400 && statusCode < 500
-    ? new HttpError(
-        STATUS_CODE_NAMES[statusCode] ?? 'AI_REQUEST_REJECTED',
-        failReason,
-        statusCode,
-      )
+/**
+ * A 4xx from the AI backend carries a message written for the user, so its status is kept. A 5xx is the
+ * failure of the service behind us: 502, with 503 and 504 kept because they say "try again" and 501 kept
+ * as 501, as `handleBackendError` (libs/errors/backend-error.ts) maps a relayed 5xx.
+ */
+const rejectionFor = (statusCode: number, failReason: string): HttpError => {
+  if (statusCode >= 400 && statusCode < 500) {
+    return new HttpError(
+      STATUS_CODE_NAMES[statusCode] ?? 'AI_REQUEST_REJECTED',
+      failReason,
+      statusCode,
+    );
+  }
+  if (statusCode === 503) return new ServiceUnavailableError(failReason);
+  if (statusCode === 504) return new GatewayTimeoutError(failReason);
+  if (statusCode === 501) return new NotImplementedError(failReason);
+  return statusCode >= 500
+    ? new BadGatewayError(failReason)
     : new InternalServerError(failReason);
-
-const causeCode = (error: unknown): unknown =>
-  (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+};
 
 /**
  * The error a thrown AI call sends back. A deliberate 4xx keeps its own
- * status and message; anything else carries only the user-facing reason.
+ * status and message; an AI service that never answered is the shared 503
+ * (504 on a timeout); anything else carries only the user-facing reason.
  */
 const clientErrorFor = (error: unknown, failReason: string): HttpError => {
-  if (causeCode(error) === 'ECONNREFUSED') {
-    return new InternalServerError(SERVICE_UNAVAILABLE_MESSAGE);
+  const unanswered = unansweredCallError(error);
+  if (unanswered) {
+    return unanswered;
   }
   if (error instanceof HttpError && error.statusCode < 500) {
     return error;
   }
   return new InternalServerError(failReason);
 };
+
+/**
+ * Thrown once the turn's client has left and its AI call was aborted for that. Named as an abort, so the log
+ * taxonomy classes it `cancelled`; the route then answers nobody instead of passing it to the error middleware.
+ */
+export class ClientLeftError extends Error {
+  override readonly name = 'AbortError';
+
+  constructor() {
+    super('The client left before the answer was ready');
+  }
+}
 
 const errorCodeOf = (data: unknown): string => {
   const code = (data as { code?: unknown } | null)?.code;
@@ -185,17 +188,25 @@ const hasAnswer = (data: IAIResponse | undefined): data is IAIResponse =>
 
 export interface CompleteTurnOptions {
   target: ChatTarget;
-  conversation: IChatSessionDocument;
+  conversation: TurnSession;
   aiBackend: string;
   request: AiChatRequest;
   headers: Record<string, string>;
   modelInfo: IAIModel;
   requestId?: string;
+  /** Present for a follow-up turn: stamps the answer and fences its write on the lease. */
+  run?: TurnRun;
+  answer?: TurnAnswerHooks;
+  /** Aborts the AI call once the client stops waiting, so its run does not go on unread. */
+  signal?: AbortSignal;
 }
 
 export interface CompletedTurn {
   conversation: Record<string, unknown>;
   recordsUsed: number;
+  /** The answer's search was served with less than the full search (see `searchDegradedMeta`). */
+  searchDegraded?: true;
+  accessNotices?: NonNullable<IAIResponse['accessNotices']>;
 }
 
 /** Phases 2 and 3. Throws the error the client should see once the failure is saved. */
@@ -206,7 +217,7 @@ export const completeTurn = async (
   const fail = async (
     failReason: string,
     errorType: string,
-    clientError: HttpError,
+    clientError: Error,
     stack?: string,
   ): Promise<never> => {
     const markFailed =
@@ -214,7 +225,17 @@ export const completeTurn = async (
         ? markAgentConversationFailed
         : markConversationFailed;
     try {
-      await markFailed(conversation, failReason, null, errorType, stack);
+      await markFailed(
+        conversation,
+        failReason,
+        null,
+        errorType,
+        stack,
+        undefined,
+        undefined,
+        undefined,
+        options.run,
+      );
     } catch (markError: unknown) {
       logger.error('Failed to record a failed non-streaming turn', {
         requestId,
@@ -236,13 +257,33 @@ export const completeTurn = async (
       // An LLM run is not idempotent: a retried request would answer twice
       // and repeat any tool side effects.
       maxAttempts: 1,
+      signal: options.signal,
+      // Aborting the call also stops the run: the AI service checks for a gone client between frames.
+      timeoutMs: nonStreamingRunDeadlineMs(),
     }).execute();
   } catch (error: unknown) {
-    logger.error('AI backend call failed', {
+    // Our own signal stopped the call because the client left: nobody is waiting, and nothing failed on our side.
+    const clientLeft = options.signal?.aborted === true;
+    logger[clientLeft ? 'info' : 'error']('AI backend call failed', {
       requestId,
       conversationId: String(conversation._id),
       error: error instanceof Error ? error.message : String(error),
+      ...(clientLeft && { reason: 'client_disconnect' }),
     });
+    if (clientLeft) {
+      return fail(
+        userFacingChatError(error),
+        'internal_error',
+        new ClientLeftError(),
+      );
+    }
+    if (unansweredKind(error) === 'timeout') {
+      return fail(
+        CHAT_ERROR_MESSAGES.timedOut,
+        'timeout',
+        new GatewayTimeoutError(CHAT_ERROR_MESSAGES.timedOut),
+      );
+    }
     const failReason = userFacingChatError(error);
     return fail(
       failReason,
@@ -252,12 +293,19 @@ export const completeTurn = async (
     );
   }
 
-  if (response.statusCode !== 200) {
-    const failReason = userFacingAIResponseError(response);
+  // A run that ended on an error answer: saved as the stream path saves it, then answered with its status.
+  const failedAnswer =
+    response.statusCode !== 200 &&
+    hasAnswer(response.data) &&
+    isClassifiedFailureAnswer(response.data);
+  if (response.statusCode !== 200 && !failedAnswer) {
+    // A coded refusal reaches the client as its code, as a stream's does.
+    const refusal = refusalFrom(response.statusCode, response.data);
+    const failReason = refusal?.message ?? userFacingAIResponseError(response);
     return fail(
       failReason,
-      errorCodeOf(response.data),
-      rejectionFor(response.statusCode, failReason),
+      refusal?.code ?? errorCodeOf(response.data),
+      refusal ?? rejectionFor(response.statusCode, failReason),
     );
   }
   if (!hasAnswer(response.data)) {
@@ -268,22 +316,33 @@ export const completeTurn = async (
     );
   }
 
+  // The custom events a streamed run would have passed through, collected by the AI backend.
+  const { events } = response.data;
+  if (Array.isArray(events)) {
+    for (const event of events) {
+      const { name, value } = (event ?? {}) as {
+        name?: unknown;
+        value?: unknown;
+      };
+      if (typeof name === 'string') options.answer?.observe(name, value);
+    }
+  }
+
+  let saved: Record<string, unknown>;
   try {
-    const saved = (await saveCompleteConversation(
+    saved = await saveCompleteConversation(
       conversation,
       response.data,
       String(conversation.orgId),
       null,
       options.modelInfo,
-    )) as Record<string, unknown>;
-    return {
-      conversation: saved,
-      // Python omits `citations` on some agent answers despite the type.
-      recordsUsed: Array.isArray(response.data.citations)
-        ? response.data.citations.length
-        : 0,
-    };
+      options.run,
+      options.answer,
+    );
   } catch (error: unknown) {
+    if (error instanceof LeaseLostError) {
+      throw new RunLostError();
+    }
     return fail(
       CHAT_ERROR_MESSAGES.saveFailed,
       'save_error',
@@ -291,4 +350,31 @@ export const completeTurn = async (
       error instanceof Error ? error.stack : undefined,
     );
   }
+  if (failedAnswer) {
+    // A 5xx answer's words reach the client only from the reader-safety allowlist, as in `handleBackendError`. They
+    // are already saved as the conversation's failReason and error row, so the log carries the code, not the text.
+    const { answer } = response.data;
+    const words = isReaderWritten(answer)
+      ? answer
+      : userFacingStatusError(response.statusCode, answer);
+    if (response.statusCode >= 500 && words !== answer) {
+      logger.warn('AI backend error answer replaced with a generic message', {
+        requestId,
+        conversationId: String(conversation._id),
+        status: response.statusCode,
+        code: errorCodeOf({
+          code: (response.data as { errorCode?: unknown }).errorCode,
+        }),
+      });
+    }
+    throw rejectionFor(response.statusCode, words);
+  }
+  return {
+    conversation: saved,
+    // Python omits `citations` on some agent answers despite the type.
+    recordsUsed: Array.isArray(response.data.citations)
+      ? response.data.citations.length
+      : 0,
+    ...searchDegradedMeta(response.data),
+  };
 };

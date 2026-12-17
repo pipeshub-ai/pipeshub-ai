@@ -6,6 +6,7 @@ import {
   KafkaAdminService,
   REQUIRED_KAFKA_TOPICS,
   REQUIRED_TOPICS,
+  buildRequiredTopics,
   ensureKafkaTopicsExist,
 } from '../../../src/libs/services/kafka-admin.service';
 import { createMockLogger } from '../../helpers/mock-logger';
@@ -36,6 +37,8 @@ describe('KafkaAdminService', () => {
       expect(REQUIRED_KAFKA_TOPICS).to.be.an('array');
       const topicNames = REQUIRED_KAFKA_TOPICS.map((t) => t.topic);
       expect(topicNames).to.include('record-events');
+      expect(topicNames).to.include('record-events-priority');
+      expect(topicNames).to.include('code-graph-events');
       expect(topicNames).to.include('entity-events');
       expect(topicNames).to.include('ai-config-events');
       expect(topicNames).to.include('sync-events');
@@ -44,9 +47,94 @@ describe('KafkaAdminService', () => {
 
     it('should have partition and replication config', () => {
       for (const topic of REQUIRED_KAFKA_TOPICS) {
-        expect(topic.numPartitions).to.equal(1);
+        expect(topic.numPartitions).to.equal(
+          topic.topic === 'record-events' ||
+            topic.topic === 'record-events-priority' ||
+            topic.topic === 'record-title-events'
+            ? 32
+            : 1,
+        );
         expect(topic.replicationFactor).to.equal(1);
       }
+    });
+
+    it('should never grow an existing topic by the new-install default alone', () => {
+      // KAFKA_TOPIC_PARTITIONS is unset in the test environment.
+      for (const topic of REQUIRED_KAFKA_TOPICS) {
+        expect(topic.growExisting).to.equal(false);
+      }
+    });
+  });
+
+  describe('KAFKA_TOPIC_PARTITIONS', () => {
+    const name = 'KAFKA_TOPIC_PARTITIONS';
+    let saved: string | undefined;
+    beforeEach(() => {
+      saved = process.env[name];
+      sinon.stub(console, 'warn');
+    });
+    afterEach(() => {
+      if (saved === undefined) delete process.env[name];
+      else process.env[name] = saved;
+    });
+
+    const recordEvents = () =>
+      buildRequiredTopics().find((t) => t.topic === 'record-events')!;
+
+    it('grows existing topics only for a positive whole number', () => {
+      process.env[name] = '8';
+      expect(recordEvents()).to.include({ numPartitions: 8, growExisting: true });
+      process.env[name] = ' 16 ';
+      expect(recordEvents()).to.include({ numPartitions: 16, growExisting: true });
+    });
+
+    for (const value of [undefined, '', '   ', '0', '-4', '4x', '1.5', '99999999999999999999']) {
+      it(`treats ${JSON.stringify(value)} as not set: 32 for a new topic, no growth`, () => {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+        expect(recordEvents()).to.include({ numPartitions: 32, growExisting: false });
+      });
+    }
+  });
+
+  describe('partition growth of existing topics', () => {
+    beforeEach(() => {
+      mockAdmin.createPartitions = sinon.stub().resolves(true);
+      mockAdmin.listTopics.resolves(['record-events']);
+      mockAdmin.fetchTopicMetadata.resolves({
+        topics: [{ name: 'record-events', partitions: [{ partitionId: 0 }] }],
+      });
+    });
+
+    it('leaves an existing one-partition topic alone without an explicit setting', async () => {
+      const service = new KafkaAdminService({ brokers: ['localhost:9092'] }, mockLogger);
+      await service.ensureTopicsExist([{ topic: 'record-events', numPartitions: 32 }]);
+      expect(mockAdmin.fetchTopicMetadata.called).to.be.false;
+      expect(mockAdmin.createPartitions.called).to.be.false;
+      expect(mockAdmin.createTopics.called).to.be.false;
+    });
+
+    it('grows an existing topic when the partition count was set explicitly', async () => {
+      const service = new KafkaAdminService({ brokers: ['localhost:9092'] }, mockLogger);
+      await service.ensureTopicsExist([
+        { topic: 'record-events', numPartitions: 8, growExisting: true },
+      ]);
+      expect(mockAdmin.createPartitions.calledOnce).to.be.true;
+      expect(mockAdmin.createPartitions.firstCall.args[0].topicPartitions).to.deep.equal([
+        { topic: 'record-events', count: 8 },
+      ]);
+    });
+
+    it('creates a new indexing topic with 32 partitions by default', async () => {
+      mockAdmin.listTopics.resolves([]);
+      const service = new KafkaAdminService({ brokers: ['localhost:9092'] }, mockLogger);
+      await service.ensureTopicsExist();
+      const created = mockAdmin.createTopics.firstCall.args[0].topics;
+      const recordEvents = created.find((t: { topic: string }) => t.topic === 'record-events');
+      expect(recordEvents.numPartitions).to.equal(32);
+      const priority = created.find((t: { topic: string }) => t.topic === 'record-events-priority');
+      expect(priority.numPartitions).to.equal(32);
+      expect(mockAdmin.createPartitions.called).to.be.false;
     });
   });
 
@@ -185,6 +273,14 @@ describe('KafkaAdminService', () => {
       expect(topics).to.deep.equal(['topic1', 'topic2']);
       expect(mockAdmin.connect.calledOnce).to.be.true;
       expect(mockAdmin.disconnect.calledOnce).to.be.true;
+    });
+  });
+
+  describe('removeIdleGroups', () => {
+    it('OPS1-4-8: removes nothing and asks the broker nothing (Kafka expires an empty group itself)', async () => {
+      const service = new KafkaAdminService({ brokers: ['localhost:9092'] } as never, mockLogger);
+      expect(await service.removeIdleGroups()).to.deep.equal({ removed: [], left: [] });
+      expect(mockAdmin.connect.called).to.be.false;
     });
   });
 

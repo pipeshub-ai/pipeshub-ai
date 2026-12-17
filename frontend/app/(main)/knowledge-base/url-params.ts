@@ -5,6 +5,7 @@
  * so that links can be shared and reopened with the same view state.
  */
 
+import { ALL_RECORDS_SORT_FIELDS, SORT_FIELDS } from './types';
 import type {
   KnowledgeBaseFilter,
   SortConfig,
@@ -20,13 +21,18 @@ import type {
 } from './types';
 import { RECORD_TYPES } from '@/lib/utils/record-type-labels';
 import { useKnowledgeBaseStore } from './store';
+import { parseExtras, serializeExtras } from './listing-extras';
 
 // URL param keys
+/** The URL parameter that carries the Author filter. */
+export const PARAM_AUTHOR_IDS = 'authorIds';
+
 const PARAM = {
   RECORD_TYPES: 'recordTypes',
   INDEXING_STATUS: 'indexingStatus',
   SIZE_RANGES: 'sizeRanges',
   CONNECTOR_IDS: 'connectorIds',
+  AUTHOR_IDS: PARAM_AUTHOR_IDS,
   ORIGINS: 'origins',
   CREATED_AFTER: 'createdAfter',
   CREATED_BEFORE: 'createdBefore',
@@ -36,7 +42,7 @@ const PARAM = {
   UPDATED_DATE_TYPE: 'updatedDateType',
   SORT_FIELD: 'sortField',
   SORT_ORDER: 'sortOrder',
-  PAGE: 'page',
+  CURSOR: 'cursor',
   LIMIT: 'limit',
   SEARCH: 'search',
 } as const;
@@ -45,7 +51,6 @@ const PARAM = {
 const DEFAULTS = {
   SORT_FIELD: 'updatedAt' as const,
   SORT_ORDER: 'desc' as const,
-  PAGE: 1,
   LIMIT: 50,
 };
 
@@ -61,12 +66,18 @@ const VALID_INDEXING_STATUS = new Set<string>([
   'AUTO_INDEX_OFF',
   'QUEUED',
   'EMPTY',
+  'PAUSED',
+  'ENABLE_MULTIMODAL_MODELS',
+  'SKIPPED',
+  'PASSWORD_PROTECTED',
 ]);
 const VALID_SIZE_RANGES = new Set<string>(['lt1mb', '1to10mb', '10to100mb']);
 const VALID_ORIGINS = new Set<string>(['COLLECTION', 'CONNECTOR']);
 const VALID_DATE_TYPES = new Set<string>(['on', 'between', 'before', 'after']);
-const VALID_SORT_FIELDS = new Set<string>(['name', 'createdAt', 'updatedAt', 'size', 'nodeType']);
-const VALID_ALL_RECORDS_SORT_FIELDS = new Set<string>(['name', 'size', 'createdAt', 'updatedAt', 'indexingStatus', 'origin']);
+const VALID_SORT_FIELDS = new Set<string>(SORT_FIELDS);
+/** Older links name the type sort `nodeType`, which the API refuses; they still open sorted by type. */
+const LEGACY_SORT_FIELDS = new Map<string, SortField>([['nodeType', 'type']]);
+const VALID_ALL_RECORDS_SORT_FIELDS = new Set<string>(ALL_RECORDS_SORT_FIELDS);
 
 // ============================================================================
 // Helpers
@@ -88,18 +99,39 @@ function joinArray(arr: string[] | undefined): string | undefined {
 /** Max IDs per query (aligned with API guidance). Single ID max length for sanity. */
 const MAX_FILTER_IDS = 100;
 const MAX_FILTER_ID_LEN = 128;
+/** The listing refuses more than 20 author ids. */
+export const MAX_AUTHOR_IDS = 20;
+
+/** The listing's author id format; it refuses the whole request (400) for any other id. */
+const AUTHOR_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
+
+function distinctAuthorIds(value: string | null): string[] {
+  if (!value) return [];
+  return [...new Set(value.split(',').map((s) => s.trim()).filter((s) => AUTHOR_ID_PATTERN.test(s)))];
+}
+
+/** Author ids from the URL: well-formed ones only (a malformed one would fail the listing), distinct, at most 20. */
+export function parseAuthorIds(value: string | null): string[] | undefined {
+  const ids = distinctAuthorIds(value).slice(0, MAX_AUTHOR_IDS);
+  return ids.length > 0 ? ids : undefined;
+}
+
+/** True when the URL names more distinct, well-formed author ids than the filter keeps. */
+export function authorIdsOverCap(value: string | null): boolean {
+  return distinctAuthorIds(value).length > MAX_AUTHOR_IDS;
+}
 
 /**
  * Parse comma-separated opaque IDs (connector / collection keys).
  * No strict format — server validates; we trim, cap count/length, drop empties.
  */
-function parseCommaSeparatedIds(value: string | null): string[] | undefined {
+function parseCommaSeparatedIds(value: string | null, max = MAX_FILTER_IDS): string[] | undefined {
   if (!value) return undefined;
-  const items = value
+  const items = [...new Set(value
     .split(',')
     .map((s) => s.trim())
-    .filter((s) => s.length > 0 && s.length <= MAX_FILTER_ID_LEN)
-    .slice(0, MAX_FILTER_IDS);
+    .filter((s) => s.length > 0 && s.length <= MAX_FILTER_ID_LEN))]
+    .slice(0, max);
   return items.length > 0 ? items : undefined;
 }
 
@@ -116,6 +148,9 @@ function serializeCommonFilterParams(
 
   const is = joinArray(filter.indexingStatus);
   if (is) params[PARAM.INDEXING_STATUS] = is;
+
+  const au = joinArray(filter.authorIds);
+  if (au) params[PARAM.AUTHOR_IDS] = au;
 
   if (filter.sizeRange) params[PARAM.SIZE_RANGES] = filter.sizeRange;
 
@@ -138,11 +173,13 @@ function serializeSortParams(
 }
 
 function serializePaginationParams(
-  page: number,
+  cursor: string | null,
   limit: number,
   params: Record<string, string>
 ): void {
-  if (page !== DEFAULTS.PAGE) params[PARAM.PAGE] = String(page);
+  // The cursor *is* the position, so there is no page number to write. Absent
+  // means first page, which is why it is dropped rather than defaulted.
+  if (cursor) params[PARAM.CURSOR] = cursor;
   if (limit !== DEFAULTS.LIMIT) params[PARAM.LIMIT] = String(limit);
 }
 
@@ -150,13 +187,13 @@ function serializePaginationParams(
 export function serializeCollectionsParams(
   filter: KnowledgeBaseFilter,
   sort: SortConfig,
-  pagination: { page: number; limit: number },
+  pagination: { cursor: string | null; limit: number },
   searchQuery: string
 ): Record<string, string> {
   const params: Record<string, string> = {};
-  serializeCommonFilterParams(filter, params);
+  serializeCommonFilterParams({ ...filter, authorIds: undefined }, params);
   serializeSortParams(sort.field, sort.order, params);
-  serializePaginationParams(pagination.page, pagination.limit, params);
+  serializePaginationParams(pagination.cursor, pagination.limit, params);
   if (searchQuery) params[PARAM.SEARCH] = searchQuery;
   return params;
 }
@@ -165,8 +202,10 @@ export function serializeCollectionsParams(
 export function serializeAllRecordsParams(
   filter: AllRecordsFilter,
   sort: AllRecordsSortConfig,
-  pagination: { page: number; limit: number },
-  searchQuery: string
+  pagination: { cursor: string | null; limit: number },
+  searchQuery: string,
+  /** The extra parameters in use now; defaults to every registered one. */
+  extraKeys?: readonly string[]
 ): Record<string, string> {
   const params: Record<string, string> = {};
   serializeCommonFilterParams(filter, params);
@@ -179,8 +218,10 @@ export function serializeAllRecordsParams(
   if (conn) params[PARAM.CONNECTOR_IDS] = conn;
 
   serializeSortParams(sort.field, sort.order, params);
-  serializePaginationParams(pagination.page, pagination.limit, params);
+  serializePaginationParams(pagination.cursor, pagination.limit, params);
   if (searchQuery) params[PARAM.SEARCH] = searchQuery;
+  // Last, and never over a param already set.
+  serializeExtras(filter.extra, params, extraKeys);
   return params;
 }
 
@@ -191,6 +232,7 @@ export function serializeAllRecordsParams(
 function parseCommonFilter(searchParams: URLSearchParams): {
   recordTypes?: RecordType[];
   indexingStatus?: IndexingStatus[];
+  authorIds?: string[];
   sizeRange?: SizeRange;
   createdAfter?: string;
   createdBefore?: string;
@@ -206,6 +248,9 @@ function parseCommonFilter(searchParams: URLSearchParams): {
 
   const indexingStatus = parseCommaSeparated<IndexingStatus>(searchParams.get(PARAM.INDEXING_STATUS), VALID_INDEXING_STATUS);
   if (indexingStatus) result.indexingStatus = indexingStatus;
+
+  const authorIds = parseAuthorIds(searchParams.get(PARAM.AUTHOR_IDS));
+  if (authorIds) result.authorIds = authorIds;
 
   const sizeRanges = parseCommaSeparated<SizeRange>(searchParams.get(PARAM.SIZE_RANGES), VALID_SIZE_RANGES);
   if (sizeRanges && sizeRanges.length > 0) result.sizeRange = sizeRanges[0];
@@ -231,19 +276,23 @@ function parseCommonFilter(searchParams: URLSearchParams): {
 export function parseCollectionsParams(searchParams: URLSearchParams): {
   filter: KnowledgeBaseFilter;
   sort: SortConfig;
-  page: number;
+  cursor: string | null;
   limit: number;
   searchQuery: string;
 } {
-  const filter = parseCommonFilter(searchParams) as KnowledgeBaseFilter;
+  // Collections have no Author filter: an uploaded file has no author edge, so an authorIds link would list nothing.
+  const { authorIds: _authorIds, ...filter } = parseCommonFilter(searchParams) as KnowledgeBaseFilter;
 
-  const sfRaw = searchParams.get(PARAM.SORT_FIELD);
+  const sfParam = searchParams.get(PARAM.SORT_FIELD);
+  const sfRaw = sfParam && (LEGACY_SORT_FIELDS.get(sfParam) ?? sfParam);
   const sf = sfRaw && VALID_SORT_FIELDS.has(sfRaw) ? (sfRaw as SortField) : DEFAULTS.SORT_FIELD;
   const soRaw = searchParams.get(PARAM.SORT_ORDER);
   const so = soRaw === 'asc' || soRaw === 'desc' ? soRaw : DEFAULTS.SORT_ORDER;
 
-  const pgRaw = searchParams.get(PARAM.PAGE);
-  const page = pgRaw ? Math.max(1, parseInt(pgRaw, 10) || 1) : DEFAULTS.PAGE;
+  // Opaque and server-signed: it is passed back untouched, and the server
+  // rejects anything it did not issue. Validating its shape here would only
+  // duplicate that check, badly.
+  const cursor = searchParams.get(PARAM.CURSOR) || null;
 
   const lmRaw = searchParams.get(PARAM.LIMIT);
   const limit = lmRaw ? Math.max(1, Math.min(200, parseInt(lmRaw, 10) || DEFAULTS.LIMIT)) : DEFAULTS.LIMIT;
@@ -253,17 +302,17 @@ export function parseCollectionsParams(searchParams: URLSearchParams): {
   return {
     filter,
     sort: { field: sf, order: so },
-    page,
+    cursor,
     limit,
     searchQuery,
   };
 }
 
 /** Parse URL params into all-records mode state */
-export function parseAllRecordsParams(searchParams: URLSearchParams): {
+export function parseAllRecordsParams(searchParams: URLSearchParams, extraKeys?: readonly string[]): {
   filter: AllRecordsFilter;
   sort: AllRecordsSortConfig;
-  page: number;
+  cursor: string | null;
   limit: number;
   searchQuery: string;
 } {
@@ -276,13 +325,15 @@ export function parseAllRecordsParams(searchParams: URLSearchParams): {
   const connectorIds = parseCommaSeparatedIds(searchParams.get(PARAM.CONNECTOR_IDS));
   if (connectorIds) filter.connectorIds = connectorIds;
 
+  const extra = parseExtras(searchParams, extraKeys);
+  if (extra) filter.extra = extra;
+
   const sfRaw = searchParams.get(PARAM.SORT_FIELD);
   const sf = sfRaw && VALID_ALL_RECORDS_SORT_FIELDS.has(sfRaw) ? (sfRaw as AllRecordsSortField) : DEFAULTS.SORT_FIELD;
   const soRaw = searchParams.get(PARAM.SORT_ORDER);
   const so = soRaw === 'asc' || soRaw === 'desc' ? soRaw : DEFAULTS.SORT_ORDER;
 
-  const pgRaw = searchParams.get(PARAM.PAGE);
-  const page = pgRaw ? Math.max(1, parseInt(pgRaw, 10) || 1) : DEFAULTS.PAGE;
+  const cursor = searchParams.get(PARAM.CURSOR) || null;
 
   const lmRaw = searchParams.get(PARAM.LIMIT);
   const limit = lmRaw ? Math.max(1, Math.min(200, parseInt(lmRaw, 10) || DEFAULTS.LIMIT)) : DEFAULTS.LIMIT;
@@ -292,7 +343,7 @@ export function parseAllRecordsParams(searchParams: URLSearchParams): {
   return {
     filter,
     sort: { field: sf, order: so },
-    page,
+    cursor,
     limit,
     searchQuery,
   };
@@ -336,7 +387,8 @@ export function buildNavUrl(
   params: Record<string, string>,
   isAllRecordsMode: boolean,
   debouncedSearchQuery: string,
-  debouncedAllRecordsSearchQuery: string
+  debouncedAllRecordsSearchQuery: string,
+  extraKeys?: readonly string[]
 ): string {
   const baseParams: Record<string, string> = {};
   if (isAllRecordsMode) baseParams.view = 'all-records';
@@ -345,17 +397,21 @@ export function buildNavUrl(
   });
 
   const store = useKnowledgeBaseStore.getState();
+  // The cursor is deliberately *not* carried across a navigation: it names a
+  // position inside one parent's result set, so replaying it under a different
+  // parent is meaningless — and the server rejects it rather than guessing.
   const filterParams = isAllRecordsMode
     ? serializeAllRecordsParams(
         store.allRecordsFilter,
         store.allRecordsSort,
-        { page: store.allRecordsPagination.page, limit: store.allRecordsPagination.limit },
-        debouncedAllRecordsSearchQuery
+        { cursor: null, limit: store.allRecordsPagination.limit },
+        debouncedAllRecordsSearchQuery,
+        extraKeys
       )
     : serializeCollectionsParams(
         store.filter,
         store.sort,
-        { page: store.collectionsPagination.page, limit: store.collectionsPagination.limit },
+        { cursor: null, limit: store.collectionsPagination.limit },
         debouncedSearchQuery
       );
 

@@ -39,12 +39,14 @@ def _llm_config() -> dict:
     }
 
 
-async def _check_llm(error: Exception, *, egress: bool = True) -> tuple[JSONResponse, dict]:
+async def _check_llm(
+    error: Exception, *, egress: bool = True, config: dict | None = None,
+) -> tuple[JSONResponse, dict]:
     model = MagicMock()
     model.ainvoke = AsyncMock(side_effect=error)
     with patch(f"{MODULE}.get_generator_model", return_value=model), \
          patch(f"{MODULE}._probe_outbound_connectivity", new_callable=AsyncMock, return_value=egress):
-        resp = await perform_llm_health_check(_llm_config(), MagicMock())
+        resp = await perform_llm_health_check(config or _llm_config(), MagicMock())
     return resp, json.loads(resp.body)
 
 
@@ -57,8 +59,46 @@ async def test_a_rejected_key_is_a_400_that_names_the_model_and_provider() -> No
     assert resp.status_code == 400
     assert body["message"] == (
         "The API key for Team GPT was rejected by Azure OpenAI. "
-        "Check the key in Workspace > AI Models, then try again."
+        "Check the key in Workspace > AI Models, then try again. "
+        'Azure OpenAI said: "Access denied"'
     )
+    assert body["details"]["error_code"] == "auth_error"
+
+
+@pytest.mark.asyncio
+async def test_a_key_used_on_the_wrong_openai_region_names_the_base_url() -> None:
+    error = _status_error(openai.AuthenticationError, 401, {
+        "message": "Attempted to access resource with incorrect regional hostname. "
+                   "Please make your request to api.openai.com",
+        "type": "invalid_request_error", "param": None, "code": "incorrect_hostname",
+    })
+
+    resp, body = await _check_llm(error)
+
+    assert resp.status_code == 400
+    assert "https://api.openai.com/v1" in body["message"]
+    assert "was rejected" not in body["message"]
+    assert body["details"]["error_code"] == "auth_error"
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_passing_on_a_wrong_openai_region_keeps_its_base_url() -> None:
+    error = _status_error(openai.AuthenticationError, 401, {
+        "message": "Attempted to access resource with incorrect regional hostname. "
+                   "Please make your request to us.api.openai.com",
+        "type": "invalid_request_error", "param": None, "code": "incorrect_hostname",
+    })
+    config = {
+        "provider": "litellmProxy",
+        "configuration": {"model": "gpt-5.6-luna", "apiKey": "sk-proxy",
+                          "endpoint": "https://litellm.internal:4000/v1", "modelFriendlyName": "Team GPT"},
+    }
+
+    resp, body = await _check_llm(error, config=config)
+
+    assert resp.status_code == 400
+    assert "Change the Base URL" not in body["message"]
+    assert "https://us.api.openai.com/v1" in body["message"]
     assert body["details"]["error_code"] == "auth_error"
 
 
@@ -187,7 +227,53 @@ async def test_set_default_embedding_other_failures_stay_a_500_without_their_tex
     request, embeddings = _embedding_request(RuntimeError("boom at secret-host"))
 
     with patch(f"{MODULE}.get_embedding_model", return_value=embeddings):
-        resp = await embedding_health_check(request, [{"provider": "openAI", "configuration": {"model": "m"}}])
+        resp = await embedding_health_check(request, [{"provider": "openAI", "configuration": {"model": "m", "apiKey": "k"}}])
 
     assert resp.status_code == 500
     assert "secret-host" not in resp.body.decode()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_private_endpoint_says_so_instead_of_unreachable() -> None:
+    """The deployment refused to dial a private address: re-checking the network would not help."""
+    from app.api.routes.health import _model_setup_failed_response
+    from app.utils.model_egress import EndpointRefused
+
+    refused = EndpointRefused(
+        "Model endpoint '127.0.0.1' resolves to a private or internal address, which this "
+        "deployment does not allow (PIPESHUB_BLOCK_PRIVATE_ADDRESSES)."
+    )
+    wrapped = openai.APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1:11434"))
+    wrapped.__cause__ = refused
+    response = await _model_setup_failed_response(
+        "llm", {"provider": "ollama", "configuration": {"endpoint": "http://127.0.0.1:11434"}}, "m", wrapped,
+    )
+    body = json.loads(response.body)
+    assert response.status_code == 400
+    assert body["details"]["error_code"] == "endpoint_not_allowed"
+    assert "private or internal address" in body["message"]
+    assert "Couldn't reach" not in body["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error,level",
+    [
+        # The admin is told what to fix; nothing for whoever runs PipesHub to act on.
+        (_status_error(openai.AuthenticationError, 401, {"error": {"message": "bad key"}}), "warning"),
+        (_status_error(openai.RateLimitError, 429, {"error": {"message": "slow down"}}), "warning"),
+        # An unexplained failure is answered with a 500 and stays an ERROR.
+        (RuntimeError("boom"), "error"),
+    ],
+)
+async def test_only_a_failure_of_pipeshubs_own_is_logged_as_an_error(error: Exception, level: str) -> None:
+    logger = MagicMock()
+    model = MagicMock()
+    model.ainvoke = AsyncMock(side_effect=error)
+    with patch(f"{MODULE}.get_generator_model", return_value=model), \
+         patch(f"{MODULE}._probe_outbound_connectivity", new_callable=AsyncMock, return_value=True):
+        await perform_llm_health_check(_llm_config(), logger)
+
+    other = "error" if level == "warning" else "warning"
+    assert any("LLM health check failed" in str(c) for c in getattr(logger, level).call_args_list)
+    assert not any("LLM health check failed" in str(c) for c in getattr(logger, other).call_args_list)

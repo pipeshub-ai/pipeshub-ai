@@ -1,15 +1,20 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { Flex, Box, Text, TextField, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { WorkspaceRightPanel } from '../../components/workspace-right-panel';
 import { isValidEmail } from '@/lib/utils/validators';
 import { CONFIG_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
 import { InheritedConfigNotice } from '@/config';
+import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
+import { SmtpApi } from '../api';
 import type { SmtpConfig, SmtpFormData, SmtpFormErrors } from '../types';
+import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
 const INHERITABLE_SECRET_KEYS = ['host', 'username', 'fromEmail', 'password'] as const;
 
@@ -42,7 +47,10 @@ function validate(form: SmtpFormData, t: TFunction): SmtpFormErrors {
   }
   if (!form.fromEmail.trim()) {
     errors.fromEmail = t('workspace.mail.errors.fromEmailRequired');
-  } else if (!isValidEmail(form.fromEmail.trim())) {
+  } else if (
+    form.fromEmail !== CONFIG_SECRET_PLACEHOLDER &&
+    !isValidEmail(form.fromEmail.trim())
+  ) {
     errors.fromEmail = t('workspace.mail.errors.fromEmailInvalid');
   }
   return errors;
@@ -64,7 +72,7 @@ function FieldLabel({ label, hint }: FieldLabelProps) {
         {label}
       </Text>
       {hint && (
-        <Text size="1" style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2 }}>
+        <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2 }}>
           {hint}
         </Text>
       )}
@@ -96,6 +104,7 @@ export function SmtpConfigurePanel({
   const [showPassword, setShowPassword] = useState(false);
   const [touched, setTouched] = useState<Set<keyof SmtpFormData>>(new Set());
   const isInherited = !!initialConfig?.inherited;
+  const revealAvailable = useSecretRevealAvailable(open);
 
   // ── Sync initial config in ──────────────────────────────
   useEffect(() => {
@@ -130,6 +139,38 @@ export function SmtpConfigurePanel({
     [],
   );
 
+
+  const [isRevealing, setIsRevealing] = useState(false);
+  const canReveal =
+    revealAvailable &&
+    !isInherited &&
+    INHERITABLE_SECRET_KEYS.some((key) => form[key] === CONFIG_SECRET_PLACEHOLDER);
+  const beginReveal = useRevealScope(open ? initialConfig : null);
+
+  // Swaps placeholders for the stored values; a field the user already edited is left as typed.
+  const handleReveal = async () => {
+    const stillCurrent = beginReveal();
+    setIsRevealing(true);
+    try {
+      const stored = await SmtpApi.revealSmtpConfig();
+      if (stored && stillCurrent()) {
+        setForm((prev) => {
+          const next = { ...prev };
+          for (const key of INHERITABLE_SECRET_KEYS) {
+            if (prev[key] === CONFIG_SECRET_PLACEHOLDER && typeof stored[key] === 'string') {
+              next[key] = stored[key] as string;
+            }
+          }
+          return next;
+        });
+        setShowPassword(true);
+      }
+    } catch {
+      // The fields keep their placeholders, which still save correctly.
+    } finally {
+      setIsRevealing(false);
+    }
+  };
 
   const resolveEffectiveForm = (raw: SmtpFormData): SmtpFormData => {
     if (!isInherited) return raw;
@@ -203,7 +244,7 @@ export function SmtpConfigurePanel({
         {/* ── Info banner ── */}
         <Box
           style={{
-            background: 'var(--olive-2)',
+            background: 'var(--olive-a2)',
             border: '1px solid var(--accent-3)',
             borderRadius: 'var(--radius-2)',
             overflow: 'hidden',
@@ -228,7 +269,7 @@ export function SmtpConfigurePanel({
                 justifyContent: 'center',
               }}
             >
-              <MaterialIcon name="info" size={16} color="var(--accent-9)" />
+              <MaterialIcon name="info" size={16} color="var(--accent-11)" />
             </Box>
             <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '18px' }}>
               {t('workspace.mail.infoBanner')}
@@ -239,13 +280,22 @@ export function SmtpConfigurePanel({
         {/* ── Fields box ── */}
         <Box
           style={{
-            background: 'var(--olive-2)',
+            background: 'var(--olive-a2)',
             border: '1px solid var(--olive-3)',
             borderRadius: 'var(--radius-2)',
             padding: 'var(--space-4)',
           }}
         >
           <Flex direction="column" gap="5">
+            {canReveal ? (
+              <Flex justify="end">
+                <ShowStoredValuesButton
+                  loading={isRevealing}
+                  onClick={() => void handleReveal()}
+                />
+              </Flex>
+            ) : null}
+
             {/* ── SMTP Host ── */}
             <Box>
               <FieldLabel
@@ -259,7 +309,7 @@ export function SmtpConfigurePanel({
                 color={errors.host ? 'red' : undefined}
               >
                 <TextField.Slot>
-                  <MaterialIcon name="dns" size={16} color="var(--slate-9)" />
+                  <MaterialIcon name="dns" size={16} color="var(--slate-11)" />
                 </TextField.Slot>
               </TextField.Root>
               {errors.host && (
@@ -283,7 +333,7 @@ export function SmtpConfigurePanel({
                 color={errors.port ? 'red' : undefined}
               >
                 <TextField.Slot>
-                  <MaterialIcon name="cell_tower" size={16} color="var(--slate-9)" />
+                  <MaterialIcon name="cell_tower" size={16} color="var(--slate-11)" />
                 </TextField.Slot>
               </TextField.Root>
               {errors.port && (
@@ -307,7 +357,7 @@ export function SmtpConfigurePanel({
                 color={errors.fromEmail ? 'red' : undefined}
               >
                 <TextField.Slot>
-                  <MaterialIcon name="mail" size={16} color="var(--slate-9)" />
+                  <MaterialIcon name="mail" size={16} color="var(--slate-11)" />
                 </TextField.Slot>
               </TextField.Root>
               {errors.fromEmail && (
@@ -329,7 +379,7 @@ export function SmtpConfigurePanel({
                 onChange={handleChange('username')}
               >
                 <TextField.Slot>
-                  <MaterialIcon name="manage_accounts" size={16} color="var(--slate-9)" />
+                  <MaterialIcon name="manage_accounts" size={16} color="var(--slate-11)" />
                 </TextField.Slot>
               </TextField.Root>
             </Box>
@@ -340,28 +390,19 @@ export function SmtpConfigurePanel({
                 label={t('workspace.mail.fields.password')}
                 hint={t('workspace.mail.fields.passwordHint')}
               />
-              <TextField.Root
-                type={showPassword ? 'text' : 'password'}
+              <SecretTextField
+                masked={!showPassword}
                 placeholder="••••••••••••••••••••"
                 value={form.password}
                 onChange={handleChange('password')}
               >
                 <TextField.Slot>
-                  <MaterialIcon name="lock" size={16} color="var(--slate-9)" />
+                  <MaterialIcon name="lock" size={16} color="var(--slate-11)" />
                 </TextField.Slot>
                 <TextField.Slot side="right">
-                  <Box
-                    onClick={() => setShowPassword((v) => !v)}
-                    style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-                  >
-                    <MaterialIcon
-                      name={showPassword ? 'visibility_off' : 'visibility'}
-                      size={16}
-                      color="var(--slate-9)"
-                    />
-                  </Box>
+                  <PasswordRevealButton shown={showPassword} onToggle={() => setShowPassword((v) => !v)} />
                 </TextField.Slot>
-              </TextField.Root>
+              </SecretTextField>
             </Box>
           </Flex>
         </Box>

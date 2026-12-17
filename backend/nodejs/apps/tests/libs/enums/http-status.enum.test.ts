@@ -19,6 +19,10 @@ describe('HTTP_STATUS', () => {
     it('should have NO_CONTENT as 204', () => {
       expect(HTTP_STATUS.NO_CONTENT).to.equal(204);
     });
+
+    it('should have PARTIAL_CONTENT as 206', () => {
+      expect(HTTP_STATUS.PARTIAL_CONTENT).to.equal(206);
+    });
   });
 
   // 3xx Redirection
@@ -38,6 +42,10 @@ describe('HTTP_STATUS', () => {
       expect(HTTP_STATUS.UNAUTHORIZED).to.equal(401);
     });
 
+    it('should have PAYMENT_REQUIRED as 402', () => {
+      expect(HTTP_STATUS.PAYMENT_REQUIRED).to.equal(402);
+    });
+
     it('should have FORBIDDEN as 403', () => {
       expect(HTTP_STATUS.FORBIDDEN).to.equal(403);
     });
@@ -48,6 +56,10 @@ describe('HTTP_STATUS', () => {
 
     it('should have METHOD_NOT_ALLOWED as 405', () => {
       expect(HTTP_STATUS.METHOD_NOT_ALLOWED).to.equal(405);
+    });
+
+    it('should have REQUEST_TIMEOUT as 408', () => {
+      expect(HTTP_STATUS.REQUEST_TIMEOUT).to.equal(408);
     });
 
     it('should have CONFLICT as 409', () => {
@@ -64,6 +76,10 @@ describe('HTTP_STATUS', () => {
 
     it('should have UNSUPPORTED_MEDIA_TYPE as 415', () => {
       expect(HTTP_STATUS.UNSUPPORTED_MEDIA_TYPE).to.equal(415);
+    });
+
+    it('should have RANGE_NOT_SATISFIABLE as 416', () => {
+      expect(HTTP_STATUS.RANGE_NOT_SATISFIABLE).to.equal(416);
     });
 
     it('should have UNPROCESSABLE_ENTITY as 422', () => {
@@ -100,8 +116,8 @@ describe('HTTP_STATUS', () => {
 
   // Structural tests
   describe('structural checks', () => {
-    it('should have exactly 21 status codes', () => {
-      expect(Object.keys(HTTP_STATUS)).to.have.lengthOf(21);
+    it('should have exactly 25 status codes', () => {
+      expect(Object.keys(HTTP_STATUS)).to.have.lengthOf(25);
     });
 
     it('should contain only the expected keys', () => {
@@ -110,16 +126,20 @@ describe('HTTP_STATUS', () => {
         'CREATED',
         'ACCEPTED',
         'NO_CONTENT',
+        'PARTIAL_CONTENT',
         'PERMANENT_REDIRECT',
         'BAD_REQUEST',
         'UNAUTHORIZED',
+        'PAYMENT_REQUIRED',
         'FORBIDDEN',
         'NOT_FOUND',
         'METHOD_NOT_ALLOWED',
+        'REQUEST_TIMEOUT',
         'CONFLICT',
         'GONE',
         'PAYLOAD_TOO_LARGE',
         'UNSUPPORTED_MEDIA_TYPE',
+        'RANGE_NOT_SATISFIABLE',
         'TOO_MANY_REQUESTS',
         'UNPROCESSABLE_ENTITY',
         'INTERNAL_SERVER',

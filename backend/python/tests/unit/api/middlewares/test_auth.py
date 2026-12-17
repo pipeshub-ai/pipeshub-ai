@@ -1,16 +1,20 @@
 """Tests for app.api.middlewares.auth"""
 
 import asyncio
+import re
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from jose import JWTError
+from jwt import PyJWTError as JWTError
+from starlette.datastructures import MutableHeaders
 
 from app.api.middlewares import auth as auth_module
 from app.api.middlewares.auth import (
     AUTH_POLICY_ATTR,
     authMiddleware,
+    connection_limit,
     deny_service_tokens,
     extract_bearer_token,
     get_config_service,
@@ -92,6 +96,13 @@ class TestExtractBearerToken:
         with pytest.raises(HTTPException) as exc_info:
             extract_bearer_token("bearer xxx")
         assert exc_info.value.status_code == 401
+
+    @pytest.mark.parametrize("tail", ["\xa0", "\x85", "\u00e9"], ids=["nbsp", "nel", "accented"])
+    def test_a_header_outside_ascii_is_refused_as_a_bad_scheme(self, tail) -> None:
+        """A bearer token is ASCII; str.strip() would remove an NBSP or NEL and accept the rest."""
+        with pytest.raises(HTTPException) as exc_info:
+            extract_bearer_token(f"Bearer xxx{tail}")
+        assert (exc_info.value.status_code, exc_info.value.reason) == (401, "bad_scheme")
 
     def test_www_authenticate_header_present(self):
         """All 401 errors include WWW-Authenticate: Bearer header."""
@@ -378,15 +389,29 @@ def _session_payload(role="member", token="session.token"):
 
 def _make_fake_request(authorization=None):
     """Build a fake FastAPI Request with mocked container/logger."""
-    headers = {}
+    headers = MutableHeaders()
     if authorization is not None:
         headers["Authorization"] = authorization
 
     request = MagicMock()
     request.headers = headers
     request.app.container.logger.return_value = MagicMock()
+    request.app.container.config_service.return_value = _node_records_complete()
     request.state = MagicMock()
     return request
+
+
+def _node_records_complete() -> MagicMock:
+    """A config service whose session-end store says Node's records are complete, so Node's answers may be reused."""
+
+    async def get_config(key: str, **_kwargs: object) -> object:
+        if key == auth_module.REPLAY_STATE_KEY:
+            return {"state": "done", "at": 1, "instance": "node-1"}
+        return None
+
+    service = MagicMock()
+    service.get_config = get_config
+    return service
 
 
 # ---------------------------------------------------------------------------
@@ -424,7 +449,7 @@ class TestIsJwtTokenValid:
     @patch("app.api.middlewares.auth.jwt.decode")
     @pytest.mark.parametrize(
         "scope",
-        ["connector:signedUrl", "record:content", "conversation:create", "fetch:config"],
+        ["connector:signedUrl", "record:content", "conversation:create", "fetch:config", "entity:user:write"],
     )
     async def test_scoped_jwt_with_accepted_scope(self, mock_jwt_decode, mock_get_config, scope):
         """A scoped-secret token carrying an accepted service scope is a service token."""
@@ -560,6 +585,59 @@ class TestIsJwtTokenValid:
         assert result["oauthScopes"] == ["read", "write"]
         assert result["oauthClientId"] == "client-abc"
         assert result["token_type"] == "regular"
+
+    @pytest.mark.asyncio
+    @patch("app.api.middlewares.auth.get_config_service")
+    @patch("app.api.middlewares.auth.jwt.decode")
+    async def test_oauth_token_with_no_scopes_raises_401(
+        self, mock_jwt_decode, mock_get_config
+    ):
+        """An OAuth token with an empty, blank, or missing scope claim is rejected."""
+        mock_config_service = AsyncMock()
+        mock_config_service.get_config.return_value = {
+            "jwtSecret": "regular-secret",
+            "scopedJwtSecret": "scoped-secret",
+        }
+        mock_get_config.return_value = mock_config_service
+
+        request = _make_fake_request(authorization="Bearer oauth.jwt.token")
+        for scope in ("", "   ", None):
+            payload = {
+                "userId": "user-1",
+                "tokenType": "oauth",
+                "client_id": "client-abc",
+            }
+            if scope is not None:
+                payload["scope"] = scope
+            mock_jwt_decode.return_value = payload
+            with pytest.raises(HTTPException) as exc_info:
+                await isJwtTokenValid(request)
+            assert exc_info.value.status_code == 401
+
+    @pytest.mark.asyncio
+    @patch("app.api.middlewares.auth.get_config_service")
+    @patch("app.api.middlewares.auth.jwt.decode")
+    async def test_oauth_scope_collapses_repeated_whitespace(
+        self, mock_jwt_decode, mock_get_config
+    ):
+        """Repeated whitespace in a scope claim does not produce empty scope names."""
+        mock_config_service = AsyncMock()
+        mock_config_service.get_config.return_value = {
+            "jwtSecret": "regular-secret",
+            "scopedJwtSecret": "scoped-secret",
+        }
+        mock_get_config.return_value = mock_config_service
+
+        mock_jwt_decode.return_value = {
+            "userId": "user-1",
+            "tokenType": "oauth",
+            "scope": "read  write",
+            "client_id": "client-abc",
+        }
+
+        request = _make_fake_request(authorization="Bearer oauth.jwt.token")
+        result = await isJwtTokenValid(request)
+        assert result["oauthScopes"] == ["read", "write"]
 
     @pytest.mark.asyncio
     @patch("app.api.middlewares.auth.get_config_service")
@@ -702,14 +780,15 @@ class TestIsJwtTokenValid:
 
     @pytest.mark.asyncio
     @patch("app.api.middlewares.auth.get_config_service")
-    async def test_unexpected_exception_raises_401(self, mock_get_config):
-        """Unexpected exception in isJwtTokenValid raises 401."""
+    async def test_unexpected_exception_raises_500(self, mock_get_config):
+        """Unexpected exception in isJwtTokenValid is our failure: 500, no challenge."""
         mock_get_config.side_effect = RuntimeError("something broke")
 
         request = _make_fake_request(authorization="Bearer some.token")
         with pytest.raises(HTTPException) as exc_info:
             await isJwtTokenValid(request)
-        assert exc_info.value.status_code == 401
+        assert (exc_info.value.status_code, exc_info.value.detail) == (500, "Internal server error")
+        assert exc_info.value.headers is None
 
     @pytest.mark.asyncio
     @patch("app.api.middlewares.auth.get_config_service")
@@ -891,15 +970,15 @@ class TestAuthMiddleware:
 
     @pytest.mark.asyncio
     @patch("app.api.middlewares.auth.isJwtTokenValid")
-    async def test_unexpected_exception_raises_401(self, mock_validate):
-        """Unexpected exception in validation is caught and raises 401."""
+    async def test_unexpected_exception_raises_500(self, mock_validate):
+        """Unexpected exception in validation is caught and answers our 500, no challenge."""
         mock_validate.side_effect = RuntimeError("unexpected")
 
         request = _make_fake_request(authorization="Bearer some.token")
         with pytest.raises(HTTPException) as exc_info:
             await authMiddleware(request)
-        assert exc_info.value.status_code == 401
-        assert "not authenticated" in exc_info.value.detail.lower()
+        assert (exc_info.value.status_code, exc_info.value.detail) == (500, "Internal server error")
+        assert exc_info.value.headers is None
 
     @pytest.mark.asyncio
     @patch("app.api.middlewares.auth.isJwtTokenValid")
@@ -976,7 +1055,7 @@ class TestAuthMiddleware:
     @patch("app.api.middlewares.auth.fetch_caller_role", new_callable=AsyncMock)
     @patch("app.api.middlewares.auth.isJwtTokenValid")
     async def test_service_tokens_never_call_node(self, mock_validate, mock_role):
-        mock_validate.return_value = {"userId": "svc", "token_type": "scoped", "role": "member"}
+        mock_validate.return_value = {"userId": "svc", "orgId": "org-1", "token_type": "scoped", "role": "member"}
 
         await authMiddleware(_make_fake_request(authorization="Bearer tok"))
 
@@ -1175,6 +1254,53 @@ class TestAuthRoleHelpers:
         mock_role.assert_awaited_once()
 
 
+class TestAdminOnlyScopesFollowTheLiveRole:
+    """A personal access token outlives a demotion, so its admin-only scopes count only while Node says its owner is
+    an admin. Other tokens keep theirs: consent does not cap scopes by the consenting person's role."""
+
+    @staticmethod
+    async def _resolve(role: str, scopes: list[str], client_id: str = "pat-system:org1") -> list[str]:
+        payload = {"isOAuth": True, "client_id": client_id, "oauthScopes": list(scopes)}
+        with patch("app.api.middlewares.auth.fetch_caller_role", new_callable=AsyncMock,
+                   return_value=CallerRole(CallerRoleStatus.VALID, role)):
+            await resolve_request_role(_make_fake_request(), payload)
+        return payload["oauthScopes"]
+
+    @pytest.mark.asyncio
+    async def test_an_admins_pat_keeps_them(self) -> None:
+        assert await self._resolve("admin", ["kb:read", "team:write", "data_explorer:read"]) == [
+            "kb:read", "team:write", "data_explorer:read"]
+
+    @pytest.mark.asyncio
+    async def test_a_demoted_owners_pat_loses_them_and_keeps_the_rest(self) -> None:
+        assert await self._resolve("member", ["kb:read", "team:write", "org:admin", "semantic:read"]) == [
+            "kb:read", "semantic:read"]
+
+    @pytest.mark.asyncio
+    async def test_a_member_pat_without_them_is_unchanged(self) -> None:
+        assert await self._resolve("member", ["kb:read", "agent:execute"]) == ["kb:read", "agent:execute"]
+
+    @pytest.mark.parametrize("client_id", ["client123", "svc-system:org1"])
+    @pytest.mark.asyncio
+    async def test_any_other_token_of_a_member_keeps_them(self, client_id: str) -> None:
+        # An authorization-code or device token from an admin-registered app, a client_credentials or service token.
+        assert await self._resolve("member", ["kb:read", "team:write"], client_id) == ["kb:read", "team:write"]
+
+    @staticmethod
+    def _node_source(path: str) -> str:
+        return (Path(__file__).resolve().parents[6] / "backend/nodejs/apps/src/modules/oauth_provider" / path).read_text()
+
+    def test_the_list_matches_the_node_api(self) -> None:
+        block = re.search(r"export const AdminOnlyScopes = new Set<string>\(\[(.*?)\]\)",
+                          self._node_source("config/scopes.config.ts"), re.S).group(1)
+        assert set(re.findall(r"'([^']+)'", block)) == auth_module.ADMIN_ONLY_TOKEN_SCOPES
+
+    def test_the_pat_prefix_matches_the_node_api(self) -> None:
+        node = re.search(r"export const PAT_APP_CLIENT_ID_PREFIX = '([^']+)'",
+                         self._node_source("constants/constants.ts")).group(1)
+        assert node == auth_module.PAT_CLIENT_ID_PREFIX
+
+
 # ---------------------------------------------------------------------------
 # get_config_service
 # ---------------------------------------------------------------------------
@@ -1219,3 +1345,139 @@ class TestServiceTokenOrg:
             service_token_org({"orgId": "org-1"}, "org-2")
         assert exc_info.value.status_code == 403
         assert exc_info.value.detail == "org_id does not match the service token"
+
+
+class TestKnowledgeLimitClaim:
+    """What a connected app may see rides on its OAuth / personal access token."""
+
+    def test_an_oauth_token_carries_its_limit_with_only_string_ids(self) -> None:
+        payload = auth_module._normalize_regular_payload({
+            "userId": "u", "tokenType": "oauth", "scope": "kb:read", "client_id": "c",
+            "knowledgeLimit": {"apps": ["a", 7, ""], "records": "not-a-list"},
+        }, "tok")
+        assert auth_module.connection_limit(payload) == {"apps": ["a"], "recordGroups": [], "records": []}
+
+    def test_an_oauth_token_without_the_claim_sees_everything(self) -> None:
+        payload = auth_module._normalize_regular_payload(
+            {"userId": "u", "tokenType": "oauth", "scope": "kb:read", "client_id": "c"}, "tok",
+        )
+        assert auth_module.connection_limit(payload) is None
+
+    def test_a_session_token_cannot_carry_a_limit(self) -> None:
+        """Node signs the claim only into OAuth tokens; a session never has one."""
+        payload = auth_module._normalize_regular_payload(
+            {"userId": "u", "knowledgeLimit": {"apps": ["a"]}}, "tok",
+        )
+        assert "knowledgeLimit" not in payload
+        assert auth_module.connection_limit(payload) is None
+
+    def test_a_service_token_drops_the_claim(self) -> None:
+        payload = auth_module._normalize_scoped_payload({"knowledgeLimit": {"apps": ["a"]}}, "tok")
+        assert auth_module.connection_limit(payload) is None
+
+
+class TestServiceIdentityClaim:
+    """Node marks a client_credentials token that acts as a service account."""
+
+    @staticmethod
+    def _client_credentials(**claims: object) -> dict:
+        return auth_module._normalize_regular_payload({
+            "userId": "c", "client_id": "c", "createdBy": "svc", "tokenType": "oauth",
+            "scope": "kb:read", **claims,
+        }, "tok")
+
+    def test_a_client_credentials_token_keeps_the_marker(self) -> None:
+        payload = self._client_credentials(actsAsServiceAccount=True)
+        assert payload["userId"] == "svc"
+        assert payload[auth_module.SERVICE_IDENTITY_CLAIM] is True
+
+    def test_only_a_literal_true_counts(self) -> None:
+        assert self._client_credentials(actsAsServiceAccount="true")[auth_module.SERVICE_IDENTITY_CLAIM] is False
+        assert self._client_credentials()[auth_module.SERVICE_IDENTITY_CLAIM] is False
+
+    def test_a_user_grant_cannot_carry_it(self) -> None:
+        """The token speaks as the person in userId, whatever its app acts as."""
+        payload = auth_module._normalize_regular_payload({
+            "userId": "u", "client_id": "c", "createdBy": "svc", "tokenType": "oauth",
+            "scope": "kb:read", "actsAsServiceAccount": True,
+        }, "tok")
+        assert auth_module.SERVICE_IDENTITY_CLAIM not in payload
+
+    def test_a_session_token_cannot_carry_it(self) -> None:
+        payload = auth_module._normalize_regular_payload({"userId": "u", "actsAsServiceAccount": True}, "tok")
+        assert auth_module.SERVICE_IDENTITY_CLAIM not in payload
+
+    def test_a_service_token_drops_it(self) -> None:
+        payload = auth_module._normalize_scoped_payload({"actsAsServiceAccount": True}, "tok")
+        assert auth_module.SERVICE_IDENTITY_CLAIM not in payload
+
+
+class TestPersonalAccessTokenLimitFromNode:
+    """A PAT reaches what its owner set last, as Node reports it; an OAuth app token keeps its signed limit."""
+
+    @pytest.mark.asyncio
+    @patch("app.api.middlewares.auth.fetch_caller_role", new_callable=AsyncMock)
+    @patch("app.api.middlewares.auth.isJwtTokenValid")
+    async def test_personal_access_token_takes_the_limit_its_owner_set_last(
+        self, mock_validate, mock_role
+    ) -> None:
+        """A PAT's signed claim is the limit it was issued with; its owner may have changed it since."""
+        mock_validate.return_value = {
+            "userId": "user-1",
+            "isOAuth": True,
+            "token_type": "regular",
+            "knowledgeLimit": {"apps": ["old-app"], "recordGroups": [], "records": []},
+        }
+        mock_role.return_value = CallerRole(
+            CallerRoleStatus.VALID,
+            "member",
+            knowledge_limit={"apps": ["new-app", "", 3], "recordGroups": "rg", "records": ["r-1"]},
+            knowledge_limit_given=True,
+        )
+
+        request = _make_fake_request(authorization="Bearer phpat_token")
+        await authMiddleware(request)
+
+        assert connection_limit(request.state.user) == {
+            "apps": ["new-app"],
+            "recordGroups": [],
+            "records": ["r-1"],
+        }
+
+    @pytest.mark.asyncio
+    @patch("app.api.middlewares.auth.fetch_caller_role", new_callable=AsyncMock)
+    @patch("app.api.middlewares.auth.isJwtTokenValid")
+    async def test_personal_access_token_widened_to_everything(self, mock_validate, mock_role) -> None:
+        mock_validate.return_value = {
+            "userId": "user-1",
+            "isOAuth": True,
+            "token_type": "regular",
+            "knowledgeLimit": {"apps": ["old-app"], "recordGroups": [], "records": []},
+        }
+        mock_role.return_value = CallerRole(
+            CallerRoleStatus.VALID, "member", knowledge_limit=None, knowledge_limit_given=True
+        )
+
+        request = _make_fake_request(authorization="Bearer phpat_token")
+        await authMiddleware(request)
+
+        assert connection_limit(request.state.user) is None
+
+    @pytest.mark.asyncio
+    @patch("app.api.middlewares.auth.fetch_caller_role", new_callable=AsyncMock)
+    @patch("app.api.middlewares.auth.isJwtTokenValid")
+    async def test_oauth_app_token_keeps_its_signed_limit(self, mock_validate, mock_role) -> None:
+        """Node sends no limit for an OAuth app's token: the one its user agreed to stays."""
+        claim = {"apps": ["app-1"], "recordGroups": [], "records": []}
+        mock_validate.return_value = {
+            "userId": "user-1",
+            "isOAuth": True,
+            "token_type": "regular",
+            "knowledgeLimit": dict(claim),
+        }
+        mock_role.return_value = CallerRole(CallerRoleStatus.VALID, "member")
+
+        request = _make_fake_request(authorization="Bearer oauth.token")
+        await authMiddleware(request)
+
+        assert connection_limit(request.state.user) == claim

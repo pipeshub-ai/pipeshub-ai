@@ -55,8 +55,10 @@ export interface KnowledgeBaseFilter {
   recordTypes?: RecordType[];     // NEW: for filtering by record type
   indexingStatus?: IndexingStatus[]; // Aligned with API: was 'statuses'
   origins?: NodeOrigin[];         // Aligned with API: was 'sources'
-  connectorIds?: string[];        // NEW: for filtering by connector
-  kbIds?: string[];              // NEW: for filtering by KB
+  connectorIds?: string[];        // Collections too: a collection is an App, and
+                                  // connectorIds matches an App or anything under it
+  authorIds?: string[];           // People with an Author edge to the record (max 20)
+  extra?: Record<string, string>; // Extra listing parameters an edition registers (see ./listing-extras)
   sizeRange?: SizeRange;         // Single size range (radio select)
   createdAfter?: string;         // Keep as-is
   createdBefore?: string;        // Keep as-is
@@ -67,7 +69,11 @@ export interface KnowledgeBaseFilter {
   searchQuery?: string;          // NEW: for search query
 }
 
-export type SortField = 'name' | 'createdAt' | 'updatedAt' | 'size' | 'nodeType';
+// Collections sorts, sent as-is as the API's `sortBy`: each must be a value of its
+// `SortField` enum. `sort-fields.json` mirrors both sort lists for the backend's parity
+// test (test_knowledge_hub_sort_matches_spec.py); __tests__/sort-fields.test.ts keeps it equal.
+export const SORT_FIELDS = ['name', 'createdAt', 'updatedAt', 'size', 'type'] as const;
+export type SortField = (typeof SORT_FIELDS)[number];
 
 export interface SortConfig {
   field: SortField;
@@ -139,6 +145,8 @@ export type RecordType =
   | 'SHAREPOINT_DOCUMENT_LIBRARY'
   | 'LINK'
   | 'PROJECT'
+  | 'RELEASE'
+  | 'ITERATION'
   | 'PULL_REQUEST'
   | 'MEETING'
   | 'PRODUCT'
@@ -158,7 +166,11 @@ export type IndexingStatus =
   | 'NOT_STARTED'
   | 'AUTO_INDEX_OFF'
   | 'QUEUED'
-  | 'EMPTY';
+  | 'EMPTY'
+  | 'PAUSED'
+  | 'ENABLE_MULTIMODAL_MODELS'
+  | 'SKIPPED'
+  | 'PASSWORD_PROTECTED';
 export type SharingStatus = 'private' | 'team' | 'personal' | 'shared';
 
 /**
@@ -183,8 +195,11 @@ export interface NodePermission {
  * All parameters are optional and can be combined for flexible filtering.
  */
 export interface KnowledgeHubQueryParams {
-  // Pagination
-  page?: number;              // Page number (≥ 1)
+  // Pagination is keyset: `cursor` is the token from a previous response, and
+  // its absence means "first page". `page` is sent only when that response
+  // says another page exists but does not include a cursor.
+  cursor?: string;
+  page?: number;
   limit?: number;             // Items per page (1-200)
   
   // Response includes (comma-separated string)
@@ -208,8 +223,8 @@ export interface KnowledgeHubQueryParams {
   nodeTypes?: string;         // Filter by node types (max 100 items)
   recordTypes?: string;       // 'FILE', 'WEBPAGE', 'MESSAGE', 'EMAIL', 'TICKET' (max 100)
   origins?: string;           // 'COLLECTION', 'CONNECTOR' (max 100)
-  connectorIds?: string;      // Connector UUIDs (max 100)
-  kbIds?: string;             // KB UUIDs (max 100) - used for sidebar expansion
+  connectorIds?: string;      // Connector *or collection* UUIDs (max 100)
+  authorIds?: string;         // Person ids; a record matches when one of them is its author (max 20)
   indexingStatus?: string;    // 'COMPLETED', 'IN_PROGRESS', 'FAILED' (max 100)
   
   // Date range filters (epoch ms format: "gte:X,lte:Y")
@@ -221,6 +236,20 @@ export interface KnowledgeHubQueryParams {
 }
 
 /**
+ * The parent a node is listed under.
+ *
+ * The type is what makes it addressable — browsing to it needs
+ * `/nodes/{nodeType}/{id}`, and an id alone would have to be guessed. This is
+ * the node's *placement* parent, which is not always its storage parent: an
+ * ancestor the user cannot open is replaced rather than named.
+ */
+export interface ParentRef {
+  id: string;
+  nodeType: string;
+  name?: string;
+}
+
+/**
  * Knowledge Hub Node (used in API responses)
  */
 export interface KnowledgeHubNode {
@@ -228,6 +257,7 @@ export interface KnowledgeHubNode {
   name: string;
   nodeType: NodeType;
   parentId: string | null;
+  parent?: ParentRef;
   origin: NodeOrigin;
   connector?: string;
   /** Connector instance a CONNECTOR-origin node belongs to; marks demo records. `null` otherwise. */
@@ -242,6 +272,11 @@ export interface KnowledgeHubNode {
   recordGroupType?: string | null;
   indexingStatus?: IndexingStatus | null;
   reason?: string | null;
+  /** User id of the person who added a collection item; `null` when the item records none (connector items, apps). */
+  uploadedBy?: string | null;
+  /** Chunks embedded so far and chunks needed; set only while an `IN_PROGRESS` record is embedding. */
+  embedDone?: number | null;
+  embedTotal?: number | null;
   sizeInBytes?: number | null;
   mimeType?: string | null;
   extension?: string | null;
@@ -249,6 +284,22 @@ export interface KnowledgeHubNode {
   sourceType?: string;
   isInternal?: boolean;
   isPlaceholder?: boolean;
+  previewRenderable?: boolean;
+  /** Who wrote the record at its source; null when the source records no author. Record rows only. */
+  author?: KnowledgeHubPerson | null;
+  /** Who last changed the record at its source, when the source records it. Record rows only. */
+  lastModifiedBy?: KnowledgeHubPerson | null;
+}
+
+/** A person named on a listed record. */
+export interface KnowledgeHubPerson {
+  id: string;
+  /** Null when the source never gave the person a name. */
+  name: string | null;
+  /** The signed-in user, worked out by the server. */
+  isCurrentUser?: boolean;
+  /** False for a member of your org listed with no record by them that you can read in this scope. */
+  linked?: boolean;
 }
 
 /**
@@ -268,6 +319,8 @@ export interface FilterOption {
   id: string;
   label: string;
   type?: string | null;
+  /** Sources only: the connector type, or the origin (`KB` / `COLLECTION` for a collection). */
+  connectorType?: string | null;
 }
 
 /**
@@ -302,8 +355,8 @@ export interface AvailableFilters {
   nodeTypes: FilterOption[];
   recordTypes: FilterOption[];
   origins: FilterOption[];
+  /** Every source the user can open — connectors *and* collections. */
   connectors: FilterOption[];
-  kbs: FilterOption[];
   indexingStatus: FilterOption[];
 }
 
@@ -316,7 +369,8 @@ export interface AppliedFilters {
   recordTypes: string | null;
   origins: string | null;
   connectorIds: string | null;
-  kbIds: string | null;
+  /** The author ids the listing applied (a list; older servers may send a comma-separated string). */
+  authorIds?: string[] | string | null;
   indexingStatus: string | null;
   createdAt: string | null;
   updatedAt: string | null;
@@ -331,6 +385,10 @@ export interface AppliedFilters {
  */
 export interface KnowledgeHubApiResponse {
   success: boolean;
+  /** Sources left out of this page because they are still being prepared; they are asked again on the next page. */
+  notReady?: string[];
+  /** Nothing could be listed yet: the source is still being prepared. The page is empty, with no cursor; ask again in a moment. */
+  preparing?: boolean;
   error: string | null;
   id: string | null;
   currentNode: {
@@ -351,12 +409,22 @@ export interface KnowledgeHubApiResponse {
   } | null;
   items: KnowledgeHubNode[];
   pagination: {
-    page: number;
     limit: number;
     totalItems: number;
-    totalPages: number;
+    /** True when `totalItems` may not be exact (usually lower; see `totalCapped` in the API spec). */
+    totalCapped?: boolean;
     hasNext: boolean;
     hasPrev: boolean;
+    /** 1-based position of this page's first and last item. */
+    startIndex?: number;
+    endIndex?: number;
+    currentPageItems?: number;
+    /** Opaque tokens; absent when there is nothing in that direction. */
+    nextCursor?: string | null;
+    prevCursor?: string | null;
+    /** Legacy offset fields — sent only while a request still uses `page`. */
+    page?: number;
+    totalPages?: number;
   };
   filters?: {
     applied: AppliedFilters;
@@ -449,6 +517,12 @@ export interface AllRecordsFilter {
   origins?: NodeOrigin[];         // Aligned with API: replaces 'sources'
   connectorIds?: string[];
 
+  // People with an Author edge to the record (max 20)
+  authorIds?: string[];
+
+  // Extra listing parameters an edition registers (see ./listing-extras)
+  extra?: Record<string, string>;
+
   // Size filter
   sizeRange?: SizeRange;
 
@@ -479,22 +553,34 @@ export interface AllRecordItem extends KnowledgeHubNode {
   sourceIcon?: string; // Icon for the source
 }
 
-// Sort configuration for All Records
-export type AllRecordsSortField = 'name' | 'size' | 'createdAt' | 'updatedAt' | 'indexingStatus' | 'origin';
+// Sort configuration for All Records. Same rule: only values of the API's `SortField` enum.
+export const ALL_RECORDS_SORT_FIELDS = ['name', 'size', 'createdAt', 'updatedAt', 'origin'] as const;
+export type AllRecordsSortField = (typeof ALL_RECORDS_SORT_FIELDS)[number];
 
 export interface AllRecordsSortConfig {
   field: AllRecordsSortField;
   order: 'asc' | 'desc';
 }
 
-// Pagination for All Records
+/**
+ * Table pagination state, for both modes.
+ *
+ * `cursor` is the position the current page was fetched at (null = first page);
+ * `nextCursor`/`prevCursor` are where the arrows go. There is no page number,
+ * because keyset paging has no concept of one — `startIndex`/`endIndex` carry
+ * what the footer needs to say instead.
+ */
 export interface AllRecordsPagination {
-  page: number;
+  cursor: string | null;
   limit: number;
   totalItems: number;
-  totalPages: number;
+  startIndex: number;
+  endIndex: number;
   hasNext: boolean;
   hasPrev: boolean;
+  nextCursor: string | null;
+  prevCursor: string | null;
+  totalCapped?: boolean;
 }
 
 // More Connectors link item (navigates to connectors page with the connector panel open)
@@ -515,6 +601,8 @@ export interface RecordDetailsResponse {
     orgId: string;
     recordName: string;
     externalRecordId: string;
+    externalRevisionId?: string | null;
+    contentRev?: string | null;
     recordType: RecordType;
     origin: 'UPLOAD' | 'CONNECTOR';
     createdAtTimestamp: number;
@@ -525,6 +613,12 @@ export interface RecordDetailsResponse {
     isArchived: boolean;
     indexingStatus: IndexingStatus;
     reason?: string;
+    // How a COMPLETED record was indexed (e.g. only part of a large text file); not a failure.
+    indexingNote?: string | null;
+    /** Who uploaded it: a failure reason written for them reads differently for anyone else. */
+    uploadedBy?: string;
+    // Set while the record waits out its source's rate limit (epoch ms).
+    retryNotBefore?: number | null;
     connectorName?: string;
     hideWeburl?: boolean;
     previewRenderable?: boolean;
@@ -534,11 +628,12 @@ export interface RecordDetailsResponse {
     connectorId: string;
     sizeInBytes?: number | null;
     md5Checksum: string;
-    extractionStatus: 'COMPLETED' | 'IN_PROGRESS' | 'FAILED';
+    extractionStatus: IndexingStatus;
     isDirty: boolean;
     lastIndexTimestamp: number;
     virtualRecordId: string;
     lastExtractionTimestamp: number;
+    parsingStatus?: IndexingStatus | null;
     fileRecord: {
       _key: string;
       _id: string;
@@ -581,4 +676,17 @@ export interface RecordDetailsResponse {
     relationship: 'OWNER' | 'READER' | 'WRITER';
     accessType: string;
   }>;
+  /** Empty or absent for records indexed before pipeline stages existed. */
+  stageStates?: StageStateSummary[];
+}
+
+/** Status of one pipeline stage for the record's current content revision. */
+export interface StageStateSummary {
+  stage: string;
+  status: IndexingStatus;
+  reason: string | null;
+  attempt: number;
+  startedAtMs: number | null;
+  finishedAtMs: number | null;
+  updatedAtMs: number | null;
 }

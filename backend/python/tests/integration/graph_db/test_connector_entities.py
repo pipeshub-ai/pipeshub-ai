@@ -1,6 +1,6 @@
-"""``_collect_connector_entities`` against a real Neo4j and a real ArangoDB.
+"""``collect_connector_entities`` against a real Neo4j and a real ArangoDB.
 
-Requires: docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml up -d
+Requires: docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml up -d
 (from the repository root). The backend-matrix workflow runs this file on both graph backends.
 Run: pytest tests/integration/graph_db/ -m integration
 
@@ -20,6 +20,8 @@ import os
 import uuid
 
 import pytest
+
+from tests.support import it_backends
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
@@ -41,7 +43,7 @@ async def neo4j_provider():
     from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
-    uri = os.environ.get("NEO4J_IT_URI", "bolt://localhost:17687")
+    uri = it_backends.endpoint("NEO4J_IT_URI")
     password = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
     logger = _log()
     client = Neo4jClient(
@@ -66,7 +68,7 @@ async def arango_provider():
     from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 
-    url = os.environ.get("ARANGO_IT_URL", "http://localhost:18529")
+    url = it_backends.endpoint("ARANGO_IT_URL")
     password = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
     db = "connector_entities_it"
     logger = _log()
@@ -168,7 +170,7 @@ class _Contract:
         try:
             await seed(provider, cid, records=[], groups=3)
             for flag in (False, True):
-                got = await provider._collect_connector_entities(
+                got = await provider.collect_connector_entities(
                     cid, include_virtual_record_ids=flag
                 )
                 assert got["record_keys"] == [], flag
@@ -186,7 +188,7 @@ class _Contract:
                 provider, cid,
                 records=[("r1", "vr-a"), ("r2", "vr-b")], groups=1,
             )
-            got = await provider._collect_connector_entities(cid)
+            got = await provider.collect_connector_entities(cid)
             assert got["virtual_record_ids"] == []
             assert len(got["record_keys"]) == 2
         finally:
@@ -201,7 +203,7 @@ class _Contract:
                 records=[("r1", "vr-a"), ("r2", "vr-a"), ("r3", "vr-b")],
                 groups=0,
             )
-            got = await provider._collect_connector_entities(
+            got = await provider.collect_connector_entities(
                 cid, include_virtual_record_ids=True
             )
             assert len(got["record_keys"]) == 3
@@ -212,7 +214,7 @@ class _Contract:
     async def check_empty_connector(self, provider, seed, clean):
         """An unknown connector yields empty lists, not an exception."""
         cid = f"conn-{uuid.uuid4().hex[:8]}"
-        got = await provider._collect_connector_entities(
+        got = await provider.collect_connector_entities(
             cid, include_virtual_record_ids=True
         )
         assert got["record_keys"] == []
@@ -225,7 +227,7 @@ class _Contract:
         try:
             await seed(provider, mine, records=[("m1", "vr-m")], groups=1)
             await seed(provider, theirs, records=[("t1", "vr-t")], groups=2)
-            got = await provider._collect_connector_entities(
+            got = await provider.collect_connector_entities(
                 mine, include_virtual_record_ids=True
             )
             assert len(got["record_keys"]) == 1

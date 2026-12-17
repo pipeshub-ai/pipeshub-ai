@@ -1,14 +1,12 @@
 """Unit tests for the Jira Data Center Personal connector and the
 ``BaseConnector.ensure_connector_group_permission`` helper exercised through it.
 
-The personal connector subclasses the workspace ``JiraDataCenterConnector`` and
-routes record-group access through a single pseudo ``AppUserGroup``
-(``ConnectorGroup``) rather than direct USER grants. These tests pin down:
+The personal connector subclasses the workspace ``JiraDataCenterConnector``.
+Each project inherits from the app and carries no grant. These tests pin down:
 
   * the helper's idempotency, identity scheme, and error fallback,
   * that ``run_sync`` resets the cache and calls the helper before fetching,
-  * that ``_fetch_projects`` attaches the cached GROUP permission to every
-    project record group.
+  * that ``_fetch_projects`` writes an inherit edge and no grant.
 
 We avoid the workspace path entirely (``_sync_all_project_issues`` etc.) —
 those flows are owned by the parent connector's test module.
@@ -26,6 +24,7 @@ from app.connectors.sources.atlassian.jira_data_center_personal.connector import
 )
 from app.models.entities import AppUser, AppUserGroup, RecordGroupType
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.notification.types import NotificationType
 
 
 def _make_logger() -> logging.Logger:
@@ -202,17 +201,14 @@ class TestFetchProjectsEmitsGroupPermission:
 
         assert returned_raw == raw_projects
         assert len(record_groups) == 2
-        # All projects share the same cached GROUP permission instance — that
-        # one upsert is the entire ACL surface for this connector.
-        perm_a = record_groups[0][1][0]
-        perm_b = record_groups[1][1][0]
-        assert perm_a.entity_type == EntityType.GROUP
-        assert perm_a.external_id == "internal-cid-fp"
-        assert perm_b.external_id == "internal-cid-fp"
-        # Idempotency check: ``_fetch_projects`` lazily calls the helper if
-        # ``run_sync`` didn't, so a single project list still produces a
-        # single user-group upsert (not one per project).
-        conn.data_entities_processor.on_new_user_groups.assert_awaited_once()
+        assert record_groups[0][1] == []
+        assert record_groups[1][1] == []
+        assert record_groups[0][0].inherit_permissions is True
+        assert record_groups[1][0].inherit_permissions is True
+        conn.data_entities_processor.on_new_user_groups.assert_not_awaited()
+        conn.data_entities_processor.on_new_app_users.assert_awaited_once()
+        members = conn.data_entities_processor.on_new_app_users.call_args.args[0]
+        assert [m.email for m in members] == ["owner@example.com"]
 
         rg_alpha, _ = record_groups[0]
         assert rg_alpha.external_group_id == "10001"
@@ -231,9 +227,8 @@ class TestFetchProjectsEmitsGroupPermission:
         record_groups, _ = await conn._fetch_projects()
 
         assert len(record_groups) == 1
-        # Without a resolvable creator we emit the project group with no ACLs
-        # rather than fabricating an unowned grant.
         assert record_groups[0][1] == []
+        assert record_groups[0][0].inherit_permissions is True
         conn.data_entities_processor.on_new_user_groups.assert_not_awaited()
 
     async def test_applies_include_project_key_filter(self) -> None:
@@ -284,13 +279,75 @@ class TestPersonalRunSyncOrchestration:
         ):
             await conn.run_sync()
 
-        # Helper invoked exactly once and produces a fresh, non-stale permission.
-        conn.data_entities_processor.on_new_user_groups.assert_awaited_once()
-        assert conn._connector_group_permission is not None
-        assert conn._connector_group_permission.external_id != "stale"
+        # The creator is linked to the app. No ConnectorGroup is written.
+        conn.data_entities_processor.on_new_user_groups.assert_not_awaited()
+        assert conn._connector_group_permission is None
         # Downstream steps still run.
         conn._fetch_projects.assert_awaited_once()
         conn._sync_all_project_issues.assert_awaited_once()
+
+    async def test_run_sync_resets_full_sync_coverage_state(self) -> None:
+        conn = _make_connector()
+        conn.data_source = MagicMock()
+        conn.creator_email = "owner@example.com"
+        conn._kept_unread_access = True
+        conn._kept_after_refusal = [("project_issues", "OLD")]
+
+        conn._fetch_projects = AsyncMock(return_value=([], []))
+        conn._sync_all_project_issues = AsyncMock(
+            return_value={"total_synced": 0, "new_count": 0, "updated_count": 0}
+        )
+        conn._get_issues_sync_checkpoint = AsyncMock(return_value=None)
+        conn._update_issues_sync_checkpoint = AsyncMock()
+        conn._keep_stored_records = AsyncMock()
+
+        with patch(
+            "app.connectors.sources.atlassian.jira_data_center_personal.connector.load_connector_filters",
+            new_callable=AsyncMock,
+            return_value=(None, None),
+        ):
+            await conn.run_sync()
+
+        assert conn._kept_unread_access is False
+        assert conn.full_sync_coverage().complete is True
+        assert conn._kept_after_refusal == []
+        conn._keep_stored_records.assert_not_awaited()
+
+    async def test_run_sync_notes_failed_projects_unread(self) -> None:
+        conn = _make_connector()
+        conn.data_source = MagicMock()
+        conn.creator_email = "owner@example.com"
+        eng = MagicMock(short_name="ENG", external_group_id="10000")
+        ops = MagicMock(short_name="OPS", external_group_id="10001")
+        conn._fetch_projects = AsyncMock(return_value=([(eng, None), (ops, None)], []))
+        conn._sync_all_project_issues = AsyncMock(
+            return_value={
+                "total_synced": 0,
+                "new_count": 0,
+                "updated_count": 0,
+                "failed_project_keys": ["ENG", "OPS"],
+                "failed_project_statuses": {"ENG": 403, "OPS": 503},
+            }
+        )
+        conn._get_issues_sync_checkpoint = AsyncMock(return_value=None)
+        conn._update_issues_sync_checkpoint = AsyncMock()
+        conn._remove_issues_no_longer_visible = AsyncMock()
+        conn._sweep_placeholder_records = AsyncMock(return_value=0)
+        conn._keep_stored_records = AsyncMock()
+        conn.notify = AsyncMock()
+
+        with patch(
+            "app.connectors.sources.atlassian.jira_data_center_personal.connector.load_connector_filters",
+            new_callable=AsyncMock,
+            return_value=(None, None),
+        ):
+            await conn.run_sync()
+
+        conn._keep_stored_records.assert_awaited_once_with("10000")
+        assert conn.full_sync_coverage().complete is False
+        assert conn._kept_after_refusal == []
+        conn.notify.assert_awaited_once()
+        assert conn.notify.await_args.kwargs["type"] == NotificationType.CONNECTOR_SYNC_ERROR
 
     async def test_run_sync_calls_placeholder_sweep(self) -> None:
         conn = _make_connector()
@@ -385,10 +442,13 @@ class TestPersonalRunSyncEdgeCases:
             await conn.run_sync()
 
         conn.data_entities_processor.get_user_by_user_id.assert_awaited_once_with(
-            "creator-id-99",
+            "creator-id-99", org_id="org-personal-1"
         )
         assert conn.creator_email == "resolved@example.com"
-        conn.data_entities_processor.on_new_user_groups.assert_awaited_once()
+        conn.data_entities_processor.on_new_user_groups.assert_not_awaited()
+        conn.data_entities_processor.on_new_app_users.assert_awaited_once()
+        members = conn.data_entities_processor.on_new_app_users.call_args.args[0]
+        assert [m.email for m in members] == ["resolved@example.com"]
 
     async def test_run_sync_creator_lookup_exception_is_logged(self) -> None:
         conn = _make_connector(created_by="creator-id")
@@ -653,7 +713,7 @@ class TestFetchProjectsEdgeCases:
 
         assert record_groups[0][0].description == "Summary text"
 
-    async def test_logs_debug_when_project_permissions_present(self) -> None:
+    async def test_project_inherits_and_carries_no_grant(self) -> None:
         conn = _make_connector()
         conn.creator_email = "owner@example.com"
         conn.data_source = MagicMock()
@@ -666,11 +726,10 @@ class TestFetchProjectsEdgeCases:
             return_value=[{"id": "1", "key": "X", "name": "X"}],
         )
 
-        with patch.object(conn.logger, "debug") as mock_debug:
-            await conn._fetch_projects()
+        record_groups, _ = await conn._fetch_projects()
 
-        mock_debug.assert_called_once()
-        assert "ConnectorGroup" in mock_debug.call_args[0][0]
+        assert record_groups[0][1] == []
+        assert record_groups[0][0].inherit_permissions is True
 
 
 # -----------------------------------------------------------------------------

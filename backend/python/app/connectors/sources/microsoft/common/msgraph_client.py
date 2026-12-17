@@ -1,8 +1,11 @@
+import asyncio
 import json
 import re
 from dataclasses import dataclass
 from logging import Logger
-from typing import Any, Callable, Dict, List, Optional
+from types import MappingProxyType
+from typing import Any, Callable, Dict, List, Mapping, Optional
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from aiolimiter import AsyncLimiter
 from kiota_abstractions.base_request_configuration import RequestConfiguration
@@ -11,6 +14,9 @@ from kiota_abstractions.request_information import RequestInformation
 from kiota_abstractions.serialization import Parsable, ParseNode, SerializationWriter
 from kiota_abstractions.serialization.parsable_factory import ParsableFactory
 from msgraph import GraphServiceClient
+from msgraph.generated.directory.deleted_items.graph_user.graph_user_request_builder import (
+    GraphUserRequestBuilder,
+)
 from msgraph.generated.models.base_delta_function_response import (
     BaseDeltaFunctionResponse,
 )
@@ -24,6 +30,11 @@ from msgraph.generated.users.users_request_builder import UsersRequestBuilder
 from app.models.entities import AppUser, FileRecord
 from app.models.permission import Permission, PermissionType
 
+GUEST_USER_TYPE = "Guest"
+# Not hierarchicalsharing: that reports only the root of a sharing change, and every item stores its own
+# grants, so its descendants would keep a revoked grant.
+SHAREPOINT_DELTA_PREFER = "deltashowsharingchanges"
+
 
 # Map Microsoft Graph roles to permission type
 def map_msgraph_role_to_permission_type(role: str) -> PermissionType:
@@ -31,13 +42,21 @@ def map_msgraph_role_to_permission_type(role: str) -> PermissionType:
     role_lower = role.lower()
     if role_lower in ["owner", "fullcontrol"]:
         return PermissionType.OWNER
-    elif role_lower in ["write", "editor", "contributor", "writeaccess"]:
+    elif role_lower in ["write", "edit", "editor", "contributor", "writeaccess"]:
         return PermissionType.WRITE
     elif role_lower in ["read", "reader", "readaccess"]:
         return PermissionType.READ
     else:
         # Default to read for unknown roles
         return PermissionType.READ
+
+
+_ROLE_RANK = {PermissionType.READ: 0, PermissionType.WRITE: 1, PermissionType.OWNER: 2}
+
+
+def map_msgraph_roles_to_permission_type(roles: list[str] | None) -> PermissionType:
+    """The strongest of a grant's roles: Graph can list several, in no set order."""
+    return max((map_msgraph_role_to_permission_type(role) for role in roles or ["read"]), key=_ROLE_RANK.__getitem__)
 
 
 
@@ -63,6 +82,12 @@ class RecordUpdate:
     old_permissions: Optional[List[Permission]] = None
     new_permissions: Optional[List[Permission]] = None
     external_record_id: Optional[str] = None
+    # False when the record's permissions could not be read this run: its stored access is kept, and the
+    # caller must read the item again later.
+    permissions_known: bool = True
+    # The indexing status stored for the record before this run (None for a new one), so a caller that skips the
+    # save of an unchanged record can tell when the save would now index it.
+    stored_indexing_status: Optional[str] = None
 
 @dataclass
 class DeltaGetResponse(BaseDeltaFunctionResponse, Parsable):
@@ -129,6 +154,70 @@ class GroupDeltaGetResponse(BaseDeltaFunctionResponse, Parsable):
         super().serialize(writer)
         writer.write_collection_of_object_values("value", self.value)
 
+async def list_deleted_users(graph: GraphServiceClient) -> dict[str, str]:
+    """Address (mail and user principal name, lower-cased) -> object id of every user in the directory's deleted
+    items (https://learn.microsoft.com/en-us/graph/api/directory-deleteditems-list). A failed read raises.
+
+    A deleted user's userPrincipalName comes back with its object id in front of the address
+    (https://learn.microsoft.com/en-us/powershell/module/microsoft.entra.users/get-entradeleteduser shows
+    ``dddddddd-3333-4444-5555-eeeeeeeeeeeeAveryS@contoso.com``; Graph has also been seen to drop the hyphens), so that
+    prefix is taken off; mail is kept as it was."""
+    query = GraphUserRequestBuilder.GraphUserRequestBuilderGetQueryParameters(
+        select=["id", "mail", "userPrincipalName"], top=999,
+    )
+    page = await graph.directory.deleted_items.graph_user.get(RequestConfiguration(query_parameters=query))
+    out: dict[str, str] = {}
+    while page is not None:
+        for user in page.value or []:
+            if not user.id:
+                continue
+            upn = (user.user_principal_name or "").lower()
+            for prefix in (user.id.lower(), user.id.lower().replace("-", "")):
+                if upn.startswith(prefix) and "@" in upn[len(prefix):]:
+                    upn = upn[len(prefix):]
+                    break
+            for address in (user.mail, upn):
+                if address:
+                    out[address.lower()] = user.id
+        if not page.odata_next_link:
+            break
+        page = await graph.directory.deleted_items.graph_user.with_url(page.odata_next_link).get()
+    return out
+
+
+class UserListing(list):
+    """The users of one listing, with whether it is known to be complete, and each user's sign-in name
+    (userPrincipalName) by object ID: a user's ``email`` is the mail when there is one."""
+
+    complete: bool = True
+    principal_names: Mapping[str, str] = MappingProxyType({})
+
+
+async def read_user_status(graph: GraphServiceClient, user_id: str) -> str:
+    """Read one user by id: ``gone`` only when it answers 404 three times, 2 s and then 4 s
+    apart, ``disabled`` when the account is found with ``accountEnabled`` false, ``present``
+    otherwise. Any other failure (throttling, a server error), on any attempt, raises, so the
+    caller keeps the user."""
+    query = UsersRequestBuilder.UsersRequestBuilderGetQueryParameters(select=["id", "accountEnabled"])
+    waits = iter((2, 4))
+    while True:
+        try:
+            user = await graph.users.by_user_id(user_id).get(RequestConfiguration(query_parameters=query))
+        except ODataError as e:
+            if e.response_status_code != 404:
+                raise
+            wait = next(waits, None)
+            if wait is None:
+                return "gone"
+            # A just-created user can answer 404 from a lagging replica: wait, read again, double the wait.
+            # shortcut: this covers seconds of replication, not several minutes; an account withdrawn wrongly
+            # comes back on the next listing that shows it; upgrade to a two-sync confirmation if real
+            # deployments show this happening.
+            await asyncio.sleep(wait)
+        else:
+            return "disabled" if user is not None and user.account_enabled is False else "present"
+
+
 class MSGraphClient:
     def __init__(self, app_name: str, connector_id: str, client: GraphServiceClient, logger: Logger, max_requests_per_second: int = 10) -> None:
         """
@@ -144,6 +233,8 @@ class MSGraphClient:
         self.logger = logger
         self.rate_limiter = AsyncLimiter(max_requests_per_second, 1)
         self.connector_id = connector_id
+        # The region Microsoft Search named in place of one it refused, so later searches do not fail first.
+        self._search_regions: dict[str, str] = {}
 
     async def get_all_user_groups(self) -> List[dict]:
         """
@@ -213,12 +304,64 @@ class MSGraphClient:
                 raise
             return []
 
-    async def get_all_users(self) -> List[AppUser]:
+    async def get_user_status(self, user_id: str) -> str:
+        """See ``read_user_status``."""
+        async with self.rate_limiter:
+            return await read_user_status(self.client, user_id)
+
+    async def search_users(
+        self, search: str, top: int, skip_token: str | None = None,
+    ) -> tuple[list[dict[str, str]], str | None]:
+        """One page of the directory's users whose name, mail or sign-in name starts with ``search`` (everyone when
+        it is empty), read from Graph now, and the skip token of the next page (None on the last). Only the token
+        travels to the caller and back, never a URL, so a page is always asked of Graph itself."""
+        words = search.replace('"', " ").strip()
+        params = {"$select": "id,displayName,mail,userPrincipalName", "$top": str(top), "$count": "true"}
+        if words:
+            params["$search"] = f'"displayName:{words}" OR "mail:{words}" OR "userPrincipalName:{words}"'
+        else:
+            params["$orderby"] = "displayName"
+        if skip_token:
+            params["$skiptoken"] = skip_token
+        url = f"https://graph.microsoft.com/v1.0/users?{urlencode(params, quote_via=quote)}"
+        config = RequestConfiguration()
+        # $search and $count on users are advanced queries, which Graph answers only with this header.
+        config.headers.add("ConsistencyLevel", "eventual")
+        async with self.rate_limiter:
+            result = await self.client.users.with_url(url).get(request_configuration=config)
+        users = [
+            {"id": u.id, "name": u.display_name or "", "login": u.mail or u.user_principal_name or ""}
+            for u in ((result.value or []) if result else []) if u.id
+        ]
+        next_link = getattr(result, "odata_next_link", None) if result else None
+        next_token = (parse_qs(urlparse(next_link).query).get("$skiptoken") or [None])[0] if next_link else None
+        return users, next_token
+
+    async def read_user(self, key: str) -> dict[str, str] | None:
+        """The user with this Entra object ID or sign-in name, read from Graph now; None when there is none."""
+        config = RequestConfiguration()
+        config.query_parameters = UsersRequestBuilder.UsersRequestBuilderGetQueryParameters(
+            select=["id", "displayName", "mail", "userPrincipalName"],
+        )
+        try:
+            async with self.rate_limiter:
+                user = await self.client.users.by_user_id(key).get(request_configuration=config)
+        except ODataError as e:
+            if getattr(e, "response_status_code", None) in (400, 404):
+                return None
+            raise
+        if user is None or not user.id:
+            return None
+        return {"id": user.id, "name": user.display_name or "", "login": user.mail or user.user_principal_name or ""}
+
+    async def get_all_users(self) -> "UserListing":
         """
         Retrieves a list of all users in the organization.
 
         Returns:
-            List[User]: A list of users with their details.
+            The users with their details. ``complete`` is False when the list may be cut
+            (a next page with no data, fewer users than the
+            directory counts, or no count at all); callers then must not withdraw anyone.
         """
         try:
             users = []
@@ -226,14 +369,20 @@ class MSGraphClient:
             async with self.rate_limiter:
                 query_params = UsersRequestBuilder.UsersRequestBuilderGetQueryParameters(
                     select=['id', 'displayName', 'userPrincipalName', 'accountEnabled',
-                            'mail', 'jobTitle', 'department', 'surname']
+                            'mail', 'jobTitle', 'department', 'surname', 'userType'],
+                    count=True,
                 )
 
                 request_configuration = RequestConfiguration(
                     query_parameters=query_params
                 )
+                request_configuration.headers.add("ConsistencyLevel", "eventual")
 
                 result = await self.client.users.get(request_configuration)
+
+            # The directory's own total: a list that ends short of it was cut, not complete.
+            expected = result.odata_count if result else None
+            complete = True
 
             while result:
                 if result.value:
@@ -242,10 +391,15 @@ class MSGraphClient:
                 if hasattr(result, 'odata_next_link') and result.odata_next_link:
                     async with self.rate_limiter:
                         result = await self.client.users.with_url(result.odata_next_link).get()
+                    complete = complete and bool(result)    # a next page with no data
                 else:
                     break
 
-            self.logger.info(f"Retrieved {len(users)} users.")
+            # A missing count cannot confirm the list, so it is not complete either.
+            if not isinstance(expected, int) or len(users) < expected:
+                complete = False
+
+            self.logger.info(f"Retrieved {len(users)} users (complete: {complete}).")
 
             user_list: List[AppUser] = []
             for user in users:
@@ -258,9 +412,15 @@ class MSGraphClient:
                     is_active=user.account_enabled,
                     title=user.job_title,
                     source_created_at=user.created_date_time.timestamp() if user.created_date_time else None,
+                    is_guest=user.user_type == GUEST_USER_TYPE,
                 ))
 
-            return user_list
+            listing = UserListing(user_list)
+            listing.complete = complete
+            listing.principal_names = {
+                user.id: user.user_principal_name for user in users if user.id and user.user_principal_name
+            }
+            return listing
 
         except ODataError as e:
             self.logger.error(f"Error fetching users: {e}")
@@ -358,6 +518,8 @@ class MSGraphClient:
                 ri.http_method = Method.GET
                 ri.url = url  # absolute URL
                 ri.headers.add("Accept", "application/json")
+                # Without it an item whose sharing alone changed is left out of the delta.
+                ri.headers.add("Prefer", SHAREPOINT_DELTA_PREFER)
 
                 error_mapping: Dict[str, type[ParsableFactory]] = {
                     "4XX": ODataError,
@@ -385,12 +547,13 @@ class MSGraphClient:
             raise
 
 
-    async def get_delta_response(self, url: str) -> dict:
+    async def get_delta_response(self, url: str, *, show_sharing_changes: bool = False) -> dict:
         """
         Retrieves the drive items, delta token and next link for a given Microsoft Graph API URL.
 
         Args:
             url (str): The full Microsoft Graph API URL to query.
+            show_sharing_changes: Also report items whose sharing alone changed.
 
         Returns:
             dict: Dictionary containing 'deltaLink', 'nextLink', and 'driveItems'.
@@ -404,6 +567,8 @@ class MSGraphClient:
 
             async with self.rate_limiter:
                 request_info = RequestInformation(Method.GET, url)
+                if show_sharing_changes:
+                    request_info.headers.add("Prefer", SHAREPOINT_DELTA_PREFER)
                 error_mapping: Dict[str, type[ParsableFactory]] = {
                     "4XX": ODataError,
                     "5XX": ODataError,
@@ -613,17 +778,28 @@ class MSGraphClient:
         limit: int = 20,
         region: str = "NAM",
         from_offset: Optional[int] = None,
+        *,
+        sort_properties: list[dict[str, Any]] | None = None,
+        fields: list[str] | None = None,
+        request_options: list[Any] | None = None,
     ) -> dict:
         """
         Raw Search via MS Graph. Returns the raw response object/dict.
-        Automatically detects region from error and retries if region is invalid.
+        Automatically detects region from error and retries if region is invalid; the region it detects is used
+        for later searches that name the refused one.
 
         Pagination uses Microsoft Search ``from`` / ``size``. Pass ``from_offset`` for an
         explicit starting index (0-based); when set, ``page`` is ignored for the request.
+        ``sort_properties`` and ``fields`` go into the request as Microsoft Search takes them; ``request_options``
+        are kiota request options (such as a ``RetryHandlerOption``) for the call. A failure is raised, not logged:
+        the caller handles and logs it.
         """
 
         if region is None:
             region = "NAM"
+        # A correction is kept under the region the caller asked for, so a later correction replaces it.
+        requested = region
+        region = self._search_regions.get(requested, requested)
 
         async def _execute_search(search_region: str) -> dict:
             if from_offset is not None:
@@ -645,11 +821,17 @@ class MSGraphClient:
 
             if search_region:
                 search_request["requests"][0]["region"] = search_region
+            if sort_properties:
+                search_request["requests"][0]["sortProperties"] = sort_properties
+            if fields:
+                search_request["requests"][0]["fields"] = fields
 
             async with self.rate_limiter:
                 request_info = RequestInformation(Method.POST, "https://graph.microsoft.com/v1.0/search/query")
                 request_info.headers.add("Content-Type", "application/json")
                 request_info.content = json.dumps(search_request).encode('utf-8')
+                if request_options:
+                    request_info.add_request_options(request_options)
 
                 error_mapping = {
                     "4XX": ODataError,
@@ -695,25 +877,13 @@ class MSGraphClient:
                 if 'valid regions are' in ex.error.message.lower():
                     extracted_region = _extract_region_from_error(ex)
 
-                    if extracted_region:
-                        # Only retry if extracted region is different from what was passed
-                        if extracted_region != region:
-                            self.logger.info(
-                                f"Invalid region '{region or ''}'. "
-                                f"Detected valid region: {extracted_region}. Retrying."
-                            )
-                            return await _execute_search(extracted_region)
-                        else:
-                            # Same region was extracted - something else is wrong
-                            self.logger.error(
-                                f"Region '{region}' was passed but still failed. "
-                                f"Error: {ex.error.message}"
-                            )
-
-            error_msg = type(ex).__name__
-            try:
-                error_msg = str(ex)
-            except Exception:
-                pass
-            self.logger.error(f"Error searching entities {entity_types}: {error_msg}")
+                    # Only retry if extracted region is different from what was passed
+                    if extracted_region and extracted_region != region:
+                        self.logger.info(
+                            f"Invalid region '{region or ''}'. "
+                            f"Detected valid region: {extracted_region}. Retrying."
+                        )
+                        answer = await _execute_search(extracted_region)
+                        self._search_regions[requested] = extracted_region
+                        return answer
             raise

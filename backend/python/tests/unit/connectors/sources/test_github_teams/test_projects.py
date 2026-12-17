@@ -15,14 +15,15 @@ import pytest
 
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.connectors.sources.github_teams.projects import (
-    CollaboratorsUnavailable,
     ProjectsSync,
     _dedupe_highest_permissions,
+)
+from app.ee.permission_sync.github_teams import (
+    CollaboratorsUnavailable,
     _highest_role_from_collaborator_permissions,
     _permission_type_from_role,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -142,7 +143,7 @@ class TestSyncRepoMembers:
         repo = make_repo()
         sync._create_record_group_hierarchy = AsyncMock()
         sync._flush_org_record_groups = AsyncMock()
-        sync._resolve_repos_with_filters = AsyncMock(return_value=[repo])
+        sync.resolve_repo_scope = AsyncMock(return_value=([repo], True))
         c.issues.fetch_issues_batched = AsyncMock()
         c.repos.run = AsyncMock()
 
@@ -396,6 +397,8 @@ class TestRecordGroupHierarchy:
 
         assert order.index("group:org-777") < order.index("group:555")
         assert order.index("group:org-777") < order.index("issues")
+        # Indexing links a PR to the code-file records it changed; a file not walked yet has none.
+        assert order.index("code") < order.index("prs")
 
     async def test_org_group_is_not_rewritten_when_a_repo_adds_no_grant(self) -> None:
         """The per-repo flush is gated on the union actually widening, so repos
@@ -463,7 +466,7 @@ class TestTeamAppEdge:
         c.repos.run = AsyncMock()
         sync = ProjectsSync(c)
         sync._sync_repo_members = AsyncMock(return_value=[])
-        sync._resolve_repos_with_filters = AsyncMock(return_value=list(repos))
+        sync.resolve_repo_scope = AsyncMock(return_value=(list(repos), True))
         return c, sync
 
     def _repo(self, repo_id: int, visibility: str) -> SimpleNamespace:
@@ -522,7 +525,7 @@ class TestSyncAllReposAndResolution:
     async def test_no_repos_after_filters_is_noop(self) -> None:
         c = make_mock_connector()
         sync = ProjectsSync(c)
-        sync._resolve_repos_with_filters = AsyncMock(return_value=[])
+        sync.resolve_repo_scope = AsyncMock(return_value=([], True))
         await sync.sync_all_repos()
         c.issues.fetch_issues_batched.assert_not_awaited()
 
@@ -530,14 +533,16 @@ class TestSyncAllReposAndResolution:
         c = make_mock_connector()
         sync = ProjectsSync(c)
         first, second = make_repo(repo_id=1), make_repo(repo_id=2, name="other")
-        sync._resolve_repos_with_filters = AsyncMock(return_value=[first, second])
-        sync._sync_repo = AsyncMock(side_effect=[RuntimeError("boom"), None])
+        sync.resolve_repo_scope = AsyncMock(return_value=([first, second], True))
+        sync._sync_repo = AsyncMock(side_effect=[RuntimeError("boom"), True])
         sync._flush_org_record_groups = AsyncMock()
 
         await sync.sync_all_repos()
 
         assert sync._sync_repo.await_count == 2
         sync._flush_org_record_groups.assert_awaited()
+        # The failed repo is reported, so the sync does not read as a success.
+        assert len(sync.failures) == 1 and "boom" in sync.failures[0]
 
     async def test_child_step_error_does_not_abort_repo(self) -> None:
         c = make_mock_connector()

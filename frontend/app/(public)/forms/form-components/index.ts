@@ -21,6 +21,3 @@ export type { GoogleSignInButtonProps } from './google-sign-in-button';
 
 export { default as MicrosoftSignInButton } from './microsoft-sign-in-button';
 export type { MicrosoftSignInButtonProps } from './microsoft-sign-in-button';
-
-export { default as OAuthSignInButton } from './oauth-sign-in-button';
-export type { OAuthSignInButtonProps } from './oauth-sign-in-button';

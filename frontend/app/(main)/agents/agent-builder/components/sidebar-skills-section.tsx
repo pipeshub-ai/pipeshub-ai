@@ -3,10 +3,12 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Text } from '@radix-ui/themes';
+import { CapabilityBadge, skillInstallationId, type Grantable } from './capability-badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { SkillForBuilder } from '../../types';
 import type { NodeTemplate } from '../types';
 import { prepareDragData } from '../sidebar-utils';
+import { TapAddButton, usePaletteTapAdd } from './sidebar-draggable-row';
 import { AgentBuilderPaletteSkeletonList } from './agent-builder-palette-skeleton';
 
 const PALETTE_ICON_SIZE = 20;
@@ -41,6 +43,7 @@ function SkillPaletteRow(props: {
   const { template, isBuiltin, structureLocked, onPaletteStructureDragBlocked } = props;
   const [hovered, setHovered] = useState(false);
   const showHover = hovered && !structureLocked;
+  const tapAdd = usePaletteTapAdd(prepareDragData(template), structureLocked);
 
   return (
     <Box
@@ -85,6 +88,7 @@ function SkillPaletteRow(props: {
         style={{ flexShrink: 0 }}
       />
       <span style={rowLabelStyle}>{template.label}</span>
+      <TapAddButton onTap={tapAdd} />
     </Box>
   );
 }
@@ -100,8 +104,17 @@ export function AgentBuilderSkillsSection(props: {
   loading: boolean;
   structureLocked?: boolean;
   onPaletteStructureDragBlocked?: () => void;
+  /** What a run of this (saved) agent could use, by installation id; null: no badges. */
+  grantable?: Grantable | null;
 }) {
-  const { availableSkills, skillTemplates, loading, structureLocked = false, onPaletteStructureDragBlocked } = props;
+  const {
+    availableSkills,
+    skillTemplates,
+    loading,
+    structureLocked = false,
+    onPaletteStructureDragBlocked,
+    grantable = null,
+  } = props;
   const { t } = useTranslation();
 
   if (loading) {
@@ -123,13 +136,17 @@ export function AgentBuilderSkillsSection(props: {
       {skillTemplates.map((template) => {
         const skillName = String(template.defaultConfig?.skillName ?? '');
         return (
-          <SkillPaletteRow
-            key={template.type}
-            template={template}
-            isBuiltin={isBuiltinByName.get(skillName) ?? false}
-            structureLocked={structureLocked}
-            onPaletteStructureDragBlocked={onPaletteStructureDragBlocked}
-          />
+          <React.Fragment key={template.type}>
+            <SkillPaletteRow
+              template={template}
+              isBuiltin={isBuiltinByName.get(skillName) ?? false}
+              structureLocked={structureLocked}
+              onPaletteStructureDragBlocked={onPaletteStructureDragBlocked}
+            />
+            {grantable !== null && skillName !== '' ? (
+              <CapabilityBadge item={grantable.get(skillInstallationId(skillName))} />
+            ) : null}
+          </React.Fragment>
         );
       })}
     </Flex>

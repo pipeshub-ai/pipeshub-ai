@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.events.base import EventType
 from app.utils.citations import normalize_citations_and_chunks
+from app.utils.diff_blocks import repair_diff_blocks
 from app.utils.streaming import (
     parse_confidence_from_answer,
     strip_partial_confidence_trailer,
@@ -69,13 +70,36 @@ def answer_delta_min_interval() -> float:
         return 0.25
     return max(value, 0.0) / 1000.0
 
+
+def resolve_streamed_answer(
+    text: str,
+    collector: "CitationCollector",
+    *,
+    ref_to_url: dict[str, str] | None,
+    web_records: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]], str | None]:
+    """The answer streamed so far as it is shown: confidence trailer hidden,
+    citation refs numbered against the sources the collector holds."""
+    answer_text, confidence = parse_confidence_from_answer(text)
+    answer_text = repair_diff_blocks(strip_partial_confidence_trailer(answer_text))
+    normalized, citations = normalize_citations_and_chunks(
+        answer_text,
+        collector.final_results,
+        collector.tool_records,
+        ref_to_url=ref_to_url,
+        virtual_record_id_to_result=collector.virtual_records,
+        web_records=web_records,
+    )
+    return normalized, citations, confidence
+
+
 if TYPE_CHECKING:
     from app.agent_loop_lib.events.base import AgentEvent
     from app.agents.agent_loop.context import AgentContext
     from app.agents.agent_loop.hooks.citations import CitationCollector
     from app.modules.agents.event_sink import EventSink
 
-__all__ = ["TerminalAnswerStreamer"]
+__all__ = ["TerminalAnswerStreamer", "resolve_streamed_answer"]
 
 
 class TerminalAnswerStreamer:
@@ -100,9 +124,15 @@ class TerminalAnswerStreamer:
         self._web_records: list[dict[str, Any]] = []
         self._ref_to_url: dict[str, str] | None = None
         self.streamed_answer = ""
+        # The text a model call had shown when it failed mid-stream and was taken back; "" once another call starts.
+        # A run that ends on that failure keeps it as its answer (`model_failure_answer`, `answer_cut_off`).
+        self.cut_off_answer = ""
         self._emit_interval = answer_delta_min_interval()
         self._last_emit = 0.0
         self._withheld = False
+        # A text-only reply a POST_MODEL hook sent back for another try stays
+        # on screen after the next turn resets `_buffer`; clear it then.
+        self._stale_on_screen = False
 
         # Reasoning/thinking accumulation (Phase 1f) — one entry per model
         # turn that actually reasoned. Populated from the SAME `AgentEvent`
@@ -112,12 +142,16 @@ class TerminalAnswerStreamer:
         # much to persist (see `reasoning_persistence.py`).
         self._reasoning_buffer = ""
         self.reasoning_turns: list[dict[str, Any]] = []
+        self._model_call_reasoning_start = 0
 
     async def on_event(self, event: "AgentEvent") -> None:
         if event.event_type == EventType.TEXT_MESSAGE_START:
             self._start_turn(continues=bool(event.payload.get("continues_truncated")))
         elif event.event_type == EventType.TEXT_MESSAGE_CONTENT:
             await self._on_delta(event.payload.get("delta", ""))
+        elif event.event_type == EventType.TEXT_MESSAGE_END:
+            if event.payload.get("discarded"):
+                await self._discard_model_call()
         elif event.event_type == EventType.TOOL_CALL_START:
             # Skip clearing the buffer for terminal tools whose answer is
             # streamed via TEXT_MESSAGE_CONTENT deltas extracted from the
@@ -128,18 +162,23 @@ class TerminalAnswerStreamer:
                 await self._drop_carried_text()
             else:
                 await self._clear_preamble()
-        elif event.event_type == EventType.AGENT_COMPLETE:
+        elif event.event_type in (EventType.AGENT_COMPLETE, EventType.CANCELLATION):
+            # A stopped run ends in CANCELLATION, never AGENT_COMPLETE; without
+            # this the finalizer saw "" and saved the stopped answer empty.
             self.streamed_answer = self._buffer
             # Flush only what the limiter actually withheld, so a turn it
             # never throttled does not pay for a second full-size frame.
             if self._withheld and self._buffer:
                 await self._emit_state_delta()
+        elif event.event_type == EventType.CANCELLATION:
+            # A stopped run never completes: its answer so far is the turn still on screen.
+            self.streamed_answer = self._buffer
         elif event.event_type == EventType.REASONING_MESSAGE_START:
             self._reasoning_buffer = ""
         elif event.event_type == EventType.REASONING_MESSAGE_CONTENT:
             self._reasoning_buffer += event.payload.get("delta", "")
         elif event.event_type == EventType.REASONING_MESSAGE_END:
-            if self._reasoning_buffer:
+            if self._reasoning_buffer and not event.payload.get("discarded"):
                 self.reasoning_turns.append({
                     "turnIndex": event.payload.get("turn_index"),
                     "content": self._reasoning_buffer,
@@ -169,8 +208,11 @@ class TerminalAnswerStreamer:
         limit, so the text streamed so far stays on screen unless the turn
         ends in a tool call instead."""
         self._carried = len(self._buffer) if continues else 0
+        self.cut_off_answer = ""
         if not continues:
+            self._stale_on_screen = self._stale_on_screen or bool(self._buffer)
             self._buffer = ""
+        self._model_call_reasoning_start = len(self.reasoning_turns)
         self._last_emit = 0.0
         self._withheld = False
         self._web_records = self._collector.web_records
@@ -202,28 +244,37 @@ class TerminalAnswerStreamer:
         self._withheld = False
         return True
 
-    async def _emit_state_delta(self, chunk: str = "") -> None:
-        answer_text, confidence = parse_confidence_from_answer(self._buffer)
-        answer_text = strip_partial_confidence_trailer(answer_text)
-        normalized, citations = normalize_citations_and_chunks(
-            answer_text,
-            self._collector.final_results,
-            self._collector.tool_records,
-            ref_to_url=self._ref_to_url,
-            virtual_record_id_to_result=self._collector.virtual_records,
-            web_records=self._web_records,
+    async def _emit_state_delta(self, chunk: str = "", *, discarded: bool = False) -> None:
+        self._stale_on_screen = False
+        from app.agents.agent_loop.private_turn import private_stream_text
+
+        # A Private mode shows only this turn's citations here too, before the numbering would take any https link.
+        normalized, citations, confidence = resolve_streamed_answer(
+            private_stream_text(self._context, self._buffer, final=True), self._collector,
+            ref_to_url=self._ref_to_url, web_records=self._web_records,
         )
         for evt in self._context.formatter.answer_delta(
             self._context, chunk=chunk, accumulated=normalized, citations=citations,
-            confidence=confidence, raw_length=len(self._buffer),
+            confidence=confidence, raw_length=len(self._buffer), discarded=discarded,
         ):
             await self._event_sink.write(evt)
+
+    async def _discard_model_call(self) -> None:
+        """The model call failed mid-stream and may be retried: take back
+        what it streamed so the retry does not show it a second time."""
+        del self.reasoning_turns[self._model_call_reasoning_start:]
+        self.cut_off_answer = self._buffer
+        self._buffer = self._buffer[:self._carried]
+        await self._emit_state_delta(discarded=True)
 
     async def _drop_carried_text(self) -> None:
         """A turn that followed a cut-off reply wrote its answer through a
         terminal tool instead of continuing it, so the carried-over text is
         not part of the answer."""
         if not self._carried:
+            # Nothing of this turn is on screen yet, but a reply sent back may be.
+            if self._stale_on_screen and not self._buffer:
+                await self._clear_preamble()
             return
         self._buffer = self._buffer[self._carried:]
         self._carried = 0
@@ -244,9 +295,10 @@ class TerminalAnswerStreamer:
         drops an ended message with no following `RUN_FINISHED` the same
         way it drops this legacy empty-buffer reset."""
         self._carried = 0
-        if not self._buffer:
+        if not self._buffer and not self._stale_on_screen:
             return
         self._buffer = ""
+        self._stale_on_screen = False
         for evt in self._context.formatter.answer_delta(
             self._context, chunk="", accumulated="", citations=[], raw_length=0,
         ):

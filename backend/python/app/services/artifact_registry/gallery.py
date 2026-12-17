@@ -11,11 +11,14 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.entities import ArtifactRecord, ArtifactType, ArtifactVisibility, deserialize_artifact_versions
+from app.modules.authz.chat_content_access import ChatContentAccess, get_chat_content_access
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
+from app.utils.user_lookup import get_caller_user
 
 __all__ = [
     "ALLOWED_GALLERY_ARTIFACT_TYPES",
+    "ALLOWED_GALLERY_OWNERSHIP",
     "ALLOWED_GALLERY_SORT_FIELDS",
     "ArtifactDisplayPolicy",
     "ArtifactGalleryService",
@@ -32,6 +35,7 @@ ALLOWED_GALLERY_SORT_FIELDS = frozenset(
 ALLOWED_GALLERY_ARTIFACT_TYPES = frozenset(
     t.value for t in ArtifactType if t is not ArtifactType.TOOL_RESULT
 )
+ALLOWED_GALLERY_OWNERSHIP = frozenset({"all", "mine", "shared"})
 
 
 def _enum_value(value: Any) -> str | None:
@@ -85,6 +89,7 @@ class ArtifactListQuery(BaseModel):
     date_to: int | None = None
     sort_by: str = "createdAtTimestamp"
     sort_order: str = "desc"
+    ownership: str = "all"
     page: int = 1
     limit: int = 50
 
@@ -112,6 +117,7 @@ class ArtifactListItem(BaseModel):
     conversation_id: str | None = Field(default=None, serialization_alias="conversationId")
     created_at: int | None = Field(default=None, serialization_alias="createdAt")
     updated_at: int | None = Field(default=None, serialization_alias="updatedAt")
+    role: str | None = None
 
 
 class ArtifactDetail(ArtifactListItem):
@@ -128,21 +134,24 @@ class ArtifactListPage(BaseModel):
     limit: int
     total_count: int = Field(serialization_alias="totalCount")
     total_pages: int = Field(serialization_alias="totalPages")
+    counts: dict[str, int] = Field(default_factory=dict)
 
 
 class ArtifactGalleryService:
-    def __init__(self, graph: Any) -> None:
+    def __init__(self, graph: Any, chat_access: ChatContentAccess | None = None) -> None:
         self._graph = graph
+        self._chat_access = chat_access
 
     async def list(self, actor: Actor, query: ArtifactListQuery) -> ArtifactListPage:
         user_key = await self._resolve_user_key(actor)
         sort_by = query.sort_by if query.sort_by in ALLOWED_GALLERY_SORT_FIELDS else "createdAtTimestamp"
         sort_order = "asc" if (query.sort_order or "").lower() == "asc" else "desc"
         artifact_types = self._sanitize_types(query.artifact_types)
+        ownership = query.ownership if query.ownership in ALLOWED_GALLERY_OWNERSHIP else "all"
         page = max(query.page, 1)
         limit = min(max(query.limit, 1), 100)
         skip = (page - 1) * limit
-        rows, total = await self._graph.list_accessible_artifacts(
+        rows, role_counts = await self._graph.list_accessible_artifacts(
             user_id=user_key,
             org_id=actor.org_id,
             skip=skip,
@@ -154,8 +163,18 @@ class ArtifactGalleryService:
             date_to=query.date_to,
             sort_by=sort_by,
             sort_order=sort_order,
+            ownership=ownership,
         )
-        items = [self._to_list_item(row) for row in rows or []]
+        mine = int(role_counts.get("mine") or 0)
+        shared = int(role_counts.get("shared") or 0)
+        counts = {"all": mine + shared, "mine": mine, "shared": shared}
+        total = counts[ownership]
+        items: list[ArtifactListItem] = []
+        for row in rows or []:
+            newest = await self._newest_readable(actor, row)
+            if newest is None:
+                continue
+            items.append(self._to_list_item(row, at=newest))
         total_pages = (total + limit - 1) // limit if limit else 0
         return ArtifactListPage(
             items=items,
@@ -163,6 +182,7 @@ class ArtifactGalleryService:
             limit=limit,
             total_count=total,
             total_pages=total_pages,
+            counts=counts,
         )
 
     async def get(self, actor: Actor, artifact_id: str) -> ArtifactDetail:
@@ -173,14 +193,55 @@ class ArtifactGalleryService:
         artifact_doc = row.get("artifactDoc") or {}
         if not ArtifactDisplayPolicy.is_user_visible_doc(artifact_doc):
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
-        return self._to_detail(row)
+        readable = await self._readable_versions(actor, row)
+        if readable is not None and not readable:
+            raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
+        return self._to_detail(row, readable)
 
     async def list_versions(self, actor: Actor, artifact_id: str) -> list[ArtifactGalleryVersion]:
         detail = await self.get(actor, artifact_id)
         return detail.versions
 
+    def _access(self) -> ChatContentAccess:
+        return self._chat_access or get_chat_content_access()
+
+    def _all_versions_granted(self, row: dict) -> bool:
+        """Whether the reader's own edge on the row opens every version: their OWNER
+        edge, or any edge where graph edges grant chat content. Anyone else (a direct
+        share, where they do not) opens what the installed access lets them."""
+        role = (row.get("permission") or {}).get("role")
+        return role == "OWNER" or self._access().graph_grants_chat_content
+
+    async def _readable_versions(self, actor: Actor, row: dict) -> list[int] | None:
+        """The versions of the row's artifact the reader may open, oldest first;
+        None when they may open every one."""
+        if self._all_versions_granted(row):
+            return None
+        record_id = str(row.get("id") or "")
+        if not record_id:
+            return []
+        return await self._access().readable_chat_versions(
+            self._graph, user_id=actor.user_id, org_id=actor.org_id, record=record_id,
+        )
+
+    async def _newest_readable(self, actor: Actor, row: dict) -> int | None:
+        """The version a listing shows the reader: the current one when they may open
+        it, else the newest they may open; None when they may open none."""
+        current = int(row.get("version") or 1)
+        if self._all_versions_granted(row):
+            return current
+        record_id = str(row.get("id") or "")
+        if not record_id:
+            return None
+        if await self._access().can_read_chat_content(
+            self._graph, user_id=actor.user_id, org_id=actor.org_id, record=record_id, version=current,
+        ):
+            return current
+        readable = await self._readable_versions(actor, row)
+        return readable[-1] if readable else None
+
     async def _resolve_user_key(self, actor: Actor) -> str:
-        user = await self._graph.get_user_by_user_id(actor.user_id)
+        user = await get_caller_user(self._graph, actor.user_id, org_id=actor.org_id)
         if not user:
             raise ArtifactNotFoundError("User not found")
         user_key = user.get("_key") or user.get("id")
@@ -223,29 +284,51 @@ class ArtifactGalleryService:
         return versions
 
     @classmethod
-    def _to_list_item(cls, row: dict) -> ArtifactListItem:
+    def _to_list_item(cls, row: dict, *, at: int | None = None) -> ArtifactListItem:
+        """The row as a listing shows it; `at` an older version than the current one
+        describes the file as of that version, for a reader who may open no later one."""
         art = row.get("artifactDoc") or {}
-        return ArtifactListItem(
+        current = int(row.get("version") or 1)
+        item = ArtifactListItem(
             artifact_id=str(row.get("id") or ""),
             name=art.get("name") or row.get("recordName") or "",
             logical_name=art.get("logicalName"),
             artifact_type=art.get("artifactType") or "OTHER",
             mime_type=art.get("mimeType") or row.get("mimeType"),
             size_in_bytes=art.get("sizeInBytes") if art.get("sizeInBytes") is not None else row.get("sizeInBytes"),
-            version=int(row.get("version") or 1),
+            version=current,
             content_hash=art.get("contentHash"),
             conversation_id=art.get("conversationId"),
             created_at=row.get("createdAtTimestamp"),
             updated_at=row.get("updatedAtTimestamp"),
+            role=(row.get("permission") or {}).get("role"),
         )
+        if at is None or at == current:
+            return item
+        shown = next((v for v in cls._versions_from_doc(art, current) if v.version == at), None)
+        entry = next((e for e in deserialize_artifact_versions(art.get("versions")) if e.get("registryVersion") == at), {})
+        return item.model_copy(update={
+            "version": at,
+            "mime_type": entry.get("mimeType") or item.mime_type,
+            "size_in_bytes": shown.size_bytes if shown else None,
+            "content_hash": (shown.content_hash or None) if shown else None,
+            "updated_at": (shown.created_at or row.get("createdAtTimestamp")) if shown else row.get("createdAtTimestamp"),
+        })
 
     @classmethod
-    def _to_detail(cls, row: dict) -> ArtifactDetail:
-        item = cls._to_list_item(row)
+    def _to_detail(cls, row: dict, readable: list[int] | None = None) -> ArtifactDetail:
+        """The row with its versions; `readable` (None: every one) the versions the
+        reader may open, the newest of which the detail describes."""
         art = row.get("artifactDoc") or {}
+        current = int(row.get("version") or 1)
+        item = cls._to_list_item(row, at=readable[-1] if readable else None)
+        versions = cls._versions_from_doc(art, current)
+        if readable is not None:
+            allowed = set(readable)
+            versions = [v for v in versions if v.version in allowed]
         return ArtifactDetail(
             **item.model_dump(),
-            versions=cls._versions_from_doc(art, item.version),
+            versions=versions,
             description=art.get("description") or "",
             source_tool=art.get("sourceTool"),
         )

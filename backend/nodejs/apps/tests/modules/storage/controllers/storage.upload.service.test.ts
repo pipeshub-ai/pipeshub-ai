@@ -1,14 +1,25 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import mongoose from 'mongoose'
 import { UploadDocumentService } from '../../../../src/modules/storage/controllers/storage.upload.service'
 import { StorageVendor } from '../../../../src/modules/storage/types/storage.service.types'
-import { BadRequestError, InternalServerError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, InternalServerError, NotFoundError } from '../../../../src/libs/errors/http.errors'
 import { DocumentModel } from '../../../../src/modules/storage/schema/document.schema'
 import { HTTP_STATUS } from '../../../../src/libs/enums/http-status.enum'
 import { STORAGE_WRITE_FAILED_MESSAGE } from '../../../../src/modules/storage/constants/constants'
+import { useInertWriteState } from '../../../support/inert-write-state'
+import { captureLogRecords } from '../../../helpers/log-capture'
+import { withTokenOrg } from '../../../helpers/request-org-context'
+
+// The repository reloads the row it updates, so create and findOne answer with the same object.
+const stubDocumentStore = (doc: any) => {
+  sinon.stub(DocumentModel, 'create').resolves(doc)
+  sinon.stub(DocumentModel, 'findOne').resolves(doc)
+}
 
 describe('UploadDocumentService', () => {
+  useInertWriteState()
   let mockAdapter: any
   let mockKeyValueStoreService: any
   let mockDefaultConfig: any
@@ -90,7 +101,7 @@ describe('UploadDocumentService', () => {
       const next = sinon.stub()
 
       try {
-        await service.uploadDocument(req, res, next)
+        await withTokenOrg(service).uploadDocument(req, res, next)
         expect.fail('Should have thrown')
       } catch (error) {
         expect(error).to.be.instanceOf(BadRequestError)
@@ -114,7 +125,7 @@ describe('UploadDocumentService', () => {
       const next = sinon.stub()
 
       try {
-        await service.uploadDocument(req, res, next)
+        await withTokenOrg(service).uploadDocument(req, res, next)
         expect.fail('Should have thrown')
       } catch (error) {
         expect(error).to.be.instanceOf(BadRequestError)
@@ -138,7 +149,7 @@ describe('UploadDocumentService', () => {
       const next = sinon.stub()
 
       try {
-        await service.uploadDocument(req, res, next)
+        await withTokenOrg(service).uploadDocument(req, res, next)
         expect.fail('Should have thrown')
       } catch (error) {
         expect(error).to.be.instanceOf(BadRequestError)
@@ -157,7 +168,7 @@ describe('UploadDocumentService', () => {
         versionHistory: [],
         save: sinon.stub().resolves(),
       }
-      sinon.stub(DocumentModel, 'create').resolves(savedDoc as any)
+      stubDocumentStore(savedDoc)
       mockAdapter.uploadDocumentToStorageService.resolves({
         statusCode: 200,
         data: 'https://bucket.s3.us-east-1.amazonaws.com/org/PipesHub/doc-1/test.pdf',
@@ -200,7 +211,7 @@ describe('UploadDocumentService', () => {
         extension: '.pdf',
         save: sinon.stub().resolves(),
       }
-      sinon.stub(DocumentModel, 'create').resolves(savedDoc as any)
+      stubDocumentStore(savedDoc)
       mockAdapter.uploadDocumentToStorageService.resolves({
         statusCode: 200,
         data: 'https://bucket.s3.us-east-1.amazonaws.com/org/PipesHub/doc-1/current/test.pdf',
@@ -240,7 +251,7 @@ describe('UploadDocumentService', () => {
         versionHistory: [],
         save: sinon.stub().resolves(),
       }
-      sinon.stub(DocumentModel, 'create').resolves(savedDoc as any)
+      stubDocumentStore(savedDoc)
       mockAdapter.uploadDocumentToStorageService.resolves({
         statusCode: 200,
         data: 'file:///path/to/file.pdf',
@@ -283,7 +294,7 @@ describe('UploadDocumentService', () => {
         versionHistory: [],
         save: sinon.stub().resolves(),
       }
-      sinon.stub(DocumentModel, 'create').resolves(savedDoc as any)
+      stubDocumentStore(savedDoc)
       mockAdapter.uploadDocumentToStorageService.resolves({
         statusCode: 200,
         data: 'https://bucket.s3.us-east-1.amazonaws.com/path',
@@ -403,7 +414,7 @@ describe('UploadDocumentService', () => {
         versionHistory: [],
         save: sinon.stub().resolves(),
       }
-      sinon.stub(DocumentModel, 'create').resolves(savedDoc as any)
+      stubDocumentStore(savedDoc)
       mockAdapter.uploadDocumentToStorageService.resolves({
         statusCode: 200,
         data: 'https://bucket.s3.amazonaws.com/org/PipesHub/custom/path/doc-1/test.pdf',
@@ -438,6 +449,42 @@ describe('UploadDocumentService', () => {
       expect(savedDoc.documentPath).to.not.include('doc-1')
     })
 
+    it('creates the row with its folder already set, so a write cut short before the final save can be found', async () => {
+      const savedDoc = { _id: 'doc-1', versionHistory: [] }
+      sinon.stub(DocumentModel, 'create').resolves(savedDoc as never)
+      // The final save never lands (the database went away after the file was written).
+      sinon.stub(DocumentModel, 'findOne').rejects(new Error('MongoServerSelectionError'))
+      mockAdapter.uploadDocumentToStorageService.resolves({
+        statusCode: 200,
+        data: 'https://bucket.s3.amazonaws.com/org/PipesHub/custom/path/doc-1/test.pdf',
+      })
+      const service = new UploadDocumentService(
+        mockAdapter,
+        { buffer: Buffer.from('test'), originalname: 'test.pdf', size: 4, mimetype: 'application/pdf' } as any,
+        StorageVendor.S3,
+        mockKeyValueStoreService,
+        mockDefaultConfig,
+      )
+      const req = {
+        user: { orgId: '507f1f77bcf86cd799439011', userId: '507f1f77bcf86cd799439012' },
+        body: { documentName: 'test', documentPath: 'custom/path', isVersionedFile: false },
+      } as any
+      const res = { json: sinon.stub(), status: sinon.stub().returnsThis() } as any
+
+      const failure = await service
+        .handleDocumentUpload(req, res, () => ({
+          buffer: Buffer.from('test'),
+          mimeType: 'application/pdf',
+          originalName: 'test.pdf',
+          size: 4,
+        }))
+        .then(() => null, (error: unknown) => error)
+
+      expect(failure).to.not.equal(null)
+      const created = (DocumentModel.create as sinon.SinonStub).firstCall.args[0]
+      expect(created.documentPath).to.equal('507f1f77bcf86cd799439011/PipesHub/custom/path')
+    })
+
     it('should save documentPath as orgId/PipesHub when no documentPath provided', async () => {
       const savedDoc = {
         _id: 'doc-1',
@@ -445,7 +492,7 @@ describe('UploadDocumentService', () => {
         versionHistory: [],
         save: sinon.stub().resolves(),
       }
-      sinon.stub(DocumentModel, 'create').resolves(savedDoc as any)
+      stubDocumentStore(savedDoc)
       mockAdapter.uploadDocumentToStorageService.resolves({
         statusCode: 200,
         data: 'https://bucket.s3.amazonaws.com/org/PipesHub/doc-1/test.pdf',
@@ -493,7 +540,7 @@ describe('UploadDocumentService', () => {
         isVersionedFile: true,
         save: sinon.stub().resolves(),
       }
-      sinon.stub(DocumentModel, 'create').resolves(savedDoc as any)
+      stubDocumentStore(savedDoc)
 
       mockAdapter.uploadDocumentToStorageService
         .onFirstCall().resolves({
@@ -551,6 +598,38 @@ describe('UploadDocumentService', () => {
     // 11 MB > 10 MB cutoff so the code routes through the presigned-URL path
     const LARGE_SIZE = 11 * 1024 * 1024
 
+    for (const vendor of [StorageVendor.S3, StorageVendor.AzureBlob]) {
+      it(`records the configured vendor on the placeholder of a ${vendor} direct upload`, async () => {
+        const placeholderDoc: any = {
+          _id: 'doc-43',
+          documentName: 'big',
+          documentPath: '507f1f77bcf86cd799439011/PipesHub/Finance',
+          isVersionedFile: false,
+          save: sinon.stub().resolves(),
+        }
+        stubDocumentStore(placeholderDoc)
+        mockAdapter.generatePresignedUrlForDirectUpload.resolves({ statusCode: 200, data: { url: 'https://store.example/presigned?x=1' } })
+        const service = new UploadDocumentService(
+          mockAdapter,
+          { buffer: Buffer.from('x'), originalname: 'big.pdf', size: LARGE_SIZE, mimetype: 'application/pdf' } as any,
+          vendor,
+          mockKeyValueStoreService,
+          mockDefaultConfig,
+        )
+        const req = {
+          user: { orgId: '507f1f77bcf86cd799439011', userId: '507f1f77bcf86cd799439012' },
+          body: { documentName: 'big', documentPath: 'Finance', extension: 'pdf', isVersionedFile: false },
+        } as any
+        const res = { status: sinon.stub().returnsThis(), json: sinon.stub(), setHeader: sinon.stub() } as any
+
+        await withTokenOrg(service).uploadDocument(req, res, sinon.stub())
+
+        const created = (DocumentModel.create as sinon.SinonStub).firstCall.args[0]
+        const row = Array.isArray(created) ? created[0] : created
+        expect(row.storageVendor).to.equal(vendor)
+      })
+    }
+
     it('should strip stored orgId/PipesHub prefix before generating presigned URL', async () => {
       // Placeholder comes back already carrying the persisted full path
       const placeholderDoc: any = {
@@ -560,7 +639,7 @@ describe('UploadDocumentService', () => {
         isVersionedFile: false,
         save: sinon.stub().resolves(),
       }
-      sinon.stub(DocumentModel, 'create').resolves(placeholderDoc)
+      stubDocumentStore(placeholderDoc)
 
       mockAdapter.generatePresignedUrlForDirectUpload.resolves({
         statusCode: 200,
@@ -596,7 +675,7 @@ describe('UploadDocumentService', () => {
       } as any
       const next = sinon.stub()
 
-      await service.uploadDocument(req, res, next)
+      await withTokenOrg(service).uploadDocument(req, res, next)
 
       // The underlying presigned-URL generator is given one argument — the final path
       const generatedPath =
@@ -618,7 +697,7 @@ describe('UploadDocumentService', () => {
     })
 
     const directUpload = (placeholderDoc: any) => {
-      sinon.stub(DocumentModel, 'create').resolves(placeholderDoc)
+      stubDocumentStore(placeholderDoc)
       const service = new UploadDocumentService(
         mockAdapter,
         { buffer: Buffer.from('x'), originalname: 'big.pdf', size: LARGE_SIZE, mimetype: 'application/pdf' } as any,
@@ -640,20 +719,51 @@ describe('UploadDocumentService', () => {
         isVersionedFile: false, save: sinon.stub().resolves(),
       }
       const deleteOne = sinon.stub(DocumentModel, 'deleteOne').resolves({} as any)
-      mockAdapter.generatePresignedUrlForDirectUpload.rejects(new Error('AccessDenied: s3:PutObject'))
+      mockAdapter.generatePresignedUrlForDirectUpload.rejects(
+        Object.assign(new Error('AccessDenied: s3:PutObject'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }),
+      )
       const { service, req, res } = directUpload(placeholderDoc)
+      const records = captureLogRecords()
 
       const next = sinon.stub()
       try {
-        await service.uploadDocument(req, res, next)
+        await withTokenOrg(service).uploadDocument(req, res, next)
         expect.fail('Should have thrown')
       } catch (error: any) {
         expect(error.statusCode).to.equal(503)
         expect(error.message).to.equal(STORAGE_WRITE_FAILED_MESSAGE)
+        // The error middleware's line says why; this service writes none.
+        expect(error.cause).to.deep.equal({ status: 403, code: 'AccessDenied' })
       }
-      expect(deleteOne.calledOnceWithExactly({ _id: 'doc-7', s3: { $exists: false } })).to.be.true
+      expect(records.filter((r) => ['error', 'warning'].includes(r.level))).to.deep.equal([])
+      expect(deleteOne.calledOnceWithExactly({ _id: 'doc-7', orgId: '507f1f77bcf86cd799439011', s3: { $exists: false } })).to.be.true
       expect(placeholderDoc.save.called).to.be.false
       expect(res.setHeader.called).to.be.false
+    })
+
+    it('a direct-upload URL storage refuses is a 503 whose cause is the answered status; no line names the URL', async () => {
+      const placeholderDoc: any = {
+        _id: 'doc-9', documentName: 'big', documentPath: '507f1f77bcf86cd799439011/PipesHub/Finance',
+        isVersionedFile: false, save: sinon.stub().resolves(),
+      }
+      sinon.stub(DocumentModel, 'deleteOne').resolves({} as any)
+      mockAdapter.generatePresignedUrlForDirectUpload.resolves({
+        statusCode: 500, msg: 'n5d-vendor-text', data: { url: 'https://bucket.s3.amazonaws.com/n5d-presigned?sig=1' },
+      })
+      const { service, req, res } = directUpload(placeholderDoc)
+      const records = captureLogRecords()
+
+      let error: any
+      try {
+        await withTokenOrg(service).uploadDocument(req, res, () => undefined)
+      } catch (e) {
+        error = e
+      }
+
+      expect(error?.statusCode).to.equal(503)
+      expect(error.cause).to.deep.equal({ status: 500 })
+      expect(records.filter((r) => ['error', 'warning', 'info'].includes(r.level))).to.deep.equal([])
+      expect(JSON.stringify(records)).to.not.contain('n5d-presigned')
     })
 
     it('should keep the placeholder once a direct upload has started', async () => {
@@ -668,7 +778,7 @@ describe('UploadDocumentService', () => {
       const { service, req, res } = directUpload(placeholderDoc)
 
       const next = sinon.stub()
-      await service.uploadDocument(req, res, next)
+      await withTokenOrg(service).uploadDocument(req, res, next)
 
       expect(deleteOne.called).to.be.false
       // Marks it as an upload that may not arrive, so only then can it be aborted.
@@ -676,6 +786,27 @@ describe('UploadDocumentService', () => {
       expect(placeholderDoc.save.calledOnce).to.be.true
       expect(res.status.calledWith(HTTP_STATUS.PERMANENT_REDIRECT)).to.be.true
       expect(res.setHeader.calledWith('x-document-id', 'doc-8')).to.be.true
+    })
+
+    it('should answer not found when the placeholder is removed before the direct upload starts', async () => {
+      const placeholderDoc: any = {
+        _id: 'doc-gone', documentName: 'big', documentPath: '507f1f77bcf86cd799439011/PipesHub/Finance',
+        isVersionedFile: false,
+        save: sinon.stub().rejects(new mongoose.Error.DocumentNotFoundError({}, 'Document', 0, {})),
+      }
+      sinon.stub(DocumentModel, 'deleteOne').resolves({} as any)
+      mockAdapter.generatePresignedUrlForDirectUpload.resolves({
+        statusCode: 200, data: { url: 'https://bucket.s3.amazonaws.com/presigned?x=1' },
+      })
+      const { service, req, res } = directUpload(placeholderDoc)
+
+      try {
+        await withTokenOrg(service).uploadDocument(req, res, sinon.stub())
+        expect.fail('Should have thrown')
+      } catch (error) {
+        expect(error).to.be.instanceOf(NotFoundError)
+      }
+      expect(res.status.called).to.be.false
     })
 
     it('should include /current/ in direct-upload path for versioned files', async () => {
@@ -686,7 +817,7 @@ describe('UploadDocumentService', () => {
         isVersionedFile: true,
         save: sinon.stub().resolves(),
       }
-      sinon.stub(DocumentModel, 'create').resolves(placeholderDoc)
+      stubDocumentStore(placeholderDoc)
 
       mockAdapter.generatePresignedUrlForDirectUpload.resolves({
         statusCode: 200,
@@ -721,7 +852,7 @@ describe('UploadDocumentService', () => {
       } as any
       const next = sinon.stub()
 
-      await service.uploadDocument(req, res, next)
+      await withTokenOrg(service).uploadDocument(req, res, next)
 
       const generatedPath =
         mockAdapter.generatePresignedUrlForDirectUpload.firstCall.args[0]

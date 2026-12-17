@@ -13,6 +13,7 @@ Real-database behaviour is in tests/integration/test_record_visibility_e2e.py.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,15 +25,19 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     aql_live_record,
     aql_record_visibility,
+    aql_searchable_record,
     cypher_live_record,
     cypher_record_visibility,
+    cypher_record_visibility_flat,
+    cypher_searchable_record,
     is_live_record,
     matches_visibility,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.neo4j_walk_fake import WalkClient
 
 ARANGO_LIVE = "{v}.isDeleted != true"
-NEO4J_LIVE = "({v}.isDeleted IS NULL OR {v}.isDeleted = false)"
+NEO4J_LIVE = "({v}.isDeleted IS NULL OR {v}.isDeleted = false OR NOT {v}.isDeleted IN [true, false])"
 
 
 def _arango() -> ArangoHTTPProvider:
@@ -101,8 +106,9 @@ class TestPredicate:
         assert cypher_record_visibility("r", RecordVisibility.ALL) == "true"
 
     def test_neo4j_form_is_null_safe(self) -> None:
-        """`<> true` is null for a node without the property, and WHERE drops null."""
-        assert "<> true" not in cypher_live_record("r")
+        """`<> true` alone is null for a node without the property, and WHERE drops null: the value is coalesced first,
+        and a stored value that is not a boolean is live, as in AQL and SQL."""
+        assert cypher_live_record("r") == "(r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])"
 
 
 # ---------------------------------------------------------------------------
@@ -147,7 +153,10 @@ class TestVisibilityParameter:
         provider = _arango() if backend == "arango" else _neo4j()
         await getattr(provider, method)(**kwargs)
         queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
-        assert any(_expected(backend, var[backend], RecordVisibility.LIVE) in q for q in queries), queries
+        wanted = [_expected(backend, var[backend], RecordVisibility.LIVE)]
+        if backend == "neo4j":   # the same records, in the form that keeps a seek in index order (no OR)
+            wanted.append(cypher_record_visibility_flat(var[backend], RecordVisibility.LIVE))
+        assert any(w in q for w in wanted for q in queries), queries
 
     async def test_deleted_selects_only_the_trash(self, backend, method, kwargs, var) -> None:
         provider = _arango() if backend == "arango" else _neo4j()
@@ -171,42 +180,49 @@ class TestVisibilityParameter:
 class TestPermissionMap:
     """The accessible-record map decides what search may return.
 
-    Every permission path gets the filter, and it runs before the VRID is
-    collapsed to one record id, so a VRID shared by a live and a trashed record
-    resolves to the live one.
+    Every place that returns a record gets the filter, and it runs before the
+    VRID is collapsed to one record id, so a VRID shared by a live and a trashed
+    record resolves to the live one.
     """
 
     async def test_arango_connector_map_filters_every_path(self) -> None:
         provider = _arango()
         await provider._get_virtual_ids_for_connector("u1", "o1", "c1", raise_on_error=True)
         (query,) = _arango_queries(provider)
-        paths = query.count("FILTER record.indexingStatus == @completedStatus")
-        # Seven since #3691 dropped the "anyone" path, which granted no access.
-        assert paths == 7
+        # Every grant seeds one walk, and that walk alone returns records.
+        paths = query.count("RETURN {virtualRecordId: record.virtualRecordId, recordId: record._key}")
+        assert paths == 1
+        assert query.count(f"FILTER {aql_searchable_record('record')}") == paths
         assert query.count(f"FILTER {aql_live_record('record')}") == paths
-        assert query.index(aql_live_record("record")) < query.index("COLLECT virtualRecordId")
+        assert query.index(aql_live_record("record")) < query.index("RETURN DISTINCT {virtualRecordId: pair.virtualRecordId")
 
     async def test_arango_kb_map_filters_every_path(self) -> None:
         provider = _arango()
         await provider._get_kb_virtual_ids("u1", "o1", raise_on_error=True)
         (query,) = _arango_queries(provider)
-        paths = query.count("FILTER record.indexingStatus == @completedStatus")
+        paths = query.count(f"FILTER {aql_searchable_record('record')}")
         assert paths == 2
         assert query.count(f"FILTER {aql_live_record('record')}") == paths
 
     async def test_neo4j_connector_map_filters_every_path(self) -> None:
         provider = _neo4j()
+        walk = WalkClient()
+        provider.client.execute_query = walk.execute_query
         await provider._get_virtual_ids_for_connector("u1", "o1", "c1", raise_on_error=True)
-        (query,) = _neo4j_queries(provider)
-        paths = query.count("r.indexingStatus = $completedStatus")
-        assert paths == 7
-        assert query.count(f"AND {cypher_live_record('r')}") == paths
+        # The walk reads the seeds and then each level with the same match, for the results without children and for those with.
+        for query in walk.queries[1:]:
+            if "UNWIND $ids" not in query:
+                continue
+            paths = query.count("WHEN d = 0 AND (") + query.count("WHEN d > 0 THEN")
+            assert paths == 2
+            assert query.count(cypher_searchable_record("r")) == paths
+            assert query.count(f"AND {cypher_live_record('r')}") == paths
 
     async def test_neo4j_kb_map_filters_every_path(self) -> None:
         provider = _neo4j()
         await provider._get_kb_virtual_ids("u1", "o1", raise_on_error=True)
         (query,) = _neo4j_queries(provider)
-        paths = query.count("r.indexingStatus = $completedStatus")
+        paths = query.count(cypher_searchable_record("r"))
         assert paths == 2
         assert query.count(f"AND {cypher_live_record('r')}") == paths
 
@@ -232,9 +248,26 @@ class TestAccessCheck:
 
         assert await provider.check_record_access_with_details("u1", "o1", "r1") is None
 
-        # Neo4j reads the user through the client; the access query never runs.
+        # Neo4j reads the user and the connector gate through the client; neither
+        # the batch check nor the query that names the access paths runs.
         queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
-        assert len(queries) == (0 if backend == "arango" else 1)
+        assert len(queries) == (0 if backend == "arango" else 2)
+        assert not any("kh_ids" in q or "allAccess" in q for q in queries)
+
+    async def test_the_batch_check_never_admits_the_trash(self, backend) -> None:
+        """``check_access`` decides every open, listing and search hit: a trashed
+        node is no target, and a grant on one is no grant."""
+        provider = _arango() if backend == "arango" else _neo4j()
+
+        await provider.check_access("uk1", "o1", node_ids=["r1"], virtual_record_ids=["v1"])
+
+        grants, check = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
+        if backend == "arango":
+            assert aql_live_record("granted") in grants
+            assert f"FILTER t.orgId == @org_id AND {aql_live_record('t')}" in check
+        else:
+            assert "NOT coalesce(granted.isDeleted, false)" in grants
+            assert re.search(r"WHERE t\.orgId = \$org_id\s+AND NOT coalesce\(t\.isDeleted, false\)", check)
 
 
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
@@ -277,6 +310,36 @@ class TestDedup:
         live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
         assert live in queries[1]
 
+    async def test_update_queued_duplicates_status_ignores_deleted_ref(self, backend) -> None:
+        """A reference in the trash is losing its vectors: its copies are not promoted onto them."""
+        provider = _arango() if backend == "arango" else _neo4j()
+
+        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1") == 0
+
+        queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
+        live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
+        assert len(queries) == 1, "no copy is looked up for a reference that is not live"
+        assert live in queries[0]
+
+
+async def test_postgres_update_queued_duplicates_status_ignores_deleted_ref() -> None:
+    from app.core.org_context import for_org
+    from app.services.graph_db.common.record_visibility import sql_live_record
+    from app.services.graph_db.postgres.sync_state import SyncStateMixin
+
+    provider = object.__new__(SyncStateMixin)
+    provider.logger = logging.getLogger("t")
+    provider._one = AsyncMock(return_value=None)
+    provider._q = AsyncMock()
+
+    with for_org("o1", job="t"):
+        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1") == 0
+
+    sql = provider._one.await_args.args[0]
+    assert sql_live_record("n") in sql
+    assert sql.startswith("/* pipeshub:graph.queued_duplicates_ref */")
+    provider._q.assert_not_awaited()
+
 
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
 class TestFailedRecords:
@@ -292,13 +355,6 @@ class TestFailedRecords:
         got = await provider.get_failed_records_by_org("o1", "c1")
         assert [r["_key"] for r in got] == ["live", "legacy"]
 
-    async def test_failed_with_users_is_live_only(self, backend) -> None:
-        provider = _arango() if backend == "arango" else _neo4j()
-        await provider.get_failed_records_with_active_users("o1", "c1")
-        queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
-        live = aql_live_record("doc") if backend == "arango" else cypher_live_record("record")
-        assert live in queries[0]
-
 
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
 async def test_weburl_lookup_is_live_only(backend) -> None:
@@ -306,41 +362,93 @@ async def test_weburl_lookup_is_live_only(backend) -> None:
     provider = _arango() if backend == "arango" else _neo4j()
     await provider.get_record_by_weburl("https://x", "o1")
     queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
-    live = aql_live_record("record") if backend == "arango" else "(r.isDeleted IS NULL OR r.isDeleted = false)"
+    live = aql_live_record("record") if backend == "arango" else "(r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])"
     assert live in queries[0]
 
 
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
-async def test_location_ancestor_check_is_live_only(backend) -> None:
+async def test_location_ancestor_check_is_the_access_check(backend) -> None:
     """A search hit's Location trail stops at a trashed folder, so its name never renders.
 
-    The parent walk reads the folder whatever its state; this check is what leaves it out.
+    The ancestor check is the batch access check, which admits no deleted node.
     """
+    from app.services.graph_db.interface.graph_db_provider import AccessCheck
+
     provider = _arango() if backend == "arango" else _neo4j()
-    await provider.filter_nodes_with_permission_role([{"id": "f1", "type": "record"}], "uk1", "o1")
-    queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
-    live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
-    assert live in queries[0]
+    provider.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset({"f2"})))
+
+    allowed = await provider.filter_nodes_with_permission_role(
+        [{"id": "f1", "type": "record"}, {"id": "f2", "type": "recordGroup"}], "uk1", "o1"
+    )
+
+    assert allowed == {"f2"}
+    provider.check_access.assert_awaited_once()
+    assert provider.check_access.await_args.kwargs["node_ids"] == ["f1", "f2"]
 
 
-class TestNeo4jKnowledgeHubBrowse:
-    """Arango's browse queries already skipped the trash; Neo4j's did not."""
+class TestNeo4jKnowledgeHubListing:
+    """The knowledge hub listing (``get_knowledge_hub_connector_page_v3``) never
+    lists the trash: every arm that collects nodes drops deleted ones, and a row
+    counts only its live children."""
 
-    def test_folder_children_and_their_counts(self) -> None:
-        cypher = _neo4j()._get_record_children_cypher()
-        assert cypher_live_record("record") in cypher
-        assert cypher_live_record("child") in cypher
+    @pytest.fixture(autouse=True)
+    def _legacy_browse(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The browse statement pinned here is the legacy browse's (split's live tests: test_kh_split_browse.py); split is the default.
+        monkeypatch.setenv("KH_BROWSE_MODE", "legacy")
 
-    def test_kb_root_and_group_children(self) -> None:
+    @staticmethod
+    def _live(var: str) -> str:
+        # Null-safe: a node written before soft delete has no isDeleted.
+        return f"NOT coalesce({var}.isDeleted, false)"
+
+    @staticmethod
+    async def _listing(*, arrows: bool = False, **page: object) -> str:
+        """The listing statement; with ``arrows``, beside it the statement a flat page reads its rows' arrows with."""
         provider = _neo4j()
-        provider._get_permission_role_cypher = MagicMock(return_value="")
-        app_cypher = provider._get_app_children_cypher()
-        assert cypher_live_record("record") in app_cypher
-        assert cypher_live_record("child") in app_cypher
-        assert cypher_live_record("child_record") in app_cypher
-        rg_cypher = provider._get_record_group_children_cypher("recordGroup")
-        for var in ("record", "internal_record", "child", "child_record_check"):
-            assert cypher_live_record(var) in rg_cypher, var
+
+        async def answer(query: str, **_: object) -> list[dict]:
+            # A folder or group start resolves its connector first.
+            if "AS belonging" in query:
+                return [{"connectorId": "app1", "belonging": 0}]
+            if arrows and "AS rows" in query and "nRecord" in query:
+                return [{"rows": [{"id": "r1", "sortKey": "r1", "nullRank": 0}], "total": 1, "nRecord": 1, "nFolder": 0, "nGroup": 0}]
+            return []
+
+        provider.client.execute_query = AsyncMock(side_effect=answer)
+        await provider.get_knowledge_hub_connector_page_v3("app1", "o1", ["uk1"], ["app1"], ["g1"], **page)
+        (listing,) = [q for q in _neo4j_queries(provider) if "AS rows" in q and "nRecord" in q]
+        if arrows:
+            listing += "".join(q for q in _neo4j_queries(provider) if "AS has" in q)
+        return listing
+
+    async def test_the_children_of_an_app(self) -> None:
+        listing = await self._listing(flatten=False)
+        assert re.search(
+            r"\(app\)-\[kh_ra:NODE_RELATION\]->\(ca\)\s+WHERE kh_ra\.relationshipType IN "
+            r"\['PARENT_CHILD', 'ATTACHMENT'\] AND " + re.escape(self._live("ca")),
+            listing,
+        )
+
+    async def test_the_whole_connector(self) -> None:
+        listing = await self._listing(flatten=True)
+        # The walk from the App, declared groups and what is under them, seeds
+        # and what is below them, and the records of an App that opens everything.
+        for var in ("ca", "dg", "cb", "mb", "sd", "cc", "cl"):
+            assert self._live(var) in listing, var
+
+    @pytest.mark.parametrize("flatten", [False, True])
+    async def test_the_children_of_a_folder(self, flatten) -> None:
+        listing = await self._listing(flatten=flatten, start_id="f1", start_type="folder")
+        assert self._live("start") in listing
+        # Every arm of the walk down from the start: by the hop rule, below a
+        # seed, and inside a declared scope.
+        assert listing.count(self._live("ca")) >= 3
+
+    @pytest.mark.parametrize("page", [{"flatten": False}, {"flatten": True}, {"start_id": "f1", "start_type": "folder"}])
+    async def test_a_row_counts_only_its_live_children(self, page) -> None:
+        listing = await self._listing(arrows=True, **page)
+        assert listing.count(self._live("kh_ch")) >= 1, "hierarchy children"
+        assert listing.count(self._live("kh_bc")) == 1, "belonging records"
 
 
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
@@ -353,7 +461,7 @@ async def test_connector_delete_still_finds_trashed_records(backend) -> None:
                                       "role_keys": [], "group_keys": [], "virtual_record_ids": [],
                                       "all_node_ids": []}}]
         )
-    await provider._collect_connector_entities("c1")
+    await provider.collect_connector_entities("c1")
     queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
     assert queries
     assert not any("isDeleted" in q for q in queries)

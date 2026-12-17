@@ -9,6 +9,12 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/workspace/general',
 }));
 
+// jsdom has no matchMedia; these tests cover the desktop sidebar.
+vi.mock('@/lib/hooks/use-is-mobile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/hooks/use-is-mobile')>()),
+  useIsMobile: () => false,
+}));
+
 // user-store and feature-flags-store both persist to real `localStorage`
 // (via zustand `persist`/`createJSONStorage`), which jsdom in this test
 // environment doesn't implement — swap in trivial in-memory stores exposing
@@ -18,18 +24,26 @@ let userState = { profile: { isAdmin: false } as { isAdmin: boolean } | null };
 vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (selector: (s: typeof userState) => unknown) => selector(userState),
   selectIsAdmin: (s: typeof userState) => s.profile?.isAdmin ?? null,
+  // The profile here has finished loading, so the refreshed role is the stored one.
+  selectRefreshedIsAdmin: (s: typeof userState) => s.profile?.isAdmin ?? null,
 }));
 
 let flagsState: { flags: Record<string, boolean> | null } = { flags: null };
 vi.mock('@/lib/store/feature-flags-store', () => ({
   useFeatureFlagsStore: (selector: (s: typeof flagsState) => unknown) => selector(flagsState),
   selectFeatureFlagsLoaded: (s: typeof flagsState) => s.flags !== null,
-  selectMcpEnabled: (s: typeof flagsState) => s.flags?.ENABLE_MCP === true,
+  selectMcpEnabled: (s: typeof flagsState) => s.flags?.ENABLE_MCP !== false,
   selectActionsEnabled: (s: typeof flagsState) => s.flags?.ENABLE_ACTIONS !== false,
   selectSkillsEnabled: (s: typeof flagsState) => s.flags?.ENABLE_SKILLS !== false,
+  selectScheduledRunsEnabled: () => false,
+  selectAgentHarnessOn: () => false,
+  selectAgentHarnessResumeEnabled: () => false,
+  selectEngineRunsEnabled: () => false,
 }));
 
-vi.mock('react-i18next', () => ({
+// Spread the real module so exports the import graph needs (initReactI18next) stay defined.
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
     t: (key: string) => {
       const parts = key.split('.');

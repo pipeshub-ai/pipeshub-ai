@@ -3,33 +3,54 @@
 import base64
 import json
 import logging
+import re
 import uuid
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
+
 from app.config.constants.arangodb import (
+    AccessRule,
     Connectors,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import (
+    BooleanOperator,
+    Filter,
     FilterCollection,
     FilterOperator,
+    FilterType,
     IndexingFilterKey,
     SyncFilterKey,
 )
-from app.connectors.sources.atlassian.core.confluence_html import HtmlImageContext
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     CONTENT_EXPAND_PARAMS,
     FOLDER_EXPAND_PARAMS,
-    PSEUDO_USER_GROUP_PREFIX,
+    LINKS_RECORD_BY_STATUS,
     TIME_OFFSET_HOURS,
+    CommentsUnreadable,
     ConfluenceConnector,
+    GoneAtSource,
     extract_media_from_adf,
+)
+from app.connectors.sources.atlassian.core.confluence_html import HtmlImageContext
+from app.ee.permission_sync.confluence_cloud import (
+    PSEUDO_USER_GROUP_PREFIX,
+)
+from app.models.blocks import (
+    BlocksContainer,
+    BlockType,
+    ChildRecord,
+    ChildType,
+    GroupSubType,
 )
 from app.models.entities import (
     AppUser,
@@ -43,9 +64,9 @@ from app.models.entities import (
     User,
     WebpageRecord,
 )
-from app.models.blocks import ChildRecord, ChildType, GroupSubType
 from app.models.permission import EntityType, Permission, PermissionType
-from fastapi import HTTPException
+from app.modules.transformers.block_container_validator import BlockContainerValidator
+from app.utils.api_call import ApiCallError
 
 # ===========================================================================
 # Helpers
@@ -60,12 +81,14 @@ def _make_mock_deps():
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
     data_entities_processor.on_new_record_groups = AsyncMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_record_deleted = AsyncMock()
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
     data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     data_entities_processor.get_placeholder_records = AsyncMock(return_value=[])
     data_entities_processor.migrate_group_to_user_by_external_id = AsyncMock()
     data_entities_processor.get_user_by_source_id = AsyncMock(return_value=None)
+    data_entities_processor.holds_source_account = AsyncMock(return_value=False)
     data_entities_processor.get_user_group_by_external_id = AsyncMock(return_value=None)
     data_entities_processor.get_all_user_groups = AsyncMock(return_value=[])
     data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
@@ -197,6 +220,14 @@ class TestTransformToFolderFileRecord:
         assert rec.parent_external_record_id == "parent-page1"
         assert rec.parent_record_type == RecordType.CONFLUENCE_PAGE
 
+    def test_folder_is_not_queued_with_manual_indexing_on(self) -> None:
+        c = _make_connector()
+        assert c._transform_to_folder_file_record(_folder_data()).indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
+        c.indexing_filters = FilterCollection(filters=[Filter(
+            key="enable_manual_sync", value=True, type=FilterType.BOOLEAN, operator=BooleanOperator.IS,
+        )])
+        assert c._transform_to_folder_file_record(_folder_data()).indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
+
     def test_transform_folder_missing_type_fallback(self):
         c = _make_connector()
         data = _folder_data(parent_id="parent1", parent_type=None)
@@ -297,7 +328,7 @@ class TestSyncFolders:
         call_args = mock_datasource.get_folders_v1.call_args[1]
         assert call_args["space_key"] == "TEST"
         assert call_args["expand"] == FOLDER_EXPAND_PARAMS
-        assert call_args["time_offset_hours"] == TIME_OFFSET_HOURS
+        assert "time_offset_hours" not in call_args, "the datasource gets the dates as they are meant"
 
         c.data_entities_processor.on_new_records.assert_called_once()
         saved_records = c.data_entities_processor.on_new_records.call_args[0][0]
@@ -495,7 +526,8 @@ class TestSyncFolders:
             with patch.object(c, "_fetch_page_permissions", new_callable=AsyncMock, return_value=[]):
                 await c._sync_folders("TEST")
 
-        c.pages_sync_point.update_sync_point.assert_called_once()
+        # Once after the batch, once when the listing ends.
+        assert c.pages_sync_point.update_sync_point.await_count >= 1
         args = c.pages_sync_point.update_sync_point.call_args[0]
         assert "confluence_folders" in args[0]
         assert "last_sync_time" in args[1]
@@ -543,7 +575,10 @@ class TestSyncFolders:
         folder1, perms1 = saved_records[0]
         folder2, perms2 = saved_records[1]
         
-        assert folder1.inherit_permissions is False
+        # Folder1 has a READ restriction: it keeps inheriting from the space and
+        # is RESTRICTED instead.
+        assert folder1.inherit_permissions is True
+        assert folder1.access_rule is AccessRule.RESTRICTED
 
     async def test_sync_folders_handles_api_failure(self):
         """Test that API failures are handled and raised."""
@@ -604,7 +639,7 @@ class TestSyncFolders:
                 await c._sync_folders("TEST")
 
         call_kwargs = mock_datasource.get_folders_v1.call_args[1]
-        assert call_kwargs["modified_after"] == "2024-01-01T00:00:00.000Z"
+        assert call_kwargs["modified_after"] == "2023-12-31T00:00:00.000Z", "the checkpoint less 24 hours"
 
     async def test_sync_folders_with_modified_filter(self):
         """Test sync with modified date filter from sync_filters."""
@@ -695,7 +730,7 @@ class TestSyncFolders:
                 await c._sync_folders("TEST")
 
         call_kwargs = mock_datasource.get_folders_v1.call_args[1]
-        assert call_kwargs["modified_after"] == "2024-02-01T00:00:00.000Z"
+        assert call_kwargs["modified_after"] == "2024-01-31T00:00:00.000Z", "the checkpoint less 24 hours is later than the filter"
 
     async def test_sync_folders_with_filter_only(self):
         """Test sync with filter but no checkpoint."""
@@ -1367,7 +1402,12 @@ class TestFetchPagePermissions:
         connector._transform_page_restriction_to_permissions.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_api_failure_returns_none(self):
+    async def test_api_failure_returns_none_not_empty(self) -> None:
+        """A 403 must not read as "no restrictions".
+
+        [] means definitively unrestricted, which writes the page STRICT and
+        lets the whole space see it. An unreadable ACL is not an absent one.
+        """
         connector = _make_connector()
         mock_ds = MagicMock()
         mock_ds.get_page_permissions_v1 = AsyncMock(return_value=_make_mock_response(403, {}))
@@ -1456,7 +1496,8 @@ class TestSyncContentPermissionsByTitles:
 
         await connector._sync_content_permissions_by_titles(["Test Blog"])
 
-        assert mock_record.inherit_permissions is False
+        # A READ restriction keeps inheriting and is RESTRICTED instead.
+        assert mock_record.access_rule is AccessRule.RESTRICTED
         connector.data_entities_processor.on_new_records.assert_awaited_once()
 
 
@@ -1472,11 +1513,13 @@ class TestSyncContentPermissionsByTitles:
 def _make_mock_deps_cov():
     logger = logging.getLogger("test.confluence.coverage")
     dep = MagicMock()
+    dep.holds_source_account = AsyncMock(return_value=False)
     dep.org_id = "org-cov-1"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
@@ -1782,7 +1825,7 @@ class TestTransformToWebpageRecord:
         assert result.record_name == "Test Page"
         assert result.external_record_id == "page-1"
         assert result.parent_external_record_id == "parent-1"
-        assert result.external_revision_id == "5"
+        assert result.external_revision_id == "5:c1"
         assert result.version == 0
 
     def test_v2_format(self):
@@ -1834,7 +1877,7 @@ class TestTransformToWebpageRecord:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.version = 2
-        existing.external_revision_id = "5"  # same as data
+        existing.external_revision_id = "5:c1"  # same as data, comments indexed
         data = self._page_data()
         result = c._transform_to_webpage_record(
             data, RecordType.CONFLUENCE_PAGE, existing_record=existing
@@ -2001,6 +2044,21 @@ class TestCreatePermissionFromPrincipal:
         assert perm.entity_type == EntityType.GROUP
 
     @pytest.mark.asyncio
+    async def test_a_stored_source_account_without_a_user_holds_the_grant_itself(self) -> None:
+        """Two accounts can share an address, so a stored account may have no PipesHub user: the grant names it, not an empty pseudo-group."""
+        c = _conn()
+        c.data_entities_processor.get_user_by_source_id = AsyncMock(return_value=None)
+        c.data_entities_processor.holds_source_account = AsyncMock(return_value=True)
+        c._create_pseudo_group = AsyncMock()
+
+        perm = await c._create_permission_from_principal(
+            "user", "acc-1", PermissionType.READ, create_pseudo_group_if_missing=True
+        )
+        assert (perm.entity_type, perm.external_id, perm.email) == (EntityType.USER, "acc-1", None)
+        c._create_pseudo_group.assert_not_awaited()
+        c.data_entities_processor.holds_source_account.assert_awaited_once_with("conn-cov-1", "acc-1")
+
+    @pytest.mark.asyncio
     async def test_user_not_found_existing_pseudo(self):
         c = _conn()
         pseudo = MagicMock()
@@ -2041,11 +2099,12 @@ class TestCreatePermissionFromPrincipal:
         assert perm is None
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
+    async def test_a_failed_lookup_raises(self) -> None:
+        """Not "not found": a caller keeps what is stored instead of dropping the grant."""
         c = _conn()
-        c.data_store_provider.transaction.side_effect = Exception("DB error")
-        perm = await c._create_permission_from_principal("user", "acc-1", PermissionType.READ)
-        assert perm is None
+        c.data_entities_processor.get_user_by_source_id = AsyncMock(side_effect=Exception("DB error"))
+        with pytest.raises(Exception, match="DB error"):
+            await c._create_permission_from_principal("user", "acc-1", PermissionType.READ)
 
 
 # ===========================================================================
@@ -2142,15 +2201,14 @@ class TestTransformAccessClassSpacePermission:
         assert result.type == PermissionType.READ
 
     @pytest.mark.asyncio
-    async def test_licensed_users_read_space_org_fallback(self):
+    async def test_licensed_users_with_no_synced_group_grant_nothing(self) -> None:
+        """Never the whole org: an unmatched class grants no one."""
         c = _conn()
         self._mock_groups(c, [])
         result = await c._transform_space_permission(
             self._access_class_perm("ALL_LICENSED_USERS")
         )
-        assert result is not None
-        assert result.entity_type == EntityType.ORG
-        assert result.type == PermissionType.READ
+        assert result is None
 
     @pytest.mark.asyncio
     async def test_product_admins_administer_space_maps_to_group(self):
@@ -2165,15 +2223,36 @@ class TestTransformAccessClassSpacePermission:
         assert result.type == PermissionType.OWNER
 
     @pytest.mark.asyncio
-    async def test_product_admins_administer_space_org_fallback(self):
+    async def test_product_admins_with_no_synced_group_grant_nothing(self) -> None:
         c = _conn()
         self._mock_groups(c, [])
         result = await c._transform_space_permission(
             self._access_class_perm("ALL_PRODUCT_ADMINS", "administer", "space")
         )
-        assert result is not None
-        assert result.entity_type == EntityType.ORG
-        assert result.type == PermissionType.OWNER
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_site_named_groups_and_the_new_spelling_are_matched(self) -> None:
+        c = _conn()
+        self._mock_groups(c, [
+            self._group("confluence-users-acme", "grp-1"),
+            self._group("confluence-users-acme-team-x1", "grp-2"),
+            self._group("jira-users-acme", "grp-3"),
+        ])
+        row = {"principal": {"type": "ACCESS_CLASS", "id": "all-licensed-users"},
+               "operation": {"key": "read", "targetType": "space"}}
+        granted = await c._access_class_permissions(row, "Engineering")
+        assert sorted(p.external_id for p in granted) == ["grp-1", "grp-2"]
+        assert {p.entity_type for p in granted} == {EntityType.GROUP}
+
+    @pytest.mark.asyncio
+    async def test_anonymous_access_opens_a_public_space_to_the_org(self) -> None:
+        c = _conn()
+        self._mock_groups(c, [])
+        row = {"principal": {"type": "ACCESS_CLASS", "id": "anonymous-users"},
+               "operation": {"key": "read", "targetType": "space"}}
+        granted = await c._access_class_permissions(row, "Public")
+        assert [(p.entity_type, p.type) for p in granted] == [(EntityType.ORG, PermissionType.READ)]
 
     @pytest.mark.asyncio
     async def test_licensed_users_non_read_operation_skipped(self):
@@ -2202,8 +2281,7 @@ class TestTransformAccessClassSpacePermission:
         stale = await c._transform_space_permission(
             self._access_class_perm("ALL_LICENSED_USERS")
         )
-        assert stale is not None
-        assert stale.entity_type == EntityType.ORG
+        assert stale is None
 
         c._group_name_to_external_id = None
         fresh = await c._transform_space_permission(
@@ -2248,12 +2326,15 @@ class TestFetchSpacePermissionsAccessClassDedupe:
             )
         )
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        connector.data_entities_processor.get_all_user_groups = AsyncMock(return_value=[])
+        connector.data_entities_processor.get_all_user_groups = AsyncMock(return_value=[AppUserGroup(
+            app_name=Connectors.CONFLUENCE, connector_id="c", source_user_group_id="grp-users",
+            name="confluence-users", org_id="o",
+        )])
         connector._group_name_to_external_id = None
 
         permissions = await connector._fetch_space_permissions("space-1", "IT")
         assert len(permissions) == 1
-        assert permissions[0].entity_type == EntityType.ORG
+        assert permissions[0].entity_type == EntityType.GROUP
         assert permissions[0].type == PermissionType.READ
 
 
@@ -2393,6 +2474,120 @@ class TestFetchGroupMembers:
         assert account_ids == []
 
     @pytest.mark.asyncio
+    async def test_inactive_members_are_left_out_and_recorded(self) -> None:
+        c = _conn()
+        mock_ds = MagicMock()
+        mock_ds.get_group_members = AsyncMock(return_value=_resp(200, {"results": [
+            {"accountId": "acc-a", "email": "a@t.com", "accountStatus": "active"},
+            {"accountId": "acc-d", "email": "d@t.com", "accountStatus": "inactive"},
+            {"accountId": "acc-x", "accountStatus": "closed"},
+            {"accountId": "acc-n", "email": "n@t.com"},
+        ]}))
+        c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+        emails, account_ids = await c._fetch_group_members("g1", "Group 1")
+        assert emails == ["a@t.com", "n@t.com"]
+        assert account_ids == []
+        assert c._pending_inactive_ids == {"acc-d", "acc-x"}
+        assert c._inactive_account_ids == set()
+
+    @staticmethod
+    def _group_sync_conn(member_pages: list) -> ConfluenceConnector:
+        c = _conn()
+        dep = c.data_entities_processor
+        # Like the graph: get_all_app_users returns only the users linked to the connector.
+        linked: list[AppUser] = []
+        dep.on_new_app_users = AsyncMock(side_effect=lambda users: linked.extend(users))
+        dep.on_new_user_groups = AsyncMock()
+        dep.migrate_group_to_user_by_external_id = AsyncMock()
+        dep.get_all_app_users = AsyncMock(side_effect=lambda *a, **k: list(linked))
+        dep.withdraw_app_user_access = AsyncMock()
+        ds = MagicMock()
+        ds.search_users = AsyncMock(return_value=_resp(200, {"results": [
+            {"user": {"accountId": "acc-d", "email": "d@t.com", "displayName": "D"}},
+        ]}))
+        ds.get_groups = AsyncMock(return_value=_resp(200, {"results": [{"id": "g1", "name": "Group 1"}]}))
+        ds.get_group_members = AsyncMock(side_effect=member_pages)
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        return c
+
+    @pytest.mark.asyncio
+    async def test_a_reactivated_account_is_saved_again_in_the_same_sync(self) -> None:
+        c = self._group_sync_conn([_resp(200, {"results": [
+            {"accountId": "acc-d", "email": "d@t.com", "accountStatus": "active"},
+        ]})])
+        c._inactive_account_ids = {"acc-d"}
+
+        await c._sync_users()
+        c.data_entities_processor.on_new_app_users.assert_not_awaited()
+        await c._sync_user_groups()
+        await c._reconcile_inactive_app_users()
+
+        saved = c.data_entities_processor.on_new_app_users.await_args.args[0]
+        assert [u.source_user_id for u in saved] == ["acc-d"]
+        assert c._inactive_account_ids == set()
+        # Linked before the group is saved, so the group keeps the account as a member.
+        (_, members), = c.data_entities_processor.on_new_user_groups.await_args.args[0]
+        assert [u.source_user_id for u in members] == ["acc-d"]
+
+    @pytest.mark.asyncio
+    async def test_after_a_restart_an_inactive_account_is_never_linked(self) -> None:
+        c = self._group_sync_conn([_resp(200, {"results": [
+            {"accountId": "acc-d", "email": "d@t.com", "accountStatus": "inactive"},
+        ]})])
+
+        await c._sync_users()
+        await c._sync_user_groups()
+        await c._reconcile_inactive_app_users()
+
+        c.data_entities_processor.on_new_app_users.assert_not_awaited()
+        assert c._inactive_account_ids == {"acc-d"}
+
+    @pytest.mark.asyncio
+    async def test_a_member_list_failing_on_page_two_withdraws_nothing(self) -> None:
+        c = self._group_sync_conn([
+            _resp(200, {
+                "results": [{"accountId": "acc-n", "email": "n@t.com", "accountStatus": "inactive"}],
+                "_links": {"next": "/rest/api/group/g1/member?start=1"},
+            }),
+            _resp(500),
+        ])
+        c._inactive_account_ids = {"acc-d"}
+
+        await c._sync_users()
+        await c._sync_user_groups()
+        await c._reconcile_inactive_app_users()
+
+        assert c._group_read_complete is False
+        assert c._inactive_account_ids == {"acc-d"}
+        c.data_entities_processor.on_new_user_groups.assert_not_awaited()
+        c.data_entities_processor.on_new_app_users.assert_not_awaited()
+        c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_withdraws_stored_users_reported_inactive(self) -> None:
+        c = _conn()
+        dep = c.data_entities_processor
+        stored = [
+            AppUser(app_name=Connectors.CONFLUENCE, connector_id="conn-cov-1", source_user_id=sid,
+                    org_id="org", email=email, full_name=email, id=f"u-{sid}")
+            for sid, email in (("acc-a", "a@t.com"), ("acc-d", "d@t.com"), ("acc-e", "e@t.com"))
+        ]
+        dep.get_all_app_users = AsyncMock(return_value=stored)
+        dep.withdraw_app_user_access = AsyncMock()
+        # acc-e is inactive but another active account of the same email is a member.
+        c._inactive_account_ids = {"acc-d", "acc-e"}
+        c._active_member_emails = {"a@t.com", "e@t.com"}
+        await c._withdraw_inactive_app_users()
+        dep.withdraw_app_user_access.assert_awaited_once_with("conn-cov-1", [stored[1]])
+
+    @pytest.mark.asyncio
+    async def test_withdraw_noop_without_inactive_members(self) -> None:
+        c = _conn()
+        c.data_entities_processor.withdraw_app_user_access = AsyncMock()
+        await c._withdraw_inactive_app_users()
+        c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_api_failure_returns_none(self):
         c = _conn()
         mock_ds = MagicMock()
@@ -2431,11 +2626,11 @@ class TestGetAppUsersByEmails:
         assert result[0].email == "a@t.com"
 
     @pytest.mark.asyncio
-    async def test_exception_returns_empty(self):
+    async def test_exception_propagates(self):
         c = _conn()
         c.data_entities_processor.get_all_app_users = AsyncMock(side_effect=Exception("fail"))
-        result = await c._get_app_users_by_emails(["a@t.com"])
-        assert result == []
+        with pytest.raises(Exception, match="fail"):
+            await c._get_app_users_by_emails(["a@t.com"])
 
 
 # ===========================================================================
@@ -2561,7 +2756,7 @@ class TestGetSpaceOptionsBasic:
         mock_ds = MagicMock()
         mock_ds.get_spaces = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_space_options(1, 20, None, None)
 
 
@@ -2601,7 +2796,7 @@ class TestGetPageOptionsBasic:
         mock_ds = MagicMock()
         mock_ds.get_pages = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_page_options(1, 20, None, None)
 
 
@@ -2636,7 +2831,7 @@ class TestGetBlogpostOptionsBasic:
         mock_ds = MagicMock()
         mock_ds.get_blog_posts = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_blogpost_options(1, 20, None, None)
 
 
@@ -2886,8 +3081,9 @@ class TestCheckAndFetchUpdatedPage:
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
         record = MagicMock()
         record.external_record_id = "p1"
-        result = await c._check_and_fetch_updated_page("org1", record)
-        assert result is None
+        # Gone at the source: not re-indexed, the next sync removes it.
+        with pytest.raises(GoneAtSource):
+            await c._check_and_fetch_updated_page("org1", record)
 
     @pytest.mark.asyncio
     async def test_no_version_change(self):
@@ -2948,8 +3144,9 @@ class TestCheckAndFetchUpdatedAttachmentNoUpdate:
         record = MagicMock()
         record.external_record_id = "att-1"
         record.parent_external_record_id = "p1"
-        result = await c._check_and_fetch_updated_attachment("org1", record)
-        assert result is None
+        # Gone at the source: not re-indexed, the next sync removes it.
+        with pytest.raises(GoneAtSource):
+            await c._check_and_fetch_updated_attachment("org1", record)
 
     @pytest.mark.asyncio
     async def test_version_unchanged(self):
@@ -3104,6 +3301,8 @@ class TestRunSyncCoverage:
         c._remove_content_gone_from_source = AsyncMock(return_value=True)
         c._remove_spaces_out_of_scope = AsyncMock()
         c._sync_permission_changes_from_audit_log = AsyncMock()
+        c._remove_folders_gone = AsyncMock()
+        c._reindex_pages_with_changed_comments = AsyncMock()
 
         await c.run_sync()
         c._sync_users.assert_awaited_once()
@@ -3285,10 +3484,12 @@ def _make_mock_deps_fullcov():
     logger = logging.getLogger("test.confluence.full")
     dep = MagicMock()
     dep.org_id = "org-1"
+    dep.holds_source_account = AsyncMock(return_value=False)
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_record_content_update = AsyncMock()
     dep.on_updated_record_permissions = AsyncMock()
@@ -3526,7 +3727,7 @@ class TestTransformToWebpageRecordFullCoverage:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.version = 2
-        existing.external_revision_id = "4"
+        existing.external_revision_id = "4:c1"
         data = {"id": "p1", "title": "Page", "version": {"number": 4}, "spaceId": 1, "_links": {}}
         rec = c._transform_to_webpage_record(data, RecordType.CONFLUENCE_PAGE, existing)
         assert rec.version == 2
@@ -3622,6 +3823,7 @@ class TestCreatePermissionFromPrincipalFullCoverage:
     @pytest.mark.asyncio
     async def test_user_not_found_no_pseudo(self):
         c = _c()
+        c.data_entities_processor.get_user_by_source_id = AsyncMock(return_value=None)
         perm = await c._create_permission_from_principal("user", "u1", PermissionType.READ)
         assert perm is None
 
@@ -3646,6 +3848,7 @@ class TestCreatePermissionFromPrincipalFullCoverage:
     @pytest.mark.asyncio
     async def test_group_not_found(self):
         c = _c()
+        c.data_entities_processor.get_user_group_by_external_id = AsyncMock(return_value=None)
         perm = await c._create_permission_from_principal("group", "g1", PermissionType.READ)
         assert perm is None
 
@@ -3758,10 +3961,11 @@ class TestGetAppUsersByEmailsFullCoverage:
         assert await c._get_app_users_by_emails([]) == []
 
     @pytest.mark.asyncio
-    async def test_error(self):
+    async def test_error_propagates(self):
         c = _c()
         c.data_entities_processor.get_all_app_users = AsyncMock(side_effect=Exception("fail"))
-        assert await c._get_app_users_by_emails(["a@t.com"]) == []
+        with pytest.raises(Exception, match="fail"):
+            await c._get_app_users_by_emails(["a@t.com"])
 
 
 class TestGetSignedUrlFullCoverage:
@@ -4119,6 +4323,8 @@ def _mk_connector():
     """Create a fresh ConfluenceConnector with full mocks."""
     logger, dep, dsp, cs, _ = _make_mock_deps_fullcov()
     c = ConfluenceConnector(logger, dep, dsp, cs, "conn-new-1", "team", "usr-1")
+    # As after a first complete group read; a just-started connector holds every user back.
+    c._account_statuses_known = True
     return c
 
 
@@ -4221,9 +4427,8 @@ class TestInit:
             new_callable=AsyncMock,
             side_effect=RuntimeError("build failed"),
         ):
-            result = await c.init()
-
-        assert result is False
+            with pytest.raises(ConnectorInitError, match="Couldn't connect to Confluence"):
+                await c.init()
 
 
 # ===========================================================================
@@ -4344,16 +4549,16 @@ class TestConnectionAndAccess:
         mock_ds = MagicMock()
         mock_ds.get_spaces = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        result = await c.test_connection_and_access()
-        assert result is False
+        with pytest.raises(ConnectorInitError, match="HTTP 500"):
+            await c.test_connection_and_access()
 
     @pytest.mark.asyncio
     async def test_returns_false_on_exception(self):
         c = _mk_connector()
         c.external_client = MagicMock()
         c._get_fresh_datasource = AsyncMock(side_effect=RuntimeError("connection error"))
-        result = await c.test_connection_and_access()
-        assert result is False
+        with pytest.raises(ConnectorInitError, match="Couldn't reach Confluence"):
+            await c.test_connection_and_access()
 
 
 # ===========================================================================
@@ -4385,6 +4590,20 @@ class TestSyncUsersHappyPath:
         saved = c.data_entities_processor.on_new_app_users.call_args[0][0]
         assert len(saved) == 1
         assert saved[0].email == "user1@example.com"
+
+    @pytest.mark.asyncio
+    async def test_skips_accounts_last_seen_inactive(self) -> None:
+        c = _mk_connector()
+        c._inactive_account_ids = {"acc-d"}
+        ds = MagicMock()
+        ds.search_users = AsyncMock(return_value=_mk_resp(200, {"results": [
+            {"user": {"accountId": "acc-d", "email": "d@example.com", "displayName": "D"}},
+            {"user": {"accountId": "acc-1", "email": "a@example.com", "displayName": "A"}},
+        ]}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        await c._sync_users()
+        saved = c.data_entities_processor.on_new_app_users.call_args[0][0]
+        assert [u.source_user_id for u in saved] == ["acc-1"]
 
     @pytest.mark.asyncio
     async def test_skips_users_without_email(self):
@@ -4448,7 +4667,7 @@ class TestSyncUsersHappyPath:
 
     @pytest.mark.asyncio
     async def test_multi_page_pagination(self):
-        """Stops when results < batch_size."""
+        """Stops at an empty page, not at the first short one."""
         c = _mk_connector()
         users_full = [
             {"user": {"accountId": f"acc-{i}", "email": f"u{i}@x.com", "displayName": f"U{i}"}}
@@ -4462,11 +4681,12 @@ class TestSyncUsersHappyPath:
             side_effect=[
                 _mk_resp(200, {"results": users_full}),
                 _mk_resp(200, {"results": users_partial}),
+                _mk_resp(200, {"results": []}),
             ]
         )
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         await c._sync_users()
-        # Two pages fetched, two on_new_app_users calls
+        # Two pages saved; the empty third one ends the list
         assert c.data_entities_processor.on_new_app_users.call_count == 2
 
 
@@ -4842,7 +5062,7 @@ class TestSyncContentPages:
         assert mock_record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
 
     @pytest.mark.asyncio
-    async def test_read_permission_sets_inherit_false(self):
+    async def test_read_permission_sets_restriction(self) -> None:
         c = _mk_connector()
         _setup_sync_content(c)
         page_data = {
@@ -4859,7 +5079,8 @@ class TestSyncContentPages:
         c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=mock_record))
 
         await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
-        assert mock_record.inherit_permissions is False
+        # A READ restriction keeps inheriting and is RESTRICTED instead.
+        assert mock_record.access_rule is AccessRule.RESTRICTED
 
     @pytest.mark.asyncio
     async def test_page_sync_does_not_create_comment_records(self):
@@ -5016,7 +5237,7 @@ class TestSyncContentPages:
 
         await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
         call_kwargs = ds.get_pages_v1.call_args[1]
-        assert call_kwargs["modified_after"] == "2024-06-01T00:00:00.000Z"
+        assert call_kwargs["modified_after"] == "2024-05-31T00:00:00.000Z", "the checkpoint less 24 hours"
 
     @pytest.mark.asyncio
     async def test_cursor_extraction_fail_stops_pagination(self):
@@ -5120,6 +5341,13 @@ class TestFetchSpacePermissions:
 
 
 class TestFetchPagePermissionsErrors:
+    """Unknown and empty are different answers.
+
+    Returning [] on a failure is indistinguishable from "this page genuinely
+    carries no restrictions": a transient failure would write a READ-restricted
+    page as STRICT and expose it to every member of its space.
+    """
+
     @pytest.mark.asyncio
     async def test_failed_response_returns_none(self):
         c = _mk_connector()
@@ -5135,6 +5363,20 @@ class TestFetchPagePermissionsErrors:
         c._get_fresh_datasource = AsyncMock(side_effect=RuntimeError("fail"))
         result = await c._fetch_page_permissions("page-1")
         assert result is None
+
+    @pytest.mark.asyncio
+    async def test_success_with_no_restrictions_still_returns_empty(self) -> None:
+        """The other half of the contract: [] must survive as a real answer.
+
+        Without this, returning None unconditionally would pass both tests
+        above while breaking every unrestricted page.
+        """
+        c = _mk_connector()
+        ds = MagicMock()
+        ds.get_page_permissions_v1 = AsyncMock(return_value=_mk_resp(200, {"results": []}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        result = await c._fetch_page_permissions("page-1")
+        assert result == []
 
 
 # ===========================================================================
@@ -5217,9 +5459,8 @@ class TestFetchPageCommentsRecursiveAdditional:
         c._fetch_comment_children_recursive = AsyncMock(return_value=[])
         c._extract_cursor_from_next_link = MagicMock(return_value=None)
 
-        await c._fetch_page_comments_recursive(
-            "100", RecordType.CONFLUENCE_PAGE, "footer"
-        )
+        with pytest.raises(CommentsUnreadable):
+            await c._fetch_page_comments_recursive("100", RecordType.CONFLUENCE_PAGE, "footer")
         assert ds.get_page_footer_comments.call_count == 1
 
 
@@ -5276,10 +5517,8 @@ class TestFetchCommentChildrenRecursiveAdditional:
         ds.get_footer_comment_children = AsyncMock(side_effect=RuntimeError("fail"))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
 
-        result = await c._fetch_comment_children_recursive(
-            "100", "footer", RecordType.CONFLUENCE_PAGE
-        )
-        assert result == []
+        with pytest.raises(CommentsUnreadable):
+            await c._fetch_comment_children_recursive("100", "footer", RecordType.CONFLUENCE_PAGE)
 
 
 # ===========================================================================
@@ -5360,13 +5599,13 @@ class TestGetAppUsersByEmailsMissing:
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_exception_returns_empty(self):
+    async def test_exception_propagates(self):
         c = _mk_connector()
         c.data_entities_processor.get_all_app_users = AsyncMock(
             side_effect=RuntimeError("db fail")
         )
-        result = await c._get_app_users_by_emails(["u@x.com"])
-        assert result == []
+        with pytest.raises(RuntimeError, match="db fail"):
+            await c._get_app_users_by_emails(["u@x.com"])
 
 
 # ===========================================================================
@@ -5382,8 +5621,9 @@ class TestCheckAndFetchUpdatedBlogpost:
         ds.get_blog_post_by_id = AsyncMock(return_value=_mk_resp(404))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         record = MagicMock(external_record_id="3001")
-        result = await c._check_and_fetch_updated_blogpost("org-1", record)
-        assert result is None
+        # Gone at the source: not re-indexed, the next sync removes it.
+        with pytest.raises(GoneAtSource):
+            await c._check_and_fetch_updated_blogpost("org-1", record)
 
     @pytest.mark.asyncio
     async def test_no_version_returns_none(self):
@@ -5470,8 +5710,9 @@ class TestCheckAndFetchUpdatedAttachment:
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
         record = MagicMock(external_record_id="att-1", parent_external_record_id="p1")
-        result = await c._check_and_fetch_updated_attachment("org-1", record)
-        assert result is None
+        # Gone at the source: not re-indexed, the next sync removes it.
+        with pytest.raises(GoneAtSource):
+            await c._check_and_fetch_updated_attachment("org-1", record)
 
     @pytest.mark.asyncio
     async def test_no_version_returns_none(self):
@@ -5902,7 +6143,7 @@ class TestSyncContentFilterPaths:
 
         await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
         call_kwargs = ds.get_pages_v1.call_args[1]
-        assert call_kwargs["modified_after"] == "2024-05-01T00:00:00.000Z"
+        assert call_kwargs["modified_after"] == "2024-04-30T00:00:00.000Z", "the checkpoint less 24 hours"
 
     @pytest.mark.asyncio
     async def test_modified_before_and_created_dates_logged(self):
@@ -5997,7 +6238,7 @@ class TestCheckAndFetchUpdatedPageAdditional:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_read_permissions_set_inherit_false(self):
+    async def test_read_permissions_set_restriction(self) -> None:
         c = _mk_connector()
         page_data = {"id": "p1", "version": {"number": 7}, "_links": {}}
         ds = MagicMock()
@@ -6010,7 +6251,8 @@ class TestCheckAndFetchUpdatedPageAdditional:
         record = MagicMock(external_record_id="p1", external_revision_id="3")
         result = await c._check_and_fetch_updated_page("org-1", record)
         assert result is not None
-        assert mock_rec.inherit_permissions is False
+        # A READ restriction keeps inheriting and is RESTRICTED instead.
+        assert mock_rec.access_rule is AccessRule.RESTRICTED
 
     @pytest.mark.asyncio
     async def test_exception_returns_none(self):
@@ -6025,7 +6267,7 @@ class TestCheckAndFetchUpdatedBlogpostReadPerms:
     """Test read permissions setting inherit_permissions=False (line 3639)."""
 
     @pytest.mark.asyncio
-    async def test_read_permissions_set_inherit_false(self):
+    async def test_read_permissions_set_restriction(self) -> None:
         c = _mk_connector()
         blogpost_data = {
             "id": "3010", "title": "Blog",
@@ -6042,7 +6284,8 @@ class TestCheckAndFetchUpdatedBlogpostReadPerms:
         record = MagicMock(external_record_id="3010", external_revision_id="4")
         result = await c._check_and_fetch_updated_blogpost("org-1", record)
         assert result is not None
-        assert mock_rec.inherit_permissions is False
+        # A READ restriction keeps inheriting and is RESTRICTED instead.
+        assert mock_rec.access_rule is AccessRule.RESTRICTED
 
 
 class TestCheckAndFetchUpdatedAttachmentParentNode:
@@ -6117,10 +6360,9 @@ class TestFetchPageCommentsRecursiveResponseFail:
         ds = MagicMock()
         ds.get_page_footer_comments = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await c._fetch_page_comments_recursive(
-            "100", RecordType.CONFLUENCE_PAGE, "footer"
-        )
-        assert result == []
+        # Indexed without its comments the page would stay that way: the stream fails instead.
+        with pytest.raises(CommentsUnreadable):
+            await c._fetch_page_comments_recursive("100", RecordType.CONFLUENCE_PAGE, "footer")
 
     @pytest.mark.asyncio
     async def test_empty_results_returns_empty(self):
@@ -6145,10 +6387,8 @@ class TestFetchCommentChildrenResponseFail:
         ds = MagicMock()
         ds.get_footer_comment_children = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await c._fetch_comment_children_recursive(
-            "100", "footer", RecordType.CONFLUENCE_PAGE
-        )
-        assert result == []
+        with pytest.raises(CommentsUnreadable):
+            await c._fetch_comment_children_recursive("100", "footer", RecordType.CONFLUENCE_PAGE)
 
     @pytest.mark.asyncio
     async def test_empty_results_returns_empty(self):
@@ -6199,9 +6439,10 @@ class TestFetchCommentChildrenResponseFail:
         from app.connectors.sources.atlassian.confluence_cloud.connector import (
             ConfluenceConnector,
         )
-        await ConfluenceConnector._fetch_comment_children_recursive(
-            c, "100", "footer", RecordType.CONFLUENCE_PAGE
-        )
+        with pytest.raises(CommentsUnreadable):
+            await ConfluenceConnector._fetch_comment_children_recursive(
+                c, "100", "footer", RecordType.CONFLUENCE_PAGE
+            )
         assert ds.get_footer_comment_children.call_count == 1
 
 
@@ -6853,21 +7094,21 @@ class TestGetSpaceOptions:
         assert len(result.options) == 1
 
     @pytest.mark.asyncio
-    async def test_failed_search_raises_runtime_error(self):
+    async def test_failed_search_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.search_spaces_cql = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_space_options(1, 20, "Test", None)
 
     @pytest.mark.asyncio
-    async def test_failed_list_raises_runtime_error(self):
+    async def test_failed_list_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.get_spaces = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_space_options(1, 20, None, None)
 
     @pytest.mark.asyncio
@@ -6935,21 +7176,21 @@ class TestGetPageOptions:
         assert len(result.options) == 1
 
     @pytest.mark.asyncio
-    async def test_failed_search_raises_runtime_error(self):
+    async def test_failed_search_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.search_pages_cql = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_page_options(1, 20, "foo", None)
 
     @pytest.mark.asyncio
-    async def test_failed_list_raises_runtime_error(self):
+    async def test_failed_list_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.get_pages = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_page_options(1, 20, None, None)
 
     @pytest.mark.asyncio
@@ -7020,21 +7261,21 @@ class TestGetBlogpostOptions:
         assert len(result.options) == 1
 
     @pytest.mark.asyncio
-    async def test_failed_search_raises_runtime_error(self):
+    async def test_failed_search_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.search_blogposts_cql = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_blogpost_options(1, 20, "foo", None)
 
     @pytest.mark.asyncio
-    async def test_failed_list_raises_runtime_error(self):
+    async def test_failed_list_raises_with_the_status(self):
         c = _mk_connector()
         ds = MagicMock()
         ds.get_blog_posts = AsyncMock(return_value=_mk_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_blogpost_options(1, 20, None, None)
 
     @pytest.mark.asyncio
@@ -7096,8 +7337,9 @@ class TestCheckAndFetchUpdatedAttachmentAdditional:
             external_record_id="att-6",
             parent_external_record_id="p-6",
         )
-        result = await c._check_and_fetch_updated_attachment("org-1", record)
-        assert result is None
+        # Gone at the source: not re-indexed, the next sync removes it.
+        with pytest.raises(GoneAtSource):
+            await c._check_and_fetch_updated_attachment("org-1", record)
 
     @pytest.mark.asyncio
     async def test_no_version_returns_none(self):
@@ -7172,8 +7414,8 @@ class TestInitAdditional:
             "app.connectors.sources.atlassian.confluence_cloud.connector.ExternalConfluenceClient.build_from_services",
             side_effect=RuntimeError("build fail"),
         ):
-            result = await c.init()
-        assert result is False
+            with pytest.raises(ConnectorInitError, match="Couldn't connect to Confluence"):
+                await c.init()
 
     @pytest.mark.asyncio
     async def test_init_success_returns_true(self):
@@ -7721,18 +7963,36 @@ class TestFetchConfluenceMediaAsBase64:
             "page-1", "media-id", "alt.png", "page", attachments=attachments
         )
 
-    @pytest.mark.asyncio
-    async def test_comment_media_fetcher_delegates(self):
-        c = _mk_connector()
-        attachments = [{"id": "att-b", "title": "file.png"}]
-        c._fetch_page_attachments_list = AsyncMock(return_value=attachments)
-        c._fetch_confluence_media_as_base64 = AsyncMock(return_value="data:image/png;base64,xyz")
-        fetcher = c._create_comment_media_fetcher("page-2", "blogpost")
-        result = await fetcher("mid", "file.png")
-        assert result == "data:image/png;base64,xyz"
-        c._fetch_confluence_media_as_base64.assert_awaited_once_with(
-            "page-2", "mid", "file.png", "blogpost", attachments=attachments
+    def test_images_left_out_of_the_body_are_decided_from_the_list(self) -> None:
+        from app.connectors.sources.atlassian.confluence_cloud.connector import (
+            MAX_INLINE_IMAGE_BYTES,
+            images_not_inlined,
         )
+
+        mib = 1024 * 1024
+        attachments = [
+            {"id": "big", "mediaType": "image/png", "fileSize": MAX_INLINE_IMAGE_BYTES + 1},
+            {"id": "pdf", "mediaType": "application/pdf", "fileSize": 50 * mib},
+            *({"id": f"i{n}", "mediaType": "image/png", "fileSize": 9 * mib} for n in range(5)),
+            {"id": "v1", "extensions": {"mediaType": "image/png", "fileSize": 1 * mib}},
+        ]
+        # 4 x 9 MiB + 1 MiB fit in 40 MiB; the fifth 9 MiB image does not.
+        assert images_not_inlined(attachments) == {"big", "i4"}
+
+    @pytest.mark.asyncio
+    async def test_an_image_left_out_of_the_body_is_not_downloaded(self) -> None:
+        from app.connectors.sources.atlassian.confluence_cloud.connector import (
+            MAX_INLINE_IMAGE_BYTES,
+        )
+
+        c = _mk_connector()
+        ds = MagicMock()
+        ds.download_attachment = MagicMock()
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        attachments = [{"id": "att-1", "title": "a.png", "mediaType": "image/png", "fileSize": MAX_INLINE_IMAGE_BYTES + 1}]
+
+        assert await c._fetch_confluence_media_as_base64("p1", "m1", "a.png", attachments=attachments) is None
+        ds.download_attachment.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_page_image_resolves_by_file_id(self):
@@ -7960,7 +8220,7 @@ class TestProcessPageAttachmentsForChildren:
         c.data_entities_processor.on_new_records.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_creates_new_file_record(self):
+    async def test_a_new_attachment_is_left_to_the_sync(self) -> None:
         c = _mk_connector()
         mock_tx = c.data_store_provider.transaction.return_value
         mock_tx.get_record_by_external_id = AsyncMock(return_value=None)
@@ -7975,10 +8235,9 @@ class TestProcessPageAttachmentsForChildren:
         result = await c._process_page_attachments_for_children(
             attachments, "page-1", "node-1", "space-1", None,
         )
-        assert "att-new" in result
-        c.data_entities_processor.on_new_records.assert_awaited_once()
-        ((saved, _),) = c.data_entities_processor.on_new_records.call_args[0][0]
-        assert saved.inherit_permissions is True
+        # Streaming creates no records: the sync applies the attachment filters.
+        assert "att-new" not in result
+        c.data_entities_processor.on_new_records.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_skips_attachment_without_id(self):
@@ -8276,7 +8535,7 @@ class TestCheckAndFetchUpdatedComment:
         assert await c._check_and_fetch_updated_comment("org-1", record) is None
 
     @pytest.mark.asyncio
-    async def test_version_changed_returns_record_and_permissions(self):
+    async def test_version_changed_returns_record_inheriting_the_page_access(self):
         c = _mk_connector()
         comment_data = {
             "id": "c1",
@@ -8303,10 +8562,20 @@ class TestCheckAndFetchUpdatedComment:
         assert result is not None
         updated, perms = result
         assert updated.external_revision_id == "3"
-        assert len(perms) == 1
+        assert perms == [], "the page's grants are inherited, not copied onto the comment"
+        assert updated.inherit_permissions is True
+        assert updated.rewrite_permissions is True
+        c._fetch_page_permissions.assert_awaited_once_with("page-1")
 
     @pytest.mark.asyncio
-    async def test_unreadable_page_restrictions_returns_none(self):
+    async def test_permission_fetch_failure_skips_the_record(self) -> None:
+        """A failed permission fetch skips the record.
+
+        Returning the comment with permissions == [] reads as "no grants" on
+        the write path, so a reindex during a transient failure would wipe the
+        comment's inherited grants. Skipping leaves the last known-good row
+        untouched for the next sync.
+        """
         c = _mk_connector()
         comment_data = {
             "id": "c2",
@@ -8329,6 +8598,34 @@ class TestCheckAndFetchUpdatedComment:
         )
         result = await c._check_and_fetch_updated_comment("org-1", record)
         assert result is None
+
+    @pytest.mark.asyncio
+    async def test_readable_permissions_still_return_the_record(self) -> None:
+        """Guards the guard: without this, skipping unconditionally would pass
+        the test above while dropping every comment."""
+        c = _mk_connector()
+        comment_data = {
+            "id": "c4",
+            "title": "Comment",
+            "version": {"authorId": "a1", "number": 2, "createdAt": "2025-01-01T00:00:00.000Z"},
+            "_links": {},
+        }
+        c._fetch_comment_data = AsyncMock(return_value=comment_data)
+        c._fetch_page_permissions = AsyncMock(return_value=[])
+
+        record = MagicMock(
+            external_record_id="c4",
+            external_revision_id="1",
+            record_type=RecordType.COMMENT,
+            parent_external_record_id="page-1",
+            external_record_group_id="space-1",
+            parent_node_id="node-1",
+            id="rec-c4",
+            version=0,
+        )
+        result = await c._check_and_fetch_updated_comment("org-1", record)
+        assert result is not None
+        assert result[1] == []
 
     @pytest.mark.asyncio
     async def test_transform_none_returns_none(self):
@@ -8367,12 +8664,12 @@ class TestCheckAndFetchUpdatedComment:
 
 
 class TestFixLegacyMimeTypes:
-    """Tests for deprecated _fix_legacy_mime_types method (no longer called in production)."""
+    """Pages stored as HTML by older versions are moved to blocks on the next sync."""
     
     @pytest.mark.asyncio
-    @pytest.mark.skip(reason="Method deprecated - tests backward compatibility only")
     async def test_updates_html_page_to_blocks(self):
         c = _mk_connector()
+        c.data_entities_processor.batch_upsert_records = AsyncMock()
         page = MagicMock()
         page.record_type = RecordType.CONFLUENCE_PAGE
         page.mime_type = MimeTypes.HTML.value
@@ -8386,14 +8683,14 @@ class TestFixLegacyMimeTypes:
         to_fix, ok = await c._fix_legacy_mime_types([page, other])
         assert page in to_fix
         assert page.mime_type == MimeTypes.BLOCKS.value
+        assert page.preview_renderable is False
         assert other in ok
-        mock_tx = c.data_entities_processor.data_store_provider.transaction.return_value
-        mock_tx.batch_upsert_records.assert_awaited_once_with(to_fix)
+        c.data_entities_processor.batch_upsert_records.assert_awaited_once_with(to_fix)
 
     @pytest.mark.asyncio
-    @pytest.mark.skip(reason="Method deprecated - tests backward compatibility only")
     async def test_no_fix_needed(self):
         c = _mk_connector()
+        c.data_entities_processor.batch_upsert_records = AsyncMock()
         page = MagicMock()
         page.record_type = RecordType.CONFLUENCE_PAGE
         page.mime_type = MimeTypes.BLOCKS.value
@@ -8401,20 +8698,20 @@ class TestFixLegacyMimeTypes:
         to_fix, ok = await c._fix_legacy_mime_types([page])
         assert to_fix == []
         assert ok == [page]
-        mock_tx = c.data_entities_processor.data_store_provider.transaction.return_value
-        mock_tx.batch_upsert_records.assert_not_awaited()
+        c.data_entities_processor.batch_upsert_records.assert_not_awaited()
 
 
 class TestTransformSpacePermissionException:
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
+    async def test_exception_is_raised_so_the_space_keeps_its_stored_access(self) -> None:
         c = _mk_connector()
         c._create_permission_from_principal = AsyncMock(side_effect=RuntimeError("boom"))
         perm_data = {
             "principal": {"type": "user", "id": "u1"},
             "operation": {"key": "read", "targetType": "space"},
         }
-        assert await c._transform_space_permission(perm_data) is None
+        with pytest.raises(RuntimeError):
+            await c._transform_space_permission(perm_data)
 
 
 class TestParseConfluencePageToBlocks:
@@ -8481,56 +8778,135 @@ class TestParseConfluencePageToBlocks:
         )
         assert any(bg.sub_type == GroupSubType.COMMENT_THREAD for bg in container.block_groups)
 
-    @pytest.mark.asyncio
-    async def test_embedded_image_excluded_from_remaining_attachments(self):
+    @staticmethod
+    async def _parse_page_showing_an_image(children: dict[str, ChildRecord]) -> tuple[BlocksContainer, MagicMock]:
+        """Parse a page whose body shows photo.png, with photo.png and doc.pdf attached; return (blocks, datasource)."""
         c = _mk_connector()
-        adf = {
-            "type": "doc",
-            "content": [
-                {
-                    "type": "media",
-                    "attrs": {"id": "fid-1", "alt": "photo.png", "type": "file"},
-                }
-            ],
-        }
-        page_data = {"body": {"atlas_doc_format": {"value": json.dumps(adf)}}}
-        attachment_children_map = {
-            "img-1": ChildRecord(
-                child_type=ChildType.RECORD, child_id="rec-img", child_name="photo.png"
-            ),
-            "pdf-1": ChildRecord(
-                child_type=ChildType.RECORD, child_id="rec-pdf", child_name="doc.pdf"
-            ),
-        }
+        adf = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "alt": "photo.png", "type": "file"}}]}
         c._fetch_page_comments_recursive = AsyncMock(return_value=[])
         c._batch_fetch_user_display_names = AsyncMock(return_value={})
+        ds = MagicMock()
+        downloads: list[str] = []
 
+        async def _download(**kwargs: object) -> AsyncIterator[bytes]:
+            downloads.append(str(kwargs.get("attachment_id")))
+            yield b"img"
+
+        ds.download_attachment = _download
+        ds.downloads = downloads
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
         container = await c._parse_confluence_page_to_blocks(
-            page_data=page_data,
+            page_data={"body": {"atlas_doc_format": {"value": json.dumps(adf)}}},
             page_id="page-4",
             page_title="Attachments Page",
             weburl="https://wiki.example.com/wiki/spaces/ENG/pages/4",
-            attachment_children_map=attachment_children_map,
+            attachment_children_map=children,
             attachment_mime_types={"img-1": "image/png", "pdf-1": "application/pdf"},
             attachments_data=[
-                {"id": "img-1", "fileId": "fid-1", "title": "photo.png"},
-                {"id": "pdf-1", "title": "doc.pdf"},
+                {"id": "img-1", "fileId": "fid-1", "title": "photo.png", "mediaType": "image/png", "fileSize": 3},
+                {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf", "fileSize": 3},
             ],
             record_type=RecordType.CONFLUENCE_PAGE,
         )
+        return container, ds
 
-        content_groups = [
-            bg for bg in container.block_groups if bg.sub_type == GroupSubType.CONTENT
-        ]
-        assert content_groups
-        child_names = [
+    @staticmethod
+    def _content_children(container: BlocksContainer) -> list[str]:
+        return [
             cr.child_name
-            for bg in content_groups
-            if bg.children_records
+            for bg in container.block_groups if bg.sub_type == GroupSubType.CONTENT and bg.children_records
             for cr in bg.children_records
         ]
-        assert "doc.pdf" in child_names
-        assert "photo.png" not in child_names
+
+    @pytest.mark.asyncio
+    async def test_shown_image_with_a_file_record_is_linked_not_inlined(self) -> None:
+        """Its record is indexed on its own, so the page links it instead of carrying a second copy."""
+        children = {
+            "img-1": ChildRecord(child_type=ChildType.RECORD, child_id="rec-img", child_name="photo.png"),
+            "pdf-1": ChildRecord(child_type=ChildType.RECORD, child_id="rec-pdf", child_name="doc.pdf"),
+        }
+        container, ds = await self._parse_page_showing_an_image(children)
+        assert ds.downloads == []  # never fetched to inline
+        assert all(b.type != BlockType.IMAGE for b in container.blocks)
+        assert sorted(self._content_children(container)) == ["doc.pdf", "photo.png"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name_attrs", [{}, {"alt": " "}, {"alt": "  ", "__fileName": ""}], ids=["none", "blank", "blanks"])
+    async def test_nameless_linked_image_in_a_comment_keeps_a_reference_and_its_comment(self, name_attrs) -> None:
+        """A comment showing only a recorded image with no (or a blank) name still gets a block and links the record."""
+        c = _mk_connector()
+        comment_adf = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file", **name_attrs}}]}
+        footer_comments = [{
+            "id": "fc1",
+            "version": {"authorId": "author-1", "createdAt": "2025-01-01T00:00:00.000Z"},
+            "body": {"atlas_doc_format": {"value": json.dumps(comment_adf)}},
+            "_links": {"webui": "/comments/fc1"},
+        }]
+        c._fetch_page_comments_recursive = AsyncMock(side_effect=[footer_comments, []])
+        c._batch_fetch_user_display_names = AsyncMock(return_value={"author-1": "Author One"})
+        c._get_fresh_datasource = AsyncMock(return_value=MagicMock())
+        children = {"img-1": ChildRecord(child_type=ChildType.RECORD, child_id="rec-img", child_name="photo.png")}
+        container = await c._parse_confluence_page_to_blocks(
+            page_data={"body": {"atlas_doc_format": {"value": json.dumps({"type": "doc", "content": []})}}},
+            page_id="page-5",
+            page_title="Comment image",
+            weburl="https://wiki.example.com/wiki/spaces/ENG/pages/5",
+            attachment_children_map=children,
+            attachment_mime_types={"img-1": "image/png"},
+            attachments_data=[{"id": "img-1", "fileId": "fid-1", "title": "photo.png", "mediaType": "image/png", "fileSize": 3}],
+            record_type=RecordType.CONFLUENCE_PAGE,
+        )
+        comment_groups = [bg for bg in container.block_groups if bg.sub_type == GroupSubType.COMMENT]
+        assert [cr.child_id for bg in comment_groups for cr in (bg.children_records or [])] == ["rec-img"]
+        assert any(b.type == BlockType.TEXT and "photo.png" in str(b.data) for b in container.blocks)
+        assert all(b.type != BlockType.IMAGE for b in container.blocks)
+
+    # Only an indexed record is linked: one on its way may yet fail, and one waiting for multimodal models
+    # is not requeued when they are enabled, while a page re-index restores an inline copy.
+    LINKED_STATUSES = {"COMPLETED"}
+
+    def test_every_indexing_status_has_a_link_decision(self) -> None:
+        """A new status must be decided explicitly; only the statuses in LINKED_STATUSES link the record."""
+        assert set(LINKS_RECORD_BY_STATUS) == {s.value for s in ProgressStatus}
+        assert {s for s, linked in LINKS_RECORD_BY_STATUS.items() if linked} == self.LINKED_STATUSES
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [s.value for s in ProgressStatus])
+    async def test_shown_image_is_linked_only_while_its_record_is_indexed(self, status: str) -> None:
+        """Linked for the statuses in LINKED_STATUSES; inlined for any other, or its content would be in neither."""
+        c = _mk_connector()
+        records = {"img-1": MagicMock(id="rec-img", record_name="photo.png", indexing_status=status)}
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: records.get(external_record_id)
+        )
+        listed = [{"id": "img-1", "fileId": "fid-1", "title": "photo.png", "mediaType": "image/png", "fileSize": 3}]
+        indexed: set[str] = set()
+        children = await c._process_page_attachments_for_children(listed, "page-4", "rec-p", "sp", None, indexed_out=indexed)
+        adf = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "alt": "photo.png", "type": "file"}}]}
+        c._fetch_page_comments_recursive = AsyncMock(return_value=[])
+        c._batch_fetch_user_display_names = AsyncMock(return_value={})
+        ds = MagicMock()
+
+        async def _download(**_kwargs: object) -> AsyncIterator[bytes]:
+            yield b"img"
+
+        ds.download_attachment = _download
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        container = await c._parse_confluence_page_to_blocks(
+            page_data={"body": {"atlas_doc_format": {"value": json.dumps(adf)}}}, page_id="page-4", page_title="P",
+            weburl="https://wiki.example.com/wiki/spaces/ENG/pages/4", attachment_children_map=children,
+            attachments_data=listed, record_type=RecordType.CONFLUENCE_PAGE, linked_ids=frozenset(indexed),
+        )
+        inlined = any(b.type == BlockType.IMAGE for b in container.blocks)
+        assert inlined is (status not in self.LINKED_STATUSES)
+
+    @pytest.mark.asyncio
+    async def test_shown_image_without_a_file_record_is_inlined(self) -> None:
+        children = {"pdf-1": ChildRecord(child_type=ChildType.RECORD, child_id="rec-pdf", child_name="doc.pdf")}
+        container, ds = await self._parse_page_showing_an_image(children)
+        assert ds.downloads == ["img-1"]
+        assert any(b.type == BlockType.IMAGE for b in container.blocks)
+        assert self._content_children(container) == ["doc.pdf"]
 
     @pytest.mark.asyncio
     async def test_inline_comments_attached_to_blocks(self):
@@ -8677,6 +9053,79 @@ class TestParseConfluencePageToBlocks:
 
 class TestSyncContentEmbeddedImages:
     """Cover _sync_content embedded image detection (connector.py 1488-1649)."""
+
+    @pytest.mark.asyncio
+    async def test_shown_image_keeps_its_stored_file_record(self) -> None:
+        """The page links the record rather than inlining the image, so a sync never removes it."""
+        c = _mk_connector()
+        _setup_sync_content(c)
+        attachments = [
+            {"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1", "fileSize": 10},
+            {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf", "fileSize": 10},
+        ]
+        ds = _mock_ds_for_embedded_images(
+            content_type="page", attachments_v2=attachments,
+            adf_body={"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": "photo.png"}}]},
+        )
+        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(
+            200, {"results": [_sync_page_data_with_attachments(attachments)], "_links": {}}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._fetch_page_permissions = AsyncMock(return_value=[])
+        c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=MagicMock(id="rec-p1", version=1)))
+        stored_page = MagicMock(id="rec-p1", external_revision_id="1", is_placeholder=False)
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: stored_page if external_record_id == "100001" else None
+        )
+        image = MagicMock(id="rec-img-1", external_record_id="img-1", record_type=RecordType.FILE, mime_type="image/png")
+        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[image])
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+        c.data_entities_processor.on_record_deleted.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_shown_image_with_a_record_is_kept_current(self) -> None:
+        """The record is the page's only copy of the image, so a new version of it is synced like any attachment."""
+        c = _mk_connector()
+        _setup_sync_content(c)
+        attachments = [{"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1", "fileSize": 10,
+                        "version": {"number": 2}}]
+        ds = _mock_ds_for_embedded_images(
+            content_type="page", attachments_v2=attachments,
+            adf_body={"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": "photo.png"}}]},
+        )
+        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(
+            200, {"results": [_sync_page_data_with_attachments(attachments)], "_links": {}}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._fetch_page_permissions = AsyncMock(return_value=[])
+        c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=MagicMock(id="rec-p1", version=1)))
+        stored_image = MagicMock(id="rec-img-1", external_record_id="img-1", external_revision_id="1", version=1)
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: stored_image if external_record_id == "img-1" else None
+        )
+        written = []
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=lambda rs: written.extend(r for r, _ in rs))
+        c.data_entities_processor.on_record_content_update = AsyncMock(side_effect=lambda r, *_a, **_k: written.append(r))
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+        assert "img-1" in [r.external_record_id for r in written]
+
+    @pytest.mark.asyncio
+    async def test_shown_image_without_a_record_still_gets_none(self) -> None:
+        """An image the page inlines is not made a record (as before)."""
+        c = _mk_connector()
+        _setup_sync_content(c)
+        attachments = [{"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1", "fileSize": 10}]
+        ds = _mock_ds_for_embedded_images(
+            content_type="page", attachments_v2=attachments,
+            adf_body={"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": "photo.png"}}]},
+        )
+        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(
+            200, {"results": [_sync_page_data_with_attachments(attachments)], "_links": {}}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._fetch_page_permissions = AsyncMock(return_value=[])
+        c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=MagicMock(id="rec-p1", version=1)))
+        written = []
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=lambda rs: written.extend(r for r, _ in rs))
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+        assert "img-1" not in [getattr(r, "external_record_id", None) for r in written]
 
     @pytest.mark.asyncio
     async def test_page_skips_embedded_image_saves_pdf(self):
@@ -9177,9 +9626,24 @@ class TestSweepPlaceholderRecords:
         assert submitted["F"].is_placeholder is False  # folder synced as a real record
 
     @pytest.mark.asyncio
-    async def test_fetch_failure_still_restores_structural_edges(self):
-        """When the source fetch fails, the persisted stub is still re-submitted so a full
-        sync's deleted structural edges (record group + parent) get restored."""
+    @pytest.mark.parametrize(("gated", "saved"), [(False, "7"), (True, "3")])
+    async def test_a_record_whose_access_was_not_read_keeps_its_stored_revision(self, gated: bool, saved: str) -> None:
+        """Without a licence key its access is not read: saved with the source's version, the next licensed read
+        (a placeholder sweep's included) would take it as unchanged and never read that access."""
+        c = _make_connector()
+        c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=gated)
+        stored = _wp_stub("B", is_placeholder=True)
+        stored.external_revision_id = "3"
+        fetched = _wp_stub("B", is_placeholder=True)
+        fetched.external_revision_id = "7"
+        c._check_and_fetch_updated_page = AsyncMock(return_value=(fetched, []))
+        record, _ = await c._check_and_fetch_updated_record("org-conf-1", stored)
+        assert record.external_revision_id == saved
+
+    @pytest.mark.asyncio
+    async def test_fetch_failure_keeps_the_stub_and_walks_up(self) -> None:
+        """When the source fetch fails (or the stub did not change), the stored stub is kept as
+        it is, noted as seen so a full sync keeps its edges, and its parent is still walked."""
         c = _make_connector()
         c.data_entities_processor.get_placeholder_records = AsyncMock(
             return_value=[_wp_stub("B", parent="A", is_placeholder=True)]
@@ -9193,14 +9657,10 @@ class TestSweepPlaceholderRecords:
 
         await c._sweep_placeholder_records("org-conf-1")
 
-        # Despite fetch failure, B (and its walked parent A) are re-submitted to restore edges.
-        submitted = {
-            r.external_record_id
-            for call in c.data_entities_processor.on_new_records.call_args_list
-            for (r, _p) in call.args[0]
-        }
-        assert "B" in submitted
-        assert "A" in submitted
+        # Neither is written again (that replaced their grants with none); both are kept as stored.
+        c.data_entities_processor.on_new_records.assert_not_awaited()
+        kept = [rid for call in c.data_entities_processor.note_kept_records.call_args_list for rid in call.args[1]]
+        assert len(kept) == 2, "B and its walked parent A are kept"
 
 
 class TestIncludeJiraScopeSetting:
@@ -9259,3 +9719,147 @@ class TestIncludeJiraScopeSetting:
             await c._link_platform_users_via_jira()
 
         c._get_fresh_datasource.assert_awaited_once()
+
+
+class TestFindUserAccountIdByEmail:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("active, expected", [(True, "acc-1"), (False, None)])
+    async def test_deactivated_jira_account_is_not_returned(self, active, expected) -> None:
+        from app.sources.external.confluence.confluence import ConfluenceDataSource
+
+        client = MagicMock()
+        client.get_base_url.return_value = "https://site.atlassian.net/wiki/api/v2"
+        http = MagicMock()
+        http.get_base_url.return_value = "https://site.atlassian.net/wiki/api/v2"
+        http.execute = AsyncMock(return_value=_resp(200, [
+            {"accountId": "acc-1", "accountType": "atlassian", "emailAddress": "a@t.com", "active": active},
+        ]))
+        client.get_client.return_value = http
+        ds = ConfluenceDataSource(client)
+        assert await ds.find_user_account_id_by_email("a@t.com") == expected
+
+
+def test_a_jira_match_that_could_be_by_display_name_or_another_email_is_not_trusted() -> None:
+    from app.sources.external.confluence.confluence import _matched_by_something_else
+
+    assert _matched_by_something_else({"displayName": "bob@acme.com (not Bob)"}, "bob@acme.com")
+    assert _matched_by_something_else({"displayName": "Name<bob@acme.com>"}, "bob@acme.com")
+    assert _matched_by_something_else({"displayName": "Bob", "emailAddress": "other@acme.com"}, "bob@acme.com")
+    assert not _matched_by_something_else({"displayName": "Bob Jones"}, "bob@acme.com")
+    assert not _matched_by_something_else({"displayName": "Bob", "emailAddress": "BOB@acme.com"}, "bob@acme.com")
+
+
+def _p(text: str) -> dict:
+    return {"type": "paragraph", "content": [{"type": "text", "text": text}]}
+
+
+def _list(kind: str, *items: object) -> dict:
+    # An item is a string, or a (string, nested list) pair.
+    def item(i: object) -> dict:
+        text, nested = (i, None) if isinstance(i, str) else i
+        return {"type": "listItem", "content": [_p(text)] + ([nested] if nested else [])}
+    return {"type": kind, "content": [item(i) for i in items]}
+
+
+def _cell(*content: dict) -> dict:
+    return {"type": "tableCell", "content": list(content)}
+
+
+def _table(*rows: list) -> dict:
+    return {"type": "table", "content": [{"type": "tableRow", "content": list(r)} for r in rows]}
+
+
+_IMAGE = {"type": "mediaSingle", "content": [{"type": "media", "attrs": {"id": "fid-1", "alt": "a.png", "type": "file"}}]}
+
+
+class TestPageStructureIsConsistent:
+    """Each group's children agree with the parent_index of its blocks and groups.
+
+    The page shapes are those of the pages that logged CHILDREN_PARENT_INDEX_MISMATCH and
+    REVERSE_LINKAGE_MISSING while indexing (lists in a panel, a footer comment holding a
+    table and a list, images in table and nested-table cells).
+    """
+
+    LINKAGE = ("CHILDREN_PARENT_INDEX_MISMATCH", "REVERSE_LINKAGE_MISSING")
+
+    async def _parse(self, content: list, footer_comment: list | None = None) -> BlocksContainer:
+        c = _mk_connector()
+        page_data = {"body": {"atlas_doc_format": {"value": json.dumps({"type": "doc", "content": content})}}}
+        comments = []
+        if footer_comment:
+            comments = [{
+                "id": "fc1",
+                "version": {"authorId": "author-1", "createdAt": "2025-01-01T00:00:00.000Z"},
+                "body": {"atlas_doc_format": {"value": json.dumps({"type": "doc", "content": footer_comment})}},
+                "_links": {"webui": "/comments/fc1"},
+            }]
+        c._fetch_page_comments_recursive = AsyncMock(side_effect=[comments, []])
+        c._batch_fetch_user_display_names = AsyncMock(return_value={"author-1": "Author"})
+        c._create_confluence_media_fetcher = MagicMock(
+            return_value=AsyncMock(return_value="data:image/png;base64,iVBORw0KGgo=")
+        )
+        return await c._parse_confluence_page_to_blocks(
+            page_data=page_data, page_id="p1", page_title="T",
+            weburl="https://wiki.example.com/wiki/spaces/ENG/pages/1",
+            record_type=RecordType.CONFLUENCE_PAGE,
+        )
+
+    def _linkage_issues(self, container: BlocksContainer) -> list[str]:
+        # validate() raises on any ERROR-severity issue, so reaching the filter also means no errors.
+        return [i.message for i in BlockContainerValidator().validate(container) if i.code in self.LINKAGE]
+
+    async def test_lists_between_paragraphs_in_a_panel(self) -> None:
+        container = await self._parse([{
+            "type": "panel", "attrs": {"panelType": "info"},
+            "content": [_p("lead"), _list("bulletList", "a", "b"), _p("mid"), _list("orderedList", "c", "d")],
+        }])
+        assert self._linkage_issues(container) == []
+        panel = next(g for g in container.block_groups if g.sub_type == GroupSubType.CALLOUT)
+        lists = [g.index for g in container.block_groups if g.parent_index == panel.index]
+        assert len(lists) == 2
+        assert [i for r in panel.children.block_group_ranges for i in range(r.start, r.end + 1)] == lists
+
+    async def test_nested_list_in_an_expand(self) -> None:
+        container = await self._parse([{
+            "type": "expand", "attrs": {"title": "More"},
+            "content": [_list("bulletList", ("a", _list("bulletList", "a1", "a2")), "b")],
+        }])
+        assert self._linkage_issues(container) == []
+
+    async def test_footer_comment_with_a_table_and_a_list(self) -> None:
+        container = await self._parse(
+            [_p("body")],
+            footer_comment=[_p("see"), _table([_cell(_p("h1")), _cell(_p("h2"))], [_cell(_p("x")), _cell(_p("y"))]),
+                            _list("bulletList", "one", "two")],
+        )
+        assert self._linkage_issues(container) == []
+        assert any(g.sub_type == GroupSubType.COMMENT for g in container.block_groups)
+
+    async def test_image_in_a_table_cell(self) -> None:
+        container = await self._parse([_table([_cell(_p("h1")), _cell(_p("h2"))], [_cell(_p("x")), _cell(_IMAGE)])])
+        assert self._linkage_issues(container) == []
+
+    async def test_text_and_image_in_one_cell_still_validate(self) -> None:
+        """The cell's text stays with the table (the row carries it), so the table must not list it as a
+        child: a non-row child of a table is a validation error that fails the record."""
+        container = await self._parse([_table([_cell(_p("h1")), _cell(_p("h2"))], [_cell(_p("x")), _cell(_p("caption"), _IMAGE)])])
+        issues = self._linkage_issues(container)  # raises on any ERROR
+        assert all("absent from block_group" in m for m in issues)
+
+    async def test_image_in_a_nested_table_inside_a_panel(self) -> None:
+        inner = _table([_cell(_p("i1")), _cell(_IMAGE)])
+        container = await self._parse([{
+            "type": "panel", "attrs": {"panelType": "note"},
+            "content": [_table([_cell(_p("h1")), _cell(_p("h2"))], [_cell(_p("a")), _cell(inner)])],
+        }])
+        assert self._linkage_issues(container) == []
+
+    async def test_no_block_is_dropped(self) -> None:
+        content = [{
+            "type": "panel", "attrs": {"panelType": "info"},
+            "content": [_p("lead"), _list("bulletList", "alpha", "beta"), _table([_cell(_p("xray")), _cell(_IMAGE)])],
+        }]
+        container = await self._parse(content)
+        words = set(re.findall(r"\w+", " ".join(str(b.data) for b in container.blocks)))
+        assert {"lead", "alpha", "beta", "xray"} <= words
+        assert any(b.type.value == "image" for b in container.blocks)

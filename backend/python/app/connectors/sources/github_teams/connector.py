@@ -22,17 +22,29 @@ to extend ``GitHubTeamsConnector``, overriding only the permission hooks on
 
 from __future__ import annotations
 
+import math
 from logging import Logger
 
 from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
-from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.connector.connector_service import (
+    BaseConnector,
+    ConnectorInitError,
+    IncompleteSyncError,
+)
+from app.connectors.core.base.connector.failure_notices import (
+    SyncIncompleteError,
+    SyncRunState,
+    notify_init_failed,
+    reports_failed_sync,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -42,6 +54,12 @@ from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
     OAuthScopeConfig,
+)
+from app.connectors.core.registry.code_indexing_flags import (
+    branch_filter_field,
+    exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -61,16 +79,27 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.github_teams.common.apps import GitHubTeamsApp
+from app.connectors.sources.github_teams.common.utils import (
+    sync_window_start,
+    updated_since_filter_field,
+)
 from app.models.entities import Record
 from app.sources.client.github.github import GitHubClient
 from app.sources.external.github.github_async import GitHubAsyncDataSource
+from app.utils.api_call import ApiCallError
 
 from .comments import CommentsHelper
+from .constants import HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED
 from .filters import FiltersHelper
+from .issue_reconciler import IssueReconciler
 from .issues import IssuesSync
+from .milestones import MilestonesSync
 from .projects import ProjectsSync
 from .pull_requests import PullRequestsSync
+from .record_removal import RecordRemover
+from .repo_scope import RepoScopeReconciler
 from .repos import ReposSync
 from .runtime import RuntimeHelper
 from .streaming import StreamingHelper
@@ -80,8 +109,16 @@ AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 TOKEN_URL = "https://github.com/login/oauth/access_token"
 
 
+class GitHubSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
+    """A step of the run failed. It is both the notice class (``SyncIncompleteError``) and the
+    platform's "ran to the end, not everything read" class: the run fails, a full sync does not
+    start over from page 1 for ever (``full_sync_coverage`` below makes it owe one retry), and
+    nothing is unlinked."""
+
+
 @(
     ConnectorBuilder("GitHub Teams")
+    .as_code_repository()
     .in_group("Github")
     .with_description("Sync content, issues, pull requests, and code from your GitHub organization")
     .with_categories(["Knowledge Management"])
@@ -155,6 +192,8 @@ TOKEN_URL = "https://github.com/login/oauth/access_token"
             option_source_type=OptionSourceType.DYNAMIC,
             required=True,
         ))
+        .add_filter_field(branch_filter_field())
+        .add_filter_field(updated_since_filter_field())
         .add_filter_field(FilterField(
             name=IndexingFilterKey.ISSUES.value,
             display_name="Index Issues",
@@ -165,10 +204,18 @@ TOKEN_URL = "https://github.com/login/oauth/access_token"
             display_name="Index Pull Requests",
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
         ))
+        .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field())
+        .add_filter_field(pinned_revisions_filter_field())
         .add_filter_field(FilterField(
             name=IndexingFilterKey.CODE_FILES.value,
             display_name="Index Code Files",
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
+        ))
+        .add_filter_field(FilterField(
+            name=IndexingFilterKey.TEST_FILES.value,
+            display_name="Index Test Files",
+            filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=False,
         ))
         .add_filter_field(CommonFields.enable_manual_sync_filter())
         .with_admin_access_required(True, personal_connector_type="Github")
@@ -221,12 +268,25 @@ class GitHubTeamsConnector(BaseConnector):
             data_store_provider=data_store_provider,
         )
 
+        # Removal of records that left GitHub or the sync's scope
+        self.record_remover = RecordRemover(data_entities_processor, connector_id, logger)
+        self.repo_scope = RepoScopeReconciler(
+            data_entities_processor, self.record_remover, self.record_sync_point, connector_id, logger,
+        )
+
+        self.run_state = SyncRunState()
+
         # Helper modules — instantiated once, hold a reference back to self
         self.runtime = RuntimeHelper(self)
+        self.issue_reconciler = IssueReconciler(
+            self.runtime, lambda: self.data_source, data_entities_processor,
+            self.record_remover, connector_id, logger,
+        )
         self.users = UsersSync(self)
         self.projects = ProjectsSync(self)
         self.repos = ReposSync(self)
         self.issues = IssuesSync(self)
+        self.milestones = MilestonesSync(self)
         self.pull_requests = PullRequestsSync(self)
         self.comments = CommentsHelper(self)
         self.filters = FiltersHelper(self)
@@ -252,6 +312,9 @@ class GitHubTeamsConnector(BaseConnector):
             self.logger.error("Failed to initialize GitHub Teams client: %s", e, exc_info=True)
             return False
 
+    async def on_background_init_failed(self, error: Exception | None) -> None:
+        await notify_init_failed(self, "GitHub", error)
+
     async def _resolve_creator_identity(self) -> None:
         """Cache the configuring user's GitHub login (best-effort).
 
@@ -262,7 +325,7 @@ class GitHubTeamsConnector(BaseConnector):
         """
         if self.created_by:
             try:
-                creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+                creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
                 if creator and getattr(creator, "email", None):
                     self.creator_email = creator.email
             except Exception as e:
@@ -299,8 +362,37 @@ class GitHubTeamsConnector(BaseConnector):
                 self.logger.info("GitHub Teams connection test successful.")
                 return True
             self.logger.error("GitHub Teams connection test failed: %s", response.error)
-            return False
+            if response.status_code == HTTP_UNAUTHORIZED:
+                # Say why, rather than the generic "verify your credentials".
+                raise ConnectorInitError(
+                    f"GitHub rejected the credentials ({response.api_message or 'Bad credentials'}). "
+                    "Reconnect this connector with a valid token."
+                )
+            if response.status_code == HTTP_TOO_MANY_REQUESTS:
+                # GitHub's limit is spent, or PipesHub is holding back the reserve it leaves for
+                # the account's other tools (refused before any request, so the token itself was
+                # not checked). "Verify your credentials" sent admins to rotate a working token.
+                wait = response.retry_after_seconds
+                when = (
+                    f"Try again in {math.ceil(wait / 60)} min or later."
+                    if wait
+                    else "GitHub gave no time to wait; try again in a few minutes, and wait longer if it fails again."
+                )
+                message = (
+                    "GitHub's API rate limit for this token is used up for now "
+                    f"({response.api_message or response.error}), so the credentials could not be checked. "
+                    f"This is not a sign they are wrong. {when}"
+                )
+                raise ConnectorInitError(message) from ApiCallError(
+                    message, status_code=response.status_code, retry_after_seconds=wait
+                )
+            # Any other status: raised, so an outage (5xx, a timeout) escapes below and anything else answers False.
+            raise ApiCallError(response.error or "GitHub refused the connection test", status_code=response.status_code)
+        except ConnectorInitError:
+            raise
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error("GitHub Teams connection test failed: %s", e, exc_info=True)
             return False
 
@@ -310,7 +402,13 @@ class GitHubTeamsConnector(BaseConnector):
 
     async def _register_authenticated_identity(self) -> None:
         """Record which source account this connector is authenticated as, so a creator whose
-        PipesHub email differs still resolves that account's permissions for this connector."""
+        PipesHub email differs still resolves that account's permissions for this connector.
+
+        Runs after user sync: the email that sync bound the account to is the one its grants
+        carry. ``GET /user`` gives only the public profile email, which is empty for most
+        accounts and may be a personal address that holds no grant."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self.users.listing)
         if not self.data_source:
             return
         email, source_user_id = None, None
@@ -322,30 +420,78 @@ class GitHubTeamsConnector(BaseConnector):
         except Exception as e:
             self.logger.debug("Could not read the authenticated GitHub account: %s", e)
             return
+        if isinstance(source_user_id, int):
+            email = self.users.resolved_email(source_user_id) or email
         await self.register_authenticated_source_user(
             email.strip() if isinstance(email, str) else None,
             str(source_user_id) if source_user_id is not None else None,
+            listing=self.users.listing,
         )
 
+    @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
         """Run a full GitHub sync (users -> repos -> issues/PRs/code)."""
         try:
+            # First, with no source call, so a sync that fails early still removes a link
+            # the creator should not hold.
+            await self.drop_authenticator_link_if_listed()
             self.record_sync_point.org_id = self.data_entities_processor.org_id
             await self.repos.timestamps.cancel()
             await self.runtime.refresh_token_if_needed()
-            await self._register_authenticated_identity()
             self.logger.info("Starting GitHub Teams sync")
+            await self.runtime.log_rate_budget()
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "githubteams", self.connector_id, self.logger
             )
+            self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
+            self._require_scope_filter()
             self.logger.info("Starting sync of GitHub org members")
             await self.users.sync_users()
+            await self._register_authenticated_identity()
             self.logger.info("Starting sync of GitHub repositories")
             await self.projects.sync_all_repos()
             self.repos.timestamps.schedule()
+            if self.projects.failures:
+                raise GitHubSyncIncompleteError(
+                    "GitHub Teams sync did not complete: " + "; ".join(self.projects.failures[:10])
+                )
         except Exception as e:
             self.logger.error("Error in GitHub Teams sync: %s", e, exc_info=True)
             raise
+
+    full_sync_deletes_unseen = True
+
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """An issue or pull request last updated before the "updated since" window is not
+        listed, not gone: one created before the window keeps its links after a full
+        sync. A sync that skipped part of GitHub raises (``run_sync``), so a full sync
+        that returns read everything it was asked to, except one that failed a step
+        (``run_sync`` then raises ``GitHubSyncIncompleteError``): that one is incomplete, so
+        nothing is unlinked, the failed repository's records stay, and the platform owes one
+        retry, not one per retry."""
+        start = sync_window_start(self.sync_filters)
+        return FullSyncCoverage(
+            complete=not self.projects.failures,
+            window_start_ms=int(start.timestamp() * 1000) if start else None,
+        )
+
+    def _require_scope_filter(self) -> None:
+        """Refuse to sync without a repository or organization filter.
+
+        The repository field is required, so a sync without one means the filters
+        could not be read (``load_connector_filters`` answers a config-store failure
+        with empty filters). Falling back to every repository the token can see would
+        index, and grant access to, repositories the admin never selected.
+        """
+        sf = self.sync_filters
+        for key in (SyncFilterKey.REPO_IDS, SyncFilterKey.ORG_IDS):
+            f = sf.get(key) if sf else None
+            if f is not None and not f.is_empty():
+                return
+        raise RuntimeError(
+            "GitHub sync filters name no repository (or could not be read); "
+            "not syncing every repository the token can see."
+        )
 
     async def run_incremental_sync(self) -> None:
         """Incremental sync delegates to the same full sync (deltas are handled via checkpoints)."""
@@ -399,7 +545,12 @@ class GitHubTeamsConnector(BaseConnector):
     async def cleanup(self) -> None:
         """Release connector resources (background tasks, data source)."""
         self.logger.info("Cleaning up GitHub Teams connector resources.")
+        self.runtime.flush_refusals()
         await self.repos.timestamps.cancel()
+        try:
+            await self.repos.git.close()
+        except Exception as e:
+            self.logger.warning("Failed to close the git content cache: %s", e)
         if self.data_source is not None:
             try:
                 await self.data_source.aclose()

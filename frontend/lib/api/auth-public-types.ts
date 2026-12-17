@@ -7,9 +7,7 @@ export type AuthMethod =
   | 'otp'
   | 'samlSso'
   | 'google'
-  | 'microsoft'
-  | 'azureAd'
-  | 'oauth';
+  | 'microsoft';
 
 export interface SignInResponse {
   status?: string;
@@ -17,7 +15,10 @@ export interface SignInResponse {
   allowedMethods?: AuthMethod[];
   authProviders?: Record<string, Record<string, string>>;
   accessToken?: string;
+  /** Only for a client that did not ask for the cookie (the desktop app). */
   refreshToken?: string;
+  /** `cookie` when the refresh token was set as the HttpOnly session cookie. */
+  session?: 'cookie';
   user?: {
     id: string;
     name?: string;

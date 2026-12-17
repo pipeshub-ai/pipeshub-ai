@@ -133,7 +133,9 @@ class TestSendMessage:
         call_args = mock_redis.xadd.call_args
         assert call_args[0][0] == "test-topic"
         fields = call_args[0][1]
-        assert json.loads(fields["value"]) == {"key": "val"}
+        sent = json.loads(fields["value"])
+        assert sent.pop("eventId")  # every message leaves with an event id
+        assert sent == {"key": "val"}
         assert fields["key"] == "k1"
 
     @pytest.mark.asyncio
@@ -149,7 +151,8 @@ class TestSendMessage:
         assert "key" not in fields
 
     @pytest.mark.asyncio
-    async def test_uses_maxlen_from_config(self, producer):
+    async def test_uses_maxlen_from_config(self, logger, config) -> None:
+        producer = RedisStreamsProducer(logger, config.model_copy(update={"retention_mode": "maxlen"}))
         mock_redis = AsyncMock()
         mock_redis.xadd = AsyncMock(return_value="1-0")
         producer.redis = mock_redis
@@ -159,6 +162,41 @@ class TestSendMessage:
         kwargs = mock_redis.xadd.call_args[1]
         assert kwargs["maxlen"] == 5000
         assert kwargs["approximate"] is True
+
+    @pytest.mark.asyncio
+    async def test_default_mode_does_not_trim_on_write(self, producer) -> None:
+        mock_redis = AsyncMock()
+        mock_redis.xadd = AsyncMock(return_value="1-0")
+        producer.redis = mock_redis
+
+        await producer.send_message("t", {"d": 1})
+
+        assert "maxlen" not in mock_redis.xadd.call_args[1]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["after_ack", "maxlen"])
+    async def test_a_topic_with_its_own_cap_is_trimmed_to_it_in_any_mode(self, logger, config, mode) -> None:
+        producer = RedisStreamsProducer(
+            logger, config.model_copy(update={"retention_mode": mode, "topic_max_len": {"capped": 200}})
+        )
+        mock_redis = AsyncMock()
+        mock_redis.xadd = AsyncMock(return_value="1-0")
+        producer.redis = mock_redis
+
+        await producer.send_message("capped", {"d": 1})
+
+        assert mock_redis.xadd.call_args[1] == {"maxlen": 200, "approximate": True}
+
+    @pytest.mark.asyncio
+    async def test_a_topic_without_its_own_cap_follows_the_mode(self, logger, config) -> None:
+        producer = RedisStreamsProducer(logger, config.model_copy(update={"topic_max_len": {"capped": 200}}))
+        mock_redis = AsyncMock()
+        mock_redis.xadd = AsyncMock(return_value="1-0")
+        producer.redis = mock_redis
+
+        await producer.send_message("t", {"d": 1})
+
+        assert "maxlen" not in mock_redis.xadd.call_args[1]
 
     @pytest.mark.asyncio
     async def test_auto_initializes(self, logger, config):
@@ -301,7 +339,17 @@ class TestPipelinedSendMessages:
         _args, kwargs = pipeline.xadd.call_args
         fields = pipeline.xadd.call_args[0][1]
         assert fields["key"] == "conn-1"
-        assert kwargs["approximate"] is True
+        assert "maxlen" not in kwargs
+
+    async def test_a_topic_with_its_own_cap_is_trimmed_on_every_add(self, producer) -> None:
+        producer.config = producer.config.model_copy(update={"topic_max_len": {"record-events": 50}})
+        pipeline = MagicMock()
+        pipeline.execute = AsyncMock(return_value=[b"1-0", b"2-0"])
+        producer.redis.pipeline = MagicMock(return_value=pipeline)
+
+        await producer.send_messages("record-events", [(None, {"a": 1}), (None, {"b": 2})])
+
+        assert [c.kwargs for c in pipeline.xadd.call_args_list] == [{"maxlen": 50, "approximate": True}] * 2
 
     async def test_connection_failure_marks_every_message_failed(self, producer):
         producer.redis.pipeline = MagicMock(side_effect=RuntimeError("down"))

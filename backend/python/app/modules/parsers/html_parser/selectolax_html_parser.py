@@ -16,11 +16,16 @@ import logging
 from typing import Any, Dict, List, Tuple
 
 from app.modules.parsers.image_parser.image_parser import ImageParser
+from app.modules.parsers.html_parser.image_sources import img_source
+from app.modules.parsers.markdown.image_references import is_inline_raster_image
 from app.services.parsing.interface import ParseResult
 from bs4 import BeautifulSoup
 
 from app.models.blocks import BlocksContainer
-from app.modules.parsers.html_parser.html_to_blocks import HtmlToBlocksConverter
+from app.modules.parsers.html_parser.html_to_blocks import (
+    ORIGINAL_ALT_ATTR,
+    HtmlToBlocksConverter,
+)
 from app.modules.parsers.html_parser.url_utils import replace_relative_image_urls
 from app.modules.parsers.text_decoding import decode_text
 
@@ -39,9 +44,16 @@ class SelectolaxHtmlParser:
       using ``<base>``, canonical link, or other heuristics in the document.
     """
 
-    def __init__(self, **kwargs: object) -> None:
+    # ``clean_html`` and ``replace_relative_image_urls`` are pure functions of their text
+    # argument, so a caller may run them on a worker thread. A backend without this flag
+    # (Docling) keeps its callers' passes on the event loop, as before.
+    PASSES_MAY_RUN_OFF_LOOP = True
+
+    def __init__(self, *, allow_remote_fetch: bool = True, **kwargs: object) -> None:
         self._converter = HtmlToBlocksConverter()
         self._logger = kwargs.get("logger") or logging.getLogger(__name__)
+        # False for a mail's HTML: fetching its remote images would tell the sender it was read.
+        self._allow_remote_fetch = allow_remote_fetch
 
     # ------------------------------------------------------------------
     # Public API
@@ -70,7 +82,9 @@ class SelectolaxHtmlParser:
         if images:
             
             urls_to_convert = [image["url"] for image in images]
-            base64_urls = await ImageParser.urls_to_base64(urls_to_convert)
+            base64_urls = await ImageParser.urls_to_base64(
+                urls_to_convert, allow_remote_fetch=self._allow_remote_fetch
+            )
 
             for i, image in enumerate(images):
                 if base64_urls[i]:
@@ -159,7 +173,8 @@ class SelectolaxHtmlParser:
 
         Returns:
             A 2-tuple of:
-            - Modified HTML with ``alt`` attributes rewritten to ``Image_N``.
+            - Modified HTML with ``alt`` attributes rewritten to ``Image_N``
+              and the author's alt kept in ``data-ph-alt``.
             - List of dicts describing each image::
 
                 {
@@ -173,21 +188,21 @@ class SelectolaxHtmlParser:
         image_counter = 1
 
         for img_tag in soup.find_all("img"):
-            src = img_tag.get("src", "").strip()
-            if not src:
-                srcset = img_tag.get("srcset", "")
-                if srcset:
-                    first_part = srcset.split(",")[0].split()
-                    if first_part:
-                        src = first_part[0].strip()
+            src = img_source(img_tag)
             if not src:
                 continue
-            if src.startswith("data:"):
+            # A raster data: image already is the image; the converter stores it
+            # as it is. Anything else, an SVG or another data: URI, is reported
+            # for the caller to rasterise or refuse.
+            if is_inline_raster_image(src):
                 continue
 
             original_alt = img_tag.get("alt", "").strip()
             new_alt = f"Image_{image_counter}"
             img_tag["alt"] = new_alt
+            # The key replaces the only description the image has; the
+            # converter reads it back as the image's alt text and caption.
+            img_tag[ORIGINAL_ALT_ATTR] = original_alt
             images.append({
                 "url": src,
                 "alt_text": original_alt,

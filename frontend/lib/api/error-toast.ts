@@ -1,83 +1,108 @@
-import { toast, useToastStore } from '@/lib/store/toast-store';
+import { i18n } from '@/lib/i18n';
+import { isToastActive, toast } from '@/lib/store/toast-store';
 import { ErrorType, getUserFacingErrorMessage, ProcessedError } from './api-error';
+import {
+  asSentence,
+  describeFailure,
+  errorToastIdOf,
+  isUntoldFailure,
+  markApiErrorToast,
+  markErrorToasted,
+} from './error-description';
+
+export { asSentence };
 
 interface ErrorToastConfig {
-  title: string;
-  description: string;
+  /** Key under `errorToast` in the locale files; `<titleKey>Description` is the sentence under it. */
+  titleKey: string;
 }
 
-const activeErrorToasts = new Map<ErrorType, string>();
+const activeErrorToasts = new Map<string, string>();
 
 const BUSY_STATUSES = new Set([429, 503, 504]);
 
 const ERROR_TOAST_MAP: Record<ErrorType, ErrorToastConfig | null> = {
   [ErrorType.AUTHENTICATION_ERROR]: null, // Handled by redirect
   [ErrorType.REQUEST_CANCELLED]: null, // Abort/superseded request — not user-actionable
-  [ErrorType.AUTHORIZATION_ERROR]: {
-    title: 'Access Denied',
-    description: 'You don\'t have permission to perform this action.',
-  },
-  [ErrorType.VALIDATION_ERROR]: {
-    title: 'Invalid Request',
-    description: 'Please check your input and try again.',
-  },
-  [ErrorType.NOT_FOUND]: {
-    title: 'Not Found',
-    description: 'The requested resource was not found.',
-  },
-  [ErrorType.CONFLICT]: {
-    title: 'Action Required',
-    description: 'A conflict occurred. Please check the details and try again.',
-  },
-  [ErrorType.NETWORK_ERROR]: {
-    title: 'Connection Error',
-    description: 'Please check your internet connection and try again.',
-  },
-  [ErrorType.SERVER_ERROR]: {
-    title: 'Server Error',
-    description:
-      'Something went wrong on our end. Please try again in a moment; if it keeps happening, contact your workspace admin.',
-  },
-  [ErrorType.TIMEOUT_ERROR]: {
-    title: 'Request Timed Out',
-    description: 'The server took too long to respond. Please try again.',
-  },
-  [ErrorType.UNKNOWN_ERROR]: {
-    title: 'Something Went Wrong',
-    description:
-      'That didn\'t work. Please try again; if it keeps happening, contact your workspace admin.',
-  },
+  [ErrorType.AUTHORIZATION_ERROR]: { titleKey: 'accessDenied' },
+  [ErrorType.VALIDATION_ERROR]: { titleKey: 'invalidRequest' },
+  [ErrorType.NOT_FOUND]: { titleKey: 'notFound' },
+  [ErrorType.CONFLICT]: { titleKey: 'actionRequired' },
+  [ErrorType.NETWORK_ERROR]: { titleKey: 'connectionError' },
+  [ErrorType.SERVER_ERROR]: { titleKey: 'serverError' },
+  [ErrorType.TIMEOUT_ERROR]: { titleKey: 'timedOut' },
+  [ErrorType.UNKNOWN_ERROR]: { titleKey: 'somethingWentWrong' },
 };
 
 export function showErrorToast(error: ProcessedError): void {
   const config = ERROR_TOAST_MAP[error.type];
   if (!config) return;
 
-  // Deduplicate: skip if a toast for this error type is already showing
-  const existingId = activeErrorToasts.get(error.type);
-  if (existingId) {
-    const stillExists = useToastStore.getState().toasts.some(
-      (t) => t.id === existingId && !t.isExiting
-    );
-    if (stillExists) return;
-    activeErrorToasts.delete(error.type);
-  }
-
-  // The server's words when they were written for a reader; otherwise the
-  // sentence above, which always says what to do next.
-  const base = getUserFacingErrorMessage(error, config.description);
+  // Busy or slow is worth a retry, not a "Server error" scare. A 502 that our
+  // API answered (it carries a reference) means a service it relies on, such as
+  // the mail server, failed; a bare proxy 502 is still a server error.
+  const busy = BUSY_STATUSES.has(error.statusCode ?? 0);
+  const titleKey = busy
+    ? 'serverBusy'
+    : error.statusCode === 502 && error.requestId
+      ? 'connectedServiceProblem'
+      : config.titleKey;
+  // The server's words when they were written for a reader; otherwise our
+  // sentence for this kind of failure, which always says what to do next.
+  const fallbackKey = busy ? 'serverBusyDescription' : `${config.titleKey}Description`;
+  const base = asSentence(getUserFacingErrorMessage(error, i18n.t(`errorToast.${fallbackKey}`)));
   // Quoting the reference is how an admin finds this failure in the logs.
   const description = error.requestId
-    ? `${base} Reference: ${error.requestId}`
+    ? i18n.t('errorToast.withReference', { message: base, requestId: error.requestId })
     : base;
-  // Busy or slow is worth a retry, not a "Server Error" scare.
-  const title = BUSY_STATUSES.has(error.statusCode ?? 0) ? 'Please try again shortly' : config.title;
+  const title = i18n.t(`errorToast.${titleKey}`);
 
+  // Deduplicate on what the reader sees, not just the error type: a repeat of
+  // the same failure is skipped, but a different one (say, the mail server
+  // rejecting its login while a generic server error is open) still shows.
+  // The reference differs on every request, so it is left out of the key.
+  const dedupeKey = `${title}\n${base}`;
+  const existingId = activeErrorToasts.get(dedupeKey);
+  if (existingId) {
+    // On screen or still waiting behind an Undo toast: either way, already said.
+    if (isToastActive(existingId)) {
+      markErrorToasted(error, existingId);
+      markApiErrorToast(existingId);
+      return;
+    }
+    activeErrorToasts.delete(dedupeKey);
+  }
+
+  // Closes on the error default like every other toast, so it never sits on a
+  // control the reader needs next; pointing at it or focusing it pauses the clock.
   const id = toast.error(title, {
     description,
-    duration: null,
     showCloseButton: true,
   });
 
-  activeErrorToasts.set(error.type, id);
+  activeErrorToasts.set(dedupeKey, id);
+  markErrorToasted(error, id);
+  markApiErrorToast(id);
+}
+
+/**
+ * A component's own error toast for a failed call. One toast shows at a time,
+ * so a plain `toast.error(title)` would replace the API client's toast and lose
+ * the server's reason. This keeps it:
+ * - the API client's toast for this error is still up: it takes `title` (what
+ *   failed) and keeps the server's reason and reference under it;
+ * - otherwise (a quiet call, an error from our own code, or the API toast has
+ *   already gone): `title` with the server's reason, else `fallback`, and the reference;
+ * - a cancelled request or a sign-out: nothing.
+ * Returns the id of the toast that shows the failure, if one does.
+ */
+export function toastApiFailure(error: unknown, title: string, fallback?: string): string | undefined {
+  if (isUntoldFailure(error)) return undefined;
+  const shownId = errorToastIdOf(error);
+  if (shownId && isToastActive(shownId)) {
+    toast.update(shownId, { title });
+    return shownId;
+  }
+  const description = describeFailure(error, fallback ?? i18n.t('errorToast.somethingWentWrongDescription'));
+  return toast.error(title, { description, showCloseButton: true });
 }

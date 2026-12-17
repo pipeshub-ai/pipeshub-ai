@@ -8,8 +8,14 @@ import en from '@/lib/i18n/locales/en-US.json';
 /**
  * Disabling a service account stops every token it already holds, and
  * revoking a token cannot be undone. Both are one click away from a live
- * integration breaking, so neither may fire straight off the icon button.
+ * integration breaking, so neither may fire straight off the row menu.
  */
+
+/** Disable lives in the row's "More options" menu on every screen size. */
+async function clickDisable() {
+  fireEvent.click(await screen.findByRole('button', { name: en.common.moreOptions }));
+  fireEvent.click(await screen.findByText(en.workspace.serviceAccounts.disable));
+}
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/workspace/service-accounts',
@@ -51,7 +57,10 @@ vi.mock('react-i18next', () => {
       : cur;
   };
   const value = { i18n: { language: 'en-US' }, t };
-  return { useTranslation: () => value };
+  return {
+    initReactI18next: { type: '3rdParty', init: () => undefined },
+    useTranslation: () => value,
+  };
 });
 
 const listAccounts = vi.fn();
@@ -78,6 +87,18 @@ vi.mock('../api', () => ({
 
 import ServiceAccountsPage from '../page';
 import { ServiceAccountTokensPanel } from '../components/service-account-tokens-panel';
+
+// jsdom has no matchMedia; useIsMobile needs it to resolve the touch-target size.
+Object.defineProperty(window, 'matchMedia', {
+  configurable: true,
+  writable: true,
+  value: (query: string) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }),
+});
 
 const ACCOUNT = {
   id: '507f1f77bcf86cd799439012',
@@ -129,10 +150,7 @@ describe('disabling a service account', () => {
       </Theme>
     );
 
-    const disableButton = await screen.findByLabelText(
-      en.workspace.serviceAccounts.disable
-    );
-    fireEvent.click(disableButton);
+    await clickDisable();
 
     // The dialog is up and nothing has been sent.
     expect(
@@ -148,7 +166,7 @@ describe('disabling a service account', () => {
       </Theme>
     );
 
-    fireEvent.click(await screen.findByLabelText(en.workspace.serviceAccounts.disable));
+    await clickDisable();
     fireEvent.click(
       await screen.findByRole('button', {
         name: en.workspace.serviceAccounts.disableConfirm,
@@ -157,6 +175,38 @@ describe('disabling a service account', () => {
 
     await waitFor(() => expect(updateAccount).toHaveBeenCalledTimes(1));
     expect(updateAccount.mock.calls[0][1]).toEqual({ isDisabled: true });
+  });
+});
+
+describe('deleting a service account whose shared chats nobody can take over', () => {
+  it('says in plain words why, and what to do, instead of the server sentence', async () => {
+    const { useToastStore } = await import('@/lib/store/toast-store');
+    const addToast = useToastStore((s: { addToast: unknown }) => s.addToast) as ReturnType<typeof vi.fn>;
+    const refused = Object.assign(new Error('The account owns conversations shared with others'), {
+      originalError: {
+        response: { status: 400, data: { error: { code: 'BAD_REQUEST', reasonCode: 'owner_handover_no_admin' } } },
+      },
+    });
+    removeAccount.mockRejectedValue(refused);
+    render(
+      <Theme>
+        <ServiceAccountsPage />
+      </Theme>
+    );
+
+    // Delete lives in the row's actions menu (main's EntityRowActionMenu), then the dialog confirms it.
+    fireEvent.click(await screen.findByRole('button', { name: en.common.moreOptions }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: en.workspace.serviceAccounts.delete }));
+    fireEvent.click(await screen.findByRole('button', { name: en.workspace.serviceAccounts.delete }));
+
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variant: 'error',
+          description: en.workspace.serviceAccounts.deleteNoAdminForHandover,
+        })
+      )
+    );
   });
 });
 

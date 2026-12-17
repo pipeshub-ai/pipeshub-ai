@@ -7,19 +7,27 @@ Shared router imports these via ``edition_config`` (comment-flip).
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from fastapi import HTTPException, Request
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.base.token_service.oauth_service import read_oauth_app_list
+from app.config.redaction import (
+    OAUTH_CLIENT_SECRET_FIELDS,
+    REDACTED_PLACEHOLDER,
+    hide_secrets_by_default,
+)
 from app.api.middlewares.auth import is_request_admin
+from app.utils.user_lookup import await_or_503, get_document_or_503, get_user_or_503
 from app.utils.user_messages import not_found
 
-logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
-_CONNECTOR_SECRET_FIELDS = frozenset({"clientSecret", "client_secret", "clientsecret"})
+logger = logging.getLogger(__name__)
 
 
 def resolve_config_service(container: Any, org_id: Optional[str]) -> Any:
@@ -32,18 +40,6 @@ def build_graph_data_store(logger_: logging.Logger, graph_provider: Any, org_id:
     """OSS GraphDataStore has no org_id constructor arg."""
     del org_id
     return GraphDataStore(logger_, graph_provider)
-
-
-async def lookup_user_for_records(graph_provider: Any, user_id: str, org_id: Optional[str]) -> Any:
-    """OSS: lookup by external userId only. A failed lookup raises, not "user not found"."""
-    del org_id
-    return await graph_provider.get_user_by_user_id(user_id=user_id, raise_on_error=True)
-
-
-def records_user_id_arg(user: dict[str, Any], external_user_id: str) -> str:
-    """OSS get_records expects the graph ``_key``."""
-    del external_user_id
-    return user["_key"]
 
 
 async def authorize_connector_stats(
@@ -61,22 +57,22 @@ async def authorize_connector_stats(
     user_id = request.state.user.get("userId")
     is_admin = is_request_admin(request)
 
-    app_doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value)
+    app_doc = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
     # Another org's connector answers like a missing one, so its id is not confirmed.
-    if not app_doc or not await connector_registry.belongs_to_org(app_doc, org_id):
+    if not app_doc or not org_id or not await connector_registry.belongs_to_org(app_doc, org_id):
         raise HTTPException(
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail=not_found("This connector"),
         )
 
     if app_doc.get("type") == Connectors.KNOWLEDGE_BASE.value:
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await get_user_or_503(graph_provider, user_id)
         if not user:
             raise HTTPException(
                 status_code=404,
                 detail=f"User not found for user_id: {user_id}",
             )
-        user_role = await graph_provider.get_user_kb_permission(connector_id, user.get("_key"))
+        user_role = await graph_provider.get_user_kb_permission(connector_id, user.get("_key"), org_id=org_id)
         # No role at all means the caller cannot see the collection; the KB reads answer 404 there too.
         if not user_role:
             raise HTTPException(
@@ -104,8 +100,8 @@ async def authorize_connector_stats(
 
 
 def strip_redacted_fields(data: dict[str, Any]) -> dict[str, Any]:
-    """OSS: no redaction — return a shallow copy."""
-    return dict(data)
+    """Drop secrets sent back as the mask, so merging the save keeps what is stored."""
+    return {k: v for k, v in data.items() if v != REDACTED_PLACEHOLDER}
 
 
 def mask_oauth_config_for_response(
@@ -113,15 +109,19 @@ def mask_oauth_config_for_response(
     caller_org_id: str,
     *,
     is_admin: bool,
+    reveal: bool = False,
 ) -> dict[str, Any]:
-    """OSS: admins get raw config; callers build essential fields themselves for non-admin."""
+    """OSS: admins get the config, its secrets masked under HIDE_SECRET_CONFIG unless revealed."""
     del caller_org_id
-    if is_admin:
-        return {
-            "config": dict(oauth_config.get("config") or {}),
-            "inherited": False,
+    if not is_admin:
+        return {"config": {}, "inherited": False}
+    raw_cfg = dict(oauth_config.get("config") or {})
+    if hide_secrets_by_default() and not reveal:
+        raw_cfg = {
+            k: (REDACTED_PLACEHOLDER if k in OAUTH_CLIENT_SECRET_FIELDS and v else v)
+            for k, v in raw_cfg.items()
         }
-    return {"config": {}, "inherited": False}
+    return {"config": raw_cfg, "inherited": False}
 
 
 async def resolve_oauth_configs(
@@ -134,10 +134,7 @@ async def resolve_oauth_configs(
 ) -> list[dict[str, Any]]:
     """OSS: read configs from etcd via config_service (own org filtered by callers)."""
     del container, org_id, scope
-    configs = await config_service.get_config(config_path, default=[])
-    if not isinstance(configs, list):
-        return []
-    return configs
+    return await await_or_503(read_oauth_app_list(config_service, config_path))
 
 
 async def resolve_oauth_config(
@@ -165,6 +162,17 @@ async def forbid_inherited_oauth_mutation(
     del container, config_path, org_id, config_id
 
 
+async def prepare_oauth_app_delete(
+    container: object,
+    request: Request,
+    org_id: str,
+    config_id: str,
+) -> Optional[Callable[[], Awaitable[None]]]:
+    """OSS: an app is deleted whether or not connectors use it; nothing to run afterwards."""
+    del container, request, org_id, config_id
+    return None
+
+
 def default_connector_scope(
     connector_type: str,
     connector_registry: Any,
@@ -188,9 +196,7 @@ async def resolve_shared_oauth_config_for_flow(
 ) -> Optional[dict[str, Any]]:
     """OSS: local etcd lookup only (own org)."""
     del container, logger_
-    oauth_configs = await config_service.get_config(oauth_config_path, default=[])
-    if not isinstance(oauth_configs, list):
-        oauth_configs = []
+    oauth_configs = await await_or_503(read_oauth_app_list(config_service, oauth_config_path))
     for oauth_cfg in oauth_configs:
         if oauth_cfg.get("_id") == oauth_config_id and oauth_cfg.get("orgId") == org_id:
             return oauth_cfg

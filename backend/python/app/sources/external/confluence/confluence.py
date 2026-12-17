@@ -63,6 +63,19 @@ def _validate_authorship_value(field: str, value: str) -> str:
     )
 
 
+def _matched_by_something_else(user: dict[str, Any], email: str) -> bool:
+    """Whether a Jira user search for ``email`` could have found this user by name, or found someone else.
+
+    The search also matches display names, which users set themselves, by word prefix.
+    """
+    query = email.lower()
+    shown = (user.get("emailAddress") or "").lower()
+    if shown and shown != query:
+        return True
+    # Substring, not word prefix: "(alice@acme.com)" as a display name must not pass.
+    return query in str(user.get("displayName") or "").lower()
+
+
 class ConfluenceDataSource:
     def __init__(self, client: ConfluenceClient) -> None:
         """Default init for the connector-specific data source."""
@@ -308,6 +321,38 @@ class ConfluenceDataSource:
             path = path + '/rest/api'
             
         return f"{parsed.scheme}://{parsed.netloc}{path}"
+
+    async def upload_content_attachment(
+        self,
+        content_id: str,
+        filename: str,
+        content: bytes,
+        mime_type: str,
+        comment: str | None = None,
+    ) -> HTTPResponse:
+        """Add one new attachment to a page: POST /rest/api/content/{id}/child/attachment (v1).
+
+        The v2 API has no upload endpoint, so Cloud and Data Center both go through v1. POST (not
+        PUT) so an existing attachment with the same name is never given a new version: Confluence
+        answers 400 instead, and the caller picks another name. Without
+        ``X-Atlassian-Token: nocheck`` the request is rejected as an XSRF attempt.
+        """
+        if self._client is None:
+            raise ValueError('HTTP client is not initialized')
+        url = f"{self._v1_rest_api_base()}/content/{quote(str(content_id), safe='')}/child/attachment"
+        form: dict[str, Any] = {"minorEdit": "true"}
+        if comment:
+            form["comment"] = comment
+        req = HTTPRequest(
+            method='POST',
+            url=url,
+            headers={'X-Atlassian-Token': 'nocheck', 'Accept': 'application/json'},
+            body=form,
+            files=[('file', (filename, content, mime_type))],
+        )
+        return await self._client.execute(
+            req, timeout=httpx.Timeout(connect=30.0, read=120.0, write=120.0, pool=30.0),
+        )
 
     async def get_spaces_v1(
         self,
@@ -796,6 +841,30 @@ class ConfluenceDataSource:
             headers=_as_str_dict(_headers),
             path={},
             query=_as_str_dict(_query),
+            body=None,
+        )
+        return await self._client.execute(req)
+
+    async def get_active_users_v1(
+        self,
+        start: int = 0,
+        limit: int = 200,
+        headers: dict[str, Any] | None = None,
+    ) -> HTTPResponse:
+        """``GET /rest/api/admin/users/list/active`` — the users who count into license usage (Data Center 9.3+).
+
+        Same page shape as ``get_user_list_v1``, without deactivated, unlicensed, externally deleted, shadowed
+        and anonymous users.
+        """
+        if self._client is None:
+            raise ValueError("HTTP client is not initialized")
+
+        req = HTTPRequest(
+            method="GET",
+            url=f"{self._v1_rest_api_base()}/admin/users/list/active",
+            headers=_as_str_dict(dict(headers or {})),
+            path={},
+            query=_as_str_dict({"start": start, "limit": limit}),
             body=None,
         )
         return await self._client.execute(req)
@@ -3230,17 +3299,62 @@ class ConfluenceDataSource:
         resp = await self._client.execute(req)
         return resp
 
+    async def get_comments_v1(
+        self,
+        space_key: str,
+        modified_after: Optional[str] = None,
+        start: Optional[int] = None,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        time_offset_hours: int = 0,
+        headers: Optional[dict[str, Any]] = None,
+        content_type: str = "comment",
+    ) -> HTTPResponse:
+        """Comments (or attachments) of a space changed after a time, with the page or blog post each is on.
+
+        v1 ``GET .../rest/api/content/search`` with CQL ``type=comment`` (or ``content_type``);
+        ``container`` is expanded so each result names its page.
+        """
+        if self._client is None:
+            raise ValueError("HTTP client is not initialized")
+        if content_type not in ("comment", "attachment"):
+            raise ValueError(f"Unsupported content type: {content_type}")
+        cql_parts = [f"type={content_type}", f'space="{_escape_cql_literal(space_key)}"']
+        if modified_after:
+            formatted_date = _format_cql_date_with_offset(modified_after, time_offset_hours)
+            cql_parts.append(f'lastModified > "{formatted_date}"')
+        _query: dict[str, Any] = {"cql": " AND ".join(cql_parts), "expand": "container,version"}
+        if limit is not None:
+            _query["limit"] = limit
+        if cursor is not None:
+            _query["cursor"] = cursor
+        elif start is not None:
+            _query["start"] = start
+        req = HTTPRequest(
+            method="GET",
+            url=self._v1_rest_api_base() + "/content/search",
+            headers=_as_str_dict(dict(headers or {})),
+            path={},
+            query=_as_str_dict(_query),
+            body=None,
+        )
+        return await self._client.execute(req)
+
     async def get_page_permissions_v1(
         self,
         page_id: str,
         expand: Optional[str] = None,
-        headers: Optional[Dict[str, Any]] = None
+        headers: Optional[dict[str, Any]] = None,
+        start: Optional[int] = None,
+        limit: Optional[int] = None,
     ) -> HTTPResponse:
         """Fetch page permissions using v1 content API.
 
         Args:
             page_id: The page ID
             expand: Properties to expand (default includes user/group details)
+            start: Offset into each operation's user and group lists
+            limit: Most users and most groups per operation in one response (Cloud default 100)
 
         Returns:
             HTTPResponse containing restrictions data
@@ -3253,6 +3367,10 @@ class ConfluenceDataSource:
             _query: Dict[str, Any] = {"expand": expand}
         else:
             _query: Dict[str, Any] = {}
+        if start is not None:
+            _query["start"] = start
+        if limit is not None:
+            _query["limit"] = limit
         _path: Dict[str, Any] = {"id": page_id}
 
         url = self._v1_rest_api_base() + _safe_format_url("/content/{id}/restriction", _path)
@@ -8687,18 +8805,9 @@ class ConfluenceDataSource:
         resp = await self._client.execute(req)
         return resp
 
-    async def find_user_account_id_by_email(self, email: str) -> Optional[str]:
-        """
-        Resolve an Atlassian accountId from email via Jira user search.
-
-        Used when Confluence user search omits emails that users keep private.
-        Supports all Atlassian Cloud auth types (OAuth, API_TOKEN, BEARER_TOKEN).
-        Not supported for Data Center/Server deployments.
-        """
-        normalized_email = (email or "").strip()
-        if not normalized_email or "@" not in normalized_email:
-            return None
-        
+    def _jira_user_search_url(self) -> Optional[str]:
+        """The site's Jira Cloud user search URL; None on Data Center/Server or an unrecognized host,
+        where Jira is a separate instance with its own auth."""
         # Determine Jira API URL based on base_url pattern
         url: Optional[str] = None
         
@@ -8721,30 +8830,45 @@ class ConfluenceDataSource:
                 parsed = urlparse(self.base_url)
                 # Security: verify domain ends with .atlassian.net (not just contains it)
                 # This prevents URL injection attacks like "evil.com/phishing?.atlassian.net"
-                if parsed.netloc.endswith('.atlassian.net') or parsed.netloc == 'atlassian.net':
+                # hostname, not netloc: netloc carries the port and any userinfo
+                host = (parsed.hostname or '').lower()
+                if host.endswith('.atlassian.net') or host == 'atlassian.net':
                     # Construct Jira URL using verified domain
                     jira_base = f"{parsed.scheme}://{parsed.netloc}"
                     url = f"{jira_base}/rest/api/3/user/search"
             except Exception:
                 pass
-        
+        return url
+
+    async def search_jira_users(self, query: str, max_results: int = 50) -> Optional[HTTPResponse]:
+        """GET /rest/api/3/user/search on the site's Jira Cloud, which matches the query against accountId,
+        displayName and email. None when the site has no Jira Cloud user search."""
+        url = self._jira_user_search_url()
         if not url:
-            # Data Center/Server or unrecognized pattern - Jira fallback not supported
-            # In DC deployments, Jira is typically a separate instance with separate auth,
-            # so this Cloud-specific fallback cannot be used. Return None to skip silently.
             return None
-        
-        # Make the Jira API request
-        # maxResults=50 gives room for multi-match scenarios (query matches displayName, email, accountId)
         req = HTTPRequest(
             method='GET',
             url=url,
             headers=_as_str_dict({}),
             path={},
-            query=_as_str_dict({'query': normalized_email, 'maxResults': '50'}),
+            query=_as_str_dict({'query': query, 'maxResults': str(max_results)}),
             body=None,
         )
-        response = await self._client.execute(req)
+        return await self._client.execute(req)
+
+    async def find_user_account_id_by_email(self, email: str) -> Optional[str]:
+        """
+        Resolve an Atlassian accountId from email via Jira user search.
+
+        Used when Confluence user search omits emails that users keep private.
+        Supports all Atlassian Cloud auth types (OAuth, API_TOKEN, BEARER_TOKEN).
+        Not supported for Data Center/Server deployments.
+        """
+        normalized_email = (email or "").strip()
+        if not normalized_email or "@" not in normalized_email:
+            return None
+        
+        response = await self.search_jira_users(normalized_email)
         if not response:
             return None
         
@@ -8771,7 +8895,7 @@ class ConfluenceDataSource:
         
         if len(exact_matches) == 1:
             user = exact_matches[0]
-        elif len(results) == 1:
+        elif len(results) == 1 and not _matched_by_something_else(results[0], normalized_email):
             user = results[0]
         else:
             # Multiple results with no exact email match — ambiguous, skip
@@ -8784,7 +8908,10 @@ class ConfluenceDataSource:
         # Only accept "atlassian" accounts or empty string (for compatibility)
         if not account_id or account_type not in ("atlassian", ""):
             return None
-        
+        # A deactivated account must not be linked back to the connector.
+        if not user.get("active", True):
+            return None
+
         return account_id
 
     async def get_group_members(

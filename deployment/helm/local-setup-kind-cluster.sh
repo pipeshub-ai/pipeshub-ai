@@ -10,19 +10,23 @@ RELEASE_NAME="${RELEASE_NAME:-pipeshub-ai}"
 NAMESPACE="${NAMESPACE:-pipeshub-local}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CHART_DIR="${SCRIPT_DIR}/pipeshub-ai"
+# shellcheck source=scripts/wait-for-release.sh
+source "${SCRIPT_DIR}/scripts/wait-for-release.sh"
 
 # Customization knobs (all overridable from the environment):
-#   APP_IMAGE      Full image ref to deploy. Defaults to pipeshubai/pipeshub-ai:latest.
-#                  Use pipeshubai/pipeshub-ai:slim for the ~1.3 GB smaller image
-#                  (models download on first use).
+#   APP_IMAGE      Full image ref to deploy. Defaults to pipeshubai/pipeshub-ai:slim, the
+#                  ~1.3 GB smaller image (models download on first use). Use
+#                  pipeshubai/pipeshub-ai:latest for the image with the model built in.
 #   VALUES_FILE    Helm values file to layer on top of the chart defaults.
 #                  Defaults to the bundled values-local.yaml preset. Set to an
 #                  empty string to skip and supply all overrides via --set.
 #   EXTRA_HELM_ARGS  Extra args appended to every `helm upgrade --install` call,
 #                  e.g. EXTRA_HELM_ARGS="-f my-overrides.yaml --set image.tag=slim".
+#                  Re-running against a release that already runs Kafka is refused (the preset now uses Redis, and
+#                  queued Kafka events would be lost): keep Kafka with EXTRA_HELM_ARGS="--set messageBroker.type=kafka".
 #   FORCE_FRESH      Set to 1 to delete the namespace (and PVCs) before install.
 #                  Use when you need a clean slate; omit on re-runs to keep data.
-APP_IMAGE="${APP_IMAGE:-pipeshubai/pipeshub-ai:latest}"
+APP_IMAGE="${APP_IMAGE:-pipeshubai/pipeshub-ai:slim}"
 FORCE_FRESH="${FORCE_FRESH:-0}"
 VALUES_FILE="${VALUES_FILE:-${CHART_DIR}/values-local.yaml}"
 EXTRA_HELM_ARGS="${EXTRA_HELM_ARGS:-}"
@@ -48,7 +52,9 @@ if ! command -v kind >/dev/null 2>&1; then
       exit 1
     fi
   else
-    curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+    curl -fsSLo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+    echo "513a7213d6d3332dd9ef27c24dab35e5ef10a04fa27274fe1c14d8a246493ded  ./kind" | sha256sum -c - \
+      || { rm -f ./kind; echo "Error: kind failed its pinned checksum; nothing was installed."; exit 1; }
     chmod +x ./kind
     sudo mv ./kind /usr/local/bin/kind
   fi
@@ -65,7 +71,9 @@ if ! command -v kubectl >/dev/null 2>&1; then
       exit 1
     fi
   else
-    curl -Lo kubectl https://dl.k8s.io/release/v1.28.0/bin/linux/amd64/kubectl
+    curl -fsSLo kubectl https://dl.k8s.io/release/v1.28.0/bin/linux/amd64/kubectl
+    echo "4717660fd1466ec72d59000bb1d9f5cdc91fac31d491043ca62b34398e0799ce  kubectl" | sha256sum -c - \
+      || { rm -f kubectl; echo "Error: kubectl failed its pinned checksum; nothing was installed."; exit 1; }
     chmod +x kubectl
     sudo mv kubectl /usr/local/bin/
   fi
@@ -112,25 +120,6 @@ kubectl config use-context "${KUBECTL_CONTEXT}" >/dev/null
 echo "Waiting for nodes..."
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
 kubectl get nodes
-echo ""
-
-echo "Ensuring Metrics Server is installed..."
-if ! kubectl get deployment metrics-server -n kube-system >/dev/null 2>&1; then
-  kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
-fi
-
-if ! kubectl get deployment metrics-server -n kube-system -o jsonpath='{.spec.template.spec.containers[0].args}' | grep -q -- "--kubelet-insecure-tls"; then
-  kubectl patch deployment metrics-server -n kube-system --type='json' -p='[
-    {
-      "op": "add",
-      "path": "/spec/template/spec/containers/0/args/-",
-      "value": "--kubelet-insecure-tls"
-    }
-  ]'
-fi
-
-kubectl wait --for=condition=available --timeout=180s deployment/metrics-server -n kube-system
-echo "Metrics Server ready."
 echo ""
 
 generate_hex() {
@@ -222,6 +211,7 @@ if [[ "${FORCE_FRESH}" != "1" ]] && kubectl get secret "${APP_SECRET_NAME}" -n "
   MONGO_ROOT_PASSWORD="$(read_k8s_secret "${APP_SECRET_NAME}" mongodb-password)"
   REDIS_PASSWORD="$(read_k8s_secret "${APP_SECRET_NAME}" redis-password)"
   NEO4J_PASSWORD="$(read_k8s_secret "${APP_SECRET_NAME}" neo4j-password)"
+  QDRANT_API_KEY="$(read_k8s_secret "${APP_SECRET_NAME}" qdrant-api-key)"
   # Recover the MongoDB app-user password from the Bitnami sub-chart secret.
   # With a single user (the only configuration we install) the comma-separated
   # `mongodb-passwords` blob is exactly that one password. Avoids depending on
@@ -249,7 +239,15 @@ if [[ "${REUSE_SECRETS}" != "1" ]]; then
   NEO4J_PASSWORD="$(generate_hex 24)"
 fi
 
-for _required in SECRET_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD REDIS_PASSWORD NEO4J_PASSWORD; do
+# Releases created before the chart required a key hold the shared default,
+# which the chart now refuses. Qdrant data is not bound to the key, so rotate.
+case "${QDRANT_API_KEY:-}" in
+  ""|api_key|qdrant|your_qdrant_api_key|your_qdrant_secret_api_key)
+    QDRANT_API_KEY="$(generate_hex 64)"
+    ;;
+esac
+
+for _required in SECRET_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD REDIS_PASSWORD NEO4J_PASSWORD QDRANT_API_KEY; do
   if [[ -z "${!_required}" ]]; then
     echo "Error: failed to resolve ${_required}; run with FORCE_FRESH=1 for a clean install."
     exit 1
@@ -286,6 +284,7 @@ HELM_BASE_ARGS+=(
   --set "mongodb.auth.databases[0]=pipeshub"
   --set redis.auth.password="${REDIS_PASSWORD}"
   --set neo4j.auth.password="${NEO4J_PASSWORD}"
+  --set qdrant.apiKey="${QDRANT_API_KEY}"
 )
 
 # Allow callers to inject extra --set / -f overrides without editing the script.
@@ -302,12 +301,7 @@ helm upgrade --install "${RELEASE_NAME}" "${CHART_DIR}" \
   --set replicaCount=0
 
 echo "Waiting for infrastructure services to become ready..."
-kubectl rollout status deployment/"${RELEASE_NAME}"-mongodb -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-redis-master -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-kafka -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-zookeeper -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-neo4j -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-qdrant -n "${NAMESPACE}" --timeout=15m
+wait_for_release_infra "${RELEASE_NAME}" "${NAMESPACE}" 15m
 
 echo "Infrastructure is ready. Deploying app (replicas = 1)..."
 kubectl delete pod -n "${NAMESPACE}" -l "app.kubernetes.io/instance=${RELEASE_NAME},app.kubernetes.io/component=main" --ignore-not-found >/dev/null 2>&1 || true

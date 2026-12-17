@@ -1,6 +1,13 @@
 name: record_group
 description: RecordGroup from graph (matches RecordGroup.model_dump mode=json).
 fields:
+  access_rule:
+    required: false
+    type: string
+    enum:
+      - OPEN
+      - STRICT
+      - RESTRICTED
   connector_id:
     required: true
     type: string
@@ -20,6 +27,10 @@ fields:
     required: true
     type: string
   hide_children:
+    required: false
+    type: boolean
+  # A group that carries access only (a Jira security level): never a Knowledge Hub row. Stored as accessOnly.
+  access_only:
     required: false
     type: boolean
   id:

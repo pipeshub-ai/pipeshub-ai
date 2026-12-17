@@ -13,8 +13,10 @@ from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, Pr
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import FilterCollection, FilterOperator, SyncFilterKey
 from app.connectors.sources.atlassian.confluence_datacenter.connector import (
-    PSEUDO_USER_GROUP_PREFIX,
     ConfluenceDataCenterConnector,
+)
+from app.ee.permission_sync.confluence_datacenter import (  # noqa: E402
+    PSEUDO_USER_GROUP_PREFIX,
 )
 from app.models.entities import (
     AppUser,
@@ -38,6 +40,7 @@ def _make_mock_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_record_content_update = AsyncMock()
     dep.on_updated_record_permissions = AsyncMock()
@@ -129,11 +132,11 @@ class TestMapConfluencePermission:
 
     def test_create_comment(self):
         c = _c()
-        assert c._map_confluence_permission("create", "comment") == PermissionType.COMMENT
+        assert c._map_confluence_permission("create", "comment") == PermissionType.READ
 
     def test_delete_comment(self):
         c = _c()
-        assert c._map_confluence_permission("delete", "comment") == PermissionType.COMMENT
+        assert c._map_confluence_permission("delete", "comment") == PermissionType.READ
 
     def test_create_page(self):
         c = _c()
@@ -569,10 +572,11 @@ class TestGetAppUsersByEmails:
         assert await c._get_app_users_by_emails([]) == []
 
     @pytest.mark.asyncio
-    async def test_error(self):
+    async def test_error_propagates(self):
         c = _c()
         c.data_entities_processor.get_all_app_users = AsyncMock(side_effect=Exception("fail"))
-        assert await c._get_app_users_by_emails(["a@t.com"]) == []
+        with pytest.raises(Exception, match="fail"):
+            await c._get_app_users_by_emails(["a@t.com"])
 
 
 class TestGetSignedUrl:

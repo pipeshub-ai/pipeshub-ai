@@ -14,6 +14,7 @@ class Neo4jLabel(Enum):
     """Neo4j node labels mapped from ArangoDB collections"""
     # Records and Record relations
     RECORDS = "Record"
+    STAGE_STATES = "StageState"
     RECORD_GROUPS = "RecordGroup"
     SYNC_POINTS = "SyncPoint"
 
@@ -28,17 +29,17 @@ class Neo4jLabel(Enum):
     PROJECTS = "Project"
     MEETINGS = "Meeting"
     SQL_TABLES = "SqlTable"
+    SQL_COLUMNS = "SqlColumn"
     SQL_VIEWS = "SqlView"
 
     # Users and groups
     USERS = "User"
+    SOURCE_ACCOUNTS = "SourceAccount"
     GROUPS = "Group"
     PEOPLE = "Person"
     ROLES = "Role"
     ORGS = "Organization"
     ANYONE = "Anyone"
-    ANYONE_WITH_LINK = "AnyoneWithLink"
-    ANYONE_SAME_ORG = "AnyoneSameOrg"
 
     # Apps and relations
     APPS = "App"
@@ -61,6 +62,9 @@ class Neo4jLabel(Enum):
     SUBCATEGORIES3 = "Subcategories3"
     LANGUAGES = "Languages"
     TOPICS = "Topics"
+    NAMED_ENTITIES = "NamedEntity"
+    VALUE_MENTIONS = "ValueMention"
+    NAMED_ENTITY_PERSIST_RETRIES = "NamedEntityPersistRetry"
 
     # Teams
     TEAMS = "Teams"
@@ -68,6 +72,7 @@ class Neo4jLabel(Enum):
     # Agent Builder collections
     AGENT_TEMPLATES = "AgentTemplate"
     AGENT_INSTANCES = "AgentInstance"
+    AGENT_VERSIONS = "AgentVersion"
     AGENT_KNOWLEDGE = "AgentKnowledge"
     AGENT_TOOLSETS = "AgentToolset"
     AGENT_TOOLS = "AgentTool"
@@ -77,6 +82,8 @@ class Neo4jLabel(Enum):
     AGENT_SKILLS = "AgentSkills"
     AGENT_SKILL_VERSIONS = "AgentSkillVersions"
     AGENT_SKILL_CANDIDATES = "AgentSkillCandidates"
+
+    KNOWLEDGE_PUBLICATIONS = "KnowledgePublication"
 
     # Sales
     DEALS = "Deals"
@@ -88,7 +95,10 @@ class Neo4jLabel(Enum):
 
 class Neo4jRelationshipType(Enum):
     """Neo4j relationship types mapped from ArangoDB edge collections"""
-    RECORD_RELATIONS = "RECORD_RELATION"
+    NODE_RELATIONS = "NODE_RELATION"
+    # Links between records (BLOCKS, FOREIGN_KEY, SIBLING, ...): the logical
+    # nodeRelations collection keeps only hierarchy on NODE_RELATION.
+    RECORD_LINK = "RECORD_LINK"
     BELONGS_TO = "BELONGS_TO"
     IS_OF_TYPE = "IS_OF_TYPE"
     PERMISSION = "PERMISSION"
@@ -102,6 +112,7 @@ class Neo4jRelationshipType(Enum):
     BELONGS_TO_CATEGORY = "BELONGS_TO_CATEGORY"
     BELONGS_TO_LANGUAGE = "BELONGS_TO_LANGUAGE"
     BELONGS_TO_TOPIC = "BELONGS_TO_TOPIC"
+    MENTIONS_ENTITY = "MENTIONS_ENTITY"
 
     # Agent Builder relationships
     AGENT_HAS_KNOWLEDGE = "AGENT_HAS_KNOWLEDGE"
@@ -113,6 +124,8 @@ class Neo4jRelationshipType(Enum):
 
     # Agent Skills relationships
     AGENT_SKILL_RELATION = "AGENT_SKILL_RELATION"
+
+    PUBLISHED_VIA = "PUBLISHED_VIA"
 
     # Sales relationships
     SOLD_IN = "SOLD_IN"
@@ -127,6 +140,7 @@ class Neo4jRelationshipType(Enum):
 # Mapping from ArangoDB CollectionNames to Neo4j Labels
 COLLECTION_TO_LABEL: dict[str, str] = {
     CollectionNames.RECORDS.value: Neo4jLabel.RECORDS.value,
+    CollectionNames.STAGE_STATES.value: Neo4jLabel.STAGE_STATES.value,
     CollectionNames.RECORD_GROUPS.value: Neo4jLabel.RECORD_GROUPS.value,
     CollectionNames.SYNC_POINTS.value: Neo4jLabel.SYNC_POINTS.value,
     CollectionNames.FILES.value: Neo4jLabel.FILES.value,
@@ -139,8 +153,10 @@ COLLECTION_TO_LABEL: dict[str, str] = {
     CollectionNames.LINKS.value: Neo4jLabel.LINKS.value,
     CollectionNames.PROJECTS.value: Neo4jLabel.PROJECTS.value,
     CollectionNames.SQL_TABLES.value: Neo4jLabel.SQL_TABLES.value,
+    CollectionNames.SQL_COLUMNS.value: Neo4jLabel.SQL_COLUMNS.value,
     CollectionNames.SQL_VIEWS.value: Neo4jLabel.SQL_VIEWS.value,
     CollectionNames.USERS.value: Neo4jLabel.USERS.value,
+    CollectionNames.SOURCE_ACCOUNTS.value: Neo4jLabel.SOURCE_ACCOUNTS.value,
     CollectionNames.GROUPS.value: Neo4jLabel.GROUPS.value,
     CollectionNames.PEOPLE.value: Neo4jLabel.PEOPLE.value,
     CollectionNames.ROLES.value: Neo4jLabel.ROLES.value,
@@ -165,11 +181,15 @@ COLLECTION_TO_LABEL: dict[str, str] = {
     CollectionNames.SUBCATEGORIES3.value: Neo4jLabel.SUBCATEGORIES3.value,
     CollectionNames.LANGUAGES.value: Neo4jLabel.LANGUAGES.value,
     CollectionNames.TOPICS.value: Neo4jLabel.TOPICS.value,
+    CollectionNames.NAMED_ENTITIES.value: Neo4jLabel.NAMED_ENTITIES.value,
+    CollectionNames.VALUE_MENTIONS.value: Neo4jLabel.VALUE_MENTIONS.value,
+    CollectionNames.NAMED_ENTITY_PERSIST_RETRIES.value: Neo4jLabel.NAMED_ENTITY_PERSIST_RETRIES.value,
     # Teams
     CollectionNames.TEAMS.value: Neo4jLabel.TEAMS.value,
     # Agent Builder collections
     CollectionNames.AGENT_TEMPLATES.value: Neo4jLabel.AGENT_TEMPLATES.value,
     CollectionNames.AGENT_INSTANCES.value: Neo4jLabel.AGENT_INSTANCES.value,
+    CollectionNames.AGENT_VERSIONS.value: Neo4jLabel.AGENT_VERSIONS.value,
     CollectionNames.AGENT_KNOWLEDGE.value: Neo4jLabel.AGENT_KNOWLEDGE.value,
     CollectionNames.AGENT_TOOLSETS.value: Neo4jLabel.AGENT_TOOLSETS.value,
     CollectionNames.AGENT_TOOLS.value: Neo4jLabel.AGENT_TOOLS.value,
@@ -178,11 +198,12 @@ COLLECTION_TO_LABEL: dict[str, str] = {
     CollectionNames.AGENT_SKILLS.value: Neo4jLabel.AGENT_SKILLS.value,
     CollectionNames.AGENT_SKILL_VERSIONS.value: Neo4jLabel.AGENT_SKILL_VERSIONS.value,
     CollectionNames.AGENT_SKILL_CANDIDATES.value: Neo4jLabel.AGENT_SKILL_CANDIDATES.value,
+    CollectionNames.KNOWLEDGE_PUBLICATIONS.value: Neo4jLabel.KNOWLEDGE_PUBLICATIONS.value,
 }
 
 # Mapping from ArangoDB edge collections to Neo4j relationship types
 EDGE_COLLECTION_TO_RELATIONSHIP: dict[str, str] = {
-    CollectionNames.RECORD_RELATIONS.value: Neo4jRelationshipType.RECORD_RELATIONS.value,
+    CollectionNames.NODE_RELATIONS.value: Neo4jRelationshipType.NODE_RELATIONS.value,
     CollectionNames.BELONGS_TO.value: Neo4jRelationshipType.BELONGS_TO.value,
     CollectionNames.IS_OF_TYPE.value: Neo4jRelationshipType.IS_OF_TYPE.value,
     CollectionNames.PERMISSION.value: Neo4jRelationshipType.PERMISSION.value,
@@ -196,6 +217,7 @@ EDGE_COLLECTION_TO_RELATIONSHIP: dict[str, str] = {
     CollectionNames.BELONGS_TO_CATEGORY.value: Neo4jRelationshipType.BELONGS_TO_CATEGORY.value,
     CollectionNames.BELONGS_TO_LANGUAGE.value: Neo4jRelationshipType.BELONGS_TO_LANGUAGE.value,
     CollectionNames.BELONGS_TO_TOPIC.value: Neo4jRelationshipType.BELONGS_TO_TOPIC.value,
+    CollectionNames.MENTIONS_ENTITY.value: Neo4jRelationshipType.MENTIONS_ENTITY.value,
     # Agent Builder relationships
     CollectionNames.AGENT_HAS_KNOWLEDGE.value: Neo4jRelationshipType.AGENT_HAS_KNOWLEDGE.value,
     CollectionNames.AGENT_HAS_TOOLSET.value: Neo4jRelationshipType.AGENT_HAS_TOOLSET.value,
@@ -204,6 +226,7 @@ EDGE_COLLECTION_TO_RELATIONSHIP: dict[str, str] = {
     CollectionNames.AGENT_HAS_MCP_SERVER.value: Neo4jRelationshipType.AGENT_HAS_MCP_SERVER.value,
     CollectionNames.MCP_SERVER_HAS_TOOL.value: Neo4jRelationshipType.MCP_SERVER_HAS_TOOL.value,
     CollectionNames.AGENT_SKILL_RELATION.value: Neo4jRelationshipType.AGENT_SKILL_RELATION.value,
+    CollectionNames.PUBLISHED_VIA.value: Neo4jRelationshipType.PUBLISHED_VIA.value,
     CollectionNames.SOLD_IN.value: Neo4jRelationshipType.SOLD_IN.value,
     CollectionNames.DEAL_OF.value: Neo4jRelationshipType.DEAL_OF.value,
     CollectionNames.MEMBER_OF.value: Neo4jRelationshipType.MEMBER_OF.value,
@@ -220,8 +243,25 @@ def collection_to_label(collection: str) -> str:
     return COLLECTION_TO_LABEL.get(collection, collection.capitalize())
 
 
+# Inverse of COLLECTION_TO_LABEL. A traversal returns the *label* of whatever it
+# landed on, and callers work in collection names, so the mapping has to run both
+# ways. First writer wins: several collections may share a label, and the
+# forward map's first entry is the canonical one.
+LABEL_TO_COLLECTION: dict[str, str] = {}
+for _collection, _label in COLLECTION_TO_LABEL.items():
+    LABEL_TO_COLLECTION.setdefault(_label, _collection)
+
+
+def label_to_collection(label: str) -> str:
+    """Convert a Neo4j label back to its ArangoDB collection name."""
+    return LABEL_TO_COLLECTION.get(label, label.lower())
+
+
 def edge_collection_to_relationship(edge_collection: str) -> str:
     """Convert ArangoDB edge collection name to Neo4j relationship type"""
+    # Not in the mapping: node-wide sweeps over it already reach RECORD_LINK through nodeRelations.
+    if edge_collection == CollectionNames.RECORD_LINKS.value:
+        return Neo4jRelationshipType.RECORD_LINK.value
     return EDGE_COLLECTION_TO_RELATIONSHIP.get(edge_collection, edge_collection.upper())
 
 

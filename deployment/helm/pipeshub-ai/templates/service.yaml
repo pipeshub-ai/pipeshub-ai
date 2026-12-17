@@ -28,10 +28,10 @@ spec:
       protocol: TCP
       name: indexing
     {{- if .Values.metrics.enabled }}
-    - port: {{ .Values.metrics.port }}
-      targetPort: metrics
+    - port: {{ .Values.metrics.node.port }}
+      targetPort: node-metrics
       protocol: TCP
-      name: metrics
+      name: node-metrics
     {{- end }}
   selector:
     {{- include "pipeshub-ai.selectorLabels" . | nindent 4 }}

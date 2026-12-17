@@ -27,8 +27,20 @@ from app.modules.agents.capability_summary import (
     format_connector_filter_lines,
 )
 from app.modules.agents.qna.tool_system import code_execution_enabled
+from app.modules.agents.qna.turn_outcome import UNANSWERED_ANSWER, replayed_answer
+from app.modules.artifacts.reader import record_artifact_reader
 
 logger = logging.getLogger(__name__)
+
+# Enough of an earlier answer for a list the next question can point into
+# ("the second one"), while the intent call stays small.
+_PRIOR_ANSWER_CHARS = 1_500
+
+
+# The sources a run searches but its prompts may not name (`named_sources`): no name, no count.
+_UNNAMED_ALL = "every source the person asking can read (not listed: other people read this answer)"
+_UNNAMED_MORE = "more of what the person asking can read (not listed: other people read this answer)"
+_UNNAMED_PICKED = "the sources picked for this question (not listed: other people read this answer)"
 
 
 class RouteDecision(BaseModel):
@@ -46,7 +58,7 @@ class RouteDecision(BaseModel):
 
 def build_capability_context(
     query_info: dict[str, Any],
-) -> tuple[str, int, list[dict], list[dict]]:
+) -> tuple[str, int | None, list[dict], list[dict]]:
     """
     Build a rich capability summary for the routing prompt.
 
@@ -54,6 +66,10 @@ def build_capability_context(
     query_info["knowledge"] and query_info["toolsets"]).  Falls back
     gracefully to filter counts + bare tool-name strings when only the
     lighter query_info structure is present (non-streaming chat / askAI).
+
+    `query_info["knowledgeUnnamed"]` says the run also searches sources the
+    prompt may not name (`named_sources`): they are one line with no name and
+    no count, and `n_knowledge` is None.
 
     Returns:
         (capability_block, n_knowledge, sources, tools_data) where `sources`
@@ -67,14 +83,16 @@ def build_capability_context(
     # ── Knowledge sources ─────────────────────────────────────────────────
     agent_knowledge: list[dict] = query_info.get("knowledge") or []
     connector_cfgs = query_info.get("connector_configs") or {}
+    unnamed = bool(query_info.get("knowledgeUnnamed"))
+    n_knowledge: int | None
 
     if agent_knowledge:
         sources = classify_knowledge_sources(
             agent_knowledge,
             connector_configs=connector_cfgs if isinstance(connector_cfgs, dict) else None,
         )
-        n_knowledge = len(sources)
-        lines.append(f"Knowledge sources ({n_knowledge} total):")
+        n_knowledge = None if unnamed else len(sources)
+        lines.append("Knowledge sources:" if unnamed else f"Knowledge sources ({n_knowledge} total):")
         for c in sources:
             if c["source_type"] == "app":
                 line = f"  • {c['label']} — app connector (type: {c['type_key']})"
@@ -86,6 +104,11 @@ def build_capability_context(
             if k["source_type"] == "kb":
                 scope = ', 1 scoped collection' if k.get("connector_id") else ""
                 lines.append(f"  • {k['label']} — knowledge base{scope}")
+        if unnamed:
+            lines.append(f"  • {_UNNAMED_MORE}")
+    elif unnamed:
+        n_knowledge = None
+        lines.append(f"Knowledge sources: {_UNNAMED_PICKED if query_info.get('knowledgePicked') else _UNNAMED_ALL}")
     else:
         # Fallback: derive counts from filters (NO_KB_SELECTED sentinel excluded)
         filters = query_info.get("filters") or {}
@@ -171,10 +194,16 @@ async def build_prior_routing_messages(
     user_id: str = "",
     graph_provider: Any = None,
     is_service_account: bool = False,
+    max_attachment_chars: int | None = None,
 ) -> list:
     """
     Build prior conversation turns as LangChain HumanMessage/AIMessage objects
     for the routing LLM call.
+
+    Attachment text across these turns is bounded by `max_attachment_chars`
+    (by default the agent's own share for earlier attachments,
+    `history_window.earlier_attachment_chars`); past it a turn says the rest
+    of its attachment is not shown.
 
     Each user turn's content list is assembled in document order:
     - Turn text comes first.
@@ -182,7 +211,8 @@ async def build_prior_routing_messages(
       exactly as they appear in the document (images only when multimodal).
     - Standalone image attachments: appended after the turn text (multimodal only).
 
-    Bot turns are truncated to their first line to keep the context compact.
+    Bot turns keep their first `_PRIOR_ANSWER_CHARS` characters, so a follow-up
+    that points into an earlier answer ("the second one") can be resolved.
     Attachment fetching errors are silently swallowed so routing is never blocked.
     """
     from app.utils.attachment_utils import resolve_attachment_blocks_simple
@@ -193,6 +223,9 @@ async def build_prior_routing_messages(
     if not previous:
         return []
 
+    if max_attachment_chars is None:
+        max_attachment_chars = default_earlier_attachment_chars()
+    room = max_attachment_chars
     recent = previous[-6:]
     messages = []
 
@@ -220,14 +253,17 @@ async def build_prior_routing_messages(
                         virtual_record_id=vrid,
                         logger=logger,
                         is_service_account=is_service_account,
+                        conversation_id=query_info.get("conversationId"),
+                        acl_version=query_info.get("aclVersion"),
                     ):
                         continue
                     try:
-                        record = await blob_store.get_record_from_storage(vrid, org_id)
+                        record = await record_artifact_reader(blob_store).read_record(vrid, org_id)
                         if not record:
                             continue
                         if mime in ["application/pdf", "text/mdx", "text/markdown", "text/plain"]:
-                            parts.extend(resolve_attachment_blocks_simple(record, is_multimodal_llm))
+                            kept, room = _within(resolve_attachment_blocks_simple(record, is_multimodal_llm), room)
+                            parts.extend(kept)
                         elif mime.startswith("image/") and is_multimodal_llm:
                             blocks = (
                                 (record.get("block_containers") or {}).get("blocks") or []
@@ -248,18 +284,66 @@ async def build_prior_routing_messages(
                         pass  # Never let attachment fetching block routing
             # Avoid wrapping in a list when there are no visual blocks
             msg_content: Any = content[:200] if len(parts) == 1 else parts
+            _close_unanswered_question(messages)
             messages.append(HumanMessage(content=msg_content))
 
         elif role == "bot_response":
-            first_line = content.split("\n")[0][:150]
-            messages.append(AIMessage(content=first_line))
+            # Cut before the outcome marker is added, so a long failed or stopped answer keeps it.
+            answer = replayed_answer(content[:_PRIOR_ANSWER_CHARS], conv.get("status"))
+            messages.append(AIMessage(content=answer))
 
+    # The current request comes next.
+    _close_unanswered_question(messages)
     return messages
 
 
-def build_tier_rubric(capability_block: str, sql_verify_override: str, n_knowledge: int) -> str:
+def _close_unanswered_question(messages: list) -> None:
+    """A payload that dropped a failed turn's row (older Node) leaves its question open; two
+    questions in a row would read as one request, so the open one gets a placeholder answer,
+    as agent-loop history seeding does."""
+    if messages and isinstance(messages[-1], HumanMessage):
+        messages.append(AIMessage(content=UNANSWERED_ANSWER))
+
+
+_NOT_SHOWN = "[… the rest of this attachment is not shown here]"
+
+
+def default_earlier_attachment_chars(model: str | None = None, context_window: int | None = None) -> int:
+    """What earlier turns' attachments may render into for `model`, as the agent's history sizes it."""
+    from app.agent_loop_lib.context.base import ContextBudget
+    from app.agents.agent_loop.history_window import (
+        HISTORY_SHARE,
+        earlier_attachment_chars,
+        share_tokens,
+    )
+
+    budget = ContextBudget.for_model(model or None, context_window=context_window).effective_max_tokens
+    return earlier_attachment_chars(share_tokens(budget, HISTORY_SHARE))
+
+
+def _within(blocks: list[dict], room: int) -> tuple[list[dict], int]:
+    """`blocks` with their text cut to `room` characters, and the room left."""
+    kept: list[dict] = []
+    for block in blocks:
+        if block.get("type") != "text":
+            kept.append(block)
+            continue
+        text = block.get("text") or ""
+        if len(text) <= room:
+            room -= len(text)
+            kept.append(block)
+            continue
+        if room > 0:
+            kept.append({"type": "text", "text": text[:room]})
+        kept.append({"type": "text", "text": _NOT_SHOWN})
+        return kept, 0
+    return kept, room
+
+
+def build_tier_rubric(capability_block: str, sql_verify_override: str, n_knowledge: int | None) -> str:
     """Builds the quick/react/deep tier-classification system prompt from
-    already-computed capability context.
+    already-computed capability context. `n_knowledge` is None when the
+    sources are not listed (`build_capability_context`): deep stays viable.
 
     Shared verbatim by `app.agents.agent_loop.intent.parse_intent_and_route`
     for its merged intent+route call, so the tier rubric never drifts
@@ -307,10 +391,8 @@ def build_tier_rubric(capability_block: str, sql_verify_override: str, n_knowled
         "collection is retrieved. Wanting to SEE a collection is not this.\n"
         "(b) The intent requires gathering information from ≥2 fully "
         "independent sources and combining it into one unified answer.\n"
-        f"Configuration check: {n_knowledge} source(s) configured — deep "
-        f"is {'viable' if n_knowledge >= 2 else 'NOT viable (need ≥2)'}.\n\n"
-
-        "## What counts as a known vs unknown parameter\n"
+        + _source_check(n_knowledge)
+        + "## What counts as a known vs unknown parameter\n"
         "Known (does NOT require a prior tool call):\n"
         "  • Any search term, keyword, or topic that appears in the query text "
         "itself — the user's words ARE the search input.\n"
@@ -336,7 +418,7 @@ def build_tier_rubric(capability_block: str, sql_verify_override: str, n_knowled
 
         "Q3: Does the request imply acting on every item in a collection "
         "whose size is only known at runtime, or combining ≥2 fully "
-        f"independent sources ({n_knowledge} configured)? → **deep**\n\n"
+        f"independent sources ({'not listed' if n_knowledge is None else f'{n_knowledge} configured'})? → **deep**\n\n"
 
         "Q4: Does the query contain multiple distinct sub-questions, topics, "
         "or actions? → NOT quick; use react (if topics are related or "
@@ -348,6 +430,15 @@ def build_tier_rubric(capability_block: str, sql_verify_override: str, n_knowled
         "For follow-ups ('yes', 'ok', 'do it', 'give all', 'show more', "
         "'proceed') — infer the full intent from the conversation history "
         "above, then apply the decision tree to that inferred intent."
+    )
+
+
+def _source_check(n_knowledge: int | None) -> str:
+    if n_knowledge is None:
+        return "Configuration check: the sources are not listed here — deep is viable.\n\n"
+    return (
+        f"Configuration check: {n_knowledge} source(s) configured — deep "
+        f"is {'viable' if n_knowledge >= 2 else 'NOT viable (need ≥2)'}.\n\n"
     )
 
 

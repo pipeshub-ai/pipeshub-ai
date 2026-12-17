@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
@@ -12,6 +13,8 @@ except ImportError:
     raise ImportError("azure-storage-blob is not installed. Please install it with `pip install azure-storage-blob`")
 
 from app.config.configuration_service import ConfigurationService
+from app.sources.client.azure.guarded_transport import guarded_transport
+from app.sources.client.http.address_guard import check_url_allowed
 from app.sources.client.iclient import IClient
 
 
@@ -37,6 +40,8 @@ class AzureBlobResponse:
     data: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     message: Optional[str] = None
+    # Azure's x-ms-error-code (e.g. ContainerNotFound), so callers can tell "gone" from any other failure.
+    error_code: str | None = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for JSON serialization"""
@@ -75,11 +80,11 @@ class AzureBlobConnectionStringConfig:
                 {"connection_string_length": len(self.azureBlobConnectionString)}
             ) from e
 
-    async def create_async_blob_service_client(self) -> AsyncBlobServiceClient:
+    async def create_async_blob_service_client(self, **sdk_kwargs: object) -> AsyncBlobServiceClient:
         """Create AsyncBlobServiceClient using connection string"""
         try:
             return AsyncBlobServiceClient.from_connection_string(
-                conn_str=self.azureBlobConnectionString
+                conn_str=self.azureBlobConnectionString, **sdk_kwargs
             )
         except (ValueError, AzureError) as e:
             raise AzureBlobConfigurationError(
@@ -88,17 +93,11 @@ class AzureBlobConnectionStringConfig:
             ) from e
 
     def get_account_name(self) -> Optional[str]:
-        """Extract account name from connection string"""
+        """Account name as the SDK reads it, so BlobEndpoint-only and Azurite strings work too."""
         try:
-            for part in self.azureBlobConnectionString.split(';'):
-                if part.startswith('AccountName='):
-                    return part.split('=', 1)[1]
-        except IndexError as e:
-            raise AzureBlobConfigurationError(
-                "Could not parse AccountName from connection string",
-                {"connection_string_length": len(self.azureBlobConnectionString)}
-            ) from e
-        return None
+            return self.create_blob_service_client().account_name or None
+        except AzureBlobConfigurationError:
+            return None
 
     def get_authentication_method(self) -> str:
         """Get authentication method"""
@@ -112,12 +111,66 @@ class AzureBlobConnectionStringConfig:
         }
 
 
+@dataclass
+class AzureBlobEntraIdConfig:
+    """Configuration for Azure Blob Storage using a Microsoft Entra ID service principal.
+
+    Lets admins grant a scoped RBAC role (Storage Blob Data Reader) instead of the account key.
+    """
+    accountUrl: str
+    tenantId: str
+    clientId: str
+    clientSecret: str
+
+    def __post_init__(self) -> None:
+        missing = [k for k in ("accountUrl", "tenantId", "clientId", "clientSecret") if not (getattr(self, k) or "").strip()]
+        if missing:
+            raise AzureBlobConfigurationError(f"{', '.join(missing)} cannot be empty for Entra ID authentication")
+        self.accountUrl = self.accountUrl.strip().rstrip("/")
+
+    def create_blob_service_client(self) -> BlobServiceClient:
+        from azure.identity import ClientSecretCredential  # type: ignore
+        return BlobServiceClient(
+            account_url=self.accountUrl,
+            credential=ClientSecretCredential(self.tenantId, self.clientId, self.clientSecret),
+        )
+
+    async def create_async_blob_service_client(self, **sdk_kwargs: object) -> AsyncBlobServiceClient:
+        from azure.identity.aio import ClientSecretCredential  # type: ignore
+        return AsyncBlobServiceClient(
+            account_url=self.accountUrl,
+            credential=ClientSecretCredential(self.tenantId, self.clientId, self.clientSecret),
+            **sdk_kwargs,
+        )
+
+    def get_account_name(self) -> str | None:
+        return BlobServiceClient(account_url=self.accountUrl).account_name or None
+
+    def get_authentication_method(self) -> str:
+        return "entra_id"
+
+    def to_dict(self) -> dict:
+        return {'authentication_method': 'entra_id', 'account_name': self.get_account_name()}
+
+
 class AzureBlobRESTClient:
     """Azure Blob Storage REST client that handles blob operations internally"""
 
-    def __init__(self, config: AzureBlobConnectionStringConfig) -> None:
-        """Initialize with configuration"""
+    def __init__(
+        self,
+        config: "AzureBlobConnectionStringConfig | AzureBlobEntraIdConfig",
+        *,
+        public_only: bool = True,
+    ) -> None:
+        """Initialize with configuration.
+
+        ``public_only``: send requests to public addresses only, pinned to the address that
+        was checked. The default is strict; a caller that builds a client for a team connector
+        passes ``public_only_for_scope(scope)`` (see ``app.connectors.core.address_policy``),
+        which leaves a team connector under the deployment rule.
+        """
         self.config = config
+        self.public_only = public_only
         self._blob_service_client: Optional[BlobServiceClient] = None
         self._async_blob_service_client: Optional[AsyncBlobServiceClient] = None
 
@@ -137,7 +190,23 @@ class AzureBlobRESTClient:
         """Get or create the AsyncBlobServiceClient"""
         if self._async_blob_service_client is None:
             try:
-                self._async_blob_service_client = await self.config.create_async_blob_service_client()
+                # Only the async client sends requests; the sync one only names endpoints.
+                transport = guarded_transport(public_only=self.public_only)
+                try:
+                    client = await self.config.create_async_blob_service_client(transport=transport)
+                    try:
+                        await asyncio.to_thread(
+                            check_url_allowed, client.url, allow_private=False if self.public_only else None
+                        )
+                    except BaseException:
+                        await client.close()
+                        raise
+                except BaseException:
+                    # The SDK client may not exist yet (a malformed URL or connection string):
+                    # the transport's session is released either way.
+                    await transport.close()
+                    raise
+                self._async_blob_service_client = client
             except Exception as e:
                 raise AzureBlobConfigurationError(
                     f"Failed to create AsyncBlobServiceClient: {str(e)}",
@@ -154,11 +223,14 @@ class AzureBlobRESTClient:
         return account_name
 
     def get_account_url(self) -> str:
-        """Get the account URL"""
-        account_name = self.config.get_account_name()
-        if account_name:
-            return f"https://{account_name}.blob.core.windows.net" # TODO : need to make this work for Azure sovereign clouds or custom endpoints(A more robust approach would be to retrieve the account URL from the BlobServiceClient instance itself)
-        raise AzureBlobConfigurationError("Could not determine account URL from configuration")
+        """The account's blob endpoint (sovereign clouds, Azurite and custom endpoints included), without any SAS."""
+        try:
+            endpoint = self.get_blob_service_client().primary_endpoint.split("?", 1)[0].rstrip("/")
+        except AzureBlobConfigurationError as e:
+            raise AzureBlobConfigurationError(f"Could not determine account URL from configuration: {e}") from e
+        if not endpoint:
+            raise AzureBlobConfigurationError("Could not determine account URL from configuration")
+        return endpoint
 
     def get_authentication_method(self) -> str:
         """Get the authentication method being used"""
@@ -171,8 +243,12 @@ class AzureBlobRESTClient:
     async def close_async_client(self) -> None:
         """Close the async blob service client"""
         if self._async_blob_service_client:
+            credential = self._async_blob_service_client.credential
             await self._async_blob_service_client.close()
             self._async_blob_service_client = None
+            # An Entra ID credential holds its own HTTP session.
+            if hasattr(credential, "close"):
+                await credential.close()
 
     async def ensure_container_exists(self, container_name: str) -> AzureBlobResponse:
         """Ensure the specified container exists, create if it doesn't"""
@@ -245,6 +321,10 @@ class AzureBlobClient(IClient):
         """Get the account name"""
         return self.client.get_account_name()
 
+    def get_account_url(self) -> str:
+        """The account's blob endpoint, e.g. https://<account>.blob.core.windows.net"""
+        return self.client.get_account_url()
+
     def get_authentication_method(self) -> str:
         """Get the authentication method being used"""
         return self.client.get_authentication_method()
@@ -262,10 +342,12 @@ class AzureBlobClient(IClient):
         await self.client.close_async_client()
 
     @classmethod
-    def build_with_connection_string_config(cls, config: AzureBlobConnectionStringConfig) -> "AzureBlobClient": # type: ignore
+    def build_with_connection_string_config(
+        cls, config: AzureBlobConnectionStringConfig, *, public_only: bool = True
+    ) -> "AzureBlobClient": # type: ignore
         """Build AzureBlobClient with connection string configuration"""
         try:
-            rest_client = AzureBlobRESTClient(config)
+            rest_client = AzureBlobRESTClient(config, public_only=public_only)
             return cls(rest_client)
         except Exception as e:
             if isinstance(e, (AzureBlobConfigurationError, AzureBlobContainerError)):
@@ -275,13 +357,15 @@ class AzureBlobClient(IClient):
     @classmethod
     def build_with_connection_string(
         cls,
-        azureBlobConnectionString: str
+        azureBlobConnectionString: str,
+        *,
+        public_only: bool = True,
     ) -> "AzureBlobClient": # type: ignore
         """Build AzureBlobClient with connection string directly"""
         config = AzureBlobConnectionStringConfig(
             azureBlobConnectionString=azureBlobConnectionString
         )
-        return cls.build_with_connection_string_config(config)
+        return cls.build_with_connection_string_config(config, public_only=public_only)
 
     @classmethod
     async def build_from_services(
@@ -289,14 +373,27 @@ class AzureBlobClient(IClient):
         logger,
         config_service: ConfigurationService,
         connector_instance_id: Optional[str] = None,
+        *,
+        public_only: bool = True,
     ) -> "AzureBlobClient": # type: ignore
-        """Build AzureBlobClient using configuration service and graphdb service"""
+        """Build AzureBlobClient using configuration service and graphdb service
+
+        ``public_only`` is strict by default; a team connector passes
+        ``public_only_for_scope(scope)`` (``app.connectors.core.address_policy``).
+        """
         try:
             # Get Azure Blob Storage configuration from config service
             config_data = await cls._get_connector_config(config_service, connector_instance_id)
 
             # Extract configuration parameters
             auth_config = config_data.get("auth", {})
+            if auth_config.get("authType") == "ENTRA_ID":
+                return cls(AzureBlobRESTClient(AzureBlobEntraIdConfig(
+                    accountUrl=auth_config.get("accountUrl", ""),
+                    tenantId=auth_config.get("tenantId", ""),
+                    clientId=auth_config.get("clientId", ""),
+                    clientSecret=auth_config.get("clientSecret", ""),
+                ), public_only=public_only))
             connection_string = auth_config.get("azureBlobConnectionString")
             if not connection_string:
                 raise AzureBlobConfigurationError("azureBlobConnectionString is required for Azure Blob Storage authentication")
@@ -304,7 +401,7 @@ class AzureBlobClient(IClient):
             config = AzureBlobConnectionStringConfig(
                 azureBlobConnectionString=connection_string
             )
-            return cls.build_with_connection_string_config(config)
+            return cls.build_with_connection_string_config(config, public_only=public_only)
 
         except Exception as e:
             logger.error(f"Failed to build Azure Blob Storage client from services: {e}")

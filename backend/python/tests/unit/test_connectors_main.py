@@ -1,22 +1,71 @@
 """Comprehensive unit tests for app.connectors_main module."""
 
+import asyncio
+import contextlib
+import contextvars
+import gc
 import json
 import logging
-import sys
 import types
+from collections.abc import AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.testclient import TestClient
 
 from app.services.messaging.config import MessageBrokerType
 from tests.support.host_header import POISONED_HOSTS, request_with_host
+
+@pytest.fixture(autouse=True)
+def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _gc_threshold_left_as_found() -> Iterator[None]:
+    """The lifespan sets the collector's thresholds, which are the process's: a test worker keeps its own."""
+    was = gc.get_threshold()
+    yield
+    gc.set_threshold(*was)
+
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _reset_component_registry() -> Iterator[None]:
+    """start_kafka_consumers and the retries share module-level state with /health."""
+    import app.connectors_main as cm
+
+    yield
+    for task in cm._retry_tasks:
+        task.cancel()
+    cm._retry_tasks.clear()
+    cm._started_consumers.clear()
+    cm._component_status.clear()
+
+
+def _client_with_open_driver(run=None):
+    """A Neo4j client whose driver is already open. ``run`` is session.run."""
+    result = MagicMock()
+    result.consume = AsyncMock()
+    session = AsyncMock()
+    session.run = run if run is not None else AsyncMock(return_value=result)
+    ctx = AsyncMock()
+    ctx.__aenter__.return_value = session
+    ctx.__aexit__.return_value = False
+    driver = MagicMock()
+    driver.session.return_value = ctx
+    client = MagicMock()
+    client.driver = driver
+    client.database = "neo4j"
+    client.connect = MagicMock()
+    return client, session
+
 
 def _make_container():
     """Build a mock ConnectorAppContainer with common providers."""
@@ -246,6 +295,36 @@ class TestResumeSyncServices:
         assert started == {"owed": False, "plain": True}
         assert [c.kwargs["connector_id"] for c in publish.await_args_list] == ["owed"]
 
+    async def test_boot_logs_user_count_not_user_details(self, caplog: pytest.LogCaptureFixture) -> None:
+        """Every boot walks every org's users; only their count may reach the log."""
+        from app.connectors_main import resume_sync_services
+
+        logger_name = "tests.connectors_main.resume_users"
+        mock_container = _make_container()
+        mock_container.logger.return_value = logging.getLogger(logger_name)
+        mock_container.connectors_map = {}
+        gp = _make_graph_provider()
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "org1"}])
+        gp.get_org_apps = AsyncMock(return_value=[{"_key": "app1", "type": "Slack"}])
+        gp.get_users = AsyncMock(return_value=[
+            {"_key": "user1", "email": "alice@example.com", "fullName": "Alice Liddell"},
+            {"_key": "user2", "email": "bob@example.com", "fullName": "Bob Builder"},
+        ])
+        ds = _make_data_store(gp)
+        caplog.set_level(logging.DEBUG, logger=logger_name)
+
+        with patch(
+            "app.connectors_main.ConnectorFactory.create_and_start_sync",
+            new_callable=AsyncMock,
+            return_value=MagicMock(),
+        ):
+            assert await resume_sync_services(mock_container, ds) is True
+
+        messages = [r.getMessage() for r in caplog.records if r.name == logger_name]
+        assert "Found 2 users for organization org1" in messages
+        for personal in ("alice@example.com", "bob@example.com", "Alice Liddell", "Bob Builder"):
+            assert not any(personal in m for m in messages), personal
+
     async def test_connector_none_not_stored(self):
         """If ConnectorFactory returns None, it should not be stored."""
         from app.connectors_main import resume_sync_services
@@ -412,8 +491,7 @@ class TestStartMessagingProducer:
 class TestStartKafkaConsumers:
     """Tests for start_kafka_consumers()."""
 
-    async def test_success_both_consumers(self):
-        """Both entity and sync consumers are started successfully."""
+    async def test_success_all_consumers(self) -> None:
         from app.connectors_main import start_kafka_consumers
 
         mock_container = _make_container()
@@ -423,6 +501,8 @@ class TestStartKafkaConsumers:
         mock_entity_consumer.start = AsyncMock()
         mock_sync_consumer = MagicMock()
         mock_sync_consumer.start = AsyncMock()
+        mock_code_graph_consumer = MagicMock()
+        mock_code_graph_consumer.start = AsyncMock()
 
         with (
             patch("app.connectors_main.get_message_broker_type", return_value=MessageBrokerType.KAFKA),
@@ -430,15 +510,84 @@ class TestStartKafkaConsumers:
             patch("app.connectors_main.MessagingFactory.create_retry_manager", return_value=MagicMock(initialize=AsyncMock())),
             patch("app.connectors_main.MessagingUtils.create_entity_consumer_config", new_callable=AsyncMock, return_value={}),
             patch("app.connectors_main.MessagingUtils.create_sync_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.connectors_main.MessagingUtils.create_code_graph_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.connectors_main.KafkaUtils.create_entity_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.KafkaUtils.create_sync_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.KafkaUtils.create_code_graph_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.MessagingFactory.create_consumer", side_effect=[mock_entity_consumer, mock_sync_consumer, mock_code_graph_consumer]),
+        ):
+            consumers = await start_kafka_consumers(mock_container, gp)
+
+        assert len(consumers) == 3
+        assert consumers[0] == ("entity", mock_entity_consumer)
+        assert consumers[1] == ("sync", mock_sync_consumer)
+        assert consumers[2] == ("code_graph", mock_code_graph_consumer)
+
+    async def test_a_code_graph_consumer_failure_keeps_the_sync_consumers(self) -> None:
+        """The code graph is optional; it must not take entity and sync events down."""
+        from app.connectors_main import start_kafka_consumers
+
+        mock_container = _make_container()
+        gp = _make_graph_provider()
+        mock_entity_consumer = MagicMock(start=AsyncMock(), stop=AsyncMock())
+        mock_sync_consumer = MagicMock(start=AsyncMock(), stop=AsyncMock())
+
+        with (
+            patch("app.connectors_main.get_message_broker_type", return_value=MessageBrokerType.KAFKA),
+            patch("app.connectors_main.MessagingUtils._get_redis_config", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.MessagingFactory.create_retry_manager", return_value=MagicMock(initialize=AsyncMock())),
+            patch("app.connectors_main.MessagingUtils.create_entity_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.connectors_main.MessagingUtils.create_sync_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.connectors_main.MessagingUtils.create_code_graph_consumer_config", new_callable=AsyncMock, side_effect=RuntimeError("redis down")),
             patch("app.connectors_main.KafkaUtils.create_entity_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
             patch("app.connectors_main.KafkaUtils.create_sync_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
             patch("app.connectors_main.MessagingFactory.create_consumer", side_effect=[mock_entity_consumer, mock_sync_consumer]),
         ):
             consumers = await start_kafka_consumers(mock_container, gp)
 
-        assert len(consumers) == 2
-        assert consumers[0] == ("entity", mock_entity_consumer)
-        assert consumers[1] == ("sync", mock_sync_consumer)
+        assert consumers == [("entity", mock_entity_consumer), ("sync", mock_sync_consumer)]
+        mock_entity_consumer.stop.assert_not_awaited()
+        mock_sync_consumer.stop.assert_not_awaited()
+
+    async def test_a_failed_code_graph_consumer_is_retried_until_it_runs(self) -> None:
+        """A boot-time broker hiccup used to leave the code graph without a
+        consumer until the next restart."""
+        import asyncio
+
+        import app.connectors_main as cm
+
+        mock_container = _make_container()
+        gp = _make_graph_provider()
+        entity = MagicMock(start=AsyncMock(), stop=AsyncMock(), is_running=MagicMock(return_value=True))
+        sync = MagicMock(start=AsyncMock(), stop=AsyncMock(), is_running=MagicMock(return_value=True))
+        code_graph = MagicMock(start=AsyncMock(), stop=AsyncMock(), is_running=MagicMock(return_value=True))
+
+        with (
+            patch("app.connectors_main._RETRY_FIRST_DELAY_SECONDS", 0),
+            patch("app.connectors_main.get_message_broker_type", return_value=MessageBrokerType.KAFKA),
+            patch("app.connectors_main.MessagingUtils._get_redis_config", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.MessagingFactory.create_retry_manager", return_value=MagicMock(initialize=AsyncMock())),
+            patch("app.connectors_main.MessagingUtils.create_entity_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.connectors_main.MessagingUtils.create_sync_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.connectors_main.MessagingUtils.create_code_graph_consumer_config", new_callable=AsyncMock,
+                  side_effect=[RuntimeError("redis down"), RuntimeError("still down"), {}]),
+            patch("app.connectors_main.KafkaUtils.create_entity_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.KafkaUtils.create_sync_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.KafkaUtils.create_code_graph_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.MessagingFactory.create_consumer", side_effect=[entity, sync, code_graph]),
+        ):
+            try:
+                consumers = await cm.start_kafka_consumers(mock_container, gp)
+                assert cm.component_health()["code_graph"]["state"] == "retrying"
+                await asyncio.wait_for(asyncio.gather(*cm._retry_tasks), timeout=5)
+                health = cm.component_health()
+                started = list(consumers)
+            finally:
+                for task in cm._retry_tasks:
+                    task.cancel()
+
+        assert ("code_graph", code_graph) in started
+        assert health["code_graph"] == {"state": "running", "required": False}
 
     async def test_error_on_second_consumer_cleans_up_first(self):
         """If second consumer fails, first consumer is stopped for cleanup."""
@@ -498,6 +647,8 @@ class TestStartKafkaConsumers:
         mock_entity_consumer.start = AsyncMock()
         mock_sync_consumer = MagicMock()
         mock_sync_consumer.start = AsyncMock()
+        mock_code_graph_consumer = MagicMock()
+        mock_code_graph_consumer.start = AsyncMock()
         mock_retry_manager = AsyncMock()
         mock_retry_manager.initialize = AsyncMock()
 
@@ -507,9 +658,11 @@ class TestStartKafkaConsumers:
             patch("app.connectors_main.MessagingFactory.create_retry_manager", return_value=mock_retry_manager) as mock_create_rm,
             patch("app.connectors_main.MessagingUtils.create_entity_consumer_config", new_callable=AsyncMock, return_value={}),
             patch("app.connectors_main.MessagingUtils.create_sync_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.connectors_main.MessagingUtils.create_code_graph_consumer_config", new_callable=AsyncMock, return_value={}),
             patch("app.connectors_main.KafkaUtils.create_entity_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
             patch("app.connectors_main.KafkaUtils.create_sync_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
-            patch("app.connectors_main.MessagingFactory.create_consumer", side_effect=[mock_entity_consumer, mock_sync_consumer]) as mock_create_consumer,
+            patch("app.connectors_main.KafkaUtils.create_code_graph_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.MessagingFactory.create_consumer", side_effect=[mock_entity_consumer, mock_sync_consumer, mock_code_graph_consumer]) as mock_create_consumer,
         ):
             consumers = await start_kafka_consumers(mock_container, gp)
 
@@ -517,14 +670,14 @@ class TestStartKafkaConsumers:
         mock_create_rm.assert_called_once()
         mock_retry_manager.initialize.assert_awaited_once()
 
-        # Assert both consumers were created with retry_manager
-        assert mock_create_consumer.call_count == 2
+        assert mock_create_consumer.call_count == 3
         for call in mock_create_consumer.call_args_list:
             assert call.kwargs["retry_manager"] is mock_retry_manager
 
-        assert len(consumers) == 2
+        assert len(consumers) == 3
         assert consumers[0] == ("entity", mock_entity_consumer)
         assert consumers[1] == ("sync", mock_sync_consumer)
+        assert consumers[2] == ("code_graph", mock_code_graph_consumer)
 
 
 # ---------------------------------------------------------------------------
@@ -591,6 +744,61 @@ class TestStopKafkaConsumers:
 # ---------------------------------------------------------------------------
 # stop_messaging_producer
 # ---------------------------------------------------------------------------
+class TestOptionalComponentRetry:
+    """The reconciler and code-graph consumer retry with backoff instead of
+    staying down until a restart."""
+
+    async def test_the_delay_doubles_and_status_clears_on_success(self) -> None:
+        import app.connectors_main as cm
+
+        attempt = AsyncMock(side_effect=[RuntimeError("a"), RuntimeError("b"), None])
+        sleeps = []
+
+        async def fake_sleep(delay) -> None:
+            sleeps.append(delay)
+
+        with patch("app.connectors_main.asyncio.sleep", side_effect=fake_sleep):
+            await cm._keep_trying("code_edge_reconciler", attempt, logging.getLogger("t"), RuntimeError("first"))
+
+        assert sleeps == [5.0, 10.0, 20.0]
+        assert attempt.await_count == 3
+        assert "code_edge_reconciler" not in cm._component_status
+
+    async def test_the_delay_is_capped(self) -> None:
+        import app.connectors_main as cm
+
+        attempt = AsyncMock(side_effect=[RuntimeError("x")] * 8 + [None])
+        sleeps = []
+
+        async def fake_sleep(delay) -> None:
+            sleeps.append(delay)
+
+        with patch("app.connectors_main.asyncio.sleep", side_effect=fake_sleep):
+            await cm._keep_trying("code_graph", attempt, logging.getLogger("t"), RuntimeError("first"))
+
+        assert max(sleeps) == cm._RETRY_MAX_DELAY_SECONDS
+
+    async def test_shutdown_cancels_a_pending_retry(self) -> None:
+        import asyncio
+
+        import app.connectors_main as cm
+        from app.connectors_main import stop_kafka_consumers
+
+        cm._start_retrying("code_graph", AsyncMock(side_effect=RuntimeError("down")),
+                           logging.getLogger("t"), RuntimeError("down"))
+        task = cm._retry_tasks[0]
+        container = _make_container()
+        container.kafka_consumers = []
+        try:
+            await stop_kafka_consumers(container)
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            cm._component_status.clear()
+
+        assert cm._retry_tasks == []
+
+
 class TestStopMessagingProducer:
     """Tests for stop_messaging_producer()."""
 
@@ -720,8 +928,60 @@ class TestShutdownContainerResources:
 # ---------------------------------------------------------------------------
 # lifespan
 # ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_heap_freeze() -> Iterator[MagicMock]:
+    """The lifespan freezes the process's heap for good; a test worker's heap stays collectable."""
+    with patch("app.connectors_main.freeze_startup_heap") as freeze:
+        yield freeze
+
+
 class TestLifespan:
     """Tests for lifespan() context manager."""
+
+    @pytest.mark.parametrize("exit_with", [None, RuntimeError("serving failed"), asyncio.CancelledError()])
+    async def test_loop_lag_monitor_runs_while_serving_and_always_stops(self, exit_with: BaseException | None, _no_heap_freeze: MagicMock) -> None:
+        """Started before the app serves; stopped however the lifespan exits, as its watchdog is a thread."""
+        from app.connectors_main import lifespan
+
+        mock_container = _make_container()
+        mock_container.data_store = AsyncMock(return_value=_make_data_store(_make_graph_provider()))
+        mock_app = MagicMock()
+        registry = MagicMock()
+        registry._connectors = {}
+        toolsets = MagicMock()
+        toolsets.list_toolsets.return_value = []
+        monitor = MagicMock()
+        froze_first: list[bool] = []
+
+        with (
+            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container) as init,
+            patch("app.connectors_main.initialize_connector_registry", new_callable=AsyncMock, return_value=registry),
+            patch("app.connectors_main.startup_service.initialize", new_callable=AsyncMock),
+            patch("app.connectors_main.start_messaging_producer", new_callable=AsyncMock),
+            patch("app.connectors_main.resume_sync_services", new_callable=AsyncMock),
+            patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
+            patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock),
+            patch("os.getenv", side_effect=_mock_os_getenv("arangodb")),
+            patch("app.connectors_main.get_toolset_registry", return_value=toolsets),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=MagicMock()),
+            patch("app.connectors_main.loop_lag_monitor_from_env", return_value=monitor) as from_env,
+            patch("app.connectors_main.configure_envelope", new_callable=AsyncMock) as envelope,
+        ):
+            with contextlib.suppress(RuntimeError, asyncio.CancelledError):
+                init.side_effect = lambda: froze_first.append(_no_heap_freeze.call_count) or mock_container
+                envelope.side_effect = lambda *_: froze_first.append(_no_heap_freeze.call_count)
+                async with lifespan(mock_app):
+                    # The imports are frozen before the container exists, and what it built right after, before the next await
+                    # lets the background tasks it scheduled run: no work in flight is frozen with either.
+                    assert froze_first == [1, 2]
+                    assert _no_heap_freeze.call_count == 2
+                    monitor.start.assert_called_once()
+                    monitor.stop.assert_not_called()
+                    if exit_with is not None:
+                        raise exit_with
+
+        assert from_env.call_args.args[1] == "connector-main"
+        monitor.stop.assert_called_once()
 
     async def test_startup_and_shutdown_arangodb(self):
         """Full lifespan cycle with arangodb data store."""
@@ -739,8 +999,6 @@ class TestLifespan:
 
         mock_toolset_registry = MagicMock()
         mock_toolset_registry.list_toolsets.return_value = []
-        mock_tools_registry = MagicMock()
-        mock_tools_registry.list_tools.return_value = []
         mock_oauth_registry = MagicMock()
 
         with (
@@ -752,17 +1010,18 @@ class TestLifespan:
             patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
             patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock) as mock_shutdown,
             patch("os.getenv", side_effect=_mock_os_getenv("arangodb")),
-            patch.dict("sys.modules", {
-                "app.agents.registry.toolset_registry": MagicMock(get_toolset_registry=MagicMock(return_value=mock_toolset_registry)),
-                "app.agents.tools.registry": MagicMock(_global_tools_registry=mock_tools_registry),
-                "app.connectors.core.registry.oauth_config_registry": MagicMock(get_oauth_config_registry=MagicMock(return_value=mock_oauth_registry)),
-            }),
+            # Where the lifespan reads them: connectors_main binds both at import. Swapping their modules in
+            # sys.modules missed that, and its restore dropped every module the lifespan imported (about 700),
+            # so the next import of each made a second copy beside the first.
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=mock_oauth_registry),
         ):
             async with lifespan(mock_app):
                 assert mock_app.container is mock_container
                 assert mock_app.state.connector_registry is mock_registry
 
             mock_shutdown.assert_awaited_once()
+            mock_toolset_registry.auto_discover_toolsets.assert_called_once()
 
     async def test_startup_non_arangodb_skips_migration(self):
         """Non-arangodb data store skips arango service and migration."""
@@ -780,8 +1039,6 @@ class TestLifespan:
 
         mock_toolset_registry = MagicMock()
         mock_toolset_registry.list_toolsets.return_value = []
-        mock_tools_registry = MagicMock()
-        mock_tools_registry.list_tools.return_value = []
         mock_oauth_registry = MagicMock()
 
         with (
@@ -793,11 +1050,8 @@ class TestLifespan:
             patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
             patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock),
             patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
-            patch.dict("sys.modules", {
-                "app.agents.registry.toolset_registry": MagicMock(get_toolset_registry=MagicMock(return_value=mock_toolset_registry)),
-                "app.agents.tools.registry": MagicMock(_global_tools_registry=mock_tools_registry),
-                "app.connectors.core.registry.oauth_config_registry": MagicMock(get_oauth_config_registry=MagicMock(return_value=mock_oauth_registry)),
-            }),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=mock_oauth_registry),
         ):
             async with lifespan(mock_app):
                 assert mock_app.container is mock_container
@@ -841,6 +1095,41 @@ class TestLifespan:
         assert calls == ["registry", "repair"]
         assert mock_repair.call_args.args[0] is mock_container.config_service.return_value
 
+    async def test_toolset_registry_is_loaded_before_token_refresh_starts(self) -> None:
+        """The first refresh scan runs in the background as soon as startup services start,
+        and a personal action's token URL comes only from the toolset registry."""
+        from app.connectors_main import lifespan
+
+        mock_container = _make_container()
+        mock_container.data_store = AsyncMock(return_value=_make_data_store())
+        mock_app = MagicMock()
+        mock_registry = MagicMock()
+        mock_registry._connectors = {}
+        calls: list[str] = []
+
+        mock_toolset_registry = MagicMock()
+        mock_toolset_registry.list_toolsets.return_value = []
+        mock_toolset_registry.auto_discover_toolsets.side_effect = lambda: calls.append("toolsets")
+
+        async def _startup(*_args: object, **_kwargs: object) -> None:
+            calls.append("refresh services")
+
+        with (
+            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.connectors_main.initialize_connector_registry", new_callable=AsyncMock, return_value=mock_registry),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.startup_service.initialize", side_effect=_startup),
+            patch("app.connectors_main.start_messaging_producer", new_callable=AsyncMock),
+            patch("app.connectors_main.resume_sync_services", new_callable=AsyncMock),
+            patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
+            patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock),
+            patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
+        ):
+            async with lifespan(mock_app):
+                assert mock_app.state.toolset_registry is mock_toolset_registry
+
+        assert calls == ["toolsets", "refresh services"]
+
     async def test_startup_service_init_failure_continues(self):
         """Startup service init failure does not prevent startup."""
         from app.connectors_main import lifespan
@@ -857,8 +1146,6 @@ class TestLifespan:
 
         mock_toolset_registry = MagicMock()
         mock_toolset_registry.list_toolsets.return_value = []
-        mock_tools_registry = MagicMock()
-        mock_tools_registry.list_tools.return_value = []
         mock_oauth_registry = MagicMock()
 
         with (
@@ -870,11 +1157,8 @@ class TestLifespan:
             patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
             patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock),
             patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
-            patch.dict("sys.modules", {
-                "app.agents.registry.toolset_registry": MagicMock(get_toolset_registry=MagicMock(return_value=mock_toolset_registry)),
-                "app.agents.tools.registry": MagicMock(_global_tools_registry=mock_tools_registry),
-                "app.connectors.core.registry.oauth_config_registry": MagicMock(get_oauth_config_registry=MagicMock(return_value=mock_oauth_registry)),
-            }),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=mock_oauth_registry),
         ):
             async with lifespan(mock_app):
                 pass  # Startup succeeded despite init failure
@@ -895,8 +1179,6 @@ class TestLifespan:
 
         mock_toolset_registry = MagicMock()
         mock_toolset_registry.list_toolsets.return_value = []
-        mock_tools_registry = MagicMock()
-        mock_tools_registry.list_tools.return_value = []
         mock_oauth_registry = MagicMock()
 
         with (
@@ -908,11 +1190,8 @@ class TestLifespan:
             patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, side_effect=RuntimeError("kafka fail")),
             patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock),
             patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
-            patch.dict("sys.modules", {
-                "app.agents.registry.toolset_registry": MagicMock(get_toolset_registry=MagicMock(return_value=mock_toolset_registry)),
-                "app.agents.tools.registry": MagicMock(_global_tools_registry=mock_tools_registry),
-                "app.connectors.core.registry.oauth_config_registry": MagicMock(get_oauth_config_registry=MagicMock(return_value=mock_oauth_registry)),
-            }),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=mock_oauth_registry),
         ):
             async with lifespan(mock_app):
                 await mock_container.post_startup_task
@@ -933,8 +1212,6 @@ class TestLifespan:
 
         mock_toolset_registry = MagicMock()
         mock_toolset_registry.list_toolsets.return_value = []
-        mock_tools_registry = MagicMock()
-        mock_tools_registry.list_tools.return_value = []
         mock_oauth_registry = MagicMock()
 
         with (
@@ -943,13 +1220,45 @@ class TestLifespan:
             patch("app.connectors_main.startup_service.initialize", new_callable=AsyncMock),
             patch("app.connectors_main.start_messaging_producer", new_callable=AsyncMock, side_effect=RuntimeError("producer fail")),
             patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
-            patch.dict("sys.modules", {
-                "app.agents.registry.toolset_registry": MagicMock(get_toolset_registry=MagicMock(return_value=mock_toolset_registry)),
-                "app.agents.tools.registry": MagicMock(_global_tools_registry=mock_tools_registry),
-                "app.connectors.core.registry.oauth_config_registry": MagicMock(get_oauth_config_registry=MagicMock(return_value=mock_oauth_registry)),
-            }),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=mock_oauth_registry),
         ):
             with pytest.raises(RuntimeError, match="producer fail"):
+                async with lifespan(mock_app):
+                    pass
+
+    @pytest.mark.parametrize(("error", "refused"), [(ValueError("PG_KG_PROJECT=0 is not supported"), True), (RuntimeError("listen failed"), False)])
+    async def test_a_kg_setting_the_service_cannot_run_with_refuses_the_start_and_another_worker_failure_does_not(self, error, refused) -> None:
+        from app.connectors_main import lifespan
+
+        mock_container = _make_container()
+        ds = _make_data_store(_make_graph_provider())
+        mock_container.data_store = AsyncMock(return_value=ds)
+        mock_app = MagicMock()
+        mock_app.state = MagicMock()
+        mock_registry = MagicMock()
+        mock_registry._connectors = {}
+        mock_toolset_registry = MagicMock()
+        mock_toolset_registry.list_toolsets.return_value = []
+
+        with (
+            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.connectors_main.initialize_connector_registry", new_callable=AsyncMock, return_value=mock_registry),
+            patch("app.connectors_main.startup_service.initialize", new_callable=AsyncMock),
+            patch("app.connectors_main.start_messaging_producer", new_callable=AsyncMock),
+            patch("app.connectors_main.resume_sync_services", new_callable=AsyncMock),
+            patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
+            patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock),
+            patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=MagicMock()),
+            patch("app.services.graph_db.postgres.kg.worker.start_for", side_effect=error),
+        ):
+            if refused:
+                with pytest.raises(ValueError, match="PG_KG_PROJECT=0"):
+                    async with lifespan(mock_app):
+                        pass
+            else:
                 async with lifespan(mock_app):
                     pass
 
@@ -969,8 +1278,6 @@ class TestLifespan:
 
         mock_toolset_registry = MagicMock()
         mock_toolset_registry.list_toolsets.return_value = []
-        mock_tools_registry = MagicMock()
-        mock_tools_registry.list_tools.return_value = []
         mock_oauth_registry = MagicMock()
 
         with (
@@ -982,11 +1289,8 @@ class TestLifespan:
             patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
             patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock),
             patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
-            patch.dict("sys.modules", {
-                "app.agents.registry.toolset_registry": MagicMock(get_toolset_registry=MagicMock(return_value=mock_toolset_registry)),
-                "app.agents.tools.registry": MagicMock(_global_tools_registry=mock_tools_registry),
-                "app.connectors.core.registry.oauth_config_registry": MagicMock(get_oauth_config_registry=MagicMock(return_value=mock_oauth_registry)),
-            }),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=mock_oauth_registry),
         ):
             async with lifespan(mock_app):
                 pass  # Should not raise
@@ -1007,8 +1311,6 @@ class TestLifespan:
 
         mock_toolset_registry = MagicMock()
         mock_toolset_registry.list_toolsets.return_value = []
-        mock_tools_registry = MagicMock()
-        mock_tools_registry.list_tools.return_value = []
         mock_oauth_registry = MagicMock()
 
         with (
@@ -1020,11 +1322,8 @@ class TestLifespan:
             patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
             patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock, side_effect=RuntimeError("shutdown fail")),
             patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
-            patch.dict("sys.modules", {
-                "app.agents.registry.toolset_registry": MagicMock(get_toolset_registry=MagicMock(return_value=mock_toolset_registry)),
-                "app.agents.tools.registry": MagicMock(_global_tools_registry=mock_tools_registry),
-                "app.connectors.core.registry.oauth_config_registry": MagicMock(get_oauth_config_registry=MagicMock(return_value=mock_oauth_registry)),
-            }),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=mock_oauth_registry),
         ):
             async with lifespan(mock_app):
                 pass  # Should not raise on shutdown error
@@ -1054,58 +1353,6 @@ class TestAuthenticateRequestsMiddleware:
         mock_call_next.assert_awaited_once_with(mock_request)
         assert result is mock_response
 
-    async def test_excluded_path_drive_webhook(self):
-        """Drive webhook path is excluded from auth."""
-        from app.connectors_main import authenticate_requests, app
-
-        mock_request = MagicMock()
-        mock_request.url.path = "/drive/webhook"
-
-        mock_response = MagicMock(spec=JSONResponse)
-        mock_call_next = AsyncMock(return_value=mock_response)
-
-        mock_logger = MagicMock()
-        app.container = MagicMock()
-        app.container.logger.return_value = mock_logger
-
-        result = await authenticate_requests(mock_request, mock_call_next)
-        mock_call_next.assert_awaited_once_with(mock_request)
-        assert result is mock_response
-
-    async def test_excluded_path_gmail_webhook(self):
-        """Gmail webhook path is excluded from auth."""
-        from app.connectors_main import authenticate_requests, app
-
-        mock_request = MagicMock()
-        mock_request.url.path = "/gmail/webhook"
-
-        mock_response = MagicMock(spec=JSONResponse)
-        mock_call_next = AsyncMock(return_value=mock_response)
-
-        mock_logger = MagicMock()
-        app.container = MagicMock()
-        app.container.logger.return_value = mock_logger
-
-        result = await authenticate_requests(mock_request, mock_call_next)
-        mock_call_next.assert_awaited_once_with(mock_request)
-
-    async def test_excluded_path_admin_webhook(self):
-        """Admin webhook path is excluded from auth."""
-        from app.connectors_main import authenticate_requests, app
-
-        mock_request = MagicMock()
-        mock_request.url.path = "/admin/webhook"
-
-        mock_response = MagicMock(spec=JSONResponse)
-        mock_call_next = AsyncMock(return_value=mock_response)
-
-        mock_logger = MagicMock()
-        app.container = MagicMock()
-        app.container.logger.return_value = mock_logger
-
-        result = await authenticate_requests(mock_request, mock_call_next)
-        mock_call_next.assert_awaited_once_with(mock_request)
-
     async def test_auth_success(self):
         """Authenticated request is forwarded to call_next."""
         from app.connectors_main import authenticate_requests, app
@@ -1121,11 +1368,12 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=mock_authenticated_request):
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=mock_authenticated_request):
             result = await authenticate_requests(mock_request, mock_call_next)
 
         mock_call_next.assert_awaited_once_with(mock_authenticated_request)
         assert result is mock_response
+        mock_logger.debug.assert_not_called()  # the raw path is never logged
 
     async def test_auth_http_exception(self):
         """HTTPException during auth returns JSON error response."""
@@ -1140,14 +1388,20 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=HTTPException(status_code=401, detail="Unauthorized")):
+        refusal = HTTPException(status_code=401, detail="Unauthorized")
+        with (
+            patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=refusal),
+            patch("app.api.middlewares.service_auth.mark_request_failure") as hand_over,
+        ):
             result = await authenticate_requests(mock_request, mock_call_next)
 
         assert result.status_code == 401
+        hand_over.assert_called_once_with(mock_request, refusal)
         mock_call_next.assert_not_awaited()
+        mock_logger.warning.assert_not_called()
 
     async def test_auth_unexpected_exception(self):
-        """Unexpected exception during auth returns 500 error."""
+        """Not caught here: the request's http.request.end logs it once and answers the 500."""
         from app.connectors_main import authenticate_requests, app
 
         mock_request = MagicMock()
@@ -1159,10 +1413,10 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=RuntimeError("unexpected")):
-            result = await authenticate_requests(mock_request, mock_call_next)
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=RuntimeError("unexpected")):
+            with pytest.raises(RuntimeError, match="unexpected"):
+                await authenticate_requests(mock_request, mock_call_next)
 
-        assert result.status_code == 500
         mock_call_next.assert_not_awaited()
 
     async def test_non_excluded_path_requires_auth(self):
@@ -1178,7 +1432,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=mock_request) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=mock_request) as mock_auth:
             await authenticate_requests(mock_request, mock_call_next)
 
         mock_auth.assert_awaited_once_with(mock_request)
@@ -1192,7 +1446,7 @@ class TestAuthenticateRequestsMiddleware:
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
         app.container = MagicMock()
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=request) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=request) as mock_auth:
             await authenticate_requests(request, mock_call_next)
 
         mock_auth.assert_awaited_once_with(request)
@@ -1205,15 +1459,199 @@ class TestAuthenticateRequestsMiddleware:
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
         app.container = MagicMock()
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock) as mock_auth:
             await authenticate_requests(request, mock_call_next)
 
         mock_auth.assert_not_awaited()
         mock_call_next.assert_awaited_once_with(request)
 
+    async def test_route_cancellation_is_not_logged_as_a_crash(self) -> None:
+        """CancelledError (client disconnect, shutdown) is a BaseException: re-raised, not logged."""
+        from app.connectors_main import app, authenticate_requests
+
+        request = request_with_host("/api/v1/x")
+        mock_call_next = AsyncMock(side_effect=asyncio.CancelledError)
+        mock_logger = MagicMock()
+        app.container = MagicMock()
+        app.container.logger.return_value = mock_logger
+
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=request):
+            with pytest.raises(asyncio.CancelledError):
+                await authenticate_requests(request, mock_call_next)
+
+        mock_logger.exception.assert_not_called()
+        mock_logger.error.assert_not_called()
+
+
+class TestAuthenticateRequestsThroughStarlette:
+    """The real middleware on a minimal app wired like connectors_main, so call_next has Starlette's semantics.
+
+    raise_server_exceptions=True makes any exception that escapes the app fail the test: an escape makes uvicorn
+    log it a second time and close the client's keep-alive connection.
+    """
+
+    LOGGER_NAME = "tests.connectors_main.auth_mw"
+    END = "http.request.end"
+
+    @pytest.fixture
+    def client_and_auth(self, caplog: pytest.LogCaptureFixture) -> Iterator[tuple[TestClient, AsyncMock, list[str]]]:
+        import app.connectors_main as cm
+        from app.api.middlewares.request_log import install_request_logging
+
+        routes_run: list[str] = []
+        mini = FastAPI()
+        mini.middleware("http")(cm.authenticate_requests)
+        install_request_logging(mini)  # same order as connectors_main
+
+        @mini.get("/api/v1/boom")
+        async def boom() -> None:
+            raise RuntimeError("route exploded")
+
+        @mini.get("/api/v1/conflict")
+        async def conflict() -> None:
+            raise HTTPException(status_code=409, detail="already exists")
+
+        @mini.get("/api/v1/ok")
+        async def ok() -> dict[str, str]:
+            routes_run.append("ok")
+            return {"status": "ok"}
+
+        @mini.get("/api/v1/stream")
+        async def stream() -> StreamingResponse:
+            async def body() -> AsyncIterator[bytes]:
+                yield b"first"
+                raise RuntimeError("mid-stream")
+
+            return StreamingResponse(body())
+
+        @mini.get("/health")
+        async def health() -> dict[str, str]:
+            return {"status": "healthy"}
+
+        @mini.get("/health/vector-db")
+        async def exempt_crash() -> None:
+            raise RuntimeError("exempt route exploded")
+
+        caplog.set_level(logging.DEBUG, logger=self.LOGGER_NAME)
+        caplog.set_level(logging.DEBUG, logger="app.api.middlewares.request_log")
+        container = MagicMock()
+        container.logger.return_value = logging.getLogger(self.LOGGER_NAME)
+        with patch.object(cm.app, "container", container, create=True), patch(
+            "app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=lambda request: request
+        ) as auth:
+            with TestClient(mini, raise_server_exceptions=True) as test_client:
+                yield test_client, auth, routes_run
+
+    def _auth_records(self, caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+        return [r for r in caplog.records if r.name == self.LOGGER_NAME and r.levelno >= logging.WARNING]
+
+    def _end(self, caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
+        (record,) = [r for r in caplog.records if r.getMessage() == self.END]
+        return record
+
+    def test_route_crash_is_logged_once_on_the_request_line_not_as_auth(self, client_and_auth: tuple[TestClient, AsyncMock, list[str]], caplog: pytest.LogCaptureFixture) -> None:
+        client, _, _ = client_and_auth
+
+        response = client.get("/api/v1/boom", headers={"x-request-id": "rid-123"})
+
+        assert response.status_code == 500
+        assert response.json() == {"detail": "Internal server error"}
+        assert self._auth_records(caplog) == []
+        record = self._end(caplog)
+        assert record.levelno == logging.ERROR
+        assert (record.status, record.error_class, record.error_type, record.route) == (
+            500, "internal", "RuntimeError", "/api/v1/boom")
+        assert "route exploded" in record.exc_text
+        assert record.request_id.startswith("rid-123")
+        assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+
+    def test_auth_crash_is_logged_once_and_route_never_runs(self, client_and_auth: tuple[TestClient, AsyncMock, list[str]], caplog: pytest.LogCaptureFixture) -> None:
+        client, auth, routes_run = client_and_auth
+        auth.side_effect = RuntimeError("auth bug")
+
+        response = client.get("/api/v1/ok")
+
+        assert response.status_code == 500
+        assert response.json() == {"detail": "Internal server error"}
+        record = self._end(caplog)
+        assert record.levelno == logging.ERROR and "auth bug" in record.exc_text
+        assert routes_run == []
+
+    def test_auth_rejection_is_one_info_line_with_its_reason_and_keeps_its_status(self, client_and_auth: tuple[TestClient, AsyncMock, list[str]], caplog: pytest.LogCaptureFixture) -> None:
+        from app.api.middlewares.auth import AuthRejected
+
+        client, auth, routes_run = client_and_auth
+        auth.side_effect = AuthRejected(401, "Not authenticated", reason="expired")
+
+        response = client.get("/api/v1/ok")
+
+        assert response.status_code == 401
+        assert response.json() == {"detail": "Not authenticated"}
+        assert self._auth_records(caplog) == []
+        record = self._end(caplog)
+        assert record.levelno == logging.INFO
+        assert (record.status, record.error_class, record.reason, record.route) == (
+            401, "auth_expired", "expired", "/api/v1/ok")
+        assert routes_run == []
+
+    def test_excluded_path_skips_auth(self, client_and_auth: tuple[TestClient, AsyncMock, list[str]], caplog: pytest.LogCaptureFixture) -> None:
+        client, auth, _ = client_and_auth
+
+        response = client.get("/health")
+
+        assert response.status_code == 200
+        auth.assert_not_awaited()
+        assert self._auth_records(caplog) == []
+        assert self._end(caplog).levelno == logging.DEBUG
+
+    def test_excluded_path_crash_gets_the_same_body_and_one_line(self, client_and_auth: tuple[TestClient, AsyncMock, list[str]], caplog: pytest.LogCaptureFixture) -> None:
+        client, auth, _ = client_and_auth
+
+        response = client.get("/health/vector-db")
+
+        assert response.status_code == 500
+        assert response.json() == {"detail": "Internal server error"}
+        auth.assert_not_awaited()
+        assert self._end(caplog).levelno == logging.ERROR
+
+    def test_route_http_exception_passes_through_unchanged(self, client_and_auth: tuple[TestClient, AsyncMock, list[str]], caplog: pytest.LogCaptureFixture) -> None:
+        client, _, _ = client_and_auth
+
+        response = client.get("/api/v1/conflict")
+
+        assert response.status_code == 409
+        assert response.json() == {"detail": "already exists"}
+        assert self._auth_records(caplog) == []
+        assert (self._end(caplog).levelno, self._end(caplog).error_class) == (logging.INFO, "conflict")
+
+    def test_successful_route_is_untouched(self, client_and_auth: tuple[TestClient, AsyncMock, list[str]], caplog: pytest.LogCaptureFixture) -> None:
+        client, auth, routes_run = client_and_auth
+
+        response = client.get("/api/v1/ok")
+
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+        auth.assert_awaited_once()
+        assert routes_run == ["ok"]
+        assert self._auth_records(caplog) == []
+        assert self._end(caplog).outcome == "success"
+
+    def test_stream_body_crash_is_logged_on_the_request_line_with_the_status_sent(self, client_and_auth: tuple[TestClient, AsyncMock, list[str]], caplog: pytest.LogCaptureFixture) -> None:
+        """The response has started, so the exception is re-raised (uvicorn closes the connection, as before)."""
+        client, _, _ = client_and_auth
+
+        with pytest.raises(RuntimeError, match="mid-stream"):
+            client.get("/api/v1/stream")
+
+        assert self._auth_records(caplog) == []
+        record = self._end(caplog)
+        assert (record.levelno, record.status, record.outcome) == (logging.ERROR, 200, "failure")
+
 
 # ---------------------------------------------------------------------------
 # health_check (connector)
+
+
 # ---------------------------------------------------------------------------
 class TestConnectorHealthCheck:
     """Tests for health_check() endpoint."""
@@ -1226,6 +1664,8 @@ class TestConnectorHealthCheck:
             result = await health_check()
 
         assert result.status_code == 200
+        with patch("app.connectors_main.document_conversion_available", return_value=False):
+            assert json.loads((await health_check()).body)["documentConversion"] == "unavailable"
 
     async def test_health_check_exception(self):
         """Health check returns fail status on exception."""
@@ -1236,6 +1676,54 @@ class TestConnectorHealthCheck:
             result = await health_check()
 
         assert result.status_code == 500
+
+    @pytest.mark.parametrize(
+        "running, status_code, status",
+        [
+            ({"entity": True, "sync": True, "code_graph": True}, 200, "healthy"),
+            ({"entity": True, "sync": True, "code_graph": False}, 200, "degraded"),
+            ({"entity": True, "sync": False, "code_graph": True}, 503, "fail"),
+        ],
+    )
+    async def test_health_tells_required_from_optional_consumers(self, running, status_code, status) -> None:
+        import app.connectors_main as cm
+
+        cm._started_consumers[:] = [
+            (name, MagicMock(is_running=MagicMock(return_value=up))) for name, up in running.items()
+        ]
+        try:
+            result = await cm.health_check()
+        finally:
+            cm._started_consumers.clear()
+
+        body = json.loads(result.body)
+        assert result.status_code == status_code
+        assert body["status"] == status
+
+    async def test_a_retrying_reconciler_is_degraded_not_down(self) -> None:
+        import app.connectors_main as cm
+
+        cm._component_status["code_edge_reconciler"] = {"state": "retrying", "attempts": 2, "error": "boom"}
+        try:
+            result = await cm.health_check()
+        finally:
+            cm._component_status.clear()
+
+        body = json.loads(result.body)
+        assert result.status_code == 200
+        assert body["status"] == "degraded"
+        assert body["components"]["code_edge_reconciler"]["attempts"] == 2
+
+    async def test_consumers_that_failed_to_start_fail_health(self) -> None:
+        import app.connectors_main as cm
+
+        cm._component_status["message_consumers"] = {"state": "failed", "error": "kafka down"}
+        try:
+            result = await cm.health_check()
+        finally:
+            cm._component_status.clear()
+
+        assert result.status_code == 503
 
     async def test_a_failed_startup_is_unhealthy(self):
         """Coordinator init failing in the background startup task used to leave
@@ -1254,24 +1742,18 @@ class TestConnectorHealthCheck:
 # ---------------------------------------------------------------------------
 # global_exception_handler
 # ---------------------------------------------------------------------------
-class TestGlobalExceptionHandler:
-    """Tests for global_exception_handler()."""
+class TestCrashResponse:
+    """An unhandled exception is answered by request_log (one body for every service and path), not here."""
 
-    async def test_returns_500_with_error_details(self):
-        """Global handler returns 500 with error message and path."""
-        from app.connectors_main import global_exception_handler, app
+    def test_app_registers_no_exception_handler_of_its_own(self):
+        import app.connectors_main as cm
+        from app.api.middlewares.request_context import RequestContextMiddleware
+        from app.api.middlewares.request_log import RequestLogMiddleware
 
-        mock_request = MagicMock()
-        mock_request.url.path = "/api/test"
-
-        mock_logger = MagicMock()
-        app.container = MagicMock()
-        app.container.logger.return_value = mock_logger
-
-        exc = RuntimeError("something went wrong")
-        result = await global_exception_handler(mock_request, exc)
-
-        assert result.status_code == 500
+        assert Exception not in cm.app.exception_handlers
+        assert not hasattr(cm, "global_exception_handler")
+        classes = [m.cls for m in cm.app.user_middleware]
+        assert classes.index(RequestContextMiddleware) + 1 == classes.index(RequestLogMiddleware)
 
 
 # ---------------------------------------------------------------------------
@@ -1292,8 +1774,10 @@ class TestRun:
             host="0.0.0.0",
             port=8088,
             log_level="info",
+            access_log=False,
             reload=True,
             workers=1,
+            timeout_worker_healthcheck=60,
         )
 
     def test_run_custom_args(self):
@@ -1308,15 +1792,17 @@ class TestRun:
             host="127.0.0.1",
             port=9000,
             log_level="info",
+            access_log=False,
             reload=False,
             workers=4,
+            timeout_worker_healthcheck=60,
         )
 
     def test_run_defaults_to_the_edition_worker_count(self):
         """workers=None asks the edition seam, not the env var directly.
 
-        The open-source build pins to one worker whatever is set, because
-        multi-worker sync needs a cross-process lease it does not have.
+        The seam may pin the count at one whatever is set, because more than
+        one worker needs a cross-process lease the process may not have.
         """
         from app.connectors_main import run
         from app.edition_services import max_connector_workers
@@ -1326,14 +1812,20 @@ class TestRun:
             patch.dict("os.environ", {"CONNECTOR_UVICORN_WORKERS": "3"}),
         ):
             run(reload=False)
+            # Asked inside the patch: the seam may read CONNECTOR_UVICORN_WORKERS,
+            # and reading it afterwards would see the restored environment
+            # instead of the value run() just used.
+            workers = max_connector_workers()
 
         mock_uvicorn.assert_called_once_with(
             "app.connectors_main:app",
             host="0.0.0.0",
             port=8088,
             log_level="info",
+            access_log=False,
             reload=False,
-            workers=max_connector_workers(),
+            workers=workers,
+            timeout_worker_healthcheck=60,
         )
 
     @staticmethod
@@ -1374,15 +1866,13 @@ class TestExcludePaths:
         assert "/health" in EXCLUDE_PATHS
         assert "/health/graph-db" in EXCLUDE_PATHS
         assert "/health/vector-db" in EXCLUDE_PATHS
-        assert "/drive/webhook" in EXCLUDE_PATHS
-        assert "/gmail/webhook" in EXCLUDE_PATHS
-        assert "/admin/webhook" in EXCLUDE_PATHS
+        assert not [p for p in EXCLUDE_PATHS if "webhook" in p]
 
     def test_exclude_paths_length(self):
-        """EXCLUDE_PATHS has exactly 6 entries."""
+        """EXCLUDE_PATHS has exactly 7 entries: three health paths and the four public connect-link routes."""
         from app.connectors_main import EXCLUDE_PATHS
 
-        assert len(EXCLUDE_PATHS) == 6
+        assert len(EXCLUDE_PATHS) == 7
 
 
 # ---------------------------------------------------------------------------
@@ -1428,33 +1918,166 @@ class TestGraphDbHealthCheck:
         assert response.status_code == 503
 
     @pytest.mark.asyncio
-    async def test_graph_db_health_neo4j_healthy(self):
-        """Neo4j health probe returns 200 when connectivity verifies."""
+    async def test_graph_db_health_postgres_healthy(self) -> None:
+        """PostgreSQL graph probe pings the provider and answers 200."""
         from app.connectors_main import graph_db_health_check
 
         request = MagicMock()
-        mock_driver = AsyncMock()
-        mock_driver.verify_connectivity = AsyncMock()
-        mock_driver.close = AsyncMock()
+        request.app.state.graph_provider = MagicMock(ping=AsyncMock(return_value=None))
 
-        mock_neo4j = MagicMock()
-        mock_neo4j.AsyncGraphDatabase.driver = MagicMock(return_value=mock_driver)
-
-        def _getenv(key, default=None):
-            values = {
-                "DATA_STORE": "neo4j",
-                "NEO4J_URI": "bolt://localhost:7687",
-                "NEO4J_USERNAME": "neo4j",
-                "NEO4J_PASSWORD": "pass",
-            }
-            return values.get(key, default)
-
-        with patch("app.connectors_main.os.getenv", side_effect=_getenv), \
-             patch.dict("sys.modules", {"neo4j": mock_neo4j}):
+        with patch("app.connectors_main.os.getenv", return_value="postgres"):
             response = await graph_db_health_check(request)
 
         assert response.status_code == 200
-        mock_driver.close.assert_awaited_once()
+        request.app.state.graph_provider.ping.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_graph_db_health_postgres_unhealthy(self) -> None:
+        """A failing PostgreSQL graph read answers 503, not the unknown-store 200."""
+        from app.connectors_main import graph_db_health_check
+
+        request = MagicMock()
+        request.app.state.graph_provider = MagicMock(ping=AsyncMock(side_effect=RuntimeError("down")))
+
+        with patch("app.connectors_main.os.getenv", return_value="postgres"):
+            response = await graph_db_health_check(request)
+
+        assert response.status_code == 503
+        assert json.loads(response.body)["error"] == "PostgreSQL graph health check failed"
+
+    def test_graph_db_health_postgres_hanging_ping_answers_503_at_the_deadline(self) -> None:
+        """A ping stuck on a saturated pool answers 503 within the deadline instead of outlasting the caller's timeout."""
+        from app.connectors_main import graph_db_health_check
+        from harness_core.testing.virtual_time import run_on_virtual_time
+
+        ping_ended = asyncio.Event()
+
+        async def hang() -> None:  # ignores cancellation, as a unit waiting on its rollback does
+            loop = asyncio.get_running_loop()
+            end = loop.time() + 2
+            while loop.time() < end:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.sleep(0.05)
+            ping_ended.set()
+
+        request = MagicMock()
+        request.app.state.graph_provider = MagicMock(ping=hang)
+
+        async def main() -> None:
+            loop = asyncio.get_running_loop()
+            t0 = loop.time()
+            with patch("app.connectors_main.os.getenv", return_value="postgres"), \
+                 patch("app.connectors_main.PG_PROBE_TIMEOUT_SEC", 0.05):
+                response = await graph_db_health_check(request)
+
+            assert response.status_code == 503
+            assert loop.time() - t0 == pytest.approx(0.05)
+            assert not ping_ended.is_set()
+            assert json.loads(response.body)["error"] == "PostgreSQL graph health check failed"
+
+        run_on_virtual_time(main)
+
+    @pytest.mark.asyncio
+    async def test_graph_db_health_postgres_cancelled_handler_cancels_the_ping(self) -> None:
+        """If the request is cancelled while the probe waits, the ping is cancelled too and nothing is left unretrieved."""
+        from app.connectors_main import graph_db_health_check
+
+        started = asyncio.Event()
+        seen: list[asyncio.Task] = []
+
+        async def ping() -> None:
+            seen.append(asyncio.current_task())
+            started.set()
+            await asyncio.sleep(30)
+
+        request = MagicMock()
+        request.app.state.graph_provider = MagicMock(ping=ping)
+
+        with patch("app.connectors_main.os.getenv", return_value="postgres"):
+            handler = asyncio.create_task(graph_db_health_check(request))
+            await started.wait()
+            handler.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await handler
+            await asyncio.sleep(0)
+
+        assert seen[0].cancelled()
+
+    @pytest.mark.asyncio
+    async def test_graph_db_health_neo4j_healthy(self):
+        """Neo4j health probe returns 200 when the open driver answers RETURN 1."""
+        from app.connectors_main import graph_db_health_check
+
+        request = MagicMock()
+        client, session = _client_with_open_driver()
+        request.app.state.graph_provider = MagicMock(client=client)
+
+        with patch("app.connectors_main.os.getenv", return_value="neo4j"):
+            response = await graph_db_health_check(request)
+
+        assert response.status_code == 200
+        session.run.assert_awaited_once_with("RETURN 1 AS n")
+        client.connect.assert_not_called()
+        client.driver.session.assert_called_once_with(
+            database="neo4j",
+            connection_acquisition_timeout=2.0,
+        )
+
+    @pytest.mark.asyncio
+    async def test_graph_db_health_neo4j_no_client(self):
+        """Neo4j provider without a client returns 503."""
+        from app.connectors_main import graph_db_health_check
+
+        request, _records = _request_with_service_logger()
+        request.app.state.graph_provider = MagicMock(client=None)
+
+        with patch("app.connectors_main.os.getenv", return_value="neo4j"):
+            response = await graph_db_health_check(request)
+
+        assert response.status_code == 503
+        body = json.loads(response.body)
+        assert body["error"] == "Neo4j unavailable"
+
+    @pytest.mark.asyncio
+    async def test_graph_db_health_neo4j_no_driver_does_not_connect(self):
+        """A client with no driver returns 503 and does not open a new one."""
+        from app.connectors_main import graph_db_health_check
+
+        request, _records = _request_with_service_logger()
+        client = MagicMock()
+        client.driver = None
+        client.connect = AsyncMock()
+        request.app.state.graph_provider = MagicMock(client=client)
+
+        with patch("app.connectors_main.os.getenv", return_value="neo4j"):
+            response = await graph_db_health_check(request)
+
+        assert response.status_code == 503
+        body = json.loads(response.body)
+        assert body["error"] == "Neo4j unavailable"
+        client.connect.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_graph_db_health_neo4j_probe_timeout(self):
+        """A probe that exceeds the wait_for budget returns 503, not a hang."""
+        from app.connectors_main import graph_db_health_check
+
+        request, records = _request_with_service_logger()
+        client, _session = _client_with_open_driver()
+        request.app.state.graph_provider = MagicMock(client=client)
+
+        def _expire(awaitable, timeout):
+            awaitable.close()
+            raise TimeoutError()
+
+        with patch("app.connectors_main.os.getenv", return_value="neo4j"), \
+             patch("app.connectors_main.asyncio.wait_for", side_effect=_expire):
+            response = await graph_db_health_check(request)
+
+        assert response.status_code == 503
+        body = json.loads(response.body)
+        assert body["error"] == "Neo4j health check timed out"
+        assert "timed out" in records[0].getMessage()
 
     @pytest.mark.asyncio
     async def test_graph_db_health_unknown_store(self):
@@ -1570,28 +2193,215 @@ class TestVectorDbHealthCheck:
         assert response.status_code == 200
 
 
+class TestVectorDbMemoryCheck:
+    """/health/vector-db/memory: advisory, authenticated, never fails the probe."""
+
+    def test_route_requires_authentication(self) -> None:
+        from app.connectors_main import EXCLUDE_PATHS
+
+        assert "/health/vector-db/memory" not in EXCLUDE_PATHS
+
+    @pytest.mark.asyncio
+    async def test_returns_the_report(self) -> None:
+        from types import SimpleNamespace
+
+        from app.connectors_main import vector_db_memory_check
+        from app.services.vector_db.models import VectorDBMemoryReport
+
+        request = MagicMock()
+        request.app.state = SimpleNamespace()
+        request.state = SimpleNamespace(user={"role": "admin"})
+        provider = MagicMock()
+        provider.memory_report = AsyncMock(return_value=VectorDBMemoryReport(
+            status="insufficient",
+            needed_bytes=12 * 1024**3,
+            index_bytes=10 * 1024**3,
+            base_bytes=2 * 1024**3,
+            available_bytes=4 * 1024**3,
+            available_source="configured",
+            points=5_000_000,
+            nodes=1,
+        ))
+        request.app.state._vector_db_health_provider = provider
+
+        response = await vector_db_memory_check(request)
+
+        assert response.status_code == 200
+        body = json.loads(response.body)
+        assert body["status"] == "insufficient"
+        assert body["neededBytes"] == 12 * 1024**3
+        assert body["availableBytes"] == 4 * 1024**3
+        assert body["availableSource"] == "configured"
+
+    @pytest.mark.asyncio
+    async def test_creates_and_caches_the_provider(self) -> None:
+        from types import SimpleNamespace
+
+        from app.connectors_main import vector_db_memory_check
+
+        request = MagicMock()
+        request.app.container = _make_container()
+        request.app.state = SimpleNamespace()
+        request.state = SimpleNamespace(user={"role": "admin"})
+        provider = MagicMock()
+        provider.memory_report = AsyncMock(return_value=None)
+
+        with patch(
+            "app.services.vector_db.vector_db_provider_factory.VectorDBProviderFactory.create_provider",
+            new_callable=AsyncMock,
+            return_value=provider,
+        ):
+            response = await vector_db_memory_check(request)
+
+        assert response.status_code == 200
+        assert json.loads(response.body) == {"status": "unsupported"}
+        assert request.app.state._vector_db_health_provider is provider
+
+    @pytest.mark.asyncio
+    async def test_failure_is_503_and_keeps_the_provider(self) -> None:
+        from types import SimpleNamespace
+
+        from app.connectors_main import vector_db_memory_check
+
+        request = MagicMock()
+        request.app.container = _make_container()
+        request.app.state = SimpleNamespace()
+        request.state = SimpleNamespace(user={"role": "admin"})
+        provider = MagicMock()
+        provider.memory_report = AsyncMock(side_effect=RuntimeError("qdrant down"))
+        request.app.state._vector_db_health_provider = provider
+
+        response = await vector_db_memory_check(request)
+
+        assert response.status_code == 503
+        assert json.loads(response.body)["status"] == "unknown"
+        assert request.app.state._vector_db_health_provider is provider
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("user", [None, {}, {"role": "member"}, {"role": "Member"}])
+    async def test_non_admins_are_refused_before_the_report(self, user: dict | None) -> None:
+        from types import SimpleNamespace
+
+        from app.connectors_main import vector_db_memory_check
+
+        request = MagicMock()
+        request.app.state = SimpleNamespace()
+        request.state = SimpleNamespace(user=user)
+        provider = MagicMock()
+        provider.memory_report = AsyncMock()
+        request.app.state._vector_db_health_provider = provider
+
+        response = await vector_db_memory_check(request)
+
+        assert response.status_code == 403
+        assert json.loads(response.body) == {"detail": "Admin access required"}
+        provider.memory_report.assert_not_awaited()
+
+    @staticmethod
+    def _admin_request(provider: MagicMock) -> MagicMock:
+        from types import SimpleNamespace
+
+        request = MagicMock()
+        request.app.container = _make_container()
+        request.app.state = SimpleNamespace(_vector_db_health_provider=provider)
+        request.state = SimpleNamespace(user={"role": "admin"})
+        return request
+
+    @pytest.mark.asyncio
+    async def test_report_is_reused_within_the_ttl(self) -> None:
+        """It reads every collection (about 12s loaded), so a reload does not recompute it."""
+        from app.connectors_main import vector_db_memory_check
+
+        provider = MagicMock()
+        provider.memory_report = AsyncMock(return_value=None)
+        request = self._admin_request(provider)
+
+        first = await vector_db_memory_check(request)
+        second = await vector_db_memory_check(request)
+
+        assert json.loads(first.body) == json.loads(second.body) == {"status": "unsupported"}
+        provider.memory_report.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_report_is_recomputed_after_the_ttl(self) -> None:
+        import app.connectors_main as cm
+
+        provider = MagicMock()
+        provider.memory_report = AsyncMock(return_value=None)
+        request = self._admin_request(provider)
+
+        # Stored at 1000; the second call reads the clock past the TTL, then stores again.
+        later = 1000.0 + cm.VECTOR_DB_MEMORY_REPORT_TTL_SEC + 1
+        with patch("app.connectors_main.time.monotonic", side_effect=[1000.0, later, later]):
+            await cm.vector_db_memory_check(request)
+            await cm.vector_db_memory_check(request)
+
+        assert provider.memory_report.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_failure_is_not_cached(self) -> None:
+        from app.connectors_main import vector_db_memory_check
+
+        provider = MagicMock()
+        provider.memory_report = AsyncMock(side_effect=[RuntimeError("qdrant busy"), None])
+        request = self._admin_request(provider)
+
+        failed = await vector_db_memory_check(request)
+        retried = await vector_db_memory_check(request)
+
+        assert failed.status_code == 503
+        assert json.loads(retried.body) == {"status": "unsupported"}
+
+    @pytest.mark.asyncio
+    async def test_concurrent_requests_share_one_report(self) -> None:
+        from app.connectors_main import vector_db_memory_check
+
+        release = asyncio.Event()
+
+        async def slow_report() -> None:
+            await release.wait()
+
+        provider = MagicMock()
+        provider.memory_report = AsyncMock(side_effect=slow_report)
+        request = self._admin_request(provider)
+
+        both = asyncio.gather(vector_db_memory_check(request), vector_db_memory_check(request))
+        await asyncio.sleep(0)
+        release.set()
+        first, second = await both
+
+        assert first.status_code == second.status_code == 200
+        provider.memory_report.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_non_admin_is_refused_even_with_a_cached_report(self) -> None:
+        from types import SimpleNamespace
+
+        from app.connectors_main import vector_db_memory_check
+
+        provider = MagicMock()
+        provider.memory_report = AsyncMock(return_value=None)
+        request = self._admin_request(provider)
+        await vector_db_memory_check(request)
+
+        request.state = SimpleNamespace(user={"role": "member"})
+        response = await vector_db_memory_check(request)
+
+        assert response.status_code == 403
+
+
 class TestGraphDbHealthNeo4jUnhealthy:
     @pytest.mark.asyncio
     async def test_neo4j_connectivity_failure(self):
         from app.connectors_main import graph_db_health_check
 
         request = MagicMock()
-        mock_driver = AsyncMock()
-        mock_driver.verify_connectivity = AsyncMock(side_effect=RuntimeError("neo4j down"))
-        mock_driver.close = AsyncMock()
-        mock_neo4j = MagicMock()
-        mock_neo4j.AsyncGraphDatabase.driver = MagicMock(return_value=mock_driver)
+        client, _session = _client_with_open_driver(
+            AsyncMock(side_effect=RuntimeError("neo4j down"))
+        )
+        request.app.state.graph_provider = MagicMock(client=client)
 
-        def _getenv(key, default=None):
-            return {
-                "DATA_STORE": "neo4j",
-                "NEO4J_URI": "bolt://localhost:7687",
-                "NEO4J_USERNAME": "neo4j",
-                "NEO4J_PASSWORD": "pass",
-            }.get(key, default)
-
-        with patch("app.connectors_main.os.getenv", side_effect=_getenv), \
-             patch.dict("sys.modules", {"neo4j": mock_neo4j}):
+        with patch("app.connectors_main.os.getenv", return_value="neo4j"):
             response = await graph_db_health_check(request)
 
         assert response.status_code == 503
@@ -1676,19 +2486,17 @@ class TestHealthProbesReturnFixedText:
         from app.connectors_main import graph_db_health_check
 
         request, records = _request_with_service_logger()
-        mock_driver = AsyncMock()
-        mock_driver.verify_connectivity = AsyncMock(side_effect=error_type(SENTINEL))
-        mock_neo4j = MagicMock()
-        mock_neo4j.AsyncGraphDatabase.driver = MagicMock(return_value=mock_driver)
+        client, _session = _client_with_open_driver(
+            AsyncMock(side_effect=error_type(SENTINEL))
+        )
+        driver = client.driver
+        request.app.state.graph_provider = MagicMock(client=client)
         neo4j_exceptions = types.ModuleType("neo4j.exceptions")
         neo4j_exceptions.AuthError = _FakeNeo4jAuthError
         neo4j_exceptions.ServiceUnavailable = _FakeNeo4jServiceUnavailable
 
-        def _getenv(key, default=None):
-            return {"DATA_STORE": "neo4j"}.get(key, default)
-
-        with patch("app.connectors_main.os.getenv", side_effect=_getenv), \
-             patch.dict("sys.modules", {"neo4j": mock_neo4j, "neo4j.exceptions": neo4j_exceptions}):
+        with patch("app.connectors_main.os.getenv", return_value="neo4j"), \
+             patch.dict("sys.modules", {"neo4j.exceptions": neo4j_exceptions}):
             response = await graph_db_health_check(request)
 
         assert response.status_code == 503
@@ -1700,7 +2508,8 @@ class TestHealthProbesReturnFixedText:
             assert _traceback_text(records) == SENTINEL
         else:
             assert _line_without_traceback(records, logging.ERROR) == f"{expected}: {SENTINEL}"
-        mock_driver.close.assert_awaited_once()
+        assert client.driver is driver
+        client.connect.assert_not_called()
 
     async def test_vector_db_exception(self):
         from types import SimpleNamespace
@@ -1756,16 +2565,23 @@ class TestRefreshConnectorMetrics:
     @pytest.mark.asyncio
     async def test_refresh_connector_metrics_updates_gauge(self):
         """Metrics refresh counts only active connector apps by type."""
-        import asyncio
-
         from app.connectors_main import refresh_connector_metrics
+        from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-        gp = AsyncMock()
-        gp.get_all_documents = AsyncMock(return_value=[
+        apps = [
             {"isActive": True, "type": "KB"},
             {"isActive": False, "type": "KB"},
             {"isActive": True, "type": "DRIVE"},
-        ])
+        ]
+
+        async def nodes_by_filters(collection, filters, return_fields=None) -> list[dict]:
+            return [a for a in apps if all(a.get(k) == v for k, v in filters.items())]
+
+        # The count is the provider's: this one counts the way a backend without
+        # a query of its own does.
+        gp = AsyncMock()
+        gp.get_nodes_by_filters = AsyncMock(side_effect=nodes_by_filters)
+        gp.count_active_apps_by_type = lambda: IGraphDBProvider.count_active_apps_by_type(gp)
         logger = MagicMock()
 
         with patch("app.connectors_main.set_connector_active") as mock_set, \
@@ -1774,20 +2590,79 @@ class TestRefreshConnectorMetrics:
                 await refresh_connector_metrics(gp, logger, interval_s=60)
 
         mock_set.assert_called_once_with({"KB": 1, "DRIVE": 1})
+        gp.get_all_documents.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_logs_warning_when_gauge_refresh_fails(self):
-        import asyncio
-
+    async def test_counts_under_a_system_context_from_a_detached_task(self) -> None:
+        """The loop runs with no org bound; the count spans every org, so it is asked for under ``system``, and nothing stays bound after."""
         from app.connectors_main import refresh_connector_metrics
+        from app.core.org_context import peek
+
+        seen = []
+
+        async def count() -> dict:
+            seen.append(peek())
+            return {"KB": 2}
 
         gp = AsyncMock()
-        gp.get_all_documents = AsyncMock(side_effect=RuntimeError("graph down"))
-        logger = MagicMock()
+        gp.count_active_apps_by_type = count
+        after = []
 
-        with patch("app.connectors_main.set_connector_active"), \
-             patch("app.connectors_main.asyncio.sleep", new_callable=AsyncMock, side_effect=asyncio.CancelledError):
+        async def stop(_s: float) -> None:
+            after.append(peek())
+            raise asyncio.CancelledError
+
+        with patch("app.connectors_main.set_connector_active") as mock_set, \
+             patch("app.connectors_main.asyncio.sleep", side_effect=stop):
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.create_task(refresh_connector_metrics(gp, MagicMock(), interval_s=60), context=contextvars.Context())
+
+        assert [(c.kind, c.source) for c in seen] == [("system", "system:connector_metrics")]
+        assert after == [None]
+        mock_set.assert_called_once_with({"KB": 2})
+
+    @pytest.mark.asyncio
+    async def test_a_failed_refresh_is_one_text_free_warning_and_the_loop_goes_on(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors_main import refresh_connector_metrics
+        from tests.support.log_capture import failure_line
+
+        gp = AsyncMock()
+        gp.count_active_apps_by_type = AsyncMock(side_effect=[RuntimeError("SENTINEL-graph-text"), {"KB": 1}])
+        logger = logging.getLogger("test.connector_metrics")
+        sleeps = AsyncMock(side_effect=[None, asyncio.CancelledError])
+
+        with caplog.at_level(logging.DEBUG, logger=logger.name), \
+             patch("app.connectors_main.set_connector_active") as mock_set, \
+             patch("app.connectors_main.asyncio.sleep", sleeps):
             with pytest.raises(asyncio.CancelledError):
                 await refresh_connector_metrics(gp, logger, interval_s=60)
 
-        logger.warning.assert_called()
+        fields = failure_line(caplog.records, "connector_metrics.refresh_failed", "internal", logging.WARNING, "SENTINEL-graph-text")
+        assert fields["error_type"] == "RuntimeError"
+        mock_set.assert_called_once_with({"KB": 1})      # the next round still publishes
+
+
+class TestCorsPolicy:
+    """Browsers reach this service only through the Node API, so it must not grant CORS."""
+
+    def test_no_cors_middleware(self) -> None:
+        from starlette.middleware.cors import CORSMiddleware
+
+        from app.connectors_main import app
+        assert all(m.cls is not CORSMiddleware for m in app.user_middleware)
+
+    def test_cross_origin_preflight_is_not_granted(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from app.connectors_main import app
+        evil = "https://evil.example"
+        response = TestClient(app, raise_server_exceptions=False).options(
+            "/api/v1/chat",
+            headers={
+                "Origin": evil,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert response.headers.get("access-control-allow-origin") is None
+        assert response.headers.get("access-control-allow-credentials") is None

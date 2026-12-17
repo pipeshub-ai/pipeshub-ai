@@ -20,6 +20,10 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.services.messaging.config import StreamMessage
+from app.services.messaging.error_classifier import (
+    MessageErrorClassifier,
+    MessageErrorType,
+)
 from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig
 from app.services.messaging.kafka.consumer import consumer as consumer_module
 from app.services.messaging.kafka.consumer.consumer import KafkaMessagingConsumer
@@ -38,6 +42,7 @@ class InMemoryGraph:
     """The slice of the graph provider the entity handler uses."""
 
     def __init__(self) -> None:
+        self.logger = logging.getLogger("test.graph")  # the transaction store logs through the provider's
         self.nodes: dict[str, dict[str, dict]] = {}
         self.edges: dict[str, list[dict]] = {}
         self.fail_next: dict[str, BaseException] = {}
@@ -58,6 +63,21 @@ class InMemoryGraph:
             bucket[key] = {**bucket.get(key, {}), **node}
         return True
 
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict, expected: dict, transaction: str | None = None, **_: Any,  # noqa: ANN401
+    ) -> bool:
+        node = self.nodes.get(collection, {}).get(key)
+        if node is None or any(node.get(f) != v for f, v in expected.items()):
+            return False
+        node.update(updates)
+        return True
+
+    async def update_node(self, key: str, collection: str, node_updates: dict, transaction: str | None = None) -> bool:
+        self._maybe_fail(f"update:{collection}")
+        bucket = self.nodes.setdefault(collection, {})
+        bucket[key] = {**bucket.get(key, {}), **node_updates}
+        return True
+
     async def batch_create_edges(self, edges: list[dict], collection: str, transaction: str | None = None) -> bool:
         self._maybe_fail(f"edges:{collection}")
         bucket = self.edges.setdefault(collection, [])
@@ -73,15 +93,40 @@ class InMemoryGraph:
                 match.update(edge)
         return True
 
-    async def get_nodes_by_filters(self, collection: str, filters: dict) -> list[dict]:
+    async def create_edges_if_absent(self, edges: list[dict], collection: str, transaction: str | None = None) -> None:
+        self._maybe_fail(f"edges:{collection}")
+        bucket = self.edges.setdefault(collection, [])
+        for edge in edges:
+            # Same rule as the Arango and Neo4j providers: an edge that is there is left as it is.
+            if not any(e["from_id"] == edge["from_id"] and e["to_id"] == edge["to_id"] for e in bucket):
+                bucket.append(dict(edge))
+
+    async def ensure_app_membership(
+        self, principal_id: str, principal_collection: str, connector_id: str, *,
+        is_external: bool, source_user_id: str | None = None, transaction: str | None = None,
+    ) -> None:
+        await self.create_edges_if_absent([{
+            "from_id": principal_id, "from_collection": principal_collection,
+            "to_id": connector_id, "to_collection": CollectionNames.APPS.value,
+            "isExternalUser": is_external, "syncState": "NOT_STARTED",
+        }], CollectionNames.USER_APP_RELATION.value)
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict, *, raise_on_error: bool = False) -> list[dict]:
         return [
             dict(n) for n in self.nodes.get(collection, {}).values()
             if all(n.get(k) == v for k, v in filters.items())
         ]
 
-    async def get_user_by_email(self, email: str, transaction: str | None = None) -> SimpleNamespace | None:
+    async def get_edges_from_node(self, from_node_id: str, edge_collection: str, transaction: str | None = None, *,
+                                  raise_on_error: bool = False) -> list[dict]:
+        coll, key = from_node_id.split("/", 1)
+        return [dict(e) for e in self.edges.get(edge_collection, [])
+                if e["from_id"] == key and e.get("from_collection", coll) == coll]
+
+    async def get_user_by_email(self, email: str, transaction: str | None = None, *,
+                                raise_on_error: bool = False, org_id: str | None = None) -> SimpleNamespace | None:
         for node in self.nodes.get(CollectionNames.USERS.value, {}).values():
-            if node.get("email") == email:
+            if node.get("email") == email and (org_id is None or node.get("orgId") == org_id):
                 return SimpleNamespace(id=node["id"])
         return None
 
@@ -101,7 +146,10 @@ class InMemoryGraph:
             CollectionNames.PERMISSION.value,
         )
 
-    async def begin_transaction(self, read: list[str], write: list[str]) -> str:
+    def opens_explicit_transaction(self, explicit: bool | None) -> bool:
+        return False
+
+    async def begin_transaction(self, read: list[str], write: list[str], explicit: bool | None = None) -> str:
         return "txn-1"
 
     async def commit_transaction(self, txn_id: str) -> None:
@@ -109,6 +157,13 @@ class InMemoryGraph:
 
     async def rollback_transaction(self, txn_id: str) -> None:
         return None
+
+    # Synchronous on the real providers; the idempotent writer asks before a retry.
+    def is_write_conflict(self, error: BaseException) -> bool:
+        return False
+
+    def is_transient_error(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        return False
 
     async def reset_indexing_status_for_connector(self, connector_id: str, status: str, **_: Any) -> None:  # noqa: ANN401
         return None
@@ -122,13 +177,19 @@ class InMemoryGraph:
 def broker() -> Iterator[FakeKafkaBroker]:
     broker = FakeKafkaBroker()
     with patch.object(consumer_module, "AIOKafkaConsumer", broker.consumer_factory()), \
-            patch.object(entity_module.ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=None)):
+            patch("app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=None)):
         yield broker
 
 
 @pytest.fixture(autouse=True)
 def _fast_polls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MESSAGE_TIMEOUT_MS", "10")
+
+
+@pytest.fixture(autouse=True)
+def _open_source_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These cases describe the open-source handler; an edition may install its own.
+    monkeypatch.setattr(KafkaUtils.__module__ + ".EntityEventService", entity_module.EntityEventService)
 
 
 @pytest.fixture
@@ -256,15 +317,6 @@ class TestOrganisationScoping:
 
 
 class TestPartialFailure:
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "Left alone: entity.py is part of open PRs. When creating the user's "
-            "private knowledge base fails, the error is logged and swallowed, so the "
-            "event is acknowledged and nothing ever retries it: the user exists but has "
-            "no private knowledge base."
-        ),
-    )
     async def test_a_brief_graph_failure_while_creating_the_private_kb_is_reported_for_retry(
         self, broker, graph
     ) -> None:
@@ -272,6 +324,7 @@ class TestPartialFailure:
         graph.fail_next[f"upsert:{CollectionNames.APPS.value}"] = ConnectionError("graph database unreachable")
         handler = await KafkaUtils.create_entity_message_handler(_container(), graph)
         message = StreamMessage(**_user_added("org-a", "u-1", "ada@a.example"))
-        handled = await handler(message)
+        with pytest.raises(ConnectionError) as caught:
+            await handler(message)
         assert graph.kb_apps() == []
-        assert handled is False
+        assert MessageErrorClassifier.classify_by_exception(caught.value) == MessageErrorType.TRANSIENT

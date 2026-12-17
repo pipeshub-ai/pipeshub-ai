@@ -24,6 +24,12 @@ export interface FileProcessorConfiguration {
    */
   partialUpload?: boolean;
   /**
+   * Reject a file with no bytes instead of accepting a record with nothing to read or
+   * index: per file (reason `EMPTY_FILE`) in partial uploads, else the whole request.
+   * Defaults to false.
+   */
+  rejectEmptyFiles?: boolean;
+  /**
    * Partial-upload only: ceiling on TOTAL bytes buffered for one multipart
    * request, bounding heap use regardless of file count. Defaults to 1 GB
    * (clamped up to at least `maxFileSize`). A request exceeding it is aborted.
@@ -37,6 +43,12 @@ export interface FileProcessorConfiguration {
    * generic middleware decoupled from any concrete MIME table.
    */
   resolveMimeType?: (extension: string) => string | null | undefined;
+  /**
+   * Refuse a file whose leading bytes do not match the type it will be stored
+   * and served as (see `contentMatchesType`). Per-file in partial-upload mode,
+   * a 400 for the request otherwise.
+   */
+  checkContent?: boolean;
 }
 
 /** A file dropped during processing, with a machine-readable reason. */

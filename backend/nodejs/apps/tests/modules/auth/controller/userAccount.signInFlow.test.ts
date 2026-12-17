@@ -6,13 +6,12 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import axios from 'axios';
 import nock from 'nock';
-import { LoginTicket, OAuth2Client } from 'google-auth-library';
+import { LoginTicket } from 'google-auth-library';
 import type { NextFunction, RequestHandler, Response } from 'express';
 import { Container } from 'inversify';
 import {
   UserAccountController,
   EMAIL_MISMATCH,
-  OAUTH_SIGN_IN_FAILED,
   PROVIDER_SHARED_NO_EMAIL,
   ACCOUNT_NO_LONGER_ACTIVE,
   SESSION_NO_LONGER_VALID,
@@ -25,11 +24,10 @@ import {
 import { IamService } from '../../../../src/modules/auth/services/iam.service';
 import { DISABLED_ACCOUNT_SIGN_IN_MESSAGE } from '../../../../src/modules/auth/utils/generateAuthToken';
 import { SessionService } from '../../../../src/modules/auth/services/session.service';
-import { SamlController } from '../../../../src/modules/auth/controller/saml.controller';
-import { createSamlRouter } from '../../../../src/modules/auth/routes/saml.routes';
 import type { Logger } from '../../../../src/libs/services/logger.service';
 import { OrgAuthConfig } from '../../../../src/modules/auth/schema/orgAuthConfiguration.schema';
 import { UserCredentials } from '../../../../src/modules/auth/schema/userCredentials.schema';
+import { MAX_WRONG_CREDENTIAL_ATTEMPTS } from '../../../../src/libs/repositories/credential/types';
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
@@ -46,6 +44,15 @@ import type { ICacheService } from '../../../../src/libs/services/cache/cacheSer
 import type { AuthenticatedServiceRequest } from '../../../../src/libs/middlewares/types';
 import { createMockRedisService } from '../../../helpers/mock-redis';
 import { createMockQuery } from '../../../helpers/mock-mongo';
+import {
+  installOrgLifecycle,
+  resetOrgLifecycle,
+  type OrgLifecycleHook,
+} from '../../../../src/libs/org-lifecycle';
+import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
+import { samples, sampleValue } from '../../../helpers/metric-samples';
+import { AUTH_ATTEMPTS_METRIC } from '../../../../src/libs/services/telemetry/modules/auth-metrics';
+import { stubGoogleIdTokenCheck } from '../../../helpers/google-id-token';
 
 // Drives the real controller and the real SessionService through whole
 // sign-ins, step after step, the way the /initAuth and /authenticate routes do.
@@ -125,6 +132,7 @@ interface ResponseBody {
 }
 
 interface FakeRes {
+  cookie: sinon.SinonStub;
   headers: Record<string, string>;
   statusCode: number;
   body: ResponseBody | undefined;
@@ -149,6 +157,8 @@ type AzureClaims = Awaited<ReturnType<typeof azureAd.validateAzureAdUser>>;
 type AzureIdentity = ReturnType<typeof azureAd.microsoftAccountIdentity>;
 
 describe('UserAccountController sign-in flow', () => {
+  useCommunitySignInLists();
+
   let controller: UserAccountController;
   let sessionService: SessionService;
   let redisStore: Map<string, string>;
@@ -161,8 +171,6 @@ describe('UserAccountController sign-in flow', () => {
     | 'provisionUser'
     | 'extractGoogleUserDetails'
     | 'extractMicrosoftUserDetails'
-    | 'extractOAuthUserDetails'
-    | 'extractSamlUserDetails'
   >;
   let logger: StubbedService<'info' | 'debug' | 'warn' | 'error'>;
   let credentialsByUser: Record<string, CredentialsDoc | undefined>;
@@ -183,6 +191,7 @@ describe('UserAccountController sign-in flow', () => {
   function makeRes(): FakeRes {
     const json = sinon.stub();
     const res: FakeRes = {
+      cookie: sinon.stub(),
       headers: {},
       statusCode: 200,
       body: undefined,
@@ -217,12 +226,16 @@ describe('UserAccountController sign-in flow', () => {
 
   // Mirrors authSessionMiddleware: the session is read back from the cache on
   // every request, so whatever a step saved is what the next step sees.
-  async function authenticate(token: string, body: Record<string, unknown>) {
+  async function authenticate(
+    token: string,
+    body: Record<string, unknown>,
+    headers: Record<string, string> = {},
+  ) {
     const sessionInfo = await sessionService.getSession(token);
     const res = makeRes();
     const next = sinon.stub();
     await controller.authenticate(
-      fakeRequest({ body, sessionInfo: sessionInfo ?? undefined, ip: '10.0.0.1' }),
+      fakeRequest({ body, headers, sessionInfo: sessionInfo ?? undefined, ip: '10.0.0.1' }),
       fakeResponse(res),
       next,
     );
@@ -263,8 +276,6 @@ describe('UserAccountController sign-in flow', () => {
       provisionUser: sinon.stub(),
       extractGoogleUserDetails: sinon.stub().returns({ fullName: 'New Person' }),
       extractMicrosoftUserDetails: sinon.stub().returns({ fullName: 'New Person' }),
-      extractOAuthUserDetails: sinon.stub().returns({ fullName: 'New Person' }),
-      extractSamlUserDetails: sinon.stub().returns({ fullName: 'New Person' }),
     };
     logger = {
       info: sinon.stub(),
@@ -398,10 +409,72 @@ describe('UserAccountController sign-in flow', () => {
   }
 
   function googleSignsInAs(email: string | undefined) {
-    return sinon.stub(OAuth2Client.prototype, 'verifyIdToken').resolves({
+    return stubGoogleIdTokenCheck().resolves({
       getPayload: () => (email ? { email, name: 'Someone' } : { name: 'Someone' }),
     } as unknown as LoginTicket);
   }
+
+  describe('the org lifecycle hook at sign-in', () => {
+    afterEach(() => resetOrgLifecycle());
+
+    const refusingHook = (overrides: Partial<Record<keyof OrgLifecycleHook, sinon.SinonStub>> = {}) => {
+      const hook: Record<keyof OrgLifecycleHook, sinon.SinonStub> = {
+        deleteOrg: sinon.stub().rejects(new Error('not used here')),
+        signInPageOrg: sinon.stub().resolves(null),
+        notLiveOrgOf: sinon.stub().resolves(null),
+        signInRefusal: sinon.stub().resolves({ status: 403, body: { status: 'NOT_NOW', orgName: 'Acme' } }),
+        ...overrides,
+      };
+      installOrgLifecycle({ orgLifecycleHook: hook as unknown as OrgLifecycleHook });
+      return hook;
+    };
+
+    it("by default, sign-in with no live org reads no org's methods", async () => {
+      (Org.findOne as sinon.SinonStub).callsFake((() => Promise.resolve(null)) as unknown as typeof Org.findOne);
+      const token = await initAuth([['password']]);
+      expect((await sessionService.getSession(token))?.orgId ?? '', 'no org').to.equal('');
+    });
+
+    it('with no live org, the sign-in page reads its methods from the org the hook names', async () => {
+      (Org.findOne as sinon.SinonStub).callsFake((() => Promise.resolve(null)) as unknown as typeof Org.findOne);
+      const hook = refusingHook({ signInPageOrg: sinon.stub().resolves({ _id: orgId, shortName: 'Acme' }) });
+      const token = await initAuth([['otp']]);
+      expect(hook.signInPageOrg.calledOnce).to.equal(true);
+      expect((await sessionService.getSession(token))?.orgId).to.equal(orgId);
+    });
+
+    it('a wrong password gets the same refusal as anyone and the hook is never asked', async () => {
+      const hook = refusingHook();
+      await givePassword(alice);
+      const token = await initAuth([['password']]);
+      const { res, error } = await authenticate(token, { method: 'password', credentials: { password: 'Wrong-Horse-9!' } });
+      expect(error).to.be.instanceOf(BadRequestError);
+      expect(error.message).to.equal(WRONG_EMAIL_OR_PASSWORD);
+      expect(res.body).to.equal(undefined);
+      expect(hook.signInRefusal.called).to.equal(false);
+    });
+
+    it("once every credential is proven, the hook's refusal is the answer and no session token is given", async () => {
+      const hook = refusingHook();
+      await givePassword(alice);
+      const token = await initAuth([['password']]);
+      const { res, error } = await authenticate(token, { method: 'password', credentials: { password: PASSWORD } });
+      expect(error).to.equal(undefined);
+      expect(hook.signInRefusal.calledOnceWith(alice._id, { frontendUrl: 'http://app', scopedJwtSecret: SCOPED_SECRET })).to.equal(true);
+      expect(res.statusCode).to.equal(403);
+      expect(res.body).to.deep.equal({ status: 'NOT_NOW', orgName: 'Acme' });
+      expect(res.body).to.not.have.property('accessToken');
+    });
+
+    it('a hook that lets the sign-in complete leaves it as it was', async () => {
+      refusingHook({ signInRefusal: sinon.stub().resolves(null) });
+      await givePassword(alice);
+      const token = await initAuth([['password']]);
+      const { res, error } = await authenticate(token, { method: 'password', credentials: { password: PASSWORD } });
+      expect(error).to.equal(undefined);
+      expect(res.body).to.have.property('accessToken');
+    });
+  });
 
   describe('the sign-in method has to be one the org allows at this step', () => {
     it('refuses password sign-in when the org only allows Google, even with the right password', async () => {
@@ -469,6 +542,50 @@ describe('UserAccountController sign-in flow', () => {
     });
   });
 
+  // R41OPS-FU-7 (ADR-WEB-02): a browser asks for its refresh token as an HttpOnly cookie; it never sees it.
+  describe('the web app gets its refresh token as a cookie', () => {
+    it('sets the __Host- cookie for an https page and leaves the token out of the body', async () => {
+      await givePassword(alice);
+      const token = await initAuth([['password']]);
+      const { res, error } = await authenticate(
+        token,
+        { method: 'password', credentials: { password: PASSWORD } },
+        { 'x-pipeshub-session': 'cookie', origin: 'https://pipeshub.example.com' },
+      );
+      expect(error).to.be.undefined;
+      expect(res.body).to.include({ message: 'Fully authenticated', session: 'cookie' });
+      expect(res.body).to.not.have.property('refreshToken');
+      expect(res.cookie.calledOnce).to.be.true;
+      const [name, value, options] = res.cookie.firstCall.args;
+      expect(name).to.equal('__Host-pipeshub_refresh');
+      expect(options).to.include({ httpOnly: true, secure: true, sameSite: 'strict', path: '/' });
+      expect(options.maxAge).to.be.within(29 * 24 * 3600 * 1000, 30 * 24 * 3600 * 1000);
+      const refresh = jwt.verify(String(value), deriveUserActionSecret(SCOPED_SECRET)) as TokenClaims;
+      expect(refresh.userId).to.equal(alice._id);
+    });
+
+    it('uses the plain-named cookie, without Secure, for an http page (a local install, the from-source split)', async () => {
+      await givePassword(alice);
+      const token = await initAuth([['password']]);
+      const { res } = await authenticate(
+        token,
+        { method: 'password', credentials: { password: PASSWORD } },
+        { 'x-pipeshub-session': 'cookie', origin: 'http://localhost:3001' },
+      );
+      const [name, , options] = res.cookie.firstCall.args;
+      expect(name).to.equal('pipeshub_refresh');
+      expect(options).to.include({ httpOnly: true, secure: false, sameSite: 'strict', path: '/api/v1/userAccount/' });
+    });
+
+    it('keeps the body for a client that does not ask (the desktop app, scripts, the SDK)', async () => {
+      await givePassword(alice);
+      const token = await initAuth([['password']]);
+      const { res } = await authenticate(token, { method: 'password', credentials: { password: PASSWORD } });
+      expect(res.body?.refreshToken).to.be.a('string');
+      expect(res.cookie.called).to.be.false;
+    });
+  });
+
   describe('every step has to prove the same account', () => {
     it("refuses a Google step two for another member after step one checked Alice's password", async () => {
       await givePassword(alice);
@@ -533,13 +650,34 @@ describe('UserAccountController sign-in flow', () => {
 
       expect(error).to.be.undefined;
       expect(res.body?.message).to.equal('Fully authenticated');
-      expect(verify.firstCall.args[0]).to.deep.include({
-        idToken: 'alice-google-id-token',
-        audience: 'google-client',
-      });
+      expect(verify.firstCall.args[0]).to.equal('alice-google-id-token');
+      expect(verify.firstCall.args[2]).to.equal('google-client');
       expect(
         (jwt.verify(String(res.body?.accessToken), JWT_SECRET) as TokenClaims).userId,
       ).to.equal(alice._id);
+    });
+
+    it("signs Alice in when step two is her Google account sent as Google's { credential } response", async () => {
+      await givePassword(alice);
+      configService.getConfig.resolves({ data: { clientId: 'google-client' } });
+      const token = await initAuth([['password'], ['google']]);
+      await authenticate(token, {
+        method: 'password',
+        credentials: { password: PASSWORD },
+      });
+      const verify = googleSignsInAs(alice.email);
+
+      const { res, error } = await authenticate(token, {
+        method: 'google',
+        credentials: { credential: 'alice-google-id-token', select_by: 'btn' },
+      });
+
+      expect(error).to.be.undefined;
+      expect(res.body?.message).to.equal('Fully authenticated');
+      expect(verify.args.map((a) => a[0])).to.deep.equal([
+        'alice-google-id-token',
+        'alice-google-id-token',
+      ]);
     });
   });
 
@@ -567,26 +705,17 @@ describe('UserAccountController sign-in flow', () => {
   });
 
   describe('the next step tells the browser how to show each provider, without secrets', () => {
-    it('lists every provider for step two and strips the OAuth client secret and server endpoints', async () => {
+    it('lists Google and Microsoft for step two, even from a policy saved before 1.0', async () => {
       await givePassword(alice);
       configService.getConfig.callsFake(async (_b: string, path: string) => {
         if (path.includes('google')) return { data: { clientId: 'g-id' } };
         if (path.includes('microsoft')) return { data: { clientId: 'm-id', tenantId: 't' } };
-        if (path.includes('azureAd')) return { data: { clientId: 'a-id', tenantId: 't' } };
-        return {
-          data: {
-            clientId: 'o-id',
-            providerName: 'Okta',
-            authorizationUrl: 'https://idp/authorize',
-            clientSecret: 'must-not-leak',
-            tokenEndpoint: 'https://idp/token',
-            userInfoEndpoint: 'https://idp/userinfo',
-          },
-        };
+        return { data: { clientId: 'removed-provider', clientSecret: 'must-not-leak' } };
       });
+      // Azure AD is now Microsoft, and generic OAuth is gone.
       const token = await initAuth([
         ['password'],
-        ['google', 'microsoft', 'azureAd', 'oauth'],
+        ['google', 'azureAd', 'oauth'],
       ]);
 
       const { res, error } = await authenticate(token, {
@@ -595,15 +724,10 @@ describe('UserAccountController sign-in flow', () => {
       });
 
       expect(error).to.be.undefined;
+      expect(res.body?.allowedMethods).to.deep.equal(['google', 'microsoft']);
       const providers = res.body?.authProviders ?? {};
-      expect(providers.google).to.deep.equal({ clientId: 'g-id' });
+      expect(Object.keys(providers).sort()).to.deep.equal(['google', 'microsoft']);
       expect(providers.microsoft).to.include({ clientId: 'm-id' });
-      expect(providers.azureAd).to.include({ clientId: 'a-id' });
-      expect(providers.oauth).to.deep.equal({
-        clientId: 'o-id',
-        providerName: 'Okta',
-        authorizationUrl: 'https://idp/authorize',
-      });
       expect(JSON.stringify(res.body)).to.not.include('must-not-leak');
     });
   });
@@ -724,7 +848,7 @@ describe('UserAccountController sign-in flow', () => {
       expect(activities.some((a) => a.loginMode === 'MICROSOFT OAUTH')).to.be.true;
     });
 
-    it('refuses Azure AD when the token shares no usable identity', async () => {
+    it('refuses Microsoft when the token shares no usable identity, also for a policy saved as Azure AD', async () => {
       configService.getConfig.resolves({
         data: { clientId: 'az-client', tenantId: 'tenant-1' },
       });
@@ -735,88 +859,23 @@ describe('UserAccountController sign-in flow', () => {
       const token = await initAuth([['azureAd']]);
 
       const { error } = await authenticate(token, {
-        method: 'azureAd',
+        method: 'microsoft',
         credentials: { idToken: 'az-id-token' },
       });
 
       expect(error).to.be.instanceOf(UnauthorizedError);
       expect(error.message).to.equal(PROVIDER_SHARED_NO_EMAIL);
     });
-
-    describe('generic OAuth', () => {
-      let fetchStub: sinon.SinonStub;
-      beforeEach(() => {
-        configService.getConfig.resolves({
-          data: { userInfoEndpoint: 'https://idp/userinfo', providerName: 'Okta' },
-        });
-        fetchStub = sinon.stub(globalThis, 'fetch');
-      });
-
-      it('signs in when the provider vouches for the same email', async () => {
-        fetchStub.callsFake(async () =>
-          new Response(JSON.stringify({ email: alice.email }), { status: 200 }),
-        );
-        const token = await initAuth([['oauth']]);
-
-        const { res, error } = await authenticate(token, {
-          method: 'oauth',
-          credentials: { accessToken: 'oauth-access' },
-        });
-
-        expect(error).to.be.undefined;
-        expect(res.body?.message).to.equal('Fully authenticated');
-        expect(fetchStub.firstCall.args[1].headers.Authorization).to.equal(
-          'Bearer oauth-access',
-        );
-      });
-
-      it('refuses when the call is missing its access token', async () => {
-        const token = await initAuth([['oauth']]);
-
-        const { error } = await authenticate(token, {
-          method: 'oauth',
-          credentials: { idToken: 'no-access-token' },
-        });
-
-        expect(error).to.be.instanceOf(BadRequestError);
-        expect(error.message).to.equal(OAUTH_SIGN_IN_FAILED);
-        expect(fetchStub.called).to.be.false;
-      });
-
-      it('refuses when the provider rejects the access token', async () => {
-        fetchStub.resolves(new Response('nope', { status: 401 }));
-        const token = await initAuth([['oauth']]);
-
-        const { error } = await authenticate(token, {
-          method: 'oauth',
-          credentials: { accessToken: 'revoked' },
-        });
-
-        expect(error).to.be.instanceOf(UnauthorizedError);
-        expect(error.message).to.equal(OAUTH_SIGN_IN_FAILED);
-      });
-
-      it('refuses when the provider shares no email, username or subject', async () => {
-        fetchStub.resolves(new Response(JSON.stringify({}), { status: 200 }));
-        const token = await initAuth([['oauth']]);
-
-        const { error } = await authenticate(token, {
-          method: 'oauth',
-          credentials: { accessToken: 'oauth-access' },
-        });
-
-        expect(error).to.be.instanceOf(BadRequestError);
-        expect(error.message).to.equal(PROVIDER_SHARED_NO_EMAIL);
-      });
-    });
   });
 
   describe('refreshing an access token', () => {
     const issuedAt = Math.floor(Date.now() / 1000) - 3600;
 
-    function refreshReq(): AuthenticatedServiceRequest {
+    function refreshReq(sst: number | null = issuedAt * 1000): AuthenticatedServiceRequest {
+      // A token from before rotation (no family): the refresh adopts it (ADR-WEB-02 D9).
       return fakeRequest({
-        tokenPayload: { userId: alice._id, orgId, iat: issuedAt },
+        tokenPayload: { userId: alice._id, orgId, iat: issuedAt, exp: issuedAt + 86_400, ...(sst === null ? {} : { sst }) },
+        verifiedToken: `pre-rotation-refresh-${Math.random()}`,
         ip: '10.0.0.1',
       });
     }
@@ -847,7 +906,7 @@ describe('UserAccountController sign-in flow', () => {
       expect(res.body).to.be.undefined;
     });
 
-    it('still refreshes when the sign-out lookup fails, and logs the failure', async () => {
+    it('refuses to refresh when the sign-out lookup fails: a server error, no token, no user lookup', async () => {
       stubLatestInvalidation(async () => {
         throw new Error('mongo timeout');
       });
@@ -858,9 +917,11 @@ describe('UserAccountController sign-in flow', () => {
 
       await controller.getAccessTokenFromRefreshToken(refreshReq(), fakeResponse(res), next);
 
-      expect(next.called).to.be.false;
-      expect(res.body?.accessToken).to.be.a('string');
-      expect(logger.error.calledWithMatch('Failed to fetch session-invalidating activity on refresh')).to.be.true;
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error);
+      expect(next.firstCall.args[0].message).to.equal('mongo timeout');
+      expect(next.firstCall.args[0]).to.not.be.instanceOf(UnauthorizedError);
+      expect(res.body).to.be.undefined;
+      expect(iamService.getUserById.called).to.be.false;
     });
 
     it('refuses a refresh token issued before the account was deleted, without a lookup', async () => {
@@ -906,25 +967,56 @@ describe('UserAccountController sign-in flow', () => {
       expect(res.body).to.be.undefined;
     });
 
-    it('keeps the one-second allowance for a sign-out in the second the token was issued', async () => {
-      stubLatestInvalidation({ createdAt: new Date(issuedAt * 1000 + 500), activityType: 'LOGOUT' });
-      iamService.getUserById.resolves({ statusCode: 200, data: { ...alice } });
-      credentialsByUser[alice._id] = credentialsDoc({ userId: alice._id, orgId });
+    // A session ends when anything that ends sessions has a time at or after its start: no allowance for any event.
+    it('refuses a refresh token whose session began before a sign-out, however soon after the start it came', async () => {
+      stubLatestInvalidation({ createdAt: new Date(issuedAt * 1000 + 1), activityType: 'LOGOUT' });
       const res = makeRes();
       const next = sinon.stub();
 
       await controller.getAccessTokenFromRefreshToken(refreshReq(), fakeResponse(res), next);
 
-      expect(next.called).to.be.false;
-      expect(res.body?.accessToken).to.be.a('string');
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError);
+      expect(iamService.getUserById.called).to.be.false;
+      expect(res.body).to.be.undefined;
+    });
+
+    it('refuses a refresh token that does not say when its session began, with no event at all', async () => {
+      stubLatestInvalidation(null);
+      const res = makeRes();
+      const next = sinon.stub();
+
+      await controller.getAccessTokenFromRefreshToken(refreshReq(null), fakeResponse(res), next);
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError);
+      expect(iamService.getUserById.called).to.be.false;
+    });
+
+    it('lets a session that began after the sign-out through the session check', async () => {
+      stubLatestInvalidation({ createdAt: new Date(issuedAt * 1000 + 500), activityType: 'LOGOUT' });
+
+      await (controller as any).refuseIfSessionEnded(alice._id, orgId, issuedAt * 1000 + 501);
     });
 
     // The lookup goes through the real IAM client, so a deleted account reaches
     // the controller the way production sees it: an axios error for the 404.
+    // The access token a refresh mints keeps the refresh token's session start, so a sign-out that lands while the refresh
+    // runs still ends it: a fresh start would be later than the sign-out and the session would outlive it.
+    it('the minted access token carries the refresh token session start, not the mint time', async () => {
+      stubLatestInvalidation(null);
+      iamService.getUserById.resolves({ statusCode: 200, data: { ...alice } });
+      credentialsByUser[alice._id] = credentialsDoc({ userId: alice._id, orgId });
+      const res = makeRes();
+      const next = sinon.stub();
+      await controller.getAccessTokenFromRefreshToken(refreshReq(), fakeResponse(res), next);
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      const claims = jwt.decode(String(res.body?.accessToken)) as { sst?: number };
+      expect(claims.sst).to.equal(issuedAt * 1000);
+    });
+
     describe('when the account lookup is the real IAM client', () => {
       beforeEach(() => {
         const realIam = new IamService(
-          ...([{ iamBackend: IAM_BACKEND }, logger] as unknown as ConstructorParameters<typeof IamService>),
+          ...([{ iamBackend: IAM_BACKEND }] as unknown as ConstructorParameters<typeof IamService>),
         );
         iamService.getUserById.callsFake((id: string, token: string) =>
           realIam.getUserById(id, token),
@@ -977,8 +1069,67 @@ describe('UserAccountController sign-in flow', () => {
         expect(error).to.be.instanceOf(InternalServerError);
         expect(error.message).to.include('refresh your session');
         expect(error.message).to.not.include('ECONNREFUSED');
-        expect(logger.error.calledWithMatch('Looking up the account to refresh a session failed')).to.be.true;
+        // Logged once, by the error middleware, with the network error as the cause.
+        expect((error as { cause?: Error }).cause?.name).to.equal('AxiosError');
+        expect(logger.error.called).to.be.false;
       });
+    });
+  });
+
+  describe('SEC-D-13: every sign-in attempt is counted by method and outcome, never by account', () => {
+    const attempts = (outcome: string, method: string) =>
+      sampleValue(AUTH_ATTEMPTS_METRIC, { outcome, method });
+
+    it('a wrong password, an unknown email and a right password are each one attempt', async () => {
+      await givePassword(alice);
+      const before = {
+        failed: await attempts('failure', 'password'),
+        ok: await attempts('success', 'password'),
+      };
+      const wrong = await authenticate(await initAuth([['password']]), {
+        method: 'password',
+        credentials: { password: 'Wrong-Horse-9!' },
+      });
+      expect(wrong.error).to.be.instanceOf(BadRequestError);
+      const stranger = await authenticate(await initAuth([['password']], 'nobody@acme.test'), {
+        method: 'password',
+        credentials: { password: PASSWORD },
+      });
+      expect(stranger.error).to.be.instanceOf(BadRequestError);
+      const right = await authenticate(await initAuth([['password']]), {
+        method: 'password',
+        credentials: { password: PASSWORD },
+      });
+      expect(right.error).to.equal(undefined);
+      expect(await attempts('failure', 'password')).to.equal(before.failed + 2);
+      expect(await attempts('success', 'password')).to.equal(before.ok + 1);
+    });
+
+    it('a wrong code counts under otp, and a method the server does not know under other', async () => {
+      await giveOtp(alice, '123456');
+      const before = { otp: await attempts('failure', 'otp'), other: await attempts('failure', 'other') };
+      const wrong = await authenticate(await initAuth([['otp']]), { method: 'otp', credentials: { otp: '654321' } });
+      expect(wrong.error).to.be.instanceOf(UnauthorizedError);
+      const odd = await authenticate(await initAuth([['otp']]), {
+        method: 'password"} 1\npipeshub_auth_attempts_total{outcome="success',
+        credentials: { otp: '123456' },
+      });
+      expect(odd.error).to.not.equal(undefined);
+      expect(await attempts('failure', 'otp')).to.equal(before.otp + 1);
+      expect(await attempts('failure', 'other')).to.equal(before.other + 1);
+    });
+
+    it('no series carries an email, a user, an org or a password, and the labels stay in their fixed sets', async () => {
+      await givePassword(alice);
+      await authenticate(await initAuth([['password']]), { method: 'password', credentials: { password: 'Wrong-1' } });
+      const text = JSON.stringify(await samples(AUTH_ATTEMPTS_METRIC));
+      for (const secret of [alice.email, alice._id, orgId, 'Wrong-1', PASSWORD]) {
+        expect(text).to.not.include(secret);
+      }
+      for (const { labels } of await samples(AUTH_ATTEMPTS_METRIC)) {
+        expect(Object.keys(labels).sort()).to.deep.equal(['method', 'outcome']);
+        expect(['success', 'failure', 'error']).to.include(labels['outcome']);
+      }
     });
   });
 
@@ -988,18 +1139,18 @@ describe('UserAccountController sign-in flow', () => {
       return authenticate(token, { method: 'password', credentials: { password } });
     }
 
-    it('locks after the fifth wrong password, warns the owner, and then refuses even the right password', async () => {
+    it('locks on the last allowed wrong password, warns the owner, and then refuses even the right password', async () => {
       await givePassword(alice);
 
-      for (let attempt = 1; attempt <= 4; attempt++) {
+      for (let attempt = 1; attempt < MAX_WRONG_CREDENTIAL_ATTEMPTS; attempt++) {
         const { error } = await tryPassword('wrong-guess');
         expect(error, `attempt ${attempt}`).to.be.instanceOf(BadRequestError);
         expect(error.message).to.equal(WRONG_EMAIL_OR_PASSWORD);
       }
       expect(mailService.sendMail.called).to.be.false;
 
-      const fifth = await tryPassword('wrong-guess');
-      expect(fifth.error.message).to.equal(WRONG_EMAIL_OR_PASSWORD);
+      const last = await tryPassword('wrong-guess');
+      expect(last.error.message).to.equal(WRONG_EMAIL_OR_PASSWORD);
       expect(credentialsByUser[alice._id]?.isBlocked).to.be.true;
       await settle();
       expect(mailService.sendMail.calledOnce).to.be.true;
@@ -1020,7 +1171,7 @@ describe('UserAccountController sign-in flow', () => {
       await givePassword(alice);
       Object.assign(credentialsByUser[alice._id] ?? {}, {
         isBlocked: true,
-        wrongCredentialCount: 5,
+        wrongCredentialCount: MAX_WRONG_CREDENTIAL_ATTEMPTS,
         blockExpiresAt: new Date(Date.now() - 1000),
       });
 
@@ -1131,7 +1282,9 @@ describe('UserAccountController sign-in flow', () => {
         next,
       );
 
-      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError);
+      // The caller is signed in, so the refusal is about the form, not the session: no 401.
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
+      expect(next.firstCall.args[0]).to.not.be.instanceOf(UnauthorizedError);
       expect(credentialsByUser[alice._id]?.hashedPassword).to.equal(before);
     });
   });
@@ -1174,6 +1327,8 @@ describe('UserAccountController sign-in flow', () => {
   describe('resetting a password while signed in', () => {
     it('refuses to issue a new token when the account is gone after the change', async () => {
       await givePassword(alice);
+      // Nothing has ended this session (the check that it has not is the point of the tests in logout.revocation.test.ts).
+      sinon.stub(UserActivities, 'findOne').returns({ sort: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves(null) } as never);
       iamService.getUserById.resolves({ statusCode: 404, data: null });
       const res = makeRes();
       const next = sinon.stub();
@@ -1181,7 +1336,7 @@ describe('UserAccountController sign-in flow', () => {
       await controller.resetPassword(
         fakeRequest({
           body: { currentPassword: PASSWORD, newPassword: 'Brand-New-Pass-7!' },
-          user: { userId: alice._id, orgId },
+          user: { userId: alice._id, orgId, sst: Date.now() - 60_000 },
           ip: '1.1.1.1',
         }),
         fakeResponse(res),
@@ -1227,7 +1382,7 @@ describe('UserAccountController sign-in flow', () => {
 
     beforeEach(() => {
       const realIam = new IamService(
-        ...([{ iamBackend: IAM_BACKEND }, logger] as unknown as ConstructorParameters<typeof IamService>),
+        ...([{ iamBackend: IAM_BACKEND }] as unknown as ConstructorParameters<typeof IamService>),
       );
       iamService.getUserByEmail.callsFake((email: string, token: string) =>
         realIam.getUserByEmail(email, token),
@@ -1299,7 +1454,7 @@ describe('UserAccountController sign-in flow', () => {
     function lock(user: DirectoryUser) {
       Object.assign(credentialsByUser[user._id] ?? {}, {
         isBlocked: true,
-        wrongCredentialCount: 5,
+        wrongCredentialCount: MAX_WRONG_CREDENTIAL_ATTEMPTS,
         blockExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
       });
     }
@@ -1307,8 +1462,8 @@ describe('UserAccountController sign-in flow', () => {
     it('refuses the attempt that locks an account like an unknown email, even when the lock email fails to send', async () => {
       await givePassword(alice);
       await giveOtp(mallory, '482913');
-      Object.assign(credentialsByUser[alice._id] ?? {}, { wrongCredentialCount: 4 });
-      Object.assign(credentialsByUser[mallory._id] ?? {}, { wrongCredentialCount: 4 });
+      Object.assign(credentialsByUser[alice._id] ?? {}, { wrongCredentialCount: MAX_WRONG_CREDENTIAL_ATTEMPTS - 1 });
+      Object.assign(credentialsByUser[mallory._id] ?? {}, { wrongCredentialCount: MAX_WRONG_CREDENTIAL_ATTEMPTS - 1 });
       mailService.sendMail.rejects(new Error('mail service unreachable'));
 
       const lockingPassword = await signIn(alice.email, { method: 'password', credentials: { password: 'wrong-guess' } }, [['password']]);
@@ -1333,30 +1488,19 @@ describe('UserAccountController sign-in flow', () => {
       const written = new Promise<void>((resolve) => {
         finishWrite = resolve;
       });
-      const create = sinon.stub(UserCredentials, 'create').callsFake((() =>
-        written.then(() => ({}))) as unknown as typeof UserCredentials.create);
+      let writeStarted: () => void = () => undefined;
+      const writing = new Promise<void>((resolve) => {
+        writeStarted = resolve;
+      });
+      const create = sinon.stub(UserCredentials, 'create').callsFake((() => {
+        writeStarted();
+        return written.then(() => ({}));
+      }) as unknown as typeof UserCredentials.create);
+      // The email never goes out: an answer that waited for it would never come, and the test would time out.
       mailService.sendMail.returns(new Promise(() => undefined));
-      const ANSWER_WITHIN_MS = 2000;
-
-      async function within<T>(work: Promise<T>): Promise<boolean> {
-        let timer: NodeJS.Timeout | undefined;
-        const done = await Promise.race([
-          work.then(() => true),
-          new Promise<boolean>((resolve) => {
-            timer = setTimeout(() => resolve(false), ANSWER_WITHIN_MS);
-          }),
-        ]);
-        clearTimeout(timer);
-        return done;
-      }
 
       const unknownRes = makeRes();
-      const unknownStarted = Date.now();
-      const unknownAnswered = await within(
-        controller.getLoginOtp(fakeRequest({ body: { email: stranger }, ip: '1.1.1.1' }), fakeResponse(unknownRes)),
-      );
-      const unknownMs = Date.now() - unknownStarted;
-      expect(unknownAnswered, 'unknown email answered').to.be.true;
+      await controller.getLoginOtp(fakeRequest({ body: { email: stranger }, ip: '1.1.1.1' }), fakeResponse(unknownRes));
 
       const knownRes = makeRes();
       let knownAnswered = false;
@@ -1365,10 +1509,7 @@ describe('UserAccountController sign-in flow', () => {
         .then(() => {
           knownAnswered = true;
         });
-      const waitStarted = Date.now();
-      while (!create.called && Date.now() - waitStarted < ANSWER_WITHIN_MS) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
+      await writing;
       await settle();
 
       // The code is being stored: no answer and no email yet.
@@ -1377,13 +1518,10 @@ describe('UserAccountController sign-in flow', () => {
       expect(knownRes.body).to.be.undefined;
       expect(mailService.sendMail.called, 'emailed before the code was stored').to.be.false;
 
-      const releasedAt = Date.now();
       finishWrite();
-      const answeredAfterWrite = await within(knownRequest);
+      await knownRequest;
 
-      // Stored, so the answer comes at once, while the email is still sending.
-      expect(answeredAfterWrite, 'real account answered while the email was still sending').to.be.true;
-      expect(Date.now() - releasedAt).to.be.lessThan(unknownMs + 1000);
+      // Stored, so the answer comes while the email is still sending.
       expect(knownRes.statusCode).to.equal(200);
       expect(knownRes.body).to.equal(unknownRes.body);
       expect(mailService.sendMail.calledOnce).to.be.true;
@@ -1502,264 +1640,6 @@ describe('UserAccountController sign-in flow', () => {
         expect(other.compares).to.equal(1);
       }
       expect(wrong.compares).to.equal(1);
-    });
-  });
-
-  describe('exchanging an OAuth authorization code', () => {
-    let fetchStub: sinon.SinonStub;
-    const oauthConfig = {
-      clientId: 'o-id',
-      clientSecret: 'oauth-client-secret',
-      tokenEndpoint: 'https://idp/token',
-      userInfoEndpoint: 'https://idp/userinfo',
-    };
-
-    function providerAnswers(userInfo: Record<string, unknown> | null) {
-      fetchStub.callsFake(async (url: string) => {
-        if (url === oauthConfig.tokenEndpoint) {
-          return new Response(
-            JSON.stringify({ access_token: 'idp-access', id_token: 'idp-id', token_type: 'Bearer', expires_in: 3600 }),
-            { status: 200 },
-          );
-        }
-        return userInfo
-          ? new Response(JSON.stringify(userInfo), { status: 200 })
-          : new Response('denied', { status: 401 });
-      });
-    }
-
-    async function exchange() {
-      (Org.findOne as unknown as sinon.SinonStub).returns(createMockQuery({ _id: orgId }));
-      const res = makeRes();
-      const next = sinon.stub();
-      await controller.exchangeOAuthToken(
-        fakeRequest({ body: { code: 'auth-code', provider: 'oauth', redirectUri: 'http://app/cb' }, ip: '1.1.1.1' }),
-        fakeResponse(res),
-        next,
-      );
-      return { res, error: next.firstCall?.args[0] as SignInError };
-    }
-
-    beforeEach(() => {
-      fetchStub = sinon.stub(globalThis, 'fetch');
-    });
-
-    it('refuses an unknown person when JIT is off, without creating an account', async () => {
-      configService.getConfig.resolves({ data: { ...oauthConfig, enableJit: false } });
-      providerAnswers({ email: 'stranger@elsewhere.test' });
-
-      const { res, error } = await exchange();
-
-      expect(error).to.be.instanceOf(NotFoundError);
-      expect(jitService.provisionUser.called).to.be.false;
-      expect(res.body).to.be.undefined;
-    });
-
-    it('creates the account when JIT is on, and never sends the client secret back', async () => {
-      configService.getConfig.resolves({ data: { ...oauthConfig, enableJit: true } });
-      providerAnswers({ email: 'newcomer@acme.test', name: 'New Person' });
-      jitService.provisionUser.resolves({ _id: 'new-id' });
-
-      const { res, error } = await exchange();
-
-      expect(error).to.be.undefined;
-      expect(jitService.provisionUser.firstCall.args[0]).to.equal('newcomer@acme.test');
-      expect(jitService.provisionUser.firstCall.args[2]).to.equal(orgId);
-      expect(res.body).to.deep.equal({
-        access_token: 'idp-access',
-        id_token: 'idp-id',
-        token_type: 'Bearer',
-        expires_in: 3600,
-      });
-      const tokenCall = fetchStub.getCalls().find((c) => c.args[0] === oauthConfig.tokenEndpoint)!;
-      expect(String(tokenCall.args[1].body)).to.include('client_secret=oauth-client-secret');
-      expect(JSON.stringify(res.body)).to.not.include('oauth-client-secret');
-    });
-
-    it('refuses when the provider will not share the user profile', async () => {
-      configService.getConfig.resolves({ data: oauthConfig });
-      providerAnswers(null);
-
-      const { error } = await exchange();
-
-      expect(error).to.be.instanceOf(UnauthorizedError);
-      expect(error.message).to.equal(OAUTH_SIGN_IN_FAILED);
-    });
-
-    it('refuses when the profile has no email, username or subject', async () => {
-      configService.getConfig.resolves({ data: oauthConfig });
-      providerAnswers({ name: 'No Email' });
-
-      const { error } = await exchange();
-
-      expect(error).to.be.instanceOf(BadRequestError);
-      expect(error.message).to.equal(PROVIDER_SHARED_NO_EMAIL);
-    });
-  });
-
-  describe('SAML as a later sign-in step', () => {
-    const appConfig = {
-      cmBackend: 'http://cm',
-      frontendUrl: 'http://app',
-      jwtSecret: JWT_SECRET,
-      scopedJwtSecret: SCOPED_SECRET,
-      cookieSecret: 'saml-cookie-secret',
-    };
-
-    // The real callback that runs after passport has checked the IdP's
-    // assertion; passport's output (req.user) is the only thing faked.
-    function samlCallback(): RequestHandler {
-      const container = new Container();
-      const bind = (id: string, value: unknown): void => {
-        container.bind(id).toConstantValue(value);
-      };
-      bind('AppConfig', appConfig);
-      bind('AuthMiddleware', { scopedTokenValidator: () => sinon.stub() });
-      bind('SessionService', sessionService);
-      // These are web sign-ins; the desktop handoff is never reached.
-      bind('SamlDesktopHandoffService', {});
-      bind('IamService', iamService);
-      bind('JitProvisioningService', jitService);
-      bind('ConfigurationManagerService', configService);
-      bind('Logger', logger);
-      bind(
-        'SamlController',
-        new SamlController(appConfig as never, logger as unknown as Logger),
-      );
-      const router = createSamlRouter(container);
-      const layer = (
-        router.stack as unknown as Array<{
-          route?: { path: string; stack: Array<{ handle: RequestHandler }> };
-        }>
-      ).find((l) => l.route?.path === '/signIn/callback');
-      const handlers = layer?.route?.stack ?? [];
-      return handlers[handlers.length - 1]!.handle;
-    }
-
-    async function samlSignsInAs(email: string, sessionToken: string) {
-      const res = {
-        redirect: sinon.stub(),
-        cookie: sinon.stub(),
-      };
-      const relayState = Buffer.from(JSON.stringify({ orgId, sessionToken })).toString('base64');
-      await samlCallback()(
-        fakeRequest({ user: { email, orgId }, body: { RelayState: relayState } }),
-        res as unknown as Response,
-        sinon.stub() as unknown as NextFunction,
-      );
-      return { redirect: String(res.redirect.firstCall?.args[0]), cookies: res.cookie };
-    }
-
-    async function passStepOneAsAlice(steps: string[][] = [['password'], ['samlSso']]) {
-      await givePassword(alice);
-      configService.getConfig.resolves({ data: { enableJit: true, entryPoint: 'https://idp' } });
-      const token = await initAuth(steps);
-      const first = await authenticate(token, {
-        method: 'password',
-        credentials: { password: PASSWORD },
-      });
-      expect(first.res.body).to.include({ status: 'success', nextStep: 1 });
-      return token;
-    }
-
-    it("refuses a SAML login for another member after step one checked Alice's password", async () => {
-      const token = await passStepOneAsAlice();
-
-      const { redirect, cookies } = await samlSignsInAs(mallory.email, token);
-
-      expect(redirect).to.equal(
-        `http://app/login?saml_error=${encodeURIComponent(SIGN_IN_ACCOUNT_CHANGED)}`,
-      );
-      expect(cookies.called).to.be.false;
-      expect(await sessionService.getSession(token)).to.not.equal(null);
-    });
-
-    it('refuses an unknown SAML identity after step one before any account could be created', async () => {
-      const token = await passStepOneAsAlice();
-      const session = await sessionService.getSession(token);
-      await sessionService.updateSession({ ...session!, jitConfig: { saml: true } });
-
-      const { redirect, cookies } = await samlSignsInAs('stranger@elsewhere.test', token);
-
-      expect(redirect).to.include(encodeURIComponent(SIGN_IN_ACCOUNT_CHANGED));
-      expect(jitService.provisionUser.called).to.be.false;
-      expect(cookies.called).to.be.false;
-    });
-
-    it('with password or SAML at step one and a code at step two, never issues tokens for another account', async () => {
-      const token = await passStepOneAsAlice([['password', 'samlSso'], ['otp']]);
-
-      const { redirect, cookies } = await samlSignsInAs(mallory.email, token);
-
-      expect(redirect).to.include(encodeURIComponent(SIGN_IN_ACCOUNT_CHANGED));
-      expect(cookies.called).to.be.false;
-      expect(await sessionService.getSession(token)).to.not.equal(null);
-    });
-
-    it('refuses, without creating an account, a session past step one that names no account', async () => {
-      // A session advanced before step accounts were recorded still says NOT_FOUND.
-      const session = await sessionService.createSession({
-        userId: 'NOT_FOUND',
-        email: alice.email,
-        orgId,
-        authConfig: orgAuthConfig([['password'], ['samlSso']]).authSteps,
-        currentStep: 1,
-        jitConfig: { saml: true },
-      });
-      configuredSteps = [['password'], ['samlSso']];
-      configService.getConfig.resolves({ data: { enableJit: true } });
-
-      const { redirect, cookies } = await samlSignsInAs('stranger@elsewhere.test', String(session.token));
-
-      expect(redirect).to.include(encodeURIComponent(SIGN_IN_ACCOUNT_CHANGED));
-      expect(jitService.provisionUser.called).to.be.false;
-      expect(cookies.called).to.be.false;
-    });
-
-    it('still creates the account on a first-step SAML sign-in when the admin turned JIT on', async () => {
-      configService.getConfig.resolves({ data: { enableJit: true, entryPoint: 'https://idp' } });
-      const token = await initAuth([['samlSso']], '');
-      const newcomer: DirectoryUser = {
-        _id: new mongoose.Types.ObjectId().toHexString(),
-        orgId,
-        email: 'newcomer@acme.test',
-        fullName: 'New Person',
-        hasLoggedIn: false,
-      };
-      jitService.provisionUser.callsFake(async () => {
-        directory[newcomer.email] = newcomer;
-        return newcomer;
-      });
-
-      try {
-        const { redirect, cookies } = await samlSignsInAs(newcomer.email, token);
-
-        expect(jitService.provisionUser.firstCall.args.slice(0, 4)).to.deep.equal([
-          newcomer.email,
-          { fullName: 'New Person' },
-          orgId,
-          'saml',
-        ]);
-        expect(redirect).to.equal('http://app/auth/sign-in/samlSso/success');
-        const access = cookies.getCalls().find((c) => c.args[0] === 'accessToken');
-        expect(
-          (jwt.verify(String(access?.args[1]), JWT_SECRET) as TokenClaims).userId,
-        ).to.equal(newcomer._id);
-      } finally {
-        delete directory[newcomer.email];
-      }
-    });
-
-    it("signs Alice in when the SAML step is Alice's own account", async () => {
-      const token = await passStepOneAsAlice();
-
-      const { redirect, cookies } = await samlSignsInAs(alice.email, token);
-
-      expect(redirect).to.equal('http://app/auth/sign-in/samlSso/success');
-      const access = cookies.getCalls().find((c) => c.args[0] === 'accessToken');
-      expect(
-        (jwt.verify(String(access?.args[1]), JWT_SECRET) as TokenClaims).userId,
-      ).to.equal(alice._id);
     });
   });
 

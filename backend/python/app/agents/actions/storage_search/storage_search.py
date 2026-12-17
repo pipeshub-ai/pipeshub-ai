@@ -13,12 +13,15 @@ Commands run inside:
   Linux:  ~/.local/{mountName}/{orgId}/PipesHub/records/{connectorId}/
   macOS:  ~/Library/{mountName}/{orgId}/PipesHub/records/{connectorId}/
   Windows: ~/AppData/{mountName}/{orgId}/PipesHub/records/{connectorId}/
+or, with PIPESHUB_LOCAL_STORAGE_DIR set, $PIPESHUB_LOCAL_STORAGE_DIR/{mountName}/{orgId}/PipesHub/records/{connectorId}/
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
+import functools
 import json as json_mod
 import logging
 import os
@@ -27,10 +30,15 @@ import re
 import shlex
 import shutil
 import signal
+import stat
+import sys
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any
 
+import orjson
 import regex
 from pydantic import BaseModel, Field
 
@@ -38,8 +46,18 @@ from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.config.constants.service import config_node_constants
 from app.connectors.core.registry.auth_builder import AuthBuilder
-from app.connectors.core.registry.tool_builder import ToolsetBuilder, ToolsetCategory
-from app.modules.agents.qna.chat_state import ChatState
+from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
+    ToolsetBuilder,
+    ToolsetCategory,
+)
+from app.core.org_jobs import for_each_org
+from app.modules.agents.qna.chat_state import ChatState, remember_record_ids
+from app.utils.bounded_cache import SizeBoundedCache
+from app.utils.record_access import knowledge_user_id_of
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +75,8 @@ _MAX_STDERR_BYTES = 64 * 1024
 _MAX_VIEW_FILES = 20_000
 _VIEW_ACCESS_CHECK_BATCH = 1_000
 _VIEWS_DIR_NAME = ".pattern_match_views"
+# A view lives for one command (30 s at most); anything much older was orphaned.
+_STALE_VIEW_SECS = 15 * 60
 _STORED_FILE_RE = re.compile(r"^(?:record|metadata)_([0-9a-f\-]+)\.json$", re.IGNORECASE)
 _MAX_FETCH_RECORD_IDS = 5
 _MAX_SCORE_READ_BYTES = 512_000
@@ -150,6 +170,34 @@ _FIND_ALLOWED_PRIMARIES: frozenset[str] = frozenset({
 # ever indicate an injection attempt. The pipe `|` is allowed for pipelines
 # (handled by splitting into exec stages); newlines are rejected outright.
 _INJECTION_RE = re.compile(r'[;&<>`\n\r]|\$\(|`|\|\|')
+
+
+def _unquoted(command: str) -> str:
+    """*command* with the text inside quotes blanked, as the shell tokenizer sees
+    it: inside quotes the operators above are plain characters (``List<String>``).
+    Line breaks stay visible, so they are refused wherever they are, and so
+    do ``$(`` and backticks inside double quotes, where a shell would run them."""
+    out: list[str] = []
+    quote = ""
+    escaped = False
+    for ch in command:
+        blank = ch if ch in "\n\r" or (quote == '"' and ch in "$(`") else " "
+        if escaped:
+            escaped = False
+            out.append(blank if quote else ch)
+        elif ch == "\\" and quote != "'":
+            escaped = True
+            out.append(blank if quote else ch)
+        elif quote:
+            if ch == quote:
+                quote = ""
+            out.append(blank)
+        elif ch in "'\"":
+            quote = ch
+            out.append(" ")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _check_dangerous_flags(binary: str, args: list[str]) -> str | None:
@@ -326,14 +374,32 @@ class RunCommandInput(BaseModel):
 _MAX_FIND_RECORDS = 20
 # find_records answers every empty outcome identically, so it never reveals
 # whether matching content exists in records the user cannot read.
-_NO_ACCESSIBLE_MATCH = json_mod.dumps({
+_NO_ACCESSIBLE_MATCH_BODY = {
     "records": [],
     "total_found": 0,
     "message": (
         "No accessible records matched. The command must list record files "
         "(grep -l or -c, or find) for records to be returned."
     ),
-})
+}
+_NO_ACCESSIBLE_MATCH = json_mod.dumps(_NO_ACCESSIBLE_MATCH_BODY)
+
+
+_MAY_BE_INCOMPLETE_HINT = "Results may be incomplete: a record missing here may still match."
+
+
+def _no_accessible_match(*, output_truncated: bool, may_be_incomplete: bool = False) -> str:
+    """The "nothing" answer; one that was cut at a size limit says so. Where
+    the search ran over records the caller cannot read, it always carries the
+    same hint, whatever those records held."""
+    if not output_truncated and not may_be_incomplete:
+        return _NO_ACCESSIBLE_MATCH
+    body = dict(_NO_ACCESSIBLE_MATCH_BODY)
+    if output_truncated:
+        body["output_truncated"] = True
+    if may_be_incomplete:
+        body["hint"] = _MAY_BE_INCOMPLETE_HINT
+    return json_mod.dumps(body)
 
 
 def _public_failure(output: str) -> str:
@@ -350,6 +416,64 @@ _VRID_IN_TEXT_RE = re.compile(r"record_([0-9a-f\-]+)\.json", re.IGNORECASE)
 # Matches grep -c output: a file path ending in .json followed by :count.
 # Used to parse match counts for relevance ranking.
 _GREP_COUNT_RE = re.compile(r"^(.*\.json):(\d+)$", re.IGNORECASE)
+
+
+_ACCESS_UNVERIFIED = (
+    "Error: cannot verify record access (permission service "
+    "unavailable). Refusing to return records."
+)
+
+
+def _record_lines(output: str) -> list[tuple[str, str, int]]:
+    """(path, vrid, match count) of every record file named in *output*, most matches first.
+
+    Handles both grep -l output (plain paths) and grep -c output (path:count)
+    so results can be ranked by keyword density. Cheap regex, no file opens.
+    """
+    line_vrids: list[tuple[str, str, int]] = []
+    append = line_vrids.append
+    count_match = _GREP_COUNT_RE.match
+    name_match = _RECORD_FILENAME_RE.match
+    for raw in output.splitlines():
+        line = raw.strip()
+        # A NUL joins two paths into one line (`find -print0`): the vrid would come
+        # from the last one and the file read for ranking from the first.
+        if not line or raw.startswith("[...output truncated") or "\0" in line:
+            continue
+        path = line
+        match_count = 1  # default for grep -l (no count info)
+        # Only a line ending in a digit can be grep -c output; skip the regex otherwise.
+        csm = count_match(line) if line[-1].isdecimal() else None
+        if csm:
+            count = int(csm.group(2))
+            if count == 0:
+                continue
+            # A line ending in :<count> is not itself a record file name.
+            path = csm.group(1)
+            match_count = count
+        # posixpath.basename, inlined: this runs once per line of the output.
+        fm = name_match(path, path.rfind("/") + 1)
+        if fm:
+            append((path, fm.group(1), match_count))
+    # Most matches first, so the most relevant files win the max_results cap
+    # instead of arbitrary filesystem-order files.
+    line_vrids.sort(key=lambda x: x[2], reverse=True)
+    return line_vrids
+
+
+def _with_search_paths(command: str, paths: list[str]) -> str | None:
+    """*command* with its first stage's trailing ``.`` search path replaced by
+    *paths*, or None when the first stage does not end in a bare ``.``."""
+    stages = _split_pipeline_stages(command)
+    first = stages[0]
+    if not first.endswith(" ."):
+        return None
+    try:
+        if shlex.split(first) != [*shlex.split(first[:-1]), "."]:
+            return None
+    except ValueError:
+        return None
+    return " | ".join([first[:-1] + " ".join(shlex.quote(p) for p in paths), *stages[1:]])
 
 
 class FindRecordsInput(BaseModel):
@@ -382,22 +506,60 @@ class FindRecordsInput(BaseModel):
 # Helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
+_TRUNCATION_MARKER_PREFIX = "[...output truncated"
+_BYTE_CAP_MARKER = f"{_TRUNCATION_MARKER_PREFIX} at a pipeline stage's byte cap]"
+
+
 def _truncate(text: str, max_len: int) -> str:
     if len(text) <= max_len:
         return text
-    return text[:max_len] + f"\n[...output truncated ({len(text)} chars total)]"
+    return text[:max_len] + f"\n{_TRUNCATION_MARKER_PREFIX} ({len(text)} chars total)]"
+
+
+LOCAL_STORAGE_DIR_ENV = "PIPESHUB_LOCAL_STORAGE_DIR"
+# The whitespace stripped from the folder: ASCII only, as Node's localMountPath strips it. Python's own strip() also
+# takes U+0085 and U+001C-U+001F and JavaScript's trim() takes U+FEFF, so each would read another folder.
+_FOLDER_BLANKS = " \t\n\r\v\f"
+
+
+def _join_mount(base: str, mount_name: str) -> str:
+    """``path.join(base, mount_name)`` as Node does it for a valid mount name: one normalised path, and a leading
+    ``//`` is one ``/`` (``os.path.normpath`` keeps two)."""
+    joined = os.path.normpath(os.path.join(base, mount_name))
+    if joined.startswith("//"):
+        joined = "/" + joined.lstrip("/")
+    return joined
 
 
 def _resolve_mount_root(mount_name: str) -> str:
-    """Return OS-specific storage mount root, mirroring local-storage.provider.ts."""
-    home = os.path.expanduser("~")
-    system = platform.system()
-    if system == "Darwin":
-        return os.path.join(home, "Library", mount_name)
-    if system == "Windows":
-        return os.path.join(home, "AppData", mount_name)
-    # Linux and everything else
-    return os.path.join(home, ".local", mount_name)
+    """Return the storage mount root, as ``localMountPath`` in local-storage.provider.ts resolves it.
+
+    With PIPESHUB_LOCAL_STORAGE_DIR set (the Helm chart points it at the data volume) the root is
+    ``<dir>/<mount_name>``; unset or blank (ASCII whitespace only), it is under the home directory, by OS. A mount
+    name that is not one folder name, or a relative folder, raises ValueError, as Node refuses them. The Node test
+    cases in nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json pin that both agree.
+    """
+    if not _is_valid_mount_name(mount_name, platform.system()):
+        raise ValueError(_INVALID_MOUNT_NAME)
+    configured = os.environ.get(LOCAL_STORAGE_DIR_ENV, "").strip(_FOLDER_BLANKS)
+    if configured:
+        if not os.path.isabs(configured):
+            raise ValueError(f"{LOCAL_STORAGE_DIR_ENV} must be an absolute path")
+        base = configured
+    else:
+        home = os.path.expanduser("~")
+        system = platform.system()
+        if system == "Darwin":
+            base = os.path.join(home, "Library")
+        elif system == "Windows":
+            base = os.path.join(home, "AppData")
+        else:  # Linux and everything else
+            base = os.path.join(home, ".local")
+    root = _join_mount(base, mount_name)
+    # Defense in depth: the root is exactly the named folder inside the base folder, never anywhere else.
+    if os.path.relpath(root, base) != mount_name:
+        raise ValueError(_INVALID_MOUNT_NAME)
+    return root
 
 
 def is_local_storage(storage_cfg: dict | None) -> bool:
@@ -409,6 +571,52 @@ def is_local_storage(storage_cfg: dict | None) -> bool:
     """
     storage_type = (storage_cfg or {}).get("storageType", "local")
     return storage_type in ("local", "LOCAL")
+
+
+# The most a local filesystem holds in one folder name (NAME_MAX), in UTF-8 bytes, as Node's local-mount-name.ts.
+LOCAL_MOUNT_NAME_MAX_BYTES = 255
+_LOCAL_MOUNT_NAME_RULE = (
+    f"A mount name is one folder name of at most {LOCAL_MOUNT_NAME_MAX_BYTES} bytes: no /, \\ or :, no control "
+    "characters, not starting with a space and not ending with a space or a dot."
+)
+_INVALID_MOUNT_NAME = (
+    f"The local storage mount name (mountName in the storage settings) is not valid. {_LOCAL_MOUNT_NAME_RULE} "
+    "Save the storage settings again with a valid mount name, then upload again the files you need: files stored "
+    "under the old name stay in their old folder and cannot be opened under the new name."
+)
+# The same characters Node refuses (isValidLocalMountName): separators, a Windows drive or stream mark, control
+# characters and lone surrogates.
+_FORBIDDEN_IN_MOUNT_NAME = re.compile("[/\\\\:\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+# Windows drops trailing dots and spaces from a folder name, and a space at either end makes two names look the same.
+# A new name is held to this everywhere; a stored one only where it opens on Windows.
+_SPACE = "[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+_BAD_MOUNT_NAME_ENDS = re.compile(f"^{_SPACE}|(?:{_SPACE}|\\.)\\Z")
+
+
+def _stored_mount_name(storage_cfg: dict | None) -> object:
+    """The mount name as Node saves and reads it: inside the ``local`` JSON string (a top-level ``mountName`` is not
+    read, as Node does not). A missing, blank or unreadable one is ``PipesHub``, as Node reads it."""
+    local = (storage_cfg or {}).get("local")
+    if isinstance(local, str):
+        try:
+            local = json_mod.loads(local)
+        except ValueError:
+            local = None
+    nested = local.get("mountName") if isinstance(local, dict) else None
+    return nested or "PipesHub"
+
+
+def _is_valid_mount_name(mount_name: object, stored_on: str | None = None) -> bool:
+    """The same rule as Node's ``isValidLocalMountName``: one folder name, so the mount stays inside its folder.
+    Without ``stored_on`` it is a new name and every rule applies; with it (``platform.system()``), a stored name about
+    to be opened there, where the space and trailing-dot rule applies only on Windows."""
+    return (
+        isinstance(mount_name, str)
+        and mount_name not in ("", ".", "..")
+        and _FORBIDDEN_IN_MOUNT_NAME.search(mount_name) is None
+        and ((stored_on is not None and stored_on != "Windows") or _BAD_MOUNT_NAME_ENDS.search(mount_name) is None)
+        and len(mount_name.encode("utf-8")) <= LOCAL_MOUNT_NAME_MAX_BYTES
+    )
 
 
 def _split_pipeline_stages(command: str) -> list[str]:
@@ -453,6 +661,8 @@ def _split_pipeline_stages(command: str) -> list[str]:
     return stages
 
 
+# Pure in the command string; run_pattern_match sends one command to ~48 connectors.
+@functools.lru_cache(maxsize=1024)
 def _validate_command(command: str) -> tuple[bool, str]:
     """Validate command string against allowlist and security rules.
 
@@ -465,7 +675,7 @@ def _validate_command(command: str) -> tuple[bool, str]:
         return False, "Error: empty command provided"
 
     # Block injection metacharacters before any further processing.
-    m = _INJECTION_RE.search(command)
+    m = _INJECTION_RE.search(_unquoted(command))
     if m:
         return False, (
             f"Error: shell operator '{m.group()}' is not allowed. "
@@ -580,6 +790,96 @@ def _validate_command(command: str) -> tuple[bool, str]:
                 )
 
     return True, ""
+
+
+# find_records searches the whole connector folder, readable records or not, and
+# returns only records that pass the permission check. That is safe only while
+# whether a file is listed depends on that file alone: these binaries list files
+# by their own content or metadata. head/tail/sort/uniq and the like let one
+# file's content decide whether another is listed, which would hint at the
+# content of records the user cannot read.
+_LISTING_BINARIES: frozenset[str] = frozenset({"grep", "egrep", "fgrep", "rg", "find", "ls", "xargs"})
+# Options that read patterns or file lists from another file, or follow
+# symlinks out of the folder.
+_LISTING_FORBIDDEN_FLAGS: dict[str, frozenset[str]] = {
+    "grep": frozenset({"-f", "--file", "--exclude-from", "--include-from", "-R", "--dereference-recursive"}),
+    "rg": frozenset({"-f", "--file", "--ignore-file", "-L", "--follow"}),
+    # Each compares against, or follows, another file; -newerXY does too unless Y is t (a time).
+    "find": frozenset({"-newer", "-anewer", "-cnewer", "-samefile", "-follow", "-L"}),
+}
+_LISTING_FORBIDDEN_FLAGS["egrep"] = _LISTING_FORBIDDEN_FLAGS["grep"]
+_LISTING_FORBIDDEN_FLAGS["fgrep"] = _LISTING_FORBIDDEN_FLAGS["grep"]
+# GNU grep takes any unambiguous prefix of a long option (--exclude-f is
+# --exclude-from); these are whole options of their own, not such prefixes.
+_GREP_WHOLE_LONG_OPTIONS = frozenset({"--include", "--exclude"})
+# Short options that take a value: in a cluster ("-lfx"), whatever follows one
+# of them is its value, not more options.
+_SHORT_OPTIONS_WITH_VALUE = {
+    "grep": frozenset("efmABCdD"),
+    "rg": frozenset("efgmABCdEjMrtT"),
+}
+
+
+def _short_options(family: str, arg: str) -> list[str]:
+    """The options of one short-option token: ``-lfx`` is ``-l`` then ``-f`` (value ``x``)."""
+    takes_value = _SHORT_OPTIONS_WITH_VALUE[family]
+    options = []
+    for ch in arg[1:]:
+        options.append(f"-{ch}")
+        if ch in takes_value:
+            break
+    return options
+
+
+@functools.lru_cache(maxsize=1024)
+def _listing_command_error(command: str) -> str | None:
+    """Why *command* is not a pure file listing (see _LISTING_BINARIES), or None.
+
+    Call after ``_validate_command`` has accepted the command.
+    """
+    for stage in _split_pipeline_stages(command):
+        parts = shlex.split(stage)
+        index = 0
+        while True:
+            binary = parts[index]
+            if binary not in _LISTING_BINARIES:
+                return (
+                    f"Error: find_records only lists matching files; '{binary}' is not allowed here. "
+                    "Use grep -l / -c, rg -l, find or ls (use run_command for anything else)."
+                )
+            forbidden = _LISTING_FORBIDDEN_FLAGS.get(binary, frozenset())
+            family = "grep" if binary in ("grep", "egrep", "fgrep") else binary
+            value_next = False
+            for arg in _own_args(parts, index):
+                if value_next:  # the value of the option before it ("-e", "-f")
+                    value_next = False
+                    continue
+                flag = arg.split("=", 1)[0]
+                if (
+                    family == "grep"
+                    and flag.startswith("--") and len(flag) > 2
+                    and flag not in forbidden and flag not in _GREP_WHOLE_LONG_OPTIONS
+                ):
+                    flag = next((d for d in forbidden if d.startswith(flag)), flag)
+                if family in _SHORT_OPTIONS_WITH_VALUE and arg.startswith("-") and not arg.startswith("--"):
+                    options = _short_options(family, arg)
+                    value_next = (
+                        len(arg) > 1 and arg[-1] in _SHORT_OPTIONS_WITH_VALUE[family]
+                        and options[-1] == f"-{arg[-1]}" and len(options) == len(arg) - 1
+                    )
+                else:
+                    options = [flag]
+                if family == "find" and re.fullmatch(r"-newer[aBcm][aBcm]", flag):
+                    options = [flag, "-newer"]
+                if any(option in forbidden for option in options):
+                    return f"Error: '{arg}' is not allowed in find_records."
+            if binary != "xargs":
+                break
+            sub_index = _find_xargs_sub_binary(parts, index)
+            if sub_index is None:
+                break
+            index = sub_index
+    return None
 
 
 def _build_date_filtered_command(command: str, record_date: str) -> tuple[bool, str]:
@@ -811,6 +1111,109 @@ def _trim_to_last_record(data: bytes) -> bytes:
     return data[: cut + 1] if cut >= 0 else b""
 
 
+# O_PATH opens without reading, so a FIFO cannot block; NOFOLLOW makes a
+# symlinked leaf open as the link itself, which _resolves_inside then refuses.
+_NOFOLLOW_PROBE_FLAGS = (
+    getattr(os, "O_PATH", os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+)
+
+
+class _OpenHow(ctypes.Structure):
+    _fields_ = [("flags", ctypes.c_uint64), ("mode", ctypes.c_uint64), ("resolve", ctypes.c_uint64)]
+
+
+_OPENAT2 = 437  # same on every arch
+_AT_FDCWD = -100
+_RESOLVE_NO_SYMLINKS = 0x04  # implies RESOLVE_NO_MAGICLINKS
+_NO_SYMLINKS_HOW = _OpenHow(getattr(os, "O_PATH", 0) | getattr(os, "O_CLOEXEC", 0), 0, _RESOLVE_NO_SYMLINKS)
+# For reading: NONBLOCK so a FIFO opens at once (and is then refused), NOFOLLOW
+# so a symlinked leaf fails to open at all.
+_READ_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+)
+_READ_NO_SYMLINKS_HOW = _OpenHow(_READ_FLAGS, 0, _RESOLVE_NO_SYMLINKS)
+
+
+@functools.cache
+def _openat2() -> object | None:
+    """``syscall`` bound for openat2(2), or None when the kernel lacks it or a
+    seccomp filter refuses it."""
+    if not hasattr(os, "O_PATH"):
+        return None
+    try:
+        call = ctypes.CDLL(None, use_errno=True).syscall
+    except (OSError, AttributeError):
+        return None
+    call.restype = ctypes.c_long
+    call.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t]
+    fd = call(_OPENAT2, _AT_FDCWD, b"/", ctypes.addressof(_NO_SYMLINKS_HOW), ctypes.sizeof(_NO_SYMLINKS_HOW))
+    if fd < 0:
+        return None
+    os.close(fd)
+    return call
+
+
+def _open_inside(path: str, real_dir: str, *, read: bool = False) -> int | None:
+    """A descriptor of *path* if it exists, is not a symlink, and resolves
+    inside *real_dir*, else None: O_PATH, or with *read* one to read from
+    (``_READ_FLAGS``), so the file checked is the file read. The caller closes it.
+
+    *real_dir* must already be a real path, so it holds no symlink. With
+    openat2's RESOLVE_NO_SYMLINKS the kernel refuses a symlink anywhere in
+    *path*, leaf included; a path with no '..' that is lexically under
+    *real_dir* then resolves inside it, in one path walk (record paths are
+    14-22 components deep). Without openat2 the path is opened and its
+    descriptor's target read back through /proc: that refuses a symlinked leaf
+    and anything resolving outside, but follows a directory link that stays in.
+    """
+    if ".." in path.split(os.sep):
+        return None
+    path = os.path.normpath(path)
+    if path != real_dir and not path.startswith(real_dir + os.sep):
+        return None
+    call = _openat2()
+    if call is not None:
+        how = _READ_NO_SYMLINKS_HOW if read else _NO_SYMLINKS_HOW
+        fd = call(_OPENAT2, _AT_FDCWD, os.fsencode(path), ctypes.addressof(how), ctypes.sizeof(how))
+        return fd if fd >= 0 else None
+    try:
+        fd = os.open(path, _READ_FLAGS if read else _NOFOLLOW_PROBE_FLAGS)
+    except OSError:
+        return None
+    try:
+        if stat.S_ISLNK(os.fstat(fd).st_mode):
+            real = ""
+        else:
+            try:
+                real = os.readlink(f"/proc/self/fd/{fd}")
+            except OSError:  # no /proc (macOS)
+                real = os.path.realpath(path)
+    except OSError:
+        real = ""
+    if real == real_dir or real.startswith(real_dir + os.sep):
+        return fd
+    os.close(fd)
+    return None
+
+
+def _resolves_inside(path: str, real_dir: str) -> bool:
+    """Whether *path* exists, is not a symlink, and resolves inside *real_dir*
+    (a real path); see ``_open_inside``."""
+    fd = _open_inside(path, real_dir)
+    if fd is None:
+        return False
+    os.close(fd)
+    return True
+
+
+def _confined_join(real_dir: str, rel: str) -> str | None:
+    """*real_dir*/*rel*, or None when *rel* is absolute or has a '..' component."""
+    if not rel or "\0" in rel or os.path.isabs(rel) or ".." in rel.split(os.sep):
+        return None
+    return os.path.join(real_dir, os.path.normpath(rel))
+
+
 def _sanitize_xargs_input(data: bytes, cwd: str) -> bytes:
     """Confine the stdin feeding an ``xargs`` stage to safe in-scope file paths.
 
@@ -821,7 +1224,7 @@ def _sanitize_xargs_input(data: bytes, cwd: str) -> bytes:
     could otherwise hand ``xargs`` an absolute path (``cat /proc/self/environ``),
     a traversal path, or a ``-exec`` flag (``find`` code execution).
 
-    Every surviving token is a real, existing path that stays inside *cwd* and
+    Every surviving token is an existing, non-symlink path that stays inside *cwd* and
     is neither a flag nor absolute nor contains ``..`` — i.e. exactly the record
     files a legitimate ``grep -l`` / ``find`` stage emits. Anything else is
     dropped, so the xargs sub-command can only ever act on in-scope records.
@@ -833,7 +1236,6 @@ def _sanitize_xargs_input(data: bytes, cwd: str) -> bytes:
     # path may legitimately contain spaces, so never split on whitespace.
     sep = b"\0" if b"\0" in data else b"\n"
     real_cwd = os.path.realpath(cwd)
-    prefix = real_cwd + os.sep
     kept: list[bytes] = []
     for raw in data.split(sep):
         token = raw[:-1] if raw.endswith(b"\r") else raw
@@ -849,10 +1251,7 @@ def _sanitize_xargs_input(data: bytes, cwd: str) -> bytes:
             continue
         if _TRAVERSAL_RE.search(item):
             continue
-        full = os.path.realpath(os.path.join(cwd, item))
-        if full != real_cwd and not full.startswith(prefix):
-            continue
-        if not os.path.exists(full):
+        if not _resolves_inside(os.path.join(real_cwd, item), real_cwd):
             continue
         kept.append(item.encode("utf-8"))
     return b"\0".join(kept)
@@ -876,6 +1275,330 @@ def _force_xargs_null_delimited(tokens: list[str]) -> list[str]:
     return tokens[:insert_at] + ["-0"] + tokens[insert_at:]
 
 
+_LANDLOCK_EXEC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "landlock_exec.py")
+# Locale only: the app's environment holds its secrets, and no stage needs them.
+_STAGE_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "LC_COLLATE")
+_ALLOW_UNCONFINED_ENV = "STORAGE_SEARCH_ALLOW_UNCONFINED"
+
+
+@functools.cache
+def _landlock_abi() -> int:
+    from app.agents.actions.storage_search.landlock_exec import abi_version
+
+    return abi_version()
+
+
+def _unconfined_allowed() -> bool:
+    return os.environ.get(_ALLOW_UNCONFINED_ENV, "").strip().lower() == "true"
+
+
+def _stage_env() -> dict[str, str]:
+    return {k: v for k in _STAGE_ENV_KEYS if (v := os.environ.get(k))}
+
+
+# grep stages run through ripgrep when it is installed and can reproduce the
+# stage exactly: it searches files on several threads, ~3x faster than GNU grep
+# on one search. Anything else (or no ripgrep) runs as GNU grep, as written.
+# Threads per ripgrep run: min(GREP_THREADS, CPUs / 2), or CPUs / 2 when unset,
+# so concurrent searches leave CPU for the event loop.
+# shortcut: threads print files in no fixed order, so a search cut short by a byte
+# cap or `head` can return a different subset each run; sort output if that matters.
+_GREP_THREADS_ENV = "GREP_THREADS"
+_CGROUP_CPU_MAX = "/sys/fs/cgroup/cpu.max"
+# grep short flags with an exact ripgrep equivalent ("" = ripgrep already does it).
+# A stage using any other flag runs as GNU grep.
+_RG_FOR_GREP_FLAG = {
+    "r": "", "E": "", "I": "", "i": "-i", "l": "-l", "c": "-c", "H": "-H", "F": "-F",
+    "w": "-w", "x": "-x", "Z": "-0", "L": "--files-without-match", "s": "--no-messages",
+}
+_RUST_REGEX_META = frozenset("\\.+*?()|[]{}^$#&-~")
+_REPETITION_RE = re.compile(r"(\d+)?(,)?(\d+)?")
+
+
+@functools.cache
+def _available_cpus() -> int:
+    """CPUs this process may use: the cgroup v2 quota when set, else its CPU affinity."""
+    # shortcut: cgroup v1 quotas are not read (affinity is used), fine while images run on cgroup v2 hosts.
+    try:
+        with open(_CGROUP_CPU_MAX, encoding="ascii") as f:
+            quota, period = f.read().split()[:2]
+        if quota != "max":
+            return max(-(-int(quota) // int(period)), 1)
+    except (OSError, ValueError):
+        pass  # no cgroup v2 quota file, or an unreadable one: fall back to the CPU affinity
+    try:
+        return len(os.sched_getaffinity(0)) or 1
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
+def _grep_threads() -> int:
+    """Threads per ripgrep run: ``min(GREP_THREADS, CPUs // 2)``, or ``CPUs // 2`` when unset; at least 1."""
+    limit = max(_available_cpus() // 2, 1)
+    try:
+        wanted = int(os.environ.get(_GREP_THREADS_ENV, "").strip() or 0)
+    except ValueError:
+        wanted = 0
+    return min(wanted, limit) if wanted > 0 else limit
+
+
+@functools.cache
+def _rg_binary() -> str | None:
+    """ripgrep's path, only when it is under a system dir Landlock lets a stage execute."""
+    from app.agents.actions.storage_search.landlock_exec import SYSTEM_DIRS
+
+    rg = shutil.which("rg")
+    return rg if rg and rg.startswith(tuple(d + "/" for d in SYSTEM_DIRS)) else None
+
+
+def _parse_grep_stage(tokens: list[str]) -> tuple[str, list[str], list[str], list[str]] | None:
+    """(binary, short flags, patterns, operands) of a grep-family stage, or
+    None for anything but plain short flags, ``-e`` and ``--regexp``."""
+    if not tokens or tokens[0] not in ("grep", "egrep", "fgrep"):
+        return None
+    flags: list[str] = []
+    patterns: list[str] = []
+    operands: list[str] = []
+    args = iter(tokens[1:])
+    for arg in args:
+        if arg == "--":
+            operands.extend(args)
+            break
+        if arg.startswith("--regexp="):
+            patterns.append(arg.split("=", 1)[1])
+        elif arg == "--regexp":
+            patterns.append(next(args, ""))
+        elif arg.startswith("--"):
+            return None
+        elif arg.startswith("-") and len(arg) > 1:
+            for k, ch in enumerate(arg[1:], start=1):
+                if ch == "e":
+                    patterns.append(arg[k + 1:] or next(args, ""))
+                    break
+                if ch not in _RG_FOR_GREP_FLAG:
+                    return None
+                flags.append(ch)
+        else:
+            operands.append(arg)
+    if not patterns:
+        if not operands:
+            return None
+        patterns.append(operands.pop(0))
+    return tokens[0], flags, patterns, operands
+
+
+def _bracket_end(pattern: str, start: int) -> int | None:
+    """Index of the ``]`` closing the bracket expression at *start*."""
+    i = start + 1
+    if i < len(pattern) and pattern[i] == "^":
+        i += 1
+    if i < len(pattern) and pattern[i] == "]":
+        i += 1
+    while i < len(pattern):
+        if pattern.startswith("[:", i):
+            close = pattern.find(":]", i + 2)
+            if close < 0:
+                return None
+            i = close + 2
+            continue
+        if pattern[i] == "]":
+            return i
+        i += 1
+    return None
+
+
+def _posix_to_rust_regex(pattern: str, *, extended: bool) -> str | None:
+    """A GNU grep BRE/ERE as the same regex in ripgrep's syntax, or None when
+    it uses something the two may read differently (backreferences, buffer
+    anchors, word-start/end anchors, POSIX classes, which ripgrep keeps to
+    ASCII, collating elements, backslashes or set operators in brackets)."""
+    out: list[str] = []
+    i, n = 0, len(pattern)
+    depth = 0  # open groups: GNU reads an ERE ")" with none open as a literal
+
+    def at_start() -> bool:
+        return not out or out[-1] in ("(", "|", "^")
+
+    def after_quantifier() -> bool:
+        # A quantifier on a quantifier: GNU reads "+?" as "optional", ripgrep as "lazy".
+        return bool(out) and (out[-1] in ("*", "+", "?") or (out[-1].startswith("{") and out[-1].endswith("}")))
+
+    def repetition(j: int, closer: str) -> tuple[str, int] | None:
+        m = _REPETITION_RE.match(pattern, j)
+        end = m.end()
+        if (m.group(1) or m.group(3)) and pattern.startswith(closer, end):
+            # GNU's "{,n}" is ripgrep's "{0,n}".
+            return "{" + (m.group(1) or "0") + (m.group(2) or "") + (m.group(3) or "") + "}", end + len(closer)
+        return None
+
+    while i < n:
+        c = pattern[i]
+        if c == "[":
+            j = _bracket_end(pattern, i)
+            if j is None:
+                return None
+            body = pattern[i + 1:j]
+            if "\\" in body or "[" in body or "&&" in body or "--" in body or "~~" in body:
+                return None
+            out.append(pattern[i:j + 1])
+            i = j + 1
+            continue
+        if c == "\\":
+            if i + 1 == n:
+                return None
+            d = pattern[i + 1]
+            i += 2
+            if not extended and d in "|()":
+                if d == "(":
+                    depth += 1
+                elif d == ")":
+                    if not depth:
+                        return None  # GNU refuses an unmatched \) too, with its own message
+                    depth -= 1
+                out.append(d)
+            elif not extended and d in "+?":
+                if not at_start() and after_quantifier():
+                    return None
+                out.append("\\" + d if at_start() else d)
+            elif not extended and d == "{":
+                rep = repetition(i, "\\}")
+                if rep is None or at_start() or after_quantifier():
+                    return None
+                out.append(rep[0])
+                i = rep[1]
+            elif d in "<>":
+                return None  # word start/end: a plain \b would also match "-" after a word
+            elif d in "wWsSbB":
+                out.append("\\" + d)
+            elif d.isdigit() or d in "`'":
+                return None
+            elif d.isalnum() or d == "_":
+                out.append(d)  # GNU grep reads a stray backslash before a letter as the letter
+            else:
+                out.append("\\" + d if d in _RUST_REGEX_META else d)
+            continue
+        if not extended and c in "(){}|+?":
+            out.append("\\" + c)
+        elif c == "*" and at_start():
+            if extended:
+                return None  # GNU applies a leading ERE "*" to an empty match; ripgrep reads a literal
+            out.append(r"\*")
+        elif c == "*" and after_quantifier():
+            return None
+        elif extended and c in "+?" and (at_start() or after_quantifier()):
+            return None  # as for "*" above
+        elif extended and c == "{":
+            if at_start() or pattern.startswith(",}", i + 1):
+                return None  # a leading "{", and "{,}" (GNU reads it as "{0,}")
+            rep = repetition(i + 1, "}")
+            if rep is not None and after_quantifier():
+                return None
+            if rep is None:
+                out.append(r"\{")
+                i += 1
+            else:
+                out.append(rep[0])
+                i = rep[1]
+            continue
+        elif c == "}":
+            out.append(r"\}")
+        elif extended and c == "(":
+            depth += 1
+            out.append(c)
+        elif extended and c == ")":
+            if depth:
+                depth -= 1
+                out.append(c)
+            else:
+                out.append(r"\)")
+        elif c == "^" and not extended and out and out[-1] == "^":
+            return None  # BRE "^^": GNU reads the second one as a literal
+        elif c == "^" and not at_start() and not extended:
+            out.append(r"\^")
+        elif c == "$" and not extended and i + 1 < n and not pattern.startswith(("\\)", "\\|"), i + 1):
+            out.append(r"\$")
+        elif c in "#&~":
+            out.append("\\" + c)
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _grep_stage_as_rg(tokens: list[str], *, via_xargs: bool) -> list[str] | None:
+    """*tokens* (a grep stage, or the grep after ``xargs``) as a ripgrep command
+    with the same output, or None to keep GNU grep."""
+    rg = _rg_binary()
+    parsed = _parse_grep_stage(tokens) if rg else None
+    if parsed is None:
+        return None
+    binary, flags, patterns, operands = parsed
+    # Without -r grep refuses a directory where ripgrep would search it.
+    if ("r" in flags) == via_xargs:
+        return None
+    # grep -r with no path searches "."; ripgrep would read the stage's empty stdin.
+    if not via_xargs and not operands:
+        return None
+    # Files xargs names are searched by ripgrep even when binary, which -I skips.
+    if via_xargs and "I" in flags:
+        return None
+    fixed = binary == "fgrep" or "F" in flags
+    extended = binary == "egrep" or "E" in flags
+    rg_patterns = [p if fixed else _posix_to_rust_regex(p, extended=extended) for p in patterns]
+    if any(p is None for p in rg_patterns):
+        return None
+    if "l" in flags or "L" in flags:
+        flags = [f for f in flags if f != "c"]  # grep: -l/-L win over -c
+    if "x" in flags:
+        flags = [f for f in flags if f != "w"]  # grep: -x wins over -w; ripgrep takes the last one
+    argv = [rg, "--no-config", "--no-ignore", "--hidden", f"-j{_grep_threads()}"]
+    if via_xargs:
+        # grep given a directory by xargs skips it ("Is a directory"); ripgrep would walk it.
+        argv += ["--max-depth", "0"]
+    argv += list(dict.fromkeys([*(m for f in flags if (m := _RG_FOR_GREP_FLAG[f])), *(["-F"] if fixed else [])]))
+    if "c" in flags:
+        argv.append("--include-zero")  # grep -c also prints files that matched 0 times
+    for p in rg_patterns:
+        argv += ["-e", p]
+    return [*argv, "--", *operands]
+
+
+def _rg_with_thread_cap(tokens: list[str]) -> list[str]:
+    """A ripgrep stage the model wrote, given the thread cap unless it sets its own."""
+    if any(t in ("-j", "--threads") or t.startswith(("-j", "--threads=")) for t in tokens[1:]):
+        return tokens
+    return [tokens[0], f"-j{_grep_threads()}", *tokens[1:]]
+
+
+def _xargs_no_empty_run(xargs_args: list[str]) -> list[str]:
+    """xargs's own arguments with -r: on empty input GNU xargs still runs its
+    command once with no files, and ripgrep given no file searches the whole
+    folder (grep reads /dev/null and finds nothing)."""
+    if "-r" in xargs_args or "--no-run-if-empty" in xargs_args:
+        return xargs_args
+    return [xargs_args[0], "-r", *xargs_args[1:]]
+
+
+def _with_ripgrep(stage_tokens: list[list[str]]) -> list[list[str]]:
+    """The pipeline with each file-searching grep stage run by ripgrep where it
+    gives the same output. Later stages that filter piped text stay GNU grep."""
+    out = []
+    for i, tokens in enumerate(stage_tokens):
+        if tokens and tokens[0] == "xargs" and i > 0:
+            sub = _find_xargs_sub_binary(tokens, 0)
+            sub_tokens = tokens[sub:] if sub is not None else []
+            if sub_tokens and sub_tokens[0] == "rg":
+                out.append(_xargs_no_empty_run(tokens[:sub]) + _rg_with_thread_cap(sub_tokens))
+                continue
+            rg = _grep_stage_as_rg(sub_tokens, via_xargs=True) if sub_tokens else None
+            out.append(_xargs_no_empty_run(tokens[:sub]) + rg if rg else tokens)
+        elif i == 0 and tokens and tokens[0] == "rg":
+            out.append(_rg_with_thread_cap(tokens))
+        else:
+            out.append((i == 0 and _grep_stage_as_rg(tokens, via_xargs=False)) or tokens)
+    return out
+
+
 async def _run_subprocess(
     command: str,
     *,
@@ -883,6 +1606,9 @@ async def _run_subprocess(
     timeout: int = _EXEC_TIMEOUT_SECS,
     max_stdout_bytes: int = 0,
     max_output_chars: int = _MAX_OUTPUT_CHARS,
+    confine_to: str | tuple[str, ...] | None = None,
+    stage_stdout_bytes: int = 0,
+    fail_on_truncation: bool = False,
 ) -> tuple[bool, str]:
     """Execute a validated pipeline without a shell and return (success, output).
 
@@ -896,10 +1622,14 @@ async def _run_subprocess(
     The whole pipeline shares a single ``timeout`` deadline; every spawned
     process is killed if it is exceeded.
 
-    Every stage's stdout is capped (``_MAX_STAGE_STDOUT_BYTES``) and the
+    Every stage's stdout is capped (*stage_stdout_bytes*, else
+    ``_MAX_STAGE_STDOUT_BYTES``) and the
     stage is killed once it passes the cap. When *max_stdout_bytes* > 0 the
     **first** stage uses that smaller cap instead, so a grep over 100K+ files
-    stops once the first few hundred matches are in.
+    stops once the first few hundred matches are in. With *fail_on_truncation*
+    a stage reaching its cap fails the call instead.
+
+    *confine_to* is the directory, or directories, every stage may read.
     """
     stage_tokens: list[list[str]] = []
     for stage in _split_pipeline_stages(command):
@@ -910,6 +1640,7 @@ async def _run_subprocess(
         if not tokens:
             return False, "Error: blank pipeline stage"
         stage_tokens.append(tokens)
+    stage_tokens = _with_ripgrep(stage_tokens)
 
     procs: list[asyncio.subprocess.Process] = []
     loop = asyncio.get_event_loop()
@@ -918,6 +1649,7 @@ async def _run_subprocess(
     last_proc: asyncio.subprocess.Process | None = None
     last_stderr = b""
     killed_early = max_stdout_bytes > 0
+    capped = False
 
     try:
         for i, tokens in enumerate(stage_tokens):
@@ -929,12 +1661,18 @@ async def _run_subprocess(
                 if i > 0:
                     stdin_data = _sanitize_xargs_input(stdin_data or b"", cwd)
                 stage_argv = _force_xargs_null_delimited(tokens)
+            if confine_to is not None:
+                # Landlock: the stage (and whatever it starts) may read only
+                # confine_to and the system's programs, write nothing, no network.
+                readable = (confine_to,) if isinstance(confine_to, str) else confine_to
+                stage_argv = [sys.executable, "-I", "-S", _LANDLOCK_EXEC, *readable, "--", *stage_argv]
             proc = await asyncio.create_subprocess_exec(
                 *stage_argv,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=cwd,
+                env=_stage_env(),
                 # Own process group, so _kill_tree can reach xargs's children.
                 start_new_session=os.name == "posix",
             )
@@ -943,13 +1681,16 @@ async def _run_subprocess(
             if remaining <= 0:
                 raise TimeoutError
 
-            cap = max_stdout_bytes if (i == 0 and max_stdout_bytes > 0) else _MAX_STAGE_STDOUT_BYTES
+            cap = max_stdout_bytes if (i == 0 and max_stdout_bytes > 0) else stage_stdout_bytes or _MAX_STAGE_STDOUT_BYTES
             stdout_bytes, stderr_bytes, truncated = await asyncio.wait_for(
                 _communicate_capped(proc, stdin_data if i > 0 else None, cap),
                 timeout=remaining,
             )
             if truncated:
+                if fail_on_truncation:
+                    return False, "Error: command output reached its cap"
                 killed_early = True
+                capped = True
                 # A half-written path would reach the next stage as a bogus file name.
                 if i < len(stage_tokens) - 1:
                     stdout_bytes = _trim_to_last_record(stdout_bytes)
@@ -963,7 +1704,12 @@ async def _run_subprocess(
         exit_code = last_proc.returncode if last_proc else 0
 
         if killed_early and stdout.strip():
-            return True, _truncate(stdout, max_output_chars)
+            output = _truncate(stdout, max_output_chars)
+            if capped:
+                # Said in the output: a stage stopped at its byte cap, so files
+                # past it were never searched and their absence means nothing.
+                output += f"\n{_BYTE_CAP_MARKER}"
+            return True, output
 
         if exit_code == 0:
             output = stdout if stdout.strip() else "No matches found."
@@ -976,7 +1722,10 @@ async def _run_subprocess(
         if exit_code == 123:
             # xargs returns 123 when a child process (grep) exits non-zero.
             # In piped grep chains this means an intermediate grep found no
-            # matches — treat as "no matches", not a hard error.
+            # matches — treat as "no matches", not a hard error. Output means
+            # another run of the same grep (xargs splits long lists) matched.
+            if stdout.strip():
+                return True, _truncate(stdout, max_output_chars)
             return True, "No matches found."
 
         error_detail = stderr.strip() or stdout.strip() or f"exit code {exit_code}"
@@ -1041,56 +1790,91 @@ def _bre_to_python(alternative: str) -> str:
     return "".join(out)
 
 
-def _grep_search_regexes(command: str) -> list[regex.Pattern[str]]:
+@dataclass(frozen=True)
+class GrepStage:
+    """What one grep-family pipeline stage searches for."""
+
+    patterns: tuple[str, ...]
+    fixed: bool
+    extended: bool
+    ignore_case: bool
+    # -v, -L: the stage keeps what does NOT match.
+    inverted: bool
+    word: bool
+    line: bool
+
+
+def grep_stage(stage: str) -> GrepStage | None:
+    """The patterns and matching flags of one pipeline stage, or None when the
+    stage runs no grep-family binary or cannot be parsed."""
+    try:
+        tokens = shlex.split(stage)
+    except ValueError:
+        return None
+    start = next((i for i, t in enumerate(tokens) if t in _GREP_BINARIES), None)
+    if start is None:
+        return None
+    binary, args = tokens[start], tokens[start + 1:]
+    short_flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+    patterns: list[str] = []
+    positionals: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-e", "--regexp") and i + 1 < len(args):
+            patterns.append(args[i + 1])
+            i += 2
+        elif arg in _GREP_VALUE_FLAGS:
+            i += 2
+        else:
+            if not arg.startswith("-"):
+                positionals.append(arg)
+            i += 1
+    if not patterns:
+        patterns = positionals[:1]
+    return GrepStage(
+        patterns=tuple(patterns),
+        fixed=binary == "fgrep" or "F" in short_flags or "--fixed-strings" in args,
+        extended=binary in ("egrep", "rg") or "E" in short_flags or "--extended-regexp" in args,
+        ignore_case="i" in short_flags or "--ignore-case" in args,
+        inverted=(
+            "v" in short_flags or "L" in short_flags
+            or "--invert-match" in args or "--files-without-match" in args
+        ),
+        word="w" in short_flags or "--word-regexp" in args,
+        line="x" in short_flags or "--line-regexp" in args,
+    )
+
+
+@functools.lru_cache(maxsize=1024)
+def _grep_search_regexes(command: str) -> tuple[regex.Pattern[str], ...]:
     """Compile each search alternative of every non-inverted grep stage.
 
     ``grep a . | xargs grep "b\\|c"`` yields regexes for a, b and c, so a
     file can be ranked by how many distinct alternatives it contains.
     """
     regexes: list[regex.Pattern[str]] = []
-    for stage in _split_pipeline_stages(command):
-        try:
-            tokens = shlex.split(stage)
-        except ValueError:
+    for stage_text in _split_pipeline_stages(command):
+        stage = grep_stage(stage_text)
+        if stage is None or stage.inverted:
             continue
-        start = next((i for i, t in enumerate(tokens) if t in _GREP_BINARIES), None)
-        if start is None:
-            continue
-        binary, args = tokens[start], tokens[start + 1:]
-        short_flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
-        if "v" in short_flags or "--invert-match" in args:
-            continue
-        fixed = binary == "fgrep" or "F" in short_flags
-        extended = binary in ("egrep", "rg") or "E" in short_flags
-        patterns: list[str] = []
-        positionals: list[str] = []
-        i = 0
-        while i < len(args):
-            arg = args[i]
-            if arg in ("-e", "--regexp") and i + 1 < len(args):
-                patterns.append(args[i + 1])
-                i += 2
-            elif arg in _GREP_VALUE_FLAGS:
-                i += 2
-            else:
-                if not arg.startswith("-"):
-                    positionals.append(arg)
-                i += 1
-        if not patterns:
-            patterns = positionals[:1]
-        for pattern in patterns:
-            regexes.extend(_compile_alternatives(pattern, fixed=fixed, extended=extended))
+        for pattern in stage.patterns:
+            regexes.extend(_compile_alternatives(pattern, fixed=stage.fixed, extended=stage.extended))
     # A term repeated across stages or alternatives must count once.
-    return list({rx.pattern.lower(): rx for rx in regexes}.values())[:_MAX_RANK_ALTERNATIVES]
+    return tuple({rx.pattern.lower(): rx for rx in regexes}.values())[:_MAX_RANK_ALTERNATIVES]
 
 
-def _compile_alternatives(pattern: str, *, fixed: bool, extended: bool) -> list[regex.Pattern[str]]:
+def _compile_alternatives(
+    pattern: str, *, fixed: bool, extended: bool, ignore_case: bool = True, strict: bool = False,
+) -> list[regex.Pattern[str]]:
     """Split a grep pattern into top-level alternatives and compile each.
 
     A pattern with groups is kept whole, since splitting ``(a|b)c`` on ``|``
     would produce two broken halves. Anything that fails to compile, or could
     backtrack catastrophically, is matched literally instead; an alternative
     longer than ``_MAX_RANK_PATTERN_CHARS`` is not used for ranking at all.
+    With *strict*, any of those raises ValueError instead, for a caller that
+    decides matches with these regexes rather than only ranking by them.
     """
     if fixed:
         alternatives = [regex.escape(p) for p in pattern.split("\n")]
@@ -1099,24 +1883,37 @@ def _compile_alternatives(pattern: str, *, fixed: bool, extended: bool) -> list[
     else:
         parts = [pattern] if "\\(" in pattern else pattern.split("\\|")
         alternatives = [_bre_to_python(p) for p in parts]
+    if strict and len(alternatives) > _MAX_RANK_ALTERNATIVES:
+        raise ValueError("too many alternatives")
     compiled: list[regex.Pattern[str]] = []
     for raw_alt in alternatives[:_MAX_RANK_ALTERNATIVES]:
         if len(raw_alt) > _MAX_RANK_PATTERN_CHARS:
+            if strict:
+                raise ValueError("alternative too long")
             continue
         alt = raw_alt
         for posix, py in _POSIX_CLASSES.items():
             alt = alt.replace(posix, py)
         if not alt:
+            if strict:
+                raise ValueError("empty alternative")
             continue
         if _NESTED_QUANTIFIER_RE.search(alt):
+            if strict:
+                raise ValueError("nested quantifier")
             alt = regex.escape(raw_alt)
         else:
+            if strict and _UNBOUNDED_DOT_RE.search(alt):
+                raise ValueError("unbounded wildcard")
             # Unbounded ".*" is quadratic on the long single-line blocks records hold.
             alt = _UNBOUNDED_DOT_RE.sub(lambda m: ".{0,200}" if m.group(1) == "*" else ".{1,200}", alt)
+        flags = regex.IGNORECASE if ignore_case else 0
         try:
-            compiled.append(regex.compile(alt, regex.IGNORECASE))
+            compiled.append(regex.compile(alt, flags))
         except regex.error:
-            compiled.append(regex.compile(regex.escape(raw_alt), regex.IGNORECASE))
+            if strict:
+                raise ValueError("does not compile") from None
+            compiled.append(regex.compile(regex.escape(raw_alt), flags))
     return compiled
 
 
@@ -1133,7 +1930,14 @@ def _record_search_text(raw: str) -> str:
     only its block data strings.
     """
     try:
-        rec = json_mod.loads(raw).get("record")
+        try:
+            doc = orjson.loads(raw)
+        except orjson.JSONDecodeError:
+            # orjson refuses NaN/Infinity, lone surrogates and nesting past 1024,
+            # which json accepts. (Ints past 64 bits come back as floats; only
+            # strings reach the text, so that cannot change it.)
+            doc = json_mod.loads(raw)
+        rec = doc.get("record")
     except (ValueError, AttributeError, RecursionError):
         return "\n".join(_unescaped_block_data(raw))
     if not isinstance(rec, dict):
@@ -1157,50 +1961,185 @@ def _unescaped_block_data(raw: str) -> list[str]:
     return out
 
 
+class _ScoredRecord:
+    """What scoring needs of a record file, without the file: its search text,
+    that lowercased (see ``_ascii_folded``), and how many characters were read
+    (charged to the ranking budget)."""
+
+    __slots__ = ("search_text", "folded_text", "read")
+
+    def __init__(self, search_text: str, read: int) -> None:
+        self.search_text = search_text
+        self.folded_text = _ascii_folded(search_text)
+        self.read = read
+
+
+# Non-ASCII characters that match an ASCII letter case-insensitively, or
+# lowercase to one, so lowercasing would not line up with the regex engine.
+_ASCII_CASE_EXCEPTIONS = ("İ", "ı", "ſ", "K")
+_REGEX_SPECIAL = frozenset(".^$*+?{}[]|()")
+_CASE_FLAGS = regex.IGNORECASE | regex.FULLCASE | regex.VERBOSE | regex.V1
+
+
+def _ascii_folded(text: str) -> str | None:
+    """``text.lower()`` when it lines up character for character with how an
+    ASCII pattern matches *text* case-insensitively, else None."""
+    if any(ch in text for ch in _ASCII_CASE_EXCEPTIONS):
+        return None
+    folded = text.lower()
+    return folded if len(folded) == len(text) else None
+
+
+@functools.lru_cache(maxsize=1024)
+def _ascii_literal(pattern: str, flags: int) -> str | None:
+    """The lowercased ASCII text a case-insensitive *pattern* matches and nothing else, or None."""
+    if flags & _CASE_FLAGS != regex.IGNORECASE:
+        return None
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            nxt = pattern[i + 1:i + 2]
+            # \b, \s, \d, \1 ... are not literals; any other escaped character is.
+            if not nxt or nxt.isalnum():
+                return None
+            out.append(nxt)
+            i += 2
+            continue
+        if ch in _REGEX_SPECIAL:
+            return None
+        out.append(ch)
+        i += 1
+    literal = "".join(out)
+    return literal.lower() if literal and literal.isascii() else None
+
+
+# Record files by (path, mtime, size): every grep hit's file was read and
+# JSON-parsed in full to score it, again on each search of every turn, and grep
+# keeps returning the same files. Scoring runs on worker threads. Only the
+# search text and its lowercased copy are kept (the raw file is several times
+# larger), charged what they occupy plus ~200 bytes for the entry, key and slot.
+_scored_record_cache: SizeBoundedCache[_ScoredRecord] = SizeBoundedCache(
+    max_size=200_000_000,
+    size_of=lambda v: sys.getsizeof(v.search_text) + sys.getsizeof(v.folded_text or "") + 200,
+)
+
+
+def _read_scored_record(full_path: str, confine_to: str | None = None) -> _ScoredRecord:
+    """*full_path*'s search text, read for scoring. With *confine_to* (a real
+    path) the file is opened once, inside it and not through a symlink, and
+    read from that descriptor only if it is a regular file."""
+    if confine_to is None:
+        fd = os.open(full_path, _READ_FLAGS & ~getattr(os, "O_NOFOLLOW", 0))
+    else:
+        fd = _open_inside(full_path, confine_to, read=True)
+        if fd is None:
+            raise PermissionError(f"not a file inside the connector directory: {full_path}")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise PermissionError(f"not a regular file: {full_path}")
+        key = (full_path, st.st_mtime_ns, st.st_size)
+        hit = _scored_record_cache.get(key)
+        if hit is not None:
+            return hit
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+            fd = -1  # closed with f
+            raw = f.read(_MAX_SCORE_READ_BYTES)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    hit = _ScoredRecord(_record_search_text(raw), len(raw))
+    _scored_record_cache.put(key, hit)
+    return hit
+
+
 def _score_record_file(
     full_path: str,
     regexes: list[regex.Pattern[str]],
     *,
     timeout: float = _RANK_MATCH_TIMEOUT_SECS,
+    confine_to: str | None = None,
 ) -> tuple[int, int, str, int]:
     """Return (distinct alternatives matched, total matches, snippet, bytes read).
 
     The snippet is taken around the rarest matched alternative — the term
     that most distinguishes this record, e.g. "billion" rather than the
-    company name that appears everywhere.
+    company name that appears everywhere. With *confine_to* (a real path), a
+    file that is a symlink or resolves outside it is not read.
     """
     try:
-        with open(full_path, encoding="utf-8", errors="replace") as f:
-            raw = f.read(_MAX_SCORE_READ_BYTES)
+        rec = _read_scored_record(full_path, confine_to)
     except OSError:
         return 0, 0, "", 0
-    text = _record_search_text(raw)
+    distinct, total, snippet = _score_folded(rec.search_text, rec.folded_text, regexes, timeout)
+    return distinct, total, snippet, rec.read
+
+
+def score_text(
+    text: str,
+    regexes: list[regex.Pattern[str]],
+    *,
+    timeout: float = _RANK_MATCH_TIMEOUT_SECS,
+) -> tuple[int, int, str]:
+    """(distinct alternatives matched, total matches, snippet) of *text*.
+
+    A regex that runs past *timeout* scores the text as no match at all.
+    """
+    return _score_folded(text, _ascii_folded(text), regexes, timeout)
+
+
+def _score_folded(
+    text: str, folded: str | None, regexes: list[regex.Pattern[str]], timeout: float,
+) -> tuple[int, int, str]:
+    """``score_text`` given *text* lowercased by ``_ascii_folded`` (None when it cannot be)."""
     distinct = total = 0
-    rarest: tuple[int, regex.Match[str]] | None = None
+    rarest: tuple[int, tuple[int, int]] | None = None
+    # Plain terms are counted with str.count on the lowercased text: the same
+    # non-overlapping matches finditer finds, at the same offsets.
     try:
         for rx in regexes:
-            matches = list(rx.finditer(text, timeout=timeout, concurrent=True))
-            if not matches:
-                continue
+            literal = _ascii_literal(rx.pattern, rx.flags) if folded is not None else None
+            if literal is not None:
+                count = folded.count(literal)
+                if not count:
+                    continue
+                first = folded.find(literal)
+                span = (first, first + len(literal))
+            else:
+                matches = list(rx.finditer(text, timeout=timeout, concurrent=True))
+                if not matches:
+                    continue
+                count, span = len(matches), matches[0].span()
             distinct += 1
-            total += len(matches)
-            if rarest is None or len(matches) < rarest[0]:
-                rarest = (len(matches), matches[0])
+            total += count
+            if rarest is None or count < rarest[0]:
+                rarest = (count, span)
     except TimeoutError:
-        return 0, 0, "", len(raw)
+        return 0, 0, ""
     if rarest is None:
-        return 0, 0, "", len(raw)
-    m = rarest[1]
-    start, end = max(0, m.start() - _SNIPPET_RADIUS), min(len(text), m.end() + _SNIPPET_RADIUS)
+        return 0, 0, ""
+    m_start, m_end = rarest[1]
+    start, end = max(0, m_start - _SNIPPET_RADIUS), min(len(text), m_end + _SNIPPET_RADIUS)
     snippet = " ".join(text[start:end].split())
     snippet = f"{'…' if start else ''}{snippet}{'…' if end < len(text) else ''}"
-    return distinct, total, snippet, len(raw)
+    return distinct, total, snippet
+
+
+class _RankBudget:
+    """Read and time budget for one ranking call, shared when it covers several connectors."""
+
+    def __init__(self) -> None:
+        self.bytes = _MAX_SCORE_TOTAL_BYTES
+        self.deadline = time.monotonic() + _RANK_TOTAL_SECS
 
 
 def _rank_candidates(
     candidates: list[tuple[str, str, int]],
     connector_dir: str,
     regexes: list[regex.Pattern[str]],
+    shared: _RankBudget | None = None,
 ) -> list[tuple[str, str, int, int, str]]:
     """Order (path, vrid, grep_count) by real matches in the record text.
 
@@ -1210,33 +2149,48 @@ def _rank_candidates(
     read or time budget, or outside the connector directory, keep grep's order.
     """
     real_dir = os.path.realpath(connector_dir)
-    budget = _MAX_SCORE_TOTAL_BYTES
-    deadline = time.monotonic() + _RANK_TOTAL_SECS
+    b = shared or _RankBudget()
     scored: list[tuple[int, int, int, str, str, str]] = []
     for order, (path, vrid, grep_count) in enumerate(candidates):
-        full_path = os.path.realpath(os.path.join(connector_dir, path))
+        # Lexical here; the read refuses symlinks and anything resolving outside real_dir.
+        full_path = _confined_join(real_dir, path)
         distinct, total, snippet = 0, grep_count, ""
-        remaining = deadline - time.monotonic()
-        if regexes and budget > 0 and remaining > 0 and full_path.startswith(real_dir + os.sep):
+        remaining = b.deadline - time.monotonic()
+        if regexes and b.bytes > 0 and remaining > 0 and full_path is not None:
             distinct, total, snippet, read = _score_record_file(
                 full_path, regexes, timeout=min(_RANK_MATCH_TIMEOUT_SECS, remaining),
+                confine_to=real_dir,
             )
-            budget -= read
+            b.bytes -= read
         scored.append((distinct, total, -order, path, vrid, snippet))
     scored.sort(reverse=True)
     return [(path, vrid, d, total, snippet) for d, total, _o, path, vrid, snippet in scored]
 
 
-def _list_stored_files(connector_dir: str) -> list[tuple[str, str]] | None:
-    """(relative path, virtualRecordId) of every stored record file, or None past the cap."""
+def _list_stored_files(
+    connector_dir: str, allowed_vrids: frozenset[str] | None = None,
+) -> list[tuple[str, str]] | None:
+    """(relative path, virtualRecordId) of every stored record file, or None past the cap.
+
+    With *allowed_vrids* only those records are listed (an empty set lists none).
+
+    Only regular files: a symlink under records/ would point the view outside it.
+    """
     found: list[tuple[str, str]] = []
     for root, _dirs, files in os.walk(connector_dir):
         for name in files:
             m = _STORED_FILE_RE.match(name)
-            if m:
-                found.append((os.path.relpath(os.path.join(root, name), connector_dir), m.group(1)))
-                if len(found) > _MAX_VIEW_FILES:
-                    return None
+            if not m or (allowed_vrids is not None and m.group(1) not in allowed_vrids):
+                continue
+            path = os.path.join(root, name)
+            try:
+                if not stat.S_ISREG(os.lstat(path).st_mode):
+                    continue
+            except FileNotFoundError:  # removed or moved since the walk listed it
+                continue
+            found.append((os.path.relpath(path, connector_dir), m.group(1)))
+            if len(found) > _MAX_VIEW_FILES:
+                return None
     return found
 
 
@@ -1245,19 +2199,59 @@ def _populate_view(connector_dir: str, view_dir: str, files: list[tuple[str, str
     hard-linked so mtimes match.
 
     Named by virtualRecordId because a stored path carries the folder and group
-    names of containers the user may not be able to see.
+    names of containers the user may not be able to see. Never copies: a copy
+    of every record per call has no size bound, so a link failure fails the call.
     """
     os.makedirs(view_dir, exist_ok=True)
     for rel, vrid in files:
         src = os.path.join(connector_dir, rel)
         dst = os.path.join(view_dir, vrid, os.path.basename(rel))
-        if os.path.exists(dst):
+        if os.path.lexists(dst):
             continue
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
         try:
-            os.link(src, dst)
-        except OSError:
-            shutil.copy2(src, dst)
+            if not stat.S_ISREG(os.lstat(src).st_mode):
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.link(src, dst, follow_symlinks=False)
+        except FileNotFoundError:  # removed or moved since it was listed
+            continue
+
+
+async def sweep_orphan_views_at_startup(config_service: Any, graph_provider: IGraphDBProvider) -> None:  # noqa: ANN401
+    """Best effort: a view left by a process that died holds hard links to records.
+
+    The storage settings are read in each org's own context; one mount can serve many orgs and is swept once."""
+    roots: set[str] = set()
+
+    async def find_root(_org_id: str) -> None:
+        storage_cfg = await config_service.get_config(config_node_constants.STORAGE.value)
+        if is_local_storage(storage_cfg):
+            mount = _stored_mount_name(storage_cfg)
+            if not _is_valid_mount_name(mount, platform.system()):
+                logger.warning("[storage_pattern_match] record views not swept: the mount name is not a directory name")
+                return
+            roots.add(_resolve_mount_root(mount))
+
+    try:
+        await for_each_org(graph_provider, "orphan_view_sweep", find_root, logger)
+        for mount_root in roots:
+            await asyncio.to_thread(sweep_orphan_views, mount_root)
+    except Exception:
+        logger.warning("[storage_pattern_match] could not sweep old record views", exc_info=True)
+
+
+def sweep_orphan_views(mount_root: str) -> None:
+    """At startup: remove stale view directories under *mount_root* (older ones
+    only: another replica may share the mount and be using a fresh one)."""
+    try:
+        orgs = os.listdir(mount_root)
+    except OSError:
+        return
+    for org in orgs:
+        try:
+            _sweep_stale_views(os.path.join(mount_root, org, "PipesHub", _VIEWS_DIR_NAME))
+        except OSError:  # a stray file or an unreadable org must not stop the others
+            logger.warning("[storage_pattern_match] could not sweep views of %s", org, exc_info=True)
 
 
 def _views_root(connector_dir: str) -> str:
@@ -1265,11 +2259,33 @@ def _views_root(connector_dir: str) -> str:
     return os.path.join(os.path.dirname(os.path.dirname(connector_dir)), _VIEWS_DIR_NAME)
 
 
+def _remove_view(view_dir: str) -> None:
+    def _log(_func: object, path: str, exc: BaseException) -> None:
+        if not isinstance(exc, FileNotFoundError):
+            logger.warning("[storage_pattern_match] could not remove view entry %s: %s", path, exc)
+    shutil.rmtree(view_dir, onexc=_log)
+
+
+def _sweep_stale_views(views_root: str, max_age_secs: float = _STALE_VIEW_SECS) -> None:
+    """Remove views a crashed worker left behind (a live one lasts one command)."""
+    try:
+        entries = list(os.scandir(views_root))
+    except FileNotFoundError:
+        return
+    cutoff = time.time() - max_age_secs
+    for entry in entries:
+        try:
+            if entry.is_dir(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                _remove_view(entry.path)
+        except OSError:
+            continue
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Toolset registration
 # ──────────────────────────────────────────────────────────────────────────────
 
-@ToolsetBuilder("Storage Pattern Match")\
+@ToolsetBuilder("Storage Pattern Match", provider=ToolProvider.PLATFORM)\
     .in_group("Internal Tools")\
     .with_description(
         "Run read-only Linux pattern matching commands on indexed record storage. "
@@ -1287,7 +2303,12 @@ class StoragePatternMatch:
 
     def __init__(self, state: ChatState) -> None:
         self.state = state
-        self._containers: object | None = None
+        # vrid -> record_id, or None when not readable; answers for this turn only
+        # (the tool instance does not outlive it), so repeated commands and the
+        # output filter do not ask again.
+        self._access_by_vrid: dict[str, str | None] = {}
+        # (records dir, its real path): the same for every connector, read once.
+        self._records_root: tuple[str | None, str | None] | None = None
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -1303,40 +2324,25 @@ class StoragePatternMatch:
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', connector_id):
             return None, f"Error: invalid connector_id '{connector_id}'"
 
-        config_service = self.state.get("config_service")
-        org_id = self.state.get("org_id", "")
-
-        if not config_service:
-            return None, "Error: config_service not available in agent state"
-        if not org_id:
-            return None, "Error: org_id not available in agent state"
-
-        try:
-            storage_cfg = await config_service.get_config(
-                config_node_constants.STORAGE.value
-            )
-        except Exception as exc:
-            return None, f"Error: could not read storage config: {exc}"
-
-        if not is_local_storage(storage_cfg):
-            storage_type = (storage_cfg or {}).get("storageType", "local")
-            return None, (
-                f"Error: storage_pattern_match only works with local storage "
-                f"(current type: '{storage_type}'). "
-                "Use retrieval.search_internal_knowledge for cloud storage environments."
-            )
-
-        mount_name = (storage_cfg or {}).get("mountName", "PipesHub")
-        mount_root = _resolve_mount_root(mount_name)
+        root = self._records_root or await self._read_records_root()
+        records_dir, base_dir = root
+        if records_dir is None:
+            return None, base_dir
+        self._records_root = root
         # Path mirrors getFullDocumentPath() in Node.js: orgId/PipesHub/records/<cid>
-        connector_dir = os.path.join(
-            mount_root, org_id, "PipesHub", "records", connector_id
-        )
+        connector_dir = os.path.join(records_dir, connector_id)
+
+        # A real directory directly under the real records dir is inside it;
+        # anything else (a link, nothing there) takes the full check below.
+        try:
+            if stat.S_ISDIR(os.lstat(os.path.join(base_dir, connector_id)).st_mode):
+                return connector_dir, None
+        except OSError:
+            pass  # not there or unreadable: the full check below decides
 
         # Defense-in-depth against path traversal: even though connector_id is
         # already validated against a strict charset above, verify the resolved
         # real path never escapes the connector's records base directory.
-        base_dir = os.path.realpath(os.path.join(mount_root, org_id, "PipesHub", "records"))
         resolved_dir = os.path.realpath(connector_dir)
         if resolved_dir != base_dir and not resolved_dir.startswith(base_dir + os.sep):
             return None, "Error: connector path escapes base directory"
@@ -1349,14 +2355,75 @@ class StoragePatternMatch:
 
         return connector_dir, None
 
+    async def _read_records_root(self) -> tuple[str | None, str | None]:
+        """(this org's records directory, its real path), or (None, error)."""
+        config_service = self.state.get("config_service")
+        org_id = self.state.get("org_id", "")
+
+        if not config_service:
+            return None, "Error: config_service not available in agent state"
+        if not org_id:
+            return None, "Error: org_id not available in agent state"
+
+        try:
+            storage_cfg = await config_service.get_config(
+                config_node_constants.STORAGE.value, use_cache=True
+            )
+        except Exception as exc:
+            return None, f"Error: could not read storage config: {exc}"
+
+        if not is_local_storage(storage_cfg):
+            storage_type = (storage_cfg or {}).get("storageType", "local")
+            return None, (
+                f"Error: storage_pattern_match only works with local storage "
+                f"(current type: '{storage_type}'). "
+                "Use retrieval.search_internal_knowledge for cloud storage environments."
+            )
+
+        mount_name = _stored_mount_name(storage_cfg)
+        try:
+            mount_root = _resolve_mount_root(mount_name)
+        except ValueError as exc:
+            return None, f"Error: {exc}"
+        records_dir = os.path.join(mount_root, org_id, "PipesHub", "records")
+        return records_dir, os.path.realpath(records_dir)
+
     def _scope_connector_ids(self) -> frozenset[str] | None:
         """The agent's knowledge scope (apps ∪ KBs), or None when it has none.
 
         Resolved exactly as retrieval does, so these tools can never reach a
-        connector the agent's semantic search could not.
+        connector the agent's semantic search could not. Under ``strictScope``
+        (a project chat) an empty scope means nothing is searchable, not
+        everything: the empty set, which every check reads as "deny".
         """
         from app.agents.actions.knowledge_graph.ops.scope import derive_scope
+        from app.modules.retrieval.selection_scope import (
+            connection_sources_of,
+            names_below_apps,
+        )
+        from app.services.graph_db.interface.graph_db_provider import (
+            SELECTION_APPS_FILTER_KEY,
+            STRICT_SCOPE_FILTER_KEY,
+            requested_scope_ids,
+        )
 
+        filters = self.state.get("filters") or {}
+        if filters.get(STRICT_SCOPE_FILTER_KEY):
+            # Only what the request names, read as retrieval reads it: the
+            # agent's own knowledge is no fallback here.
+            named = frozenset(requested_scope_ids(filters) or ())
+            limit = connection_sources_of(filters)
+            if limit is not None and not names_below_apps(limit):
+                # A connected app's limit names whole apps: one it does not
+                # name is never scanned, whatever the request names.
+                return named & frozenset(limit.get("apps") or ())
+            if limit is not None:
+                # A limit that names folders or files reaches only the apps
+                # recorded at the start of the turn, inside the limit; filters
+                # that did not record them reach nothing. The record check
+                # holds each record to the folder or file.
+                return frozenset(filters.get(SELECTION_APPS_FILTER_KEY) or ())
+            return named
         scope = derive_scope(self.state)
         if scope.is_empty():
             return None
@@ -1365,6 +2432,8 @@ class StoragePatternMatch:
     def _out_of_scope_error(self, connector_id: str) -> str | None:
         scope = self._scope_connector_ids()
         if scope is not None and connector_id not in scope:
+            if not scope:
+                return "Error: this chat is limited to its selected sources, and none are selected."
             return (
                 f"Error: connector '{connector_id}' is not part of this agent's knowledge. "
                 f"Searchable connectors: {', '.join(sorted(scope))}"
@@ -1380,8 +2449,60 @@ class StoragePatternMatch:
         """
         if not vrids:
             return {}
-        user_id = self.state.get("user_id", "")
-        org_id = self.state.get("org_id", "")
+        wanted = list(dict.fromkeys(vrids))
+        missing = [v for v in wanted if v not in self._access_by_vrid]
+        if missing:
+            fetched = await self._fetch_accessible_vrids_for_turn(missing)
+            if fetched is None:
+                return None
+            for vrid in missing:
+                self._access_by_vrid[vrid] = fetched.get(vrid)
+        return {
+            vrid: record_id for vrid in wanted
+            if (record_id := self._access_by_vrid[vrid]) is not None
+        }
+
+    async def _fetch_accessible_vrids_for_turn(self, vrids: list[str]) -> dict[str, str] | None:
+        """``_fetch_accessible_vrids``, shared by every instance in this chat turn:
+        one search runs several grep commands over the same records at once."""
+        from app.utils.turn_memo import memo_each
+
+        async def fetch(missing: list[str]) -> dict[str, str]:
+            fetched = await self._fetch_accessible_vrids(missing)
+            if fetched is None:
+                raise PermissionError("record access could not be verified")
+            return fetched
+
+        namespace = (
+            "storage_vrid_access", knowledge_user_id_of(self.state), self._org_id(),
+            self._scope_connector_ids(),
+            self._row_limit_key(),
+        )
+        try:
+            by_vrid = await memo_each(namespace, vrids, fetch)
+        except PermissionError:
+            return None
+        return {vrid: record_id for vrid, record_id in by_vrid.items() if record_id is not None}
+
+    def _org_id(self) -> str:
+        return self.state.get("org_id", "")
+
+    def _row_limit_key(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """What limits this turn's rows (its selection and every server-set
+        bound), as a key: two turns of one user under different limits must not
+        share a permission answer."""
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            turn_people_clauses,
+        )
+        from app.modules.retrieval.selection_scope import row_limit_key
+
+        people = turn_people_clauses(self.state)
+        key = row_limit_key(self.state.get("filters") or {})
+        return (*key, ("people", (json_mod.dumps(people, sort_keys=True),))) if people is not None else key
+
+    async def _fetch_accessible_vrids(self, vrids: list[str]) -> dict[str, str] | None:
+        user_id = knowledge_user_id_of(self.state)
+        org_id = self._org_id()
         graph_provider = self.state.get("graph_provider")
         if not user_id or not org_id or graph_provider is None:
             logger.info(
@@ -1389,7 +2510,7 @@ class StoragePatternMatch:
                 user_id, org_id, graph_provider is not None,
             )
             return None
-        logger.info(
+        logger.debug(
             "[_check_accessible_vrids] checking %d vrids for user=%s org=%s",
             len(vrids), user_id, org_id,
         )
@@ -1397,9 +2518,16 @@ class StoragePatternMatch:
         try:
             # The same adjudicator semantic search uses, with no container trusted
             # and the agent's knowledge scope bounding which record may be cited.
+            # The turn's selection and every bound (a saved agent's sources, a
+            # project's, a connected app's limit) also bound which record may
+            # be cited, as in the pattern-match merge.
+            scopes = await self._turn_scopes(graph_provider, user_id, org_id)
+            if scopes is None:
+                return None
             accessible = await graph_provider.filter_accessible_virtual_record_ids(
                 list(dict.fromkeys(vrids)), user_id, org_id,
                 scope_connector_ids=self._scope_connector_ids(),
+                **({"scopes": scopes} if scopes else {}),
             )
         except Exception as exc:
             logger.warning(
@@ -1407,54 +2535,52 @@ class StoragePatternMatch:
                 exc_info=True,
             )
             return None
-        logger.info(
+        logger.debug(
             "[_check_accessible_vrids] result: %d/%d accessible",
             len(accessible) if accessible else 0, len(vrids),
         )
         logger.debug("[_check_accessible_vrids] map=%s", accessible)
         return accessible or {}
 
-    async def _can_read_whole_connector(self, connector_id: str) -> bool:
-        """Whether the user may read every record under *connector_id*.
-
-        ``run_command`` returns raw output that can carry record content with
-        no file name attached (``grep -h``, ``| xargs cat``, ``| tr``), so no
-        output-side filter can attribute it to a record. Raw access is
-        therefore needs every record readable: true for APP_LEVEL connectors,
-        where reaching the connector means reaching all of its records. Any
-        other connector runs against ``_build_accessible_view``. Fails closed.
-        """
-        user_id = self.state.get("user_id", "")
-        org_id = self.state.get("org_id", "")
-        graph_provider = self.state.get("graph_provider")
-        if not user_id or not org_id or graph_provider is None:
-            return False
-        containers = self._containers
-        if containers is None:
-            try:
-                containers = await graph_provider.get_accessible_containers(
-                    user_id=user_id, org_id=org_id,
-                )
-            except Exception:
-                logger.warning(
-                    "[storage_pattern_match] container access check failed", exc_info=True,
-                )
-                return False
-            # One lookup per agent turn; the tool instance does not outlive it.
-            self._containers = containers
-        return (
-            containers is not None
-            and not containers.fallback_reason
-            and connector_id in containers.app_ids_trusted
+    async def _turn_scopes(
+        self, graph_provider: Any, user_id: str, org_id: str,  # noqa: ANN401
+    ) -> list[Any] | None:
+        """The scopes a cited record must lie in (empty when the turn has
+        none), resolved as the pattern-match merge resolves them, or None when
+        they cannot be: callers fail closed."""
+        from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_scope
+        from app.modules.retrieval.selection_scope import (
+            allowed_filters,
+            limits_rows,
+            resolve_request_scopes,
+            resolve_user_key,
         )
 
-    async def _build_accessible_view(self, connector_dir: str) -> tuple[str | None, str | None]:
-        """Return (view_dir, error): a copy of *connector_dir* holding only readable records.
+        filters = self.state.get("filters") or {}
+        try:
+            # The turn's people bound which record may be cited, as one more scope.
+            people = await turn_people_scope(self.state)
+        except Exception:
+            return None
+        if not (limits_rows(filters) or allowed_filters(filters)):
+            return [people] if people is not None else []
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
+        if not user_key:
+            return None
+        scopes = (await resolve_request_scopes(graph_provider, user_key, org_id, filters))[1]
+        return [*scopes, people] if people is not None else scopes
 
-        The command then cannot read a record the user may not access, however
-        its output is shaped. The caller must remove view_dir.
+    async def _build_accessible_view(
+        self, connector_dir: str, allowed_vrids: frozenset[str] | None = None,
+    ) -> tuple[str | None, str | None]:
+        """Return (view_dir, error): hard links to only the readable records of *connector_dir*.
+
+        Used for every connector, APP_LEVEL ones included: reaching a connector
+        does not make its soft-deleted, failed or still-indexing records
+        readable, and raw output cannot be traced back to the file it came
+        from. The caller must remove view_dir.
         """
-        files = await asyncio.to_thread(_list_stored_files, connector_dir)
+        files = await asyncio.to_thread(_list_stored_files, connector_dir, allowed_vrids)
         if files is None:
             return None, (
                 f"Error: this connector holds more than {_MAX_VIEW_FILES} record files, "
@@ -1473,15 +2599,30 @@ class StoragePatternMatch:
                 )
             accessible.update(checked)
 
-        view_dir = os.path.join(_views_root(connector_dir), uuid.uuid4().hex)
+        views_root = _views_root(connector_dir)
+        await asyncio.to_thread(_sweep_stale_views, views_root)
+        view_dir = os.path.join(views_root, uuid.uuid4().hex)
+        populate = asyncio.ensure_future(asyncio.to_thread(
+            _populate_view, connector_dir, view_dir,
+            [(rel, vrid) for rel, vrid in files if vrid in accessible],
+        ))
         try:
-            await asyncio.to_thread(
-                _populate_view, connector_dir, view_dir,
-                [(rel, vrid) for rel, vrid in files if vrid in accessible],
-            )
-        except OSError:
+            await asyncio.shield(populate)
+        except asyncio.CancelledError:
+            # The thread cannot be cancelled and may still be linking files in;
+            # remove the view once it has stopped, not while it is still adding.
+            loop = asyncio.get_running_loop()
+
+            def _remove_when_done(done: asyncio.Future) -> None:
+                if not done.cancelled():
+                    done.exception()  # retrieved here: nobody else awaits it now
+                loop.run_in_executor(None, _remove_view, view_dir)
+
+            populate.add_done_callback(_remove_when_done)
+            raise
+        except Exception:
+            await asyncio.to_thread(_remove_view, view_dir)
             logger.warning("[storage_pattern_match] could not prepare the record view", exc_info=True)
-            await asyncio.to_thread(shutil.rmtree, view_dir, True)
             return None, "Error: could not prepare the record view."
         return view_dir, None
 
@@ -1490,7 +2631,7 @@ class StoragePatternMatch:
     ) -> str | None:
         """Redact command output belonging to records the user cannot access.
 
-        Defense in depth only: ``_can_read_whole_connector`` is the gate.
+        Defense in depth only: the command already ran in a view of readable records.
 
         Extracts record virtualRecordIds from both the command's file arguments
         and the output text, resolves accessibility via ``_check_accessible_vrids``,
@@ -1546,7 +2687,7 @@ class StoragePatternMatch:
             ToolParameter(name="command", type=ParameterType.STRING, description="A read-only Linux command to run inside the connector's record directory. Allowed binaries: grep, egrep, fgrep, rg, find, ls, wc, head, tail, cat, sort, uniq, xargs, file, echo. All paths must be relative (no leading /). Pipe (|) is supported; other shell operators (;, &&, ||, >, <, $()) are not.", required=True),
             ToolParameter(name="record_date", type=ParameterType.STRING, description="Optional ISO date (YYYY-MM-DD) to restrict the search to records whose stored file was written (indexed) within +/-1 day of that date; this is indexing time, not source modification time. Only supported when the first stage is grep/egrep/fgrep/rg searching '.'.", required=False),
         ],
-        tags=[Tag(key="category", value="search"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="search"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         display_name="Searched local storage",
         description=(
             "Execute a read-only Linux command on the indexed JSON record files for a specific "
@@ -1631,8 +2772,8 @@ class StoragePatternMatch:
         """Run a read-only Linux command scoped to the connector's record directory."""
         org_id = self.state.get("org_id", "")
         logger.info(
-            "[storage_pattern_match] org_id=%s connector_id=%s command=%r record_date=%s",
-            org_id, connector_id, command, record_date,
+            "[storage_pattern_match] org_id=%s connector_id=%s command_len=%d record_date=%s",
+            org_id, connector_id, len(command), record_date,
         )
 
         # 1. Validate the command (allowlist + security checks) and the scope.
@@ -1650,6 +2791,10 @@ class StoragePatternMatch:
             ok, result = _build_date_filtered_command(command, record_date)
             if not ok:
                 return False, result
+            # The rewrite is a new command; it passes the same checks.
+            valid, err = _validate_command(result)
+            if not valid:
+                return False, err
             effective_command = result
 
         # 3. Resolve and verify the connector's record directory.
@@ -1657,24 +2802,33 @@ class StoragePatternMatch:
         if path_err:
             return False, path_err
 
-        # 4. Execute: against the whole connector when every record is readable,
-        # otherwise against a view of only the records the user may read.
-        cwd = connector_dir
-        view_dir: str | None = None
-        if not await self._can_read_whole_connector(connector_id):
-            view_dir, view_err = await self._build_accessible_view(connector_dir)
-            if view_err:
-                return False, view_err
-            cwd = view_dir
+        # 4. Execute against a view of only the records the user may read,
+        # confined to it by the kernel: the validator is not the only barrier.
+        confined = _landlock_abi() >= 1
+        if not confined and not _unconfined_allowed():
+            return False, (
+                "Error: run_command is unavailable on this server: its kernel does not "
+                "support Landlock, which confines the command to your records. Use "
+                "storage_pattern_match.find_records instead."
+            )
+        if not confined:
+            logger.warning(
+                "[storage_pattern_match] running a command WITHOUT Landlock confinement (%s=true)",
+                _ALLOW_UNCONFINED_ENV,
+            )
+        view_dir, view_err = await self._build_accessible_view(connector_dir)
+        if view_err:
+            return False, view_err
         logger.debug(
-            "[storage_pattern_match] cwd=%s effective_command=%r",
-            cwd, effective_command,
+            "[storage_pattern_match] cwd=%s effective_command_len=%d",
+            view_dir, len(effective_command),
         )
         try:
-            success, output = await _run_subprocess(effective_command, cwd=cwd)
+            success, output = await _run_subprocess(
+                effective_command, cwd=view_dir, confine_to=view_dir if confined else None,
+            )
         finally:
-            if view_dir:
-                await asyncio.to_thread(shutil.rmtree, view_dir, True)
+            await asyncio.to_thread(_remove_view, view_dir)
 
         # 5. Permission gate: never surface content or paths of records the
         # requesting user is not authorized to access. Mirrors the vrid gating
@@ -1689,10 +2843,210 @@ class StoragePatternMatch:
             output = filtered
 
         logger.info(
-            "[storage_pattern_match] result: success=%s output_len=%d output=%r",
-            success, len(output), output[:500],
+            "[storage_pattern_match] result: connector_id=%s success=%s output_len=%d",
+            connector_id, success, len(output),
         )
         return success, output
+
+    async def _records_by_connector(
+        self, outputs: dict[str, tuple[str, str]], command: str, max_results: int,
+    ) -> dict[str, tuple[list[dict[str, str]], int]] | None:
+        """{connector_id: (records, paths found)} from each connector's
+        (connector_dir, command output), or None when access cannot be
+        verified (callers fail closed).
+
+        One access check, one ranking thread and one record lookup per round
+        serve every connector; each connector still gets its own *max_results*.
+        """
+        org_id = self._org_id()
+        lines = {cid: _record_lines(output) for cid, (_dir, output) in outputs.items()}
+        # Permission gate: keep only records the requesting user may access.
+        accessible = await self._check_accessible_vrids(
+            [vrid for found in lines.values() for _p, vrid, _c in found]
+        )
+        if accessible is None:
+            return None
+
+        candidates: dict[str, list[tuple[str, str, int]]] = {}
+        for cid, found in lines.items():
+            seen: set[str] = set()
+            candidates[cid] = []
+            for path, vrid, match_count in found:
+                if vrid in accessible and vrid not in seen:
+                    seen.add(vrid)
+                    candidates[cid].append((path, vrid, match_count))
+
+        def _rank_all() -> dict[str, list[tuple[str, str, int, int, str]]]:
+            # One budget for the whole batch: the per-connector runs ranked in
+            # parallel threads, so a budget per connector here would add up
+            # serially and outlast the pattern-match timeout.
+            shared = _RankBudget()
+            ranked_by: dict[str, list[tuple[str, str, int, int, str]]] = {}
+            for cid, cands in candidates.items():
+                try:
+                    ranked_by[cid] = _rank_candidates(cands, outputs[cid][0], _grep_search_regexes(command), shared)
+                except Exception:
+                    # Ranking only improves order; never lose the results over it.
+                    logger.warning("[find_records] ranking failed, using grep order", exc_info=True)
+                    ranked_by[cid] = [(path, vrid, 0, count, "") for path, vrid, count in cands]
+            return ranked_by
+
+        ranked = await asyncio.to_thread(_rank_all) if any(candidates.values()) else {cid: [] for cid in candidates}
+
+        graph_provider = self.state.get("graph_provider")
+        # Only the first max_results that the graph still holds are shown, so
+        # look them up a slice at a time, in rank order, rather than all at
+        # once; each round asks for every connector's next slice in one query.
+        by_id: dict = {}
+        record_ids: dict[str, list[str]] = {}
+        position: dict[str, dict[str, int]] = {}
+        next_row = dict.fromkeys(ranked, 0)
+        fetched = dict.fromkeys(ranked, 0)
+        records: dict[str, list[dict[str, str]]] = {cid: [] for cid in ranked}
+        for cid, rows in ranked.items():
+            record_ids[cid] = list(dict.fromkeys(accessible[vrid] for _p, vrid, *_rest in rows if accessible[vrid]))
+            position[cid] = {record_id: i for i, record_id in enumerate(record_ids[cid])}
+        while True:
+            wanted: list[str] = []
+            for cid, rows in ranked.items():
+                while next_row[cid] < len(rows) and len(records[cid]) < max_results:
+                    _path, vrid, matched_terms, match_count, snippet = rows[next_row[cid]]
+                    record_id = accessible[vrid]
+                    if record_id and position[cid][record_id] >= fetched[cid]:
+                        batch = record_ids[cid][fetched[cid]:fetched[cid] + 2 * max_results]
+                        fetched[cid] += len(batch)
+                        wanted.extend(batch)
+                        break  # this row again once the batch is in
+                    next_row[cid] += 1
+                    graph_rec = by_id.get(record_id) if record_id else None
+                    if not graph_rec:
+                        continue
+                    # Named from the record the permission check chose, never from the
+                    # storage path, whose folders can belong to other records or groups.
+                    meta: dict[str, str] = {
+                        "record_id": record_id,
+                        "record_name": graph_rec.get("recordName") or "",
+                        "virtual_record_id": vrid,
+                    }
+                    if matched_terms:
+                        meta["matched_terms"] = str(matched_terms)
+                    if match_count > 1:
+                        meta["match_count"] = str(match_count)
+                    if snippet:
+                        meta["match_preview"] = snippet
+                    records[cid].append(meta)
+            if not wanted:
+                break
+            try:
+                graph_records = await graph_provider.get_records_by_record_ids(
+                    record_ids=list(dict.fromkeys(wanted)), org_id=org_id,
+                )
+            except Exception:
+                logger.warning("[find_records] record lookup failed", exc_info=True)
+                return None
+            by_id.update(
+                (r.get("_key") or r.get("id"), r) for r in graph_records or [] if isinstance(r, dict)
+            )
+        return {cid: (records[cid], len(candidates[cid])) for cid in outputs}
+
+    async def find_records_batch(
+        self,
+        searches: dict[str, tuple[str, list[str]]],
+        command: str,
+        *,
+        max_results: int = 10,
+        max_stdout_bytes: int = 0,
+        max_output_chars: int = _MAX_OUTPUT_CHARS,
+        timeout: int = _EXEC_TIMEOUT_SECS,
+        capped: set[str] | None = None,
+    ) -> dict[str, list[dict[str, str]]] | None:
+        """``find_records`` for several connectors with one run of *command*.
+
+        *capped*, when given, receives each connector whose output was cut or
+        matched more records than it returns.
+
+        *searches* maps connector_id to (connector_dir, search paths relative
+        to it, ``"."`` for all of it); the directories must share one parent.
+        The pipeline runs once from that parent over every search path,
+        confined to exactly those connector directories, and its output is
+        split back per connector. Every stage cap is the per-connector cap
+        times the number of connectors, and a stage reaching it fails the call,
+        so no connector loses its share to another; each connector's output is
+        then cut to *max_output_chars* as its own run would be.
+
+        Returns {connector_id: records}, records as in ``find_records``. None
+        when the batch cannot stand in for one run per connector (no Landlock,
+        no trailing ``.`` search path to replace, an invalid command, a
+        failure, a cap, a timeout, access that cannot be verified): the caller
+        then runs ``find_records`` per connector, which reports each failure.
+        """
+        searches = {cid: v for cid, v in searches.items() if not self._out_of_scope_error(cid)}
+        dirs = {cid: connector_dir for cid, (connector_dir, _rels) in searches.items()}
+        parents = {os.path.dirname(os.path.normpath(d)) for d in dirs.values()}
+        # Unconfined, only the validator would keep a stage inside these directories.
+        if not searches or len(parents) != 1 or _landlock_abi() < 1:
+            return None
+        max_results = min(max(max_results, 1), _MAX_FIND_RECORDS)
+        paths: list[str] = []
+        real_parent = os.path.realpath(next(iter(parents)))
+        for cid, (connector_dir, rels) in searches.items():
+            if os.path.basename(os.path.normpath(connector_dir)) != cid:
+                return None
+            # A linked connector directory is a symlink under the shared parent, and
+            # the xargs sanitizer (RESOLVE_NO_SYMLINKS) would drop all its paths.
+            if os.path.realpath(connector_dir) != os.path.join(real_parent, cid):
+                return None
+            for rel in rels:
+                if _confined_join(connector_dir, rel) is None:
+                    return None
+                paths.append("./" + os.path.normpath(os.path.join(cid, rel)))
+        batch_cmd = _with_search_paths(command, paths)
+        if batch_cmd is None or not _validate_command(batch_cmd)[0] or _listing_command_error(batch_cmd):
+            return None
+
+        n = len(searches)
+        success, output = await _run_subprocess(
+            batch_cmd, cwd=parents.pop(), timeout=timeout,
+            max_stdout_bytes=max_stdout_bytes * n,
+            stage_stdout_bytes=_MAX_STAGE_STDOUT_BYTES * n,
+            max_output_chars=_MAX_STAGE_STDOUT_BYTES * n,
+            confine_to=tuple(dirs.values()),
+            fail_on_truncation=True,
+        )
+        if not success:
+            return None
+        sections: dict[str, list[str]] = {cid: [] for cid in searches}
+        if output.strip() != "No matches found.":
+            for line in output.splitlines():
+                if not line.strip():
+                    continue
+                cid, sep, rest = line.strip().removeprefix("./").partition("/")
+                if not (sep and cid in sections):
+                    # Output not attributable to a connector (e.g. `ls -R` prints
+                    # bare names under a header): run it per connector instead.
+                    return None
+                sections[cid].append("./" + rest)
+        texts = {cid: "\n".join(lines) for cid, lines in sections.items()}
+        found = await self._records_by_connector(
+            {cid: (dirs[cid], _truncate(text, max_output_chars)) for cid, text in texts.items()},
+            command, max_results,
+        )
+        if found is None:
+            # Access could not be verified: a run per connector reports that as a failure.
+            return None
+        if capped is not None:
+            capped.update(
+                cid for cid, (records, paths_found) in found.items()
+                if len(texts[cid]) > max_output_chars or paths_found > len(records)
+            )
+        for records, _paths_found in found.values():
+            if records:
+                remember_record_ids(
+                    self.state,
+                    [meta["record_id"] for meta in records],
+                    names={meta["record_id"]: meta["record_name"] for meta in records},
+                )
+        return {cid: records for cid, (records, _paths_found) in found.items()}
 
     # ------------------------------------------------------------------
     # find_records tool
@@ -1706,7 +3060,7 @@ class StoragePatternMatch:
             ToolParameter(name="command", type=ParameterType.STRING, description="A read-only Linux command that outputs file paths (one per line). Use grep with -l (list files) or find to discover files. The same allowed binaries and security rules as run_command apply.", required=True),
             ToolParameter(name="max_results", type=ParameterType.INTEGER, description="Maximum number of records to return (1-20). Default 10.", required=False, default=10),
         ],
-        tags=[Tag(key="category", value="search"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="search"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         display_name="Found records in local storage",
         description=(
             "Run a read-only Linux command on the connector's record directory and "
@@ -1751,20 +3105,40 @@ class StoragePatternMatch:
         max_results: int = 10,
         max_stdout_bytes: int = 0,
         max_output_chars: int = _MAX_OUTPUT_CHARS,
+        max_output_lines: int | None = None,
+        *,
+        readable_only: bool = False,
+        allowed_vrids: frozenset[str] | None = None,
     ) -> tuple[bool, str]:
-        """Run a command and parse record file paths from output into structured metadata."""
+        """Run a command and parse record file paths from output into structured metadata.
+
+        *max_output_lines* is the line cap the caller put on the command (a
+        trailing ``head``); output that reaches it counts as truncated.
+
+        *readable_only* greps a view holding only the records the caller may
+        read, so the output limits can
+        only be reached by readable files and say nothing about the others.
+        *allowed_vrids* limits that view to those records (with *readable_only*).
+        Where no view can be made (more than ``_MAX_VIEW_FILES`` files, or the
+        access check is down) nothing is run and the answer is always "cut".
+        Elsewhere (*readable_only* off) the output limits
+        are not reported, only a constant hint that results may be incomplete.
+        """
         org_id = self.state.get("org_id", "")
-        logger.info(
-            "[storage_pattern_match.find_records] org_id=%s connector_id=%s command=%r max_results=%d",
-            org_id, connector_id, command, max_results,
+        logger.debug(
+            "[storage_pattern_match.find_records] org_id=%s connector_id=%s command_len=%d max_results=%d",
+            org_id, connector_id, len(command), max_results,
         )
 
         max_results = min(max(max_results, 1), _MAX_FIND_RECORDS)
 
-        # Validate the command (same rules as run_command) and the scope.
+        # Validate the command (same rules as run_command, and listing only) and the scope.
         valid, err = _validate_command(command)
         if not valid:
             return False, err
+        listing_err = _listing_command_error(command)
+        if listing_err:
+            return False, listing_err
         scope_err = self._out_of_scope_error(connector_id)
         if scope_err:
             return False, scope_err
@@ -1774,151 +3148,114 @@ class StoragePatternMatch:
         if path_err:
             logger.info("[find_records] path error for %s: %s", connector_id, path_err)
             return False, path_err
-        logger.info("[find_records] connector_dir=%s", connector_dir)
+        logger.debug("[find_records] connector_dir=%s", connector_dir)
 
+        # Same rule as run_command: this command reads every record of the
+        # connector, readable or not, so it runs confined or not at all.
+        confined = _landlock_abi() >= 1
+        if not confined and not _unconfined_allowed():
+            return False, (
+                "Error: find_records is unavailable on this server: its kernel does not "
+                "support Landlock, which confines the command to this connector's records."
+            )
+        if not confined:
+            logger.warning(
+                "[find_records] running a command WITHOUT Landlock confinement (%s=true)",
+                _ALLOW_UNCONFINED_ENV,
+            )
         # Execute the command
-        success, output = await _run_subprocess(
-            command, cwd=connector_dir, max_stdout_bytes=max_stdout_bytes,
-            max_output_chars=max_output_chars,
-        )
-        logger.info(
-            "[find_records] subprocess result: success=%s output_len=%d output_preview=%r",
-            success, len(output), output[:500],
-        )
-
-        # The command ran over every record in the connector, readable or not,
-        # so its raw stdout/stderr are never returned: only records that pass
-        # the permission check below, and one identical answer for "nothing".
-        if not success:
-            if "No matches found" in output:
-                return True, _NO_ACCESSIBLE_MATCH
-            return False, _public_failure(output)
-
-        if output.strip() == "No matches found.":
-            return True, _NO_ACCESSIBLE_MATCH
-
-        # Extract candidate record file paths (cheap regex, no file opens).
-        # Handles both grep -l output (plain paths) and grep -c output
-        # (path:count) so results can be ranked by keyword density.
-        lines = [
-            line.strip() for line in output.splitlines()
-            if line.strip() and not line.startswith("[...output truncated")
-        ]
-        line_vrids: list[tuple[str, str, int]] = []  # (path, vrid, match_count)
-        for line in lines:
-            path = line
-            match_count = 1  # default for grep -l (no count info)
-
-            csm = _GREP_COUNT_RE.match(line)
-            if csm:
-                candidate_path = csm.group(1)
-                count = int(csm.group(2))
-                if count == 0:
-                    continue
-                if _RECORD_FILENAME_RE.match(os.path.basename(candidate_path)):
-                    path = candidate_path
-                    match_count = count
-
-            fm = _RECORD_FILENAME_RE.match(os.path.basename(path))
-            if fm:
-                line_vrids.append((path, fm.group(1), match_count))
-
-        # Sort by match count descending so the most relevant files win
-        # the max_results cap instead of arbitrary filesystem-order files.
-        line_vrids.sort(key=lambda x: x[2], reverse=True)
-
-        logger.info(
-            "[find_records] lines=%d line_vrids=%d", len(lines), len(line_vrids),
-        )
-
-        if not line_vrids:
-            return True, _NO_ACCESSIBLE_MATCH
-
-        # Permission gate: keep only records the requesting user may access.
-        # Fail closed if the check cannot be performed.
-        accessible = await self._check_accessible_vrids([v for _, v, _c in line_vrids])
-        if accessible is None:
-            return False, (
-                "Error: cannot verify record access (permission service "
-                "unavailable). Refusing to return records."
-            )
-
-        candidates: list[tuple[str, str, int]] = []
-        seen: set[str] = set()
-        for path, vrid, match_count in line_vrids:
-            if vrid in accessible and vrid not in seen:
-                seen.add(vrid)
-                candidates.append((path, vrid, match_count))
-        paths_found = len(candidates)
+        run_dir = connector_dir
+        view_dir: str | None = None
+        if readable_only:
+            view_dir, view_err = await self._build_accessible_view(connector_dir, allowed_vrids)
+            if view_dir is None:
+                # Grepping the whole connector instead would answer "does any
+                # record, readable or not, contain this", so nothing is run and
+                # the answer is the same for every pattern.
+                logger.info("[find_records] no readable view for %s: %s", connector_id, view_err)
+                return True, _no_accessible_match(output_truncated=True)
+            run_dir = view_dir
+        # Where the run covers only readable records the output limits say
+        # something true; elsewhere they depend on records the caller cannot read.
+        raw_cut_is_safe = view_dir is not None
         try:
-            ranked = await asyncio.to_thread(
-                _rank_candidates, candidates, connector_dir, _grep_search_regexes(command),
+            success, output = await _run_subprocess(
+                command, cwd=run_dir, max_stdout_bytes=max_stdout_bytes,
+                max_output_chars=max_output_chars,
+                confine_to=run_dir if confined else None,
             )
-        except Exception:
-            # Ranking only improves order; never lose the results over it.
-            logger.warning("[find_records] ranking failed, using grep order", exc_info=True)
-            ranked = [(path, vrid, 0, count, "") for path, vrid, count in candidates]
+            # Not even at DEBUG: this stdout is from before the permission check,
+            # so it can name records the user may not read.
+            logger.debug(
+                "[find_records] subprocess result: connector_id=%s success=%s output_len=%d",
+                connector_id, success, len(output),
+            )
 
-        graph_provider = self.state.get("graph_provider")
-        try:
-            graph_records = await graph_provider.get_records_by_record_ids(
-                record_ids=list(dict.fromkeys(accessible[vrid] for _p, vrid, *_rest in ranked if accessible[vrid])),
-                org_id=org_id,
-            )
-        except Exception:
-            logger.warning("[find_records] record lookup failed", exc_info=True)
-            return False, (
-                "Error: cannot verify record access (permission service "
-                "unavailable). Refusing to return records."
-            )
-        by_id = {
-            r.get("_key") or r.get("id"): r for r in graph_records or [] if isinstance(r, dict)
-        }
+            # The command ran over every record in the connector, readable or not,
+            # so its raw stdout/stderr are never returned: only records that pass
+            # the permission check below, and one identical answer for "nothing".
+            if not success:
+                if "No matches found" in output:
+                    return True, _no_accessible_match(output_truncated=False, may_be_incomplete=not raw_cut_is_safe)
+                return False, _public_failure(output)
 
-        records: list[dict[str, str]] = []
-        for _path, vrid, matched_terms, match_count, snippet in ranked:
-            if len(records) >= max_results:
-                break
-            record_id = accessible[vrid]
-            graph_rec = by_id.get(record_id) if record_id else None
-            if not graph_rec:
-                continue
-            # Named from the record the permission check chose, never from the
-            # storage path, whose folders can belong to other records or groups.
-            meta: dict[str, str] = {
-                "record_id": record_id,
-                "record_name": graph_rec.get("recordName") or "",
-                "virtual_record_id": vrid,
+            if output.strip() == "No matches found.":
+                return True, _no_accessible_match(output_truncated=False, may_be_incomplete=not raw_cut_is_safe)
+
+            output_truncated = raw_cut_is_safe and (
+                _TRUNCATION_MARKER_PREFIX in output
+                or (
+                    max_output_lines is not None
+                    and sum(
+                        1 for line in output.splitlines()
+                        if line.strip() and not line.strip().startswith(_TRUNCATION_MARKER_PREFIX)
+                    ) >= max_output_lines
+                )
+            )
+
+            found = await self._records_by_connector({connector_id: (run_dir, output)}, command, max_results)
+            if found is None:
+                return False, _ACCESS_UNVERIFIED
+            records, paths_found = found[connector_id]
+            if not records:
+                return True, _no_accessible_match(output_truncated=output_truncated, may_be_incomplete=not raw_cut_is_safe)
+
+            remember_record_ids(
+                self.state,
+                [meta["record_id"] for meta in records],
+                names={meta["record_id"]: meta["record_name"] for meta in records},
+            )
+
+            hint_parts = [
+                "IMPORTANT: Do NOT blindly fetch all records. Review each record's "
+                "record and match_preview to determine relevance to the query. "
+                "Only pass record IDs for records that are clearly relevant. "
+                f"fetch_full_record accepts at most {_MAX_FETCH_RECORD_IDS} IDs per call.",
+            ]
+
+            if output_truncated:
+                hint_parts.append(
+                    "The command's output was cut at a size limit, so records past it were "
+                    "not searched: a record missing here may still match.",
+                )
+            elif not raw_cut_is_safe:
+                hint_parts.append(_MAY_BE_INCOMPLETE_HINT)
+
+            result = {
+                "records": records,
+                "total_found": paths_found,
+                "returned": len(records),
+                "output_truncated": output_truncated,
+                "hint": " ".join(hint_parts),
+                "success": True,
             }
-            if matched_terms:
-                meta["matched_terms"] = str(matched_terms)
-            if match_count > 1:
-                meta["match_count"] = str(match_count)
-            if snippet:
-                meta["match_preview"] = snippet
-            records.append(meta)
 
-        if not records:
-            return True, _NO_ACCESSIBLE_MATCH
-
-        hint_parts = [
-            "IMPORTANT: Do NOT blindly fetch all records. Review each record's "
-            "record and match_preview to determine relevance to the query. "
-            "Only pass record IDs for records that are clearly relevant. "
-            f"fetch_full_record accepts at most {_MAX_FETCH_RECORD_IDS} IDs per call.",
-        ]
-
-        result = {
-            "records": records,
-            "total_found": paths_found,
-            "returned": len(records),
-            "hint": " ".join(hint_parts),
-            "success": True,
-        }
-
-        logger.info(
-            "[storage_pattern_match.find_records] paths_found=%d returned=%d",
-            paths_found, len(records),
-        )
-        return True, json_mod.dumps(result, indent=2)
+            logger.debug(
+                "[storage_pattern_match.find_records] paths_found=%d returned=%d",
+                paths_found, len(records),
+            )
+            return True, json_mod.dumps(result, indent=2)
+        finally:
+            if view_dir:
+                await asyncio.to_thread(_remove_view, view_dir)
 

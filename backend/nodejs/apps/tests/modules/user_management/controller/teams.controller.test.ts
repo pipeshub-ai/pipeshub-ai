@@ -3,7 +3,20 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { TeamsController } from '../../../../src/modules/user_management/controller/teams.controller';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
+import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import { UserDisplayPicture } from '../../../../src/modules/user_management/schema/userDp.schema';
+
+
+let teamDeleted: sinon.SinonStub;
+
+/** What happens to a deleted team's references elsewhere is the lifecycle extension's job; the test watches the call. */
+function stubTeamDeleted(): sinon.SinonStub {
+  const stub = sinon.stub().resolves();
+  sinon
+    .stub(conversationExtensions(), 'lifecycle')
+    .value({ teamDeleted: stub, userDeleted: async () => ({}) });
+  return stub;
+}
 
 describe('TeamsController', () => {
   let controller: TeamsController;
@@ -48,6 +61,8 @@ describe('TeamsController', () => {
     };
 
     next = sinon.stub();
+
+    teamDeleted = stubTeamDeleted();
   });
 
   afterEach(() => {
@@ -128,16 +143,19 @@ describe('TeamsController', () => {
       await controller.createTeam(req, res, next);
 
       expect(next.calledOnce).to.be.true;
-      expect(mockLogger.error.called).to.be.true;
+      // The error middleware logs it once; the controller no longer does.
+      expect(mockLogger.error.called).to.be.false;
     });
   });
 
   describe('getTeam', () => {
     it('should get a team by id', async () => {
-      const mockTeam = { id: 'team1', name: 'Engineering' };
+      // The entity service wraps the team as { team: {...} } — the real shape.
+      const team = { id: 'team1', name: 'Engineering', orgId: '507f1f77bcf86cd799439012' };
+      const payload = { status: 'success', team };
       executeStub = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
         statusCode: 200,
-        data: mockTeam,
+        data: payload,
       });
 
       req.params.teamId = 'team1';
@@ -145,7 +163,25 @@ describe('TeamsController', () => {
       await controller.getTeam(req, res, next);
 
       expect(res.status.calledWith(200)).to.be.true;
-      expect(res.json.calledWith(mockTeam)).to.be.true;
+      expect(res.json.calledWith(payload)).to.be.true;
+    });
+
+    it('reports a team from another org as not found', async () => {
+      // Even if the service returned a foreign team (wrapped shape), the
+      // controller must not relay it. Mimics requesting all_<otherOrgId>.
+      executeStub = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: { status: 'success', team: { id: 'all_507f1f77bcf86cd799439099', name: 'All', orgId: '507f1f77bcf86cd799439099' } },
+      });
+
+      req.params.teamId = 'all_507f1f77bcf86cd799439099';
+
+      await controller.getTeam(req, res, next);
+
+      expect(res.status.calledWith(200)).to.be.false;
+      expect(res.json.called).to.be.false;
+      expect(next.calledOnce).to.be.true;
+      expect(next.firstCall.args[0].message).to.equal('Team not found');
     });
 
     it('should enrich createdByUser.profilePicture when getting team', async () => {
@@ -155,6 +191,7 @@ describe('TeamsController', () => {
         data: {
           id: 'team1',
           name: 'Engineering',
+          orgId: '507f1f77bcf86cd799439012',
           createdByUser: { id: 'graph-creator-key', userId: creatorId, name: 'Alice', email: 'alice@test.com' },
         },
       });
@@ -256,6 +293,37 @@ describe('TeamsController', () => {
       expect(res.status.calledWith(200)).to.be.true;
     });
 
+    it('runs the team cleanup after a 2xx from connectors', async () => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} });
+      req.params.teamId = 'team1';
+
+      await controller.deleteTeam(req, res, next);
+
+      expect(teamDeleted.calledOnceWith('507f1f77bcf86cd799439012', 'team1')).to.be.true;
+      expect(res.status.calledWith(200)).to.be.true;
+    });
+
+    it('does not run the team cleanup when connectors refuse the delete', async () => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 500, data: { detail: 'boom' } });
+      req.params.teamId = 'team1';
+
+      await controller.deleteTeam(req, res, next);
+
+      expect(teamDeleted.called).to.be.false;
+    });
+
+    it('still answers 200 and logs when the cleanup fails after the team is gone upstream', async () => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} });
+      teamDeleted.rejects(new Error('mongo down'));
+      req.params.teamId = 'team1';
+
+      await controller.deleteTeam(req, res, next);
+
+      expect(res.status.calledWith(200)).to.be.true;
+      expect(next.called).to.be.false;
+      expect(mockLogger.error.called).to.be.true;
+    });
+
     it('should call next with error when orgId is missing', async () => {
       req.user = { userId: '507f1f77bcf86cd799439011' };
       req.params.teamId = 'team1';
@@ -295,6 +363,19 @@ describe('TeamsController', () => {
       const responseArg = res.json.firstCall.args[0];
       expect(responseArg).to.have.property('teams');
       expect(responseArg.teams).to.deep.equal([]);
+    });
+
+    it('passes a 503 on instead of answering an empty team list', async () => {
+      executeStub = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 503,
+        data: { detail: "We couldn't reach PipesHub's database just now. Please try again in a few seconds." },
+      });
+
+      await controller.getUserTeams(req, res, next);
+
+      expect(res.json.called).to.be.false;
+      expect(next.calledOnce).to.be.true;
+      expect(next.firstCall.args[0].statusCode).to.equal(503);
     });
 
     it('should call next with error when orgId is missing', async () => {
@@ -1065,3 +1146,4 @@ describe('TeamsController', () => {
     });
   });
 });
+

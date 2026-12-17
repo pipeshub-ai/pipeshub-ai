@@ -11,6 +11,7 @@ from app.utils.aimodels import (
     MAX_OUTPUT_TOKENS_CLAUDE_MODERN,
     EmbeddingProvider,
     LLMProvider,
+    ModelSettingsError,
     _get_anthropic_max_tokens,
     _is_openai_gpt5_model,
     _is_qwen_38_or_later,
@@ -210,6 +211,47 @@ class TestReasoningEffortKwargs:
         result = _reasoning_effort_kwargs("none", config, provider="anthropic")
         assert result == {"reasoning_effort": "low"}
 
+    @pytest.mark.parametrize(
+        ("model", "thinking", "temperature", "output_config"),
+        [
+            # langchain adds no thinking for 4.6, so it is sent explicitly
+            ("claude-sonnet-4-6", {"type": "adaptive"}, None, {"effort": "high"}),
+            ("claude-opus-4-6", {"type": "adaptive"}, None, {"effort": "high"}),
+            # 4.5 and older 400 on adaptive; 5.x thinks by default
+            ("claude-opus-4-5", None, 0.2, {"effort": "high"}),
+            # Sonnet/Haiku 4.5 400 on `output_config.effort`
+            ("claude-haiku-4-5", None, 0.2, None),
+            ("claude-sonnet-4-5", None, 0.2, None),
+            ("claude-sonnet-5-5", None, None, {"effort": "high"}),
+        ],
+    )
+    def test_anthropic_request_payload_thinking(self, model, thinking, temperature, output_config) -> None:
+        from langchain_core.messages import HumanMessage
+
+        config = {"isReasoning": True, "configuration": {"apiKey": "k", "model": model}}
+        llm = get_generator_model("anthropic", config, model, "high")
+        payload = llm._get_request_payload([HumanMessage("hi")])
+        assert payload.get("thinking") == thinking
+        assert payload.get("temperature") == temperature
+        assert payload.get("output_config") == output_config
+
+    def test_claude_46_effort_off_sends_no_thinking(self) -> None:
+        config = {"isReasoning": True, "allowDisabledReasoning": True}
+        assert _reasoning_effort_kwargs(
+            "none", config, provider="anthropic", model_name="claude-sonnet-4-6",
+        ) == {}
+
+    def test_claude_46_on_azure_drops_temperature(self) -> None:
+        config = {
+            "isReasoning": True,
+            "configuration": {"apiKey": "k", "model": "claude-opus-4-6", "endpoint": "https://x.services.ai.azure.com/anthropic"},
+        }
+        with patch("langchain_anthropic.ChatAnthropic") as mock_cls:
+            get_generator_model("azureAI", config, "claude-opus-4-6", "high")
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["thinking"] == {"type": "adaptive"}
+        assert "temperature" not in kwargs
+
     def test_max_mapped_to_high_for_gemini(self):
         """Gemini's highest thinking_level is 'high'."""
         config = {"isReasoning": True}
@@ -223,6 +265,28 @@ class TestReasoningEffortKwargs:
         config = {"isReasoning": True}
         result = _reasoning_effort_kwargs("none", config, provider="gemini")
         assert result == {"reasoning_effort": "low"}
+
+    @pytest.mark.parametrize("provider", ["gemini", "vertexAI"])
+    @pytest.mark.parametrize(
+        "model_name", ["gemini-2.5-flash", "models/gemini-2.0-flash", "gemma-4-31b-it"]
+    )
+    def test_gemini_before_3_gets_no_thinking_level(
+        self, provider: str, model_name: str
+    ) -> None:
+        config = {"isReasoning": True}
+        assert (
+            _reasoning_effort_kwargs(
+                "high", config, provider=provider, model_name=model_name
+            )
+            == {}
+        )
+
+    def test_gemini_3_keeps_thinking_level(self) -> None:
+        config = {"isReasoning": True}
+        result = _reasoning_effort_kwargs(
+            "high", config, provider="gemini", model_name="gemini-3.1-pro-preview"
+        )
+        assert result == {"reasoning_effort": "high"}
 
     def test_max_mapped_to_high_for_vertex_ai(self):
         config = {"isReasoning": True}
@@ -268,6 +332,31 @@ class TestReasoningEffortKwargs:
         )
         assert result == {"reasoning_effort": "xhigh"}
 
+    @pytest.mark.parametrize("base_url", [
+        "https://us.api.openai.com/v1",
+        "https://eu.api.openai.com/v1",
+        "https://US.API.OPENAI.COM/v1/",
+    ])
+    @pytest.mark.parametrize("provider", ["openAI", "openAICompatible"])
+    def test_openai_regional_host_uses_responses_api(self, provider, base_url) -> None:
+        """Data-residency projects are served from regional subdomains of
+        api.openai.com, which reject reasoning_effort with tools on Chat
+        Completions exactly like the main host."""
+        for model in ("gpt-5.6-luna", "o4-mini"):
+            result = _reasoning_effort_kwargs(
+                "high", {"isReasoning": True}, provider=provider,
+                base_url=base_url, model_name=model,
+            )
+            assert result == {"reasoning": {"effort": "high"}, "use_responses_api": True}, model
+
+    def test_openai_regional_host_keeps_responses_api_with_reasoning_off(self) -> None:
+        result = _reasoning_effort_kwargs(
+            None, {"isReasoning": False}, provider="openAI",
+            base_url="https://us.api.openai.com/v1", model_name="gpt-6-luna",
+            api_mode=LLMApiMode.RESPONSES.value,
+        )
+        assert result == {"use_responses_api": True}
+
     def test_host_match_is_exact_not_substring(self):
         """A lookalike host must not be mistaken for OpenAI's official API."""
         config = {"isReasoning": True}
@@ -275,11 +364,67 @@ class TestReasoningEffortKwargs:
             "https://api.openai.com.evil.example/v1",
             "https://not-api.openai.com/v1",
             "https://api.openai.company/v1",
+            "https://us.api.openai.com.evil.example/v1",
+            "https://evilapi.openai.com/v1",
         ):
             result = _reasoning_effort_kwargs(
                 "high", config, provider="openAICompatible", base_url=spoof,
             )
             assert result == {"reasoning_effort": "high"}, spoof
+
+    def test_router_proxying_gpt6_uses_responses_api(self) -> None:
+        """A router forwarding to OpenAI's gpt-6 hits the same Chat
+        Completions refusal of reasoning plus tools as gpt-5.x."""
+        config = {"isReasoning": True}
+        result = _reasoning_effort_kwargs(
+            "high", config, provider="openRouter",
+            base_url="https://openrouter.ai/api/v1", model_name="openai/gpt-6.1-sol",
+        )
+        assert result == {"reasoning": {"effort": "high"}, "use_responses_api": True}
+
+    def test_learned_responses_mode_applies_with_reasoning_unticked(self) -> None:
+        """A model that refused tools on Chat Completions and worked on the
+        Responses API keeps using it, even with Reasoning unticked. No
+        reasoning setting is added: the model uses its own default."""
+        result = _reasoning_effort_kwargs(
+            None, {"isReasoning": False}, provider="azureOpenAI",
+            model_name="gpt-6.1-sol", api_mode=LLMApiMode.RESPONSES.value,
+        )
+        assert result == {"use_responses_api": True}
+
+    def test_learned_responses_mode_unticked_skips_qwen38(self) -> None:
+        """Qwen 3.8+ behind an OpenAI-compatible host has no /v1/responses."""
+        result = _reasoning_effort_kwargs(
+            None, {"isReasoning": False}, provider="openAICompatible",
+            base_url="https://vllm.internal.corp/v1", model_name="qwen/qwen3.8-27b",
+            api_mode=LLMApiMode.RESPONSES.value,
+        )
+        assert result == {}
+
+    def test_learned_responses_mode_unticked_skips_openai_custom_endpoint(self) -> None:
+        """The native OpenAI provider pointed at another server has no
+        /v1/responses either."""
+        result = _reasoning_effort_kwargs(
+            None, {"isReasoning": False}, provider="openAI",
+            base_url="https://llm-gateway.internal.corp/v1", model_name="gpt-6.1-sol",
+            api_mode=LLMApiMode.RESPONSES.value,
+        )
+        assert result == {}
+
+    def test_unticked_model_without_learned_mode_gets_nothing(self) -> None:
+        result = _reasoning_effort_kwargs(
+            None, {"isReasoning": False}, provider="azureOpenAI", model_name="gpt-6.1-sol",
+        )
+        assert result == {}
+
+    def test_learned_responses_mode_ignored_for_non_openai_provider(self) -> None:
+        """The learned fact is keyed by model, not provider: a non-OpenAI
+        client has no Responses API switch to set."""
+        result = _reasoning_effort_kwargs(
+            None, {"isReasoning": False}, provider="anthropic",
+            model_name="gpt-6.1-sol", api_mode=LLMApiMode.RESPONSES.value,
+        )
+        assert result == {}
 
     def test_base_url_host_match_is_case_insensitive(self):
         config = {"isReasoning": True}
@@ -583,6 +728,13 @@ class TestReasoningEffortKwargs:
             "use_responses_api": True,
         }
 
+    def test_allow_disabled_reasoning_keeps_none_on_chat_completions(self) -> None:
+        config = {"isReasoning": True, "allowDisabledReasoning": True}
+        result = _reasoning_effort_kwargs(
+            "none", config, provider="azureOpenAI", model_name="gpt-5.4-mini",
+        )
+        assert result == {"reasoning_effort": "none"}
+
 
 # ---------------------------------------------------------------------------
 # get_default_embedding_model
@@ -605,6 +757,14 @@ class TestGetDefaultEmbeddingModel:
 # ---------------------------------------------------------------------------
 # get_embedding_model - provider branches
 # ---------------------------------------------------------------------------
+
+def _beneath_limiter(client):  # noqa: ANN202
+    """The client a remote embedding model was built from: every remote client sits under the rate-limit wrapper."""
+    from app.services.llm_gateway.embed_rate import unwrap_embeddings
+
+    return unwrap_embeddings(client)
+
+
 class TestGetEmbeddingModel:
     """Tests for get_embedding_model(provider, config) covering all provider branches."""
 
@@ -626,7 +786,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.AZURE_AI.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_openai.embeddings.AzureOpenAIEmbeddings")
     def test_azure_openai(self, mock_cls):
@@ -634,7 +794,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.AZURE_OPENAI.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_cohere.CohereEmbeddings")
     def test_cohere(self, mock_cls):
@@ -642,15 +802,18 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.COHERE.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
-    @patch("app.utils.aimodels.get_default_embedding_model")
+    @patch("app.utils.aimodels.get_embedding_server_embeddings")
     def test_default(self, mock_fn):
+        # Builds the raw server client directly rather than reusing
+        # get_default_embedding_model(): get_embedding_model decorates the
+        # result once, so going through it here would decorate twice.
         mock_fn.return_value = MagicMock()
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.DEFAULT.value, config)
         mock_fn.assert_called_once()
-        assert result is mock_fn.return_value
+        assert _beneath_limiter(result) is mock_fn.return_value
 
     @patch("langchain_fireworks.FireworksEmbeddings")
     def test_fireworks(self, mock_cls):
@@ -658,7 +821,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.FIREWORKS.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_google_genai.GoogleGenerativeAIEmbeddings")
     def test_gemini(self, mock_cls):
@@ -669,7 +832,7 @@ class TestGetEmbeddingModel:
         # Model name should be prefixed with "models/"
         call_kwargs = mock_cls.call_args
         assert call_kwargs.kwargs["model"] == "models/text-embedding-004"
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_google_genai.GoogleGenerativeAIEmbeddings")
     def test_gemini_already_prefixed(self, mock_cls):
@@ -686,15 +849,17 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.HUGGING_FACE.value, config)
         mock_fn.assert_called_once_with("test-model", trust_remote_code=False)
-        assert result is mock_fn.return_value
+        assert _beneath_limiter(result) is mock_fn.return_value
 
-    @patch("langchain_community.embeddings.jina.JinaEmbeddings")
-    def test_jina_ai(self, mock_cls):
+    @patch("app.utils.custom_embeddings._build_jina_embeddings")
+    def test_jina_ai(self, mock_build):
+        # The class built is the one that admits and counts its requests; the model name and key reach its constructor.
+        mock_cls = mock_build.return_value
         mock_cls.return_value = MagicMock()
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.JINA_AI.value, config)
-        mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        mock_cls.assert_called_once_with(model_name="test-model", jina_api_key="test-key")
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_mistralai.MistralAIEmbeddings")
     def test_mistral(self, mock_cls):
@@ -702,7 +867,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.MISTRAL.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_ollama.OllamaEmbeddings")
     def test_ollama(self, mock_cls):
@@ -710,7 +875,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.OLLAMA.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_openai.embeddings.OpenAIEmbeddings")
     def test_openai(self, mock_cls):
@@ -718,7 +883,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.OPENAI.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_openai.embeddings.OpenAIEmbeddings")
     def test_openai_bounds_attempt_and_disables_sdk_retries(self, mock_cls):
@@ -736,14 +901,17 @@ class TestGetEmbeddingModel:
         assert kwargs["timeout"] == REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS
 
     @patch("app.utils.aimodels._create_bedrock_client")
-    @patch("langchain_aws.BedrockEmbeddings")
-    def test_bedrock(self, mock_cls, mock_create_client):
-        mock_cls.return_value = MagicMock()
-        mock_create_client.return_value = MagicMock()
+    def test_bedrock(self, mock_create_client):
+        from langchain_aws import BedrockEmbeddings
+
+        client = MagicMock()
+        mock_create_client.return_value = client
         config = self._base_config()
-        result = get_embedding_model(EmbeddingProvider.AWS_BEDROCK.value, config)
-        mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        result = get_embedding_model(EmbeddingProvider.AWS_BEDROCK.value, config, "amazon.titan-embed-text-v2:0")
+        inner = _beneath_limiter(result)
+        assert isinstance(inner, BedrockEmbeddings)
+        assert inner.client is client
+        assert inner.model_id == "amazon.titan-embed-text-v2:0"
 
     @patch("app.utils.aimodels.get_embedding_server_embeddings")
     def test_sentence_transformers(self, mock_fn):
@@ -751,7 +919,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.SENTENCE_TRANSFOMERS.value, config)
         mock_fn.assert_called_once_with("test-model", trust_remote_code=False)
-        assert result is mock_fn.return_value
+        assert _beneath_limiter(result) is mock_fn.return_value
 
     @patch("langchain_openai.embeddings.OpenAIEmbeddings")
     def test_openai_compatible(self, mock_cls):
@@ -759,7 +927,7 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.OPENAI_COMPATIBLE.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("langchain_openai.embeddings.OpenAIEmbeddings")
     def test_openai_compatible_router_proxying_gemini_disables_ctx_length_check(self, mock_cls):
@@ -782,8 +950,8 @@ class TestGetEmbeddingModel:
         self, mock_cls
     ):
         """The model name does not rescue a router host. tiktoken-encoded
-        `input` is accepted only by api.openai.com (see
-        `_TOKEN_ARRAY_EMBEDDING_HOSTS`); Requesty rejects it with a 400 no
+        `input` is accepted only by OpenAI's own API (see
+        `is_openai_api_url`); Requesty rejects it with a 400 no
         matter which upstream model it forwards to."""
         mock_cls.return_value = MagicMock()
         config = self._base_config("openai/text-embedding-3-large")
@@ -802,13 +970,22 @@ class TestGetEmbeddingModel:
         call_kwargs = mock_cls.call_args.kwargs
         assert call_kwargs["check_embedding_ctx_length"] is True
 
+    @patch("langchain_openai.embeddings.OpenAIEmbeddings")
+    def test_openai_regional_endpoint_keeps_ctx_length_check(self, mock_cls) -> None:
+        """A regional OpenAI host is OpenAI's own API and accepts token arrays."""
+        mock_cls.return_value = MagicMock()
+        config = self._base_config("text-embedding-3-large")
+        config["configuration"]["endpoint"] = "https://eu.api.openai.com/v1"
+        get_embedding_model(EmbeddingProvider.OPENAI_COMPATIBLE.value, config)
+        assert mock_cls.call_args.kwargs["check_embedding_ctx_length"] is True
+
     @patch("app.utils.custom_embeddings.TogetherEmbeddings")
     def test_together(self, mock_cls):
         mock_cls.return_value = MagicMock()
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.TOGETHER.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     @patch("app.utils.custom_embeddings.VoyageEmbeddings")
     def test_voyage(self, mock_cls):
@@ -816,11 +993,11 @@ class TestGetEmbeddingModel:
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.VOYAGE.value, config)
         mock_cls.assert_called_once()
-        assert result is mock_cls.return_value
+        assert _beneath_limiter(result) is mock_cls.return_value
 
     def test_unknown_provider_raises(self):
         config = self._base_config()
-        with pytest.raises(ValueError, match="Unsupported embedding config type"):
+        with pytest.raises(ModelSettingsError, match="support this embedding provider"):
             get_embedding_model("nonexistent_provider", config)
 
     def test_model_name_override(self):
@@ -1213,6 +1390,7 @@ class TestGetGeneratorModel:
         Completions."""
         mock_cls.return_value = MagicMock()
         config = self._base_config("gpt-5")
+        config["configuration"].pop("endpoint", None)
         config["isReasoning"] = True
         get_generator_model(LLMProvider.OPENAI.value, config, reasoning_effort="high")
         call_kwargs = mock_cls.call_args.kwargs
@@ -1238,6 +1416,7 @@ class TestGetGeneratorModel:
         deferring to the provider's own default."""
         mock_cls.return_value = MagicMock()
         config = self._base_config("gpt-5")
+        config["configuration"].pop("endpoint", None)
         config["isReasoning"] = True
         get_generator_model(LLMProvider.OPENAI.value, config, reasoning_effort=None)
         call_kwargs = mock_cls.call_args.kwargs
@@ -1380,7 +1559,7 @@ class TestGetGeneratorModel:
     @patch("langchain_anthropic.ChatAnthropic")
     def test_anthropic_reasoning_effort_passed_when_reasoning_capable(self, mock_cls):
         mock_cls.return_value = MagicMock()
-        config = self._base_config("claude-4.5-sonnet")
+        config = self._base_config("claude-opus-4-5")
         config["isReasoning"] = True
         get_generator_model(LLMProvider.ANTHROPIC.value, config, reasoning_effort="medium")
         call_kwargs = mock_cls.call_args.kwargs
@@ -1444,6 +1623,21 @@ class TestIsOpenaiGpt5Model:
 
     def test_unrelated_model_returns_false(self):
         assert _is_openai_gpt5_model("gpt-4o") is False
+
+    @pytest.mark.parametrize("name", [
+        "gpt-6", "gpt-6-luna", "gpt-6.1-sol", "GPT-6.1-Sol", "openai/gpt-6.1-sol", "gpt-7",
+    ])
+    def test_matches_later_generations(self, name) -> None:
+        """gpt-6, gpt-6.1 and later carry the same restriction as gpt-5.x:
+        they refuse any temperature but 1 while reasoning is on."""
+        assert _is_openai_gpt5_model(name) is True
+
+    def test_excludes_later_generation_chat_variant(self) -> None:
+        assert _is_openai_gpt5_model("gpt-6-chat-latest") is False
+
+    @pytest.mark.parametrize("name", ["gpt-50", "gpt-4.1", "my-gpt-6-compatible", "gpt6-luna"])
+    def test_does_not_match_lookalikes(self, name) -> None:
+        assert _is_openai_gpt5_model(name) is False
 
 
 class TestIsQwen38OrLater:
@@ -1683,6 +1877,54 @@ class TestDefaultTemperatureProviderGating:
         call_kwargs = mock_cls.call_args.kwargs
         assert call_kwargs["temperature"] == 0.6
 
+    @pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.1-sol"])
+    @patch("langchain_openai.AzureChatOpenAI")
+    def test_azure_openai_gpt6_name_forces_temperature_without_flag(self, mock_cls, model) -> None:
+        """Azure answers 400 ("'temperature' does not support 0.2 with this
+        model") for gpt-6 models, so an entry added without the reasoning
+        flag must still send temperature=1, as gpt-5.x entries already do."""
+        mock_cls.return_value = MagicMock()
+        config = self._base_config(model)
+        config["configuration"]["deploymentName"] = model
+        get_generator_model(LLMProvider.AZURE_OPENAI.value, config)
+        assert mock_cls.call_args.kwargs["temperature"] == 1
+
+    @pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.1-sol"])
+    @pytest.mark.parametrize("is_reasoning", [False, True])
+    def test_azure_openai_gpt6_request_body(self, model, is_reasoning) -> None:
+        """The body that reaches Azure, not just the constructor kwargs.
+
+        Azure accepts temperature=1 for these models on both shapes: Chat
+        Completions with the model's own default reasoning (Reasoning
+        unticked) and the Responses API with reasoning effort "high"
+        (Reasoning ticked). gpt-6.1-sol cannot turn reasoning off, so its
+        unticked request is already a reasoning request."""
+        from langchain_core.messages import HumanMessage
+
+        config = self._base_config(model)
+        config["configuration"]["deploymentName"] = model
+        config["configuration"]["endpoint"] = "https://example.openai.azure.com"
+        config["isReasoning"] = is_reasoning
+        llm = get_generator_model(LLMProvider.AZURE_OPENAI.value, config)
+        payload = llm._get_request_payload([HumanMessage(content="hi")])
+
+        assert payload["temperature"] == 1
+        if is_reasoning:
+            assert "input" in payload  # Responses API
+            assert payload["reasoning"] == {"effort": "high"}
+        else:
+            assert "messages" in payload  # Chat Completions
+            assert "reasoning" not in payload
+            assert "reasoning_effort" not in payload
+
+    @patch("langchain_openai.AzureChatOpenAI")
+    def test_azure_openai_older_model_keeps_configured_temperature(self, mock_cls) -> None:
+        mock_cls.return_value = MagicMock()
+        config = self._base_config("gpt-4.1")
+        config["configuration"]["deploymentName"] = "gpt-4.1"
+        get_generator_model(LLMProvider.AZURE_OPENAI.value, config)
+        assert mock_cls.call_args.kwargs["temperature"] == 0.6
+
     @patch("langchain_openai.ChatOpenAI")
     def test_openai_compatible_gpt5_name_still_forces_temperature_regardless_of_flag(self, mock_cls):
         """The gpt-5.x name heuristic is independent of the provider gate —
@@ -1785,6 +2027,34 @@ class TestGetGeneratorModelApiModeWiring:
         assert call_kwargs["use_responses_api"] is True
 
 
+    @patch("app.utils.aimodels.get_llm_api_mode_store")
+    def test_azure_unticked_model_with_learned_responses_mode_request_body(self, mock_get_store) -> None:
+        """Once a gpt-6 model has been seen to need the Responses API for
+        tools, later requests go there from the start, with Reasoning
+        unticked and no reasoning setting in the body."""
+        from langchain_core.messages import HumanMessage
+
+        mock_store = MagicMock()
+        mock_store.get.return_value = LLMApiMode.RESPONSES.value
+        mock_get_store.return_value = mock_store
+        config = {
+            "configuration": {
+                "model": "gpt-6.1-sol", "apiKey": "test-key", "deploymentName": "gpt-6.1-sol",
+                "endpoint": "https://example.openai.azure.com",
+            },
+            "isDefault": True,
+            "isReasoning": False,
+            "modelKey": "abc-123",
+        }
+
+        llm = get_generator_model(LLMProvider.AZURE_OPENAI.value, config)
+        payload = llm._get_request_payload([HumanMessage(content="hi")])
+
+        assert "input" in payload  # Responses API
+        assert "reasoning" not in payload
+        assert payload["temperature"] == 1
+
+
 class TestModelDefaultReasoningEffort:
     """The admin's per-model default sits between an explicit request effort
     and the platform default. The settings API saves it under
@@ -1847,6 +2117,54 @@ class TestModelDefaultReasoningEffort:
         )
         assert fields == {"reasoning_effort": "low"}
 
+    @pytest.mark.parametrize(
+        ("provider", "model_name", "expected"),
+        [
+            ("anthropic", "anthropic.claude-3-7-sonnet-20250219-v1:0", {}),
+            ("anthropic", "anthropic.claude-opus-4-8", {}),
+            ("anthropic", "anthropic.claude-sonnet-5", {"thinking": {"type": "disabled"}}),
+            ("anthropic", "anthropic.claude-sonnet-5-5", {"thinking": {"type": "between_tools"}}),
+            (
+                "anthropic",
+                "anthropic.claude-opus-5-5",
+                {"thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}},
+            ),
+            ("openai", "global.openai.gpt-5.4", {"reasoning": {"effort": "none"}}),
+            ("openai", "openai.gpt-oss-120b-1:0", {"reasoning_effort": "low"}),
+        ],
+    )
+    def test_bedrock_none_with_reasoning_allowed_off(
+        self, provider: str, model_name: str, expected: dict
+    ) -> None:
+        from app.utils.aimodels import _bedrock_additional_model_request_fields
+
+        config = {"isReasoning": True, "allowDisabledReasoning": True}
+        fields = _bedrock_additional_model_request_fields(
+            "none", config, provider_in_bedrock=provider, model_name=model_name,
+        )
+        assert fields == expected
+
+    @pytest.mark.parametrize(
+        ("model_name", "expected"),
+        [
+            # Claude 4.8 and older only think when asked.
+            ("claude-sonnet-4-5", {}),
+            ("claude-opus-4-8", {}),
+            # Claude 5 thinks when the field is left out, so it is turned off explicitly.
+            ("claude-opus-5", {"thinking": {"type": "disabled"}}),
+            ("claude-haiku-5-5", {"thinking": {"type": "disabled"}}),
+            ("claude-sonnet-5-5", {"thinking": {"type": "between_tools"}}),
+            # These always think; the lowest effort is the closest to none.
+            ("claude-opus-5-5", {"reasoning_effort": "low"}),
+            ("claude-fable-5-1", {"reasoning_effort": "low"}),
+        ],
+    )
+    def test_anthropic_none_with_reasoning_allowed_off(self, model_name: str, expected: dict) -> None:
+        config = {"isReasoning": True, "allowDisabledReasoning": True}
+        assert _reasoning_effort_kwargs(
+            "none", config, provider="anthropic", model_name=model_name,
+        ) == expected
+
     def test_bedrock_request_effort_overrides_model_default(self) -> None:
         from app.utils.aimodels import _bedrock_additional_model_request_fields
 
@@ -1855,3 +2173,14 @@ class TestModelDefaultReasoningEffort:
             "medium", config, provider_in_bedrock="openai", model_name="openai.gpt-oss-120b-1:0",
         )
         assert fields == {"reasoning_effort": "medium"}
+
+
+def test_a_local_lm_studio_model_with_thinking_off_asks_for_no_effort() -> None:
+    # LM Studio has no "none" effort: mapping it to "low" would ask the model to think.
+    local = {"provider": "lmStudio", "locality": "local", "isReasoning": True,
+             "configuration": {"model": "qwen3-4b", "endpoint": "http://10.0.0.5:1234/v1"}}
+    assert _reasoning_effort_kwargs(None, local, provider="lmStudio", base_url="http://10.0.0.5:1234/v1",
+                                    model_name="qwen3-4b") == {}
+    asked = _reasoning_effort_kwargs("medium", local, provider="lmStudio", base_url="http://10.0.0.5:1234/v1",
+                                     model_name="qwen3-4b")
+    assert asked.get("reasoning_effort") == "medium"

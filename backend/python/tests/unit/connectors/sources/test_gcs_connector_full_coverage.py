@@ -322,7 +322,9 @@ class TestRunSync95:
         connector.data_source.list_buckets = AsyncMock(
             return_value=_make_response(False, error="denied")
         )
-        await connector.run_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(ConnectionError):
+            await connector.run_sync()
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.google_cloud_storage.connector.load_connector_filters", new_callable=AsyncMock)
@@ -346,7 +348,9 @@ class TestRunSync95:
         connector.bucket_name = "err-bucket"
         connector._create_record_groups_for_buckets = AsyncMock()
         connector._sync_bucket = AsyncMock(side_effect=Exception("sync err"))
-        await connector.run_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(RuntimeError, match=r"err-bucket \(Exception\)"):
+            await connector.run_sync()
 
 
 class TestCreateRecordGroupsForBuckets95:
@@ -885,23 +889,21 @@ class TestCreateGcsPermissions95:
     async def test_team_scope(self, connector):
         connector.scope = ConnectorScope.TEAM.value
         perms = await connector._create_gcs_permissions("bucket", "key")
-        assert len(perms) == 1
-        assert perms[0].entity_type.value == "ORG"
+        assert perms == []
 
     @pytest.mark.asyncio
     async def test_personal_scope_with_creator(self, connector):
         connector.scope = ConnectorScope.PERSONAL.value
         connector.created_by = "user-1"
         perms = await connector._create_gcs_permissions("bucket", "key")
-        assert len(perms) == 1
-        assert perms[0].email == "user@test.com"
+        assert perms == []
 
     @pytest.mark.asyncio
     async def test_personal_scope_no_creator(self, connector):
         connector.scope = ConnectorScope.PERSONAL.value
         connector.created_by = None
         perms = await connector._create_gcs_permissions("bucket", "key")
-        assert len(perms) == 1
+        assert perms == []
 
     @pytest.mark.asyncio
     async def test_personal_scope_user_lookup_fails(self, connector):
@@ -918,7 +920,7 @@ class TestCreateGcsPermissions95:
         provider.transaction = _tx
         connector.data_store_provider = provider
         perms = await connector._create_gcs_permissions("bucket", "key")
-        assert len(perms) == 1
+        assert perms == []
 
     @pytest.mark.asyncio
     async def test_personal_scope_user_no_email(self, connector):
@@ -926,7 +928,7 @@ class TestCreateGcsPermissions95:
         connector.created_by = "user-1"
         connector.data_store_provider = _make_mock_data_store_provider(user={"email": None})
         perms = await connector._create_gcs_permissions("bucket", "key")
-        assert len(perms) == 1
+        assert perms == []
 
 
 class TestTestConnectionAndAccess95:
@@ -1137,8 +1139,8 @@ class TestGetFilterOptions95:
     async def test_list_fails(self, connector):
         connector.data_source = MagicMock()
         connector.data_source.list_buckets = AsyncMock(return_value=_make_response(False, error="err"))
-        result = await connector.get_filter_options("buckets")
-        assert result.success is False
+        with pytest.raises(RuntimeError, match="Failed to list buckets: err"):
+            await connector.get_filter_options("buckets")
 
     @pytest.mark.asyncio
     async def test_no_buckets_key(self, connector):
@@ -1171,8 +1173,8 @@ class TestGetFilterOptions95:
     async def test_exception(self, connector):
         connector.data_source = MagicMock()
         connector.data_source.list_buckets = AsyncMock(side_effect=Exception("err"))
-        result = await connector.get_filter_options("buckets")
-        assert result.success is False
+        with pytest.raises(Exception, match="err"):
+            await connector.get_filter_options("buckets")
 
 
 class TestReindexRecords95:
@@ -1452,7 +1454,9 @@ class TestRunIncrementalSync95:
         connector.data_source = MagicMock()
         connector.bucket_name = "bucket"
         connector._sync_bucket = AsyncMock(side_effect=Exception("sync err"))
-        await connector.run_incremental_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(RuntimeError, match=r"bucket \(Exception\)"):
+            await connector.run_incremental_sync()
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.google_cloud_storage.connector.load_connector_filters", new_callable=AsyncMock)
@@ -1591,7 +1595,8 @@ class TestFolderFilter:
         assert [c.args[0]["Key"] for c in connector._process_gcs_object.await_args_list] == ["b.pdf"]
         saved = connector.record_sync_point.saved
         assert not any("last_sync_time" in v for v in saved.values())
-        assert {"page_token": "t1"} in saved.values()
+        assert saved["FILE/bucket/b1"]["page_token"] == "t1"
+        assert isinstance(saved["FILE/bucket/b1"]["listing_started_at"], int)
 
     @pytest.mark.asyncio
     async def test_a_failed_object_clears_the_resume_token(self, connector):
@@ -1601,7 +1606,8 @@ class TestFolderFilter:
         await connector._sync_bucket("b1")
 
         saved = connector.record_sync_point.saved
-        assert saved["FILE/bucket/b1"] == {"page_token": None}
+        assert saved["FILE/bucket/b1"]["page_token"] is None
+        assert "last_sync_time" not in saved["FILE/bucket/b1"]
 
     @pytest.mark.asyncio
     async def test_exclude_skips_the_folder(self, connector):
@@ -1620,6 +1626,9 @@ class _AllRecorded:
 
     def __contains__(self, _: object) -> bool:
         return True
+
+    def get(self, key: str, default: object = None) -> str:
+        return f"record-of-{key}"
 
 _JAN = [datetime(2026, 1, day, tzinfo=timezone.utc) for day in (1, 2, 3)]
 
@@ -1734,7 +1743,9 @@ class TestFailedObjectCheckpoint:
         with pytest.raises(RuntimeError, match="db"):
             await self._sync(connector)
 
-        assert connector.record_sync_point.saved["FILE/bucket/b1"] == {"page_token": None}
+        saved = connector.record_sync_point.saved["FILE/bucket/b1"]
+        assert saved["page_token"] is None
+        assert "last_sync_time" not in saved
 
     @pytest.mark.asyncio
     async def test_a_failed_token_clear_does_not_hide_the_save_error(self, connector):

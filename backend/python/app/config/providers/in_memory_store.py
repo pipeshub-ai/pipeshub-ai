@@ -20,30 +20,15 @@ class KeyData(Generic[T]):
         expiry: Optional expiration timestamp
     """
 
+    # No logging here: every store operation checks every key for expiry, so a
+    # line per key made one read cost as many log records as the store has keys.
     def __init__(self, value: T, ttl: Optional[int] = None) -> None:
-        logger.debug("🔧 Creating KeyData instance")
-        logger.debug("📋 TTL: %s seconds", ttl if ttl else "None")
-
         self.value = value
         self.expiry = time.time() + ttl if ttl else None
-        if self.expiry:
-            logger.debug(
-                "📋 Expiry set to: %s",
-                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.expiry)),
-            )
 
     def is_expired(self) -> bool:
         """Check if the value has expired."""
-        if not self.expiry:
-            logger.debug("📋 No expiry set, returning False")
-            return False
-        is_expired = time.time() > self.expiry
-        logger.debug(
-            "🔍 Checking expiry: %s (expired: %s)",
-            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.expiry)),
-            is_expired,
-        )
-        return is_expired
+        return self.expiry is not None and time.time() > self.expiry
 
 
 class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
@@ -64,6 +49,8 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
         """Initialize an empty in-memory store."""
         logger.debug("🔧 Initializing InMemoryKeyValueStore")
         self.store: Dict[str, KeyData[T]] = {}
+        # Keys written with a TTL, the only ones that can expire: sweeping every key made each operation cost as many checks as the store has keys.
+        self._expiring: set[str] = set()
         self.watchers: Dict[str, List[tuple[Callable[[Optional[T]], None], Any]]] = {}
         self.lock = Lock()
 
@@ -86,17 +73,17 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
 
     def _cleanup_expired_keys(self) -> None:
         """Clean up expired keys synchronously."""
-        expired_keys = [
-            key for key, data in self.store.items() if data.is_expired()
-        ]
-        if expired_keys:
-            logger.debug("📋 Found expired keys: %s", expired_keys)
-            for key in expired_keys:
-                logger.debug("🔄 Removing expired key: %s", key)
+        expired_keys = []
+        for key in list(self._expiring):
+            data = self.store.get(key)
+            if data is None or data.expiry is None:
+                self._expiring.discard(key)  # deleted, or written again without a TTL
+            elif data.is_expired():
                 del self.store[key]
-            logger.debug(
-                "✅ Cleanup complete, removed %d keys", len(expired_keys)
-            )
+                self._expiring.discard(key)
+                expired_keys.append(key)
+        if expired_keys:
+            logger.debug("Removed %d expired keys", len(expired_keys))
 
     def _notify_watchers(self, key: str, value: Optional[T]) -> None:
         """Notify all watchers of a key about value changes."""
@@ -137,6 +124,8 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
 
             logger.debug("🔄 Storing new key-value pair")
             self.store[key] = KeyData(value, ttl)
+            if ttl:
+                self._expiring.add(key)
             logger.debug("🔄 Notifying watchers")
             self._notify_watchers(key, value)
             logger.debug("✅ Key created successfully")
@@ -160,11 +149,12 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
         with self.lock:
             self._cleanup_expired_keys()
             if key not in self.store or self.store[key].is_expired():
-                logger.error("❌ Key does not exist: %s", key)
                 raise KeyError(f'Key "{key}" does not exist.')
 
             logger.debug("🔄 Updating value")
             self.store[key] = KeyData(value, ttl)
+            if ttl:
+                self._expiring.add(key)
             logger.debug("🔄 Notifying watchers")
             self._notify_watchers(key, value)
             logger.debug("✅ Value updated successfully")
@@ -192,6 +182,16 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
             else:
                 logger.debug("⚠️ Key not found")
             return None
+
+    async def compare_and_set(self, key: str, expected: Optional[T], new: T) -> bool:
+        with self.lock:
+            self._cleanup_expired_keys()
+            current = self.store[key].value if key in self.store else None
+            if current != expected:
+                return False
+            self.store[key] = KeyData(new)
+            self._notify_watchers(key, new)
+            return True
 
     async def delete_key(self, key: str) -> bool:
         """
@@ -232,7 +232,7 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
             valid_keys = [
                 key for key, data in self.store.items() if not data.is_expired()
             ]
-            logger.debug("📋 Found %d valid keys: %s", len(valid_keys), valid_keys)
+            logger.debug("📋 Found %d valid keys", len(valid_keys))
             return valid_keys
 
     async def watch_key(

@@ -1,10 +1,7 @@
 """`artifact_context_reminder`: PRE_TURN hook that surfaces artifacts already
 registered for this conversation (from an earlier turn) as a
-`goal.constraints` reminder — the SAME injection point
-`memory.py::conversation_enrichment` uses for its own "reuse previous
-results" nudge, kept as a separate hook rather than folded into that one
-since it fires unconditionally (any earlier artifact is worth surfacing),
-not only for short "yes"/"do it" follow-ups.
+`goal.constraints` reminder. It fires unconditionally: any earlier
+artifact is worth surfacing.
 
 Queries `ArtifactRegistryService` directly (the source of truth) rather
 than trying to reconstruct artifact IDs from the bounded, text-only
@@ -38,6 +35,7 @@ if TYPE_CHECKING:
     from app.services.artifact_registry import ArtifactMetadata
 
 from app.models.entities import ArtifactVisibility
+from app.utils.citations import rewrite_request_refs
 
 logger = logging.getLogger(__name__)
 
@@ -70,9 +68,7 @@ def artifact_context_reminder(context: "AgentContext") -> "Middleware[TurnContex
             return
 
         try:
-            from app.services.artifact_registry import Actor
-
-            actor = Actor(org_id=context.org_id, user_id=context.user_id)
+            actor = context.artifact_actor
             # VISIBLE only: STAGING artifacts here are almost entirely
             # captured `run_code` source (`code_<sandbox_id>.py` —
             # `sandbox_bridge.py::_capture_code_artifact`), one new one per
@@ -87,9 +83,11 @@ def artifact_context_reminder(context: "AgentContext") -> "Middleware[TurnContex
             # standalone `code_*.py` list entry it can't show the user
             # anyway. `list_artifacts()` (the tool) is unaffected — it
             # still returns everything, unfiltered.
+            # In a run others read, only the files every member may open and those the request picked
+            # (`told_files`): a file the reminder names is a parent of the answer.
             artifacts = await registry.list_for_conversation(
                 actor=actor, conversation_id=context.conversation_id, limit=_MAX_ARTIFACTS_IN_REMINDER,
-                visibility_filter=ArtifactVisibility.VISIBLE,
+                visibility_filter=ArtifactVisibility.VISIBLE, told=context.told_files,
             )
         except Exception:
             logger.warning(
@@ -128,10 +126,14 @@ def _extract_conversation_metadata(
             info: dict[str, Any] = {}
             args = entry.get("args")
             if isinstance(args, dict) and args:
-                info["args"] = args
+                # Citation refs of the request that saved them would resolve
+                # to whatever this request numbers the same.
+                info["args"] = json.loads(
+                    rewrite_request_refs(json.dumps(args, default=str, ensure_ascii=False), None)[0]
+                )
             summary = entry.get("result_summary") or entry.get("result") or ""
             if isinstance(summary, str) and summary:
-                info["summary"] = summary
+                info["summary"] = rewrite_request_refs(summary, None)[0]
             if info:
                 meta[aid] = info
     return meta

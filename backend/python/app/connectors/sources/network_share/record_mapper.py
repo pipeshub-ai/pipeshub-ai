@@ -8,18 +8,21 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
+from app.config import file_types
 from app.config.constants.arangodb import (
     Connectors,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
+    get_mime_type_for_extension,
 )
+from app.connectors.core.base.data_processor.system_files import is_office_lock_file
 from app.connectors.sources.network_share.pathing import (
     file_extension,
     identity_rel_path,
     is_ads_name,
     is_dot_entry,
-    is_lock_file,
+    is_excluded_name,
     join_rel_path,
     parent_of,
 )
@@ -30,6 +33,21 @@ if TYPE_CHECKING:
     from collections.abc import Collection
 
     from app.connectors.sources.network_share.entry import DirectoryEntry
+
+
+FILE_ATTRIBUTE_HIDDEN = 0x00000002
+FILE_ATTRIBUTE_SYSTEM = 0x00000004
+FILE_ATTRIBUTE_OFFLINE = 0x00001000
+FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000
+FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000
+_HIDDEN_SYSTEM = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
+# Moved to slower storage: reading one makes the server fetch it back first.
+_NOT_ON_DISK = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+
+
+def is_on_disk(entry: DirectoryEntry) -> bool:
+    """False for a file moved to slower storage, which reading would make the server recall."""
+    return not (entry.attributes & _NOT_ON_DISK)
 
 
 def usable_file_id(file_id: int | None) -> bool:
@@ -68,13 +86,21 @@ def external_record_id(share: str, nfc_path: str) -> str:
 def mime_for(rel_path: str, *, is_directory: bool) -> str:
     if is_directory:
         return MimeTypes.FOLDER.value
+    base = rel_path.rsplit("/", 1)[-1]
+    extension = base.rpartition(".")[2] if "." in base else None
+    # A type the registry maps is stored under its mime, which the host's table may not know
+    # (.cfg, .docx on Windows) or may spell as another type's (text/plain for .log, and the
+    # Windows registry's application/x-zip-compressed for .zip).
+    own = file_types.canonical_mime_for_new_extension(extension) or get_mime_type_for_extension(extension)
+    if own is not None:
+        return own
     guessed, _ = mimetypes.guess_type(rel_path)
-    if not guessed:
-        return MimeTypes.BIN.value
-    try:
-        return MimeTypes(guessed).value
-    except ValueError:
-        return MimeTypes.BIN.value
+    if guessed:
+        try:
+            return MimeTypes(guessed).value
+        except ValueError:
+            pass
+    return MimeTypes.BIN.value
 
 
 @dataclass(frozen=True)
@@ -102,12 +128,17 @@ class RecordMapper:
     def skip_reason(self, entry: DirectoryEntry) -> str | None:
         if is_dot_entry(entry.name):
             return "dot-entry"
-        if is_lock_file(entry.name):
+        if is_office_lock_file(entry.name):
             return "office-lock"
         if is_ads_name(entry.name):
             return "alternate-data-stream"
         if entry.is_symlink:
             return "symlink"
+        if is_excluded_name(entry.name):
+            return "excluded-name"
+        # Hidden alone is a user's choice; hidden and system together is the OS's own.
+        if entry.attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM:
+            return "hidden-system"
         return None
 
     def classify(
@@ -186,9 +217,16 @@ class RecordMapper:
             None if parent_path is None else external_record_id(share, parent_path)
         )
         is_file = not entry.is_directory
-        indexing_status = ProgressStatus.QUEUED.value
-        if indexing_manual and is_file:
+        if not is_file:
+            # Folders are internal records and never reach indexing, which is what
+            # would mark them done; there is nothing in them to index.
+            indexing_status = ProgressStatus.COMPLETED.value
+        # A file moved to slower storage is listed but not read unasked: reading
+        # every one would make the server fetch them all back.
+        elif indexing_manual or not is_on_disk(entry):
             indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+        else:
+            indexing_status = ProgressStatus.QUEUED.value
 
         return FileRecord(
             id=existing.id if existing else str(uuid.uuid4()),

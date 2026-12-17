@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -18,11 +18,13 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import EntityType
 from app.modules.indexing import entity_index_rebuild as mod
+from app.modules.indexing.entity_facets import ENTITY_FACETS_MARKER, EntityFacetsState
 from app.modules.indexing.entity_index_rebuild import (
     ENTITY_INDEX_TAXONOMY_SOURCES,
     ENTITY_INDEX_VERSION,
     MAX_ATTEMPTS,
     MAX_TICK_ERRORS,
+    ORG_PASS_VERSION,
     TAXONOMY_PAGE_SIZE,
     EntityIndexRebuilder,
     EntityIndexState,
@@ -33,6 +35,16 @@ from app.modules.transformers.entity_vectorstore import (
     EntityPointRef,
     EntityWriteOutcome,
 )
+from tests.support.entity_vector_db import recreate_lock_redis
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+@pytest.fixture(autouse=True)
+def _recreate_lock() -> Iterator[None]:
+    with recreate_lock_redis():
+        yield
+
 
 APPS = CollectionNames.APPS.value
 ORGS = CollectionNames.ORGS.value
@@ -42,9 +54,12 @@ TOPICS = CollectionNames.TOPICS.value
 CATEGORIES = CollectionNames.CATEGORIES.value
 DEPARTMENTS = CollectionNames.DEPARTMENTS.value
 SUB2 = CollectionNames.SUBCATEGORIES2.value
+USERS = CollectionNames.USERS.value
+PEOPLE = CollectionNames.PEOPLE.value
 
 FP = "openai:text-embedding-3-small:1536"
 MARKER = entity_index_marker(FP)
+ORG_MARKER = entity_index_marker(FP, version=ORG_PASS_VERSION)
 NOW = 1_800_000_000_000
 
 
@@ -58,16 +73,27 @@ class FakeGraph:
         self.lookup_error: Exception | None = None
         self.page_calls: list[tuple[str, str, str | None, int]] = []
         self.updates: list[tuple[str, str, dict[str, Any]]] = []
+        self.lookups: list[tuple[str, list[str]]] = []
+        # Organisations not listed are CRM accounts a connector knows.
+        self.org_reach: dict[str, dict[str, Any]] = {}
+
+    async def get_all_orgs(
+        self, *, active: bool = True, is_external: bool = False, transaction: str | None = None, raise_on_error: bool = False,
+    ) -> list[dict]:
+        return [
+            dict(doc) for doc in self.docs[ORGS].values()
+            if bool(doc.get("isExternal")) == is_external and (not active or doc.get("isActive"))
+        ]
 
     async def get_entity_index_candidate(
         self, collection: str, marker: str, *, sweep_before: int | None = None,
-        transaction: str | None = None,
+        transaction: str | None = None, state_field: str = EntityIndexState.STATE,
     ) -> dict | None:
         for key in sorted(self.docs[collection]):
             doc = self.docs[collection][key]
             if collection == APPS and doc.get("status") == "DELETING":
                 continue
-            if doc.get(EntityIndexState.STATE) != marker:
+            if doc.get(state_field) != marker:
                 return dict(doc)
             if sweep_before is not None:
                 swept = doc.get(EntityIndexState.SWEPT_AT)
@@ -84,6 +110,11 @@ class FakeGraph:
         if after_key:
             rows = [r for r in rows if r["_key"] > after_key]
         return [dict(r) for r in rows[:limit]]
+
+    async def get_document(self, key: str, collection: str, transaction: str | None = None,
+                           *, raise_on_error: bool = False) -> dict | None:
+        doc = self.docs.get(collection, {}).get(key)
+        return dict(doc, _key=key) if doc else None
 
     async def update_node(self, key: str, collection: str, updates: dict[str, Any]) -> bool:
         self.updates.append((key, collection, dict(updates)))
@@ -102,16 +133,27 @@ class FakeGraph:
             for r in refs
         }
 
+    async def get_organization_record_reach(
+        self, org_id: str, keys: list[str], transaction: str | None = None, *, record_cap: int | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        return {k: self.org_reach.get(k, {"records": 0, "inferred": True}) for k in keys}
+
     async def get_nodes_by_field_in(
         self, collection: str, field_name: str, field_values: list[Any],
         return_fields: list[str] | None = None, transaction: str | None = None,
         *, raise_on_error: bool = False,
     ) -> list[dict]:
+        self.lookups.append((collection, list(return_fields or [])))
         if self.lookup_error:
             if raise_on_error:
                 raise self.lookup_error
             return []
-        nodes = self.nodes.get(collection, {})
+        nodes = dict(self.nodes.get(collection, {}))
+        # A connector's records are graph nodes too, as the record sweep reads them.
+        for (source, _), rows in self.sources.items():
+            if source == collection == RECORDS:
+                for row in rows:
+                    nodes.setdefault(row["_key"], row)
         return [dict(nodes[v], id=v) for v in field_values if v in nodes]
 
 
@@ -125,10 +167,30 @@ class FakeStore:
         self.page_calls: list[tuple[str, list[str], str | None, int]] = []
         self.version_reads = 0
         self.recreate_requests: list[bool] = []
+        self.stamp = ""
+        self.stamp_reads = 0
+        self.stale_checks: list[str] = []
+        self.facet_writes: list[tuple[str, str, dict[str, dict[str, str]]]] = []
+        self.facet_error: Exception | None = None
+
+    async def update_entity_facets(
+        self, org_id: str, entity_type: str, facets_by_id: dict[str, dict[str, str]],
+    ) -> int:
+        if self.facet_error:
+            raise self.facet_error
+        self.facet_writes.append((org_id, entity_type, {k: dict(v) for k, v in facets_by_id.items()}))
+        return len({tuple(sorted(v.items())) for v in facets_by_id.values()})
+
+    async def recreate_stale_collection(self, org_id: str) -> None:
+        self.stale_checks.append(org_id)
 
     async def embedding_fingerprint(self, *, recreate: bool = False) -> str:
         self.recreate_requests.append(recreate)
         return self.fingerprint
+
+    async def collection_stamp(self) -> str:
+        self.stamp_reads += 1
+        return self.stamp
 
     async def embedding_config_version(self) -> str | None:
         self.version_reads += 1
@@ -196,6 +258,8 @@ class FakeLock:
 def _rebuilder(
     graph: FakeGraph, store: FakeStore, lock: FakeLock | None = None, *,
     page_size: int = 2, sweep_points_per_tick: int = 100,
+    extra_swept_collections: dict[str, str] | None = None,
+    named_entities_enabled: AsyncMock | None = None,
 ) -> EntityIndexRebuilder:
     return EntityIndexRebuilder(
         logger=logging.getLogger("entity-index-test"),
@@ -205,6 +269,9 @@ def _rebuilder(
         page_size=page_size,
         sweep_points_per_tick=sweep_points_per_tick,
         now_ms=lambda: NOW,
+        extra_swept_collections=extra_swept_collections or {},
+        # Off unless a test turns it on: not whatever HIGH_ACCURACY_MODE or a .env says.
+        named_entities_enabled=named_entities_enabled or AsyncMock(return_value=False),
     )
 
 
@@ -217,7 +284,7 @@ def _org(key: str = "org-1", /, **extra: object) -> dict[str, Any]:
 
 
 def _done_org(key: str = "org-1", /, **extra: object) -> dict[str, Any]:
-    return _org(key, **{EntityIndexState.STATE: MARKER, EntityIndexState.SWEPT_AT: NOW, **extra})
+    return _org(key, **{EntityIndexState.STATE: ORG_MARKER, EntityIndexState.SWEPT_AT: NOW, **extra})
 
 
 def _rec(key: str, *, name: str = "", org: str = "org-1", group: str | None = "g1",
@@ -238,6 +305,7 @@ async def _run_until_idle(rebuilder: EntityIndexRebuilder, limit: int = 50) -> l
     raise AssertionError(f"never went idle: {outcomes}")
 
 
+
 # ---------------------------------------------------------------------------
 # Marker
 # ---------------------------------------------------------------------------
@@ -248,12 +316,51 @@ class TestMarker:
         assert MARKER == f"v{ENTITY_INDEX_VERSION}:{FP}"
         assert fingerprint_of(MARKER) == FP
 
+    def test_people_rerun_the_org_pass_only(self) -> None:
+        """People joined the org pass: orgs already done project them, and no
+        connector is re-scanned for it."""
+        assert ORG_PASS_VERSION >= 4  # 2: the marker orgs carried before the split; 3: people; 4: organisations
+        assert ENTITY_INDEX_VERSION == 2  # its own bump (unindexed and trashed records), not people
+
+    async def test_an_org_done_before_people_reruns_and_projects_them(self) -> None:
+        """An org whose pass completed under the shared v2 marker (before the
+        org pass had its own version), and was swept just now, still re-runs."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{
+            EntityIndexState.STATE: entity_index_marker(FP, version=2), EntityIndexState.SWEPT_AT: NOW,
+        })
+        graph.sources[(USERS, "org-1")] = [{"_key": "u1", "name": "Ann Lee"}]
+        graph.membership[("person", "u1")] = {"connectorIds": ["c1"], "recordGroupIds": []}
+        outcomes = await _run_until_idle(_rebuilder(graph, store))
+
+        assert "taxonomy" in outcomes
+        assert graph.docs[ORGS]["org-1"][EntityIndexState.STATE] == ORG_MARKER
+        assert [(e.entity_type, e.entity_id) for e in store.written()] == [(EntityType.PERSON, "u1")]
+
     def test_marker_changes_with_the_fingerprint(self) -> None:
         assert entity_index_marker("a:b:3") != entity_index_marker("a:b:4")
 
-    @pytest.mark.parametrize("value", [None, "", "garbage", 7])
+    @pytest.mark.parametrize("value", [None, "", "garbage", 7, "v:x", "v@s1:x", "v1@:x", "v1:"])
     def test_unreadable_marker_has_no_fingerprint(self, value: object) -> None:
         assert fingerprint_of(value) is None
+
+    def test_marker_carries_the_page_order_only_when_a_store_sets_one(self) -> None:
+        assert entity_index_marker(FP, "s1", order="") == entity_index_marker(FP, "s1")          # a store paging as before keeps its marker
+        assert entity_index_marker(FP, "s1", order="c") == f"v{ENTITY_INDEX_VERSION}@s1.c:{FP}"
+        assert fingerprint_of(entity_index_marker(FP, "s1", order="c")) == FP
+        assert fingerprint_of(entity_index_marker(FP, order="c")) == FP
+
+    def test_named_entities_add_a_token_only_while_on(self) -> None:
+        """Off, the org marker is byte-identical to the one before named
+        entities joined the pass, so no finished org runs again."""
+        assert entity_index_marker(FP, "s1", version=ORG_PASS_VERSION) == f"v{ORG_PASS_VERSION}@s1:{FP}"
+        assert entity_index_marker(FP, "s1", version=ORG_PASS_VERSION, named=True) == f"v{ORG_PASS_VERSION}n@s1:{FP}"
+        assert fingerprint_of(entity_index_marker(FP, "s1", version=ORG_PASS_VERSION, named=True)) == FP
+
+    def test_marker_carries_the_collection_stamp(self) -> None:
+        assert entity_index_marker(FP, "s3fa9c21b7d0") == f"v{ENTITY_INDEX_VERSION}@s3fa9c21b7d0:{FP}"
+        assert entity_index_marker(FP, "s1") != entity_index_marker(FP, "s2")
+        assert fingerprint_of(entity_index_marker(FP, "s3fa9c21b7d0")) == FP
 
 
 # ---------------------------------------------------------------------------
@@ -305,10 +412,11 @@ class TestConnectorPass:
         outcomes = await _run_until_idle(_rebuilder(graph, store))
 
         assert outcomes.count("connector") == 4
+        # The projection, then its facet backfill over the same pages.
         assert [c[:3] for c in graph.page_calls] == [
             (GROUPS, "app-1", None), (GROUPS, "app-1", "g2"),
             (RECORDS, "app-1", None), (RECORDS, "app-1", "r2"),
-        ]
+        ] * 2
         app = graph.docs[APPS]["app-1"]
         assert app[EntityIndexState.STATE] == MARKER
         assert app[EntityIndexState.PHASE] is None
@@ -339,7 +447,7 @@ class TestConnectorPass:
         await _run_until_idle(_rebuilder(graph, store))
         assert store.written()[0].record_group_ids == []
 
-    async def test_unindexed_deleted_unnamed_and_orgless_rows_are_skipped(self) -> None:
+    async def test_deleted_unnamed_and_orgless_rows_are_skipped(self) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.docs[APPS]["app-1"] = _app()
         graph.sources[(RECORDS, "app-1")] = [
@@ -354,8 +462,84 @@ class TestConnectorPass:
             {"_key": "g1", "name": "Eng", "orgId": None},
         ]
         await _run_until_idle(_rebuilder(graph, store, page_size=10))
-        assert [e.entity_id for e in store.written()] == ["r5"]
+        assert [e.entity_id for e in store.written()] == ["r1", "r5"]
         assert graph.docs[APPS]["app-1"][EntityIndexState.STATE] == MARKER
+
+    @pytest.mark.parametrize(
+        "status", ["QUEUED", "NOT_STARTED", "AUTO_INDEX_OFF", "FAILED", "COMPLETED", "IN_PROGRESS", None],
+    )
+    async def test_records_get_a_point_whatever_their_indexing_status(self, status: str | None) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        row = _rec("r1")
+        if status is None:
+            del row["indexingStatus"]
+        else:
+            row["indexingStatus"] = status
+        graph.sources[(RECORDS, "app-1")] = [row]
+        await _run_until_idle(_rebuilder(graph, store, page_size=10))
+        assert [e.entity_id for e in store.written()] == ["r1"]
+        assert all(call["merge"] is False for call in store.upserts)
+
+    async def test_points_of_trashed_records_are_removed_not_written(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [
+            _rec("r1"), _rec("r2", deleted=True), _rec("r3", deleted=True),
+            {**_rec("r4", deleted=True), "name": ""},
+            _rec("r5", deleted=True, org="org-2"),
+        ]
+        await _run_until_idle(_rebuilder(graph, store, page_size=10))
+        assert [e.entity_id for e in store.written()] == ["r1"]
+        assert sorted(store.deletes) == [
+            ("org-1", "record", ["r2", "r3", "r4"]),
+            ("org-2", "record", ["r5"]),
+        ]
+
+    async def test_long_record_names_are_cut_like_the_live_title_path(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [{**_rec("r1"), "name": "x" * 600}]
+        await _run_until_idle(_rebuilder(graph, store, page_size=10))
+        assert [len(e.name) for e in store.written()] == [512]
+
+    async def test_internal_records_and_stubs_get_no_point(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [
+            _rec("r1"), {**_rec("r2"), "isInternal": True}, {**_rec("r3"), "isPlaceholder": True},
+            {**_rec("r4"), "isInternal": False, "isPlaceholder": False},
+        ]
+        await _run_until_idle(_rebuilder(graph, store, page_size=10))
+        assert [e.entity_id for e in store.written()] == ["r1", "r4"]
+
+    async def test_folders_get_no_point(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [
+            _rec("r1"), {**_rec("r2"), "mimeType": "text/directory"}, {**_rec("r3"), "mimeType": "text/plain"},
+        ]
+        await _run_until_idle(_rebuilder(graph, store, page_size=10))
+        assert [e.entity_id for e in store.written()] == ["r1", "r3"]
+
+    async def test_no_delete_call_when_nothing_is_trashed(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1"), _rec("r2")]
+        await _run_until_idle(_rebuilder(graph, store, page_size=10))
+        assert store.deletes == []
+
+    async def test_a_failed_removal_is_counted_and_does_not_stop_the_page(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1"), _rec("r2", deleted=True)]
+        store.delete_entities = AsyncMock(side_effect=RuntimeError("vector db down"))
+        rebuilder = _rebuilder(graph, store, page_size=10)
+        await rebuilder.tick()  # groups (empty)
+        await rebuilder.tick()  # records
+        assert [e.entity_id for e in store.written()] == ["r1"]
+        app = graph.docs[APPS]["app-1"]
+        assert app[EntityIndexState.ATTEMPTS] == 1
 
     async def test_resumes_from_the_saved_phase_and_cursor(self) -> None:
         graph, store = FakeGraph(), FakeStore()
@@ -475,6 +659,28 @@ class TestMarkerChangeMidPass:
         assert app[EntityIndexState.PHASE] == RECORDS and app[EntityIndexState.AFTER_KEY] is None
         assert app[EntityIndexState.FAILURES] == 0
 
+    async def test_a_cursor_saved_before_the_store_changed_its_page_order_restarts_the_pass(self) -> None:
+        """A store whose records now page in another order: a cursor saved under the old one could skip rows."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.ENTITY_INDEX_PAGE_ORDER = "c"
+        graph.docs[APPS]["app-1"] = _app(**{
+            EntityIndexState.TARGET: MARKER, EntityIndexState.PHASE: RECORDS, EntityIndexState.AFTER_KEY: "r2",
+        })
+        graph.sources[(GROUPS, "app-1")] = [{"_key": "g1", "name": "Eng", "orgId": "org-1"}]
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1"), _rec("r2"), _rec("r3")]
+        await _rebuilder(graph, store, page_size=10).tick()
+        assert graph.page_calls[0][:3] == (GROUPS, "app-1", None)                                  # from the start, not after "r2"
+        assert graph.docs[APPS]["app-1"][EntityIndexState.TARGET] == entity_index_marker(FP, order="c")
+
+    async def test_a_store_that_kept_its_page_order_resumes_its_cursor(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(**{
+            EntityIndexState.TARGET: MARKER, EntityIndexState.PHASE: RECORDS, EntityIndexState.AFTER_KEY: "r2",
+        })
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1"), _rec("r2"), _rec("r3")]
+        await _rebuilder(graph, store, page_size=10).tick()
+        assert graph.page_calls[0][:3] == (RECORDS, "app-1", "r2")
+
     async def test_exhausted_document_gets_full_attempts_under_a_new_marker(self) -> None:
         graph, store = FakeGraph(), FakeStore()
         old = entity_index_marker("old:model:768")
@@ -504,7 +710,7 @@ class TestTaxonomyPass:
         assert set(ENTITY_INDEX_TAXONOMY_SOURCES) == {
             CATEGORIES, DEPARTMENTS, CollectionNames.LANGUAGES.value,
             CollectionNames.SUBCATEGORIES1.value, SUB2,
-            CollectionNames.SUBCATEGORIES3.value, TOPICS,
+            CollectionNames.SUBCATEGORIES3.value, TOPICS, USERS, PEOPLE, ORGS,
         }
 
     async def test_walks_each_collection_once_and_completes(self) -> None:
@@ -514,12 +720,12 @@ class TestTaxonomyPass:
         assert outcomes.count("taxonomy") == len(ENTITY_INDEX_TAXONOMY_SOURCES)
         assert [c[0] for c in graph.page_calls] == list(ENTITY_INDEX_TAXONOMY_SOURCES)
         assert all(c[1] == "org-1" for c in graph.page_calls)
-        assert graph.docs[ORGS]["org-1"][EntityIndexState.STATE] == MARKER
+        assert graph.docs[ORGS]["org-1"][EntityIndexState.STATE] == ORG_MARKER
 
     async def test_reached_nodes_get_graph_membership_and_unreached_are_deleted(self) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.docs[ORGS]["org-1"] = _org(**{
-            EntityIndexState.TARGET: MARKER, EntityIndexState.PHASE: TOPICS, EntityIndexState.SWEPT_AT: NOW,
+            EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: TOPICS, EntityIndexState.SWEPT_AT: NOW,
         })
         graph.sources[(TOPICS, "org-1")] = [
             {"_key": "t1", "name": "Pricing", "aliases": ["pricing model"]},
@@ -538,7 +744,7 @@ class TestTaxonomyPass:
 
     async def test_subcategory_level_comes_from_its_collection(self) -> None:
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: MARKER, EntityIndexState.PHASE: SUB2})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: SUB2})
         graph.sources[(SUB2, "org-1")] = [{"_key": "s1", "name": "Pricing", "aliases": []}]
         graph.membership[("subcategory", "s1")] = {"connectorIds": ["c1"], "recordGroupIds": []}
         await _rebuilder(graph, store).tick()
@@ -547,16 +753,75 @@ class TestTaxonomyPass:
 
     async def test_departments_are_projected_by_name(self) -> None:
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: MARKER, EntityIndexState.PHASE: DEPARTMENTS})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: DEPARTMENTS})
         graph.sources[(DEPARTMENTS, "org-1")] = [{"_key": "d1", "name": "Finance"}]
         graph.membership[("department", "d1")] = {"connectorIds": ["c1"], "recordGroupIds": []}
         await _rebuilder(graph, store).tick()
         (written,) = store.written()
         assert (written.entity_type, written.name) == (EntityType.DEPARTMENT, "Finance")
 
+    async def test_people_are_projected_as_indexing_writes_them(self) -> None:
+        """KG-13: members linked before people were indexed become
+        searchable without a re-index; a member no record names is not."""
+        from app.models.entities import EntityRecord
+
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: USERS})
+        graph.sources[(USERS, "org-1")] = [{"_key": "u1", "name": "Ann Lee"}, {"_key": "u2", "name": "Bob"}]
+        graph.membership[("person", "u1")] = {"connectorIds": ["c1"], "recordGroupIds": ["g1"]}
+        await _rebuilder(graph, store).tick()
+        (written,) = store.written()
+        assert written == EntityRecord.for_person("u1", "Ann Lee", "org-1", "c1", "g1")
+        assert store.deletes == [("org-1", "person", ["u2"])]
+
+    async def test_outsiders_are_projected_as_people(self) -> None:
+        """A non-member record_people named is found by name as a member is,
+        through the records naming them; one no record names is not."""
+        from app.models.entities import EntityRecord
+
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: PEOPLE})
+        graph.sources[(PEOPLE, "org-1")] = [{"_key": "p1", "name": "Olu Ade"}, {"_key": "p2", "name": "Nobody"}]
+        graph.membership[("person", "p1")] = {"connectorIds": ["c1"], "recordGroupIds": ["g1"]}
+        await _rebuilder(graph, store).tick()
+        (written,) = store.written()
+        assert written == EntityRecord.for_person("p1", "Olu Ade", "org-1", "c1", "g1")
+        assert store.deletes == [("org-1", "person", ["p2"])]
+
+    def test_outsiders_rerun_the_org_pass(self) -> None:
+        assert ORG_PASS_VERSION >= 5  # 4 was CRM accounts as organisations
+
+    async def test_accounts_are_projected_as_indexing_writes_them(self) -> None:
+        from app.models.entities import EntityRecord
+
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: ORGS})
+        graph.sources[(ORGS, "org-1")] = [{"_key": "acme", "name": "Acme"}, {"_key": "idle", "name": "Idle Co"}]
+        graph.membership[("organization", "acme")] = {"connectorIds": ["sf"], "recordGroupIds": ["rg-acme"]}
+        await _rebuilder(graph, store).tick()
+        (written,) = store.written()
+        assert written == EntityRecord.for_linked(EntityType.ORGANIZATION, "acme", "Acme", "org-1", "sf", "rg-acme")
+        assert store.deletes == [("org-1", "organization", ["idle"])]
+
+    async def test_an_extracted_organisation_needs_two_records(self) -> None:
+        """KG-13 3b: one mention is not enough to be searchable, though the
+        mentioning record gives the organisation a connector."""
+        from app.models.entities import EntityRecord
+
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: ORGS})
+        graph.sources[(ORGS, "org-1")] = [{"_key": "once", "name": "Once"}, {"_key": "twice", "name": "Twice"}]
+        for key in ("once", "twice"):
+            graph.membership[("organization", key)] = {"connectorIds": ["drive"], "recordGroupIds": []}
+        graph.org_reach = {"once": {"records": 1, "inferred": False}, "twice": {"records": 2, "inferred": False}}
+        await _rebuilder(graph, store).tick()
+        (written,) = store.written()
+        assert written == EntityRecord.for_linked(EntityType.ORGANIZATION, "twice", "Twice", "org-1", "drive", None)
+        assert store.deletes == [("org-1", "organization", ["once"])]
+
     async def test_membership_lookup_failure_counts_the_page_and_deletes_nothing(self) -> None:
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: MARKER, EntityIndexState.PHASE: TOPICS})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: TOPICS})
         graph.sources[(TOPICS, "org-1")] = [{"_key": "t1", "name": "A"}, {"_key": "t2", "name": "B"}]
         graph.membership_error = RuntimeError("db down")
         await _rebuilder(graph, store).tick()
@@ -567,7 +832,7 @@ class TestTaxonomyPass:
 
     async def test_unnamed_node_is_skipped(self) -> None:
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: MARKER, EntityIndexState.PHASE: TOPICS})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: TOPICS})
         graph.sources[(TOPICS, "org-1")] = [{"_key": "t1", "name": " "}]
         await _rebuilder(graph, store).tick()
         assert store.upserts == [] and store.deletes == []
@@ -585,13 +850,16 @@ def _point(entity_type: str, entity_id: str, level: str | None = None) -> Entity
 class TestSweep:
     async def test_runs_after_the_pass_and_deletes_only_stale_points(self) -> None:
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: MARKER})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
         graph.nodes = {
             TOPICS: {"t-live": {"orgId": "org-1"}, "t-legacy": {"orgId": None},
                      "t-other": {"orgId": "org-2"}},
             DEPARTMENTS: {"d-global": {"orgId": None}, "d-mine": {"orgId": "org-1"}},
             GROUPS: {"g-live": {"orgId": "org-1"}, "g-other": {"orgId": "org-2"}},
             SUB2: {"s-live": {"orgId": "org-1"}},
+            USERS: {"u-live": {"orgId": "org-1"}, "u-other": {"orgId": "org-2"}},
+            PEOPLE: {"p-live": {"orgId": "org-1"}, "p-other": {"orgId": "org-2"}},
+            ORGS: {"o-live": {"parentOrgId": "org-1"}, "o-other": {"parentOrgId": "org-2"}},
         }
         store.points = [
             _point("topic", "t-live"), _point("topic", "t-legacy"), _point("topic", "t-other"),
@@ -602,11 +870,16 @@ class TestSweep:
             _point("record_group", "g-gone"),
             _point("subcategory", "s-live", "2"), _point("subcategory", "s-gone", "2"),
             _point("subcategory", "s-nolevel", None),
+            _point("person", "u-live"), _point("person", "u-other"), _point("person", "u-gone"),
+            _point("person", "p-live"), _point("person", "p-other"),
+            _point("organization", "o-live"), _point("organization", "o-other"), _point("organization", "o-gone"),
         ]
         assert await _rebuilder(graph, store).tick() == "sweep"
 
         assert sorted(store.deletes) == [
             ("org-1", "department", ["d-gone"]),
+            ("org-1", "organization", ["o-gone", "o-other"]),
+            ("org-1", "person", ["p-other", "u-gone", "u-other"]),
             ("org-1", "record_group", ["g-gone", "g-other"]),
             ("org-1", "subcategory", ["s-gone"]),
             ("org-1", "topic", ["t-gone", "t-other"]),
@@ -615,17 +888,61 @@ class TestSweep:
         assert org[EntityIndexState.SWEPT_AT] == NOW
         assert org[EntityIndexState.SWEEP_OFFSET] is None
 
-    async def test_record_points_are_never_swept(self) -> None:
+    async def test_record_points_of_trashed_records_are_swept(self) -> None:
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: MARKER})
-        await _rebuilder(graph, store).tick()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.nodes[RECORDS] = {
+            "a": {"orgId": "org-1", "isDeleted": False},
+            "b": {"orgId": "org-1", "isDeleted": True},
+            "d": {"orgId": "org-2", "isDeleted": False},
+        }
+        store.points = [_point("record", k) for k in ("a", "b", "c", "d")]
+        assert await _rebuilder(graph, store).tick() == "sweep"
         (call,) = store.page_calls
-        assert "record" not in call[1]
-        assert {"topic", "category", "subcategory", "language", "department", "record_group"} <= set(call[1])
+        assert {"topic", "category", "subcategory", "language", "department", "record_group", "person",
+                "organization", "record"} <= set(call[1])
+        assert store.deletes == [("org-1", "record", ["b", "c", "d"])]
+
+    async def test_record_without_org_is_kept(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.nodes[RECORDS] = {"a": {"orgId": None}}
+        store.points = [_point("record", "a")]
+        await _rebuilder(graph, store).tick()
+        assert store.deletes == []
+
+    async def test_stale_asks_records_for_is_deleted(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.nodes = {RECORDS: {"a": {"orgId": "org-1"}}, TOPICS: {"t": {"orgId": "org-1"}}}
+        store.points = [_point("record", "a"), _point("topic", "t")]
+        await _rebuilder(graph, store).tick()
+        fields = dict(graph.lookups)
+        assert "isDeleted" in fields[RECORDS]
+        assert "isDeleted" not in fields[TOPICS]
+
+    async def test_edition_types_are_swept_against_their_collection(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.nodes["knowledge"] = {"k-live": {"orgId": "org-1"}, "k-other": {"orgId": "org-2"}}
+        store.points = [_point("concept", "k-live"), _point("concept", "k-gone"), _point("concept", "k-other")]
+        await _rebuilder(graph, store, extra_swept_collections={"concept": "knowledge"}).tick()
+        (call,) = store.page_calls
+        assert "concept" in call[1]
+        assert store.deletes == [("org-1", "concept", ["k-gone", "k-other"])]
+
+    async def test_edition_sweep_defaults_to_the_edition_services_seam(self) -> None:
+        with patch("app.edition_services.entity_sweep_collections", return_value={"concept": "knowledge"}):
+            rebuilder = EntityIndexRebuilder(
+                logger=logging.getLogger("entity-index-test"), graph_provider=FakeGraph(),
+                store=FakeStore(), lock=FakeLock(),
+            )
+        assert "concept" in rebuilder._swept_types
+        assert rebuilder._swept_collections["concept"] == ("knowledge",)
 
     async def test_sweep_is_resumable_across_ticks(self) -> None:
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: MARKER})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
         store.points = [_point("topic", f"t{i}") for i in range(5)]
         rebuilder = _rebuilder(graph, store, sweep_points_per_tick=2)
         await rebuilder.tick()
@@ -640,7 +957,7 @@ class TestSweep:
 
     async def test_deletes_do_not_make_a_positional_sweep_skip_points(self) -> None:
         graph, store = FakeGraph(), PositionalStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: MARKER})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
         graph.nodes[TOPICS] = {"t1": {"orgId": "org-1"}, "t4": {"orgId": "org-1"}}
         store.points = [_point("topic", f"t{i}") for i in range(6)]
         rebuilder = _rebuilder(graph, store, sweep_points_per_tick=2)
@@ -651,7 +968,7 @@ class TestSweep:
 
     async def test_lookup_failure_deletes_nothing_then_gives_up(self, caplog) -> None:
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: MARKER})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
         store.points = [_point("topic", "t1")]
         graph.lookup_error = RuntimeError("db down")
         rebuilder = _rebuilder(graph, store)
@@ -669,7 +986,7 @@ class TestSweep:
 
     async def test_lost_leadership_deletes_nothing(self) -> None:
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: MARKER})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
         store.points = [_point("topic", "t-gone")]
         await _rebuilder(graph, store, FakeLock(keep=False)).tick()
         assert store.deletes == [] and graph.updates == []
@@ -721,6 +1038,88 @@ class TestLoop:
         assert busy == mod.BUSY_INTERVAL_SECONDS
         assert busy < idle
         assert store.version_reads > 0
+
+    async def test_failed_ticks_leave_one_change_listener_and_none_once_the_loop_ends(self) -> None:
+        """Failed ticks keep the one rebuilder, so listeners (and the rebuilders they would keep alive) do not pile up
+        while the store keeps failing, and it stops following the change feed once the loop ends."""
+        from tests.support.embedding_config import config_service
+
+        config = config_service()
+        before = len(config._change_listeners)
+        listening: list[int] = []
+        ticks = 0
+
+        async def _tick(self: EntityIndexRebuilder) -> str:
+            nonlocal ticks
+            ticks += 1
+            listening.append(len(config._change_listeners) - before)
+            raise RuntimeError("db down")
+
+        async def _sleep(_seconds: float) -> None:
+            if ticks >= 6:
+                raise asyncio.CancelledError
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=FakeStore())
+        container.config_service = MagicMock(return_value=config)
+        with patch.object(mod.asyncio, "sleep", _sleep), \
+             patch.object(mod, "MODEL_CHECK_SECONDS", float("inf")), \
+             patch.object(EntityIndexRebuilder, "tick", _tick), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, FakeGraph())
+
+        assert listening == [1] * 6
+        assert len(config._change_listeners) == before
+
+    async def test_a_failed_tick_keeps_the_rebuilder_with_a_new_lock(self) -> None:
+        """The rebuilder holds each org's setting and the changes announced for them: a new one would read every org's
+        setting again, so a failed tick keeps it and hands it the new lock and the store as resolved now."""
+        seen: list[tuple[EntityIndexRebuilder, object, object]] = []
+        outcomes = iter([RuntimeError("db down"), "idle"])
+
+        async def _tick(self: EntityIndexRebuilder) -> str:
+            seen.append((self, self.lock, self.store))
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        async def _sleep(_seconds: float) -> None:
+            if len(seen) >= 2:
+                raise asyncio.CancelledError
+
+        first, second = FakeStore(), FakeStore()
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(side_effect=[first, second])
+        with patch.object(mod.asyncio, "sleep", _sleep), \
+             patch.object(mod, "MODEL_CHECK_SECONDS", float("inf")), \
+             patch.object(EntityIndexRebuilder, "tick", _tick), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, FakeGraph())
+
+        (kept, lock_before, store_before), (again, lock_after, store_after) = seen
+        assert again is kept
+        assert lock_after is not lock_before
+        assert (store_before, store_after) == (first, second)
+
+    async def test_a_rebuilder_dropped_without_close_stops_listening_when_it_is_collected(self) -> None:
+        import gc
+
+        from tests.support.embedding_config import config_service
+
+        config = config_service()
+        before = len(config._change_listeners)
+        for _ in range(5):
+            EntityIndexRebuilder(
+                logger=logging.getLogger("entity-index-test"), graph_provider=FakeGraph(), store=FakeStore(),
+                lock=FakeLock(), config_service=config, extra_swept_collections={},
+            )
+        gc.collect()
+        assert len(config._change_listeners) == before
 
     async def test_a_model_switch_ends_the_wait_early(self) -> None:
         """Recreating the collection promptly shortens the time every other
@@ -787,7 +1186,7 @@ class TestSameShapeAsIndexTime:
 class TestTaxonomyRaces:
     async def test_lost_lease_during_a_slow_membership_read_writes_nothing(self) -> None:
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: MARKER, EntityIndexState.PHASE: TOPICS})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: TOPICS})
         graph.sources[(TOPICS, "org-1")] = [{"_key": "t1", "name": "A"}, {"_key": "t2", "name": "B"}]
         graph.membership[("topic", "t1")] = {"connectorIds": ["c1"], "recordGroupIds": []}
         assert await _rebuilder(graph, store, FakeLock(keep=False)).tick() == "taxonomy"
@@ -797,7 +1196,7 @@ class TestTaxonomyRaces:
         """Indexing wrote the point after the first read; deleting it would
         hide the entity until another of its records is indexed."""
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: MARKER, EntityIndexState.PHASE: TOPICS})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.TARGET: ORG_MARKER, EntityIndexState.PHASE: TOPICS})
         graph.sources[(TOPICS, "org-1")] = [{"_key": "t1", "name": "A"}, {"_key": "t2", "name": "B"}]
         reads = {"n": 0}
         real = graph.get_taxonomy_entity_membership
@@ -824,8 +1223,8 @@ class TestSweepScanFailures:
         """Redis refuses offsets past 10,000; an uncounted failure would keep
         this org first in line for ever."""
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: MARKER})
-        graph.docs[ORGS]["org-2"] = _org("org-2", **{EntityIndexState.STATE: MARKER})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.docs[ORGS]["org-2"] = _org("org-2", **{EntityIndexState.STATE: ORG_MARKER})
         store.page_entity_points = AsyncMock(side_effect=RuntimeError("offset beyond 10000"))
         rebuilder = _rebuilder(graph, store)
         for _ in range(MAX_ATTEMPTS):
@@ -840,8 +1239,8 @@ class TestSweepScanFailures:
         """A delete one backend always rejects must not keep this org first
         in line for ever, as a scan failure must not."""
         graph, store = FakeGraph(), FakeStore()
-        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: MARKER})
-        graph.docs[ORGS]["org-2"] = _org("org-2", **{EntityIndexState.STATE: MARKER})
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.docs[ORGS]["org-2"] = _org("org-2", **{EntityIndexState.STATE: ORG_MARKER})
         store.page_entity_points = AsyncMock(return_value=([_point("topic", "t-gone")], None))
         store.delete_entities = AsyncMock(side_effect=RuntimeError("delete-by-query rejected"))
         rebuilder = _rebuilder(graph, store)
@@ -865,7 +1264,6 @@ class TestAModelSwitchReRunsThePasses:
 
     async def test_points_are_rewritten_with_the_new_model(self) -> None:
         from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
-        from app.modules.transformers import entity_vectorstore
         from app.modules.transformers.entity_vectorstore import (
             EMBEDDING_MODEL_FIELD,
             EntityVectorStore,
@@ -892,18 +1290,21 @@ class TestAModelSwitchReRunsThePasses:
         graph.sources[(RECORDS, "app-1")] = [_rec("r1", name="Q3 plan", group=None)]
 
         with embedding_models({"text-embedding-3-small": small}), \
-                patch.object(entity_vectorstore, "get_default_embedding_model", return_value=bge):
+                patch("app.utils.llm.get_default_embedding_model", return_value=bge):
             await _run_until_idle(_rebuilder(graph, store))
-            old = entity_index_marker(f"default:{DEFAULT_EMBEDDING_MODEL}:4")
-            assert graph.docs[APPS]["app-1"][EntityIndexState.STATE] == old
+            first_stamp = db.stamp
+            old = entity_index_marker(f"default:{DEFAULT_EMBEDDING_MODEL}:4", first_stamp)
+            assert first_stamp and graph.docs[APPS]["app-1"][EntityIndexState.STATE] == old
 
             await switch_embedding_model(config, embedding_config("openAI", "text-embedding-3-small"))
             outcomes = await _run_until_idle(_rebuilder(graph, store))
 
-        new = entity_index_marker("openAI:text-embedding-3-small:6")
+        # Recreated for the new model, so stamped anew.
+        assert db.stamp and db.stamp != first_stamp
+        new = entity_index_marker("openAI:text-embedding-3-small:6", db.stamp)
         assert "connector" in outcomes
         assert graph.docs[APPS]["app-1"][EntityIndexState.STATE] == new
-        (point,) = db.points.values()
+        (point,) = db.entity_points.values()
         assert point.payload["metadata"][EMBEDDING_MODEL_FIELD] == "openAI:text-embedding-3-small:6"
         assert point.dense_vector == small.embed_query("Q3 plan")
 
@@ -913,7 +1314,6 @@ class TestAModelSwitchReRunsThePasses:
         embeds with the old model. Its write lands after the pass has moved
         past the row, so the pass would never repair it."""
         from app.models.entities import EntityRecord
-        from app.modules.transformers import entity_vectorstore
         from app.modules.transformers.entity_vectorstore import (
             EMBEDDING_MODEL_FIELD,
             EntityVectorStore,
@@ -945,7 +1345,7 @@ class TestAModelSwitchReRunsThePasses:
         graph.docs[APPS]["app-1"] = _app()
         graph.sources[(RECORDS, "app-1")] = [_rec("r1", name="Q3 plan", group=None)]
         models = {"text-embedding-3-small": small, "text-embedding-ada-002": ada}
-        with embedding_models(models), patch.object(entity_vectorstore, "get_default_embedding_model"):
+        with embedding_models(models), patch("app.utils.llm.get_default_embedding_model"):
             await _run_until_idle(_rebuilder(graph, leader))
             await other.embedding_fingerprint()
 
@@ -956,8 +1356,236 @@ class TestAModelSwitchReRunsThePasses:
             )
 
         assert graph.docs[APPS]["app-1"][EntityIndexState.STATE] == entity_index_marker(
-            "openAI:text-embedding-ada-002:6"
+            "openAI:text-embedding-ada-002:6", db.stamp,
         )
-        (point,) = db.points.values()
+        (point,) = db.entity_points.values()
         assert point.payload["metadata"][EMBEDDING_MODEL_FIELD] == "openAI:text-embedding-ada-002:6"
         assert point.dense_vector == ada.embed_query("Q3 plan")
+
+
+class TestTheStampIsPartOfTheMarker:
+    """A document is done only for the collection it was projected into. The
+    store's stamp goes when that collection's points go, so documents done
+    under another stamp, or under none, are due again."""
+
+    @staticmethod
+    def _done(graph: FakeGraph, marker: str) -> None:
+        # The org pass has its own version, so its marker differs from the app's.
+        org_marker = marker.replace(f"v{ENTITY_INDEX_VERSION}", f"v{ORG_PASS_VERSION}", 1)
+        graph.docs[APPS]["app-1"] = _app(**{
+            EntityIndexState.STATE: marker, EntityIndexState.TARGET: marker, EntityFacetsState.STATE: ENTITY_FACETS_MARKER,
+        })
+        graph.docs[ORGS]["org-1"] = _org(**{
+            EntityIndexState.STATE: org_marker, EntityIndexState.TARGET: org_marker, EntityIndexState.SWEPT_AT: NOW,
+        })
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1", name="Q3 plan")]
+        graph.sources[(TOPICS, "org-1")] = [{"_key": "t1", "name": "Billing"}]
+        graph.membership[("topic", "t1")] = {"connectorIds": ["app-1"], "recordGroupIds": ["g1"]}
+
+    async def test_documents_done_under_another_stamp_are_projected_again(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        self._done(graph, entity_index_marker(FP, "sold"))
+        store.stamp = "snew"
+
+        outcomes = await _run_until_idle(_rebuilder(graph, store))
+
+        assert "connector" in outcomes and "taxonomy" in outcomes
+        assert {(e.entity_type, e.entity_id) for e in store.written()} == {
+            (EntityType.RECORD, "r1"), (EntityType.TOPIC, "t1"),
+        }
+        assert graph.docs[APPS]["app-1"][EntityIndexState.STATE] == entity_index_marker(FP, "snew")
+        assert graph.docs[ORGS]["org-1"][EntityIndexState.STATE] == entity_index_marker(
+            FP, "snew", version=ORG_PASS_VERSION,
+        )
+
+    async def test_documents_done_before_there_were_stamps_are_projected_again(self) -> None:
+        """Every deployment once, on upgrade: it cannot be known whether an
+        earlier cleanup emptied its collection, since indexing has written
+        points to it since."""
+        graph, store = FakeGraph(), FakeStore()
+        self._done(graph, MARKER)
+        store.stamp = "sfirst"
+
+        outcomes = await _run_until_idle(_rebuilder(graph, store))
+
+        assert "connector" in outcomes and "taxonomy" in outcomes
+
+    async def test_documents_done_under_the_same_stamp_are_left_alone(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        self._done(graph, entity_index_marker(FP, "s1"))
+        store.stamp = "s1"
+        rebuilder = _rebuilder(graph, store)
+
+        assert [await rebuilder.tick() for _ in range(5)] == ["idle"] * 5
+
+        assert store.stamp_reads == 5
+        assert store.written() == [] and graph.updates == []
+
+    async def test_a_pass_under_way_starts_over_under_a_new_stamp(self) -> None:
+        """Its cursor counts rows projected into the collection that is gone."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(**{
+            EntityIndexState.TARGET: entity_index_marker(FP, "sold"),
+            EntityIndexState.PHASE: RECORDS, EntityIndexState.AFTER_KEY: "r1",
+        })
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1"), _rec("r2")]
+        store.stamp = "snew"
+
+        await _rebuilder(graph, store).tick()
+
+        assert graph.page_calls[0][:3] == (GROUPS, "app-1", None)
+
+    async def test_a_replica_that_is_not_leader_does_not_read_the_stamp(self) -> None:
+        """Reading it writes one when there is none."""
+        graph, store = FakeGraph(), FakeStore()
+        self._done(graph, MARKER)
+
+        assert await _rebuilder(graph, store, FakeLock(leader=False)).tick() == "not_leader"
+
+        assert store.stamp_reads == 0
+
+    async def test_a_stamp_that_cannot_be_read_fails_the_tick(self) -> None:
+        """Without it there is no marker to compare the documents against."""
+        graph, store = FakeGraph(), FakeStore()
+        self._done(graph, MARKER)
+        store.collection_stamp = AsyncMock(side_effect=RuntimeError("vector db down"))
+
+        with pytest.raises(RuntimeError, match="vector db down"):
+            await _rebuilder(graph, store).tick()
+
+        assert graph.updates == [] and store.written() == []
+
+
+class TestACollectionEmptiedFromOutside:
+    """With the real store. "Delete all embeddings" dropped the entities
+    collection with the records one on some deployments, and nothing rebuilt
+    it: every document still said done, until the embedding model changed."""
+
+    @staticmethod
+    def _deployment() -> tuple[Any, Any, FakeGraph, EntityIndexRebuilder]:
+        from app.modules.transformers.entity_vectorstore import EntityVectorStore
+        from tests.support.embedding_config import config_service
+        from tests.support.entity_vector_db import FakeEntityVectorDB
+
+        db = FakeEntityVectorDB()
+        store = EntityVectorStore(
+            logger=logging.getLogger("entity-index-test"), config_service=config_service(),
+            vector_db_service=db, recreate_on_dimension_mismatch=True,
+        )
+        graph = FakeGraph()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.docs[ORGS]["org-1"] = _org()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1", name="Q3 plan", group=None)]
+        graph.sources[(TOPICS, "org-1")] = [{"_key": "t1", "name": "Billing"}]
+        graph.membership[("topic", "t1")] = {"connectorIds": ["app-1"], "recordGroupIds": []}
+        graph.nodes[TOPICS] = {"t1": {"orgId": "org-1"}}
+        return db, store, graph, _rebuilder(graph, store)
+
+    @staticmethod
+    def _default_model() -> Any:  # noqa: ANN401
+        from tests.support.entity_vector_db import FakeEmbeddingModel
+
+        return patch("app.utils.llm.get_default_embedding_model", return_value=FakeEmbeddingModel(1.0, 4),
+        )
+
+    @staticmethod
+    def _names(db: Any) -> set[str]:  # noqa: ANN401
+        return {point.payload["metadata"]["name"] for point in db.entity_points.values()}
+
+    async def test_a_collection_dropped_under_the_running_store_is_created_again_and_refilled(self) -> None:
+        with self._default_model():
+            db, _, _, rebuilder = self._deployment()
+            await _run_until_idle(rebuilder)
+            assert self._names(db) == {"Q3 plan", "Billing"}
+
+            await db.delete_collection("entities")
+            outcomes = await _run_until_idle(rebuilder)
+
+        assert "connector" in outcomes and "taxonomy" in outcomes
+        assert db.dimension == 4
+        assert self._names(db) == {"Q3 plan", "Billing"}
+
+    async def test_taxonomy_comes_back_when_reindexing_has_already_written_record_points(self) -> None:
+        """What a deployment looks like after the old cleanup and the reindex
+        that follows it: the collection recreated, the record points written
+        again by indexing, every app and org still done, and no taxonomy. A
+        count of its points says nothing is missing."""
+        from app.models.entities import EntityRecord
+
+        with self._default_model():
+            db, store, _, rebuilder = self._deployment()
+            await _run_until_idle(rebuilder)
+
+            await db.delete_collection("entities")
+            db.dimension = 4
+            await store.upsert_entities_batch(
+                [EntityRecord.for_record("r1", "Q3 plan", "org-1", "app-1", None)], merge_membership=False,
+            )
+            assert self._names(db) == {"Q3 plan"}
+            outcomes = await _run_until_idle(rebuilder)
+
+        assert "taxonomy" in outcomes
+        assert self._names(db) == {"Q3 plan", "Billing"}
+
+    async def test_a_deployment_from_before_stamps_is_projected_once_more_on_upgrade(self) -> None:
+        from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
+
+        fingerprint = f"default:{DEFAULT_EMBEDDING_MODEL}:4"
+        with self._default_model():
+            db, _, graph, rebuilder = self._deployment()
+            await _run_until_idle(rebuilder)
+            db.points = dict(db.entity_points)
+            for collection, key, version in ((APPS, "app-1", ENTITY_INDEX_VERSION), (ORGS, "org-1", ORG_PASS_VERSION)):
+                legacy = entity_index_marker(fingerprint, version=version)
+                graph.docs[collection][key][EntityIndexState.STATE] = legacy
+                graph.docs[collection][key][EntityIndexState.TARGET] = legacy
+
+            first = await _run_until_idle(rebuilder)
+            second = await _run_until_idle(rebuilder)
+
+        assert "connector" in first and "taxonomy" in first
+        assert second == ["idle"]
+        assert graph.docs[ORGS]["org-1"][EntityIndexState.STATE] == entity_index_marker(
+            fingerprint, db.stamp, version=ORG_PASS_VERSION,
+        )
+
+    async def test_a_deployment_with_nothing_to_index_is_stamped_once(self) -> None:
+        """No point is ever written, and the collection must still not read
+        as emptied on every later tick."""
+        with self._default_model():
+            db, _, graph, rebuilder = self._deployment()
+            graph.sources.clear()
+            await _run_until_idle(rebuilder)
+            stamp, updates = db.stamp, len(graph.updates)
+
+            outcomes = [await rebuilder.tick() for _ in range(30)]
+
+        assert outcomes == ["idle"] * 30
+        assert db.stamp == stamp and db.entity_points == {}
+        assert len(graph.updates) == updates
+
+
+class TestPerOrgCollections:
+    """A store that keeps a collection per org recreates one another model
+    wrote only when asked for that org; the rebuild asks for the org it is
+    about to project or sweep, and no other."""
+
+    async def test_a_connector_page_checks_the_org_of_its_rows(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.docs[ORGS]["org-2"] = _done_org("org-2")
+        graph.sources[(GROUPS, "app-1")] = [{"_key": "g1", "name": "Eng", "orgId": "org-1"}]
+
+        await _rebuilder(graph, store).tick()
+
+        assert store.stale_checks == ["org-1"]
+
+    async def test_a_taxonomy_page_and_a_sweep_check_their_own_org(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org()
+        graph.docs[ORGS]["org-2"] = _done_org("org-2")
+
+        outcomes = await _run_until_idle(_rebuilder(graph, store))
+
+        assert "taxonomy" in outcomes and outcomes[-2] == "sweep"
+        assert set(store.stale_checks) == {"org-1"}

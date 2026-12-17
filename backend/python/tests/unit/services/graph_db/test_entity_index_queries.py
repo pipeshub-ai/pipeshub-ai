@@ -21,6 +21,7 @@ APPS = CollectionNames.APPS.value
 ORGS = CollectionNames.ORGS.value
 RECORDS = CollectionNames.RECORDS.value
 GROUPS = CollectionNames.RECORD_GROUPS.value
+USERS = CollectionNames.USERS.value
 TOPICS = CollectionNames.TOPICS.value
 DEPARTMENTS = CollectionNames.DEPARTMENTS.value
 
@@ -58,7 +59,8 @@ def test_sources_are_a_fixed_set() -> None:
         RECORDS, GROUPS, DEPARTMENTS, TOPICS,
         CollectionNames.CATEGORIES.value, CollectionNames.LANGUAGES.value,
         CollectionNames.SUBCATEGORIES1.value, CollectionNames.SUBCATEGORIES2.value,
-        CollectionNames.SUBCATEGORIES3.value,
+        CollectionNames.SUBCATEGORIES3.value, CollectionNames.USERS.value, CollectionNames.PEOPLE.value,
+        CollectionNames.ORGS.value, CollectionNames.NAMED_ENTITIES.value,
     }
 
 
@@ -67,7 +69,7 @@ class TestValidation:
     async def test_unknown_source_is_rejected_before_querying(self, make) -> None:
         p = make([])
         with pytest.raises(ValueError):
-            await p.page_entity_index_source("users", "org-1", None, 10)
+            await p.page_entity_index_source("permissions", "org-1", None, 10)
         with pytest.raises(ValueError):
             await p.page_entity_index_source("topics) DETACH DELETE n //", "org-1", None, 10)
 
@@ -83,7 +85,7 @@ class TestValidation:
     async def test_an_unknown_source_is_rejected_whatever_the_scope(self, make) -> None:
         p = make([])
         with pytest.raises(ValueError):
-            await p.page_entity_index_source("users", "", None, 10)
+            await p.page_entity_index_source("permissions", "", None, 10)
 
     async def test_query_failure_raises(self, make) -> None:
         p = make(RuntimeError("db down"))
@@ -109,6 +111,7 @@ class TestNeo4j:
         query, params = _neo4j_call(p)
         assert "MATCH (n:Organization)" in query
         assert "n.entityIndexSweptAt IS NULL OR n.entityIndexSweptAt < $sweep_before" in query
+        assert "AND coalesce(n.isExternal, false) <> true" in query  # a CRM account is not an org to index
         assert params["sweep_before"] == 123
 
     async def test_records_page_is_keyset_on_connector(self) -> None:
@@ -161,6 +164,7 @@ class TestArango:
         query, binds = _arango_call(p)
         assert f"FOR doc IN {ORGS}" in query
         assert "doc.entityIndexSweptAt == null OR doc.entityIndexSweptAt < @sweep_before" in query
+        assert "FILTER doc.isExternal != true" in query  # a CRM account is not an org to index
         assert binds["sweep_before"] == 123
 
     async def test_records_page_is_keyset_on_connector(self) -> None:
@@ -189,14 +193,43 @@ class TestArango:
         assert "name: n.departmentName" in query
 
 
+async def test_named_entities_are_paged_by_org_with_their_kind_and_merge() -> None:
+    """The rebuild drops merged and non-embeddable rows itself, so the page
+    keeps them (a short page still means the source is exhausted)."""
+    neo, arango = _neo4j([]), _arango([])
+    await neo.page_entity_index_source(CollectionNames.NAMED_ENTITIES.value, "org-1", "n1", 10)
+    await arango.page_entity_index_source(CollectionNames.NAMED_ENTITIES.value, "org-1", "n1", 10)
+    cypher, aql = _neo4j_call(neo)[0], _arango_call(arango)[0]
+    assert "MATCH (n:NamedEntity)" in cypher and "n.orgId = $scope_id" in cypher and "n.id > $after_key" in cypher
+    assert "n.kind AS kind" in cypher and "n.mergedInto AS mergedInto" in cypher
+    assert "mergedInto IS NULL" not in cypher
+    assert "n.orgId == @scope_id" in aql and "n._key > @after_key" in aql
+    assert "kind: n.kind" in aql and "mergedInto: n.mergedInto" in aql
+    assert "mergedInto == null" not in aql
+
+
 async def test_record_group_name_falls_back_like_the_index_path() -> None:
     """Index time names a group by ``groupName or name``; a different name
     would make the rebuild re-embed every group point."""
     neo, arango = _neo4j([]), _arango([])
     await neo.page_entity_index_source(GROUPS, "app-1", None, 10)
     await arango.page_entity_index_source(GROUPS, "app-1", None, 10)
-    assert "coalesce(n.groupName, n.name) AS name" in _neo4j_call(neo)[0]
+    # ``or`` skips an empty groupName too, so the Cypher must not stop at "".
+    assert "CASE WHEN coalesce(n.groupName, '') <> '' THEN n.groupName ELSE n.name END AS name" in _neo4j_call(neo)[0]
     assert "name: n.groupName || n.name" in _arango_call(arango)[0]
+
+
+async def test_a_blank_person_name_falls_back_to_the_email_like_the_index_path() -> None:
+    """Index time names a person ``fullName.strip() or email``: a name of
+    spaces must give the email here too, or the projection skips the person."""
+    neo, arango = _neo4j([]), _arango([])
+    await neo.page_entity_index_source(USERS, "org-1", None, 10)
+    await arango.page_entity_index_source(USERS, "org-1", None, 10)
+    assert (
+        "CASE WHEN trim(coalesce(toStringOrNull(n.fullName), '')) <> '' THEN n.fullName ELSE n.email END AS name"
+        in _neo4j_call(neo)[0]
+    )
+    assert 'name: TRIM(n.fullName) != "" ? n.fullName : n.email' in _arango_call(arango)[0]
 
 
 class TestKeysetIndexes:

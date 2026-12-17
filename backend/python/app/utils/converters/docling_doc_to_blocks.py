@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from docling.datamodel.document import DoclingDocument
+from docling_core.types.doc.document import DoclingDocument
 
 from app.models.blocks import (
     Block,
@@ -15,15 +15,20 @@ from app.models.blocks import (
     ImageMetadata,
     Point,
     TableMetadata,
+    summary_with_captions,
 )
 from app.utils.indexing_metrics import track_indexing_enrichment
-from app.utils.llm import get_llm_for_role
+from app.utils.register_diagram import apply_register_pairs, register_pairs
 from app.utils.table_enrichment import (
     TableEnrichmentResult,
     enrich_table_grid,
     enrich_tables,
+    header_first_table_enrichment,
+    indexing_llm_or_none,
+    normalize_grid,
     simple_table_enrichment,
 )
+from app.utils.table_row_memory import with_row_digest
 from app.utils.transformation.bbox import (
     normalize_corner_coordinates,
     transform_bbox_to_corners,
@@ -92,6 +97,51 @@ def collect_reachable_table_refs(doc_dict: dict[str, Any]) -> list[str]:
     return table_refs
 
 
+
+
+def table_row_citation(
+    table_citation: CitationMetadata | None,
+    grid_row: list[dict[str, Any]] | None,
+    page_width: float,
+    page_height: float,
+) -> CitationMetadata | None:
+    """The citation for one table row: the table's page with a box around this row's cells.
+
+    A row given the table's own box highlights the whole table when cited. The row box is the
+    union of the row's cells that span this row only (a cell merged down several rows would
+    stretch it); without such a cell, or without a page size, the table's citation stands.
+    """
+    if table_citation is None or not table_citation.page_number or page_width <= 0 or page_height <= 0:
+        return table_citation
+    cells = [c for c in (grid_row or []) if isinstance(c, dict) and isinstance(c.get("bbox"), dict)]
+    single = [c for c in cells if (c.get("row_span") or 1) == 1]
+    if not single:
+        return table_citation
+    boxes = [c["bbox"] for c in single]
+    origin = boxes[0].get("coord_origin")
+    if any(b.get("coord_origin") != origin for b in boxes):
+        return table_citation
+    try:
+        left, right = min(b["l"] for b in boxes), max(b["r"] for b in boxes)
+        if origin == "BOTTOMLEFT":
+            top, bottom = max(b["t"] for b in boxes), min(b["b"] for b in boxes)
+        else:
+            top, bottom = min(b["t"] for b in boxes), max(b["b"] for b in boxes)
+        corners = normalize_corner_coordinates(
+            transform_bbox_to_corners({"l": left, "t": top, "r": right, "b": bottom, "coord_origin": origin}),
+            page_width, page_height, origin,
+        )
+    except (KeyError, TypeError, ValueError):
+        return table_citation
+    table_box = table_citation.bounding_boxes or []
+    if table_box:
+        # Cell boxes from table-structure models are not clamped to the table; a row reaching past it cites the table.
+        tx = [p.x for p in table_box]
+        ty = [p.y for p in table_box]
+        slack = 0.005
+        if any(c[0] < min(tx) - slack or c[0] > max(tx) + slack or c[1] < min(ty) - slack or c[1] > max(ty) + slack for c in corners):
+            return table_citation
+    return table_citation.model_copy(update={"bounding_boxes": [Point(x=c[0], y=c[1]) for c in corners]})
 
 class DoclingDocToBlocksConverter():
     def __init__(self, logger: Any, config: Any) -> None:  # noqa: ANN401
@@ -181,7 +231,9 @@ class DoclingDocToBlocksConverter():
                         if page_bbox and page_width > 0 and page_height > 0:
                             try:
                                 page_corners = transform_bbox_to_corners(page_bbox)
-                                normalized_corners = normalize_corner_coordinates(page_corners, page_width, page_height)
+                                normalized_corners = normalize_corner_coordinates(
+                                    page_corners, page_width, page_height, page_bbox.get("coord_origin")
+                                )
                                 # Convert normalized corners to Point objects
                                 bounding_boxes = [Point(x=corner[0], y=corner[1]) for corner in normalized_corners]
                                 block.citation_metadata.bounding_boxes = bounding_boxes
@@ -314,6 +366,39 @@ class DoclingDocToBlocksConverter():
 
             return block
 
+        def _is_rich_cell_group(ref: Any) -> bool:  # noqa: ANN401
+            ref_path = ref.get(DOCLING_REF_NODE, "") if isinstance(ref, dict) else ref
+            if not isinstance(ref_path, str) or not ref_path.startswith("#/groups/"):
+                return False
+            try:
+                group = doc_dict.get("groups", [])[int(ref_path.split("/")[2])]
+            except (IndexError, ValueError):
+                return False
+            return isinstance(group, dict) and str(group.get("name", "")).startswith("rich_cell_group")
+
+        def _mark_processed(ref: Any, pictures: list[Any]) -> None:  # noqa: ANN401
+            """Mark a rich-cell subtree as handled so no other walk emits its text.
+
+            Pictures are collected into ``pictures`` instead, so the caller still
+            emits them as image blocks.
+            """
+            ref_path = ref.get(DOCLING_REF_NODE, "") if isinstance(ref, dict) else ref
+            if not isinstance(ref_path, str) or ref_path in processed_refs:
+                return
+            parts = ref_path.split("/")
+            if len(parts) < 3:
+                return
+            if parts[1] == DOCLING_IMAGE_BLOCK_TYPE:
+                pictures.append(ref)
+                return
+            processed_refs.add(ref_path)
+            try:
+                node = doc_dict.get(parts[1], [])[int(parts[2])]
+            except (IndexError, ValueError):
+                return
+            for child in (node.get("children", []) if isinstance(node, dict) else []):
+                _mark_processed(child, pictures)
+
         async def _handle_table_block(item: dict[str, Any], doc_dict: dict[str, Any],parent_index: int | None, ref_path: str,level: int,doc: DoclingDocument) -> BlockGroup|None:
             table_data = item.get("data", {})
             cell_data = table_data.get("table_cells", [])
@@ -333,20 +418,23 @@ class DoclingDocToBlocksConverter():
                 self.logger.warning(f"Table {ref_path} missed pre-enrichment; enriching inline")
                 fallback_llm = llm
                 if fallback_llm is None:
-                    fallback_llm, _ = await get_llm_for_role(self.config, "indexing", reasoning_effort="low")
+                    fallback_llm = await indexing_llm_or_none(self.config, self.logger)
                 enrichment = await enrich_table_grid(
                     fallback_llm,
                     table_grid,
                     logger=self.logger,
+                    # Outside the pre-pass's row budget: summary and headers only.
+                    describe_rows=False,
                 )
 
-            table_summary = enrichment.summary
             column_headers = enrichment.headers
             table_rows_text = enrichment.descriptions
+            row_digests = enrichment.row_digests
 
             # Convert caption and footnote references to text strings
             _captions = item.get("captions", [])
             _captions = _resolve_ref_list(_captions)
+            table_summary = summary_with_captions(enrichment.summary, _captions)
             _footnotes = item.get("footnotes", [])
             _footnotes = _resolve_ref_list(_footnotes)
 
@@ -376,8 +464,29 @@ class DoclingDocToBlocksConverter():
             )
             _enrich_metadata(block_group, item, doc_dict, default_page_number=page_number)
 
+            # The table's own provenance page: the citation's page number may be a caller's override.
+            prov = item.get("prov") if isinstance(item.get("prov"), list) else []
+            prov_page = prov[0].get("page_no") if prov and isinstance(prov[0], dict) else None
+            size_page = prov_page or (block_group.citation_metadata or CitationMetadata()).page_number
+            page_size = (doc_dict.get("pages", {}).get(str(size_page), {}) or {}).get("size", {})
+            header_row_count = enrichment.header_row_count or 0
+            pairs = register_pairs(normalize_grid(table_grid))
+            table_rows_text = apply_register_pairs(table_rows_text, header_row_count, pairs)
+            label_rows = {label for label, _ in pairs.values()}
             table_row_block_indices = []
             for i, row_text in enumerate(table_rows_text):
+                grid_index = header_row_count + i
+                if grid_index in label_rows:
+                    continue
+                cited_cells = table_grid[grid_index] if grid_index < len(table_grid) else None
+                if grid_index in pairs:
+                    cited_cells = [*table_grid[pairs[grid_index][0]], *cited_cells]
+                row_citation = table_row_citation(
+                    block_group.citation_metadata,
+                    cited_cells,
+                    page_size.get("width", 0),
+                    page_size.get("height", 0),
+                )
                 index = len(blocks)
                 block = Block(
                     id=str(uuid.uuid4()),
@@ -391,20 +500,27 @@ class DoclingDocToBlocksConverter():
                     source_name=None,
                     source_type=None,
                     parent_index=block_group.index,
-                    data={
+                    data=with_row_digest({
                         "row_natural_language_text": row_text,
                         "row_number": i+1
-                    },
-                    citation_metadata=block_group.citation_metadata
+                    }, row_digests, i),
+                    citation_metadata=row_citation,
                 )
-                # _enrich_metadata(block, row, doc_dict)
                 blocks.append(block)
                 table_row_block_indices.append(index)
 
             block_group.children = BlockGroupChildren.from_indices(block_indices=table_row_block_indices)
             block_groups.append(block_group)
-            children = item.get("children", [])
-            for child in children:
+            # Docling 2.135+ moves table cells holding line breaks or inline markup into
+            # "rich cell" child groups. Their text is already in the rows above, so
+            # emitting them again would index every such cell twice.
+            for child in item.get("children", []):
+                if _is_rich_cell_group(child):
+                    cell_pictures: list[Any] = []
+                    _mark_processed(child, cell_pictures)
+                    for picture in cell_pictures:
+                        await _process_item(picture, doc, level + 1)
+                    continue
                 await _process_item(child, doc, level + 1)
 
             return block_group
@@ -439,7 +555,7 @@ class DoclingDocToBlocksConverter():
             if not item or not isinstance(item, dict) or item_type not in [DOCLING_TEXT_BLOCK_TYPE, DOCLING_GROUP_BLOCK_TYPE, DOCLING_IMAGE_BLOCK_TYPE, DOCLING_TABLE_BLOCK_TYPE]:
                 self.logger.error(f"Invalid item type: {item_type} {item}")
                 return None
-                
+
             # Create block
             result = None
             if item_type == DOCLING_TEXT_BLOCK_TYPE:
@@ -485,10 +601,15 @@ class DoclingDocToBlocksConverter():
                 valid_refs.append(ref_path)
 
             if grids:
-                if skip_table_enrichment:
+                from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
+
+                if not await indexing_allows(TABLE_LLM):
+                    # The org's AI mode turns table summaries off: no model will say which row is the header.
+                    results = [header_first_table_enrichment(grid) for grid in grids]
+                elif skip_table_enrichment:
                     results = [simple_table_enrichment(grid) for grid in grids]
                 else:
-                    llm, _ = await get_llm_for_role(self.config, "indexing", reasoning_effort="low")
+                    llm = await indexing_llm_or_none(self.config, self.logger)
                     results = await enrich_tables(
                         llm,
                         grids,

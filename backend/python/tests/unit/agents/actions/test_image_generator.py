@@ -10,6 +10,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.support.log_capture import assert_text_free, failure_line
+from tests.support.provider_errors import SENTINELS, openai_error
+
 
 def _make_state(**overrides):
     """Return a minimal ChatState-like dict for toolset tests."""
@@ -60,6 +63,27 @@ class TestGenerateImage:
         assert success is False
         data = json.loads(payload)
         assert "No image-generation model" in data["error"]
+
+    @pytest.mark.asyncio
+    async def test_generated_images_belong_to_the_artifact_owner(self) -> None:
+        """A service-account agent's run: the images are the chatting user's."""
+        from app.agents.actions.image_generator import image_generator as mod
+
+        tool = mod.ImageGenerator(_make_state(user_id="u-alice", artifact_owner_user_id="u-bob"))
+        adapter = SimpleNamespace(provider="openAI", model="gpt-image-1", generate=AsyncMock(return_value=[b"\x89PNG"]))
+        upload = AsyncMock(return_value={"fileName": "img.png", "mimeType": "image/png", "sizeBytes": 4, "recordId": "rec-1"})
+        tasks: list[asyncio.Task] = []
+
+        with patch.object(mod, "get_image_generation_config", AsyncMock(return_value={
+            "provider": "openAI", "configuration": {"apiKey": "sk", "model": "gpt-image-1"}, "isDefault": True,
+        })), patch("app.utils.aimodels.get_image_generation_model", return_value=adapter), patch.object(
+            mod, "upload_bytes_artifact", upload,
+        ), patch.object(mod, "register_task", lambda conv_id, task: tasks.append(task)):
+            ok, _ = await tool.generate_image(prompt="a fox", size="1024x1024", n=1)
+            await tasks[0]
+
+        assert ok is True
+        assert upload.await_args.kwargs["user_id"] == "u-bob"
 
     @pytest.mark.asyncio
     async def test_happy_path_schedules_upload(self):
@@ -620,8 +644,11 @@ class TestScheduleArtifactUploadEdit:
     @pytest.mark.asyncio
     async def test_first_image_bumps_existing_artifact_version(self):
         from app.agents.actions.image_generator import image_generator as mod
-        from app.services.artifact_registry.models import ArtifactMetadata, ArtifactVersion
         from app.models.entities import ArtifactType
+        from app.services.artifact_registry.models import (
+            ArtifactMetadata,
+            ArtifactVersion,
+        )
 
         state = _make_state()
         tool = mod.ImageGenerator(state)
@@ -1353,3 +1380,31 @@ class TestGenerateImageInputSchema:
         assert "mona_lisa" in desc
 
 
+
+
+class TestProviderFailure:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("record_id", [None, "rec-src"])
+    async def test_a_refused_image_call_is_one_text_free_line(self, caplog, record_id) -> None:
+        """The provider's refusal can quote the user's prompt; the line keeps the provider, model and mode."""
+        from app.agents.actions.image_generator import image_generator as mod
+
+        caplog.set_level(logging.DEBUG)
+        tool = mod.ImageGenerator(_make_state())
+        error = openai_error(400)
+        adapter = SimpleNamespace(provider="openAI", model="gpt-image-1",
+                                  generate=AsyncMock(side_effect=error), edit=AsyncMock(side_effect=error))
+        source = AsyncMock(return_value=(b"\x89PNG", "src.png", None))  # (bytes, name, error)
+        with patch.object(mod, "get_image_generation_config", AsyncMock(return_value={
+            "provider": "openAI", "configuration": {"apiKey": "sk", "model": "gpt-image-1"}, "isDefault": True,
+        })), patch("app.utils.aimodels.get_image_generation_model", return_value=adapter), patch.object(
+            mod.ImageGenerator, "_fetch_edit_source_image", source,
+        ):
+            ok, _ = await tool.generate_image(prompt="a fox", record_id=record_id)
+
+        assert ok is False
+        fields = failure_line(caplog.records, "image_generation.failed", "bad_request", logging.WARNING, *SENTINELS)
+        assert (fields["provider"], fields["model"], fields["mode"]) == (
+            "openAI", "gpt-image-1", "edit" if record_id else "generate",
+        )
+        assert_text_free(caplog.records, *SENTINELS)

@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import Connectors, PermissionModel
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.models.entities import EntityType
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.utils import (
     CONTAINER_INHERIT_MAX_DEPTH,
@@ -114,7 +116,7 @@ class TestGetEntityAccessContext:
         query = _queries(provider)[0]
         assert "FOR linked IN authenticatedAs" in query
         assert "LET principals = APPEND([{ from: user_from, connectorId: null }], links, true)" in query
-        assert "UNION(direct_apps, team_apps, kb_apps_direct, kb_apps_team, linked_apps)" in query
+        assert "UNION(direct_apps, team_apps, kb_apps_direct, kb_apps_team, linked_apps, limited_apps)" in query
         # USER, group/role and team seeds run per principal, pinned to its connector.
         assert query.count("FOR p IN principals") == 3
         assert query.count("FILTER p.connectorId == null OR rg.connectorId == p.connectorId") == 3
@@ -155,6 +157,73 @@ class TestGetTaxonomyEntityMembership:
         assert await provider.get_taxonomy_entity_membership([{"id": "t", "type": "topic"}], "") == {}
         assert await provider.get_taxonomy_entity_membership([{"id": "r", "type": "record"}], "o") == {}
         provider.execute_query.assert_not_awaited()
+
+
+class TestGetUnreachedTaxonomyEntities:
+    @pytest.mark.asyncio
+    async def test_returns_the_refs_the_query_found_unreached_one_query_per_type(self, provider) -> None:
+        provider.execute_query.side_effect = [["t2"], []]
+
+        unreached = await provider.get_unreached_taxonomy_entities(
+            [
+                {"id": "t1", "type": "topic"}, {"id": "t2", "type": "topic"}, {"id": "t2", "type": "topic"},
+                {"id": "c1", "type": "category"},
+            ],
+            "org1",
+        )
+
+        assert unreached == {("topic", "t2")}
+        assert provider.execute_query.await_count == 2
+        assert _bind_vars(provider) == [
+            {"ref_ids": ["t1", "t2"], "org_id": "org1"},
+            {"ref_ids": ["c1"], "org_id": "org1"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_any_live_record_of_the_org_reaches_whatever_its_connector(self, provider) -> None:
+        """A record of another knowledge base or connector, or a copy of the
+        deleted record, keeps the entity: no connector filter, trashed records
+        and other orgs excluded."""
+        await provider.get_unreached_taxonomy_entities([{"id": "t1", "type": "topic"}], "org1")
+
+        (query,) = _queries(provider)
+        assert "FOR edge IN belongsToTopic" in query
+        assert "rec.orgId == @org_id AND rec.isDeleted != true" in query
+        assert "connectorId" not in query
+        assert "recordGroupId" not in query
+
+    @pytest.mark.asyncio
+    async def test_each_entity_stops_at_its_first_live_record(self, provider) -> None:
+        """A language most of the org links to must cost one edge read, not one per record."""
+        await provider.get_unreached_taxonomy_entities([{"id": "l1", "type": "language"}], "org1")
+
+        (query,) = _queries(provider)
+        assert "FOR edge IN belongsToLanguage" in query
+        assert "LIMIT 1" in query
+        assert "COLLECT" not in query
+
+    @pytest.mark.asyncio
+    async def test_subcategory_targets_every_level(self, provider) -> None:
+        await provider.get_unreached_taxonomy_entities([{"id": "s1", "type": "subcategory"}], "org1")
+
+        (query,) = _queries(provider)
+        for collection in ("subcategories1", "subcategories2", "subcategories3"):
+            assert f'CONCAT("{collection}/", ref_id)' in query
+
+    @pytest.mark.asyncio
+    async def test_no_org_or_no_supported_ref_issues_no_query(self, provider) -> None:
+        assert await provider.get_unreached_taxonomy_entities([{"id": "t", "type": "topic"}], "") == set()
+        assert await provider.get_unreached_taxonomy_entities(
+            [{"id": "r", "type": "record"}, {"id": "g", "type": "record_group"}, {"id": "", "type": "topic"}], "o",
+        ) == set()
+        provider.execute_query.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_query_raises_and_never_reads_as_unreached(self, provider) -> None:
+        provider.execute_query.side_effect = RuntimeError("arango down")
+
+        with pytest.raises(RuntimeError):
+            await provider.get_unreached_taxonomy_entities([{"id": "t1", "type": "topic"}], "org1")
 
 
 class TestGetEntityCandidateRecords:
@@ -210,16 +279,19 @@ class TestGetEntityCandidateRecords:
         assert _bind_vars(provider)[0]["scan_cap"] == ENTITY_CANDIDATE_SCAN_CAP
 
     @pytest.mark.asyncio
-    async def test_only_indexed_records_are_candidates(self, provider) -> None:
-        """Search only returns indexed records; listing others offers records
-        whose content cannot be read."""
+    async def test_only_indexed_records_are_listed_for_an_entity(self, provider) -> None:
+        """Listing the records of a topic offers only records whose content
+        can be read; a record named directly is returned either way."""
         await provider.get_entity_candidate_records(
             [{"id": "t1", "type": "topic", "connectorIds": ["c1"]},
              {"id": "r1", "type": "record", "connectorIds": ["c1"]}], "org1"
         )
-        for query, bind_vars in zip(_queries(provider), _bind_vars(provider)):
-            assert "rec.indexingStatus == @completed" in query
-            assert bind_vars["completed"] == "COMPLETED"
+        topic_query, record_query = _queries(provider)
+        topic_vars, record_vars = _bind_vars(provider)
+        assert "rec.indexingStatus == @completed" in topic_query
+        assert topic_vars["completed"] == "COMPLETED"
+        assert "@completed" not in record_query
+        assert "completed" not in record_vars
 
     @pytest.mark.asyncio
     async def test_duplicate_refs_keep_the_first_refs_connectors(self, provider) -> None:
@@ -355,18 +427,79 @@ class TestFilterNodesWithPermissionRoleRaiseOnError:
 
     @pytest.mark.asyncio
     async def test_raise_on_error_reraises(self, provider) -> None:
+        """The batch access check behind it raises one error for every failure,
+        carrying the cause, so a caller can tell it from "no access"."""
         provider.http_client.execute_aql.side_effect = RuntimeError("boom")
-        with pytest.raises(RuntimeError, match="boom"):
+        with pytest.raises(PermissionVerificationUnavailableError) as raised:
             await provider.filter_nodes_with_permission_role(
                 self.NODES, "uk1", "org1", raise_on_error=True
             )
-        provider.logger.warning.assert_called_once()
+        assert isinstance(raised.value.__cause__, RuntimeError)
+        assert str(raised.value.__cause__) == "boom" and "boom" not in str(raised.value)
+        # no client recorded it (the client is a mock), so check_access writes its line, at our bug's level
+        assert provider.logger.log.call_args.args[0] == logging.ERROR
+        provider.logger.warning.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_missing_client(self, provider) -> None:
         provider.http_client = None
         assert await provider.filter_nodes_with_permission_role(self.NODES, "uk1", "org1") == set()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(PermissionVerificationUnavailableError):
             await provider.filter_nodes_with_permission_role(
                 self.NODES, "uk1", "org1", raise_on_error=True
             )
+
+
+class TestRecordTaxonomyLinksDepartments:
+    """Label and permission reads leave departments out; the record-delete
+    cleanup asks for them, since a department has an entity point too."""
+
+    @pytest.mark.asyncio
+    async def test_departments_are_left_out_by_default(self, provider) -> None:
+        await provider.get_record_taxonomy_links(["r1"])
+
+        (query,) = _queries(provider)
+        assert "belongsToDepartment" not in query
+        assert "departments" not in _bind_vars(provider)[0]["collections"]
+
+    @pytest.mark.asyncio
+    async def test_the_delete_cleanup_reads_departments_by_their_name(self, provider) -> None:
+        row = {"recordId": "r1", "collection": "departments", "entityId": "d1", "name": "Engineering"}
+        provider.execute_query.return_value = [row]
+
+        assert await provider.get_record_taxonomy_links(["r1"], include_departments=True) == [row]
+
+        (query,) = _queries(provider)
+        assert "belongsToDepartment" in query
+        assert "belongsToTopic" in query
+        assert "departments" in _bind_vars(provider)[0]["collections"]
+        assert "NOT_NULL(v.name, v.departmentName)" in query
+
+
+def _entity_types(provider: ArangoHTTPProvider) -> list[str]:
+    return [EntityType.RECORD.value, *provider._ENTITY_CANDIDATE_EDGE_TARGETS]
+
+
+class TestPermittedEntityRecordsDeclaresEveryBindVar:
+    """ArangoDB rejects a query passed a bind variable it never references, so
+    a filter added to one entity type's branch and not another's fails every
+    lookup of that type."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("with_record_types", [False, True])
+    async def test_every_entity_type(self, provider: ArangoHTTPProvider, with_record_types: bool) -> None:
+        for entity_type in _entity_types(provider):
+            provider.execute_query.reset_mock()
+            await provider.get_permitted_entity_records(
+                [{"type": entity_type, "id": "e1", "connectorIds": ["c1"]}],
+                "org1",
+                "uk1",
+                app_level_connector_ids=[],
+                record_types=["FILE"] if with_record_types else None,
+                within=[{"groups": ["rg1"]}],
+            )
+            queries = _queries(provider)
+            assert queries, entity_type
+            for query, bind_vars in zip(queries, _bind_vars(provider)):
+                undeclared = [name for name in bind_vars if f"@{name}" not in query]
+                assert not undeclared, (entity_type, undeclared)

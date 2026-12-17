@@ -11,6 +11,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.support.agent_versions import versions_beside
+from tests.support.ai_mode_config import resolver_ready
+
+
+@pytest.fixture(autouse=True)
+def _agent_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The routes' agent versions (OWD-14) beside this file's mocked graph."""
+    versions_beside(monkeypatch, "app.api.routes.agent")
+
 # =============================================================================
 # Exception classes
 # =============================================================================
@@ -52,7 +61,7 @@ class TestExceptionClasses:
         from app.api.routes.agent import AgentTemplateNotFoundError
         err = AgentTemplateNotFoundError("tmpl-456")
         assert err.status_code == 404
-        assert "tmpl-456" in err.detail
+        assert "tmpl-456" not in err.detail
 
     def test_permission_denied(self) -> None:
         from app.api.routes.agent import PermissionDeniedError
@@ -66,14 +75,10 @@ class TestExceptionClasses:
         assert err.status_code == 400
         assert "field missing" in err.detail
 
-    def test_llm_initialization_error(self) -> None:
-        from app.api.routes.agent import LLMInitializationError
+    def test_the_missing_model_message_names_the_page(self) -> None:
         from app.utils.llm import LLM_MISSING_FOR_CHAT
-        err = LLMInitializationError()
-        assert err.status_code == 500
         # The person reads this, so it names the page and the next step, not "LLM".
-        assert err.detail == LLM_MISSING_FOR_CHAT
-        assert "AI Models" in err.detail
+        assert "AI Models" in LLM_MISSING_FOR_CHAT
 
 
 # =============================================================================
@@ -278,14 +283,14 @@ class TestParseToolsets:
         result = _parse_toolsets(raw)
         assert result["jira"]["instanceId"] == "inst-2"
 
-    def test_duplicate_toolset_does_not_overwrite_existing_instance_id(self) -> None:
-        from app.api.routes.agent import _parse_toolsets
+    def test_a_second_instance_of_one_type_is_refused(self) -> None:
+        from app.api.routes.agent import InvalidRequestError, _parse_toolsets
         raw = [
             {"name": "jira", "instanceId": "inst-1", "tools": []},
             {"name": "jira", "instanceId": "inst-2", "tools": []},
         ]
-        result = _parse_toolsets(raw)
-        assert result["jira"]["instanceId"] == "inst-1"
+        with pytest.raises(InvalidRequestError):
+            _parse_toolsets(raw)
 
 
 # =============================================================================
@@ -307,11 +312,11 @@ class TestParseKnowledgeSources:
         result = _parse_knowledge_sources(raw)
         assert result["c1"]["filters"] == {"types": ["doc"]}
 
-    def test_invalid_json_filters(self) -> None:
-        from app.api.routes.agent import _parse_knowledge_sources
+    def test_invalid_json_filters_are_refused(self) -> None:
+        from app.api.routes.agent import InvalidRequestError, _parse_knowledge_sources
         raw = [{"connectorId": "c1", "filters": "not json"}]
-        result = _parse_knowledge_sources(raw)
-        assert result["c1"]["filters"] == {}
+        with pytest.raises(InvalidRequestError, match="cannot be read"):
+            _parse_knowledge_sources(raw)
 
     def test_empty_and_none_input(self) -> None:
         from app.api.routes.agent import _parse_knowledge_sources
@@ -495,7 +500,7 @@ class TestGetUserDocument:
         gp.get_user_by_user_id.side_effect = RuntimeError("db error")
         with pytest.raises(HTTPException) as exc_info:
             await _get_user_document("u1", gp, MagicMock())
-        assert exc_info.value.status_code == 500
+        assert exc_info.value.status_code == 503
 
 
 # =============================================================================
@@ -545,7 +550,7 @@ class TestGetOrgInfo:
         gp.get_document.side_effect = RuntimeError("db error")
         with pytest.raises(HTTPException) as exc_info:
             await _get_org_info({"orgId": "o1"}, gp, MagicMock())
-        assert exc_info.value.status_code == 500
+        assert exc_info.value.status_code == 503
 
 
 # =============================================================================
@@ -590,7 +595,7 @@ class TestEnrichAgentModels:
     async def test_enrich_matching_model(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {"models": ["key1_gpt-4"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config.return_value = {
             "llm": [{"modelKey": "key1", "provider": "openai", "isReasoning": True,
                       "isMultimodal": False, "isDefault": True,
@@ -607,7 +612,7 @@ class TestEnrichAgentModels:
     async def test_enrich_no_matching_config(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {"models": ["key2_unknown"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config.return_value = {"llm": []}
         await _enrich_agent_models(agent, config_service, MagicMock())
         assert agent["models"][0]["provider"] == "unknown"
@@ -616,7 +621,7 @@ class TestEnrichAgentModels:
     async def test_enrich_model_key_only(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {"models": ["key1"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config.return_value = {
             "llm": [{"modelKey": "key1", "provider": "openai",
                       "configuration": {"model": "gpt-4,gpt-4-turbo"}}]
@@ -642,7 +647,7 @@ class TestEnrichAgentModels:
     async def test_enrich_exception_swallowed(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {"models": ["k1"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config.side_effect = Exception("etcd down")
         await _enrich_agent_models(agent, config_service, MagicMock())
         # Should not raise
@@ -651,7 +656,7 @@ class TestEnrichAgentModels:
     async def test_enrich_model_key_no_underscore_with_matching_config_no_model_name(self) -> None:
         from app.api.routes.agent import _enrich_agent_models
         agent = {"models": ["key1"]}
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config.return_value = {
             "llm": [{"modelKey": "key1", "provider": "openai", "modelName": "MyModel",
                       "configuration": {}}]
@@ -675,7 +680,6 @@ class TestGetServices:
         retrieval.llm = MagicMock()
         container.retrieval_service = AsyncMock(return_value=retrieval)
         container.graph_provider = AsyncMock(return_value=AsyncMock())
-        container.reranker_service.return_value = MagicMock()
         container.config_service.return_value = MagicMock()
         container.logger.return_value = MagicMock()
         request.app.container = container
@@ -699,7 +703,7 @@ class TestChatStreamWithPlaceholder:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -753,7 +757,7 @@ class TestChatStreamWithPlaceholder:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -797,12 +801,13 @@ class TestChatStreamWithPlaceholder:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
         }
         services["graph_provider"].get_agent = AsyncMock(return_value={
+            "orgId": "o1",
             "name": "my-agent",
             "knowledge": [],
             "toolsets": [],
@@ -839,12 +844,13 @@ class TestChatStreamWithPlaceholder:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
         }
         services["graph_provider"].get_agent = AsyncMock(return_value={
+            "orgId": "o1",
             "name": "my-agent",
             "knowledge": [],
             "toolsets": [],
@@ -879,12 +885,13 @@ class TestChatStreamWithPlaceholder:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
         }
         services["graph_provider"].get_agent = AsyncMock(return_value={
+            "orgId": "o1",
             "name": "my-agent",
             "knowledge": [],
             "toolsets": [],
@@ -915,7 +922,7 @@ class TestGetAssistantAgentHelper:
     @pytest.mark.asyncio
     async def test_returns_correct_structure(self) -> None:
         """Should return assistant agent with correct structure."""
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         graph_provider = AsyncMock()
         toolset_registry = MagicMock()
         logger = MagicMock()
@@ -941,7 +948,7 @@ class TestGetAssistantAgentHelper:
     @pytest.mark.asyncio
     async def test_one_knowledge_item_per_accessible_record_group(self) -> None:
         """Each KB app is returned as a separate knowledge entry with its own UUID"""
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         graph_provider = AsyncMock()
         toolset_registry = MagicMock()
         logger = MagicMock()
@@ -976,7 +983,7 @@ class TestGetAssistantAgentHelper:
     @pytest.mark.asyncio
     async def test_handles_errors_gracefully(self) -> None:
         """Should handle errors and return empty lists."""
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         graph_provider = AsyncMock()
         toolset_registry = MagicMock()
         logger = MagicMock()
@@ -1033,12 +1040,13 @@ class TestReasoningModelValidation:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
         }
         services["graph_provider"].get_agent = AsyncMock(return_value={
+            "orgId": "o1",
             "name": "A1",
             "knowledge": [],
             "toolsets": [],
@@ -1082,12 +1090,13 @@ class TestKBFilterHandling:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
         }
         services["graph_provider"].get_agent = AsyncMock(return_value={
+            "orgId": "o1",
             "name": "A1",
             "knowledge": [],
             "toolsets": [],
@@ -1123,7 +1132,7 @@ class TestKBFilterHandling:
             "graph_provider": AsyncMock(),
             "retrieval_service": MagicMock(),
             "reranker_service": MagicMock(),
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
             "llm": MagicMock(),
             "entity_vector_store": None,
@@ -1367,8 +1376,8 @@ class TestGetWebSearchProviderUsage:
         assert body["agents"] == []
 
     @pytest.mark.asyncio
-    async def test_provider_exception_raises_400(self) -> None:
-        """Generic exception path returns 400 (matches the existing endpoint contract)."""
+    async def test_provider_exception_raises_500(self) -> None:
+        """A failure of ours is a 500 raised from it (it was a 400, which read as the caller's mistake)."""
         from app.api.routes.agent import get_web_search_provider_usage
 
         graph_provider = AsyncMock()
@@ -1383,7 +1392,8 @@ class TestGetWebSearchProviderUsage:
             with pytest.raises(HTTPException) as exc_info:
                 await get_web_search_provider_usage(request, "serper")
 
-        assert exc_info.value.status_code == 400
+        assert exc_info.value.status_code == 500
+        assert isinstance(exc_info.value.__cause__, RuntimeError)
 
     @pytest.mark.asyncio
     async def test_http_exception_propagates_unchanged(self) -> None:
@@ -1427,7 +1437,7 @@ class TestAgentCreatedByMongoId:
 
         services = {
             "graph_provider": graph_provider,
-            "config_service": AsyncMock(),
+            "config_service": resolver_ready(AsyncMock()),
             "logger": MagicMock(),
         }
 

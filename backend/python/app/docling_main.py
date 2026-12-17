@@ -11,11 +11,15 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from app.api.validation_errors import input_free_422
 from app.config.constants.http_status_code import HttpStatusCode
 from app.containers.docling import DoclingAppContainer, initialize_container
+from app.edition import check_runtime_settings
 from app.modules.parsers.pdf.docling_processor import (
+    shutdown_docling_pool,
     set_resource_governor as set_docling_processor_governor,
 )
 from app.modules.parsers.pdf.pdf_rasterizer import (
@@ -31,10 +35,20 @@ from app.services.docling.docling_service import (
 )
 from app.services.messaging.config import messaging_env
 from app.services.resource_governor import ResourceGovernor
+from app.services.resource_governor.controller import run_for_health
+from app.services.resource_governor.policy import docling_working_set_gb
 from app.telemetry.setup import setup_telemetry
-from app.utils.llm import is_local_cpu_embedding_configured
+from app.utils.env_utils import bind_host, bind_port, hf_hub_offline, uvicorn_worker_healthcheck_timeout
+from app.utils.error_class import log_failure
+from app.utils.gc_startup import freeze_startup_heap
+from app.utils.logger import install_log_redaction
+from app.utils.memory_release import limit_malloc_arenas
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from harness_core.logs import HarnessLog
+
+# Stop at load on a store setting this edition does not run.
+check_runtime_settings()
 
 
 # Only for development/debugging
@@ -63,25 +77,42 @@ async def get_initialized_container() -> DoclingAppContainer:
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
     mark_process_non_dumpable()
+    install_log_redaction()
+    # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
+    # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
+    # Before the first conversion starts the threads that would take arenas.
+    limit_malloc_arenas(2)
 
     # Initialize container and Docling service
     logger = None
     try:
         app_container = await get_initialized_container()
         app.container = app_container
+        # The routes live on the mounted sub-app, where the auth dependency looks for the container.
+        docling_app.container = app_container
 
         # Initialize Docling service with proper dependencies
         config_service = app_container.config_service()
         logger = app_container.logger()
+        from app.modules.indexing.replay_set import check_main_redis_eviction_policy
+
+        await check_main_redis_eviction_policy(config_service, logger, "docling")
         app.state.docling_service = DoclingService(
             config_service=config_service, logger=logger
         )
         await app.state.docling_service.initialize()
         # Wire the initialized instance into the mounted routes
         set_docling_service(app.state.docling_service)
+        if hf_hub_offline():
+            # Docling loads its models at the first parse; name the fix now, not in a parse failure later.
+            from app.ai_mode.prefetch import DOCLING_REPOS, PREFETCH_COMMAND, missing
+
+            for repo in (r for r in missing() if r in DOCLING_REPOS):
+                logger.error("ai_mode.model_missing", extra={"model": repo, "fetch_command": PREFETCH_COMMAND})
     except Exception as e:
         if logger is not None:
-            logger.error("❌ Failed to initialize Docling service: %s", str(e))
+            log_failure(logger, "docling.start_failed", e)
         raise
 
     try:
@@ -96,6 +127,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # module-level singleton since it has its own FastAPI app/state (see
     # set_resource_governor's docstring).
     worker_count = max(1, int(os.getenv("DOCLING_UVICORN_WORKERS", "1")))
+    # Imported here: this module pulls in the LLM provider libraries, which this service
+    # otherwise never loads.
+    from app.utils.llm import is_local_cpu_embedding_configured
+
     governor = ResourceGovernor(
         logger=logger,
         env_parse=messaging_env.env_max_concurrent_parsing,
@@ -103,6 +138,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         reserve_embedding_cpus=await is_local_cpu_embedding_configured(
             config_service, logger
         ),
+        # Every permit here is a Docling conversion: its own working set, whatever the
+        # PdfPlumber parent base or the lane charges are.
+        heavy_working_set_gb=docling_working_set_gb(),
     )
     app.state.governor = governor
     set_resource_governor(governor)
@@ -117,6 +155,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Shutdown
     logger.info("🔄 Shutting down Docling service")
+    shutdown_docling_pool()
     governor.stop()
     governor_task.cancel()
     try:
@@ -147,11 +186,14 @@ app = FastAPI(
     title="Docling Processing Service",
     description="Microservice for PDF processing using Docling",
     version="1.0.0",
+    exception_handlers={RequestValidationError: input_free_422},
 )
 
 # Trace context — outermost.
 app.add_middleware(RequestContextMiddleware)
 
+# The mounted app answers its own routes' 422s, so it needs the handler too.
+docling_app.add_exception_handler(RequestValidationError, input_free_422)
 # Mount the Docling service routes
 app.mount("/", docling_app)
 
@@ -199,7 +241,7 @@ async def health_check() -> JSONResponse:
             governor: ResourceGovernor | None = getattr(app.state, "governor", None)
             if governor is not None:
                 try:
-                    content["resource_governor"] = governor.stats()
+                    content["resource_governor"] = await run_for_health(governor.stats)
                 except Exception as stats_error:
                     # Observability failure must not fail the liveness
                     # probe — the service itself is still healthy.
@@ -229,8 +271,11 @@ async def health_check() -> JSONResponse:
             },
         )
 
-def run(host: str = "0.0.0.0", port: int = 8081, *, reload: bool = False) -> None:
+def run(host: str | None = None, port: int | None = None, *, reload: bool = False) -> None:
     """Run the Docling service"""
+    # Only processes in this container call Docling, and its parse route is costly work for whoever reaches it.
+    host = host or bind_host("127.0.0.1")
+    port = port if port is not None else bind_port(8081)
     workers = max(1, int(os.getenv("DOCLING_UVICORN_WORKERS", "1")))
     if reload and workers > 1:
         workers = 1
@@ -241,6 +286,7 @@ def run(host: str = "0.0.0.0", port: int = 8081, *, reload: bool = False) -> Non
         log_level="info",
         reload=reload,
         workers=workers,
+        timeout_worker_healthcheck=uvicorn_worker_healthcheck_timeout(),
     )
 
 if __name__ == "__main__":

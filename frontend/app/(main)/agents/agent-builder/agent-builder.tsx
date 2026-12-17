@@ -12,21 +12,32 @@ import {
   type Edge,
   type Node,
 } from '@xyflow/react';
-import { Box, Flex, Text, Button, Dialog, Callout, VisuallyHidden } from '@radix-ui/themes';
-import { AgentsApi } from '../api';
+import { Box, Flex, Text, Button, Dialog, Callout, VisuallyHidden, IconButton } from '@radix-ui/themes';
+import { AgentPublishIncompleteError, AgentsApi } from '../api';
 import { extractAgentConfigFromFlow } from './extract-agent-config';
 import { useAgentBuilderData } from './hooks/use-agent-builder-data';
 import { useAgentBuilderState } from './hooks/use-agent-builder-state';
 import { useAgentBuilderNodeTemplates } from './hooks/use-node-templates';
 import { useAgentBuilderReconstruction } from './hooks/use-flow-reconstruction';
 import { AgentBuilderHeader } from './components/agent-builder-header';
+import { ExportAgentDialog } from '../components/export-agent-dialog';
+import { ImportNeedsChoice } from '../components/import-needs-choice';
+import { clearImportResult, readImportResult, type ImportResult } from '../config-transfer';
 import { AgentBuilderSidebar } from './components/agent-builder-sidebar';
+import { serviceAgentKnowledgeOptions } from './sidebar-utils';
 import { AgentBuilderCanvas } from './components/agent-builder-canvas';
+import { SubAgentModelsProvider } from './components/sub-agent-models';
 import { DeleteAgentDialog } from '@/app/(main)/chat/sidebar/dialogs';
 import { ServiceAccountConfirmDialog } from './components/service-account-confirm-dialog';
 import { AgentToolsetCredentialsDialog } from './components/agent-toolset-credentials-dialog';
+import { AgentVersionsPanel } from './components/agent-versions-panel';
+import { useFeatureFlagsStore, selectAgentHarnessOn } from '@/lib/store/feature-flags-store';
+import { VersionNoteDialog } from './components/version-note-dialog';
+import { hasUnpublishedChanges, nextVersionNumber } from './versions';
+import { useWorkspaceDrawerNestedModalHost } from '@/workspace/components/workspace-right-panel';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import type { AgentWebSearchAttachment, FlowNodeData } from './types';
+import type { AgentDetail } from '../types';
 import type { WebSearchProviderType } from '../../workspace/web-search/types';
 import { normalizeDisplayName } from './display-utils';
 import { FLOW_EDGE } from './flow-theme';
@@ -34,15 +45,24 @@ import { connectionError } from './connection-rules';
 import { buildChatHref } from '@/chat/build-chat-url';
 import { invalidateModelsForContext } from '@/chat/utils/fetch-models-for-context';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { getAgentBuilderPermissions } from './agent-builder-permissions';
-import { useUserPermission } from '@/config';
+import { canConvertToServiceAgent, getAgentBuilderPermissions, isOrgShareLocked } from './agent-builder-permissions';
+import { selectRefreshedIsAdmin, useUserStore } from '@/lib/store/user-store';
+import { useUserPermission, agentBuilderExtension } from '@/config';
 import { toast } from '@/lib/store/toast-store';
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { fieldErrorsOf, getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { AGENT_NAME_MAX_LENGTH } from '@/app/(main)/agents/agent-name-rules';
 import {
   collectActiveToolsetTypeKeysFromNodes,
   type ToolsetTypeKeyFlowNode,
 } from './sidebar-toolset-utils';
-import type { McpInstanceIdFlowNode } from './sidebar-mcp-utils';
+import { findMcpServersWithoutTools, type McpInstanceIdFlowNode } from './sidebar-mcp-utils';
+import { McpLiveServersContext } from './mcp-live-servers';
+import { apiToolsetSidebarRow, isApiToolsetNode } from './api-toolset-attachments';
+import { ErrorBoundary, ErrorFallback } from '@/app/components/ui/error-boundary';
+import { PaletteTapAddContext } from './components/sidebar-draggable-row';
+import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
+import { touchTarget } from '@/app/components/ui/responsive';
+import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
 
 /** Palette width: comfortable for labels; chrome matches `SecondaryPanel` / chat sidebars. */
 const AGENT_BUILDER_SIDEBAR_WIDTH = 332;
@@ -55,6 +75,7 @@ type CleanSnapshot = {
   edgesJson: string;
   agentName: string;
   shareWithOrg: boolean;
+  serviceAccountUserId: string | null;
 };
 
 function serializeNodes(nodes: Node[]): string {
@@ -78,7 +99,11 @@ function serializeEdges(edges: Edge[]): string {
 export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   const router = useRouter();
   const { t } = useTranslation();
+  // ADR-OPS-08: versions, export and import came with the agent harness; off for the org, the builder saves as before.
+  const harnessOn = useFeatureFlagsStore(selectAgentHarnessOn);
   const editingKey = agentKey;
+  const isMobile = useIsMobile();
+  const isBelowDesktop = useIsBelowDesktop();
 
   const {
     availableTools,
@@ -87,10 +112,17 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     availableSkills,
     activeAgentConnectors,
     configuredConnectors,
+    catalogs,
+    searchCatalogs,
+    loadAllKnowledge,
     toolsets,
+    apiToolsets,
     mcpServers,
+    mcpServersLoaded,
     loading,
     loadedAgent,
+    agentGone,
+    retryLoad,
     error,
     setError,
     refreshToolsets,
@@ -117,11 +149,52 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     setDeleting,
     success,
     setSuccess,
-  } = useAgentBuilderState(loadedAgent?.name || '');
+  } = useAgentBuilderState(loadedAgent?.name || '', !isMobile);
 
   const [shareWithOrg, setShareWithOrg] = useState(false);
+
+  /**
+
+   * The service account this agent searches knowledge as, by `userId`;
+
+   * null means it searches as its creator, which is the older behaviour
+
+   * and still the default.
+
+   */
+
+  const [serviceAccountUserId, setServiceAccountUserId] = useState<string | null>(null);
+  /**
+   * What to send for the binding: the new value when it moved, and nothing at
+   * all when it did not.
+   *
+   * Re-sending an unchanged id is not harmless. The server re-resolves any id
+   * it is given and refuses an account that has been switched off or removed,
+   * so a rename of an agent bound to a disabled account would be rejected —
+   * and told it could not find the account, which is not what the edit was
+   * about. Saying nothing leaves the binding in place to resume if the
+   * account comes back, while chat still refuses it meanwhile.
+   */
+  const bindingToSend = useCallback(
+    (current: AgentDetail | null | undefined): string | null | undefined => {
+      const stored = current?.serviceAccountUserId ?? null;
+      if (serviceAccountUserId === stored) return undefined;
+      return serviceAccountUserId;
+    },
+    [serviceAccountUserId],
+  );
   const [banner, setBanner] = useState<string | null>(null);
   const [showPostUpdateDialog, setShowPostUpdateDialog] = useState(false);
+  // OWD-14: the version a publish made, for the dialog that follows it; null when the number is unknown.
+  const [publishedVersion, setPublishedVersion] = useState<number | null>(null);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  // C4.08: what an import left for the importer to choose, pinned until closed.
+  const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const [versionsReloadKey, setVersionsReloadKey] = useState(0);
+  const [publishDialogOpen, setPublishDialogOpen] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const publishModalHost = useWorkspaceDrawerNestedModalHost(versionsOpen);
 
   // ── Dirty tracking ──────────────────────────────────────────────────────────
   // A snapshot of the last-saved (or initially loaded) state. isDirty is derived
@@ -141,14 +214,20 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   const agentNameInputRef = useRef<HTMLInputElement>(null);
 
   const effectiveAgentKey = loadedAgent?._key ?? editingKey ?? null;
+  /** An existing agent is still on its way: the header must not read as a new agent meanwhile. */
+  const agentLoading = Boolean(editingKey) && !loadedAgent && loading;
+  /** The agent could not be fetched: nothing may be saved, or an empty graph would overwrite it. */
+  const agentLoadFailed = Boolean(editingKey) && !loadedAgent && !loading;
 
-  const { nodeTemplates } = useAgentBuilderNodeTemplates(
-    availableTools,
-    availableModels,
-    availableKnowledgeBases,
-    configuredConnectors,
-    availableSkills
-  );
+  useEffect(() => {
+    setImportResult(editingKey ? readImportResult(editingKey) : null);
+  }, [editingKey]);
+
+  const closeImportResult = useCallback(() => {
+    if (editingKey) clearImportResult(editingKey);
+    setImportResult(null);
+  }, [editingKey]);
+
   const { reconstructFlowFromAgent } = useAgentBuilderReconstruction();
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<FlowNodeData>>([]);
@@ -156,9 +235,32 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
 
   const { canPersist, isAgentStructureLocked, isServiceAccountToolsetOrgLocked, isServiceAccount } =
     useMemo(() => getAgentBuilderPermissions(loadedAgent), [loadedAgent]);
+  const collectionsNeedBinding = isServiceAccount && !serviceAccountUserId;
+  const paletteKnowledge = useMemo(
+    () =>
+      serviceAgentKnowledgeOptions(configuredConnectors, availableKnowledgeBases, {
+        isServiceAccount,
+        bound: Boolean(serviceAccountUserId),
+      }),
+    [configuredConnectors, availableKnowledgeBases, isServiceAccount, serviceAccountUserId]
+  );
+  // The canvas still renders what the agent already has; only what can be added is narrowed.
+  const { nodeTemplates } = useAgentBuilderNodeTemplates(
+    availableTools,
+    availableModels,
+    paletteKnowledge.knowledgeBases,
+    paletteKnowledge.connectors,
+    availableSkills
+  );
   const canAccessServiceAgent = useUserPermission('accessServiceAgent');
+  const isAdmin = useUserStore(selectRefreshedIsAdmin);
   const canDeleteAgentPermission = useUserPermission('deleteAgent');
   const canShareAgent = useUserPermission('shareAgent');
+  const nameField = agentBuilderExtension.useNameField({
+    loadedAgent,
+    agentName,
+    canEdit: canPersist && !isAgentStructureLocked,
+  });
 
   const paletteDragBlockedMessage = useMemo(() => {
     if (!isAgentStructureLocked) return '';
@@ -166,6 +268,13 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       ? t('agentBuilder.paletteActionBlockedViewOnly')
       : t('agentBuilder.viewerPaletteDragBlocked');
   }, [isAgentStructureLocked, isServiceAccountToolsetOrgLocked, t]);
+
+  useEffect(() => {
+    if (!loadedAgent?.mcpServersUnavailable) return;
+    toast.warning(t('agentBuilder.mcpServersUnavailable'), {
+      description: t('agentBuilder.mcpServersUnavailableHint'),
+    });
+  }, [loadedAgent?._key, loadedAgent?.mcpServersUnavailable, t]);
 
   type DeprecatedToolEntry = { fullName: string; toolName: string; toolsetLabel: string };
 
@@ -207,6 +316,9 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
 
   const showDeprecatedBanner = deprecatedToolsInGraph.length > 0;
   const saveBlockedByDeprecatedTools = showDeprecatedBanner;
+
+  const mcpServersWithoutTools = useMemo(() => findMcpServersWithoutTools(nodes, edges), [nodes, edges]);
+  const saveBlockedByEmptyMcpServers = mcpServersWithoutTools.length > 0;
 
   const handleRemoveDeprecatedTools = useCallback(() => {
     const deprecatedFullNames = new Set(deprecatedToolsFromAgent.map((d) => d.fullName));
@@ -259,6 +371,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   useEffect(() => {
     if (loadedAgent) {
       setShareWithOrg(isServiceAccount ? true : Boolean(loadedAgent.shareWithOrg));
+      setServiceAccountUserId(loadedAgent.serviceAccountUserId ?? null);
     }
   }, [loadedAgent, isServiceAccount]);
 
@@ -295,6 +408,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   }, [editingKey, loading, setNodes, setEdges]);
 
   const initOnce = useRef(false);
+  // Declared before first use (the reset effect below) so the ref is never read ahead of its declaration.
+  const historyGuardActive = useRef(false);
   useEffect(() => {
     initOnce.current = false;
     historyGuardActive.current = false;
@@ -306,6 +421,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     // A new agent may start with no LLM node connected — it will use the
     // organization's default model at chat time until one is explicitly added.
     if (loading || nodes.length > 0 || initOnce.current) return;
+    // A failed edit load must not start the new-agent graph; a retry fills the canvas instead.
+    if (editingKey && !loadedAgent) return;
 
     const agentSrc = loadedAgent || undefined;
     if (agentSrc) {
@@ -313,7 +430,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         { ...agentSrc, knowledge: (agentSrc.knowledge as unknown[]) || [] },
         availableModels,
         availableTools,
-        availableKnowledgeBases
+        availableKnowledgeBases,
+        apiToolsets
       );
       setNodes(n);
       setEdges(e);
@@ -322,6 +440,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         edgesJson: serializeEdges(e),
         agentName: agentSrc.name || '',
         shareWithOrg: Boolean(agentSrc.shareWithOrg),
+        serviceAccountUserId: agentSrc.serviceAccountUserId ?? null,
       });
       initOnce.current = true;
       return;
@@ -417,9 +536,11 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     initOnce.current = true;
   }, [
     loading,
+    editingKey,
     availableModels,
     availableKnowledgeBases,
     availableTools,
+    apiToolsets,
     loadedAgent,
     nodes.length,
     reconstructFlowFromAgent,
@@ -427,6 +548,33 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     setNodes,
     t,
   ]);
+
+  // A Collections or Apps group dropped whole stands for every collection or app, not the pages the palette read:
+  // read the rest once one is on the canvas, then give the group node the whole list.
+  const knowledgeGroupOnCanvas = nodes.some((n) => n.data?.type === 'kb-group' || n.data?.type === 'app-group');
+  const knowledgeIncomplete = catalogs.knowledgeBases.hasMore || catalogs.connectors.hasMore;
+  useEffect(() => {
+    if (knowledgeGroupOnCanvas && knowledgeIncomplete) void loadAllKnowledge();
+  }, [knowledgeGroupOnCanvas, knowledgeIncomplete, loadAllKnowledge]);
+  useEffect(() => {
+    if (!knowledgeGroupOnCanvas) return;
+    const groups = new Map(
+      nodeTemplates.filter((tmpl) => tmpl.type === 'kb-group' || tmpl.type === 'app-group').map((tmpl) => [tmpl.type, tmpl])
+    );
+    const listOf = (type: string, config: Record<string, unknown> | undefined) =>
+      ((type === 'kb-group' ? config?.knowledgeBases : config?.apps) as unknown[] | undefined)?.length ?? 0;
+    setNodes((nds) => {
+      let changed = false;
+      const next = nds.map((n) => {
+        const type = (n.data?.type as string) ?? '';
+        const tmpl = groups.get(type);
+        if (!tmpl || listOf(type, n.data.config) === listOf(type, tmpl.defaultConfig)) return n;
+        changed = true;
+        return { ...n, data: { ...n.data, config: { ...n.data.config, ...tmpl.defaultConfig } } };
+      });
+      return changed ? next : nds;
+    });
+  }, [knowledgeGroupOnCanvas, nodeTemplates, setNodes]);
 
   const onConnect = useCallback(
     (connection: Connection) => {
@@ -462,8 +610,12 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     [isAgentStructureLocked, setEdgeDeleteDialogOpen, setEdgeToDelete]
   );
 
+  // API toolsets don't block a service account: the backend checks they use a shared credential.
   const hasToolsets = useMemo(
-    () => nodes.some((n) => String(n.data?.type ?? '').startsWith('toolset-')),
+    () =>
+      nodes.some(
+        (n) => String(n.data?.type ?? '').startsWith('toolset-') && !isApiToolsetNode(n.data?.config)
+      ),
     [nodes]
   );
 
@@ -473,7 +625,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     const q = new URLSearchParams(window.location.search);
     if (q.get('sa') !== '1') return;
     saWelcomeShownRef.current = true;
-    setSuccess(t('agentBuilder.serviceAccountCreated'));
+    setSuccess(t('agentBuilder.serviceAgentCreated'));
     q.delete('sa');
     const path = window.location.pathname;
     const rest = q.toString();
@@ -489,9 +641,11 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       serializeNodes(nodes) !== cleanSnapshot.nodesJson ||
       serializeEdges(edges) !== cleanSnapshot.edgesJson ||
       agentName.trim() !== cleanSnapshot.agentName ||
-      shareWithOrg !== cleanSnapshot.shareWithOrg
+      shareWithOrg !== cleanSnapshot.shareWithOrg ||
+      serviceAccountUserId !== cleanSnapshot.serviceAccountUserId ||
+      nameField.dirty
     );
-  }, [nodes, edges, agentName, shareWithOrg, cleanSnapshot]);
+  }, [nodes, edges, agentName, shareWithOrg, serviceAccountUserId, cleanSnapshot, nameField.dirty]);
 
   // beforeunload guard: browser tab close / refresh / address-bar navigation.
   useEffect(() => {
@@ -506,7 +660,6 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   // popstate guard: browser back/forward button.
   // When dirty, push a guard entry so the first back press hits it (same URL)
   // and fires popstate without actually leaving the page.
-  const historyGuardActive = useRef(false);
   useEffect(() => {
     if (!isDirty) return;
 
@@ -567,6 +720,11 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     };
   }, [webSearchNode]);
 
+  const sidebarToolsets = useMemo(
+    () => [...toolsets, ...apiToolsets.map(apiToolsetSidebarRow)],
+    [toolsets, apiToolsets]
+  );
+
   const saveRef = useRef(false);
 
   const focusAgentNameInput = useCallback(() => {
@@ -606,79 +764,216 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     setServiceAccountConfirmOpen(true);
   }, [agentName, hasToolsets, notifyServiceAccountToolsetBlocked, showInlineAgentNameRequired, t]);
 
-  const handleSave = useCallback(async () => {
-    if (!canPersist) return;
-    if (saveBlockedByDeprecatedTools) return;
-    if (saveRef.current) return;
+  /** True when a save may not go ahead; it has then already said why. */
+  const blockedSave = useCallback((): boolean => {
+    if (!canPersist || agentLoadFailed) return true;
+    if (saveBlockedByDeprecatedTools || saveBlockedByEmptyMcpServers) return true;
+    if (saveRef.current) return true;
     if (!agentName.trim()) {
       showInlineAgentNameRequired();
       setBanner(null);
-      return;
+      return true;
     }
+    if (agentName.trim().length > AGENT_NAME_MAX_LENGTH) {
+      setAgentNameError(t('agentBuilder.nameTooLong', { max: AGENT_NAME_MAX_LENGTH }));
+      focusAgentNameInput();
+      setBanner(null);
+      return true;
+    }
+    return false;
+  }, [
+    agentLoadFailed,
+    agentName,
+    canPersist,
+    focusAgentNameInput,
+    saveBlockedByDeprecatedTools,
+    saveBlockedByEmptyMcpServers,
+    showInlineAgentNameRequired,
+    t,
+  ]);
+
+  const flowPayload = useCallback(
+    () => ({
+      ...extractAgentConfigFromFlow(
+        agentName.trim(),
+        nodes as Parameters<typeof extractAgentConfigFromFlow>[1],
+        edges as Parameters<typeof extractAgentConfigFromFlow>[2],
+        loadedAgent,
+        shareWithOrg,
+        isServiceAccount,
+        bindingToSend(loadedAgent)
+      ),
+      ...nameField.payloadFields(),
+    }),
+    [agentName, bindingToSend, edges, isServiceAccount, loadedAgent, nameField, nodes, shareWithOrg]
+  );
+
+  const markClean = useCallback(() => {
+    setCleanSnapshot({
+      nodesJson: serializeNodes(nodes),
+      edgesJson: serializeEdges(edges),
+      agentName: agentName.trim(),
+      shareWithOrg,
+      serviceAccountUserId,
+    });
+  }, [agentName, edges, nodes, serviceAccountUserId, shareWithOrg]);
+
+  /** Creates a new agent; creating publishes its version 1. */
+  const handleSave = useCallback(async () => {
+    if (loadedAgent || blockedSave()) return;
     saveRef.current = true;
     setSaving(true);
     setError(null);
     setBanner(null);
     try {
-      const payload = {
-        ...extractAgentConfigFromFlow(
-          agentName.trim(),
-          nodes as Parameters<typeof extractAgentConfigFromFlow>[1],
-          edges as Parameters<typeof extractAgentConfigFromFlow>[2],
-          loadedAgent,
-          shareWithOrg,
-          isServiceAccount
-        ),
-      };
-
-      if (loadedAgent) {
-        const updated = await AgentsApi.updateAgent(loadedAgent._key, payload);
-        // Agent's model list may have changed — drop the chat-side cache so
-        // the next chat view for this agent refetches fresh models.
-        invalidateModelsForContext(loadedAgent._key);
-        await refreshAgent(loadedAgent._key, { knownAgent: updated });
-        setCleanSnapshot({
-          nodesJson: serializeNodes(nodes),
-          edgesJson: serializeEdges(edges),
-          agentName: agentName.trim(),
-          shareWithOrg,
-        });
-        setShowPostUpdateDialog(true);
-      } else {
-        const created = await AgentsApi.createAgent(payload);
-        invalidateModelsForContext(created._key);
-        setCleanSnapshot({
-          nodesJson: serializeNodes(nodes),
-          edgesJson: serializeEdges(edges),
-          agentName: agentName.trim(),
-          shareWithOrg,
-        });
-        setSuccess(t('agentBuilder.agentCreated'));
-        router.replace(`/agents/edit?agentKey=${encodeURIComponent(created._key)}`);
-      }
+      const created = await AgentsApi.createAgent(flowPayload(), { ...nameField.requestOptions(), suppressErrorToast: true });
+      invalidateModelsForContext(created._key);
+      markClean();
+      setSuccess(t('agentBuilder.agentCreated'));
+      router.replace(`/agents/edit?agentKey=${encodeURIComponent(created._key)}`);
     } catch (e: unknown) {
-      setError(getUserFacingErrorMessage(e, t('agentBuilder.saveFailed')));
+      // The sentence for the name goes on the name; any other failure is the
+      // banner. Neither is also a toast: the requests above suppress it.
+      const nameReason = fieldErrorsOf(e).name;
+      if (nameReason) {
+        setAgentNameError(nameReason);
+        focusAgentNameInput();
+      } else if (!nameField.handleSaveError(e)) {
+        setError(getUserFacingErrorMessage(e, t('agentBuilder.saveFailed')));
+      }
     } finally {
       setSaving(false);
       saveRef.current = false;
     }
-  }, [
-    agentName,
-    edges,
-    canPersist,
-    saveBlockedByDeprecatedTools,
-    showInlineAgentNameRequired,
-    isServiceAccount,
-    loadedAgent,
-    nodes,
-    refreshAgent,
-    router,
-    setError,
-    setSaving,
-    setSuccess,
-    shareWithOrg,
-    t,
-  ]);
+  }, [blockedSave, flowPayload, focusAgentNameInput, loadedAgent, markClean, nameField, router, setError, setSaving, setSuccess, t]);
+
+  /** OWD-14: saves the edits as the draft; chats keep running the live version. */
+  const handleSaveDraft = useCallback(async () => {
+    if (!loadedAgent || blockedSave()) return;
+    saveRef.current = true;
+    setSaving(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const updated = await AgentsApi.updateAgent(loadedAgent._key, flowPayload(), {
+        ...nameField.requestOptions(),
+        suppressErrorToast: true,
+        publish: false,
+      });
+      await refreshAgent(loadedAgent._key, { knownAgent: updated });
+      markClean();
+      const live = updated?.versioning?.latestVersion ?? loadedAgent.versioning?.latestVersion;
+      toast.success(
+        !harnessOn
+          ? t('agentBuilder.agentUpdated')
+          : live
+            ? t('agentVersions.draftSaved', { version: live })
+            : t('agentVersions.draftSavedNoVersion'),
+      );
+      setVersionsReloadKey((k) => k + 1);
+    } catch (e: unknown) {
+      // As on create: the name's sentence goes on the name, anything else is the banner (no toast).
+      const nameReason = fieldErrorsOf(e).name;
+      if (nameReason) {
+        setAgentNameError(nameReason);
+        focusAgentNameInput();
+      } else if (!nameField.handleSaveError(e)) {
+        setError(getUserFacingErrorMessage(e, t('agentVersions.saveDraftFailed')));
+      }
+    } finally {
+      setSaving(false);
+      saveRef.current = false;
+    }
+  }, [blockedSave, flowPayload, focusAgentNameInput, harnessOn, loadedAgent, markClean, nameField, refreshAgent, setError, setSaving, t]);
+
+  const requestPublish = useCallback(() => {
+    if (!loadedAgent || blockedSave()) return;
+    setPublishError(null);
+    setPublishDialogOpen(true);
+  }, [blockedSave, loadedAgent]);
+
+  /**
+   * OWD-14: publishes the edits as the next version. Edits still in the editor are saved and published in one
+   * request; a saved draft is published as it is.
+   */
+  const handlePublish = useCallback(
+    async (note: string) => {
+      if (!loadedAgent || saveRef.current) return;
+      saveRef.current = true;
+      setSaving(true);
+      setError(null);
+      setPublishError(null);
+      setBanner(null);
+      try {
+        let version: number | null = null;
+        let created = true;
+        if (isDirty) {
+          const updated = await AgentsApi.updateAgent(loadedAgent._key, flowPayload(), {
+            ...nameField.requestOptions(),
+            suppressErrorToast: true,
+            versionNote: note,
+          });
+          // Agent's model list may have changed — drop the chat-side cache so
+          // the next chat view for this agent refetches fresh models.
+          invalidateModelsForContext(loadedAgent._key);
+          await refreshAgent(loadedAgent._key, { knownAgent: updated });
+          markClean();
+          version = updated?.versioning?.latestVersion ?? null;
+        } else {
+          const result = await AgentsApi.publishAgentVersion(loadedAgent._key, note);
+          invalidateModelsForContext(loadedAgent._key);
+          await refreshAgent(loadedAgent._key);
+          version = result?.version?.version ?? null;
+          created = result?.created !== false;
+        }
+        setPublishDialogOpen(false);
+        setVersionsReloadKey((k) => k + 1);
+        if (!created) {
+          toast.info(t('agentVersions.publishUnchanged', { version }));
+          return;
+        }
+        setPublishedVersion(version);
+        if (versionsOpen) {
+          toast.success(
+            version ? t('agentVersions.publishedTitle', { version }) : t('agentVersions.publishedTitleGeneric'),
+          );
+        } else {
+          setShowPostUpdateDialog(true);
+        }
+      } catch (e: unknown) {
+        if (e instanceof AgentPublishIncompleteError) {
+          // The edits are saved; only the publish failed, so they stay a draft that Publish can retry.
+          await refreshAgent(loadedAgent._key, e.agent ? { knownAgent: e.agent } : undefined);
+          markClean();
+          setPublishDialogOpen(false);
+          setVersionsReloadKey((k) => k + 1);
+          setError(t('agentVersions.publishIncomplete'));
+        } else if (fieldErrorsOf(e).name) {
+          // The name's sentence goes on the name, as on create.
+          setPublishDialogOpen(false);
+          setAgentNameError(fieldErrorsOf(e).name);
+          focusAgentNameInput();
+        } else if (!nameField.handleSaveError(e)) {
+          setPublishError(getUserFacingErrorMessage(e, t('agentVersions.publishFailed')));
+        }
+      } finally {
+        setSaving(false);
+        saveRef.current = false;
+      }
+    },
+    [flowPayload, focusAgentNameInput, isDirty, loadedAgent, markClean, nameField, refreshAgent, setError, setSaving, t, versionsOpen]
+  );
+
+  /** OWD-14: a rollback rewrote the draft; load it into the editor in place of the edits it discarded. */
+  const handleRolledBack = useCallback(async () => {
+    if (!loadedAgent) return;
+    invalidateModelsForContext(loadedAgent._key);
+    await refreshAgent(loadedAgent._key);
+    initOnce.current = false;
+    setCleanSnapshot(null);
+    setNodes([]);
+    setEdges([]);
+  }, [loadedAgent, refreshAgent, setEdges, setNodes]);
 
   const handleConfirmServiceAccount = useCallback(async () => {
     if (loadedAgent && !canPersist) return;
@@ -708,12 +1003,14 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           edges as Parameters<typeof extractAgentConfigFromFlow>[2],
           currentAgent ?? null,
           true,
-          true
+          true,
+          bindingToSend(currentAgent)
         ),
+        ...nameField.payloadFields(),
       };
 
       if (currentAgent) {
-        const updated = await AgentsApi.updateAgent(currentAgent._key, agentConfig);
+        const updated = await AgentsApi.updateAgent(currentAgent._key, agentConfig, { ...nameField.requestOptions(), suppressErrorToast: true });
         invalidateModelsForContext(currentAgent._key);
         setServiceAccountConfirmOpen(false);
         await refreshAgent(currentAgent._key, { knownAgent: updated });
@@ -722,10 +1019,11 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           edgesJson: serializeEdges(edges),
           agentName: agentName.trim(),
           shareWithOrg: true,
+          serviceAccountUserId,
         });
-        setSuccess(t('agentBuilder.serviceAccountConverted'));
+        setSuccess(t('agentBuilder.serviceAgentConverted'));
       } else {
-        const created = await AgentsApi.createAgent(agentConfig);
+        const created = await AgentsApi.createAgent(agentConfig, { ...nameField.requestOptions(), suppressErrorToast: true });
         invalidateModelsForContext(created._key);
         setServiceAccountConfirmOpen(false);
         setCleanSnapshot({
@@ -733,18 +1031,32 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           edgesJson: serializeEdges(edges),
           agentName: agentName.trim(),
           shareWithOrg: true,
+          serviceAccountUserId,
         });
         router.replace(`/agents/edit?agentKey=${encodeURIComponent(created._key)}&sa=1`);
       }
     } catch (e: unknown) {
+      const nameReason = fieldErrorsOf(e).name;
+      if (nameReason) {
+        setServiceAccountConfirmOpen(false);
+        setAgentNameError(nameReason);
+        focusAgentNameInput();
+        return;
+      }
+      if (nameField.handleSaveError(e)) {
+        setServiceAccountConfirmOpen(false);
+        return;
+      }
       setServiceAccountError(getUserFacingErrorMessage(e, t('agentBuilder.svcAcctEnableFailed')));
     } finally {
       setServiceAccountCreating(false);
     }
   }, [
     agentName,
+    bindingToSend,
     canPersist,
     edges,
+    serviceAccountUserId,
     hasToolsets,
     loadedAgent,
     nodes,
@@ -754,6 +1066,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     setCleanSnapshot,
     setSuccess,
     showInlineAgentNameRequired,
+    nameField,
     t,
   ]);
 
@@ -781,7 +1094,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     try {
       await AgentsApi.deleteAgent(loadedAgent._key);
       setAgentDeleteDialogOpen(false);
-      router.replace('/chat/');
+      router.replace('/agents/');
     } catch (e: unknown) {
       setError(getUserFacingErrorMessage(e, t('agentBuilder.deleteAgentFailed')));
     } finally {
@@ -796,13 +1109,89 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     return (node?.data?.label as string) || null;
   }, [nodeToDelete, nodes]);
 
+  const tapAddRef = useRef<((data: Record<string, string>) => void) | null>(null);
+  const handleTapAdd = useCallback(
+    (data: Record<string, string>) => {
+      tapAddRef.current?.(data);
+      // The sheet covers the canvas on phones; close it so the new node is in view.
+      if (isMobile) setSidebarOpen(false);
+    },
+    [isMobile, setSidebarOpen]
+  );
+
   const handleGoBack = useCallback(() => {
     if (isDirty) {
       const confirmed = window.confirm(t('agentBuilder.unsavedChangesConfirm'));
       if (!confirmed) return;
     }
-    router.push('/chat');
+    router.push('/agents/');
   }, [isDirty, router, t]);
+
+  const nextPublish = nextVersionNumber(loadedAgent?.versioning);
+  const palette = (
+    <AgentBuilderSidebar
+      open={isMobile || sidebarOpen}
+      inSheet={isMobile}
+      width={isBelowDesktop ? '100%' : AGENT_BUILDER_SIDEBAR_WIDTH}
+      loading={loading}
+      nodeTemplates={nodeTemplates}
+      availableSkills={availableSkills}
+      configuredConnectors={paletteKnowledge.connectors}
+      collectionsNeedBinding={collectionsNeedBinding}
+      catalogs={catalogs}
+      onSearchCatalogs={searchCatalogs}
+      toolsets={toolsets}
+      activeToolsetTypeKeys={activeToolsetTypeKeys}
+      toolsetMergeCheckNodes={nodes as ToolsetTypeKeyFlowNode[]}
+      refreshToolsets={refreshToolsets}
+      mcpServers={mcpServers}
+      mcpMergeCheckNodes={nodes as McpInstanceIdFlowNode[]}
+      refreshMcpServers={() => refreshMcpServers(effectiveAgentKey, isServiceAccount)}
+      onNotify={setBanner}
+      agentKey={effectiveAgentKey}
+      isServiceAccount={isServiceAccount}
+      shareWithOrg={shareWithOrg}
+      paletteStructureLocked={isAgentStructureLocked}
+      paletteDragBlockedMessage={paletteDragBlockedMessage}
+      toolsetsOrgCredentialLocked={isServiceAccountToolsetOrgLocked}
+      webSearchAttached={webSearchAttached}
+      onManageAgentToolsetCredentials={
+        isServiceAccountToolsetOrgLocked
+          ? undefined
+          : (ts) => {
+              if (!effectiveAgentKey) {
+                setBanner(t('agentBuilder.saveAsServiceAgentFirst'));
+                return;
+              }
+              if (!ts.instanceId) return;
+              setAgentToolsetDialog({ toolset: ts, instanceId: ts.instanceId });
+            }
+      }
+    />
+  );
+  // Phones: a bottom sheet. Tablets: floats over the canvas instead of squeezing it.
+  const paletteSlot = isMobile ? (
+    <MobileBottomSheet open={sidebarOpen} onOpenChange={setSidebarOpen} title={t('agentBuilder.palette')}>
+      {palette}
+    </MobileBottomSheet>
+  ) : !isBelowDesktop ? (
+    palette
+  ) : sidebarOpen ? (
+    <Box
+      style={{
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        left: 0,
+        zIndex: 10,
+        width: `min(${AGENT_BUILDER_SIDEBAR_WIDTH}px, 85vw)`,
+        display: 'flex',
+        boxShadow: 'var(--shadow-4)',
+      }}
+    >
+      {palette}
+    </Box>
+  ) : null;
 
   return (
     <ReactFlowProvider>
@@ -814,6 +1203,12 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           agentNameInputRef={agentNameInputRef}
           saving={saving}
           onSave={handleSave}
+          onSaveDraft={handleSaveDraft}
+          onPublish={requestPublish}
+          onOpenVersions={() => setVersionsOpen(true)}
+          versioning={loadedAgent?.versioning ?? null}
+          versioned={harnessOn}
+          unpublished={hasUnpublishedChanges(loadedAgent?.versioning, isDirty)}
           onGoBack={handleGoBack}
           isDirty={isDirty}
           shareWithOrg={shareWithOrg}
@@ -821,18 +1216,34 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           isFlowStructureLocked={isAgentStructureLocked}
           canPersist={canPersist}
           saveBlockedByDeprecatedTools={saveBlockedByDeprecatedTools}
+          saveBlockedReason={saveBlockedByEmptyMcpServers ? t('agentBuilder.mcpServerNeedsToolsTooltip') : undefined}
           isServiceAccount={isServiceAccount}
-          editing={Boolean(loadedAgent)}
-          onEnableServiceAccount={canPersist ? handleRequestServiceAccount : undefined}
+          serviceAccountUserId={serviceAccountUserId}
+          onServiceAccountUserIdChange={canPersist ? setServiceAccountUserId : undefined}
+          editing={Boolean(loadedAgent || editingKey)}
+          loading={agentLoading || agentLoadFailed}
+          onEnableServiceAccount={canPersist && canConvertToServiceAgent(loadedAgent, isAdmin, Boolean(editingKey)) ? handleRequestServiceAccount : undefined}
           canDeleteAgent={Boolean(loadedAgent?.can_delete)}
           onRequestDeleteAgent={() => setAgentDeleteDialogOpen(true)}
+          onExport={loadedAgent && harnessOn ? () => setExportOpen(true) : undefined}
           serviceAccountPermissionDenied={!canAccessServiceAgent}
+          // Only an administrator picks the account a service agent searches as,
+          // and the server refuses anyone else. An unknown admin state reads as
+          // no, the same way converting to a service agent does.
+          serviceAccountIdentityPermissionDenied={isAdmin !== true}
           deletePermissionDenied={!canDeleteAgentPermission}
-          sharePermissionDenied={!canShareAgent}
+          sharePermissionDenied={isOrgShareLocked(loadedAgent, canShareAgent)}
           createdBy={loadedAgent?.createdBy ?? null}
+          nameFieldExtra={nameField.nameFieldExtra}
         />
 
-        {((loadedAgent && !canPersist) || error || banner || success || showDeprecatedBanner) && (
+        {importResult ? (
+          <Box px="4" py="3" style={{ flexShrink: 0, borderBottom: '1px solid var(--olive-3)', background: 'var(--olive-1)' }}>
+            <ImportNeedsChoice result={importResult} configuredModels={availableModels} onChoose={() => setSidebarOpen(true)} onClose={closeImportResult} />
+          </Box>
+        ) : null}
+
+        {((loadedAgent && !canPersist) || error || banner || success || showDeprecatedBanner || saveBlockedByEmptyMcpServers) && (
           <Flex
             direction="column"
             gap="2"
@@ -931,6 +1342,13 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
                 );
               })()
             ) : null}
+            {saveBlockedByEmptyMcpServers ? (
+              <Callout.Root color="amber" variant="surface" size="1">
+                <Callout.Text>
+                  {t('agentBuilder.mcpServerNeedsToolsBanner', { names: mcpServersWithoutTools.join(', ') })}
+                </Callout.Text>
+              </Callout.Root>
+            ) : null}
             {success ? (
               <Callout.Root color="green" variant="surface" size="1">
                 <Flex align="start" justify="between" gap="3" wrap="wrap">
@@ -944,97 +1362,139 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           </Flex>
         )}
 
-        <Flex style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-          <AgentBuilderSidebar
-            open={sidebarOpen}
-            width={AGENT_BUILDER_SIDEBAR_WIDTH}
-            loading={loading}
-            nodeTemplates={nodeTemplates}
-            availableSkills={availableSkills}
-            configuredConnectors={configuredConnectors}
-            toolsets={toolsets}
-            activeToolsetTypeKeys={activeToolsetTypeKeys}
-            toolsetMergeCheckNodes={nodes as ToolsetTypeKeyFlowNode[]}
-            refreshToolsets={refreshToolsets}
-            mcpServers={mcpServers}
-            mcpMergeCheckNodes={nodes as McpInstanceIdFlowNode[]}
-            refreshMcpServers={() => refreshMcpServers(effectiveAgentKey, isServiceAccount)}
-            onNotify={setBanner}
-            agentKey={effectiveAgentKey}
-            isServiceAccount={isServiceAccount}
-            paletteStructureLocked={isAgentStructureLocked}
-            paletteDragBlockedMessage={paletteDragBlockedMessage}
-            toolsetsOrgCredentialLocked={isServiceAccountToolsetOrgLocked}
-            webSearchAttached={webSearchAttached}
-            onManageAgentToolsetCredentials={
-              isServiceAccountToolsetOrgLocked
-                ? undefined
-                : (ts) => {
-                    if (!effectiveAgentKey) {
-                      setBanner(t('agentBuilder.saveAsServiceAccountFirst'));
-                      return;
-                    }
-                    if (!ts.instanceId) return;
-                    setAgentToolsetDialog({ toolset: ts, instanceId: ts.instanceId });
-                  }
-            }
-          />
-          <AgentBuilderCanvas
-            sidebarOpen={sidebarOpen}
-            sidebarWidth={AGENT_BUILDER_SIDEBAR_WIDTH}
-            nodes={nodes}
-            edges={edges}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onConnect={onConnect}
-            onEdgeClick={onEdgeClick}
-            setNodes={setNodes}
-            setEdges={setEdges}
-            nodeTemplates={nodeTemplates}
-            configuredConnectors={configuredConnectors}
-            activeAgentConnectors={activeAgentConnectors}
-            onNodeDelete={(id) => {
-              setNodeToDelete(id);
-              setDeleteDialogOpen(true);
-            }}
-            onError={(m) => setBanner(m)}
-            readOnly={isAgentStructureLocked}
-          />
-        </Flex>
-
-        <Flex
-          align="center"
-          justify="between"
-          px="4"
-          py="3"
-          gap="3"
-          wrap="wrap"
-          style={{
-            borderTop: '1px solid var(--olive-3)',
-            flexShrink: 0,
-            background: 'var(--olive-1)',
-            fontFamily: 'Manrope, sans-serif',
-          }}
-        >
-          <Button variant="soft" color="gray" onClick={() => setSidebarOpen((s) => !s)}>
-            <Flex align="center" gap="2">
-              <MaterialIcon
-                name={sidebarOpen ? 'arrow_back' : 'arrow_forward'}
-                size={18}
-                color="var(--slate-11)"
+        <Flex style={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
+          <PaletteTapAddContext.Provider value={isAgentStructureLocked ? null : handleTapAdd}>
+            {paletteSlot}
+          </PaletteTapAddContext.Provider>
+          <SubAgentModelsProvider configuredModels={availableModels}>
+          <McpLiveServersContext.Provider value={mcpServersLoaded && !loading ? mcpServers : null}>
+            <ErrorBoundary
+              resetKeys={[agentKey]}
+              fallback={(error, reset) => <ErrorFallback error={error} reset={reset} nested />}
+            >
+              <AgentBuilderCanvas
+                sidebarOpen={sidebarOpen}
+                sidebarWidth={AGENT_BUILDER_SIDEBAR_WIDTH}
+                nodes={nodes}
+                edges={edges}
+                onNodesChange={onNodesChange}
+                onEdgesChange={onEdgesChange}
+                onConnect={onConnect}
+                onEdgeClick={onEdgeClick}
+                setNodes={setNodes}
+                setEdges={setEdges}
+                nodeTemplates={nodeTemplates}
+                configuredConnectors={configuredConnectors}
+                activeAgentConnectors={activeAgentConnectors}
+                onNodeDelete={(id) => {
+                  setNodeToDelete(id);
+                  setDeleteDialogOpen(true);
+                }}
+                onError={(m) => setBanner(m)}
+                readOnly={isAgentStructureLocked}
+                tapAddRef={tapAddRef}
+                loadingLabel={agentLoading ? t('agentBuilder.loadingAgent') : undefined}
+                mcpDropBlockedMessage={
+                  loadedAgent?.mcpServersUnavailable ? t('agentBuilder.mcpServersUnavailableNoDrop') : undefined
+                }
               />
-              {sidebarOpen ? t('agentBuilder.hidePalette') : t('agentBuilder.showPalette')}
-            </Flex>
-          </Button>
-          {loadedAgent ? (
-            <Button variant="soft" color="green" onClick={() => router.push(buildChatHref({ agentId: loadedAgent._key }))}>
-              <Flex align="center" gap="2">
-                <MaterialIcon name="chat" size={18} />
-                {t('agentBuilder.openInChat')}
+            </ErrorBoundary>
+          </McpLiveServersContext.Provider>
+          </SubAgentModelsProvider>
+          {agentLoadFailed ? (
+            <Flex
+              role="alert"
+              direction="column"
+              align="center"
+              justify="center"
+              gap="3"
+              p="4"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                zIndex: 11,
+                textAlign: 'center',
+                background: 'var(--agent-flow-canvas-bg)',
+              }}
+            >
+              <MaterialIcon name="error_outline" size={32} color="var(--red-11)" />
+              <Text size="3" weight="medium" style={{ color: 'var(--olive-12)' }}>
+                {agentGone ? t('chat.agentNotFound.title') : t('agentBuilder.agentLoadFailedTitle')}
+              </Text>
+              <Text size="2" style={{ color: 'var(--olive-11)', maxWidth: 360 }}>
+                {agentGone ? t('chat.agentNotFound.description') : t('agentBuilder.agentLoadFailedDescription')}
+              </Text>
+              <Flex gap="2" wrap="wrap" justify="center">
+                <Button variant="soft" color="gray" onClick={() => router.push('/chat')} style={touchTarget(isMobile)}>
+                  {t('chat.backToChat')}
+                </Button>
+                {agentGone ? null : (
+                  <Button onClick={retryLoad} style={touchTarget(isMobile)}>
+                  {t('agentBuilder.agentLoadRetry')}
+                </Button>
+                )}
               </Flex>
-            </Button>
+            </Flex>
+          ) : null}
+          {isMobile && !sidebarOpen ? (
+            <IconButton
+              type="button"
+              size="3"
+              radius="full"
+              // A viewer who cannot edit still opens the palette to authenticate toolsets.
+              aria-label={isAgentStructureLocked ? t('agentBuilder.palette') : t('agentBuilder.addToCanvas')}
+              onClick={() => setSidebarOpen(true)}
+              style={{
+                ...touchTarget(true),
+                position: 'absolute',
+                right: 'calc(var(--space-4) + env(safe-area-inset-right))',
+                bottom: 'calc(var(--space-4) + env(safe-area-inset-bottom))',
+                zIndex: 10,
+                boxShadow: 'var(--shadow-4)',
+              }}
+            >
+              <MaterialIcon name={isAgentStructureLocked ? 'account_tree' : 'add'} size={24} />
+            </IconButton>
           ) : null}
         </Flex>
+
+        {!isMobile || loadedAgent ? (
+          <Flex
+            align="center"
+            justify="between"
+            px="4"
+            py="3"
+            gap="3"
+            wrap="wrap"
+            style={{
+              borderTop: '1px solid var(--olive-3)',
+              flexShrink: 0,
+              background: 'var(--olive-1)',
+              fontFamily: 'Manrope, sans-serif',
+            }}
+          >
+            {isMobile ? null : (
+              <Button variant="soft" color="gray" onClick={() => setSidebarOpen((s) => !s)}>
+                <Flex align="center" gap="2">
+                  <MaterialIcon
+                    name={sidebarOpen ? 'arrow_back' : 'arrow_forward'}
+                    size={18}
+                    color="var(--slate-11)"
+                  />
+                  {sidebarOpen ? t('agentBuilder.hidePalette') : t('agentBuilder.showPalette')}
+                </Flex>
+              </Button>
+            )}
+            {loadedAgent ? (
+              <Button variant="soft" color="green" onClick={() => router.push(buildChatHref({ agentId: loadedAgent._key }))}>
+                <Flex align="center" gap="2">
+                  <MaterialIcon name="chat" size={18} />
+                  {t('agentBuilder.openInChat')}
+                </Flex>
+              </Button>
+            ) : null}
+          </Flex>
+        ) : null}
       </Flex>
 
       {/* ── Delete node dialog ── */}
@@ -1131,10 +1591,62 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         isDeleting={isDeletingAgent}
       />
 
+      {loadedAgent ? (
+        <ExportAgentDialog
+          open={exportOpen}
+          onOpenChange={setExportOpen}
+          agentKey={loadedAgent._key}
+          agentName={agentName.trim() || loadedAgent.name || ''}
+        />
+      ) : null}
+
+      {loadedAgent ? (
+        <AgentVersionsPanel
+          open={versionsOpen}
+          onOpenChange={setVersionsOpen}
+          agentKey={loadedAgent._key}
+          canEdit={canPersist}
+          localEdits={isDirty}
+          reloadKey={versionsReloadKey}
+          onRequestPublish={requestPublish}
+          onRolledBack={handleRolledBack}
+        />
+      ) : null}
+
+      <VersionNoteDialog
+        open={publishDialogOpen}
+        onOpenChange={(o) => {
+          if (!o && !saving) setPublishDialogOpen(false);
+        }}
+        title={
+          nextPublish
+            ? t('agentVersions.publishTitle', { version: nextPublish })
+            : t('agentVersions.publishTitleGeneric')
+        }
+        body={
+          nextPublish
+            ? t('agentVersions.publishBody', { version: nextPublish })
+            : t('agentVersions.publishBodyGeneric')
+        }
+        noteLabel={t('agentVersions.noteLabel')}
+        confirmLabel={t('agentVersions.publish')}
+        busyLabel={t('agentVersions.publishing')}
+        busy={saving}
+        error={publishError}
+        onConfirm={(note) => void handlePublish(note)}
+        container={versionsOpen ? publishModalHost : null}
+      />
+
       {/* ── Post-update dialog ── */}
       <Dialog.Root open={showPostUpdateDialog} onOpenChange={setShowPostUpdateDialog}>
         <Dialog.Content style={{ maxWidth: 360 }}>
-          <VisuallyHidden><Dialog.Title>{t('agentBuilder.agentUpdated')}</Dialog.Title></VisuallyHidden>
+          <VisuallyHidden>
+            <Dialog.Title>
+              {publishedVersion
+                ? t('agentVersions.publishedTitle', { version: publishedVersion })
+                : t('agentVersions.publishedTitleGeneric')}
+            </Dialog.Title>
+          </VisuallyHidden>
           <Flex direction="column" gap="4">
             <Flex align="center" gap="3">
               <Box
@@ -1154,10 +1666,12 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
               </Box>
               <Box>
                 <Text size="3" weight="bold" style={{ color: 'var(--olive-12)', display: 'block', lineHeight: 1.3 }}>
-                  {t('agentBuilder.agentUpdated')}
+                  {publishedVersion
+                    ? t('agentVersions.publishedTitle', { version: publishedVersion })
+                    : t('agentVersions.publishedTitleGeneric')}
                 </Text>
                 <Text size="2" style={{ color: 'var(--olive-11)', display: 'block', lineHeight: 1.4 }}>
-                  {t('agentBuilder.agentUpdatedDesc')}
+                  {t('agentVersions.publishedDesc')}
                 </Text>
               </Box>
             </Flex>

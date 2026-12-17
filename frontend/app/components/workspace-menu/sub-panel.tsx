@@ -1,45 +1,123 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Box } from '@radix-ui/themes';
+import React, { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
+import { Box, Button, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 
 // ============================================================
 // SubPanel — shared floating container for expanded sub-panels
 // ============================================================
 
+/** Minimum gap between the floating panel and the viewport edges. */
+const VIEWPORT_GAP = 8;
+
+/**
+ * The workspace-menu row that opens the panel with this title. On a phone the menu steps
+ * aside while the sheet is up and its rows render again when it closes, so focus goes
+ * back to the row by its marker rather than to the node that was clicked. Null once the
+ * page itself is gone (the sheet can close as the page is torn down).
+ */
+export function findPanelOpener(title: string): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const rows = document.querySelectorAll<HTMLElement>('[data-opens-panel]');
+  return Array.from(rows).find((row) => row.getAttribute('data-opens-panel') === title) ?? null;
+}
+
+/** True inside a SubPanel whose rows are a single choice (rendered as radios). */
+const ChoiceGroupContext = createContext(false);
+
 interface SubPanelProps {
   isOpen: boolean;
+  /** Sheet title on mobile */
+  title: string;
+  /** Returns to the main menu (mobile back and close) */
+  onBack: () => void;
   children: React.ReactNode;
+  /**
+   * The rows are a single choice (Appearance): wrap them in a radio group named
+   * with this label, so the chosen option is announced as checked.
+   */
+  choiceGroupLabel?: string;
 }
 
 /**
  * Floating panel that appears to the right of the workspace menu.
- * Renders nothing when closed.
+ * On mobile it opens as a bottom sheet instead. Renders nothing when closed.
  */
-export function SubPanel({ isOpen, children }: SubPanelProps) {
+export function SubPanel({ isOpen, title, onBack, children, choiceGroupLabel }: SubPanelProps) {
+  const isMobile = useIsMobile();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [shiftUp, setShiftUp] = useState(0);
+
+  // The panel hangs from the menu's top edge; when it is taller than the space below,
+  // lift it so its last row stays on screen (it scrolls once it fills the viewport).
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!isOpen || isMobile || !el) return;
+    const rect = el.getBoundingClientRect();
+    const top = rect.top + shiftUp;
+    const next = Math.max(0, Math.min(top - VIEWPORT_GAP, top + rect.height - (window.innerHeight - VIEWPORT_GAP)));
+    // The browser snaps layout to 1/64px, so the measured top drifts by a hair on every pass and a
+    // fractional shift never settles: React hits its update-depth limit and the sidebar crashes.
+    setShiftUp((prev) => (Math.abs(next - prev) < 1 ? prev : Math.round(next)));
+  }, [isOpen, isMobile, children, shiftUp]);
+
   if (!isOpen) return null;
+
+  const rows = choiceGroupLabel ? (
+    <ChoiceGroupContext.Provider value>
+      <Box
+        role="radiogroup"
+        aria-label={choiceGroupLabel}
+        style={{ display: 'flex', flexDirection: 'column', gap: 'calc(var(--space-1) / 2)' }}
+      >
+        {children}
+      </Box>
+    </ChoiceGroupContext.Provider>
+  ) : (
+    children
+  );
+
+  if (isMobile) {
+    // The sheet is portalled outside the workspace menu; the menu ignores outside
+    // clicks and focus while a sheet is open, so the sheet does not close it.
+    return (
+      <MobileBottomSheet
+        open
+        title={title}
+        onBack={onBack}
+        onOpenChange={onBack}
+        returnFocusTo={() => findPanelOpener(title)}
+      >
+        {rows}
+      </MobileBottomSheet>
+    );
+  }
 
   return (
     <Box
+      ref={panelRef}
       style={{
         position: 'absolute',
         left: '100%',
-        marginLeft: 8,
-        top: 0,
+        marginLeft: 'var(--space-2)',
+        top: -shiftUp,
+        maxHeight: `calc(100dvh - ${VIEWPORT_GAP * 2}px)`,
+        overflowY: 'auto',
         borderRadius: 'var(--radius-1)',
-        border: '1px solid var(--olive-3)',
-        backgroundColor: 'var(--color-background)',
-        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.15)',
-        padding: 4,
+        border: '1px solid var(--border-subtle)',
+        backgroundColor: 'var(--color-panel-solid)',
+        boxShadow: 'var(--shadow-5)',
+        padding: 'var(--space-1)',
         display: 'flex',
         flexDirection: 'column',
-        gap: 2,
-        fontFamily: 'Manrope, sans-serif',
+        gap: 'calc(var(--space-1) / 2)',
         width: 250,
       }}
     >
-      {children}
+      {rows}
     </Box>
   );
 }
@@ -57,7 +135,9 @@ interface SubPanelItemProps {
 }
 
 /**
- * A row inside a SubPanel.
+ * A row inside a SubPanel: a Radix ghost Button, so hover, press and the focus
+ * ring are Radix's. Inside a choice group (SubPanel `choiceGroupLabel`) it is a
+ * radio, checked when active.
  *
  * Key layout guarantees:
  *  - Content is left-aligned regardless of icon presence.
@@ -71,41 +151,30 @@ export function SubPanelItem({
   isActive = false,
   onClick,
 }: SubPanelItemProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
+  const inChoiceGroup = useContext(ChoiceGroupContext);
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      color="gray"
+      size="2"
       onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      role={inChoiceGroup ? 'radio' : undefined}
+      aria-checked={inChoiceGroup ? isActive : undefined}
       style={{
-        // Reset native button defaults
-        appearance: 'none',
         margin: 0,
-        font: 'inherit',
-        color: 'inherit',
-        outline: 'none',
-        textDecoration: 'none',
-        // Layout
         display: 'flex',
         alignItems: 'center',
-        gap: 8,
+        justifyContent: 'flex-start',
+        gap: 'var(--space-2)',
         width: '100%',
-        height: 32,
-        padding: '0 8px',
+        // Radix sizes a ghost button content-box; border-box keeps the row at 32px.
         boxSizing: 'border-box',
+        height: 'var(--space-6)',
+        padding: '0 var(--space-2)',
         flexShrink: 0,
         whiteSpace: 'nowrap',
-        // Visual
         borderRadius: 'var(--radius-1)',
-        backgroundColor: isHovered
-            ? 'var(--olive-3)'
-            : 'var(--effects-translucent)',
-        border: isHovered
-            ? '1px solid var(--olive-4)'
-            : 'none',
-        cursor: 'pointer',
       }}
     >
       {/* Icon slot — only rendered when an icon is provided */}
@@ -113,23 +182,23 @@ export function SubPanelItem({
         <MaterialIcon
           name={icon}
           size={16}
-          color={isActive ? 'var(--slate-12)' : 'var(--slate-11)'}
+          color={isActive ? 'var(--text-primary)' : 'var(--text-secondary)'}
         />
       )}
 
       {/* Label — fills available space, left-aligned */}
-      <span
+      <Text
+        as="span"
+        size="2"
+        weight="regular"
         style={{
           flex: 1,
-          fontSize: 13,
-          fontWeight: 400,
-          lineHeight: '20px',
-          color: isActive ? 'var(--slate-12)' : 'var(--slate-11)',
+          color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
           textAlign: 'left',
         }}
       >
         {label}
-      </span>
+      </Text>
 
       {/* Checkmark — always in the DOM so panel width stays stable.
           Use visibility rather than conditional render. */}
@@ -141,8 +210,8 @@ export function SubPanelItem({
           visibility: isActive ? 'visible' : 'hidden',
         }}
       >
-        <MaterialIcon name="check" size={16} color="var(--slate-11)" />
+        <MaterialIcon name="check" size={16} color="var(--text-secondary)" />
       </span>
-    </button>
+    </Button>
   );
 }

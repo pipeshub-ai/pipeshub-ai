@@ -1,13 +1,15 @@
 'use client';
 
+import { useDemoDataActive } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
 import React, { useState } from 'react';
-import { Flex, Text, Button } from '@radix-ui/themes';
+import { Box, Flex, Text, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { TableSkeleton } from '@/app/components/data-display/table-skeleton';
+import { KbGridSkeleton } from './kb-grid-skeleton';
 import { useKnowledgeBaseStore } from '../store';
 import { useTranslation } from 'react-i18next';
 import { DeleteConfirmationDialog } from './dialogs'; 
-import { KbGridView, KbListView } from '@/config';
+import { KbGridView, KbListView, useKbListExtraColumns } from '@/config';
 import type {
   KnowledgeBaseItem,
   KnowledgeHubNode,
@@ -17,9 +19,17 @@ import type {
 } from '../types';
 import { AlertSquareIcon, EmptyIcon, NotFoundIcon } from '@/app/components/ui';
 import { resolveRootKbIdFromContext } from '../utils/resolve-root-kb-id';
+import { TableHeaderCell } from './kb-list-view';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { PAGE_PADDING_X } from '@/app/components/ui/responsive';
+import { kbCol, kbColMin, useKbColumnWidths } from './kb-column-widths';
+import { KbPaginationFooter } from './kb-pagination';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 
 // Union type for items that can be displayed
 type TableItem = KnowledgeBaseItem | KnowledgeHubNode | AllRecordItem;
+
+const NO_ITEMS: TableItem[] = [];
 
 // Type guard to check if item is KnowledgeHubNode
 function isKnowledgeHubNode(item: TableItem): item is KnowledgeHubNode {
@@ -31,13 +41,20 @@ interface KbDataTableProps {
   isLoading?: boolean;
   isRefreshing?: boolean;
   error?: string | null;
+  /** False when repeating the request cannot help (the view is too large to list), so no retry button. */
+  errorRetryable?: boolean;
+  /** The listing answered that its source is still being prepared: nothing to list yet, and the page asks again by itself. */
+  preparing?: boolean;
   pagination?: {
-    page: number;
     limit: number;
     totalItems: number;
-    totalPages: number;
+    startIndex?: number;
+    endIndex?: number;
     hasNext: boolean;
     hasPrev: boolean;
+    nextCursor?: string | null;
+    prevCursor?: string | null;
+    totalCapped?: boolean;
   };
   permissions?: NodePermissions;
   currentNodeName?: string;
@@ -45,13 +62,19 @@ interface KbDataTableProps {
   showSourceColumn?: boolean;
   showCheckbox?: boolean;
   hasActiveFilters?: boolean;
+  /** An Author filter is set: the empty state says nothing you can access is by them. */
+  hasAuthorFilter?: boolean;
   hasSearchQuery?: boolean;
+  /** Clears the search; shown as a button on the no-results state. */
+  onClearSearch?: () => void;
   hasCollections?: boolean;
+  extrasRefreshKey?: number;
   onRefresh?: () => void;
-  onPageChange?: (page: number) => void;
+  onCursorChange?: (cursor: string | null, direction?: 'next' | 'prev') => void;
   onLimitChange?: (limit: number) => void;
   onItemClick: (item: TableItem) => void;
-  onPreview?: (item: TableItem) => void;
+  onPreview?: (item: TableItem, opts?: KbPreviewOptions) => void;
+  onGoToParent?: (item: KnowledgeHubNode) => void;
   onRename?: (item: TableItem, newName: string) => Promise<void>;
   onReindex?: (item: TableItem, statusFilters?: string[]) => void;
   onReplace?: (item: TableItem) => void;
@@ -62,13 +85,19 @@ interface KbDataTableProps {
   onUpload?: () => void;
   onGoToCollection?: () => void;
   refreshData?: (deletedIds?: string[]) => Promise<void>;
+  /** False when no collection is open (a search at the Collections root): see `needsCollectionContext`. */
+  hasCollectionContext?: boolean;
 }
 
+import type { KbPreviewOptions } from '../utils/kb-table-item-actions';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 export function KbDataTable({
   items,
   isLoading = false,
   isRefreshing = false,
   error = null,
+  errorRetryable = true,
+  preparing = false,
   pagination,
   permissions,
   currentNodeName,
@@ -76,13 +105,17 @@ export function KbDataTable({
   showSourceColumn = false,
   showCheckbox = true,
   hasActiveFilters = false,
+  hasAuthorFilter = false,
   hasSearchQuery = false,
+  onClearSearch,
   hasCollections = false,
+  extrasRefreshKey = 0,
   onRefresh,
-  onPageChange,
+  onCursorChange,
   onLimitChange,
   onItemClick,
   onPreview,
+  onGoToParent,
   onRename,
   onReindex,
   onReplace,
@@ -93,8 +126,12 @@ export function KbDataTable({
   onUpload,
   onGoToCollection,
   refreshData,
+  hasCollectionContext = true,
 }: KbDataTableProps) {
   const { t } = useTranslation();
+  // Looked up here, not in the list or grid: those unmount behind the loader on
+  // every navigation, which would ask for the connectors again on every click.
+  useDemoDataActive();
   const { selectedItems, toggleItemSelection, selectItem, clearSelection, selectedRecords, toggleRecordSelection, selectRecord, clearRecordSelection, deleteNode, deletingNodeIds, viewMode, sort, setSort, allRecordsSort, setAllRecordsSort, tableData: storeTableData, allRecordsSidebarSelection, isLoadingFlatCollections, loadingAppIds, appNodes } =
     useKnowledgeBaseStore();
 
@@ -106,11 +143,14 @@ export function KbDataTable({
     isLoadingFlatCollections || (kbApp ? loadingAppIds.has(kbApp.id) : false);
 
   const isAllRecords = pageViewMode === 'all-records';
+  const extraColumns = useKbListExtraColumns(items, extrasRefreshKey);
   const activeSelectedItems = isAllRecords ? selectedRecords : selectedItems;
   const activeToggleSelection = isAllRecords ? toggleRecordSelection : toggleItemSelection;
 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<TableItem | null>(null);
+  // Stays a moment after it clears, so the dialog closes with its animation.
+  const { value: deleteTarget, open: deleteOpen } = useLingeringValue(itemToDelete);
 
   const allSelected = items.length > 0 && items.every((item) => activeSelectedItems.has(item.id));
   const _someSelected = items.some((item) => activeSelectedItems.has(item.id));
@@ -139,40 +179,41 @@ export function KbDataTable({
     setDeleteDialogOpen(true);
   };
 
-  const handleDeleteConfirm = async () => {
-    if (!itemToDelete) return;
-
+  /** Collection, folder or file, and the collection it sits in, as the delete API needs them. */
+  const resolveDeleteTarget = (item: TableItem) => {
     const storeState = useKnowledgeBaseStore.getState();
     const kbId = resolveRootKbIdFromContext({
       breadcrumbs: storeState.tableData?.breadcrumbs,
       categorizedNodes: storeState.categorizedNodes,
       parentId:
-        isKnowledgeHubNode(itemToDelete) && 'parentId' in itemToDelete
-          ? itemToDelete.parentId
+        isKnowledgeHubNode(item) && 'parentId' in item
+          ? item.parentId
           : undefined,
-      nodeId: itemToDelete.id,
+      nodeId: item.id,
     });
 
-    const isFolder = isKnowledgeHubNode(itemToDelete)
-      ? ['kb', 'app', 'folder', 'recordGroup'].includes(itemToDelete.nodeType)
-      : itemToDelete.type === 'folder';
-
     const isRootCollection =
-      isKnowledgeHubNode(itemToDelete) &&
-      itemToDelete.nodeType === 'recordGroup' &&
-      kbId === itemToDelete.id;
+      isKnowledgeHubNode(item) &&
+      item.nodeType === 'recordGroup' &&
+      kbId === item.id;
 
-    const nodeType = isKnowledgeHubNode(itemToDelete)
-      ? itemToDelete.nodeType === 'record'
+    const nodeType: 'app' | 'folder' | 'record' = isKnowledgeHubNode(item)
+      ? item.nodeType === 'record'
         ? 'record'
-        : itemToDelete.nodeType === 'app' || itemToDelete.nodeType === 'kb' || isRootCollection
+        : item.nodeType === 'app' || item.nodeType === 'kb' || isRootCollection
         ? 'app'
-        : ['folder', 'recordGroup'].includes(itemToDelete.nodeType)
+        : ['folder', 'recordGroup'].includes(item.nodeType)
         ? 'folder'
         : 'record'
-      : itemToDelete.type === 'folder'
+      : item.type === 'folder'
       ? 'folder'
       : 'record';
+    return { kbId, nodeType };
+  };
+
+  const handleDeleteConfirm = async () => {
+    if (!itemToDelete) return;
+    const { kbId, nodeType } = resolveDeleteTarget(itemToDelete);
 
     try {
       await deleteNode(itemToDelete.id, nodeType, kbId || undefined, refreshData);
@@ -182,13 +223,9 @@ export function KbDataTable({
       // Error toast is already handled in the store action.
       // Close the dialog on permission-denied responses so users aren't stuck
       // with an action they cannot perform.
-      const err = error as {
-        statusCode?: number;
-        response?: { status?: number; data?: { message?: string } };
-        message?: string;
-      };
-      const status = err.statusCode ?? err.response?.status;
-      const message = (err.response?.data?.message ?? err.message ?? '').toLowerCase();
+      const status = apiErrorStatus(error);
+      const rawMessage = (error as { message?: unknown } | null)?.message;
+      const message = typeof rawMessage === 'string' ? rawMessage.toLowerCase() : '';
       const isPermissionDenied = status === 403 || message.includes('permission');
       if (isPermissionDenied) {
         setDeleteDialogOpen(false);
@@ -198,32 +235,29 @@ export function KbDataTable({
   };
 
   const getWarningMessage = (_item: TableItem): string | undefined => undefined;
+  const isMobile = useIsMobile();
 
-  // Show refreshing state
-  if (isRefreshing) {
+  const showSkeleton = isRefreshing || isLoading;
+  // The list keeps its header and shimmers its own body; the grid shimmers placeholder cards.
+  if (showSkeleton && viewMode === 'grid') {
     return (
-      <Flex align="center" justify="center" style={{ flex: 1 }}>
-        <LottieLoader variant="loader" size={32} showLabel label={t('common.refreshing')} />
-      </Flex>
-    );
-  }
-
-  // Show loading state
-  if (isLoading) {
-    return (
-      <Flex align="center" justify="center" style={{ flex: 1, backgroundColor: 'var(--olive-2)' }}>
-        <LottieLoader variant="loader" size={32} showLabel />
-      </Flex>
+      <KbGridSkeleton label={isRefreshing ? t('common.refreshing') : t('common.loading', { defaultValue: 'Loading' })} />
     );
   }
 
   // Show error state
-  if (error) {
+  if (error && !showSkeleton) {
     return (
-      <Flex align="center" justify="center" direction="column" gap="3" style={{ flex: 1 }}>
+      <Flex
+        align="center"
+        justify="center"
+        direction="column"
+        gap="3"
+        style={{ flex: 1, padding: '0 var(--space-4)', textAlign: 'center' }}
+      >
         <AlertSquareIcon size={56} color="var(--red-11)" />
-        <Text size="2" color="red">{error}</Text>
-        {onRefresh && (
+        <Text size="2" color="red" role="alert">{error}</Text>
+        {onRefresh && errorRetryable && (
           <Button onClick={onRefresh} variant="soft" size="2">
             <MaterialIcon name="refresh" size={16} />
             {t('action.tryAgain')}
@@ -233,9 +267,24 @@ export function KbDataTable({
     );
   }
 
+  // A source still being prepared has rows to come, not none: hold the table's place instead of an empty state.
+  if (!showSkeleton && items.length === 0 && preparing) {
+    return viewMode === 'grid' ? (
+      <KbGridSkeleton label={t('kb.sourcePreparing')} />
+    ) : (
+      <RecordsLoadingTable
+        label={t('kb.sourcePreparing')}
+        showSourceColumn={showSourceColumn}
+        showAuthorColumn={isAllRecords}
+        isMobile={isMobile}
+      />
+    );
+  }
+
   // Show empty state when no node selected (no breadcrumbs) - Collections mode only
   const hasBreadcrumbs = !!storeTableData?.breadcrumbs?.length;
   if (
+    !showSkeleton &&
     items.length === 0 &&
     !hasBreadcrumbs &&
     pageViewMode === 'collections' &&
@@ -247,10 +296,15 @@ export function KbDataTable({
     // so the user doesn't think they have no collections while the API is
     // still responding.
     if (isLoadingCollections) {
-      return (
-        <Flex align="center" justify="center" style={{ flex: 1, backgroundColor: 'var(--olive-2)' }}>
-          <LottieLoader variant="loader" size={32} showLabel />
-        </Flex>
+      return viewMode === 'grid' ? (
+        <KbGridSkeleton label={t('common.loading', { defaultValue: 'Loading' })} />
+      ) : (
+        <RecordsLoadingTable
+          label={t('common.loading', { defaultValue: 'Loading' })}
+          showSourceColumn={false}
+          showAuthorColumn={false}
+          isMobile={isMobile}
+        />
       );
     }
 
@@ -269,7 +323,7 @@ export function KbDataTable({
               ? t('sidebar.noCollectionSelected')
               : t('sidebar.noCollectionsAvailable')}
           </Text>
-          <Text size="2" style={{ color: 'var(--slate-10)' }}>
+          <Text size="2" style={{ color: 'var(--slate-11)' }}>
             {hasCollections
               ? t('sidebar.selectCollectionOrCreate')
               : t('sidebar.noCollectionsCreatePrompt')}
@@ -294,64 +348,106 @@ export function KbDataTable({
     );
   }
 
+  // A page can be empty while the listing says more follows (the server stopped looking for the moment): that page is not "no results".
+  const emptyPageMore = items.length === 0 && !showSkeleton && pagination?.hasNext === true;
   return (
-    <Flex direction="column" style={{ flex: 1, overflow: 'hidden', backgroundColor: 'var(--olive-2)' }}>
+    <Flex direction="column" style={{ flex: 1, overflow: 'hidden', background: 'linear-gradient(to bottom, var(--olive-2), var(--olive-1))' }}>
       {/* Conditional view rendering based on viewMode */}
-      {items.length === 0 ? (
-        <Flex
-          align="center"
-          justify="center"
-          direction="column"
-          gap="4"
-          style={{ minHeight: '400px', flex: 1 }}
-        >
-          {/* Dynamic heading based on mode, filters, and current node name */}
-          <Flex direction="column" align="center" gap="1">
-            {!hasSearchQuery && !hasActiveFilters && <EmptyIcon size={56} color="var(--slate-12)" />}
-            {(hasSearchQuery || hasActiveFilters) && <NotFoundIcon size={56} color="var(--slate-12)" />}
-            <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {hasActiveFilters || hasSearchQuery
-                ? t('message.noResults')
-                : pageViewMode === 'all-records'
-                  ? allRecordsSidebarSelection?.type === 'collection'
-                    ? t('kb.namedEmpty', { name: allRecordsSidebarSelection.name })
-                    : t('kb.noRecords')
-                  : currentNodeName
-                    ? t('kb.namedEmpty', { name: currentNodeName })
-                    : t('kb.folderEmpty')
-              }
-            </Text>
-            <Text size="2" style={{ color: 'var(--slate-10)' }}>
-              {hasSearchQuery
-                ? t('kb.searchEmptyHint')
-                : hasActiveFilters
-                  ? t('kb.adjustFiltersHint')
+      {items.length === 0 && !showSkeleton ? (
+        <>
+          <Flex
+            align="center"
+            justify="center"
+            direction="column"
+            gap="4"
+            data-testid="kb-empty-state"
+            // It shrinks with the viewport (and scrolls) so the pagination footer under it is never clipped by the overflow-hidden parent.
+            style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}
+          >
+            {/* Dynamic heading based on mode, filters, and current node name */}
+            <Flex direction="column" align="center" gap="1">
+              {!emptyPageMore && !hasSearchQuery && !hasActiveFilters && <EmptyIcon size={56} color="var(--slate-12)" />}
+              {!emptyPageMore && (hasSearchQuery || hasActiveFilters) && <NotFoundIcon size={56} color="var(--slate-12)" />}
+              <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                {emptyPageMore
+                  ? t('kb.emptyPageMore')
+                  : hasActiveFilters || hasSearchQuery
+                  ? t('message.noResults')
                   : pageViewMode === 'all-records'
                     ? allRecordsSidebarSelection?.type === 'collection'
-                      ? t('kb.addFromCollectionsHint')
-                      : t('kb.adjustFiltersHint')
-                    : permissions?.canCreateFolders ? t('kb.addFilesHint') : ''
-              }
-            </Text>
-          </Flex>
-
-          {/* Action buttons - only show in collections mode when not filtered */}
-          {pageViewMode === 'collections' && hasBreadcrumbs && !hasActiveFilters && !hasSearchQuery && (
-            <Flex gap="2" align="center">
-              {/* Show Create Folder if callback is provided and not explicitly denied */}
-              {onCreateFolder && (permissions?.canCreateFolders !== false) && (
-                <Button
-                  variant="outline"
-                  color="gray"
-                  size="2"
-                  onClick={onCreateFolder}
-                >
-                  <MaterialIcon name="create_new_folder" size={16} />
-                  {t('kb.createFolder')}
-                </Button>
+                      ? t('kb.namedEmpty', { name: allRecordsSidebarSelection.name })
+                      : t('kb.noRecords')
+                    : currentNodeName
+                      ? t('kb.namedEmpty', { name: currentNodeName })
+                      : t('kb.folderEmpty')
+                }
+              </Text>
+              {!emptyPageMore && (
+              <Text size="2" style={{ color: 'var(--slate-11)', textAlign: 'center', maxWidth: 420, padding: `0 ${PAGE_PADDING_X}` }}>
+                {hasSearchQuery
+                  ? t('kb.searchEmptyHint')
+                  : hasActiveFilters && hasAuthorFilter
+                    ? t('kb.authorFilterEmptyHint')
+                  : hasActiveFilters
+                    ? t('kb.adjustFiltersHint')
+                    : pageViewMode === 'all-records'
+                      ? allRecordsSidebarSelection?.type === 'collection'
+                        ? t('kb.addFromCollectionsHint')
+                        : t('kb.adjustFiltersHint')
+                      : permissions?.canCreateFolders ? t('kb.addFilesHint') : ''
+                }
+              </Text>
               )}
-              {/* Show Upload if callback is provided and not explicitly denied */}
-              {onUpload && (permissions?.canUpload !== false) && (
+            </Flex>
+
+            {hasSearchQuery && onClearSearch && (
+              <Button variant="outline" color="gray" size="2" onClick={onClearSearch}>
+                <MaterialIcon name="close" size={16} />
+                {t('kb.clearSearch')}
+              </Button>
+            )}
+
+            {/* Action buttons - only show in collections mode when not filtered */}
+            {!emptyPageMore && pageViewMode === 'collections' && hasBreadcrumbs && !hasActiveFilters && !hasSearchQuery && (
+              <Flex gap="2" align="center">
+                {/* Show Create Folder if callback is provided and not explicitly denied */}
+                {onCreateFolder && (permissions?.canCreateFolders !== false) && (
+                  <Button
+                    variant="outline"
+                    color="gray"
+                    size="2"
+                    onClick={onCreateFolder}
+                  >
+                    <MaterialIcon name="create_new_folder" size={16} />
+                    {t('kb.createFolder')}
+                  </Button>
+                )}
+                {/* Show Upload if callback is provided and not explicitly denied */}
+                {onUpload && (permissions?.canUpload !== false) && (
+                  <Button
+                    variant="solid"
+                    size="2"
+                    style={{
+                      backgroundColor: 'var(--accent-9)',
+                      color: 'white'
+                    }}
+                    onClick={onUpload}
+                  >
+                    <MaterialIcon name="upload" size={16} />
+                    {t('action.upload')}
+                  </Button>
+                )}
+              </Flex>
+            )}
+
+            {/* All Records collection empty state button */}
+            {!emptyPageMore &&
+             pageViewMode === 'all-records' &&
+             !hasActiveFilters &&
+             !hasSearchQuery &&
+             allRecordsSidebarSelection?.type === 'collection' &&
+             onGoToCollection && (
+              <Flex gap="2" align="center">
                 <Button
                   variant="solid"
                   size="2"
@@ -359,101 +455,151 @@ export function KbDataTable({
                     backgroundColor: 'var(--accent-9)',
                     color: 'white'
                   }}
-                  onClick={onUpload}
+                  onClick={onGoToCollection}
                 >
-                  <MaterialIcon name="upload" size={16} />
-                  {t('action.upload')}
+                  {t('kb.goToCollections')}
                 </Button>
-              )}
-            </Flex>
+              </Flex>
+            )}
+          </Flex>
+          {/* A page can be empty with more beyond it (the server stopped looking for the moment): keep the way on, and back. */}
+          {pagination && onCursorChange && (pagination.hasNext || pagination.hasPrev) && (
+            <KbPaginationFooter pagination={pagination} onCursorChange={onCursorChange} onLimitChange={onLimitChange} />
           )}
-
-          {/* All Records collection empty state button */}
-          {pageViewMode === 'all-records' &&
-           !hasActiveFilters &&
-           !hasSearchQuery &&
-           allRecordsSidebarSelection?.type === 'collection' &&
-           onGoToCollection && (
-            <Flex gap="2" align="center">
-              <Button
-                variant="solid"
-                size="2"
-                style={{
-                  backgroundColor: 'var(--accent-9)',
-                  color: 'white'
-                }}
-                onClick={onGoToCollection}
-              >
-                {t('kb.goToCollections')}
-              </Button>
-            </Flex>
-          )}
-        </Flex>
+        </>
       ) : viewMode === 'grid' ? (
         <KbGridView
           items={items}
           selectedItems={activeSelectedItems}
+          allSelected={allSelected}
+          onSelectAll={handleSelectAll}
           showCheckbox={showCheckbox}
           pagination={pagination}
-          onPageChange={onPageChange}
+          onCursorChange={onCursorChange}
           onLimitChange={onLimitChange}
           onSelectItem={activeToggleSelection}
           onItemClick={onItemClick}
           onPreview={onPreview}
+          onGoToParent={hasSearchQuery || hasActiveFilters ? onGoToParent : undefined}
           onRename={onRename}
           onReindex={onReindex}
           onReplace={onReplace}
           onMove={onMove}
           onDelete={_onDelete ? handleDeleteClick : undefined}
           onDownload={onDownload}
+          hasCollectionContext={hasCollectionContext}
         />
       ) : (
         <KbListView
-          items={items}
+          items={showSkeleton ? NO_ITEMS : items}
+          loading={showSkeleton}
           selectedItems={activeSelectedItems}
-          allSelected={allSelected}
+          allSelected={!showSkeleton && allSelected}
           showSourceColumn={showSourceColumn}
+          showAuthorColumn={isAllRecords}
           showCheckbox={showCheckbox}
+          extraColumns={extraColumns}
           sort={isAllRecords ? allRecordsSort : sort}
-          pagination={pagination}
-          onPageChange={onPageChange}
+          pagination={showSkeleton ? undefined : pagination}
+          onCursorChange={onCursorChange}
           onLimitChange={onLimitChange}
           onSelectAll={handleSelectAll}
           onSort={isAllRecords ? setAllRecordsSort : setSort}
           onSelectItem={activeToggleSelection}
           onItemClick={onItemClick}
           onPreview={onPreview}
+          onGoToParent={hasSearchQuery || hasActiveFilters ? onGoToParent : undefined}
           onRename={onRename}
           onReindex={onReindex}
           onReplace={onReplace}
           onMove={onMove}
           onDelete={_onDelete ? handleDeleteClick : undefined}
           onDownload={onDownload}
+          hasCollectionContext={hasCollectionContext}
         />
       )}
 
       {/* Delete Confirmation Dialog */}
-      {itemToDelete && (
+      {deleteTarget && (
         <DeleteConfirmationDialog
-          open={deleteDialogOpen}
+          open={deleteDialogOpen && deleteOpen}
           onOpenChange={setDeleteDialogOpen}
           onConfirm={handleDeleteConfirm}
-          itemName={itemToDelete.name}
-          itemType={
-            isKnowledgeHubNode(itemToDelete)
-              ? itemToDelete.nodeType === 'kb'
-                ? 'KB'
-                : ['kb', 'app', 'folder', 'recordGroup'].includes(itemToDelete.nodeType)
-                ? 'folder'
-                : 'record'
-              : itemToDelete.type === 'folder'
-              ? 'folder'
-              : 'record'
-          }
-          warningMessage={getWarningMessage(itemToDelete)}
-          isDeleting={deletingNodeIds.has(itemToDelete.id)}
+          itemName={deleteTarget.name}
+          itemType={(() => {
+            const { nodeType } = resolveDeleteTarget(deleteTarget);
+            return nodeType === 'app' ? 'KB' : nodeType;
+          })()}
+          warningMessage={getWarningMessage(deleteTarget)}
+          isDeleting={deletingNodeIds.has(deleteTarget.id)}
         />
       )}
+    </Flex>
+  );
+}
+
+function RecordsLoadingTable({
+  label,
+  showSourceColumn,
+  showAuthorColumn,
+  isMobile,
+}: {
+  label: string;
+  showSourceColumn: boolean;
+  showAuthorColumn: boolean;
+  isMobile: boolean;
+}) {
+  const { t } = useTranslation();
+  const { style: columnWidthStyle } = useKbColumnWidths();
+  return (
+    <Flex
+      direction="column"
+      role="status"
+      aria-busy="true"
+      aria-label={label}
+      style={{ flex: 1, minHeight: 0, backgroundColor: 'var(--olive-1)', ...columnWidthStyle }}
+    >
+      {/* The table's outline while it loads: the status says what is happening, so the header is only drawn. */}
+      <Flex
+        aria-hidden
+        align="center"
+        style={{
+          height: 36,
+          borderBottom: '1px solid var(--olive-3)',
+          backgroundColor: 'var(--olive-2)',
+          flexShrink: 0,
+        }}
+      >
+        <Box style={{ width: 36, flexShrink: 0 }} />
+        <TableHeaderCell label={t('table.fileName')} flex={1} />
+        <TableHeaderCell label={t('table.status')} width={kbCol('status')} minWidth={kbColMin('status')} align="center" />
+        {showSourceColumn && <TableHeaderCell label={t('table.source')} width={kbCol('source')} minWidth={kbColMin('source')} align="center" />}
+        {!isMobile && showAuthorColumn && <TableHeaderCell label={t('table.author')} width={kbCol('author')} minWidth={kbColMin('author')} />}
+        {!isMobile && <TableHeaderCell label={t('table.size')} width={kbCol('size')} minWidth={kbColMin('size')} align="center" />}
+        {!isMobile && <TableHeaderCell label={t('table.created')} width={kbCol('created')} minWidth={kbColMin('created')} align="center" />}
+        {!isMobile && <TableHeaderCell label={t('table.updated')} width={kbCol('updated')} minWidth={kbColMin('updated')} align="center" />}
+        <Box style={{ width: 104, flexShrink: 0 }} />
+      </Flex>
+      <Box style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        <TableSkeleton
+          rows={18}
+          rowHeight={60}
+          actionsWidth={104}
+          columns={[
+            { barWidth: 0.62 },
+            { width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45, align: 'center' as const },
+            ...(showSourceColumn ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45, align: 'center' as const }] : []),
+            ...(!isMobile && showAuthorColumn ? [{ width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 }] : []),
+            ...(!isMobile
+              ? [
+                  { width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const },
+                  { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const },
+                  { width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7, align: 'center' as const },
+                ]
+              : []),
+          ]}
+        />
+      </Box>
     </Flex>
   );
 }

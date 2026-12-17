@@ -1,7 +1,8 @@
 """`RecordContentResolver` — the single façade agent tools call.
 
 Resolution pipeline:
-1. `graph_provider.get_record_by_id(ref)` — direct record lookup.
+1. `graph_provider.get_record_by_id(ref)` — direct record lookup. A graph that
+   cannot be read raises `RecordContentUnavailableError`, never "not found".
 2. If `None` and `conversation_id` is set, fall back to
    `ArtifactRegistryService.resolve()` with logical-name support.
 3. `RecordNotFoundError` if still unresolved.
@@ -17,16 +18,19 @@ without monkey-patching.
 
 from __future__ import annotations
 
-import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
+from app.models.entities import Record, RecordType
+
 from .authorizer import TieredRecordAuthorizer
 from .models import (
+    GRAPH_CALLER_BUGS,
     RecordAccessDeniedError,
     RecordContentError,
     RecordNotFoundError,
+    graph_did_not_answer,
 )
 from .strategies import (
     BlobBackedContentStrategy,
@@ -34,9 +38,17 @@ from .strategies import (
     build_resolved_content,
 )
 
-logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from app.services.artifact_registry.models import Actor
 
 __all__ = ["RecordContentResolver"]
+
+
+def _is_artifact(record: object) -> bool:
+    record_type = getattr(record, "record_type", None)
+    if record_type is None and isinstance(record, dict):
+        record_type = record.get("recordType")
+    return str(getattr(record_type, "value", record_type) or "") == RecordType.ARTIFACT.value
 
 
 class RecordContentResolver:
@@ -69,20 +81,29 @@ class RecordContentResolver:
         conversation_id: str | None = None,
         max_bytes: int,
         session: aiohttp.ClientSession | None = None,
+        artifact_actor: Actor | None = None,
     ) -> Any:
         """Resolve `ref` to a `ResolvedRecordContent`.
+
+        Artifacts are read as `artifact_actor` when it is given, every other
+        record as `actor`: a service-account agent reads knowledge as its
+        creator, while the artifacts of the chat belong to the person chatting.
 
         Raises:
             RecordNotFoundError — ref cannot be mapped to any record.
             RecordAccessDeniedError — actor is not authorized.
             RecordTooLargeError — content exceeds `max_bytes`.
-            RecordContentUnavailableError — transport/connector failure.
+            RecordContentUnavailableError — transport/connector failure, or a
+                graph read that failed.
         """
-        record = await self._lookup_record(ref, actor, conversation_id)
+        artifact_actor = artifact_actor or actor
+        record = await self._lookup_record(ref, artifact_actor, conversation_id)
+        reader = artifact_actor if _is_artifact(record) else actor
 
-        await self._authorizer.authorize(actor, record)
+        # Of an artifact, the version read is one the reader may open.
+        version = await self._authorizer.authorize(reader, record, conversation_id=conversation_id, version=version)
 
-        content, source = await self._fetch(record, actor=actor, version=version,
+        content, source = await self._fetch(record, actor=reader, version=version,
                                             max_bytes=max_bytes, session=session)
         return build_resolved_content(record, content, version, source)
 
@@ -91,22 +112,17 @@ class RecordContentResolver:
     # ------------------------------------------------------------------
 
     async def _lookup_record(
-        self, ref: str, actor: Any, conversation_id: str | None
+        self, ref: str, artifact_actor: Actor, conversation_id: str | None
     ) -> Any:
-        """Try graph lookup first, then artifact registry fallback."""
-        try:
-            record = await self._graph.get_record_by_id(ref)
-        except Exception as exc:
-            logger.warning("get_record_by_id(%r) raised: %s", ref, exc)
-            record = None
-
+        """Try graph lookup first, then artifact registry fallback (as `artifact_actor`)."""
+        record = await self._get_record(ref)
         if record is not None:
             return record
 
         # Artifact logical-name fallback (e.g. model passes "report.pdf"
         # instead of the UUID artifact_id).
         if self._artifacts is not None and conversation_id:
-            return await self._resolve_via_artifact_registry(ref, actor, conversation_id)
+            return await self._resolve_via_artifact_registry(ref, artifact_actor, conversation_id)
 
         raise RecordNotFoundError(f"Record not found: {ref}")
 
@@ -127,15 +143,21 @@ class RecordContentResolver:
 
         # Re-fetch the base `records` document so strategies see a full
         # Record with all fields (origin, externalRecordId, versions, etc.).
-        try:
-            record = await self._graph.get_record_by_id(metadata.artifact_id)
-        except Exception:
-            record = None
+        record = await self._get_record(metadata.artifact_id)
         if record is None:
             raise RecordNotFoundError(
                 f"Graph record missing for artifact: {metadata.artifact_id}"
             )
         return record
+
+    async def _get_record(self, record_id: str) -> Record | None:
+        """The record, or None when there is none. A graph that cannot be read is not a missing record."""
+        try:
+            return await self._graph.get_record_by_id(record_id, raise_on_error=True)
+        except GRAPH_CALLER_BUGS:
+            raise
+        except Exception as exc:
+            raise graph_did_not_answer(f"Could not look up record {record_id}") from exc
 
     async def _fetch(
         self,

@@ -4,6 +4,7 @@ import { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isValidEmail } from '@/lib/utils/validators';
 import { ProfileApi } from '../api';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 
 // ========================================
 // Types
@@ -31,6 +32,8 @@ export function useChangeEmail({ userId, onOpenChange, onSuccess }: UseChangeEma
   const [emailError, setEmailError] = useState<string | undefined>();
   const [checkedEmail, setCheckedEmail] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  /** Why the last send failed; the dialog stays open on the confirm step to show it. */
+  const [sendError, setSendError] = useState<string | undefined>();
 
   // ── Reset ─────────────────────────────────────────────────────
 
@@ -40,6 +43,7 @@ export function useChangeEmail({ userId, onOpenChange, onSuccess }: UseChangeEma
     setEmailError(undefined);
     setCheckedEmail('');
     setIsLoading(false);
+    setSendError(undefined);
   }, []);
 
   // ── Dialog open/close ─────────────────────────────────────────
@@ -97,17 +101,24 @@ export function useChangeEmail({ userId, onOpenChange, onSuccess }: UseChangeEma
   const handleSendVerification = useCallback(async () => {
     if (!userId) return;
     setIsLoading(true);
+    setSendError(undefined);
     try {
-      await ProfileApi.sendEmailVerificationLink(userId, checkedEmail);
-      onSuccess();
-    } catch {
-      // Stub always succeeds — swallow error for now
-    } finally {
+      const { mailFailed } = await ProfileApi.sendEmailVerificationLink(userId, checkedEmail);
+      if (mailFailed) {
+        setSendError(t('workspace.profile.changeEmail.mailFailed', { email: checkedEmail }));
+        setIsLoading(false);
+        return;
+      }
       setIsLoading(false);
       resetForm();
       onOpenChange(false);
+      onSuccess();
+    } catch (err: unknown) {
+      setIsLoading(false);
+      if (isUntoldFailure(err)) return;
+      setSendError(describeFailure(err, t('workspace.profile.changeEmail.sendError')));
     }
-  }, [userId, checkedEmail, resetForm, onOpenChange, onSuccess]);
+  }, [userId, checkedEmail, resetForm, onOpenChange, onSuccess, t]);
 
   return {
     view,
@@ -115,6 +126,7 @@ export function useChangeEmail({ userId, onOpenChange, onSuccess }: UseChangeEma
     emailError,
     checkedEmail,
     isLoading,
+    sendError,
     setNewEmail,
     setEmailError,
     handleClose,

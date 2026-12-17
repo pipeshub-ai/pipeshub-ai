@@ -11,6 +11,7 @@ Covers:
 """
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -18,7 +19,6 @@ import pytest
 
 from app.connectors.sources.github_teams import users as users_mod
 from app.connectors.sources.github_teams.users import UsersSync, _is_noreply_email
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -520,6 +520,48 @@ class TestVerifiedDomainEmails:
         persisted = c.data_entities_processor.on_new_app_users.call_args.args[0]
         assert sorted(u.source_user_id for u in persisted) == ["30", "31"]
 
+    async def test_a_cached_member_keeps_the_email_they_are_bound_to_and_lists_every_other(self) -> None:
+        """The cached email is one address of the member's: the listing also names the rest."""
+        c = make_mock_connector()
+        c.runtime.ds_call.side_effect = _ds_call_by_method(c, {
+            "list_org_members": ok_response([make_named_user(user_id=16, login="erin")]),
+            "graphql_query": ok_response(
+                {"u0": {"organizationVerifiedDomainEmails": ["erin@corp.com", "erin@corp.io"]}}
+            ),
+        })
+        c.data_entities_processor.get_all_app_users.return_value = [
+            SimpleNamespace(source_user_id="16", email="erin@gmail.com"),
+        ]
+
+        sync = UsersSync(c)
+        sync._resolve_target_orgs = MagicMock_async((["acme"], True))
+
+        await sync.sync_users()
+
+        persisted = c.data_entities_processor.on_new_app_users.call_args.args[0]
+        assert [(u.source_user_id, u.email) for u in persisted] == [("16", "erin@gmail.com")]
+        assert sync.listing.emails == {"erin@gmail.com", "erin@corp.com", "erin@corp.io"}
+
+    async def test_a_member_is_asked_about_in_the_orgs_that_list_them(self) -> None:
+        c = make_mock_connector()
+        listed = {"acme": [make_named_user(user_id=17, login="finn")], "beta": [make_named_user(user_id=18, login="gwen")]}
+
+        def dispatch(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.list_org_members:
+                return ok_response(listed[args[0]])
+            if method is c.data_source.graphql_query:
+                return ok_response({"u0": {"organizationVerifiedDomainEmails": []}})
+            return failed_response("unmocked")
+
+        c.runtime.ds_call.side_effect = dispatch
+        sync = UsersSync(c)
+        sync._resolve_target_orgs = MagicMock_async((["acme", "beta"], True))
+
+        await sync.sync_users()
+
+        queries = [call.args[1] for call in _graphql_dispatches(c)]
+        assert [("finn" in q, "gwen" in q) for q in queries] == [(True, False), (False, True)]
+
     async def test_login_outside_github_charset_is_never_interpolated(self) -> None:
         """Logins are dropped, not escaped: a value that could break out of the
         GraphQL string literal must never reach the query builder."""
@@ -633,6 +675,132 @@ def _ds_call_by_method(c: MagicMock, mapping: dict[str, object]) -> object:
         return failed_response(f"unmocked method {method!r}")
 
     return _dispatch
+
+
+class TestProfileReuse:
+    """A fetched GET /users/:login profile is reused for a day, across syncs and
+    across the org's connectors. Each sync used to fetch again every member
+    without a public email, and each new connector the whole org: about a third
+    of an hour's GitHub allowance per sync on a 1,700-member org."""
+
+    @staticmethod
+    def _sync(c: MagicMock, members: list[SimpleNamespace], profiles: dict[str, object]) -> UsersSync:
+        def dispatch(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.list_org_members:
+                return ok_response(members)
+            if method is c.data_source.get_user:
+                return profiles[args[0]]
+            return failed_response("unmocked")
+
+        c.runtime.ds_call.side_effect = dispatch
+        sync = UsersSync(c)
+        sync._resolve_target_orgs = MagicMock_async((["acme"], True))
+        return sync
+
+    @staticmethod
+    def _profile_fetches(c: MagicMock) -> int:
+        return sum(1 for call in c.runtime.ds_call.await_args_list if call.args[0] is c.data_source.get_user)
+
+    async def test_member_without_public_email_is_not_fetched_again_next_sync(self) -> None:
+        c = make_mock_connector()
+        members = [make_named_user(user_id=6, login="frank")]
+        profiles = {"frank": ok_response(make_named_user(user_id=6, login="frank", completed=True))}
+
+        await self._sync(c, members, profiles).sync_users()
+        await self._sync(c, members, profiles).sync_users()
+
+        assert self._profile_fetches(c) == 1
+        c.data_entities_processor.on_new_app_users.assert_not_awaited()
+
+    async def test_another_connector_of_the_org_reuses_the_profile(self) -> None:
+        profiles = {"bob": ok_response(make_named_user(user_id=2, login="bob", email="bob@example.com", completed=True))}
+        first, second = make_mock_connector(), make_mock_connector()
+        second.connector_id = "github-conn-2"
+
+        await self._sync(first, [make_named_user(user_id=2, login="bob")], profiles).sync_users()
+        await self._sync(second, [make_named_user(user_id=2, login="bob")], profiles).sync_users()
+
+        assert self._profile_fetches(second) == 0
+        persisted = second.data_entities_processor.on_new_app_users.call_args.args[0]
+        assert [(u.email, u.connector_id) for u in persisted] == [("bob@example.com", "github-conn-2")]
+
+    async def test_another_pipeshub_org_fetches_its_own(self) -> None:
+        profiles = {"bob": ok_response(make_named_user(user_id=2, login="bob", completed=True))}
+        first, second = make_mock_connector(), make_mock_connector()
+        second.data_entities_processor.org_id = "org-2"
+
+        await self._sync(first, [make_named_user(user_id=2, login="bob")], profiles).sync_users()
+        await self._sync(second, [make_named_user(user_id=2, login="bob")], profiles).sync_users()
+
+        assert self._profile_fetches(second) == 1
+
+    async def test_failed_fetch_is_retried_next_sync(self) -> None:
+        c = make_mock_connector()
+        members = [make_named_user(user_id=6, login="frank")]
+
+        await self._sync(c, members, {"frank": failed_response("rate limited", 403)}).sync_users()
+        await self._sync(c, members, {"frank": ok_response(
+            make_named_user(user_id=6, login="frank", email="frank@example.com", completed=True)
+        )}).sync_users()
+
+        assert self._profile_fetches(c) == 2
+        persisted = c.data_entities_processor.on_new_app_users.call_args.args[0]
+        assert persisted[0].email == "frank@example.com"
+
+    async def test_connectors_syncing_together_fetch_each_profile_once(self) -> None:
+        connectors = [make_mock_connector() for _ in range(3)]
+        for i, c in enumerate(connectors):
+            c.connector_id = f"github-conn-{i}"
+        release = asyncio.Event()
+
+        def dispatch_for(c: MagicMock) -> object:
+            async def dispatch(method: object, *args: object, **kwargs: object) -> object:
+                if method is c.data_source.list_org_members:
+                    return ok_response([make_named_user(user_id=6, login="frank")])
+                if method is c.data_source.get_user:
+                    await release.wait()  # every sync reaches the lookup before the first answer
+                    return ok_response(make_named_user(user_id=6, login="frank", completed=True))
+                return failed_response("unmocked")
+            return dispatch
+
+        syncs = []
+        for c in connectors:
+            c.runtime.ds_call.side_effect = dispatch_for(c)
+            sync = UsersSync(c)
+            sync._resolve_target_orgs = MagicMock_async((["acme"], True))
+            syncs.append(sync)
+
+        running = asyncio.gather(*(sync.sync_users() for sync in syncs))
+        await asyncio.sleep(0.01)
+        release.set()
+        await running
+
+        assert sum(self._profile_fetches(c) for c in connectors) == 1
+
+    async def test_profile_older_than_a_day_is_fetched_again(self) -> None:
+        c = make_mock_connector()
+        members = [make_named_user(user_id=6, login="frank")]
+        profiles = {"frank": ok_response(make_named_user(user_id=6, login="frank", completed=True))}
+
+        await self._sync(c, members, profiles).sync_users()
+        fetched_at, profile = users_mod._recent_profiles[("org-1", 6)]
+        users_mod._recent_profiles[("org-1", 6)] = (fetched_at - users_mod._GITHUB_PROFILE_REUSE_SECONDS, profile)
+        await self._sync(c, members, profiles).sync_users()
+
+        assert self._profile_fetches(c) == 2
+        assert list(users_mod._recent_profiles) == [("org-1", 6)]
+
+    async def test_expired_profiles_are_dropped_even_when_no_profile_is_looked_up(self) -> None:
+        c = make_mock_connector()
+        users_mod._recent_profiles[("org-1", 6)] = (-users_mod._GITHUB_PROFILE_REUSE_SECONDS, object())
+        users_mod._profile_fetch_locks[("org-1", 6)] = asyncio.Lock()
+        members = [make_named_user(user_id=2, login="bob", email="bob@example.com")]
+
+        await self._sync(c, members, {}).sync_users()
+
+        assert self._profile_fetches(c) == 0
+        assert users_mod._recent_profiles == {}
+        assert users_mod._profile_fetch_locks == {}
 
 
 class TestResolveCollaboratorPrincipals:

@@ -6,7 +6,7 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-export type AuthProviderType = 'sso' | 'google' | 'microsoft' | 'oauth' | 'github';
+export type AuthProviderType = 'sso' | 'google' | 'microsoft' | 'github';
 
 const PROVIDER_CONFIG: Record<
   AuthProviderType,
@@ -39,14 +39,6 @@ const PROVIDER_CONFIG: Record<
       />
     ),
   },
-  oauth: {
-    label: 'Continue with OAuth',
-    icon: (
-      <span className="material-icons-outlined" style={{ fontSize: '18px' }}>
-        login
-      </span>
-    ),
-  },
   github: {
     label: 'Continue with GitHub',
     icon: (
@@ -71,26 +63,20 @@ export interface ProviderButtonProps {
   primary?: boolean;
   /**
    * When `provider` is `sso`, IdP display name from initAuth (e.g. `authProviders.saml.samlPlatform` — "OKTA").
-   * Renders as "Sign in with {name}".
-   */
-  samlProviderName?: string;
-  /**
-   * When `provider` is `oauth`, the display name from initAuth `authProviders.oauth.providerName`.
    * Renders as "Continue with {name}".
    */
-  oauthProviderName?: string;
+  samlProviderName?: string;
 }
 
 /**
- * Reads SAML IdP label from initAuth `authProviders.saml` (`samlPlatform`) or legacy `authProviders.samlSso`.
+ * Reads SAML IdP label from initAuth `authProviders.saml` (`samlPlatform`).
  */
 export function getSamlProviderNameFromAuthProviders(
   authProviders?: Record<string, unknown>,
 ): string | undefined {
-  const saml = authProviders?.saml ?? authProviders?.samlSso;
+  const saml = authProviders?.saml;
   if (!saml || typeof saml !== 'object') return undefined;
-  const o = saml as Record<string, unknown>;
-  const raw = o.samlPlatform ?? o.providerName ?? o.name;
+  const raw = (saml as Record<string, unknown>).samlPlatform;
   if (typeof raw !== 'string') return undefined;
   const t = raw.trim();
   return t || undefined;
@@ -99,12 +85,10 @@ export function getSamlProviderNameFromAuthProviders(
 // ─── Component ────────────────────────────────────────────────────────────────
 
 /**
- * ProviderButton — a single configurable button for SSO / Google / Microsoft / OAuth.
- *
- * SSO renders with no icon; label uses `samlProviderName` when provided ("Sign in with OKTA").
- * OAuth uses `oauthProviderName` ("Continue with {name}").
- * Google / Microsoft show their respective logos.
- * Default style is outline; set `primary` for accent-filled.
+ * ProviderButton — a single configurable button for a sign-in provider,
+ * showing its logo. SSO has none; its label uses `samlProviderName` when
+ * provided ("Continue with OKTA"). Default style is outline; set `primary`
+ * for accent-filled.
  */
 export default function ProviderButton({
   provider,
@@ -113,15 +97,12 @@ export default function ProviderButton({
   loading = false,
   primary = false,
   samlProviderName,
-  oauthProviderName,
 }: ProviderButtonProps) {
   const { icon, label: defaultLabel } = PROVIDER_CONFIG[provider];
-  let label = defaultLabel;
-  if (provider === 'sso' && samlProviderName?.trim()) {
-    label = `Continue with ${samlProviderName.trim()}`;
-  } else if (provider === 'oauth' && oauthProviderName?.trim()) {
-    label = `Continue with ${oauthProviderName.trim()}`;
-  }
+  const label =
+    provider === 'sso' && samlProviderName?.trim()
+      ? `Continue with ${samlProviderName.trim()}`
+      : defaultLabel;
   return (
     <LoadingButton
       type="button"
