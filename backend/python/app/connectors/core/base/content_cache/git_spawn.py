@@ -135,13 +135,17 @@ def read_config(git_dir: Path) -> list[str]:
     return config_args(pairs)
 
 
-def fetch_env(home: Path, url: str, token: str | None) -> dict[str, str]:
+# The Basic user GitHub takes with an access token; a host that takes another (GitLab: ``oauth2``) says so in its ``GitHost``.
+DEFAULT_BASIC_USER: Final = "x-access-token"
+
+
+def fetch_env(home: Path, url: str, token: str | None, user: str = DEFAULT_BASIC_USER) -> dict[str, str]:
     """The environment of a fetch, built from nothing. The token is one URL-scoped header in the environment: it is on
-    no command line and in no file."""
+    no command line and in no file. ``user`` is the host's Basic user (the token is the password)."""
     env = git_env(home)
     env["GIT_NO_LAZY_FETCH"] = "1"
     if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        basic = base64.b64encode(f"{user}:{token}".encode()).decode()
         env |= {
             "GIT_CONFIG_COUNT": "1",
             "GIT_CONFIG_KEY_0": f"http.{url}.extraHeader",

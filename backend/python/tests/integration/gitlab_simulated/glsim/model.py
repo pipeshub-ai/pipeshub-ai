@@ -317,6 +317,8 @@ class World:
         self.quota_spent_until: float = 0.0
         self.bytes_sent: dict[str, int] = {}  # upload "secret/filename" -> bytes the client actually read
         self.base_url = ""  # set by the server once it listens
+        # With a mirror attached every commit is also made in a real bare repository, and its sha is the real one.
+        self.git_mirror: Any = None
 
     # ------------------------------------------------------------------ building
 
@@ -367,10 +369,15 @@ class World:
             else:
                 tree[path] = content.encode() if isinstance(content, str) else content
         t = self.clock.tick()
-        sha = hashlib.sha1(f"{p.id}:{t}:{message}:{sorted(tree.items())!r}".encode()).hexdigest()
+        if self.git_mirror is not None:
+            sha = self.git_mirror.commit(p, tree, parent_sha, t, message)
+        else:
+            sha = hashlib.sha1(f"{p.id}:{t}:{message}:{sorted(tree.items())!r}".encode()).hexdigest()
         c = Commit(sha, tree, [parent_sha] if parent_sha else [], t, message)
         p.commits[sha] = c
         p.branches[branch] = sha
+        if self.git_mirror is not None:
+            self.git_mirror.point(p, branch, sha)
         return c
 
     def add_branch(self, p: Project, name: str, *, ref: str | None = None) -> str:
@@ -380,6 +387,8 @@ class World:
         sha = p.branches.get(ref, ref)
         assert sha in p.commits, f"no branch or commit {ref!r}"
         p.branches[name] = sha
+        if self.git_mirror is not None:
+            self.git_mirror.point(p, name, sha)
         return sha
 
     def add_issue(self, p: Project, title: str, *, author: User, description: str = "", **kw: Any) -> Issue:  # noqa: ANN401

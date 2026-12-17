@@ -462,7 +462,8 @@ jobs:
             compose: integration/docker-compose.integration.graph-db.yml
             services: neo4j-graph-it
             tests: tests/integration/gitlab_simulated
-            select: neo4j
+            # git_host: the simulated git host's tests need no graph store, so they run once, here, whatever the store
+            select: neo4j or git_host
           - suite: gitlab
             backend: arangodb
             compose: integration/docker-compose.integration.graph-db.yml

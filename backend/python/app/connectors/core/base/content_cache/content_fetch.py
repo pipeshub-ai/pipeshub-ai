@@ -33,7 +33,9 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final
 
 from app.connectors.core.base.content_cache import layout
+from app.connectors.core.base.content_cache.git_host import is_unauthorized
 from app.connectors.core.base.content_cache.git_spawn import (
+    DEFAULT_BASIC_USER,
     FetchObservation,
     RunResult,
     UnsafeRepository,
@@ -85,6 +87,7 @@ class GitRemote:
 
     url: str
     token: str | None = field(default=None, repr=False)  # never in a log line or a traceback
+    user: str = DEFAULT_BASIC_USER  # the Basic user the token is sent under (the host's ``GitHost.basic_user``)
 
 
 RemoteFor = Callable[[RepoKey], Awaitable[GitRemote]]
@@ -148,7 +151,13 @@ class ContentCache:
         on_retry_end: Callable[[ChunkPlan], None] | None = None,
         tick_s: float = 0.25,
         server_timeout_s: float | Callable[[], float] = 30.0,
+        classify: Callable[..., GitFailure] = classify_failure,
+        refresh_token: Callable[[str | None], Awaitable[str | None]] | None = None,
     ) -> None:
+        """``classify``: the host's failure classifier. ``refresh_token``: renews the token after a 401 (given the token the
+        refused fetch ran with); the chunk is fetched once more with the token it returns, and a second 401 stands."""
+        self._classify = classify
+        self._refresh = refresh_token
         self.cache_dir = cache_dir
         self._remote_for = remote_for
         self._git = git_bin
@@ -238,6 +247,14 @@ class ContentCache:
                     return ChunkResult(0, (), 0, GitFailure("admission", "busy" if held else "alone"), not_our_ref=tuple(dropped))
             try:
                 outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits, ticket, observer)
+                if self._refresh is not None and is_unauthorized(outcome.failure):
+                    try:
+                        fresh = await self._refresh(remote.token)
+                    except Exception:
+                        fresh = None
+                    if fresh and fresh != remote.token:
+                        remote = replace(remote, token=fresh)
+                        outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits, ticket, observer)
             finally:
                 if ticket is not None and self._ledger is not None:
                     self._ledger.release(ticket)
@@ -292,7 +309,7 @@ class ContentCache:
             ]
             run = await run_git(
                 args,
-                env=fetch_env(self._home, remote.url, remote.token),
+                env=fetch_env(self._home, remote.url, remote.token, remote.user),
                 stdin=("\n".join(wanted) + "\n").encode(),
                 fsize_bytes=plan.fsize_bytes or None,
                 stop=lambda: stop.reason() is not None,
@@ -317,7 +334,7 @@ class ContentCache:
                     )
                 return _Once(ChunkResult(0, (), 0, GitFailure("stalled", run.stall)))
             if run.returncode != 0:
-                failure = classify_failure(
+                failure = self._classify(
                     run.stderr,
                     run.returncode,
                     hit_file_limit=bool(plan.fsize_bytes) and reached_file_limit(staging, plan.fsize_bytes),

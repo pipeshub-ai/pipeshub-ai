@@ -50,7 +50,7 @@ from app.utils.logging_fields import log_event
 from harness_core.repos import git_cli
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator
+    from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
     from pathlib import Path
 
     from app.connectors.core.base.content_cache.types import RepoKey
@@ -70,13 +70,15 @@ _FIRST_BYTE_S_PER_KB: Final = 4e-6  # the server enumerates every commit and tre
 _RATE_KEY: Final = "history_bps"
 
 
-def log_args(head_sha: str) -> list[str]:
+def log_args(head_sha: str, date_format: str = "%at", merge_flag: Sequence[str] = ("--diff-merges=c",)) -> list[str]:
     """The walk: every commit reachable from the head, newest first, with the paths it changed. ``--no-renames``: a renamed
     file starts again at its new name, as in GitHub's ``history(path:)``. ``--diff-merges=c``: a merge shows a path only when
-    it differs from every parent (a file a merge itself brings in). No mailmap: a blobless history has no blob to read it from."""
+    it differs from every parent (a file a merge itself brings in). No mailmap: a blobless history has no blob to read it from.
+    ``date_format`` and ``merge_flag`` are the host's (``GitHost.date_format``, ``GitHost.merge_flag``): GitHub dates a file by
+    the author time and counts a path a merge changes only when it differs from every parent."""
     return [
         *git_cli.config_args((("log.mailmap", "false"),)),
-        "log", "--no-renames", "-z", "--format=%x01%at", "--name-status", "--diff-merges=c", head_sha,
+        "log", "--no-renames", "-z", f"--format=%x01{date_format}", "--name-status", *merge_flag, head_sha,
     ]
 
 
@@ -156,8 +158,15 @@ class CommitHistory:
         if not isinstance(size_kb, (int, float)) or isinstance(size_kb, bool) or size_kb <= 0:
             log_event(logger, "github.commit_history.skipped", reason="size_unknown")
             return None
+        lease = await git._lease(key)
+        if lease is None:
+            return None
         history = layout.history_dir(git.cache_root, key)
-        run, watchdog = git._start(key)
+        try:
+            run, watchdog = git._start(key)
+        except BaseException:
+            lease.release()
+            raise
         ticket: str | None = None
         self._busy.add(history)
         try:
@@ -192,6 +201,7 @@ class CommitHistory:
             if ticket is not None:
                 git.ledger.release(ticket)
             git._finish(run)
+            lease.release()
         log_event(logger, "github.commit_history.walked", paths=len(paths), dated=len(dates))
         return dates
 
@@ -263,6 +273,7 @@ class CommitHistory:
                 git.git_bin, remote.url, lambda: git._remote(repo).token, git.cache_root / ".git-home",
                 ca_file=git.ca_file, on_spawn=spawned, fsize_bytes=lambda: git._measure().disk_bytes,
                 limits=lambda: self._limits(key, size_kb), observer=observed.append, depth=None, kind="history", sample_memory=True,
+                user=git.host.basic_user, classify=git.host.classify, refresh_token=git.host.refresh_token,
             )
             result = await runner(work, head_sha, stop=run)
             if result.failure is not None or result.filter_ignored:
@@ -329,7 +340,7 @@ class CommitHistory:
             self._git.ledger.attach(ticket, pid)
 
         def walk() -> Iterator[dict[str, tuple[int, int]]]:
-            yield fold_dates(self._reads.stream(history, log_args(head_sha), iter_log_paths, on_spawn=spawned), paths)
+            yield fold_dates(self._reads.stream(history, log_args(head_sha, self._git.host.date_format, self._git.host.merge_flag), iter_log_paths, on_spawn=spawned), paths)
 
         try:
             async with contextlib.aclosing(off_loop(walk(), kill=self._reads.kill)) as results:

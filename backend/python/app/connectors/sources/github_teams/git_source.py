@@ -28,7 +28,12 @@ from enum import Enum
 from typing import IO, TYPE_CHECKING, Final, Protocol, TypeVar
 
 from app.connectors.core.base.content_cache import layout, lifecycle
+from app.connectors.core.base.content_cache.git_host import (
+    EMPTY_TREE,
+    is_unauthorized,
+)
 from app.connectors.core.base.content_cache.git_spawn import (
+    DEFAULT_BASIC_USER,
     FetchObservation,
     fetch_config,
     fetch_env,
@@ -141,8 +146,12 @@ class GitFetchRunner:
         depth: int | None = 1,
         kind: str = "listing",
         sample_memory: bool = False,
+        user: str = DEFAULT_BASIC_USER,
+        classify: Callable[..., git_cli.GitFailure] = git_cli.classify_failure,
+        refresh_token: Callable[[str | None], Awaitable[str | None]] | None = None,
     ) -> None:
-        """``fsize_bytes`` (the disk the fetch may write) and ``limits`` (the first-byte wait and the whole-fetch deadline,
+        """``user``, ``classify`` and ``refresh_token`` are the host's (``GitHost.basic_user``, ``classify``, ``refresh_token``):
+        a 401 renews the token once and runs the fetch again, a second 401 stands. ``fsize_bytes`` (the disk the fetch may write) and ``limits`` (the first-byte wait and the whole-fetch deadline,
         ``source_choice.fetch_limits``) are numbers or callables read when the fetch starts: both come from measurements of
         the moment. The observation it emits carries no ``units``: the entry count of a listing is known only after it has been
         read (``GitSync`` settles it then), never estimated before. ``depth=None`` fetches the whole history (commits and
@@ -152,6 +161,7 @@ class GitFetchRunner:
         self.on_spawn, self.tick_s, self.limits = on_spawn, tick_s, limits
         self.observer = observer
         self.depth, self.kind, self.sample_memory = depth, kind, sample_memory
+        self.user, self.classify, self.refresh_token = user, classify, refresh_token
 
     def git_args(self, repo: Path, sha: str) -> list[str]:
         """The arguments after the spawn chain: the config pairs come from ``fetch_config`` (housekeeping off).
@@ -179,10 +189,22 @@ class GitFetchRunner:
             sha,
         ]
 
-    def env(self) -> dict[str, str]:
-        return fetch_env(self.home, self.remote_url, self.token())
+    def env(self, token: str | None = None) -> dict[str, str]:
+        return fetch_env(self.home, self.remote_url, token or self.token(), self.user)
 
     async def __call__(self, repo: Path, sha: str, *, stop: StopSignal) -> FetchResult:
+        entry = self.token()
+        result = await self._once(repo, sha, stop, entry)
+        if self.refresh_token is not None and is_unauthorized(result.failure):
+            try:
+                fresh = await self.refresh_token(entry)
+            except Exception:
+                fresh = None
+            if fresh and fresh != entry:
+                result = await self._once(repo, sha, stop, fresh)
+        return result
+
+    async def _once(self, repo: Path, sha: str, stop: StopSignal, token: str | None) -> FetchResult:
         before = await asyncio.to_thread(_tree_bytes, repo)
         fsize = self.fsize_bytes() if callable(self.fsize_bytes) else self.fsize_bytes
         limits_seen = tuple(self.limits()) if self.limits is not None else (None, None)
@@ -190,7 +212,7 @@ class GitFetchRunner:
         tick = self.tick_s if not first_byte else max(0.02, min(self.tick_s, first_byte / 4))  # a limit under the tick is real
         run = await run_git(
             self.git_args(repo, sha),
-            env=self.env(),
+            env=self.env(token),
             fsize_bytes=fsize,
             stop=lambda: stop.reason() is not None,
             tick_s=tick,
@@ -215,7 +237,7 @@ class GitFetchRunner:
             return FetchResult(received, git_cli.GitFailure("stalled", run.stall))
         if run.returncode:
             limit = bool(fsize) and await asyncio.to_thread(reached_file_limit, repo, fsize or 0)
-            return FetchResult(received, git_cli.classify_failure(run.stderr, run.returncode, hit_file_limit=limit))
+            return FetchResult(received, self.classify(run.stderr, run.returncode, hit_file_limit=limit))
         if _FILTER_IGNORED in git_cli.without_remote_lines(run.stderr):
             # The host sent the blobs too: this is not a tree-only listing, and it is not kept (fail closed to the API).
             return FetchResult(received, filter_ignored=True)
@@ -500,6 +522,26 @@ class ListingRepo:
             capture_output=True, check=False, start_new_session=True,
         )
         return done.returncode == 0
+
+    def head_tree(self, version_dir: Path, sha: str) -> str | None:
+        """The id of the tree of commit ``sha`` in ``version_dir``, or ``None`` when it cannot be read. ``EMPTY_TREE`` proves
+        the branch has no file: the only answer that lets an empty listing prune."""
+        if not _SHA_RE.fullmatch(sha):
+            return None
+        argv = spawn_argv(
+            [*read_config(version_dir), "--git-dir", str(version_dir), "rev-parse", "--verify", "--quiet", f"{sha}^{{tree}}"],
+            git_bin=self.git_bin,
+            fsize_bytes=0,
+        )
+        done = subprocess.run(
+            argv, env=git_cli.git_env(self.home, reads=True), stdin=subprocess.DEVNULL,
+            capture_output=True, check=False, start_new_session=True,
+        )
+        out = done.stdout.decode("ascii", "replace").strip()
+        return out if done.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", out) else None
+
+    def head_is_empty(self, version_dir: Path, sha: str) -> bool:
+        return self.head_tree(version_dir, sha) == EMPTY_TREE
 
     def kill_streams(self) -> None:
         """Ends every read command this repo has open (a cancelled run's ``ls-tree`` must not outlive it)."""
