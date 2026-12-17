@@ -62,6 +62,9 @@ PARSER_VERSION = "2026.12.11"
 # 2026.11.25: INDIRECT_CALL edges to functions and methods passed as values (never to an accessor).
 # 2026.12.9: Python bases through a bound module's re-exports (`models.Model`); a name's shadowed definitions
 # are no targets.
+# 2026.12.11: ties go the same way every build: an overload's body wins, then the first declared;
+# a file's blocks in source order, in incremental builds too; a package's later module-level re-export of a name
+# wins; a Rust type's inherent impls before its trait impls.
 # 2026.12.12: a Python bare call in a function is never a method (a module function of a method's own name);
 # class-body code (field values, decorators) reads the class's own earlier definitions first.
 # A qualified base through a module's aliased re-export (`pkg.B` for `from .x import A as B`).
