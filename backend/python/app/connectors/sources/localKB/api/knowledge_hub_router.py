@@ -1,6 +1,5 @@
 """Knowledge Hub Unified Browse API Router"""
 
-import asyncio
 import contextlib
 import logging
 import re
@@ -64,6 +63,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.containers.connector import ConnectorAppContainer
+from app.core.org_context import spawn_in_request
 from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingTooLarge
 from app.models.entities import RecordType
@@ -1168,7 +1168,7 @@ async def _shared_gate(
                 held["gate"] = gate
             return gate
 
-        held["gate_read"] = asyncio.ensure_future(read())
+        held["gate_read"] = spawn_in_request(read(), name="kh-shared-gate")
     return await held["gate_read"]
 
 
