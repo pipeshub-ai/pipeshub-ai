@@ -73,12 +73,20 @@ def other_process(ledger: Path):  # noqa: ANN201
     ctx = mp.get_context("spawn")
     started: list = []
 
-    def start() -> object:
+    def start(target: Callable[..., object] = lp.hold_and_wait, args: tuple = ()) -> object:
         parent, child = ctx.Pipe()
-        proc = ctx.Process(target=lp.hold_and_wait, args=(str(ledger), "docling", 2, child), daemon=True)
-        proc.start()
-        started.append((proc, parent))
-        assert parent.recv() is True
+        proc = ctx.Process(target=target, args=args or (str(ledger), "docling", 2, child), daemon=True)
+        try:
+            proc.start()
+            started.append((proc, parent))
+            child.close()  # only the child holds its end now: if it dies before it reports, the read below ends instead of hanging
+            if not parent.poll(60):
+                raise TimeoutError("the child did not report")
+            assert parent.recv() is True
+        except BaseException:
+            child.close()
+            parent.close()
+            raise
         return proc
 
     yield start
@@ -87,6 +95,13 @@ def other_process(ledger: Path):  # noqa: ANN201
             proc.kill()
         proc.join(10)
         parent.close()
+
+
+def test_a_child_that_exits_before_it_reports_ends_the_wait_instead_of_hanging(other_process) -> None:
+    import os
+
+    with pytest.raises(EOFError):
+        other_process(os._exit, (0,))
 
 
 def tick(controller: ElectedController) -> None:
