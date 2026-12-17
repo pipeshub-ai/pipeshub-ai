@@ -438,6 +438,9 @@ describe('Application', () => {
     // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
     // claim the rows of a later real-Mongo test file in the same mocha worker.
     sandbox.stub(OutboxDispatcher.prototype, 'start');
+    // initialize() starts the licence check: one run at once, then one every 5 minutes, which would log into a later
+    // test file in the same mocha worker.
+    sandbox.stub(editionBoot, 'startWorkers');
     // start() begins the rewrite of session-end records, which polls the store for the rest of the worker's life; it may start
     // again for each case and is stopped after it.
     resetSessionEndReplay();
@@ -522,7 +525,7 @@ describe('Application', () => {
       const initialize = sandbox.stub(editionBoot, 'initialize').resolves();
       const mountRawRoutes = sandbox.stub(editionBoot, 'mountRawRoutes');
       const mountRoutes = sandbox.stub(editionBoot, 'mountRoutes');
-      const startWorkers = sandbox.stub(editionBoot, 'startWorkers');
+      const startWorkers = editionBoot.startWorkers as sinon.SinonStub;
 
       await app.initialize();
 
