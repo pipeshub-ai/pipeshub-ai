@@ -491,11 +491,13 @@ class ResourceGovernor:
             return self._lanes
 
     def _resident_lane_workers(self) -> int:
-        """The parse workers resident in this memory domain (running or warm), for the memory baseline. Zero without lanes."""
+        """The parse workers resident in this memory domain (running or warm), for the memory baseline. Zero without lanes.
+
+        One try at each lane mutex: ``TimeoutError`` when another process holds one (the caller treats that as not known)."""
         if parse_lanes_mode() != "on":
             return 0
         lanes = self.lanes
-        return 0 if lanes is None else lanes.held_count()[1]
+        return 0 if lanes is None else lanes.held_count(0.0)[1]
 
     @property
     def fleet_ceilings(self) -> Ceilings:

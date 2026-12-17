@@ -101,17 +101,25 @@ class BaselineTracker:
         self.floor, self.floor_ms = value, int(now * 1000)
         self._window_start, self._window_min = now, None
 
-    def _read(self) -> tuple[Any, int]:
-        """The container's memory and its resident workers, read together under the ledger lock."""
-        resident = self._reader()
-        return resident, (self._resident_workers() if self._resident_workers is not None else 0)
+    def _workers(self) -> int:
+        """The resident workers, read outside the ledger lock (it opens files and waits on other processes' locks, which the lock must not).
+        A count that cannot be had is not zero: it reads as one, so the sample is not idle."""
+        if self._resident_workers is None:
+            return 0
+        try:
+            return max(0, int(self._resident_workers()))
+        except Exception:
+            return 1
 
     def update(self, epoch: int | None = None) -> int | None:
         """Publish the baseline (fenced to ``epoch`` when given); the value, or ``None`` when the container's memory cannot be read (nothing is changed)."""
         # Idle means nothing was held while the memory was read: both are taken under the ledger lock, since a unit can reserve,
         # allocate and release between two separate reads.
-        held, (resident, workers) = self._ledger.held_while(self._read)
+        # The workers are counted either side of the locked read: one that was resident at either end makes the sample not idle.
+        before = self._workers()
+        held, resident = self._ledger.held_while(self._reader)
         held = max(0, held)
+        workers = max(before, self._workers())
         if resident is None:
             if not self._logged_missing:
                 self._logged_missing = True

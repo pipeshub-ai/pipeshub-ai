@@ -601,7 +601,7 @@ def test_the_governor_counts_the_resident_lane_workers_of_its_domain(monkeypatch
     from app.services.resource_governor.controller import ResourceGovernor
 
     count = ResourceGovernor._resident_lane_workers
-    domain = SimpleNamespace(lanes=SimpleNamespace(held_count=lambda: (3, 2)))
+    domain = SimpleNamespace(lanes=SimpleNamespace(held_count=lambda budget=1.0: (3, 2)))
     monkeypatch.setenv("PARSE_LANES", "off")
     assert count(domain) == 0  # no lanes: no worker is counted, and the lanes are not even opened
     monkeypatch.setenv("PARSE_LANES", "on")
@@ -620,6 +620,71 @@ def test_the_container_link_hands_the_worker_count_to_its_baseline(ledger: Path)
     fleet = Ceilings(**dict.fromkeys(Ceilings.__dataclass_fields__, 4))
     link = auto.link(fleet, fleet, logging.getLogger("t"), resident_workers=workers)
     assert link is not None and link.controller.baseline._resident_workers is workers
+
+
+def test_the_worker_count_is_taken_outside_the_ledger_lock(ledger: Path) -> None:
+    budget = open_budget(ledger)
+    locked = {"now": False, "workers_called_inside": False}
+
+    class Spy:
+        """The ledger, noting while ``held_while`` (the ledger lock) is held."""
+
+        def held_while(self, read: Callable[[], object]) -> tuple[int, object]:
+            locked["now"] = True
+            try:
+                return budget.held_while(read)
+            finally:
+                locked["now"] = False
+
+        def set_baseline(self, value: int, *, epoch: int | None = None) -> bool:
+            return budget.set_baseline(value, epoch=epoch)
+
+    def workers() -> int:
+        locked["workers_called_inside"] |= locked["now"]
+        return 0
+
+    tracker = BaselineTracker(Spy(), lambda: 5 * GIB, resident_workers=workers)
+    assert tracker.update() == 5 * GIB
+    assert not locked["workers_called_inside"], "the worker count ran while the ledger lock was held"
+
+
+@pytest.mark.parametrize("error", [TimeoutError("busy"), OSError("gone")])
+def test_a_worker_count_that_cannot_be_had_is_not_an_idle_sample_and_does_not_stop_the_tick(ledger: Path, error: Exception) -> None:
+    budget = open_budget(ledger)
+
+    def workers() -> int:
+        raise error
+
+    tracker = BaselineTracker(budget, lambda: 5 * GIB, resident_workers=workers)
+    assert tracker.update() == 5 * GIB  # published whole (no floor yet), no exception
+    assert tracker.floor == 0
+
+
+def test_a_worker_that_appears_during_the_locked_read_makes_the_sample_not_idle(ledger: Path) -> None:
+    budget = open_budget(ledger)
+    seen = {"calls": 0}
+
+    def workers() -> int:
+        seen["calls"] += 1
+        return 0 if seen["calls"] == 1 else 1  # none before the read, one after
+
+    tracker = BaselineTracker(budget, lambda: 5 * GIB, resident_workers=workers)
+    tracker.update()
+    assert tracker.floor == 0
+
+
+def test_the_lane_budget_counts_with_one_try_at_each_mutex_when_asked() -> None:
+    from types import SimpleNamespace
+
+    from app.services.resource_governor.lanes import LaneBudget
+
+    budgets: list[float] = []
+
+    def slots(n: int) -> SimpleNamespace:
+        return SimpleNamespace(held_count=lambda budget=1.0: budgets.append(budget) or n)
+
+    fake = SimpleNamespace(_guard=__import__("threading").RLock(), _closed=False, _run=slots(3), _resident=slots(2))
+    assert LaneBudget.held_count(fake, 0.0) == (3, 2) and budgets == [0.0, 0.0]
 
 
 def test_a_controller_that_loses_the_role_mid_tick_is_fenced(ledger: Path) -> None:
