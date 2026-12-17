@@ -21,6 +21,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Callable
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -167,11 +168,33 @@ class _FakeCompare:
     __hash__ = None
 
 
+class _FakeKvStub:
+    """The client's KV stub: a Txn of equality compares on a key's value or version, then puts, over the fake's data."""
+
+    def __init__(self, data: dict[str, bytes]) -> None:
+        self.data = data
+
+    def Txn(self, request, timeout=None, credentials=None, metadata=None) -> SimpleNamespace:
+        def holds(c) -> bool:
+            key = c.key.decode()
+            if c.target == c.VALUE:
+                return self.data.get(key) == c.value
+            return (1 if key in self.data else 0) == c.version
+
+        ok = all(holds(c) for c in request.compare)
+        for op in request.success if ok else request.failure:
+            self.data[op.request_put.key.decode()] = op.request_put.value
+        return SimpleNamespace(succeeded=ok)
+
+
 class _FakeEtcdClient:
     """The etcd3 calls the store's compare_and_set makes (a get and one transaction), over a dict of raw bytes."""
 
+    timeout = call_credentials = metadata = None
+
     def __init__(self) -> None:
         self.data: dict[str, bytes] = {}
+        self.kvstub = _FakeKvStub(self.data)
 
     def get(self, key) -> tuple[bytes | None, None]:
         return self.data.get(key), None
