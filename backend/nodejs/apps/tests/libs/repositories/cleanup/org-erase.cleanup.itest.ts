@@ -78,4 +78,31 @@ describeStores('org erase', (s) => {
     expect(await ids(erase.listEraseDue(soon, 10_000))).to.not.include(gone);
     expect(await ids(erase.listUndeactivated(10_000)), 'the deactivation mark stays').to.not.include(gone);
   });
+
+  contract(
+    s,
+    'a failed final check is counted and waits until its retry time, on its own track; a passed one ends it',
+    async () => {
+      const erase = s.repos.orgErase();
+      // A store without an org erase fails the cases above.
+      if (!erase) return;
+      const gone = await s.newOrg({ deleted: true });
+      const [t1, t2] = [new Date(1_800_000_000_000), new Date(1_800_000_060_000)];
+      const [r1, r2] = [new Date(t1.getTime() + 3_600_000), new Date(t2.getTime() + 7_200_000)];
+      await erase.markRequested(gone, 'deleted', t1, true);
+      await erase.markChecked(gone, 'deleted', { at: t1, ok: false, residual: { graph: 2 } }, ['contactEmail'], r1);
+      expect(await erase.getProgress(gone, 'deleted')).to.deep.equal({
+        attempts: 1, residualChecks: 1, retryAt: r1, zeroCheck: { at: t1, ok: false, residual: { graph: 2 } },
+      });
+      await erase.markRequested(gone, 'deleted', r1, false);
+      await erase.markChecked(gone, 'deleted', { at: t2, ok: false, residual: { 'kv:sessionEnded': 1 } }, [], r2);
+      expect(await erase.getProgress(gone, 'deleted')).to.deep.equal({
+        attempts: 1, residualChecks: 2, retryAt: r2, zeroCheck: { at: t2, ok: false, residual: { 'kv:sessionEnded': 1 } },
+      });
+      expect(await erase.getProgress(gone, 'selected'), 'the other track').to.deep.equal({});
+      await erase.markChecked(gone, 'deleted', { at: t2, ok: true, residual: {} }, []);
+      const due = await erase.listEraseDue(new Date(Date.now() + 60_000), 10_000);
+      expect(due.map((o) => o.id), 'a passed check ends it').to.not.include(gone);
+    },
+  );
 });

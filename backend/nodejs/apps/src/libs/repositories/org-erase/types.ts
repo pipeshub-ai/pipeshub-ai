@@ -18,6 +18,9 @@ export interface OrgEraseProgress {
   attempts?: number;
   zeroCheck?: OrgZeroCheck;
   erasedAt?: Date;
+  /** Final checks that failed, and when the next request may go (`markChecked`). */
+  residualChecks?: number;
+  retryAt?: Date;
 }
 
 export interface OrgZeroCheck {
@@ -50,14 +53,15 @@ export interface OrgEraseRepository {
     retry: boolean,
   ): Promise<void>;
   /**
-   * Stores the final check. Passed: stamps `erasedAt` and drops `scrub` from the tombstone. Failed: clears
-   * `requestedAt`, so the next step asks again.
+   * Stores the final check. Passed: stamps `erasedAt` and drops `scrub` from the tombstone. Failed: clears `requestedAt`,
+   * so the next step asks again; with `retryAt`, also counts a residual check and stores `retryAt`, before which it waits.
    */
   markChecked(
     orgId: string,
     track: OrgEraseTrack,
     check: OrgZeroCheck,
     scrub: readonly TombstoneField[],
+    retryAt?: Date,
   ): Promise<void>;
   /** Removes every document of the organisation but its own record and those of the `retained` kinds; removed per kind. */
   deleteOrgDocs(

@@ -128,9 +128,9 @@ const COLUMN: Record<TombstoneField, string> = {
   permanentAddress: 'permanent_address = NULL',
 };
 
-/** Merges the set fields into the track's progress, drops the unset ones and counts an attempt; `@{SCRUB}` clears contact columns. */
+/** Merges the set fields into the track's progress, drops the unset ones and adds one to the counter `$5` names, if any; `@{SCRUB}` clears contact columns. */
 const WRITE_PROGRESS = `/* pipeshub:identity.org_erase_progress_write */ WITH m AS (SELECT (COALESCE(o.erase #> $2::text[], '{}'::jsonb) - $4::text[]) || $3::jsonb
-              || CASE WHEN $5::boolean THEN jsonb_build_object('attempts', COALESCE((o.erase #>> ($2::text[] || '{attempts}'::text[]))::int, 0) + 1)
+              || CASE WHEN $5::text IS NOT NULL THEN jsonb_build_object($5::text, COALESCE((o.erase #>> ($2::text[] || $5::text))::int, 0) + 1)
                  ELSE '{}'::jsonb END AS p FROM identity.orgs o WHERE o.org_id = $1)
           UPDATE identity.orgs o SET erase = CASE WHEN cardinality($2::text[]) = 0 THEN m.p ELSE jsonb_set(COALESCE(o.erase, '{}'::jsonb), $2::text[], m.p) END
             @{SCRUB}
@@ -322,6 +322,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
       | undefined;
     const requestedAt = ms(p.requestedAt);
     const erasedAt = ms(p.erasedAt);
+    const retryAt = ms(p.retryAt);
     return {
       ...(requestedAt ? { requestedAt } : {}),
       ...(typeof p.attempts === 'number' ? { attempts: p.attempts } : {}),
@@ -335,6 +336,10 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
           }
         : {}),
       ...(erasedAt ? { erasedAt } : {}),
+      ...(typeof p.residualChecks === 'number'
+        ? { residualChecks: p.residualChecks }
+        : {}),
+      ...(retryAt ? { retryAt } : {}),
     };
   }
 
@@ -344,7 +349,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
     track: OrgEraseTrack,
     set: Record<string, unknown>,
     unset: string[],
-    incAttempts: boolean,
+    counter: 'attempts' | 'residualChecks' | null,
     scrub: readonly TombstoneField[] = [],
   ): Promise<void> {
     const path = trackPath(track);
@@ -354,7 +359,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
         fill(WRITE_PROGRESS, {
           SCRUB: cols.length ? `, ${cols.join(', ')}` : '',
         }),
-        [orgId, path, JSON.stringify(set), unset, incAttempts],
+        [orgId, path, JSON.stringify(set), unset, counter],
       ),
     );
   }
@@ -370,7 +375,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
       track,
       { requestedAt: at.getTime() },
       [],
-      retry,
+      retry ? 'attempts' : null,
     );
   }
 
@@ -379,6 +384,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
     track: OrgEraseTrack,
     check: OrgZeroCheck,
     scrub: readonly TombstoneField[],
+    retryAt?: Date,
   ): Promise<void> {
     const zeroCheck = {
       at: check.at.getTime(),
@@ -391,16 +397,16 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
         track,
         { zeroCheck, erasedAt: check.at.getTime() },
         [],
-        false,
+        null,
         scrub,
       );
     else
       await this.writeProgress(
         orgId,
         track,
-        { zeroCheck },
+        { zeroCheck, ...(retryAt ? { retryAt: retryAt.getTime() } : {}) },
         ['requestedAt'],
-        false,
+        retryAt ? 'residualChecks' : null,
       );
   }
 
