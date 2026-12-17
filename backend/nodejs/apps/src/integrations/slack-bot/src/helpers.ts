@@ -842,7 +842,7 @@ export function resolveSlackErrorMessage(error: unknown): string {
 }
 
 // Storage has no settings page: the app's setup list opens its form, so the link goes to the app itself.
-const SETUP_PAGES: Record<string, string> = {
+const SETUP_PAGES: Partial<Record<string, string>> = {
   llm: '/workspace/ai-models',
   embedding: '/workspace/ai-models',
   smtp: '/workspace/mail',
@@ -875,7 +875,7 @@ async function setupLink(error: unknown): Promise<string> {
       body.error.details?.canFix !== true
     )
       return '';
-    const page = SETUP_PAGES[body.error.details?.missing?.[0]] ?? '';
+    const page = SETUP_PAGES[body.error.details.missing?.[0] ?? ''] ?? '';
     return `\nOpen PipesHub: ${getFrontendBaseUrl()}${page}`;
   } catch {
     return '';
