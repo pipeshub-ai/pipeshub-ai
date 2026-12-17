@@ -2,10 +2,15 @@
 
 Readers accept them since CIT-1a (Mongo, PostgreSQL, the harness contract); this module fills them. A value that is
 not known is left out: no stand-in id is ever written as a revision. The formats are the contract's
-(`x.pipeshub.citation.recorded`): hashes `<alg>-<digest>`, times RFC 3339 UTC with `Z`.
+(`x.pipeshub.citation.recorded`): hashes `<alg>-<base64 digest>` (SRI), times RFC 3339 UTC with `Z`.
 
-A chat citation holds references and hashes only, never the cited text (R4-1): the answer may be shared with people
-who cannot read the cited conversation.
+Two steps. `citation_fields` adds the small references (revision, block, hashes, times) to every block's metadata.
+`finish_answer_citations` runs once on the answer's resolved citations, the last point before they are streamed,
+stored or posted: it adds the quote of each cited text or code block, and reduces each chat citation to references
+and hashes, never the cited text (R4-1), since the answer may be shared with people who cannot read the conversation.
+
+The quote is the block's text as the text-fragment normaliser sees it (NFC, whitespace collapsed), so `span` counts
+code points of that same text and `quote.exact` is exactly the text at those offsets.
 """
 
 from __future__ import annotations
@@ -24,11 +29,17 @@ CHAT_RECORD_ID_PREFIX = "chat:"
 # The contract's bounds; past them the stores would drop the field.
 _QUOTE_MAX = 8192
 _TOKEN_MAX = 1024
+# Only these blocks' text is the source's own words. A table's summary and a row's sentence are written by a model.
+_QUOTED_BLOCK_TYPES = frozenset({"text", "code"})
 
 # The reconciliation hash is `<sha256 hex>:<md5 hex>` (or the sha256 alone, code units); its sha256 is the block's hash.
 _RECONCILIATION_HASH = re.compile(r"^([0-9a-f]{64})(?::[0-9a-f]{32})?$")
 _MD5_HEX = re.compile(r"^[0-9a-f]{32}$")
 _normalizer = TextNormalizer()
+
+
+def _sri(alg: str, digest: bytes) -> str:
+    return f"{alg}-{base64.b64encode(digest).decode('ascii')}"
 
 
 def rfc3339(epoch_ms: object) -> str | None:
@@ -51,13 +62,12 @@ def mark_fetched(record: dict[str, Any]) -> dict[str, Any]:
 def block_hash(content_hash: object) -> str | None:
     """The `blockHash` of a block whose reconciliation hash is `content_hash`; None for any other form."""
     match = _RECONCILIATION_HASH.match(content_hash) if isinstance(content_hash, str) else None
-    return f"sha256-{match.group(1)}" if match else None
+    return _sri("sha256", bytes.fromhex(match.group(1))) if match else None
 
 
 def quote_hash(text: str) -> str:
     """sha256 of the quote as the text-fragment normaliser sees it, so whitespace alone is no change."""
-    digest = hashlib.sha256(_normalizer.normalize(text).encode("utf-8")).digest()
-    return "sha256-" + base64.b64encode(digest).decode("ascii")
+    return _sri("sha256", hashlib.sha256(_normalizer.normalize(text).encode("utf-8")).digest())
 
 
 def is_chat_record(record: dict[str, Any], record_id: object) -> bool:
@@ -70,34 +80,37 @@ def _token(value: object) -> str | None:
     return value if isinstance(value, str) and 0 < len(value) <= _TOKEN_MAX else None
 
 
-def citation_fields(
-    record: dict[str, Any], block: dict[str, Any] | None, block_text: str, *, record_id: str, quotable: bool,
-) -> dict[str, Any]:
-    """The verification fields of a citation of `block` of `record` (None: the record as a whole).
+def citation_fields(record: dict[str, Any], block: dict[str, Any] | None, *, record_id: str) -> dict[str, Any]:
+    """The references of a citation of `block` of `record` (None: the record as a whole).
 
-    `quotable` is False where `block_text` is not the block's words (an image's placeholder). The revision and the
-    record hash are the stored record's own: a stored copy of another record's content (`record_id` differs) has none.
+    The revision is the stored record's own: a citation naming another record (`record_id` differs) has none. The
+    record hash is of the stored bytes, which every record sharing them has in common.
     """
-    own = record.get("id") == record_id
+    md5 = record.get("md5_hash")
     fields: dict[str, Any] = {
-        "externalRevisionId": _token(record.get("external_revision_id")) if own else None,
-        "recordHash": f"md5-{base64.b64encode(bytes.fromhex(record['md5_hash'])).decode('ascii')}"
-        if own and isinstance(record.get("md5_hash"), str) and _MD5_HEX.match(record["md5_hash"])
-        else None,
+        "externalRevisionId": _token(record.get("external_revision_id")) if record.get("id") == record_id else None,
+        "recordHash": _sri("md5", bytes.fromhex(md5)) if isinstance(md5, str) and _MD5_HEX.match(md5) else None,
         "fetchedAt": record.get("fetched_at"),
         "indexedAt": record.get("indexed_at"),
     }
     if block is not None:
         fields["blockId"] = _token(block.get("id"))
         fields["blockHash"] = block_hash(block.get("content_hash"))
-        if quotable and block_text:
-            normalised = _normalizer.normalize(block_text)
-            if normalised:
-                fields["span"] = {"start": 0, "end": len(normalised)}
-                fields["quoteHash"] = quote_hash(block_text)
-                if len(block_text) <= _QUOTE_MAX:
-                    fields["quote"] = {"exact": block_text}
     return {k: v for k, v in fields.items() if v is not None}
+
+
+def _quote_fields(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The quote of a cited block: its normalised text, the span of it, and its hash."""
+    text = metadata.get("blockText")
+    if "blockId" not in metadata or metadata.get("blockType") not in _QUOTED_BLOCK_TYPES or not isinstance(text, str):
+        return {}
+    exact = _normalizer.normalize(text)
+    if not exact:
+        return {}
+    fields: dict[str, Any] = {"span": {"start": 0, "end": len(exact)}, "quoteHash": quote_hash(exact)}
+    if len(exact) <= _QUOTE_MAX:
+        fields["quote"] = {"exact": exact}
+    return fields
 
 
 # What a chat citation keeps: references, hashes and times. Everything else could carry the cited words.
@@ -108,17 +121,28 @@ _CHAT_KEPT = (
 
 
 def chat_citation_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
-    """`metadata` of a chat citation reduced to what may be stored on an answer (R4-1)."""
+    """`metadata` of a chat citation reduced to what may leave the answer path (R4-1)."""
     kept = {k: metadata[k] for k in _CHAT_KEPT if k in metadata}
     return {**kept, "sourceKind": CHAT_SOURCE_KIND, "mimeType": "text/plain", "origin": CHAT_SOURCE_KIND}
 
 
-def text_free_chat_citations(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """`citations` with every chat citation's content emptied; its metadata is already text-free."""
-    return [
-        {**c, "content": ""} if (c.get("metadata") or {}).get("sourceKind") == CHAT_SOURCE_KIND else c
-        for c in citations
-    ]
+def finish_answer_citations(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The answer's resolved citations with their quotes, and every chat citation text-free (content emptied).
+
+    Metadata is copied, never changed in place: it may be a search result's, shared with later calls.
+    """
+    finished = []
+    for citation in citations:
+        metadata = citation.get("metadata")
+        if not isinstance(metadata, dict):
+            finished.append(citation)
+            continue
+        metadata = {**metadata, **_quote_fields(metadata)}
+        if metadata.get("sourceKind") == CHAT_SOURCE_KIND:
+            finished.append({**citation, "content": "", "metadata": chat_citation_metadata(metadata)})
+        else:
+            finished.append({**citation, "metadata": metadata})
+    return finished
 
 
 __all__ = [
@@ -127,9 +151,9 @@ __all__ = [
     "block_hash",
     "chat_citation_metadata",
     "citation_fields",
+    "finish_answer_citations",
     "is_chat_record",
     "mark_fetched",
     "quote_hash",
     "rfc3339",
-    "text_free_chat_citations",
 ]

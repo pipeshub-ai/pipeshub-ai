@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2154,
  "claimedTestFiles": 4585,
- "claimedTests": 50173,
+ "claimedTests": 50176,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18041,7 +18041,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 971,
-   "tests": 20805,
+   "tests": 20808,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18056,7 +18056,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20624
+    "unit": 20627
    },
    "markers": {
     "ai_agents": 6,
@@ -20367,7 +20367,7 @@
      "path": "backend/python/tests/unit/agents/actions/test_live_records.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/agents/actions/test_mariadb_gate_and_tool.py",

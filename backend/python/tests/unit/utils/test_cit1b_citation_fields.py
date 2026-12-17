@@ -7,14 +7,16 @@ import hashlib
 import json
 import re
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+from langchain_core.messages import AIMessage
 
 from app.agents.actions.util.live_record import _tool_record, live_file_record
 from app.config.constants.arangodb import Connectors
 from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from app.utils import attachment_utils, chat_helpers
 from app.utils.chat_helpers import (
     _merge_graph_into_blob_record,
     create_record_from_vector_metadata,
@@ -25,12 +27,23 @@ from app.utils.citations import (
     normalize_citations_and_chunks,
     normalize_citations_and_chunks_for_agent,
 )
+from app.utils.streaming import handle_simple_mode
 
 SHA = "a" * 64
 RECON = f"{SHA}:{'b' * 32}"
 MD5 = "d41d8cd98f00b204e9800998ecf8427e"
-TEXT = "The plan  ships in May."
+TEXT = "The plan  ships\nin May."
+NORMALISED = "The plan ships in May."
 TIME = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+SECRET = "SECRET A: the private plan"
+
+
+def _sri(alg: str, digest: bytes) -> str:
+    return f"{alg}-{base64.b64encode(digest).decode('ascii')}"
+
+
+def _quote_hash_of(text: str) -> str:
+    return _sri("sha256", hashlib.sha256(" ".join(text.split()).encode("utf-8")).digest())
 
 
 def _stored_record(record_id: str, *, connector: str = "GOOGLE_DRIVE", **extra: object) -> dict[str, Any]:
@@ -53,19 +66,25 @@ def _stored_record(record_id: str, *, connector: str = "GOOGLE_DRIVE", **extra: 
     }
 
 
+def _answer(records: list[dict[str, Any]]) -> str:
+    return "".join(f"Fact [{i + 1}](https://app.example/record/{r['id']}/preview#blockIndex=0) " for i, r in enumerate(records))
+
+
 def _cite(records: list[dict[str, Any]], *, agent: bool = False) -> list[dict[str, Any]]:
-    answer = "".join(f"Fact [{i + 1}](https://app.example/record/{r['id']}/preview#blockIndex=0) " for i, r in enumerate(records))
     if agent:
-        _, citations = normalize_citations_and_chunks_for_agent(answer, [], records=records)
+        _, citations = normalize_citations_and_chunks_for_agent(_answer(records), [], records=records)
     else:
-        _, citations = normalize_citations_and_chunks(answer, [], records=records)
+        _, citations = normalize_citations_and_chunks(_answer(records), [], records=records)
     assert len(citations) == len(records)
     return citations
 
 
-def _expected_quote_hash(text: str) -> str:
-    digest = hashlib.sha256(" ".join(text.split()).encode("utf-8")).digest()
-    return "sha256-" + base64.b64encode(digest).decode("ascii")
+def _with_block(record: dict[str, Any], **block: object) -> dict[str, Any]:
+    record["block_containers"]["blocks"][0].update(block)
+    return record
+
+
+QUOTE_FIELDS = {"quote", "quoteHash", "span"}
 
 
 class TestFieldsOnTheAnswerPath:
@@ -82,13 +101,34 @@ class TestFieldsOnTheAnswerPath:
         assert citation["content"] == TEXT
         assert meta["externalRevisionId"] == "etag-7"
         assert meta["blockId"] == "blk-1"
-        assert meta["blockHash"] == f"sha256-{SHA}"
-        assert meta["quote"] == {"exact": TEXT}
-        assert meta["quoteHash"] == _expected_quote_hash(TEXT)
-        assert meta["span"] == {"start": 0, "end": len("The plan ships in May.")}
-        assert meta["recordHash"] == "md5-" + base64.b64encode(bytes.fromhex(MD5)).decode("ascii")
+        assert meta["blockHash"] == _sri("sha256", bytes.fromhex(SHA))
+        assert meta["quote"] == {"exact": NORMALISED}
+        assert meta["quoteHash"] == _quote_hash_of(TEXT)
+        assert meta["recordHash"] == _sri("md5", bytes.fromhex(MD5))
         assert meta["fetchedAt"] == "2026-12-17T10:00:00.000Z"
         assert meta["indexedAt"] == "2026-12-16T09:00:00.000Z"
+
+    def test_the_text_at_the_span_is_the_quote(self) -> None:
+        # QA-CIT1b-7: offsets and quote count the same (normalised) text, in code points.
+        text = "Ünïcode  😀 plan\n\nships"
+        [citation] = _cite([_with_block(_stored_record("rec-1"), data=text)])
+        meta = citation["metadata"]
+        span, exact = meta["span"], meta["quote"]["exact"]
+        assert " ".join(text.split())[span["start"]:span["end"]] == exact
+        assert span == {"start": 0, "end": len(exact)}
+
+    def test_a_search_hit_carries_no_quote_until_the_answer_cites_it(self) -> None:
+        # QA-CIT1b-3: the quote is a cited block's, never every search hit's; the hit's metadata is not changed.
+        record = _stored_record("rec-1")
+        block = record["block_containers"]["blocks"][0]
+        url = "https://app.example/record/rec-1/preview#blockIndex=0"
+        hit_meta = get_enhanced_metadata(record, block, {})
+        assert not QUOTE_FIELDS & hit_meta.keys()
+        assert hit_meta["blockId"] == "blk-1"
+        hit = {"block_type": "text", "block_web_url": url, "content": TEXT, "metadata": hit_meta, "virtual_record_id": "vr"}
+        _, [citation] = normalize_citations_and_chunks(f"Fact [1]({url})", [hit], records=[record])
+        assert citation["metadata"]["quote"] == {"exact": NORMALISED}
+        assert not QUOTE_FIELDS & hit_meta.keys()
 
     def test_attachment(self) -> None:
         record = _stored_record("att-1", connector="ATTACHMENTS", fetched_at="2026-12-17T10:00:00.000Z")
@@ -108,13 +148,12 @@ class TestFieldsOnTheAnswerPath:
             blocks=[Block(id="blk-1", index=0, type=BlockType.TEXT, format=DataFormat.TXT, data=TEXT, content_hash=RECON)],
             block_groups=[],
         )
-        tool_record = _tool_record(record)
-        [citation] = _cite([tool_record])
+        [citation] = _cite([_tool_record(record)])
         meta = citation["metadata"]
         assert meta["sourceKind"] == "live"
         assert meta["externalRevisionId"] == "rev-42"
         assert meta["blockId"] == "blk-1"
-        assert meta["quoteHash"] == _expected_quote_hash(TEXT)
+        assert meta["quoteHash"] == _quote_hash_of(TEXT)
         assert TIME.match(meta["fetchedAt"])
 
     def test_a_live_read_without_a_revision_names_none(self) -> None:
@@ -125,49 +164,77 @@ class TestFieldsOnTheAnswerPath:
         assert "external_revision_id" not in _tool_record(record)
 
     def test_unknown_values_are_absent(self) -> None:
-        record = _stored_record("rec-1")
-        record["block_containers"]["blocks"][0]["content_hash"] = "not-a-reconciliation-hash"
+        record = _with_block(_stored_record("rec-1"), content_hash="not-a-reconciliation-hash")
         [citation] = _cite([record])
         meta = citation["metadata"]
         for field in ("externalRevisionId", "blockHash", "recordHash", "fetchedAt", "indexedAt"):
             assert field not in meta, field
 
-    def test_a_quote_past_the_contract_bound_is_left_out_and_still_hashed(self) -> None:
-        long_text = "word " * 2000
-        record = _stored_record("rec-1")
-        record["block_containers"]["blocks"][0]["data"] = long_text
-        [citation] = _cite([record])
+    @pytest.mark.parametrize(("length", "kept"), [(1024, True), (1025, False)])
+    def test_a_revision_past_the_contract_bound_is_absent(self, length: int, kept: bool) -> None:
+        [citation] = _cite([_stored_record("rec-1", external_revision_id="r" * length)])
+        assert ("externalRevisionId" in citation["metadata"]) is kept
+
+    @pytest.mark.parametrize(("length", "kept"), [(8192, True), (8193, False)])
+    def test_a_quote_past_the_contract_bound_is_left_out_and_still_hashed(self, length: int, kept: bool) -> None:
+        text = "x" * length
+        [citation] = _cite([_with_block(_stored_record("rec-1"), data=text)])
         meta = citation["metadata"]
-        assert "quote" not in meta
-        assert meta["quoteHash"] == _expected_quote_hash(long_text)
+        assert ("quote" in meta) is kept
+        assert meta["quoteHash"] == _quote_hash_of(text)
+        assert meta["span"] == {"start": 0, "end": length}
 
     def test_an_image_has_no_quote(self) -> None:
-        record = _stored_record("rec-1")
-        record["block_containers"]["blocks"][0].update(type="image", data={"uri": "https://img.example/a.png"})
+        record = _with_block(_stored_record("rec-1"), type="image", data={"uri": "https://img.example/a.png"})
         [citation] = _cite([record])
-        assert not {"quote", "quoteHash", "span"} & citation["metadata"].keys()
+        assert not QUOTE_FIELDS & citation["metadata"].keys()
         assert citation["metadata"]["blockId"] == "blk-1"
+
+    def test_a_table_row_has_references_and_no_quote(self) -> None:
+        # QA-CIT1b-2: a row's sentence is written by a model, not the source's words.
+        record = _with_block(
+            _stored_record("rec-1", external_revision_id="etag-7"), type="table_row",
+            data={"row_natural_language_text": "Revenue for Q1 was 10 million", "row_number": 2},
+        )
+        [citation] = _cite([record])
+        meta = citation["metadata"]
+        assert not QUOTE_FIELDS & meta.keys()
+        assert (meta["blockId"], meta["blockHash"], meta["externalRevisionId"]) == (
+            "blk-1", _sri("sha256", bytes.fromhex(SHA)), "etag-7",
+        )
+
+    def test_a_table_summary_has_references_and_no_quote(self) -> None:
+        record = _stored_record("rec-1")
+        group = {"id": "g1", "index": 0, "type": "table", "content_hash": RECON,
+                 "data": {"table_summary": "This table summarises revenue.", "table_markdown": "|Q1|10M|"}}
+        url = "https://app.example/record/rec-1/preview#blockIndex=0"
+        hit = {"block_type": "text", "block_web_url": url, "content": "summary",
+               "metadata": get_enhanced_metadata(record, group, {}), "virtual_record_id": "vr"}
+        _, [citation] = normalize_citations_and_chunks(f"Fact [1]({url})", [hit], records=[record])
+        assert not QUOTE_FIELDS & citation["metadata"].keys()
+        assert citation["metadata"]["blockId"] == "g1"
 
 
 class TestNoStandInRevision:
     """A missing revision is absent: the virtual record id is never written in its place."""
 
-    def test_copy_of_another_records_content_carries_neither_its_revision_nor_its_hash(self) -> None:
+    def test_a_copy_of_another_records_content_carries_not_its_revision_but_its_content_hash(self) -> None:
         blob = _stored_record("other", external_revision_id="etag-of-other", md5_hash=MD5)
         merged = _merge_graph_into_blob_record(blob, {"id": "rec-1", "recordName": "Plan", "lastIndexTimestamp": 1765900800000})
-        assert "external_revision_id" not in merged and "md5_hash" not in merged
+        assert "external_revision_id" not in merged
         assert merged["indexed_at"] == "2025-12-16T16:00:00.000Z"
         [citation] = _cite([merged])
         assert "externalRevisionId" not in citation["metadata"]
-        assert "recordHash" not in citation["metadata"]
+        # QA-CIT1b-10: the md5 is of the shared bytes, true of the copy too.
+        assert citation["metadata"]["recordHash"] == _sri("md5", bytes.fromhex(MD5))
 
     def test_a_citation_naming_another_record_than_the_one_read_takes_none_of_its_revision(self) -> None:
         # A search hit's metadata names the record that indexed the shared content, which may not be the one read.
         record = _stored_record("rec-1", external_revision_id="etag-7", md5_hash=MD5)
-        block = record["block_containers"]["blocks"][0]
-        meta = get_enhanced_metadata(record, block, {"recordId": "rec-2"})
+        meta = get_enhanced_metadata(record, record["block_containers"]["blocks"][0], {"recordId": "rec-2"})
         assert meta["recordId"] == "rec-2"
-        assert "externalRevisionId" not in meta and "recordHash" not in meta
+        assert "externalRevisionId" not in meta
+        assert meta["recordHash"] == _sri("md5", bytes.fromhex(MD5)), "the stored bytes' hash holds for every record"
         assert meta["blockId"] == "blk-1"
 
     def test_its_own_stored_record_keeps_them(self) -> None:
@@ -211,47 +278,191 @@ class TestNoStandInRevision:
         assert record["external_revision_id"] is None
 
 
+def _chat_record(**extra: object) -> dict[str, Any]:
+    record = _stored_record(
+        "chat:sess-a", connector="", record_type="CHAT", external_revision_id="crev-3",
+        fetched_at="2026-12-17T10:00:00.000Z", **extra,
+    )
+    record["record_name"] = "Private A"
+    record["weburl"] = "https://app.example/chat/sess-a"
+    return _with_block(record, id="pv-1", data=SECRET)
+
+
+def _split_chat_record() -> dict[str, Any]:
+    # The image-split shape: an empty container block whose text is in its child fragments.
+    record = _chat_record()
+    record["block_containers"]["blocks"] = [
+        {"id": "pv-1", "index": 0, "type": "text", "data": ""},
+        {"id": "pv-1a", "index": 1, "type": "text", "data": SECRET, "parent_block_index": 0, "format": "txt"},
+    ]
+    return record
+
+
+def _assert_text_free(citation: dict[str, Any]) -> None:
+    meta = citation["metadata"]
+    assert citation["content"] == ""
+    assert not {"blockText", "webUrl", "recordName", "quote"} & meta.keys()
+    assert (meta["sourceKind"], meta["mimeType"], meta["origin"]) == ("chat", "text/plain", "chat")
+    dumped = json.dumps(citation)
+    for words in ("SECRET", "private plan", "Private A", "#:~:"):
+        assert words not in dumped, words
+
+
 class TestChatCitation:
     """CIT-08: a chat citation on an answer holds recordId, blockId, span and quoteHash, and none of the chat's words."""
 
     @pytest.mark.parametrize("agent", [False, True])
     def test_holds_references_and_hashes_and_no_text(self, agent: bool) -> None:
-        secret = "SECRET A: the private plan"
-        record = _stored_record(
-            "chat:sess-a", connector="", record_type="CHAT", external_revision_id="crev-3",
-            fetched_at="2026-12-17T10:00:00.000Z",
-        )
-        record["record_name"] = "Private A"
-        record["block_containers"]["blocks"][0].update(id="pv-1", data=secret)
-        [citation] = _cite([record], agent=agent)
+        [citation] = _cite([_chat_record()], agent=agent)
+        _assert_text_free(citation)
         meta = citation["metadata"]
-        assert citation["content"] == ""
         assert meta["recordId"] == "chat:sess-a"
         assert meta["blockId"] == "pv-1"
-        assert meta["span"] == {"start": 0, "end": len(secret)}
-        assert meta["quoteHash"] == _expected_quote_hash(secret)
+        assert meta["span"] == {"start": 0, "end": len(SECRET)}
+        assert meta["quoteHash"] == _quote_hash_of(SECRET)
         assert meta["externalRevisionId"] == "crev-3"
-        assert (meta["sourceKind"], meta["mimeType"], meta["origin"]) == ("chat", "text/plain", "chat")
-        dumped = json.dumps(citation)
-        for words in ("SECRET", "private plan", "Private A", "#:~:"):
-            assert words not in dumped, words
+
+    @pytest.mark.parametrize("agent", [False, True])
+    def test_a_container_whose_text_is_in_its_fragments_stays_text_free(self, agent: bool) -> None:
+        # QA-CIT1b-1: the fragment enrichment runs after the metadata is built and wrote the words back.
+        [citation] = _cite([_split_chat_record()], agent=agent)
+        _assert_text_free(citation)
+        assert citation["metadata"]["quoteHash"] == _quote_hash_of(SECRET)
+
+    @pytest.mark.asyncio
+    async def test_the_streamed_chunks_carry_none_of_its_words(self) -> None:
+        record = _split_chat_record()
+        events = [
+            event async for event in handle_simple_mode(
+                None, [AIMessage(content=_answer([record]))], [], [record], chat_helpers.logger,  # type: ignore[arg-type]
+            )
+        ]
+        assert {e["event"] for e in events} >= {"answer_chunk", "complete"}
+        for event in events:
+            for citation in event["data"]["citations"]:
+                _assert_text_free(citation)
+
+    def test_a_chat_record_is_known_by_its_kind_whatever_its_id(self) -> None:
+        record = _chat_record(source_kind="chat")
+        record["id"] = "rec-chat"
+        [citation] = _cite([record])
+        _assert_text_free(citation)
 
     def test_a_record_citation_beside_it_keeps_its_text(self) -> None:
-        chat = _stored_record("chat:sess-a")
-        doc = _stored_record("rec-1")
-        cited = {c["metadata"]["recordId"]: c for c in _cite([chat, doc])}
+        cited = {c["metadata"]["recordId"]: c for c in _cite([_chat_record(), _stored_record("rec-1")])}
         assert cited["chat:sess-a"]["content"] == ""
         assert cited["rec-1"]["content"] == TEXT
 
 
+class TestReadTimes:
+    """`fetchedAt` is stamped where an answer reads a record: each read site."""
+
+    @staticmethod
+    def _reader(monkeypatch: pytest.MonkeyPatch, *targets: object) -> None:
+        class Reader:
+            async def read_record(self, vrid: str, _org: str, **_: object) -> dict[str, Any]:
+                return _stored_record(vrid.removeprefix("vr-"))
+
+        for target in targets:
+            monkeypatch.setattr(target, "record_artifact_reader", lambda _blobs: Reader())
+
+    @staticmethod
+    async def _readable(*_: object, **__: object) -> bool:
+        return True
+
+    @pytest.mark.asyncio
+    async def test_get_record(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._reader(monkeypatch, chat_helpers)
+        results: dict[str, Any] = {}
+        await chat_helpers.get_record("vr-rec-1", results, object(), "org-1")
+        assert TIME.match(results["vr-rec-1"]["fetched_at"])
+
+    @pytest.mark.asyncio
+    async def test_fk_enrichment(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._reader(monkeypatch, chat_helpers)
+
+        async def same(_g: object, ids: set[str], *_: object, **__: object) -> set[str]:
+            return set(ids)
+
+        for name in ("accessible_node_ids_for_enrichment", "accessible_node_ids", "live_record_ids"):
+            monkeypatch.setattr(chat_helpers, name, same)
+
+        class Graph:
+            async def get_child_record_ids_by_relation_type(self, rid: str, _rel: str) -> list[dict[str, str]]:
+                return [{"record_id": "rec-2"}] if rid == "rec-1" else []
+
+            async def get_parent_record_ids_by_relation_type(self, _rid: str, _rel: str) -> list[dict[str, str]]:
+                return []
+
+            async def get_virtual_record_ids_for_record_ids(self, ids: list[str]) -> dict[str, str]:
+                return {i: f"vr-{i}" for i in ids}
+
+            async def get_document(self, _key: str, _collection: str) -> None:
+                return None
+
+        results: dict[str, Any] = {"vr-rec-1": {"record_type": "SQL_TABLE", "id": "rec-1"}}
+        await chat_helpers.enrich_virtual_record_id_to_result_with_fk_children(results, object(), "org-1", Graph(), [], user_id="u")
+        assert TIME.match(results["vr-rec-2"]["fetched_at"])
+
+    @pytest.mark.asyncio
+    async def test_a_current_attachment(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._reader(monkeypatch, attachment_utils)
+        monkeypatch.setattr(attachment_utils, "caller_can_read_virtual_record", self._readable)
+        records: dict[str, Any] = {}
+        await attachment_utils._resolve_attachment_content(
+            blob_store=object(), virtual_record_id="vr-att-1", org_id="org-1", record_name="a.txt",
+            is_multimodal_llm=False, ref_mapper=None, out_records=records, logger=chat_helpers.logger,
+            unavailable_log_msg="%s", fallback_block={}, user_id="u",
+        )
+        assert TIME.match(records["vr-att-1"]["fetched_at"])
+
+    @pytest.mark.asyncio
+    async def test_a_rehydrated_attachment(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agents.agent_loop.hooks import attachment_resolver
+        from app.modules.artifacts import reader
+        from app.utils import record_access
+
+        self._reader(monkeypatch, reader)
+        monkeypatch.setattr(record_access, "caller_can_read_virtual_record", self._readable)
+        context = SimpleNamespace(
+            tool_state={}, user_id="u", user_info={}, org_id="org-1", graph_provider=object(),
+            is_service_account=False, conversation_id="c", acl_version=None,
+        )
+        await attachment_resolver._rehydrate_citation_maps(context, [{"virtualRecordId": "vr-att-1"}], object())
+        assert TIME.match(context.tool_state["virtual_record_id_to_result"]["vr-att-1"]["fetched_at"])
+
+    @pytest.mark.asyncio
+    async def test_a_history_attachment(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agents.agent_loop.hooks.attachment_resolver import (
+            resolve_history_attachments,
+        )
+        from app.modules.artifacts import reader
+        from app.utils import record_access
+        from app.utils.chat_helpers import CitationRefMapper
+
+        self._reader(monkeypatch, reader)
+        monkeypatch.setattr(record_access, "caller_can_read_virtual_record", self._readable)
+        vrmap: dict[str, Any] = {}
+        await resolve_history_attachments(
+            [{"virtualRecordId": "vr-att-1", "mimeType": "text/plain", "recordName": "a.txt"}],
+            object(), "org-1", CitationRefMapper(), vrmap, user_id="u", graph_provider=object(),
+        )
+        assert TIME.match(vrmap["vr-att-1"]["fetched_at"])
+
+
 class TestHashes:
     def test_block_hash_is_the_reconciliation_hash_sha256(self) -> None:
-        assert block_hash(RECON) == f"sha256-{SHA}"
-        assert block_hash(SHA) == f"sha256-{SHA}"
+        assert block_hash(RECON) == _sri("sha256", bytes.fromhex(SHA))
+        assert block_hash(SHA) == _sri("sha256", bytes.fromhex(SHA))
         for other in (None, "", "pos:3", SHA.upper(), f"{SHA}:short"):
             assert block_hash(other) is None, other
+
+    def test_one_encoding_per_label(self) -> None:
+        # QA-CIT1b-8: every `<alg>-` digest is base64 (SRI).
+        for value in (block_hash(RECON), quote_hash("x")):
+            alg, digest = value.split("-", 1)
+            assert alg == "sha256" and len(base64.b64decode(digest, validate=True)) == 32
 
     def test_quote_hash_ignores_whitespace_alone(self) -> None:
         assert quote_hash("ships  in\nMay") == quote_hash(" ships in May ")
         assert quote_hash("ships in May") != quote_hash("ships in June")
-        assert re.fullmatch(r"sha256-[A-Za-z0-9+/=]{44}", quote_hash("x"))

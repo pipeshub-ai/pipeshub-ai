@@ -69,7 +69,7 @@ from app.services.vector_db.collection_registry import CollectionRegistry  # noq
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.strategy import QueryContext
 from app.utils.citation_fields import (
-    chat_citation_metadata,
+    CHAT_SOURCE_KIND,
     citation_fields,
     is_chat_record,
     mark_fetched,
@@ -987,9 +987,9 @@ def graph_record_dates(base_doc: dict[str, Any]) -> dict[str, Any]:
 def _put_graph_dates(record: dict[str, Any], base_doc: dict[str, Any], *, copy_of_another: bool) -> None:
     """Sets ``record``'s dates, and when its content was indexed, from its graph document. A stored
     copy that belongs to another record keeps none of its own, even where the graph has none: nor
-    the revision and hash it was stored with, which a citation of this record must not carry."""
+    the revision it was stored at, which a citation of this record must not carry."""
     if copy_of_another:
-        for name in (*_GRAPH_DATE_FIELDS.values(), "external_revision_id", "md5_hash"):
+        for name in (*_GRAPH_DATE_FIELDS.values(), "external_revision_id"):
             record.pop(name, None)
     record.update(graph_record_dates(base_doc))
     indexed_at = rfc3339(base_doc.get("lastIndexTimestamp"))
@@ -4187,12 +4187,10 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                     }
             if live:
                 enhanced_metadata.update(live_citation_metadata(record))
-            enhanced_metadata.update(citation_fields(
-                record, block, block_text, record_id=recordId,
-                quotable=block_type != BlockType.IMAGE.value,
-            ))
+            enhanced_metadata.update(citation_fields(record, block, record_id=recordId))
             if is_chat_record(record, recordId):
-                return chat_citation_metadata(enhanced_metadata)
+                # Reduced to references once resolved as the answer's citation (`finish_answer_citations`).
+                enhanced_metadata["sourceKind"] = CHAT_SOURCE_KIND
             if cited_as == "xlsx" or meta.get("sheetName"):
                 if isinstance(data, dict):
                     enhanced_metadata["sheetName"] = data.get("sheet_name", "")
