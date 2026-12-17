@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.agent_loop_lib.core.exceptions import TransportError
+from app.agent_loop_lib.core.exceptions import TOOLS_UNSUPPORTED_CODE, TransportError
 from app.agents.agent_loop.hooks import provider_failures as module
 from app.agents.agent_loop.hooks.provider_failures import (
     FAILURES_BEFORE_NOTICE,
@@ -20,6 +20,7 @@ from app.services.notification.types import NotificationRecipientRole, Notificat
 @pytest.fixture(autouse=True)
 def _fresh_counts() -> None:
     module._failures.clear()
+    module._told.clear()
 
 
 async def _fail(middleware, exc: Exception) -> None:
@@ -103,3 +104,25 @@ async def test_the_notice_goes_to_the_admins_with_an_email_and_a_daily_key() -> 
 async def test_a_broker_that_cannot_be_reached_tells_no_one_and_does_not_raise() -> None:
     with patch.object(module, "_messaging", AsyncMock(side_effect=RuntimeError("no broker"))):
         assert await module.tell_admins("org-1", "openAI", MagicMock(), 1) is False
+
+
+async def test_a_notice_that_could_not_be_sent_is_tried_again_and_then_not() -> None:
+    tell = AsyncMock(side_effect=[False, True, True])
+    middleware = provider_failures("org-1", "openAI", MagicMock())
+    with patch.object(module, "tell_admins", tell):
+        for _ in range(FAILURES_BEFORE_NOTICE + 3):
+            await _fail(middleware, TransportError("down", status_code=503))
+            await _settle()
+
+    assert tell.await_count == 2
+
+
+async def test_a_model_that_cannot_bind_tools_is_not_a_provider_failure() -> None:
+    tell = AsyncMock(return_value=True)
+    middleware = provider_failures("org-1", "openAI", MagicMock())
+    with patch.object(module, "tell_admins", tell):
+        for _ in range(FAILURES_BEFORE_NOTICE + 1):
+            await _fail(middleware, TransportError("no tools", code=TOOLS_UNSUPPORTED_CODE))
+        await _settle()
+
+    tell.assert_not_awaited()

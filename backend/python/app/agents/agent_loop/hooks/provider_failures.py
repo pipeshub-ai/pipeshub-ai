@@ -12,7 +12,8 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from app.agent_loop_lib.core.exceptions import TransportError
+from app.agent_loop_lib.core.exceptions import TOOLS_UNSUPPORTED_CODE, TransportError
+from app.core.org_context import spawn_in_request
 from app.services.notification.types import (
     NotificationOrigin,
     NotificationRecipientRole,
@@ -37,13 +38,16 @@ _REQUEST_FAULTS = frozenset({400, 404, 413, 422})
 # shortcut: counted per process, so a busy install with many pods reaches the count later; a shared counter (the KV
 # store) if admins should hear sooner.
 _failures: dict[tuple[str, str, int], int] = {}
-_tasks: set[asyncio.Task[None]] = set()
+_tasks: set[asyncio.Task[bool]] = set()
+# Notices sent or being sent; a failed send leaves, so the next failure tries again.
+_told: set[tuple[str, str, int]] = set()
 _producer: Any = None
 _producer_lock = asyncio.Lock()
 
 
 def _is_provider_fault(exc: TransportError) -> bool:
-    return exc.status_code not in _REQUEST_FAULTS
+    # Binding tools fails in this process, before the provider is asked anything.
+    return exc.status_code not in _REQUEST_FAULTS and exc.code != TOOLS_UNSUPPORTED_CODE
 
 
 def count_failure(org_id: str, provider: str, now: float | None = None) -> int:
@@ -51,6 +55,7 @@ def count_failure(org_id: str, provider: str, now: float | None = None) -> int:
     day = int((time.time() if now is None else now) // _DAY_S)
     for key in [k for k in _failures if k[2] != day]:
         del _failures[key]
+    _told.difference_update([k for k in _told if k[2] != day])
     key = (org_id, provider, day)
     _failures[key] = _failures.get(key, 0) + 1
     return _failures[key]
@@ -100,6 +105,20 @@ async def tell_admins(org_id: str, provider: str, config_service: Any, day: int)
         return False
 
 
+def _send(key: tuple[str, str, int], config_service: Any) -> None:  # noqa: ANN401
+    org_id, provider, day = key
+    _told.add(key)
+    task = spawn_in_request(tell_admins(org_id, provider, config_service, day))
+    _tasks.add(task)
+
+    def _done(done: asyncio.Task[bool]) -> None:
+        _tasks.discard(done)
+        if done.cancelled() or done.exception() is not None or not done.result():
+            _told.discard(key)
+
+    task.add_done_callback(_done)
+
+
 def provider_failures(org_id: str, provider: str, config_service: Any) -> WrapMiddleware[ModelResponse]:  # noqa: ANN401
     """The wrap middleware for one run: counts a model call that failed on the provider and, at the count, sends the
     notice in the background. The failure itself goes on unchanged."""
@@ -110,10 +129,10 @@ def provider_failures(org_id: str, provider: str, config_service: Any) -> WrapMi
         except TransportError as exc:
             if org_id and config_service is not None and _is_provider_fault(exc):
                 now = time.time()
-                if count_failure(org_id, provider or "unknown", now) == FAILURES_BEFORE_NOTICE:
-                    task = asyncio.create_task(tell_admins(org_id, provider or "unknown", config_service, int(now // _DAY_S)))
-                    _tasks.add(task)
-                    task.add_done_callback(_tasks.discard)
+                name, day = provider or "unknown", int(now // _DAY_S)
+                key = (org_id, name, day)
+                if count_failure(org_id, name, now) >= FAILURES_BEFORE_NOTICE and key not in _told:
+                    _send(key, config_service)
             raise
 
     return _wrapper
