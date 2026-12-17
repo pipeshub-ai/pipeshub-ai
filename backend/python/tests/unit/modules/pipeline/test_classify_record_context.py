@@ -99,3 +99,15 @@ def test_a_classification_stored_before_the_status_existed_still_loads() -> None
     assert SemanticMetadata(summary="s").document_status is None
     assert DocumentClassification.model_fields["document_status"].default == "unknown"
     assert "document_status" in record_reader._MODEL_WRITTEN_FIELDS
+
+
+async def test_a_date_no_calendar_holds_is_left_out_and_the_record_is_still_classified() -> None:
+    """A push takes any positive timestamp; one past the year 9999 must not fail every classify attempt."""
+    io, classifier = _io({**_DOCUMENT, "sourceLastModifiedTimestamp": 253402300800000, "sourceCreatedAtTimestamp": 1e300}, {})
+    await io.classify(BlocksContainer(), "org-1", [])
+    assert classifier.await_args.args[5] == ""
+
+
+def test_a_name_that_spells_a_placeholder_is_sent_as_it_is() -> None:
+    header = DocumentExtraction._record_header("report_{record_context}_{record_type}.pdf", "FILE", "Folder: a / {record_name}\n")
+    assert header == "# File Metadata:\nFile name: report_{record_context}_{record_type}.pdf\nFile type: FILE\nFolder: a / {record_name}\n"

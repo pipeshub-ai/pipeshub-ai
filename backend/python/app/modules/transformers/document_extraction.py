@@ -2,6 +2,7 @@ import asyncio
 import base64
 import io
 import logging
+import re
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
@@ -706,17 +707,17 @@ class DocumentExtraction(Transformer):
 
     @staticmethod
     def _record_header(record_name: str, record_type: str, record_context: str = "") -> str:
-        """Substitute template placeholders via `.replace()`, not `.format()`.
+        """Fill the template in one pass, not with `.format()` or chained `.replace()`.
 
-        A record name containing braces (e.g. "report_{final}.pdf") would raise
-        inside `.format()`, and record names come from connector data.
+        A record name with braces (e.g. "report_{final}.pdf") would raise inside `.format()`, and one that spells
+        a placeholder ("{record_context}.pdf") would be filled in by a later `.replace()`. Names come from the source.
         """
-        return (
-            document_extraction_record_header
-            .replace("{record_name}", record_name or "(unknown)")
-            .replace("{record_type}", record_type or "(unknown)")
-            .replace("{record_context}", record_context)
-        )
+        values = {
+            "{record_name}": record_name or "(unknown)",
+            "{record_type}": record_type or "(unknown)",
+            "{record_context}": record_context,
+        }
+        return re.sub(r"\{record_(?:name|type|context)\}", lambda found: values[found.group()], document_extraction_record_header)
 
     async def classify(
         self,

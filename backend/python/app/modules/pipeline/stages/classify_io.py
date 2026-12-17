@@ -120,7 +120,11 @@ class GraphClassifyIO(RecordStageIO):
             for label, key in (("Created", "sourceCreatedAtTimestamp"), ("Last modified", "sourceLastModifiedTimestamp")):
                 stamp = document.get(key)
                 if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and stamp > 0:
-                    lines.append(f"{label}: {datetime.fromtimestamp(stamp / 1000, tz=UTC).date().isoformat()}")
+                    try:
+                        day = datetime.fromtimestamp(stamp / 1000, tz=UTC).date().isoformat()
+                    except (ValueError, OverflowError, OSError):
+                        continue  # a pushed timestamp can lie past the years a date holds: the line is left out
+                    lines.append(f"{label}: {day}")
             self._record_context_lines = "".join(f"{line}\n" for line in lines)
         return self._record_context_lines
 
