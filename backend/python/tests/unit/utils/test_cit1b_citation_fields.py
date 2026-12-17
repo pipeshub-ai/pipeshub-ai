@@ -620,6 +620,30 @@ class TestQuoteBasis:
         assert "Image" not in json.dumps({k: meta[k] for k in meta if k not in ("blockText", "webUrl")})
         assert "_assembledText" not in meta, "the internal mark never leaves the answer path"
 
+    @pytest.mark.parametrize("shape", ["image-only", "upload", "no-weburl"])
+    @pytest.mark.parametrize("agent", [False, True])
+    def test_a_container_without_a_fragment_link_has_no_quote_either(self, shape: str, agent: bool) -> None:
+        # QA r3-1: the mark is set before the enrichment returns early for want of a link.
+        record = _stored_record("rec-1")
+        children = [
+            {"id": "blk-1a", "index": 1, "type": "text", "data": "Click Save", "parent_block_index": 0, "format": "txt"},
+            {"id": "blk-1b", "index": 2, "type": "image", "data": {"uri": "https://img.example/s.png"}, "parent_block_index": 0},
+        ]
+        if shape == "image-only":
+            children = children[1:]
+        elif shape == "upload":
+            record["origin"] = "UPLOAD"
+        else:
+            record["weburl"] = ""
+        record["block_containers"]["blocks"] = [
+            {"id": "blk-1", "index": 0, "type": "text", "data": "", "content_hash": RECON}, *children,
+        ]
+        [citation] = _cite([record], agent=agent)
+        meta = citation["metadata"]
+        assert not QUOTE_FIELDS & meta.keys(), (shape, meta.get("quote"))
+        assert "_assembledText" not in meta
+        assert meta["blockId"] == "blk-1"
+
     def test_a_chat_id_alone_makes_a_citation_text_free(self) -> None:
         # QA r2-5: metadata built without `get_enhanced_metadata` (no kind) but naming a chat record.
         from app.utils.citation_fields import finish_answer_citations

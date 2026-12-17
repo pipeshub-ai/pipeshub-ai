@@ -85,3 +85,18 @@ async def test_a_chat_citation_is_a_source_the_run_read_by_its_record_and_block(
     result = await check_citations(f'You wrote "ship the plan in May" [1]({target}).', sources)
     assert result.passed, result
     assert await sources.source_text("https://app.example/record/chat:other/preview#blockIndex=0") is None
+
+
+async def test_a_citation_with_content_is_read_by_its_content() -> None:
+    """QA r3-2: the block fallback is only for a citation left without words; a search hit the run read (no record
+    loaded) is its own passage."""
+    from app.harness.run_gates import RunCitationSources
+    from tests.unit.agents.adapter.conftest import make_context
+
+    url = "https://app.example/record/rec-9/preview#blockIndex=3"
+    context = make_context()
+    context.tool_state["final_results"] = [{
+        "block_type": "text", "block_web_url": url, "content": "Revenue grew 12% in Q3.", "virtual_record_id": "vr-9",
+        "metadata": {"recordId": "rec-9", "blockId": "b9", "blockType": "text", "blockText": "Revenue grew 12% in Q3."},
+    }]
+    assert await RunCitationSources(context).source_text(url) == "Revenue grew 12% in Q3."
