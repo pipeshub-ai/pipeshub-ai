@@ -10,6 +10,10 @@ import { ChatRecords } from '../../../src/modules/agent-harness/application/chat
 import { chatRecordIdOf } from '../../../src/modules/agent-harness/domain/chat-records';
 import { canonicalSha256 } from '../../../src/libs/utils/canonical-json';
 import { registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
+import { chatMemoryAllowance } from '../../../src/modules/agent-harness/application/chat-records';
+import { ChatNodeReconciler } from '../../../src/modules/agent-harness/application/memory-parts/chat-node-reconciler';
+import { InMemoryChatNodes } from '../../../src/modules/agent-harness/adapters/in-memory-chat-nodes';
+import { MEMORY_OFF, PERSONAL_MEMORY } from '../../../src/modules/agent-harness/domain/memory';
 
 export interface ChatRecordsFixture {
   repo: ConversationRepository;
@@ -24,7 +28,7 @@ const versionId = (session: string, message: string, kind: string, rev: number, 
 
 export function describeChatRecordsContract(fx: ChatRecordsFixture): void {
   const { repo } = fx;
-  const records = new ChatRecords(repo);
+  const records = new ChatRecords(repo, { allows: async () => true });
   const msg = (messageType: 'user_query' | 'bot_response', content: string, over: Partial<NewMessage> = {}): NewMessage => ({
     messageType,
     content,
@@ -186,7 +190,7 @@ export function describeChatRecordsContract(fx: ChatRecordsFixture): void {
           };
         },
       });
-      const block = (await new ChatRecords(racing).resolve(w.org, w.recordId))!.blocks.find((b) => b.messageId === w.answer)!;
+      const block = (await new ChatRecords(racing, { allows: async () => true }).resolve(w.org, w.recordId))!.blocks.find((b) => b.messageId === w.answer)!;
       expect(edited).to.equal(true);
       expect([block.blockId, block.blockHash]).to.deep.equal([versionId(w.id, w.answer, 'answer', 1, 'the launch is on the 9th'), partHash('the launch is on the 9th')]);
     });
@@ -254,6 +258,71 @@ export function describeChatRecordsContract(fx: ChatRecordsFixture): void {
       expect(stale?.block).to.equal(null);
       expect(await records.resolveCitation(w.org, { sourceKind: 'indexed', recordId: w.recordId, blockId })).to.equal(null);
       expect(await records.resolveCitation(fx.newId(), { sourceKind: 'chat', recordId: w.recordId, blockId })).to.equal(null);
+    });
+
+    it("CHAT-06: memory off, temporary and classic chats get no record or node; memory switched off later, the owner's switch, the org's policy and a delete remove the record, its blocks and (at the next pass) the node", async () => {
+      const off = new Set<string>();
+      let orgOff = false;
+      const allowance = chatMemoryAllowance(
+        { read: async () => (orgOff ? MEMORY_OFF : PERSONAL_MEMORY) },
+        { memoryOff: async (_org: string, user: string) => off.has(user) },
+      );
+      const gated = new ChatRecords(repo, allowance);
+      const nodes = new InMemoryChatNodes();
+      const pass = (org: string) => new ChatNodeReconciler({ conversations: repo, allowance, nodes }).reconcileOrg(org);
+      const nodeIds = (org: string) => nodes.idsAfter(org, null, 100);
+
+      const memoryOff = await chat();
+      expect(await repo.setMemoryOn(memoryOff.id, { orgId: memoryOff.org, userId: memoryOff.user }, false)).to.equal(true);
+      for (const w of [memoryOff, await chat({ isTemporary: true }), await chat({ harnessVersion: undefined })]) {
+        expect(await gated.resolve(w.org, w.recordId), w.recordId).to.equal(null);
+        await pass(w.org);
+        expect(await nodeIds(w.org), w.recordId).to.deep.equal([]);
+      }
+
+      // On: the record, its blocks and its node with its id and dates only.
+      const later = await chat();
+      const cite = async (w: typeof later) => {
+        const record = (await gated.resolve(w.org, w.recordId))!;
+        const block = record.blocks.find((b) => b.messageId === w.answer)!;
+        return gated.resolveCitation(w.org, { sourceKind: 'chat', recordId: w.recordId, blockId: block.blockId });
+      };
+      expect((await cite(later))?.block).to.not.equal(null);
+      expect(await pass(later.org)).to.deep.equal({ put: 1, removed: 0 });
+      const [node] = [...nodes.nodes.get(later.org)!.values()];
+      expect(Object.keys(node!).sort()).to.deep.equal(['createdAt', 'lastActivityAt', 'recordId']);
+      expect(node!.recordId).to.equal(later.recordId);
+
+      // Memory switched off for the conversation later.
+      const blockOf = (await gated.resolve(later.org, later.recordId))!.blocks[0]!.blockId;
+      expect(await repo.setMemoryOn(later.id, { orgId: later.org, userId: later.user }, false)).to.equal(true);
+      expect(await gated.resolve(later.org, later.recordId)).to.equal(null);
+      expect(await gated.resolveCitation(later.org, { sourceKind: 'chat', recordId: later.recordId, blockId: blockOf })).to.equal(null);
+      expect(await pass(later.org)).to.deep.equal({ put: 0, removed: 1 });
+
+      // The owner's own switch, then the org's policy.
+      const owned = await chat();
+      await pass(owned.org);
+      off.add(owned.user);
+      expect(await gated.resolve(owned.org, owned.recordId)).to.equal(null);
+      expect(await pass(owned.org)).to.deep.equal({ put: 0, removed: 1 });
+      off.delete(owned.user);
+      expect(await pass(owned.org)).to.deep.equal({ put: 1, removed: 0 });
+      orgOff = true;
+      expect(await gated.resolve(owned.org, owned.recordId)).to.equal(null);
+      expect(await pass(owned.org)).to.deep.equal({ put: 0, removed: 1 });
+      orgOff = false;
+
+      // A delete: the record and its blocks at once, the node at the next pass.
+      const deleted = await chat();
+      await pass(deleted.org);
+      const block = (await cite(deleted))!.block!;
+      expect(await repo.softDelete(deleted.id, { orgId: deleted.org, userId: deleted.user })).to.not.equal(null);
+      expect(await gated.resolve(deleted.org, deleted.recordId)).to.equal(null);
+      expect(await gated.resolveCitation(deleted.org, { sourceKind: 'chat', recordId: deleted.recordId, blockId: block.blockId })).to.equal(null);
+      expect(await nodeIds(deleted.org)).to.deep.equal([deleted.recordId]);
+      expect(await pass(deleted.org)).to.deep.equal({ put: 0, removed: 1 });
+      expect(await nodeIds(deleted.org)).to.deep.equal([]);
     });
   });
 }

@@ -7,6 +7,7 @@ import type { ConversationRepository } from '../../../../libs/repositories/conve
 import type { LeaderLease } from '../../ports/leader-lease';
 import type { PartRegistry } from '../../ports/part-registry';
 import { harnessLogMeta, type HarnessLogger } from '../harness-log';
+import type { ChatNodeReconciler } from './chat-node-reconciler';
 import type { PartIngestion } from './part-ingestion';
 
 /** N3 (design 10.1): the reconciliation period. */
@@ -51,6 +52,8 @@ export class PartReconciler {
       lease: LeaderLease;
       holderId: string;
       logger: HarnessLogger;
+      /** Memory's chat nodes (CHAT-3), reconciled in the same pass; absent: none are kept. */
+      chatNodes?: Pick<ChatNodeReconciler, 'reconcileOrg'>;
     },
   ) {}
 
@@ -223,6 +226,27 @@ export class PartReconciler {
       if (page.length < PAGE || last === undefined) break;
       after = last;
     }
+    await this.reconcileChatNodes(orgId);
     return report;
+  }
+
+  /** A graph that cannot be reached fails only the chat nodes: the parts stand, and the next pass tries again. */
+  private async reconcileChatNodes(orgId: string): Promise<void> {
+    if (this.deps.chatNodes === undefined) return;
+    try {
+      const r = await this.deps.chatNodes.reconcileOrg(orgId);
+      this.deps.logger.info(
+        'memory_chat_nodes.reconciled',
+        harnessLogMeta('memory_chat_nodes.reconciled', { orgId, ...r }),
+      );
+    } catch (error) {
+      this.deps.logger.warn(
+        'memory_chat_nodes.reconcile_failed',
+        harnessLogMeta('memory_chat_nodes.reconcile_failed', {
+          orgId,
+          errorType: error instanceof Error ? error.name : typeof error,
+        }),
+      );
+    }
   }
 }

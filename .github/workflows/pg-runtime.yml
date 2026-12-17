@@ -37,6 +37,10 @@ on:
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      # Memory's chat nodes in its own graph collection (tests/integration/graph_db/*memory_chat_nodes*).
+      - 'backend/python/app/harness/memory_graph.py'
+      - 'backend/python/app/services/graph_db/memory_collections.py'
+      - 'backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py'
       # The statement runner and the graph call metrics it reports to (graph_db/postgres/test_graph_call_metrics_pg.py).
       - 'backend/python/app/core/db/**'
       - 'backend/python/app/utils/graph_call_metrics.py'

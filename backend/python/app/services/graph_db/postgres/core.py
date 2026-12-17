@@ -9,6 +9,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import parse_node_id
 from app.core.org_context import current_or_system, current_org_id
 from app.services.graph_db.conditions import EdgeSpec, check_conditions
+from app.services.graph_db.memory_collections import is_memory_collection
 from app.utils import error_class
 
 if TYPE_CHECKING:
@@ -581,7 +582,7 @@ class CoreMixin(PgBase):
               SELECT min(coll) FROM graph.nodes WHERE org_id = $1
               UNION ALL SELECT (SELECT min(n.coll) FROM graph.nodes n WHERE n.org_id = $1 AND n.coll > c.coll) FROM c WHERE c.coll IS NOT NULL)
             SELECT coll FROM c WHERE coll IS NOT NULL""", org), None)
-        return [r["coll"] for r in rows]
+        return [r["coll"] for r in rows if not is_memory_collection(r["coll"])]
 
     async def set_record_properties(self, key: str, *, values: dict[str, Any], previous_names: Collection[str], controls: dict[str, Any],
                                     conditions: Sequence[Cond], transaction: str | None = None) -> bool:

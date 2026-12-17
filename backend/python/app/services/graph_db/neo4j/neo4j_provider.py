@@ -118,6 +118,7 @@ from app.core.org_context import (
     system_unscoped,
 )
 from app.edition import extra_node_collections
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.exceptions.graph_db_exceptions import (
     GraphIndexNotReady,
     GraphLockUnavailableError,
@@ -1921,7 +1922,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         # dict.fromkeys preserves order while de-duplicating the sources.
         collections = dict.fromkeys(
-            [*NODE_SCHEMA_REGISTRY, *RECORD_TYPE_COLLECTION_MAPPING.values(), *extra_node_collections()]
+            [*NODE_SCHEMA_REGISTRY, *RECORD_TYPE_COLLECTION_MAPPING.values(), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS]
         )
 
         for collection in collections:
@@ -1991,7 +1992,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # Collections a build adds (app.edition.extra_node_collections), with the indexes it declares. A node keeps its
         # key as `id` here (`_arango_to_neo4j_node`), so a declared `_key` is indexed as `id`. The name carries a digest of
         # the exact field list: `IF NOT EXISTS` also matches by name, and joined names alone can collide.
-        for collection, declared in extra_node_collections().items():
+        for collection, declared in {**extra_node_collections(), **MEMORY_NODE_COLLECTIONS}.items():
             label = collection_to_label(collection)
             for fields in declared:
                 props = ["id" if f == "_key" else f for f in fields]

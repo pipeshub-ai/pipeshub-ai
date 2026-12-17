@@ -101,6 +101,9 @@ _SERVICE_TOKEN_ROUTES = {
     # Node user and org deletion (C-14): a deleted principal's personal toolset and MCP instances.
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
+    # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes in memory's own graph collection.
+    ("entity", "GET", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
+    ("entity", "POST", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
     ("extraction", "POST", "/api/v1/extract/entities"): {"document:classify"},
 }
 # The knowledge hub's two browse routes admit the edition's browse scopes; none here (app/edition.py).
