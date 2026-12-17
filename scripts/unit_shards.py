@@ -116,10 +116,14 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/services/paid_cache",
     ),
     # modules/pipeline and modules/transformers. Out of agents, which they took past the bound (the pipeline's
-    # followers-model suite alone is about 13 min).
+    # followers-model suite alone is about 13 min). And the index admission's world simulations (about 15 min), which
+    # took governor past the bound (#7973).
     "pipeline": (
         "tests/unit/modules/pipeline",
         "tests/unit/modules/transformers",
+        "tests/unit/services/resource_governor/test_committed_memory_worlds.py",
+        "tests/unit/services/resource_governor/test_committed_memory_rsim_worlds.py",
+        "tests/unit/services/resource_governor/test_start_limits.py",
     ),
     # Keeps tests/unit/services/vector_db: unit-test.yml runs the pgvector suites again in this shard.
     "services": (

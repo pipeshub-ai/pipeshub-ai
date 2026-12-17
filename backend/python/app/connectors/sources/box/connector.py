@@ -36,6 +36,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     ActionItem,
     BaseConnector,
@@ -5149,6 +5150,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
             ),
             filename=record.record_name,
             mime_type=record.mime_type,

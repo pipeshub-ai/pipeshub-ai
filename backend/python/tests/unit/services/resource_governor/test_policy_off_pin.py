@@ -142,6 +142,9 @@ EDITED = {
         # not failed as a bad file: a read of an exception's cause chain, and the existing wording as a name. No gate,
         # permit or memory charge.
         "admission_wait_in", "assign:NOT_ADMITTED", "ParseAdmissionTimeout.waits_for_capacity",
+        # The dispatch budget only: a light backlog leaves heavy its share of the room. No memory gate, permit or charge
+        # (test_fair_scheduling_limits.py::test_light_backlog_queued_first_leaves_room_for_heavy).
+        "_reserve_bounded_share",
     },
     "controller.py": {
         "ResourceGovernor.__init__", "ResourceGovernor._sample_once", "ResourceGovernor.stats",
