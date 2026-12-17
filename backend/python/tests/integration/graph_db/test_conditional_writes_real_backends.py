@@ -552,7 +552,11 @@ async def test_begin_licence_refuses_a_live_run_and_records_the_catch_up_on_its_
     PROVIDER, run = graph
     KEY = f"{run}-live-licence"
     try:
-        from app.connectors.core.sync.resume_claim import LIVE_RUN, begin_licence, release_licence
+        from app.connectors.core.sync.resume_claim import (
+            LIVE_RUN,
+            begin_licence,
+            release_licence,
+        )
 
         now = int(time.time() * 1000)
         live = {**_app_doc(KEY), "status": "SYNCING", "lastSyncStartedAtTimestamp": now - 600_000, "updatedAtTimestamp": now - 15_000,

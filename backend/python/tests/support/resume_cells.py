@@ -45,7 +45,7 @@ async def _repair_loop(world: World, i: int, every: float) -> None:
 
     _POD.set(i)
     p = world.pods[i]
-    while p.proc is None:
+    while p.proc is None:  # noqa: ASYNC110 - polls the model's pod, which sets a plain attribute when it boots
         await asyncio.sleep(1.0)
     rc._PROCESS_VAR.set(p.proc)
     while not p.crashed:

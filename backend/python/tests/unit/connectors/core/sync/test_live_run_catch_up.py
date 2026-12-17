@@ -3,7 +3,7 @@
 Two layers, both tested here: the boot resume's decision (``ResumeClaim._hold``) records the debt on the row with a compare-and-set
 (``pendingResync``) instead of publishing, and the start handler's fence (``begin_licence``) refuses a licence over a running row whose
 heartbeat is alive, whatever the process-local coordinator admitted. The run's own finish hands the flag back."""
-# ruff: noqa: ANN202, ANN001
+# ruff: noqa: ANN201, ANN202, ANN204
 from __future__ import annotations
 
 import asyncio

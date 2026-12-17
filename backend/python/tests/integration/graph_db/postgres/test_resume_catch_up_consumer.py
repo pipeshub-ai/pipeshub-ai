@@ -9,7 +9,7 @@ is not begun (the run's token is not written, no second run is spawned), the cat
 the run's own finish to hand back, and the event is acked. A run the publisher judged dead (a lapsed lease, however recent its last
 heartbeat) is begun over, and only that exact run.
 """
-# ruff: noqa: ANN202, ANN001
+# ruff: noqa: ANN202, F811
 from __future__ import annotations
 
 import logging
@@ -39,7 +39,7 @@ async def _redis_store(monkeypatch):
     host, _, port = url.rpartition(":")
     try:
         store = await rc.ResumeClaimStore.open(LOG, RedisConfig(host=host, port=int(port)))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         missing(f"Redis at {url} does not answer: {exc}")
     if store is None:
         missing(f"Redis at {url} could not be opened")

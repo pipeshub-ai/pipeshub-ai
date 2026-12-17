@@ -3,7 +3,7 @@
 A pod-clock heartbeat is judged dead only by a note on the store's clock (``heartbeat_observed_dead``). The note is written by phase B of the
 boot resume (a reader of a row), by the start-up sweep and by the stale repair; each is tested here against a graph that records the
 compare-and-set it was asked for, so that a writer that stops noting is a test that fails."""
-# ruff: noqa: ANN202, ANN001
+# ruff: noqa: ANN201, ANN202, ANN204
 from __future__ import annotations
 
 import asyncio

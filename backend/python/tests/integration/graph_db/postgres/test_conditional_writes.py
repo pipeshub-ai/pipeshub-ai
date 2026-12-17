@@ -335,7 +335,11 @@ async def test_begin_licence_refuses_a_live_run_and_records_the_catch_up_on_its_
     the catch-up goes on the row with a compare-and-set; the run the publisher judged dead is begun over; a start that failed gives the row back."""
     PROVIDER, KEY = pg_provider, "cw-live-licence"
     with org_ctx(org):
-        from app.connectors.core.sync.resume_claim import LIVE_RUN, begin_licence, release_licence
+        from app.connectors.core.sync.resume_claim import (
+            LIVE_RUN,
+            begin_licence,
+            release_licence,
+        )
 
         now = int(time.time() * 1000)
         live = {**_app_doc(KEY), "status": "SYNCING", "lastSyncStartedAtTimestamp": now - 600_000, "updatedAtTimestamp": now - 15_000,
