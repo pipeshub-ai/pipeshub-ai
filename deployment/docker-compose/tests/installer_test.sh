@@ -780,7 +780,23 @@ echo "== In-tree installer: env_file_set replaces only a real assignment =="
   # A pin whose quoted value runs over several lines is replaced whole.
   printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED="x' 'y"' 'B=2' >"$ENV_FILE"
   env_file_set PIPESHUB_APP_PINNED new
-  check_exact "a pin over several lines is replaced whole" "$(cat "$ENV_FILE")" "$(printf '%s\n' 'A=1' 'B=2' 'PIPESHUB_APP_PINNED=new')"
+  check_exact "a pin over several lines is replaced whole, in place" "$(cat "$ENV_FILE")" "$(printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=new' 'B=2')"
+  # A longer key that starts with the pin's name is another key; each plain duplicate of the pin gets the new value.
+  printf '%s\n' 'PIPESHUB_APP_PINNED_X=keep' 'PIPESHUB_APP_PINNED=old' 'PIPESHUB_APP_PINNED=older' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a longer key is untouched and every duplicate takes the new value" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' 'PIPESHUB_APP_PINNED_X=keep' 'PIPESHUB_APP_PINNED=new' 'PIPESHUB_APP_PINNED=new')"
+  # A CRLF line is still the pin's assignment: replaced, and the other CRLF lines are kept as they were.
+  printf 'A=1\r\nPIPESHUB_APP_PINNED=old\r\nB=2\r\n' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a CRLF pin line is replaced" "$(od -An -c "$ENV_FILE" | tr -s ' \n' ' ')" "$(printf 'A=1\r\nPIPESHUB_APP_PINNED=new\nB=2\r\n' | od -An -c | tr -s ' \n' ' ')"
+  # A symlinked .env stays a symlink: the pin is written to its target, which is private.
+  printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=old' >"$TMP_ROOT/env_pin_target"; chmod 644 "$TMP_ROOT/env_pin_target"
+  ln -sfn "$TMP_ROOT/env_pin_target" "$TMP_ROOT/env_pin_link"
+  ENV_FILE="$TMP_ROOT/env_pin_link" env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a symlinked .env stays a symlink" "$([[ -L "$TMP_ROOT/env_pin_link" ]] && echo link)" "link"
+  check_exact "and its target holds the new pin" "$(cat "$TMP_ROOT/env_pin_target")" "$(printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=new')"
+  check_exact "and the target is private" "$(stat -c %a "$TMP_ROOT/env_pin_target")" "600"
   # A quoted value that never closes: the run stops, names the file and key, and nothing is written.
   printf '%s\n' 'A=1' 'NOTE="s3cr3t-value' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"; chmod 600 "$ENV_FILE"; cp -p "$ENV_FILE" "$TMP_ROOT/env_pin_before"
   out="$(die() { echo "DIE $*"; exit 1; }; env_file_set PIPESHUB_APP_PINNED new)"; rc=$?
@@ -788,7 +804,6 @@ echo "== In-tree installer: env_file_set replaces only a real assignment =="
   check "and names the file and key" "$out" "${ENV_FILE} has a quoted value that never closes, so PIPESHUB_APP_PINNED"
   check_exact "but not the value" "$(grep -c 's3cr3t-value' <<<"$out")" "0"
   check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_pin_before" && echo same)" "same"
-  check_exact "with no temp file left beside it" "$(find "$TMP_ROOT" -maxdepth 1 -name 'env_pin.??????' | wc -l)" "0"
 )
 
 echo "== In-tree installer: the opt-in postgres profiles =="

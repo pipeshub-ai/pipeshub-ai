@@ -6306,31 +6306,14 @@ pin_release_image() { # args: label image_ref mode check(true|false)
 
 # The shell's copy follows: .env was sourced with `set -a`, and Compose and the engine steps (engines_app_image) prefer
 # the exported value to .env's, so a stale one would pull and launch the previous pin.
-# Only a real assignment is dropped, as persist_env_var finds it (env_assignments): `KEY=` or `export KEY=`, with the
-# later lines of its quoted value, never a line inside another value's quotes. Checked before anything is written.
-env_file_set() { # args: key value; replaces the key's assignment in .env or appends it, mode 600
-  local key="$1" val="$2" tmp line n=0 skip=0 spans="" first last
-  local -a ends=()
-  if [[ -f "$ENV_FILE" ]]; then
-    spans="$(env_assignments "$ENV_FILE" lines)" || die "${ENV_FILE} has a quoted value that never closes, so ${key} cannot be saved in it. Close the quote, then run again."
-  fi
-  while read -r first last; do [[ -z "$first" ]] || ends[first]="$last"; done <<< "$spans"
-  tmp="$(mktemp "${ENV_FILE}.XXXXXX")" || return 1
-  {
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      n=$((n + 1))
-      (( n > skip )) || continue
-      if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "${key}="* || "$line" =~ ^export[[:space:]]+${key}= ]]; then
-        skip="${ends[n]}"
-      else
-        printf '%s\n' "$line"
-      fi
-    done < <(cat "$ENV_FILE" 2>/dev/null)
-    printf '%s=%s\n' "$key" "$val"
-  } >"$tmp"
-  chmod 600 "$tmp" && mv -f "$tmp" "$ENV_FILE" || return 1
-  printf -v "$key" '%s' "$val"
-  export "${key?}"
+# persist_env_var writes .env in place, so a symlinked .env stays one and keeps its owner, and it replaces only a real
+# assignment (env_assignments). Created first when absent, as the filter this replaced did.
+env_file_set() { # args: key value; written as persist_env_var writes it, mode 600, and the shell's copy
+  [[ -f "$ENV_FILE" ]] || : >"$ENV_FILE"
+  persist_env_var "$1" "$2"
+  chmod 600 "$ENV_FILE"
+  printf -v "$1" '%s' "$2"
+  export "${1?}"
 }
 
 # Check the pulled images and pin their digests in .env. A run that did not
