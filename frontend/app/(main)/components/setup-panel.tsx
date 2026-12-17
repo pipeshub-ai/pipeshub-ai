@@ -89,7 +89,22 @@ function MailPanel({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
-  if (config === undefined) return null;
+  if (config === undefined) {
+    return (
+      <WorkspaceRightPanel
+        open
+        onOpenChange={(open) => {
+          if (!open) onClose();
+        }}
+        title={t('setupRequired.smtp.action')}
+        hideFooter
+      >
+        <Flex justify="center" py="3">
+          <Spinner size="2" />
+        </Flex>
+      </WorkspaceRightPanel>
+    );
+  }
   return (
     <SmtpConfigurePanel
       open
