@@ -49,6 +49,8 @@ _AGGREGATIVE_OPERATION = r"""
     | evaluat (?: e | ion ) | analy (?: se | ze | sing | zing | sis )
     | critique | compar (?: e | ison ) | contrast
     | due \s+ diligence | deep \s+ dive
+    | run \s* -? \s* downs? | low \s* -? \s* downs? | round \s* -? \s* ups? | gist | pr[eé]cis
+    | sum (?: s | med | ming )? \s+ (?: it \s+ | this \s+ | that \s+ )? up
 """
 
 # Things that can only be reported by having seen the whole document: naming
@@ -58,6 +60,7 @@ _AGGREGATIVE_OBJECT = r"""
     | obligations? | liabilit (?: y | ies ) | clauses? | provisions?
     | requirements? | deadlines? | milestones? | deliverables?
     | penalt (?: y | ies ) | exclusions? | caveats? | assumptions?
+    | highlights
     | (?: key | main | important | major ) \s+
       (?: points? | takeaways? | findings? | themes? | terms? | details? | ideas? )
     | takeaways? | findings? | conclusions? | recommendations?
@@ -84,12 +87,45 @@ _DOCUMENT_NOUN = r"""
       document | doc | file | record | report | contract | agreement | policy
     | paper | deck | memo | minutes | transcript | spec (?: ification )?
     | attachment | pdf | page | pages | chapter | chapters | section | sections
-    | text | content | it | this | that
+    | text | content | it | this | that | thing
+    | notice | letter | handbook | manual | guide | runbook | playbook | charter | certificate
+    | invoice | receipt | statement | proposal | brief | pack | sheet | form | postmortem | addendum
 """
 
 
 def _alt(pattern: str) -> re.Pattern[str]:
     return re.compile(rf"\b(?:{pattern})\b", re.IGNORECASE | re.VERBOSE)
+
+
+# Long words that ask for the whole of something, matched with one typo (a letter wrong, missing, extra, or two
+# swapped: "overveiw", "summarsie"). Short words are left exact: one edit turns them into other words.
+_TYPO_TOLERANT: tuple[str, ...] = (
+    "overview", "summary", "summarise", "summarize", "summarised", "summarized", "rundown", "breakdown",
+    "highlights", "synopsis", "comprehensive",
+)
+_WORD_RE = re.compile(r"[a-z]+")
+# Three or more of one letter typed for emphasis ("fulll", "alll"): two, so the word is read as meant.
+_REPEATED_RE = re.compile(r"([a-z])\1{2,}", re.IGNORECASE)
+
+
+def _one_edit_apart(word: str, target: str) -> bool:
+    if word == target or abs(len(word) - len(target)) > 1:
+        return False
+    if len(word) == len(target):
+        diff = [i for i, (a, b) in enumerate(zip(word, target)) if a != b]
+        return len(diff) == 1 or (
+            len(diff) == 2 and diff[1] == diff[0] + 1
+            and word[diff[0]] == target[diff[1]] and word[diff[1]] == target[diff[0]]
+        )
+    short, long_ = (word, target) if len(word) < len(target) else (target, word)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def _misspelt_aggregative(text: str) -> bool:
+    return any(
+        len(word) >= 7 and any(_one_edit_apart(word, target) for target in _TYPO_TOLERANT)
+        for word in _WORD_RE.findall(text.lower())
+    )
 
 
 _AGGREGATIVE_OPERATION_RE = _alt(_AGGREGATIVE_OPERATION)
@@ -119,11 +155,11 @@ def needs_whole_document(marker: str | None, *texts: str) -> bool:
     if marker is not None:
         return marker.lower().strip() == "yes"
 
-    combined = " ".join(t for t in texts if t)
+    combined = _REPEATED_RE.sub(r"\1\1", " ".join(t for t in texts if t))
     if not combined.strip():
         return False
 
-    if _AGGREGATIVE_OPERATION_RE.search(combined):
+    if _AGGREGATIVE_OPERATION_RE.search(combined) or _misspelt_aggregative(combined):
         return True
     if _AGGREGATIVE_OBJECT_RE.search(combined):
         return True

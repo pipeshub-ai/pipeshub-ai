@@ -80,6 +80,31 @@ class TestNeedsWholeDocument:
     def test_exhaustive_scope_without_document_noun(self) -> None:
         assert needs_whole_document(None, "check every server") is False
 
+    @pytest.mark.parametrize("text", [
+        "fulll rundown of the K5 product specification pls",       # a summary word it lacked, a doubled letter
+        "Give me the highlights of the board pack.",
+        "whats on the bridging order? whole thing please",          # "the whole thing" is the document
+        "What's happening with parking? Give me the full notice.",  # a kind of document
+        "give me an overveiw of the Confluence Cloud connector",    # two letters swapped
+        "can you summarsie the handbook",
+        "Can I get the gist of the charter?",
+        "sum it up for me: the incident postmortem",
+        "a quick run-down of the September minutes",
+    ])
+    def test_informal_and_misspelt_whole_document_requests(self, text: str) -> None:
+        assert needs_whole_document(None, text) is True
+
+    @pytest.mark.parametrize("text", [
+        "What is the notice period in the lease?", "Who signed the letter from Lindqvist?",
+        "When does the certificate expire?", "What is the total on invoice INV-2026-0931?",
+        "Which form do I use for expenses?", "Is the handbook available in German?",
+        "What does the guide say about the K5 battery?", "Who wrote the runbook?",
+        "What was the digest frequency setting?", "What is the thing called that resets the sensor?",
+        "Where is the pack shipped from?", "Who is the summer intern?",          # one edit from "summary" is short
+    ])
+    def test_a_pinpoint_question_with_those_words_stays_ordinary(self, text: str) -> None:
+        assert needs_whole_document(None, text) is False
+
     def test_multiple_text_args(self) -> None:
         assert needs_whole_document(None, "can you", "summarize this") is True
 
