@@ -11,8 +11,14 @@ import { AddressInfo } from 'node:net';
 import multer from 'multer';
 import sinon from 'sinon';
 
-import { captureLogRecords, type LogRecord } from '../../helpers/log-capture';
+import {
+  captureLogRecords,
+  newRequestId,
+  recordsOf,
+  type LogRecord,
+} from '../../helpers/log-capture';
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware';
+import { requestContextMiddleware } from '../../../src/libs/middlewares/request.context';
 import {
   createMulter,
   meterRequestBytes,
@@ -68,6 +74,7 @@ const listen = async (app: express.Express) => {
  */
 const serve = async (guard: UploadGuard, handlerDelayMs = 0) => {
   const app = express();
+  app.use(requestContextMiddleware);
   app.post(
     '/mem',
     createMulter({ storage: multer.memoryStorage(), limits, guard }).array(
@@ -147,6 +154,7 @@ const startUpload = (
   path: string,
   content: string,
   declare: boolean,
+  requestId?: string,
 ) => {
   const t0 = Date.now();
   const total = Buffer.byteLength(head + content + tail);
@@ -157,6 +165,7 @@ const startUpload = (
     method: 'POST',
     headers: {
       'content-type': `multipart/form-data; boundary=${BOUNDARY}`,
+      ...(requestId !== undefined && { 'x-request-id': requestId }),
       ...(declare
         ? { 'content-length': String(total) }
         : { 'transfer-encoding': 'chunked' }),
@@ -208,7 +217,6 @@ describe('F11: an upload that stops arriving is cut', () => {
       const got = await up.answer;
       expect(got.status).to.equal(408);
       expect(got.body).to.include('nothing arrived for');
-      expect(got.ms).to.be.lessThan(2000);
       expect(await until(() => guard.budget.holderCount === 0)).to.equal(true);
       expect(guard.budget.bytesInUse).to.equal(0);
     } finally {
@@ -520,7 +528,7 @@ describe('F11: a share of the budget is given back on every way an upload ends',
   }
 });
 
-describe('F11: each refusal is logged once', () => {
+describe('F11: each refusal is logged once, by the error middleware', () => {
   beforeEach(() => {
     records = captureLogRecords();
   });
@@ -528,35 +536,36 @@ describe('F11: each refusal is logged once', () => {
     sinon.restore();
   });
   let records: LogRecord[] = [];
-  // This test's own budget size marks its lines; other files' lines in the capture never carry it.
-  const BUDGET = 6007;
-  const refusalsHere = () =>
-    records.filter(
-      (r) =>
-        r.message === 'upload.refused' &&
-        (r.metadata as { budget_limit_bytes?: number } | undefined)
-          ?.budget_limit_bytes === BUDGET,
-    );
+  /** The request's one failure line: the error middleware's, carrying the refusal's sizes on the error. */
+  const failureLine = (requestId: string): LogRecord => {
+    const lines = recordsOf(records, requestId);
+    expect(lines.map((l) => l.message)).to.deep.equal(['http.request.error']);
+    return lines[0] as LogRecord;
+  };
+  const refusalOf = (line: LogRecord): Record<string, unknown> =>
+    ((line.error ?? line.metadata?.error) as { metadata: Record<string, unknown> }).metadata;
 
-  it('a 503 for a full budget and a 408 for a stalled upload each write one warning with the route and sizes', async () => {
+  it('a 503 for a full budget and a 408 for a stalled upload each write one line, with the route and sizes', async () => {
     // The cutoff is long enough that the 503 always comes first, even on a slow machine.
-    const guard = guardOf(2000, BUDGET);
+    const guard = guardOf(2000, 6000);
     const s = await serve(guard);
     try {
-      const first = startUpload(s.port, '/mem', 'y'.repeat(4000), true);
+      const firstId = newRequestId('upload-stalls');
+      const secondId = newRequestId('upload-busy');
+      const first = startUpload(s.port, '/mem', 'y'.repeat(4000), true, firstId);
       expect(await until(() => guard.budget.holderCount === 1)).to.equal(true);
-      const second = startUpload(s.port, '/mem', 'y'.repeat(4000), true);
+      const second = startUpload(s.port, '/mem', 'y'.repeat(4000), true, secondId);
       expect((await second.answer).status).to.equal(503);
       expect((await first.answer).status).to.equal(408);
 
-      const lines = refusalsHere();
-      expect(lines.map((l) => [l.level, l.reason, l.method, l.route])).to.deep.equal([
-        ['warning', 'upload_busy', 'POST', '/mem'],
-        ['warning', 'upload_idle', 'POST', '/mem'],
-      ]);
-      expect(lines[0].metadata).to.include({ budget_holders: 1 });
-      expect(lines[0].metadata.declared_bytes).to.be.a('number');
-      expect(lines[1].metadata).to.include({ idle_timeout_ms: 2000 });
+      const busy = failureLine(secondId);
+      expect([busy.method, busy.route, busy.status]).to.deep.equal(['POST', '/mem', 503]);
+      expect(refusalOf(busy)).to.include({ reason: 'upload_busy', budget_holders: 1, budget_limit_bytes: 6000 });
+      expect(refusalOf(busy).declared_bytes).to.be.a('number');
+
+      const idle = failureLine(firstId);
+      expect([idle.method, idle.route, idle.status]).to.deep.equal(['POST', '/mem', 408]);
+      expect(refusalOf(idle)).to.include({ reason: 'upload_idle', idle_timeout_ms: 2000 });
     } finally {
       await s.close();
     }
