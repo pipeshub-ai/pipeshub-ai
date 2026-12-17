@@ -3573,9 +3573,9 @@ apply_requested_image_source() {
 # After apply_requested_image_source, which starts the list afresh.
 apply_requested_image_repo() {
   local saved
-  saved="$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")"
-  # No saved line is the default repository (the installer writes the line only for another one), not a change from it.
-  saved="${saved:-$DEFAULT_APP_IMAGE_REPO}"
+  # Read as `. .env` and Compose read it (an `export` line counts). No saved line is the default repository (the
+  # installer writes the line only for another one), not a change from it.
+  saved="$(env_unquoted PIPESHUB_IMAGE "$DEFAULT_APP_IMAGE_REPO")"
   [[ -n "$_ASKED_IMAGE" && "$_ASKED_IMAGE" != "$saved" ]] || return 0
   # The engine steps alone restart the app and exit before the save, so the new repository would run without being saved.
   if $ENGINES_ONLY; then

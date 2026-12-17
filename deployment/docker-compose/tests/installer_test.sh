@@ -1198,6 +1198,41 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
       DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1)
     check_exact "$flag naming the default repository is not refused as a change" "$(grep -c 'Changing the app image' "$work/out.txt")" "0"
   done
+  # An `export` line is the saved repository too (`. .env` and Compose read it): naming it again is no change.
+  old_pin="registry.internal:5000/old/app@sha256:$(printf 'a%.0s' {1..64})"
+  for saved in 'export PIPESHUB_IMAGE=registry.internal:5000/old/app' 'export PIPESHUB_IMAGE="registry.internal:5000/old/app"'; do
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+      "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "$saved" "PIPESHUB_APP_PINNED=$old_pin" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--upgrade naming the exported repository again exits 0 (${saved})" "$rc" "0"
+    check_exact "the exported repository named again is not a change (${saved})" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+    check_exact "and its pin is kept (${saved})" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED=$old_pin"
+    for flag in --disable-engines --enable-engines; do
+      # A fresh .env each run, so an earlier run's save cannot have rewritten the `export` line as a plain one.
+      printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+        "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "$saved" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1)
+      check_exact "$flag naming the exported repository is not refused (${saved})" "$(grep -c 'Changing the app image' "$work/out.txt")" "0"
+    done
+  done
+  # The default repository named over an exported mirror is a change: refused where it cannot be saved, and the pin goes.
+  exported=("IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "export PIPESHUB_IMAGE=registry.internal:5000/old/app")
+  for flag in --disable-engines --enable-engines; do
+    printf '%s\n' "${exported[@]}" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "$flag naming the default over an exported mirror is refused" "$rc" "1"
+    check "$flag over an exported mirror names the way to change both" "$(cat "$work/out.txt")" "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app"
+  done
+  printf '%s\n' "${exported[@]}" "PIPESHUB_APP_PINNED=$old_pin" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade naming the default over an exported mirror exits 0" "$rc" "0"
+  check "the default over an exported mirror is a change" "$(cat "$work/out.txt")" "Image repository: registry.internal:5000/old/app -> ${default_repo}"
+  check_exact "and the mirror's pin is cleared" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED="
   # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
   (
     for fn in env_file_set persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
