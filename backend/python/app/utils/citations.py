@@ -1,3 +1,4 @@
+import logging
 import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from app.utils.chat_helpers import (
     valid_group_labels,
 )
 from app.utils.logger import create_logger
+from app.utils.logging_fields import log_event
 from app.utils.text_fragments import SourceFormat, split_fragment_directive
 from app.web.url import display_domain
 
@@ -1062,6 +1064,19 @@ def detect_hallucinated_citation_urls(
     return hallucinated
 
 
+_REF_LINK_TARGET_RE = re.compile(r"\]\((ref\d+)\)")
+
+
+def _log_unresolved_refs(answer_text: str, ref_to_url: Mapping[str, str] | None) -> None:
+    """One warning when the answer cites ``refN`` ids the turn's ref map does not hold: those citations cannot be
+    resolved and the answer is saved without them. Counts only, no text."""
+    cited = _REF_LINK_TARGET_RE.findall(answer_text)
+    unresolved = [ref for ref in cited if ref not in (ref_to_url or {})]
+    if unresolved:
+        log_event(logger, "citations.unresolved_refs", level=logging.WARNING, cited=len(cited),
+                  unresolved=len(unresolved), has_ref_map=ref_to_url is not None)
+
+
 def normalize_citations_and_chunks(
     answer_text: str,
     final_results: list[dict[str, Any]],
@@ -1082,6 +1097,7 @@ def normalize_citations_and_chunks(
     if virtual_record_id_to_result is None:
         virtual_record_id_to_result = {}
 
+    _log_unresolved_refs(answer_text, ref_to_url)
     answer_text = normalize_malformed_citations(answer_text)
     answer_text = _clean_duplicate_citation_links(answer_text, ref_to_url)
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
@@ -1320,6 +1336,7 @@ def normalize_citations_and_chunks_for_agent(
     if virtual_record_id_to_result is None:
         virtual_record_id_to_result = {}
 
+    _log_unresolved_refs(answer_text, ref_to_url)
     answer_text = normalize_malformed_citations(answer_text)
     answer_text = _clean_duplicate_citation_links(answer_text, ref_to_url)
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
