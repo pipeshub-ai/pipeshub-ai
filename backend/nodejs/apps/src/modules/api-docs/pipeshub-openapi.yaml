@@ -53160,6 +53160,209 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StreamRecordErrorResponse'
+  /knowledgeBase/record/{recordId}/download-link:
+    get:
+      tags:
+        - Knowledge Base
+      summary: Get a link to download a record's file
+      description: |
+        A short-lived link a browser can save a record's file from, so the file is not held in
+        the page.
+
+        - On S3 or Azure Blob storage with the server switch `KB_DIRECT_DOWNLOAD_ENABLED` off:
+          `{"url": null}` at once, before the record is looked up or any record access check runs. An
+          unknown record, or one the caller cannot read, gets the same answer here; the stream
+          route the caller then reads makes every access check and refuses it there.
+        - Otherwise every access check of `GET /knowledgeBase/stream/record/{recordId}` runs
+          first, with the same refusals. Then:
+          - a file uploaded to a collection, on S3 or Azure Blob with the switch on: a signed
+            storage URL, valid for 5 minutes, that downloads the file under its record name. The
+            object is checked to exist first.
+          - the same file on local storage: a relative link to
+            `GET /knowledgeBase/record/{recordId}/download`, valid for 5 minutes. It is a bearer
+            link: its token names the record and the user it was issued to, but anyone who holds
+            the URL can download the file with it until it expires.
+          - anything else (a file from a connected source, a generated file): `{"url": null}`.
+
+        On `{"url": null}`, read the file from the stream route. The answer carries
+        `Cache-Control: no-store`. A link cannot be withdrawn before it expires.
+      operationId: getRecordDownloadLink
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          description: Record ID
+          schema:
+            type: string
+        - name: version
+          in: query
+          description: As on the stream route. Digits only; anything else is refused with `400`.
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: The link, or `null` when the file must be read from the stream route.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url:
+                    type: string
+                    nullable: true
+                    description: An absolute signed storage URL, or a link relative to the API origin.
+        '400':
+          description: A malformed record id or `version`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The OAuth token lacks the `kb:read` scope, the caller is limited to other connections, or the
+            record is an artifact whose source the viewer cannot read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            As on the stream route: the record does not exist, the caller has no access to it,
+            or it is not a record; the answer is the same in every case. Also answered when the
+            record's file is no longer in storage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The record's source is disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: The record is a placeholder with no content of its own.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: An unexpected error, for example reading the storage type failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The connector service failed, or local storage could not confirm the record's file is
+            there. No link is issued; read the file from the stream route or try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Storage or a backing service could not be reached; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: The connector service did not answer in time; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /knowledgeBase/record/{recordId}/download:
+    get:
+      tags:
+        - Knowledge Base
+      summary: Download a record's file through a link
+      description: |
+        The link `GET /knowledgeBase/record/{recordId}/download-link` issues on local storage. It
+        is a bearer link and needs no session: the `token` in it is the whole authority. The token
+        names the record, its file and the user it was issued to, and is valid for 5 minutes;
+        anyone who holds the URL can download the file until then. The file is sent as an
+        attachment under its record name. One `Range: bytes=a-b` is answered `206`; with
+        `If-Range`, only while it names the file by its current strong `ETag`, else the whole
+        file is sent with `200`. The answer carries
+        `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; the token is never written
+        to the access log.
+      operationId: downloadRecordWithLink
+      x-pipeshub-sdk: false
+      security: []
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          description: Record ID
+          schema:
+            type: string
+        - name: token
+          in: query
+          required: true
+          description: The token from the issued link.
+          schema:
+            type: string
+            maxLength: 4096
+      responses:
+        '200':
+          description: The file.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: The requested range of the file.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: No token, or a malformed record id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The link is not valid for this record, or it expired. Ask for a new link.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The file is no longer in storage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '416':
+          description: The range starts at or after the end of the file.
+        '502':
+          description: Storage refused the gateway's own credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Storage could not be reached; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   # -------------------- Folder Endpoints --------------------
   /knowledgeBase/{kbId}/folder:
     post:
