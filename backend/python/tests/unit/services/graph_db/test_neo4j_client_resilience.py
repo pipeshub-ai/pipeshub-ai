@@ -14,7 +14,13 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from neo4j.exceptions import ClientError, DatabaseUnavailable, Neo4jError, NotALeader, ServiceUnavailable
+from neo4j.exceptions import (
+    ClientError,
+    DatabaseUnavailable,
+    Neo4jError,
+    NotALeader,
+    ServiceUnavailable,
+)
 
 from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
 from app.exceptions.indexing_exceptions import DocumentProcessingError
@@ -332,6 +338,20 @@ class TestReconnect:
 
         assert rows == [{"ok": True}]
         assert len(built) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_batched_statement_refused_by_a_leader_change_is_not_rerun(self, ensure_db) -> None:
+        refused = Neo4jError._hydrate_neo4j(code="Neo.ClientError.Cluster.NotALeader", message="refused")
+        query = "MATCH (n) CALL (n) { SET n.v = n.v + 1 } IN TRANSACTIONS OF 1 ROWS"
+
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+                   side_effect=lambda *a, **kw: _driver([refused])):
+            client = _client()
+            await client.connect()
+            with pytest.raises(NotALeader):
+                await client.execute_query(query)
+
+        assert [q for s in client.driver.sessions for q in s.ran] == [query]
 
     @pytest.mark.asyncio
     async def test_a_reachable_driver_is_kept_after_two_failures(self, ensure_db) -> None:
