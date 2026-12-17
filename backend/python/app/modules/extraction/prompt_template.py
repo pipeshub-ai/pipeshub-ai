@@ -28,7 +28,7 @@ You are processing a document of an individual or an enterprise. Your task is to
 Instructions must be strictly followed.
 
 # File Metadata:
-The file name and type are given with the document content. Use the file metadata as supporting evidence — a name like "invoice_2024_ACME.pdf" or a type of "spreadsheet" can help disambiguate an otherwise ambiguous category or department. The document content is still the primary source of truth: never infer content, topics, or summary details from the filename alone.
+The file name and type are given with the document content, and where the source has them, the folder the file is kept in and the dates it was created and last changed. Use the file metadata as supporting evidence — a name like "invoice_2024_ACME.pdf" or a type of "spreadsheet" can help disambiguate an otherwise ambiguous category or department. The document content is still the primary source of truth: never infer content, topics, or summary details from the filename alone.
 
 # Analysis Guidelines:
 1. **Departments**:
@@ -88,6 +88,13 @@ The file name and type are given with the document content. Use the file metadat
    - Write in English; keep proper nouns in their original language and script.
    - **Forbidden:** opening filler ("This document provides...", "The purpose of this document is..."), meta commentary about the document or your own analysis, recommendations, opinions, and any claim not directly supported by the content shown.
    - If the content is too sparse or fragmentary to say anything substantive, write a short, honest summary of only what is verifiably present rather than inventing detail to hit a length target.
+
+7. **Document status**:
+   - `document_status` says whether this file is the settled version of its document: "final", "draft" or "unknown".
+   - "final": signed, executed, approved, issued or published. Signs: signatures or a signature block that is filled in, a digital signature (a file name ending in `.p7m`, or a signature panel in the text), an approval or protocol stamp, "final" or "signed" in the file name or folder.
+   - "draft": still being worked on. Signs: "draft", "bozza", "working copy", "v0.3", "rev" or "old" in the file name or folder, tracked changes, comments or placeholders left in the text, empty signature lines, a watermark that says draft.
+   - What the document itself shows outweighs its name and folder. An editable format alone (a word-processor file) is weak evidence of a draft; a folder of drafts or of signed copies is strong.
+   - "unknown" when nothing above applies: most notes, sheets, mails and reference material have no draft or final state. Do not guess.
 
 # Output:
 Return a single structured object matching the required schema. Do not include any additional commentary outside the schema fields.
@@ -187,4 +194,4 @@ Return the JSON object only, no additional text or explanation.
 document_extraction_record_header = """# File Metadata:
 File name: {record_name}
 File type: {record_type}
-"""
+{record_context}"""

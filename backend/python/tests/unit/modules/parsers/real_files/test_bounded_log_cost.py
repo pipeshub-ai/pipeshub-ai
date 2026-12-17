@@ -231,6 +231,7 @@ async def test_no_llm_classifies_a_log_or_cfg(name: str, classified: bool) -> No
     io._classifier = classifier
     io._job = SimpleNamespace(record_ids=("r1",))
     io._record_header = AsyncMock(return_value=(name, "FILE"))  # type: ignore[method-assign]
+    io._record_context = AsyncMock(return_value="")  # type: ignore[method-assign]
     await io.classify(BlocksContainer(), "org-1", [])
     assert classifier.await_count == (1 if classified else 0)
 

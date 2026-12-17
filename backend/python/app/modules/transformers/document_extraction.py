@@ -303,6 +303,13 @@ class DocumentClassification(BaseModel):
             "people, products, teams or the application the document came from."
         ),
     )
+    document_status: Literal["final", "draft", "unknown"] = Field(
+        default="unknown",
+        description=(
+            "Whether this file is the settled version of its document: final (signed, executed, approved or issued), "
+            "draft (still being worked on), or unknown when neither shows"
+        ),
+    )
     summary: str = Field(
         description=(
             "Retrieval-facing summary. Sentence 1 must state document type, "
@@ -366,6 +373,7 @@ def semantic_metadata_from_classification(classification: DocumentClassification
         sub_category_level_1=optional_name(classification.subcategories.level1),
         sub_category_level_2=optional_name(classification.subcategories.level2),
         sub_category_level_3=optional_name(classification.subcategories.level3),
+        document_status=status if (status := getattr(classification, "document_status", None)) != "unknown" else None,
     )
 
 
@@ -697,7 +705,7 @@ class DocumentExtraction(Transformer):
         return semantic_metadata_from_classification(classification)
 
     @staticmethod
-    def _record_header(record_name: str, record_type: str) -> str:
+    def _record_header(record_name: str, record_type: str, record_context: str = "") -> str:
         """Substitute template placeholders via `.replace()`, not `.format()`.
 
         A record name containing braces (e.g. "report_{final}.pdf") would raise
@@ -707,6 +715,7 @@ class DocumentExtraction(Transformer):
             document_extraction_record_header
             .replace("{record_name}", record_name or "(unknown)")
             .replace("{record_type}", record_type or "(unknown)")
+            .replace("{record_context}", record_context)
         )
 
     async def classify(
@@ -717,8 +726,12 @@ class DocumentExtraction(Transformer):
         record_name: str = "",
         record_type: str = "",
         block_groups: list[BlockGroup] | None = None,
+        record_context: str = "",
     ) -> SemanticMetadata | None:
         """Classify with pre-fetched *departments*; makes no graph call.
+
+        *record_context* is further ``Label: value`` lines about the file (its folder, its dates), one per line,
+        sent under the name and type.
 
         For the standalone Extraction Service and the classify stage, which pass
         the org's departments themselves. Empty *departments* falls back to the
@@ -740,6 +753,7 @@ class DocumentExtraction(Transformer):
             # Blocks arrive over the wire without their record. Pushed content was
             # asserted inline before it was stored, so none of it carries a remote URL.
             allow_remote_image_uri=True,
+            record_context=record_context,
         )
 
     async def extract_metadata(
@@ -772,6 +786,7 @@ class DocumentExtraction(Transformer):
         record_type: str,
         *,
         allow_remote_image_uri: bool,
+        record_context: str = "",
     ) -> SemanticMetadata | None:
         """Classify *blocks*; ``None`` means there was nothing to classify.
 
@@ -800,7 +815,7 @@ class DocumentExtraction(Transformer):
             return None
         instructions = self.render_prompt(departments)
         document = [
-            {"type": "text", "text": self._record_header(record_name, record_type)},
+            {"type": "text", "text": self._record_header(record_name, record_type, record_context)},
             {"type": "text", "text": "Document Content: "},
             *content,
         ]

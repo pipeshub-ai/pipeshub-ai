@@ -104,6 +104,7 @@ class ExtractionClient(BaseServiceClient):
         departments: list[str] | None = None,
         record_name: str = "",
         record_type: str = "",
+        record_context: str = "",
     ) -> SemanticMetadata | None:
         """Call ``POST /api/v1/extract/classify`` and return SemanticMetadata.
 
@@ -135,6 +136,7 @@ class ExtractionClient(BaseServiceClient):
             "departments": departments or [],
             "record_name": record_name,
             "record_type": record_type,
+            "record_context": record_context,
         }
         response = await self._post_for_job("/api/v1/extract/classify", payload, operation="classify", org_id=org_id)
 

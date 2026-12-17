@@ -374,6 +374,8 @@ class SemanticMetadata(BaseModel):
     sub_category_level_1: Optional[str] = None
     sub_category_level_2: Optional[str] = None
     sub_category_level_3: Optional[str] = None
+    # "final" or "draft" when the classification call could tell which version of its document the file is; None otherwise.
+    document_status: Optional[str] = None
     confidence: Optional[Confidence] = None
     # Set when the labels above are the names extracted from this record's
     # own content (app.modules.indexing.record_label_repair reads it).
@@ -401,6 +403,8 @@ class SemanticMetadata(BaseModel):
             cat_parts.append(self.sub_category_level_3)
         if cat_parts:
             lines.append(f"Category: {' > '.join(cat_parts)}")
+        if self.document_status in ("final", "draft"):
+            lines.append(f"Document Status: {self.document_status.capitalize()}")
         if self.architecture_role:
             lines.append(f"Architecture Role: {self.architecture_role}")
         if self.design_patterns:

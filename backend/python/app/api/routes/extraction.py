@@ -82,6 +82,8 @@ class ClassifyRequest(BaseModel):
     departments: list[str] = []
     record_name: str = ""
     record_type: str = ""
+    # Further lines about the file for the prompt (its folder, its dates); an older caller sends none.
+    record_context: str = Field(default="", max_length=2000)
     # The caller's stage job (its state key). The model calls are admitted as that job, so the half-open trials of an
     # open breaker rotate over the waiting jobs instead of one job carrying them all.
     job_key: str | None = Field(default=None, max_length=256)
@@ -224,6 +226,7 @@ async def classify(
                             record_name=body.record_name,
                             record_type=body.record_type,
                             block_groups=body.block_container.block_groups,
+                            record_context=body.record_context,
                         )
                 except (LLMUnavailableError, ExtractionLLMError) as exc:
                     # Logged here, while the call scope still binds the org; the handlers below answer. A refusal by

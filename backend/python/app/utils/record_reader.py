@@ -57,9 +57,10 @@ from app.utils.render_budget import (
 )
 
 # Header lines PipesHub's own model wrote about the record at indexing time.
-_MODEL_WRITTEN_PREFIXES = ("Summary: ", "Topics: ", "Category: ")
+_MODEL_WRITTEN_PREFIXES = ("Summary: ", "Topics: ", "Category: ", "Document Status: ")
 _MODEL_WRITTEN_FIELDS = (
     "summary", "topics", "categories", "sub_category_level_1", "sub_category_level_2", "sub_category_level_3",
+    "document_status",
 )
 # Header lines that tell an API caller nothing it can use.
 _EMPTY_HEADER_LINE = re.compile(r"^(?:Connector ID: N/A|External Parent ID: N/A|MIME Type: .*)$\n?", re.MULTILINE)

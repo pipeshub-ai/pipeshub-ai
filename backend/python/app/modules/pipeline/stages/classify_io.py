@@ -8,8 +8,10 @@ worker's headline.
 """
 
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from app.agents.actions.knowledge_graph.location import shown_location, walk_ancestors
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.core.org_context import org_of
@@ -36,10 +38,17 @@ if TYPE_CHECKING:
     from app.modules.transformers.blob_storage import BlobStorage
     from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 
-# (blocks, org id, departments, record name, record type) -> the classification.
-Classifier = Callable[[BlocksContainer, str, list[str], str, str], Awaitable[SemanticMetadata | None]]
+# (blocks, org id, departments, record name, record type, record context) -> the classification.
+Classifier = Callable[[BlocksContainer, str, list[str], str, str, str], Awaitable[SemanticMetadata | None]]
 
 __all__ = ["Classifier", "GraphClassifyIO", "RecordFromDocument"]
+
+_MAX_FOLDER_CHARS = 400
+
+
+def _one_line(name: str) -> str:
+    """A folder name on one line: names come from the source, and a line break in one would start a line of its own."""
+    return " ".join(name.split())
 
 
 class GraphClassifyIO(RecordStageIO):
@@ -74,6 +83,7 @@ class GraphClassifyIO(RecordStageIO):
         self._config_service = config_service
         self._sidecars = sidecars
         self._departments: list[str] | None = None
+        self._record_context_lines: str | None = None
         self._resolution_snapshot: dict[str, Any] | None = None
 
     def resolution_snapshot(self) -> dict[str, Any] | None:
@@ -94,10 +104,30 @@ class GraphClassifyIO(RecordStageIO):
         document = await self._document(job.record_ids[0]) or {}
         return str(document.get("recordName") or ""), str(document.get("recordType") or "")
 
+    async def _record_context(self, job: StageJob) -> str:
+        """What the source says about the file beyond its name: the folder it is kept in and its dates, one
+        ``Label: value`` line each. They help tell a signed final from a draft of the same document."""
+        if self._record_context_lines is None:
+            owner = job.record_ids[0]
+            document = await self._document(owner) or {}
+            lines = []
+            # A failed read fails the job, which is retried: the lines are part of the stage's fingerprint, so a
+            # trail left out once would read as a changed record the next time.
+            adjacency = await self._graph.get_record_parent_adjacency([owner], job.org_id)
+            folders = shown_location(walk_ancestors(owner, adjacency)) or []
+            if folders:
+                lines.append("Folder: " + " / ".join(_one_line(name) for name in folders)[:_MAX_FOLDER_CHARS])
+            for label, key in (("Created", "sourceCreatedAtTimestamp"), ("Last modified", "sourceLastModifiedTimestamp")):
+                stamp = document.get(key)
+                if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and stamp > 0:
+                    lines.append(f"{label}: {datetime.fromtimestamp(stamp / 1000, tz=UTC).date().isoformat()}")
+            self._record_context_lines = "".join(f"{line}\n" for line in lines)
+        return self._record_context_lines
+
     async def classify_config(self, job: StageJob) -> dict[str, Any]:
         name, record_type = await self._record_header(job)
         return {
-            "record": [name, record_type],
+            "record": [name, record_type, await self._record_context(job)],
             "resolution": self._sink.entity_resolution_mode(),
         }
 
@@ -107,7 +137,9 @@ class GraphClassifyIO(RecordStageIO):
             # The classifier refuses it too; returning here also saves the call to the extraction service.
             return None  # the stage records "nothing to classify"
         with stage("extract"):
-            return await self._classifier(blocks, org_id, departments, name, record_type)
+            return await self._classifier(
+                blocks, org_id, departments, name, record_type, await self._record_context(self._job)
+            )
 
     async def stored_metadata_present(self, job: StageJob) -> bool:
         stored = await self._stored_record(job)
