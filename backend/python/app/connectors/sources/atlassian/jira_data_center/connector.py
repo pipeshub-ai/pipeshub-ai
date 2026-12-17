@@ -501,6 +501,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         "_kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
         "_dc_name_to_source_id", "_app_roles_forbidden", "_app_roles_unread", "_projects_naming_unread_roles",
         "_app_roles_mapping", "_licensed_keys", "_app_roles_read",
+        "_unproven_handover_keys", "_groups_naming_unproven", "_projects_naming_unproven",
     )
 
     def __init__(
@@ -548,6 +549,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # Keys of the projects whose scheme grants an application role the unread role list
         # could not map: their access list may be partial this sync.
         self._projects_naming_unread_roles: set[str] = set()
+        # The keys at an address whose handover this run's user read cannot prove (``_without_unproven_handovers``):
+        # the account left out of the list and the one still linked there. A group, role, lead or project access
+        # list that names one keeps what is stored, so the address neither loses its grants nor takes the new
+        # account's; the groups and projects found doing so this run.
+        self._unproven_handover_keys: set[str] = set()
+        self._groups_naming_unproven: set[str] = set()
+        self._projects_naming_unproven: set[str] = set()
         self._user_bulk_forbidden: bool = False  # bulk user list/search returned 401/403
         # True when bulk fell back to /user/search (may be incomplete on Jira 10+) —
         # reverse lookup must sweep all PipesHub candidates, not only bulk gaps.
@@ -842,7 +850,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         """Whether this project's access list may be partial: the user list was not read in
         full, so a user it names, or a role or lead under a renamed key, may be missing; or it
         grants an application role that this sync's unread role list could not map to groups."""
-        return self._user_read_unfinished or project_key in self._projects_naming_unread_roles
+        return (
+            self._user_read_unfinished
+            or project_key in self._projects_naming_unread_roles
+            or project_key in self._projects_naming_unproven
+        )
 
     async def init(self) -> bool:
         try:
@@ -1167,9 +1179,10 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                         "The next sync reads it again"
                     )
                 jira_users = await self._eligible_users(jira_users)
+                jira_users, links = await self._without_unproven_handovers(jira_users)
                 self._newly_listed_user_keys = await self._note_newly_listed(jira_users)
                 if jira_users:
-                    await self.data_entities_processor.on_new_app_users(jira_users)
+                    await self._link_app_users(jira_users, links)
                     self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
                 await self._withdraw_unlisted_app_users(jira_users)
             await self.register_authenticated_source_user(
@@ -1712,10 +1725,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             self._kept_after_refusal = []
             await self._read_server_version()
             jira_users = await self._eligible_users(await self._fetch_users())
+            jira_users, links = await self._without_unproven_handovers(jira_users)
             # Linked here, they are no longer new to the next sync: its re-read of their issues is saved first.
             await self._note_newly_listed(jira_users)
             if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
+                await self._link_app_users(jira_users, links)
             await self._sync_user_groups(jira_users)
 
     async def _fetch_users(self) -> list[AppUser]:
@@ -2383,6 +2397,89 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 return None
             keys.update(members)
         return keys
+
+    async def _without_unproven_handovers(self, jira_users: list[AppUser]) -> tuple[list[AppUser], list[Any]]:
+        """The listed accounts less those this run cannot link (``_link_app_users``: at an address whose one stored link
+        names another account, on a read that does not prove the handover), with the stored links read for it. Left out
+        before ``_note_newly_listed``, so an account not linked is not queued for reread (each queued account walks every
+        project's leveled issues, and a read that cannot prove the handover may repeat on every pass), and not handed to
+        the group sync, which would grant its groups to the address the old account still holds. Both accounts' keys
+        are kept in ``_unproven_handover_keys``: the groups, roles, leads and project access lists that name one keep
+        their stored members this run, since the list handed to them now lacks the address."""
+        self._unproven_handover_keys = set()
+        self._groups_naming_unproven = set()
+        self._projects_naming_unproven = set()
+        if not jira_users:
+            return [], []
+        # Guests too: ``_stored_app_users`` lists org members only, and a link of a user with no org membership
+        # (written as a guest by another connector) changes hands the same way. A failed read raises.
+        links = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        unproven_handovers = [(old, new) for old, new, proven in self._handovers(jira_users, links) if not proven]
+        unproven = {id(new) for _old, new in unproven_handovers}
+        self._unproven_handover_keys = {
+            key for old, new in unproven_handovers for key in (old.source_user_id, new.source_user_id) if key
+        }
+        if unproven:
+            self.logger.warning(f"{len(unproven)} Jira user(s) listed at an address another account is linked to are "
+                                "not linked this run: the user read is not complete and does not show that account "
+                                "deactivated")
+        return [u for u in jira_users if id(u) not in unproven], links
+
+    def _handovers(self, jira_users: list[AppUser], links: list[Any]) -> list[tuple[Any, AppUser, bool]]:
+        """(stored link, listed account, proven) for each address whose one stored link names another account than the
+        one account listed with it."""
+        listed: dict[str, list[AppUser]] = defaultdict(list)
+        for user in jira_users:
+            if user.email and user.source_user_id:
+                listed[user.email.lower()].append(user)
+        stored: dict[str, list[Any]] = defaultdict(list)
+        for link in links:
+            if link.email and link.source_user_id and link.id:
+                stored[link.email.lower()].append(link)
+        # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
+        # place two accounts on one address; revisit with links keyed by account.
+        complete = self._directory_read_complete() and self._user_listing is not None and not self._user_listing.is_cut
+        deactivated = self._seen_user_keys - self._listed_user_keys
+        return [
+            (stored[email][0], users[0], complete or stored[email][0].source_user_id in deactivated)
+            for email, users in listed.items()
+            if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
+        ]
+
+    async def _link_app_users(self, jira_users: list[AppUser], links: list[Any] | None = None) -> None:
+        """Link the listed accounts. An address whose one stored link names another account than the one account
+        listed with it was given to a new user: Jira does not keep emails unique
+        (https://support.atlassian.com/jira/kb/having-two-users-with-the-same-email-address-can-cause-email-problems-jraserver-9182/),
+        a user named on issues is deactivated rather than deleted
+        (https://confluence.atlassian.com/adminjiraserver/create-edit-or-remove-a-user-938847025.html), and a new user
+        gets a new key (https://confluence.atlassian.com/jirasoftware/jira-software-8-4-x-upgrade-notes-1044101987.html).
+        That user's grants were written for the old account, and an issue naming it is not read again when nothing on
+        it changes, so they go first, by the user's node, and the old account stops counting as linked this run. Since
+        two live users can share an address, this needs a complete user read (``_directory_read_complete``, listing not
+        cut) or a row showing the old account deactivated: on any other read the old account may only be unread, so
+        nothing is removed, it keeps its last complete state, and the new account is not linked this run either (linking
+        it would move the address to it and take the old account's grants, ``SourceAccounts.before_link``). A failed
+        removal raises before anything is linked, and the next pass finds the old link and tries again. The link itself
+        is written by ``on_new_app_users`` as before. Groups, roles and projects are written again after this, and
+        issues naming the new account are read again because it is newly listed (``_note_newly_listed``). The passes
+        leave the unproven accounts out first (``_without_unproven_handovers``) and hand over the ``links`` read there."""
+        if links is None:
+            links = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        handovers = self._handovers(jira_users, links)
+        changes = [(old, new) for old, new, proven in handovers if proven]
+        unproven = {id(new) for _old, new, proven in handovers if not proven}
+        replaced = [old for old, _new in changes]
+        # A new holder already linked at another address is not newly listed, yet its issues granted that address:
+        # queued for reread before anything is removed, so a pass that fails midway still reads them.
+        linked = {link.source_user_id for link in links}
+        if again := {new.source_user_id for _old, new in changes} & linked:
+            self._newly_listed_user_keys = await self._note_people_to_reread(again)
+        for old in replaced:
+            await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+        gone = {old.source_user_id for old in replaced}
+        self._stored_app_users = [u for u in self._stored_app_users if u.source_user_id not in gone]
+        if linkable := [u for u in jira_users if id(u) not in unproven]:
+            await self.data_entities_processor.on_new_app_users(linkable)
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser]) -> None:
         """Take the connector away from stored users without product access (deactivated ones
