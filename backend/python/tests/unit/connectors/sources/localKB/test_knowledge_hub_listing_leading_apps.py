@@ -313,14 +313,15 @@ class TestTheCursor:
         assert body(first.pagination.nextCursor)["k"] == [2, "app1"]
         assert decode_bounded_cursor(first.pagination.nextCursor).key == (2, "app1")
 
-    async def test_a_search_cursor_without_the_marker_is_refused_when_apps_lead(self) -> None:
+    async def test_a_search_cursor_without_the_marker_resumes_in_the_search_phase_and_hands_out_no_app(self) -> None:
+        # Issued before the leading apps existed: it is already in the search phase, and no app is put in front of a walk that has begun.
         from app.connectors.sources.localKB.handlers.kh_bounded import bound_key
 
         payload = {"m": "search", "n": 0, "c": None, "p": 1, "s": 0, "f": {"listing_ext": "1", "node_types": "app,folder"}, "t": 4_000_000_000, "o": [None, None], "b": bound_key(None)}
-        with pytest.raises(HTTPException) as refused:
-            await ask(apps_world(1), Listing(["app0"]), cursor=tok(payload))
-        assert refused.value.status_code == 400
-        assert (await ask(apps_world(1), Listing(["app0"]), cursor=tok({**payload, "ph": 1}))).success
+        legacy = await ask(apps_world(1), Listing(["app0"]), cursor=tok(payload))
+        marked = await ask(apps_world(1), Listing(["app0"]), cursor=tok({**payload, "ph": 1}))
+        assert legacy.success and "app0" not in [i.id for i in legacy.items] and [i.id for i in legacy.items] == [i.id for i in marked.items]
+        assert legacy.items
 
     async def test_an_apps_cursor_that_does_not_carry_the_app_type_is_refused(self) -> None:
         from app.connectors.sources.localKB.handlers.kh_bounded import bound_key
@@ -389,12 +390,12 @@ class TestTheCap:
     async def test_an_exact_fit_is_not_capped(self) -> None:
         apps = {f"a{i:04d}": app_row(f"a{i:04d}") for i in range(LEADING_APPS_MAX)}
         page = await ask(World(apps, list(apps)), Listing(sorted(apps)), limit=LEADING_APPS_MAX + 10)
-        assert page.pagination.totalCapped in (False, True) and len(page.items) >= LEADING_APPS_MAX
+        assert page.pagination.totalCapped is False and len(page.items) == LEADING_APPS_MAX + len(ADMITTED_RECORDS)
 
 
 class TestNever422:
-    async def test_a_search_that_finds_nothing_in_its_budget_is_a_short_page_not_a_422(self) -> None:
-        world = World({}, ["app0"])
+    async def test_a_search_that_finds_nothing_in_its_budget_is_a_short_page_not_a_422_when_apps_lead(self) -> None:
+        world = apps_world(1)
 
         def endless(**kw: Any) -> dict[str, Any]:  # noqa: ANN401
             after = kw.get("after")
@@ -405,8 +406,23 @@ class TestNever422:
             return {"rows": rows, "hasMore": True, "total": 10**6, "counts": None, "scope": {"admitted": True, "currentNode": None, "parentNode": None, "breadcrumbs": []}}
 
         world.page = endless  # type: ignore[method-assign]
-        page = await ask(world, Listing([]))
-        assert page.items == [] and page.pagination.hasNext
+        page = await ask(world, Listing(["app0"]))
+        assert [i.id for i in page.items] == ["app0"] and page.pagination.hasNext
+
+    async def test_a_request_that_names_the_app_type_but_gets_no_leading_app_keeps_the_422(self) -> None:
+        # The listing supplied no app: nothing leads the page, so the answer to a search that finds nothing is the one it always was.
+        world = World({}, ["app0"])
+
+        def endless(**kw: Any) -> dict[str, Any]:  # noqa: ANN401
+            after = kw.get("after")
+            start = int(after["id"][1:]) + 1 if after else 0
+            rows = [{**RECORDS[0], "id": f"x{i}", "name": f"x{i}", "sortKey": f"x{i}"} for i in range(start, start + kw["limit"])]
+            return {"rows": rows, "hasMore": True, "total": 10**6, "counts": None, "scope": {"admitted": True, "currentNode": None, "parentNode": None, "breadcrumbs": []}}
+
+        world.page = endless  # type: ignore[method-assign]
+        with pytest.raises(HTTPException) as refused:
+            await ask(world, Listing([]))
+        assert refused.value.status_code == 422
 
 
 class NamedListing(Listing):
@@ -474,3 +490,89 @@ class TestCounts:
         world = apps_world(2)
         page = await ask(world, Listing(["app0", "app1"]), include="counts", limit=100)
         assert page.counts is not None and page.counts.total == len(page.items) == 2 + len(ADMITTED_RECORDS)
+
+
+def _many_apps() -> tuple[World, list[str]]:
+    apps = {f"a{i:04d}": app_row(f"a{i:04d}") for i in range(LEADING_APPS_MAX + 1)}
+    return World(apps, list(apps)), sorted(apps)
+
+
+class TestACutListOfAppsStaysCut:
+    async def test_the_pages_of_the_search_after_the_cut_apps_still_say_the_total_is_capped(self) -> None:
+        world, ids = _many_apps()
+        _, pages = await walk(world, Listing(ids), limit=LEADING_APPS_MAX // 2 + 1)
+        assert [body(p.pagination.nextCursor)["m"] for p in pages if p.pagination.nextCursor] == ["apps", "search"]
+        assert pages[-1].items and not pages[-1].pagination.hasNext and pages[-1].pagination.totalCapped is True
+
+    async def test_the_cursor_carries_the_cut_only_when_there_was_one(self) -> None:
+        world, ids = _many_apps()
+        _, cut = await walk(world, Listing(ids), limit=LEADING_APPS_MAX // 2 + 1)
+        assert any(body(p.pagination.nextCursor).get("cp") == 1 for p in cut if p.pagination.nextCursor and body(p.pagination.nextCursor)["m"] == "search")
+        _, whole = await walk(apps_world(2), Listing(["app0", "app1"]), limit=2)
+        assert not any("cp" in body(p.pagination.nextCursor) for p in whole if p.pagination.nextCursor)
+        assert whole[-1].pagination.totalCapped is False
+
+    async def test_no_count_claims_the_whole_answer_when_apps_were_left_out(self) -> None:
+        world, ids = _many_apps()
+        page = await ask(world, Listing(ids), limit=LEADING_APPS_MAX + 20, include="counts")
+        assert page.pagination.totalCapped is True and not page.pagination.hasNext and page.counts is None
+
+    async def test_a_named_page_does_not_count_when_apps_were_left_out(self) -> None:
+        world, ids = _many_apps()
+        page = await ask(world, NamedListing(ids, [_named(0)]), limit=LEADING_APPS_MAX + 20, include="counts")
+        assert page.pagination.totalCapped is True and page.counts is None
+
+    async def test_counts_stay_when_nothing_was_left_out(self) -> None:
+        page = await ask(apps_world(2), Listing(["app0", "app1"]), limit=50, include="counts")
+        assert page.counts is not None and page.counts.total == 2 + len(ADMITTED_RECORDS)
+
+
+class TestTheAppOnlyPage:
+    async def test_it_echoes_the_search_text_it_used(self) -> None:
+        world = apps_world(5)
+        page = await ask(world, Listing([f"app{i}" for i in range(5)]), q="app")
+        assert world.search_calls == 0 and page.filters.applied.q == "app"
+
+
+class TestOneGateForTheHooks:
+    async def test_the_app_hook_and_the_named_hook_read_one_gate(self) -> None:
+        reads = 0
+        world = apps_world(2)
+        seen: list[Any] = []
+
+        class Both(NamedListing):
+            async def named_nodes(self, prepared: object, gate: Any) -> NamedSet:  # noqa: ANN401
+                seen.append(await gate())
+                return await super().named_nodes(prepared, gate)
+
+            async def app_ids(self, prepared: object, gate: Any) -> list[str]:  # noqa: ANN401
+                seen.append(await gate())
+                return await super().app_ids(prepared, gate)
+
+        original = KnowledgeHubService.named_gate
+
+        async def counted(self: Any, *a: Any, **kw: Any) -> Any:  # noqa: ANN401
+            nonlocal reads
+            reads += 1
+            return await original(self, *a, **kw)
+
+        with patch.object(KnowledgeHubService, "named_gate", counted):
+            await ask(world, Both(["app0", "app1"], [_named(0)]), node_types="app,record")
+        assert reads == 1 and len(seen) == 2 and seen[0] is seen[1]
+
+    async def test_a_gate_that_is_none_is_a_completed_answer_too(self) -> None:
+        reads = 0
+        world = apps_world(2)
+
+        class Both(NamedListing):
+            async def named_nodes(self, prepared: object, gate: Any) -> NamedSet:  # noqa: ANN401
+                assert await gate() is None
+                return NamedSet(None, False)
+
+        async def none(self: Any, *a: Any, **kw: Any) -> None:  # noqa: ANN401
+            nonlocal reads
+            reads += 1
+
+        with patch.object(KnowledgeHubService, "named_gate", none):
+            await ask(world, Both(["app0"], [_named(0)]), node_types="app,record")
+        assert reads == 1

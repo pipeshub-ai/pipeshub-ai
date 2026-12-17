@@ -659,8 +659,12 @@ class TestArrowsOfThePage:
             asked.append(list(ids))
             return {}
 
-        with _with_listing(Listing(NamedSet(NODES, False, arrows))):
-            await _call(Service(), limit=2, cursor=_named_cursor(n=2), node_types="record")
+        # The filter is the cursor's (a cursor's own parameters decide the request), and a row it drops stands BEFORE the offset:
+        # filtering after the slice would hand the arrows a different pair.
+        group = NamedNode(key="recordGroups", id="g000", doc={"groupName": "name 000", "connectorId": "c1"})
+        nodes = [group, *NODES]
+        with _with_listing(Listing(NamedSet(nodes, False, arrows))):
+            await _call(Service(), limit=2, cursor=_named_cursor(n=2, f={"listing_ext": "1", "node_types": "record"}))
         assert asked == [["n003", "n004"]]
 
     async def test_an_empty_page_asks_nothing(self) -> None:
@@ -883,3 +887,176 @@ class TestRecordTypesOfAFolder:
 
     def test_the_default_and_a_store_that_holds_folders_keep_the_folder(self) -> None:
         assert self._rows(True) == ["f", "r"]
+
+
+# ---------------------------------------------------------------- what a review of the named page asked for
+
+class TestAnEmptySearchText:
+    async def test_a_cursor_issued_for_q_empty_is_accepted_on_the_next_page(self) -> None:
+        service = Service()
+        with _with_listing(Listing(NamedSet(NODES))):
+            first = await _call(service, limit=3, q="")
+            assert [i.id for i in first.items] == ["n001", "n002", "n003"]
+            carried = decode_bounded_cursor(first.pagination.nextCursor).params
+            second = await _call(service, limit=3, q="", cursor=first.pagination.nextCursor)
+        assert "q" not in carried and [i.id for i in second.items] == ["n004", "n005", "n006"]
+
+    async def test_a_cursor_that_carries_the_empty_text_is_accepted_and_one_that_carries_text_is_not(self) -> None:
+        with _with_listing(Listing(NamedSet(NODES))):
+            ok = await _call(Service(), limit=3, cursor=_named_cursor(f={"listing_ext": "1", "q": ""}))
+            with pytest.raises(HTTPException) as refused:
+                await _call(Service(), limit=3, cursor=_named_cursor(f={"listing_ext": "1", "q": "ab"}))
+        assert [i.id for i in ok.items] == ["n003", "n004", "n005"] and refused.value.status_code == 400
+
+
+class TestResumedByKey:
+    async def test_a_row_that_stops_matching_between_pages_hides_no_other_row(self) -> None:
+        service = Service()
+        with _with_listing(Listing(NamedSet(NODES[:3]))):
+            first = await _call(service, limit=1)
+        assert [i.id for i in first.items] == ["n001"]
+        with _with_listing(Listing(NamedSet(NODES[1:3]))):             # n001 is gone
+            second = await _call(service, limit=1, cursor=first.pagination.nextCursor)
+        assert [i.id for i in second.items] == ["n002"] and second.pagination.totalItems == 2 and second.pagination.hasNext
+
+    async def test_a_row_that_appears_before_the_key_is_not_repeated(self) -> None:
+        service = Service()
+        with _with_listing(Listing(NamedSet(NODES[1:4]))):
+            first = await _call(service, limit=2)
+        assert [i.id for i in first.items] == ["n002", "n003"]
+        with _with_listing(Listing(NamedSet(NODES[0:4]))):             # n001 appeared above the key
+            second = await _call(service, limit=2, cursor=first.pagination.nextCursor)
+        assert [i.id for i in second.items] == ["n004"] and second.pagination.totalItems == 4 and second.pagination.hasPrev
+
+    async def test_the_key_row_itself_gone_resumes_after_its_place(self) -> None:
+        service = Service()
+        with _with_listing(Listing(NamedSet(NODES))):
+            first = await _call(service, limit=2, sort_by="createdAt", sort_order="desc")
+        assert [i.id for i in first.items] == ["n007", "n006"]
+        with _with_listing(Listing(NamedSet([n for n in NODES if n.id != "n006"]))):
+            second = await _call(service, limit=2, sort_by="createdAt", sort_order="desc", cursor=first.pagination.nextCursor)
+        assert [i.id for i in second.items] == ["n005", "n004"]
+
+    async def test_the_previous_cursor_leads_back_by_key(self) -> None:
+        service = Service()
+        with _with_listing(Listing(NamedSet(NODES))):
+            first = await _call(service, limit=2)
+            second = await _call(service, limit=2, cursor=first.pagination.nextCursor)
+            third = await _call(service, limit=2, cursor=second.pagination.nextCursor)
+            back = await _call(service, limit=2, cursor=third.pagination.prevCursor)
+            start = await _call(service, limit=2, cursor=second.pagination.prevCursor)
+        assert [i.id for i in third.items] == ["n005", "n006"] and [i.id for i in back.items] == ["n003", "n004"]
+        assert [i.id for i in start.items] == ["n001", "n002"] and not start.pagination.hasPrev
+
+    async def test_a_cursor_with_no_key_is_still_read_by_its_offset(self) -> None:
+        with _with_listing(Listing(NamedSet(NODES))):
+            result = await _call(Service(), limit=3, cursor=_named_cursor(n=2))
+        assert [i.id for i in result.items] == ["n003", "n004", "n005"]
+
+    async def test_a_key_of_the_wrong_kind_is_the_constant_400(self) -> None:
+        with _with_listing(Listing(NamedSet(NODES))), pytest.raises(HTTPException) as refused:
+            await _call(Service(), limit=3, sort_by="createdAt", cursor=_named_cursor(k=["text", "n001"]))
+        assert refused.value.status_code == 400
+
+
+class TestFieldsThatDecide:
+    @staticmethod
+    def _sizes() -> Any:  # noqa: ANN401
+        async def fields(ids: list[str]) -> dict[str, dict[str, Any]]:
+            return {"n003": {"sizeInBytes": 4096}, "n005": {"sizeInBytes": 10}}
+        return fields
+
+    async def test_a_size_filter_reads_the_size_the_fields_supply_before_it_cuts(self) -> None:
+        service = Service()
+        with _with_listing(Listing(NamedSet(NODES, False, None, self._sizes()))):
+            result = await _call(service, limit=5, size="gte:1024")
+        assert [i.id for i in result.items] == ["n003"] and result.pagination.totalItems == 1
+
+    async def test_a_size_sort_orders_by_the_size_the_fields_supply(self) -> None:
+        with _with_listing(Listing(NamedSet(NODES, False, None, self._sizes()))):
+            result = await _call(Service(), limit=3, sort_by="size", sort_order="desc")
+        assert [i.id for i in result.items] == ["n003", "n005", "n001"]          # the rows with no size last
+
+    async def test_fields_that_decide_nothing_are_read_for_the_page_only(self) -> None:
+        service = Service()
+        with _with_listing(Listing(NamedSet(NODES, False, None, self._sizes()))):
+            await _call(service, limit=2)
+        assert {i for _, ids in service.fields_applied for i in ids} == {"n001", "n002"}
+
+
+class TestMetaOfANamedPage:
+    async def test_the_options_are_read_without_the_author_filter_so_a_too_wide_author_read_cannot_replace_the_page(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(knowledge_hub_router, "_authored", AsyncMock(return_value=frozenset(n.id for n in NODES)))
+
+        class Wide(Service):
+            async def get_nodes(self, **kw: Any) -> KnowledgeHubNodesResponse:  # noqa: ANN401
+                self.calls.append(kw)
+                if kw.get("author_ids"):
+                    return KnowledgeHubNodesResponse(success=False, error="too wide", errorCode=422, items=[])
+                return await super().get_nodes(**kw)
+
+        service = Service.__new__(Wide)
+        Service.__init__(service)
+        with _with_listing(Listing(NamedSet(NODES))):
+            result = await _call(service, limit=3, author_ids="user-1", include="availableFilters,permissions")
+        assert result.success and [i.id for i in result.items] == ["n001", "n002", "n003"]
+        assert service.calls[0]["author_ids"] is None
+        assert result.filters.applied is not None
+
+
+class TestAListingFromBeforeTheHooks:
+    async def test_one_with_neither_named_nodes_nor_app_ids_is_read_as_it_always_was(self) -> None:
+        class Old:
+            """The listing protocol as it was: no ``named_nodes``, no ``app_ids``, and not a subclass of the protocol."""
+
+            active = True
+
+            def canonical(self, params: Any) -> str | None:  # noqa: ANN401
+                return "1"
+
+            async def prepare(self, ext: str) -> object:
+                return {}
+
+            def boundary(self) -> Any:  # noqa: ANN401
+                return contextlib.nullcontext()
+
+            @contextlib.asynccontextmanager
+            async def scope(self, prepared: object) -> Any:  # noqa: ANN401
+                yield
+
+            def deadline_seconds(self) -> float:
+                return 50.0
+
+            async def admits(self, items: Any) -> frozenset[str]:  # noqa: ANN401
+                return frozenset(i.id for i in items)
+
+            def unavailable(self) -> HTTPException:
+                return listing_unavailable()
+
+        assert not hasattr(Old, "named_nodes") and not hasattr(Old, "app_ids")
+        for node_types in (None, "app,record"):
+            with _with_listing(Old()):
+                result = await _call(Service(), node_types=node_types)
+            assert len(result.items) == 3
+
+
+class TestOneGateForConcurrentAsks:
+    async def test_two_asks_at_once_read_the_gate_once(self) -> None:
+        import asyncio
+
+        class Slow(Service):
+            async def named_gate(self, user_id: str, org_id: str, **kw: Any) -> RootGate:  # noqa: ANN401
+                await asyncio.sleep(0)          # a read that is still under way when the second ask arrives
+                return await super().named_gate(user_id, org_id, **kw)
+
+        service = Slow()
+
+        class Together(Listing):
+            async def named_nodes(self, prepared: object, gate: Any) -> NamedSet:  # noqa: ANN401
+                first, second = await asyncio.gather(gate(), gate())
+                assert first is second
+                return self.named
+
+        with _with_listing(Together(NamedSet([NODES[0]]))):
+            await _call(service)
+        assert service.gate_calls == 1

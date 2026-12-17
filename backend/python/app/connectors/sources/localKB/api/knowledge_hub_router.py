@@ -1,5 +1,6 @@
 """Knowledge Hub Unified Browse API Router"""
 
+import asyncio
 import contextlib
 import logging
 import re
@@ -465,7 +466,7 @@ async def _handle_get_nodes(
                 # Its offset and position count rows of another limit's listing.
                 raise _bad_cursor()
             carried = bounded.params
-            if bounded.mode == "named" and carried.get("q") is not None:
+            if bounded.mode == "named" and carried.get("q"):
                 raise _bad_cursor()             # a listing read from named nodes never searches
             q, node_types, record_types = carried.get("q"), carried.get("node_types"), carried.get("record_types")
             origins, connector_ids = carried.get("origins"), carried.get("connector_ids")
@@ -550,7 +551,7 @@ async def _handle_get_nodes(
         if bounded is not None and bounded.mode == "named" and not listing.active:
             raise _bad_cursor()
         listing_params = {
-            "q": q, "sort_by": sort_by, "sort_order": sort_order, "node_types": node_types,
+            "q": q or None, "sort_by": sort_by, "sort_order": sort_order, "node_types": node_types,
             "record_types": record_types, "origins": origins, "connector_ids": connector_ids,
             "author_ids": ",".join(parsed_author_ids) if parsed_author_ids else None,
             "indexing_status": indexing_status, "created_at": created_at, "updated_at": updated_at,
@@ -599,7 +600,8 @@ async def _handle_get_nodes(
                         leads = _leads_with_apps(query)
                         _refuse_phase(bounded, query["sort_by"], leads=leads)
                         leading: list[NodeItem] | None = None
-                        capped = False
+                        # A search page of a walk whose leading apps were cut says so again (its cursor carries it).
+                        capped = bool(bounded is not None and bounded.mode == "search" and bounded.capped)
                         if leads and (bounded is None or bounded.mode in ("named", "apps")):
                             leading, capped = await _leading_apps(request, knowledge_hub_service, query, org_id, listing, prepared, limited=limited, held=held)
                         if _named_candidate(query, bounded):
@@ -632,7 +634,7 @@ async def _handle_get_nodes(
                             # Every row of the other way an active listing is read is admitted by the listing before it is paged.
                             result = await _listing_refill(
                                 request, knowledge_hub_service, query, listing,
-                                bounded=bounded, params=listing_params, limited=limited, no_422=named.no_422 or leads, gate=held.get("gate"),
+                                bounded=bounded, params=listing_params, limited=limited, no_422=named.no_422 or bool(leading), gate=held.get("gate"),
                                 leading=leading, capped=capped,
                             )
                     elif parent_id is None and limit_sources is not None:
@@ -1142,20 +1144,32 @@ async def _named_set(
     *, limited: bool, held: dict[str, Any] | None = None,
 ) -> NamedSet:
     """What the listing names for this request. The root gate is read only if the listing asks for it."""
-    user_id = query["user_id"]
-
-    read: list[RootGate | None] = []
+    hook = getattr(listing, "named_nodes", None)
+    if hook is None:
+        return NO_NAMED                          # a listing written before this hook existed names nothing
 
     async def gate() -> RootGate | None:
-        # Read at most once for the request, however often the listing asks.
-        if not read:
-            within = await _within_apps(request, org_id, user_id) if limited else None
-            read.append(await service.named_gate(user_id, org_id, within_app_ids=within, connector_ids=query["connector_ids"]))
-            if held is not None and read[0] is not None:
-                held["gate"] = read[0]          # a listing that has to start again reads from it, not from the graph again
-        return read[0]
+        return await _shared_gate(request, service, query, org_id, limited=limited, held=held if held is not None else {})
 
-    return await listing.named_nodes(prepared, gate)
+    return await hook(prepared, gate)
+
+
+async def _shared_gate(
+    request: Request, service: KnowledgeHubService, query: dict[str, Any], org_id: str, *, limited: bool, held: dict[str, Any],
+) -> RootGate | None:
+    """The root gate of the request, read once however often it is asked for and however many of the listing's hooks ask at the same time: the first ask starts the read, the
+    others wait for that one (an answer of None is an answer too). A listing that has to start again reads from ``held["gate"]``, not from the graph again."""
+    if "gate_read" not in held:
+        async def read() -> RootGate | None:
+            user_id = query["user_id"]
+            within = await _within_apps(request, org_id, user_id) if limited else None
+            gate = await service.named_gate(user_id, org_id, within_app_ids=within, connector_ids=query["connector_ids"])
+            if gate is not None:
+                held["gate"] = gate
+            return gate
+
+        held["gate_read"] = asyncio.ensure_future(read())
+    return await held["gate_read"]
 
 
 async def _listing_named(
@@ -1172,15 +1186,31 @@ async def _listing_named(
     include = query["include"] or []
     extras = [i for i in include if i != "counts"] or None
     items = await service.named_node_items(user_id, org_id, nodes)
+    fielded = False
+    if fields is not None and items and _fields_decide(query):
+        # A value the filters or the order read (the size, the connector) that the node's own document lacks is settled BEFORE the page is cut: a row is not dropped
+        # (or placed among those with no value) for a value only the listing's fields carry. The rest of the fields are read for the page's rows only.
+        await service.apply_named_fields(items, await fields([item.id for item in items]), user_id, org_id)
+        fielded = True
     authored = await _authored(graph_provider, query, org_id, items)
     rows = [item for item in items if _admits(item, query, authored, record_types_hold_folders=record_types_hold_folders)]
     if limited and rows:
         outside = await ids_outside_connection(request, graph_provider, org_id, user_id, [item.id for item in rows])
         rows = [item for item in rows if item.id not in outside]
     rows = _sorted_like_the_providers(rows, query["sort_by"], query["sort_order"])
+    front = len(leading or [])
     if leading:
         rows = [*leading, *rows]            # the leading apps first, then the request's order
-    offset = bounded.seen if bounded is not None else (query["page"] - 1) * limit
+    if bounded is not None and bounded.key is not None:
+        # Resumed by the sort value and id of the last row handed out, so a row that stopped matching in between neither repeats nor hides another one (an offset would).
+        # The leading apps are their own run at the front: a cursor from there (``apps_done`` unset) continues them, one from after them continues the rest.
+        if front and not bounded.apps_done:
+            tail = [*_apps_after(rows[:front], bounded.key, query), *rows[front:]]
+        else:
+            tail = _apps_after(rows[front:], bounded.key, query)
+        offset = len(rows) - len(tail)
+    else:
+        offset = bounded.seen if bounded is not None else (query["page"] - 1) * limit
     page = rows[offset:offset + limit]
     if arrows is not None and page:
         # The arrows of the rows of THIS page only (as the providers read them), after the filters, the order and the offset.
@@ -1188,31 +1218,25 @@ async def _listing_named(
         for item in page:
             if item.id in settled:
                 item.hasChildren = settled[item.id]
-    if fields is not None and page:
+    if fields is not None and page and not fielded:
         # The fields the provider's rows carry beyond the node's document, of THIS page's rows only.
         await service.apply_named_fields(page, await fields([item.id for item in page]), user_id, org_id)
     await service.attach_people_for_user(page, user_id, org_id)
     end = offset + len(page)
     bound = bound_key(connection_limit(request.state.user))
     place = (query["parent_id"], query["parent_type"])
-    filters: FiltersInfo | None
-    permissions = None
-    if extras:
-        # The filter options and the permissions come from the listing's own read of one row.
-        first = await service.get_nodes(
-            **{**query, "page": 1, "limit": 1, "cursor": None, "flattened": True, "include": extras},
-            **({"within_app_ids": await _within_apps(request, org_id, user_id)} if limited else {}),
-        )
-        if not first.success:
-            return first
-        filters, permissions = first.filters, first.permissions
-    else:
-        filters = FiltersInfo(applied=await service._applied_filters(
-            None, user_id, org_id, q=None, node_types=query["node_types"], record_types=query["record_types"],
-            origins=query["origins"], connector_ids=query["connector_ids"], author_ids=query["author_ids"],
-            indexing_status=query["indexing_status"], created_at=query["created_at"], updated_at=query["updated_at"],
-            size=query["size"], sort_by=query["sort_by"], sort_order=query["sort_order"],
-        ))
+    leads = _leads_with_apps(query)
+
+    def after(index: int) -> dict[str, Any]:
+        """The cursor arguments that resume after ``rows[index]``; none (resumed by its offset) when there is no such row."""
+        if not 0 <= index < len(rows):
+            return {}
+        row = rows[index]
+        return {"key": (getattr(row, _SORT_ATTR.get(query["sort_by"], "name")), row.id), "apps_done": leads and index >= front}
+
+    filters, permissions, first = await _page_meta(request, service, query, org_id, extras, limited=limited)
+    if first is not None and not first.success:
+        return first
     return KnowledgeHubNodesResponse(
         success=True,
         items=page,
@@ -1226,10 +1250,10 @@ async def _listing_named(
             endIndex=end,
             currentPageItems=len(page),
             nextCursor=(
-                encode_bounded_cursor("named", end, params=params, bound=bound, parent=place) if end < len(rows) else None
+                encode_bounded_cursor("named", end, params=params, bound=bound, parent=place, **after(end - 1)) if end < len(rows) else None
             ),
             prevCursor=(
-                encode_bounded_cursor("named", max(0, offset - limit), params=params, bound=bound, parent=place)
+                encode_bounded_cursor("named", max(0, offset - limit), params=params, bound=bound, parent=place, **after(offset - limit - 1))
                 if offset > 0 else None
             ),
             page=None if bounded is not None else query["page"],
@@ -1237,8 +1261,13 @@ async def _listing_named(
         filters=filters,
         permissions=permissions,
         breadcrumbs=[] if "breadcrumbs" in include else None,
-        counts=_counts(rows) if "counts" in include else None,
+        counts=_counts(rows) if "counts" in include and not capped else None,     # (leading apps left out are not counted)
     )
+
+
+def _fields_decide(query: dict[str, Any]) -> bool:
+    """Whether a value the listing's ``fields`` supply decides which rows are listed or in what order: a size, a connector."""
+    return bool(query["size"] or query["connector_ids"] or query["sort_by"] == "size")
 
 
 # The sort value of a row that the providers' order reads, by the request's ``sort_by`` (the same keys as ``_SORT_KEYS``).
@@ -1265,13 +1294,15 @@ def _key_fits(key: tuple[object, str], sort_by: str) -> bool:
 
 
 def _refuse_phase(bounded: BoundedCursor | None, sort_by: str, *, leads: bool) -> None:
-    """The cursor must be the kind this request reads: a page of the leading apps, or a search page that says they were all handed out, when apps lead; neither when not."""
+    """The cursor must be the kind this request reads: a page of the leading apps (or a search page, which resumes where it was) when apps lead; neither a page of apps
+    nor a search page that says apps were handed out when not."""
     if bounded is None:
         return
+    if bounded.mode in ("apps", "named") and bounded.key is not None and not _key_fits(bounded.key, sort_by):
+        raise _bad_cursor()
     if leads:
-        if bounded.mode == "search" and not bounded.apps_done:
-            raise _bad_cursor()
-        if bounded.mode == "apps" and (bounded.key is None or not _key_fits(bounded.key, sort_by)):
+        # (A search cursor with no phase flag was issued before the leading apps existed: it is already in the search phase and resumes there.)
+        if bounded.mode == "apps" and bounded.key is None:
             raise _bad_cursor()
     elif bounded.mode == "apps" or bounded.apps_done:
         raise _bad_cursor()
@@ -1285,25 +1316,22 @@ async def _leading_apps(
     come from the root read over those ids inside the viewer's gate (``root_app_rows``), the connection limit keeps only apps it names WHOLE (an app reached through some
     of its folders is not offered), and each row passes the listing's admission again (its fields) and the connection check. ``capped``: the listing named more than
     ``LEADING_APPS_MAX``."""
+    app_ids = getattr(listing, "app_ids", None)
+    if app_ids is None:
+        return [], False                         # a listing written before this hook existed puts no app first
     graph_provider = request.app.state.graph_provider
     user_id = query["user_id"]
     whole: frozenset | None = None
-    within = None
     if limited:
-        whole_apps, partial = await connection_apps(request, graph_provider, org_id, user_id)
-        whole, within = frozenset(whole_apps), frozenset(whole_apps | partial)
-    gate = held.get("gate")
-    if gate is None:
-        gate = await service.named_gate(user_id, org_id, within_app_ids=within, connector_ids=query["connector_ids"])
-        if gate is not None:
-            held["gate"] = gate
+        whole = frozenset((await connection_apps(request, graph_provider, org_id, user_id))[0])
+    gate = await _shared_gate(request, service, query, org_id, limited=limited, held=held)
     if gate is None:
         return [], False
 
     async def read_gate() -> RootGate | None:
         return gate
 
-    ids = sorted(await listing.app_ids(prepared, read_gate))
+    ids = sorted(await app_ids(prepared, read_gate))
     capped = len(ids) > LEADING_APPS_MAX
     ids = ids[:LEADING_APPS_MAX]
     if whole is not None:
@@ -1333,23 +1361,28 @@ def _apps_after(rows: list[NodeItem], key: tuple[object, str], query: dict[str, 
     return ordered[next(i for i, row in enumerate(ordered) if row is probe) + 1:]
 
 
-async def _meta_without_a_search(
+async def _page_meta(
     request: Request, service: KnowledgeHubService, query: dict[str, Any], org_id: str, extras: list[str] | None, *, limited: bool,
-) -> tuple[Any, Any, Any]:
-    """``(filters, permissions)`` of a page no search read answered: the applied filters are the request's, with no read; the options and the permissions come from one row read, only when asked."""
+) -> tuple[FiltersInfo, Any, Any]:
+    """``(filters, permissions, first)`` of a page no search read answered: the applied filters are the request's own, with no read; the options and the permissions come from one row
+    read, only when asked. That row is read without the Author filter: the options and the permissions do not depend on it, and a read narrowed by it can be too wide to answer
+    (the page itself was assembled already). ``first`` is that read, for the caller to return when it failed."""
     user_id = query["user_id"]
-    if extras:
-        first = await service.get_nodes(
-            **{**query, "page": 1, "limit": 1, "cursor": None, "flattened": True, "include": extras},
-            **({"within_app_ids": await _within_apps(request, org_id, user_id)} if limited else {}),
-        )
-        return first.filters, first.permissions, first
-    return FiltersInfo(applied=await service._applied_filters(
-        None, user_id, org_id, q=None, node_types=query["node_types"], record_types=query["record_types"],
+    filters = FiltersInfo(applied=await service._applied_filters(
+        None, user_id, org_id, q=query["q"], node_types=query["node_types"], record_types=query["record_types"],
         origins=query["origins"], connector_ids=query["connector_ids"], author_ids=query["author_ids"],
         indexing_status=query["indexing_status"], created_at=query["created_at"], updated_at=query["updated_at"],
         size=query["size"], sort_by=query["sort_by"], sort_order=query["sort_order"],
-    )), None, None
+    ))
+    if not extras:
+        return filters, None, None
+    first = await service.get_nodes(
+        **{**query, "page": 1, "limit": 1, "cursor": None, "flattened": True, "include": extras, "author_ids": None},
+        **({"within_app_ids": await _within_apps(request, org_id, user_id)} if limited else {}),
+    )
+    if first.success and first.filters is not None:
+        filters.available = first.filters.available
+    return filters, first.permissions, first
 
 
 async def _within_apps(request: Request, org_id: str, user_id: str) -> frozenset:
@@ -1417,7 +1450,7 @@ async def _listing_refill(
         if len(remaining) > limit:
             # A page of apps only, and more apps follow: no search read answers it, so its filters come as a named page's do.
             end = seen + len(lead_rows)
-            filters, permissions, first = await _meta_without_a_search(request, service, query, org_id, extras, limited=limited)
+            filters, permissions, first = await _page_meta(request, service, query, org_id, extras, limited=limited)
             if first is not None and not first.success:
                 return first
             last = lead_rows[-1]
@@ -1477,7 +1510,7 @@ async def _listing_refill(
                 encode_bounded_cursor(
                     "search", seen + len(items), following, params,
                     bound=bound_key(connection_limit(request.state.user)),
-                    parent=(query["parent_id"], query["parent_type"]), apps_done=apps_done,
+                    parent=(query["parent_id"], query["parent_type"]), apps_done=apps_done, capped=capped,
                 )
                 if following is not None else None
             ),
@@ -1490,5 +1523,6 @@ async def _listing_refill(
         preparing=True if preparing else None,
         notReady=not_ready or None,
         # Counted only when this one read covered the whole answer.
-        counts=_counts([*lead_rows, *read.kept]) if "counts" in include and seen == 0 and read.exhausted else None,
+        # (Not when leading apps were left out: an exhausted search does not cover them.)
+        counts=_counts([*lead_rows, *read.kept]) if "counts" in include and seen == 0 and read.exhausted and not capped else None,
     )
