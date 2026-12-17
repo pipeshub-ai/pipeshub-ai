@@ -7,9 +7,11 @@ from __future__ import annotations
 import pytest
 
 from app.agents.chat_modes.setup import (
+    WHOLE_READ_REASONS,
     _named_records,
     _read_turn_order,
     _unit_records,
+    _whole_read_decision,
     _whole_read_target,
 )
 from app.utils.chat_helpers import build_block_web_url
@@ -538,3 +540,35 @@ def test_the_word_quarter_alone_still_names_the_title_that_has_it() -> None:
 def test_an_ordinal_without_quarter_is_not_a_quarter(request_text: str) -> None:
     titles = {"a": "Third Quarter Revenues", "b": "SOC 3 Report"}
     assert "a" not in _named_records(request_text, titles)
+
+
+_TQ_TITLES = {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}
+
+
+_REASON_CASES = [
+    ("Summarize the list", [], {}, "no_passages"),
+    ("Compare the action plan and the audit report.", ["a"] * 10, {}, "compares"),
+    # Two titles named equally, neither the first passage's.
+    ("Summarize Alpha Beta", _order("1C5A4B"), {"a": "Alpha Plan", "b": "Beta Plan", "c": "Gamma Notes"},
+     "named_tie_off_ranking"),
+    ("Summarize the programme.", _order("7A1B"), TITLES, "named_lead_too_small"),
+    ("Summarize Q3 Results and the board pack.", _order("9A1B"), _TQ_TITLES, "contained_title_joined"),
+    ("Summarize the Harbourline services overview and the Tidewatch notes.", _order("7A2B1C"), TITLES, "named_joined"),
+    ("Summarize the Harbourline services overview.", _order("7A1B"), TITLES, "named"),
+    ("Summarize the Tidewatch programme notes.", _order("7A1B"), TITLES, "named_off_ranking"),
+    ("Summarize the document", _order("6A4B"), {}, "unnamed_split"),
+    ("Summarize the document", _order("6A3B1C"), {}, "unnamed_share"),
+]
+
+
+@pytest.mark.parametrize(("request_text", "records", "titles", "reason"), _REASON_CASES)
+def test_every_decision_says_why(request_text: str, records: list[str], titles: dict[str, str], reason: str) -> None:
+    target, why = _whole_read_decision(request_text, records, titles)
+    assert why == reason and why in WHOLE_READ_REASONS
+    assert target == _whole_read_target(request_text, records, titles)
+    assert (target is not None) == (why in {"named", "named_off_ranking", "unnamed_share"})
+
+
+def test_every_reason_is_reachable() -> None:
+    # The cases above cover the whole set: a reason added without a case fails here.
+    assert {case[3] for case in _REASON_CASES} == WHOLE_READ_REASONS

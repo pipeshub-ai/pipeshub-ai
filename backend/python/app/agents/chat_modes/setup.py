@@ -800,6 +800,12 @@ def _word(raw: str) -> str:
 
 
 _QUARTER_WORD_RE: Final = re.compile(r"q[1-4]")
+# Why a whole-document request got the record it got, or none (`_whole_read_decision`, the `private.whole_read_target`
+# log line).
+WHOLE_READ_REASONS: Final = frozenset({
+    "no_passages", "compares", "named_tie_off_ranking", "named_lead_too_small", "contained_title_joined",
+    "named_joined", "named", "named_off_ranking", "unnamed_split", "unnamed_share",
+})
 # Every way of writing a quarter is one word, "q1" to "q4": "Q3", "third quarter" and "3rd quarter" name the same
 # quarter, and no other quarter. An ordinal is a quarter only before "quarter" ("the 3rd report" is not one). A title
 # keeps its own words as well, so a request that says only "quarter" still names the one title that has the word.
@@ -924,7 +930,14 @@ def _naming_strength(words: set[str]) -> int:
 
 
 def _whole_read_target(request: str, records: list[str], titles: Mapping[str, str] | None = None) -> str | None:
-    """The one record a whole-document request is about, judged on the passages the retrieval returned
+    """The record `_whole_read_decision` reads whole, or None."""
+    return _whole_read_decision(request, records, titles)[0]
+
+
+def _whole_read_decision(
+    request: str, records: list[str], titles: Mapping[str, str] | None = None,
+) -> tuple[str | None, str]:
+    """The record read whole, and why (one of `WHOLE_READ_REASONS`). The one record a whole-document request is about, judged on the passages the retrieval returned
     (``records``: their record ids, most relevant first), before the evidence budget or the read cut them, when the
     request compares nothing.
 
@@ -938,15 +951,17 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
 
     Unnamed: the first passage's record, when it holds at least 60 % of the passages and no other record more than
     half as many. None: no single clear target, and the model keeps the fetch tool."""
-    if not records or _MULTI_TARGET_RE.search(request):
-        return None
+    if not records:
+        return None, "no_passages"
+    if _MULTI_TARGET_RE.search(request):
+        return None, "compares"
     top = records[0]
     named = _name_matches(request, titles or {})
     if named:
         strongest = max(_naming_strength(words) for words in named.values())
         leaders = [record for record, words in named.items() if _naming_strength(words) == strongest]
         if len(leaders) > 1 and top not in leaders:
-            return None  # named equally, and the ranking does not lead with either
+            return None, "named_tie_off_ranking"  # named equally, and the ranking does not lead with either
         target = top if top in leaders else leaders[0]
         lead = strongest - _naming_strength(named.get(top, set()))
         quarter = any(_QUARTER_WORD_RE.fullmatch(word) for word in named[target])
@@ -954,7 +969,7 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
             # Off the record the ranking leads with only by two words or a quarter: one word ("report"), or one more
             # than the first record's, is not enough ("the travel policy (यात्रा नीति)" names an English and a Hindi
             # title, "the Q3 earnings call transcript" a transcript and a quarter's press release).
-            return None
+            return None, "named_lead_too_small"
         # A title whose words all sit in the target's is never named, so a join to it is judged on how the request
         # splits their words around a joiner (`_contained_title_joined`).
         visible = {record: _visible_words(title) for record, title in (titles or {}).items()}
@@ -962,16 +977,16 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
             _contained_title_joined(request, visible[target], words)
             for other, words in visible.items() if other != target and words <= visible[target]
         ):
-            return None
+            return None, "contained_title_joined"
         if any(_joined(request, named[target], words) for other, words in named.items() if other != target):
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.
-            return None
-        return target
+            return None, "named_joined"
+        return target, "named" if target == top else "named_off_ranking"
     counts = sorted((records.count(r) for r in set(records) if r != top), reverse=True)
     held = records.count(top)
     if held < _TARGET_SHARE * len(records) or (counts and 2 * counts[0] > held):
-        return None
-    return top
+        return None, "unnamed_split"
+    return top, "unnamed_share"
 
 
 def _unit_records(units: list[dict[str, Any]]) -> list[str]:
@@ -1301,7 +1316,14 @@ def _apply_private_prefetch(
         titles = _unit_titles(units, records)
         if fixed_tools and context.needs_whole_document:
             # Judged on the whole retrieval, before the evidence gives way to the read.
-            target = _whole_read_target(goal.request_text(), _unit_records(units), titles)
+            unit_records = _unit_records(units)
+            target, reason = _whole_read_decision(goal.request_text(), unit_records, titles)
+            # Ids and counts only: titles and the request are content.
+            log_event(
+                log, "private.whole_read_target", reason=reason, target_record_id=target,
+                passages=len(unit_records), records=len(set(unit_records)),
+                target_passages=unit_records.count(target) if target else 0,
+            )
         ordered, lead = units, 1
         if target:
             ordinary_count = len(passages_from_units(

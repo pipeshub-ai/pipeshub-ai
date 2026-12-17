@@ -1360,6 +1360,20 @@ class TestThePartialAnswerNote:
             r"A full-document answer for a long file needs a GPU AI mode\._", last,
         ), last
 
+    async def test_the_read_decision_is_logged_with_ids_and_counts_only(self, caplog: pytest.LogCaptureFixture) -> None:
+        from tests.support.log_capture import logged_line
+
+        model = _Model()
+        with caplog.at_level(logging.INFO):
+            await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
+                        prefetch=_sized_prefetch("AAAAAAAB", 70, items=6))
+        line = logged_line(caplog.records, logging.INFO, "private.whole_read_target")
+        assert (line.reason, line.target_record_id, line.passages, line.records, line.target_passages) == (
+            "named", "rec-plan-0009", 8, 2, 7,
+        )
+        rendered = line.getMessage() + " " + " ".join(str(v) for v in vars(line).values())
+        assert "Management Action Plan" not in rendered and self.SUMMARY not in rendered
+
     async def test_an_answer_from_the_whole_record_has_no_note(self) -> None:
         from app.agents.agent_loop.private_turn import PARTIAL_ANSWER_NOTE
 
