@@ -15,7 +15,10 @@ item and what is under it keep their stored readers. Missing is allowed only whe
 only an access-only share opens (discovery, ``KNOWN``), and an item whose change could not be read yet (its mark is
 kept and read next run; a removal on it was already applied when its event was read), and an item the graph never
 stored: content no PipesHub user could see, which the walk leaves unwritten, and which a move (applied from the graph
-with no listing) or a user joining a group can make readable; it waits for the next walk. Each world's last
+with no listing) or a user joining a group can make readable; it waits for the next walk. When a user joins a group,
+that also covers a stored item with a folder above it in Box that the graph never stored (the item was stored without
+its folders, through a share of its own or a move): the group's share on a folder higher up has no stored chain down to
+it until the next walk. Moves get no such allowance (below). Each world's last
 check, after a complete platform full sync, allows only the access-only limit. While a walk is owed (a gap walk cut
 short, resumed by the next run), the events after its anchor wait for it to settle, so an item a not yet read
 event names may also be missing, until a run reads that event.
@@ -209,7 +212,8 @@ def check(api: FakeBoxApi, db: Any, people: list[str], seed: int, step: str, kep
         assert not over, f"seed {seed} {step}: {user_id} over-reads {sorted(over)}"
         never_stored = set() if strict else set(api.items) - set(db.records)
         unexplained = {i for i in d["missing"] if not only_by_access_only(api, user_id, i)
-                       and not ({i} | set(_above(api, i))) & kept and i not in never_stored and i not in unread}
+                       and not ({i} | set(_above(api, i))) & kept and i not in never_stored and i not in unread
+                       and not (joined and set(_above(api, i)) & never_stored)}
         assert not unexplained, f"seed {seed} {step}: {user_id} misses {sorted(unexplained)}"
 
 
