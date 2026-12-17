@@ -1999,6 +1999,8 @@
         "backend/python/tests/unit/harness/test_mem04_forget_memory.py",
         "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
+        "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
         "backend/python/tests/unit/harness_core/memories/**",
         "backend/python/tests/unit/harness/test_memories.py",
