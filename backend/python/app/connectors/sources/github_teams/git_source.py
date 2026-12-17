@@ -300,7 +300,7 @@ class ListingRepo:
         return float(seen) if isinstance(seen, (int, float)) and not isinstance(seen, bool) else None
 
     async def refresh(
-        self, key: RepoKey, head_sha: str, *, stop: StopSignal
+        self, key: RepoKey, head_sha: str, *, stop: StopSignal, keep: Sequence[str] = ()
     ) -> ListingResult:
         if not _SHA_RE.fullmatch(head_sha):
             raise ListingError(git_cli.GitFailure("other", "head"))
@@ -324,7 +324,7 @@ class ListingRepo:
             if result.failure is not None:
                 raise ListingError(result.failure)
             await self._run_git(work, "update-ref", SYNCED_REF, head_sha)
-            await self._compact(work, head_sha, self._synced(current) if current is not None else None)
+            await self._compact(work, head_sha, self._synced(current) if current is not None else None, keep)
             await self._run_git(work, "rev-parse", "--verify", f"{head_sha}^{{tree}}")
             # a copy that is not complete (every tree the head names present) is a failed fetch, never published.
             await self._fsck(work)
@@ -347,7 +347,7 @@ class ListingRepo:
         # removes a version only when no live process holds an owner file in it.
         return ListingResult(version, head_sha, True, result.bytes_received)
 
-    async def _compact(self, work: Path, head_sha: str, previous: str | None) -> None:
+    async def _compact(self, work: Path, head_sha: str, previous: str | None, also: Sequence[str] = ()) -> None:
         """Every sync adds one pack to the copy it was seeded from and housekeeping is off, so without this the copy holds a
         pack per sync and every tree of every earlier head, and each sync's copy, fsck and tree walk grow with the history instead
         of the head. Once the packs outnumber what the objects held warrant (two plus half the bit length of their count, read from
@@ -364,8 +364,14 @@ class ListingRepo:
         if len(sizes) <= 2 + objects.bit_length() // 2:
             return
         env = git_cli.git_env(self.home, reads=True)
-        # The head, and the head the last sync listed: the next sync's delta is a ``diff-tree`` between that one and the new head.
+        # The head, and the head the last sync listed (the next sync's delta is a ``diff-tree`` between that one and the new head),
+        # and the commits the caller still needs (an open walk's), when this copy has them.
         keep = [head_sha] if previous in (None, head_sha) else [head_sha, previous]
+        for sha in dict.fromkeys(also):
+            if sha not in keep and _SHA_RE.fullmatch(sha) and (await run_git(
+                    [*read_config(work), "--git-dir", str(work), "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"],
+                    env=env, fsize_bytes=None, git_bin=self.git_bin)).returncode == 0:
+                keep.append(sha)
         for tips in (keep, keep[:1]):
             reach = await run_git(
                 [*read_config(work), "--git-dir", str(work), "rev-list", "--objects", "--no-object-names", "--filter=blob:none",

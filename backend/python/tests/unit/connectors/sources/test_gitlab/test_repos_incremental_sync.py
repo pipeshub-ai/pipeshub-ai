@@ -22,8 +22,8 @@ Async test execution:
 from __future__ import annotations
 
 import base64
-from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock, call
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -263,6 +263,10 @@ class TestClassifyCompareDiffs:
 # ===========================================================================
 
 
+def _old_id(path: str) -> str:
+    return f"/{_PROJECT_PATH}/-/blob/HEAD/{path}"
+
+
 class TestReconcileShaMoves:
     """Tests for SHA-based delete+add promotion to rename."""
 
@@ -273,7 +277,7 @@ class TestReconcileShaMoves:
         # Existing record for old_path has SHA "sha-xyz"
         old_record = MagicMock()
         old_record.external_revision_id = "sha-xyz"
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=old_record)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={_old_id("old.py"): old_record})
         # New path "new.py" has same SHA in the tree
         c.runtime.paged_list = AsyncMock(
             return_value=paged_res([tree_entry("new.py", sha="sha-xyz")])
@@ -292,7 +296,7 @@ class TestReconcileShaMoves:
 
         old_record = MagicMock()
         old_record.external_revision_id = "sha-aaa"
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=old_record)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={_old_id("old.py"): old_record})
         c.runtime.paged_list = AsyncMock(
             return_value=paged_res([tree_entry("new.py", sha="sha-bbb")])
         )
@@ -330,7 +334,7 @@ class TestReconcileShaMoves:
         c, _ = _make_incremental_connector()
         repos = ReposSync(c)
 
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={})
         c.runtime.paged_list = AsyncMock(
             return_value=paged_res([tree_entry("new.py", sha="sha-xyz")])
         )
@@ -347,7 +351,7 @@ class TestReconcileShaMoves:
 
         old_record = MagicMock()
         old_record.external_revision_id = ""  # empty — no stored SHA
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=old_record)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={_old_id("old.py"): old_record})
         c.runtime.paged_list = AsyncMock(
             return_value=paged_res([tree_entry("new.py", sha="sha-xyz")])
         )
@@ -365,8 +369,8 @@ class TestReconcileShaMoves:
             f"/my-group/my-project/-/blob/HEAD/old_{i}.py": MagicMock(external_revision_id=f"sha-{i}")
             for i in range(3)
         }
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(
-            side_effect=lambda conn_id, eid: records.get(eid)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(
+            side_effect=lambda conn_id, ids: {i: records[i] for i in ids if i in records}
         )
 
         tree_entries = [tree_entry(f"new_{i}.py", sha=f"sha-{i}") for i in range(3)]
@@ -648,108 +652,117 @@ class TestApplyCodeRenames:
 # ===========================================================================
 
 
+def _tree(path: str) -> str:
+    return f"/{_PROJECT_PATH}/-/tree/HEAD/{path}"
+
+
+def _wire_cleanup(c: MagicMock, folders: dict[str, str], children: list[dict]) -> MagicMock:
+    """Stored folders ({path: record id}) and the live records hanging under them; returns the transaction's store."""
+    from contextlib import asynccontextmanager
+
+    c.data_entities_processor.get_records_by_external_ids = AsyncMock(
+        side_effect=lambda conn_id, ids: {i: MagicMock(id=folders[p]) for p in folders for i in ids if i == _tree(p)}
+    )
+    rows = [{"connectorId": c.connector_id, "isDeleted": False, **row} for row in children]
+    tx = MagicMock(get_nodes_by_field_in=AsyncMock(
+        side_effect=lambda coll, field, values, **_: [r for r in rows if r["externalParentId"] in values]
+    ))
+
+    @asynccontextmanager
+    async def transaction(*_: object, **__: object) -> AsyncIterator[MagicMock]:
+        yield tx
+
+    c.data_store_provider = MagicMock(transaction=transaction)
+    return tx
+
+
+def _deleted(c: MagicMock) -> list[str]:
+    return [i for call_ in c.data_entities_processor.on_records_deleted_cascade.await_args_list for i in call_.args[0]]
+
+
 class TestCleanupEmptiedFolders:
-    """Tests for cascading empty folder deletion."""
+    """Folders that lost their last file are removed, deepest first, in batches."""
 
     async def test_empty_removed_paths_is_noop(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, [])
-        c.data_entities_processor.get_records_by_parent.assert_not_called()
-        c.data_entities_processor.on_record_deleted.assert_not_called()
+        c.data_entities_processor.get_records_by_external_ids.assert_not_called()
+        c.data_entities_processor.on_records_deleted_cascade.assert_not_called()
 
     async def test_root_file_deletion_no_parent_dirs(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["root.py"])
-        # root.py has no parent directories, so no folder candidates
-        c.data_entities_processor.on_record_deleted.assert_not_called()
+        c.data_entities_processor.on_records_deleted_cascade.assert_not_called()
 
     async def test_emptied_folder_deleted(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
-        folder_record = MagicMock()
-        folder_record.id = "folder-id-1"
-        folder_record.external_record_id = f"/{_PROJECT_PATH}/-/tree/HEAD/src"
-
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=folder_record)
-        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
-
+        _wire_cleanup(c, {"src": "src-id"}, [])
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/file.py"])
-        c.data_entities_processor.on_record_deleted.assert_called()
+        assert _deleted(c) == ["src-id"]
 
     async def test_folder_with_remaining_children_kept(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
-        folder_record = MagicMock()
-        folder_record.id = "folder-id-1"
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=folder_record)
-        # Still has children
-        c.data_entities_processor.get_records_by_parent = AsyncMock(
-            return_value=[MagicMock()]
-        )
-
+        _wire_cleanup(c, {"src": "src-id"}, [{"externalParentId": _tree("src"), "externalRecordId": "x"}])
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/file.py"])
-        c.data_entities_processor.on_record_deleted.assert_not_called()
+        assert _deleted(c) == []
+
+    async def test_a_child_in_the_trash_does_not_hold_the_folder(self) -> None:
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        _wire_cleanup(c, {"src": "src-id"}, [{"externalParentId": _tree("src"), "externalRecordId": "x", "isDeleted": True}])
+        await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/file.py"])
+        assert _deleted(c) == ["src-id"]
 
     async def test_folder_never_stored_skipped(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
-
+        _wire_cleanup(c, {}, [])
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/file.py"])
-        c.data_entities_processor.on_record_deleted.assert_not_called()
+        c.data_entities_processor.on_records_deleted_cascade.assert_not_called()
 
     async def test_nested_cascade_deepest_first(self) -> None:
-        """Delete src/a/b/file.py → should try to clean b, then a, then src."""
-        c, repos = _make_incremental_connector()
+        """Delete src/a/b/file.py: b, then a, then src go, in that order, in one delete."""
+        c = make_mock_connector()
         repos = ReposSync(c)
-
-        deleted_ids: list[str] = []
-        folder_records = {
-            f"/{_PROJECT_PATH}/-/tree/HEAD/src/a/b": MagicMock(id="b-id"),
-            f"/{_PROJECT_PATH}/-/tree/HEAD/src/a": MagicMock(id="a-id"),
-            f"/{_PROJECT_PATH}/-/tree/HEAD/src": MagicMock(id="src-id"),
-        }
-        for rec in folder_records.values():
-            rec.external_record_id = None
-
-        async def _get_record(conn_id: str, eid: str) -> Any:
-            return folder_records.get(eid)
-
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(side_effect=_get_record)
-        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
-
-        async def _folder_deleted(folder_id: str) -> None:
-            deleted_ids.append(folder_id)
-
-        c.data_entities_processor.on_record_deleted = AsyncMock(side_effect=_folder_deleted)
-
-        await repos._cleanup_emptied_folders(
-            _PROJECT_ID, _PROJECT_PATH, ["src/a/b/file.py"]
+        _wire_cleanup(
+            c, {"src/a/b": "b-id", "src/a": "a-id", "src": "src-id"},
+            [{"externalParentId": _tree("src"), "externalRecordId": _tree("src/a")},
+             {"externalParentId": _tree("src/a"), "externalRecordId": _tree("src/a/b")}],
         )
-        if len(deleted_ids) >= 2:
-            assert deleted_ids.index("b-id") < deleted_ids.index("src-id")
+        await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/a/b/file.py"])
+        assert _deleted(c) == ["b-id", "a-id", "src-id"]
+        assert c.data_entities_processor.on_records_deleted_cascade.await_count == 1
 
     async def test_partial_dir_move_keeps_folder(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
-        folder_record = MagicMock()
-        folder_record.id = "folder-id-1"
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=folder_record)
-        # Still has one child remaining
-        c.data_entities_processor.get_records_by_parent = AsyncMock(
-            return_value=[MagicMock()]
-        )
-
+        _wire_cleanup(c, {"src": "src-id"}, [{"externalParentId": _tree("src"), "externalRecordId": "other.py"}])
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/moved.py"])
-        c.data_entities_processor.on_record_deleted.assert_not_called()
+        assert _deleted(c) == []
+
+    async def test_a_big_clean_up_reads_and_deletes_in_chunks(self) -> None:
+        """1,200 emptied folders: the store is read and written once per chunk of 500, not once per folder."""
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        paths = [f"d{i}/f.py" for i in range(1_200)]
+        tx = _wire_cleanup(c, {f"d{i}": f"id-{i}" for i in range(1_200)}, [])
+        await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, paths)
+        assert len(_deleted(c)) == 1_200
+        assert c.data_entities_processor.get_records_by_external_ids.await_count == 3
+        assert tx.get_nodes_by_field_in.await_count == 3
+        assert c.data_entities_processor.on_records_deleted_cascade.await_count == 3
+
+    async def test_a_failed_delete_raises(self) -> None:
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        _wire_cleanup(c, {"src": "src-id"}, [])
+        c.data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value={"success": False, "reason": "boom"})
+        with pytest.raises(RuntimeError):
+            await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/file.py"])
 
 
 # ===========================================================================

@@ -273,6 +273,12 @@ class FakeRecordsDb:
         self.edges = {e for e in self.edges if record_id not in e}
         self.deleted.append(record_id)
 
+    async def on_records_deleted_cascade(self, record_ids: list[str], connector_id: str, **_: object) -> dict[str, Any]:
+        """The batch delete: each record as ``on_record_deleted`` removes it (children are kept, as with cascade_children=False)."""
+        for record_id in record_ids:
+            await self.on_record_deleted(record_id)
+        return {"success": True, "deleted_records": [{"record_id": r} for r in record_ids], "failed_records": []}
+
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str, **_: object) -> bool:
         """The group, the groups below it, and every record in any of them."""
         doomed = {external_group_id}
@@ -458,7 +464,7 @@ class FakeDataStore:
         else:
             nodes = [{"id": r.id, "connectorId": r.connector_id, "externalRecordId": r.external_record_id,
                       "externalGroupId": r.external_record_group_id, "webUrl": r.weburl,
-                      "recordName": r.record_name,
+                      "recordName": r.record_name, "externalParentId": r.parent_external_record_id,
                       "isDeleted": bool(getattr(r, "is_deleted", False)),
                       "recordType": str(getattr(r.record_type, "value", r.record_type)),
                       "sourceCreatedAtTimestamp": r.source_created_at,
@@ -472,6 +478,15 @@ class FakeDataStore:
 
     async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> RecordGroup | None:
         return await self.db.get_record_group_by_external_id(connector_id, external_id)
+
+    async def get_nodes_by_field_in(
+        self, collection: str, field: str, values: list[Any], return_fields: list[str] | None = None,
+        *, raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
+        found = [n for n in await self.get_nodes_by_filters(collection, {}, None) if n.get(field) in set(values)]
+        if return_fields:
+            found = [{f: n.get("id" if f == "_key" else f) for f in return_fields} for n in found]
+        return found
 
     async def get_record_by_key(self, key: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
         r = self.db.record_by_id(key)

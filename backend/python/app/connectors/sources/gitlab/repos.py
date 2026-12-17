@@ -16,14 +16,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import bisect
 import contextlib
 import json
 import math
 import mimetypes
 import os
 import re
+import time
 import uuid
 from collections.abc import AsyncGenerator
+from dataclasses import replace
 from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
@@ -119,6 +122,7 @@ from .git_dates import FALLBACK_PAGE_CAP, GitLabDates
 from .git_sync import (
     EMPTY_BLOB,
     GITATTRIBUTES,
+    PAGE_SIZE,
     STAMP_VERSION,
     GitApi,
     GitDefer,
@@ -140,6 +144,18 @@ from .git_sync import (
 from .models import GitlabLiterals, RecordUpdate
 from .pins import PinError, PinResolver, Target
 from .runtime import is_rate_limited
+from .walk_state import (
+    SOURCE_API,
+    SOURCE_GIT,
+    WalkLimits,
+    WalkPlan,
+    WalkState,
+    clear_walk,
+    may_continue,
+    policy_fingerprint,
+    read_walk,
+    save_walk,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -147,6 +163,9 @@ if TYPE_CHECKING:
     from app.connectors.core.base.content_cache.types import RepoKey
     from app.connectors.sources.gitlab.connector import GitLabConnector
 
+
+# Records read or deleted per store call when a change set is applied (a 10,000-file push is 20 calls, not 10,000).
+_DELTA_CHUNK = 500
 
 # Rules alone, before a project's .gitattributes and filters are loaded.
 _BUILT_IN_POLICY = PathPolicy()
@@ -194,10 +213,34 @@ class BlobFact(NamedTuple):
     over: bool = False
 
 
+def _entry_key(item: Any) -> str:  # noqa: ANN401
+    """An entry's place in git's tree order: its path, and a ``/`` after a folder (so ``a.b`` < ``a`` < ``a/x``)."""
+    return f"{item.path}/" if item.kind == "tree" else str(item.path)
+
+
+def _git_resume_offset(listing: GitListing, resume: WalkState, *, moved: bool) -> int | None:
+    """Where a continued git walk goes on: the index of the first entry after the cursor in the listing of today's head. ``moved``:
+    the head is not the walk's commit and the part before the cursor was brought to it, so the cursor may be a path that is gone.
+    Otherwise the cursor must be an entry of the listing and the page count must fit it (a saved position that lies would skip
+    files); ``None`` starts the walk again."""
+    keys = [_entry_key(i) for i in listing.items]
+    if moved:
+        return bisect.bisect_right(keys, resume.cursor)
+    try:
+        start = keys.index(resume.cursor) + 1
+    except ValueError:
+        return None
+    if resume.page != -(-start // PAGE_SIZE) or start >= len(keys):
+        return None
+    return start
+
+
 class WalkOutcome(Enum):
     COMPLETE = "complete"
     FAILED = "failed"
     FAILED_NOTED = "failed_noted"  # the walk noted why itself
+    CUT = "cut"  # stopped at a page boundary by the run's time or call share; the position is saved and the walk noted it
+    RESTART = "restart"  # the saved position could not be used (nothing was written); the caller walks from the first page
 
 
 class ReposSync:
@@ -523,22 +566,31 @@ class ReposSync:
                 c.note_sync_problem(f"code of project {project_path}: the sync could not be marked as started; existing records kept")
                 await self._keep_stored_code(project_id, project_path)
                 return
-            outcome = await self._full_walk(project_id, project_path, walk_ref, session)
+            outcome, walk_sha = await self._walk_with_resume(project_id, project_path, branch, current_sha, session)
             if outcome is WalkOutcome.COMPLETE:
-                await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch, stamp=True)
+                await self._update_code_repo_checkpoint(project_id, walk_sha, project_path, branch, stamp=True)
                 # The walk removed every folder the rules do not keep, so what is stored is current.
                 if rules_known:
                     await self._note_folder_policy(project_id)
                 await self._note_owed_calls(project_id, git=session is not None, authoritative=True)
-            else:
-                self.logger.warning(
-                    "Full sync for project %s completed with errors; "
-                    "checkpoint not advanced so the next run will retry",
-                    project_id,
+                if walk_sha == current_sha:
+                    return
+                # The walk that was left open ran at an older commit: the records are now that commit's, and the changes since
+                # then are applied the way any change is.
+                self.logger.info(
+                    "Project %s: the walk finished at %s; syncing the changes up to %s", project_id, walk_sha[:8], current_sha[:8],
                 )
+                last_sha = walk_sha
+            else:
+                if outcome is not WalkOutcome.CUT:
+                    self.logger.warning(
+                        "Full sync for project %s completed with errors; "
+                        "checkpoint not advanced so the next run will retry",
+                        project_id,
+                    )
                 if outcome is WalkOutcome.FAILED:
                     c.note_sync_problem(f"code of project {project_path}: the repository walk did not finish")
-            return
+                return
 
         # May this run's checkpoint write carry the id-scheme stamp? Only when earned: it was valid,
         # nothing encoded is stored, or a walk completed. A failed id walk must not be stamped by
@@ -790,12 +842,138 @@ class ReposSync:
             link_ref=self._link_ref(), unresolved=resolution.unresolved, proved_empty=session.proved_empty(),
         )
 
+    async def _nothing_stored(self, project_id: int) -> bool:
+        """Whether no code record is stored for the project (a count; any doubt answers False)."""
+        c = self.c
+        try:
+            graph = c.data_entities_processor.data_store_provider.graph_provider
+            count = await graph.count_nodes_by_filters(
+                CollectionNames.RECORDS.value,
+                {"connectorId": c.connector_id, "externalGroupId": f"{project_id}-code-repository"},
+            )
+        except Exception as e:
+            self.logger.warning("Could not count the stored code of project %s: %s", project_id, e)
+            return False
+        return isinstance(count, int) and not isinstance(count, bool) and count == 0
+
+    async def _walk_with_resume(
+        self, project_id: int, project_path: str, branch: str, current_sha: str, session: GitSession | None,
+    ) -> tuple[WalkOutcome, str]:
+        """The full sync of a project with no checkpoint, continuing the walk an earlier run left open when it may.
+
+        Returns the outcome and the commit the walk ran at: an API walk continues at its own commit even when the branch head has
+        moved on, and the caller then brings the records from that commit to the head with an incremental sync."""
+        c = self.c
+        limits = WalkLimits.from_env()
+        source = SOURCE_GIT if session is not None else SOURCE_API
+        fingerprint = policy_fingerprint(self._policy, EXCLUDE_MEANING_VERSION)
+        try:
+            state = await read_walk(c.record_sync_point, project_id)
+        except Exception as e:
+            self.logger.warning("Could not read the walk position of project %s; walking from the first page: %s", project_id, e)
+            state = None
+        resume = state if may_continue(
+            state, source=source, path=project_path, branch=branch, policy=fingerprint, head_sha=current_sha,
+        ) else None
+        if state is not None and resume is None:
+            self.logger.info("Project %s: the saved walk position does not fit this run; walking from the first page", project_id)
+
+        async def plan_for(sha: str, resume_from: WalkState | None) -> WalkPlan | None:
+            virgin = resume_from.virgin if resume_from is not None else (source == SOURCE_API and await self._nothing_stored(project_id))
+            if source == SOURCE_API and not virgin:
+                return None  # a walk that cannot be continued is neither capped nor saved: it runs as it always did
+            return WalkPlan(
+                sha=sha, source=source, path=project_path, branch=branch, policy=fingerprint, virgin=virgin, resume=resume_from,
+                limits=limits, deadline=time.monotonic() + limits.budget_s if limits.budget_s > 0 else None,
+            )
+
+        caught_up = False
+        if resume is not None and session is not None and (resume.sha != current_sha or resume.moving_to):
+            resume = await self._bring_walked_part_to_head(session, project_id, project_path, resume, current_sha)
+            caught_up = resume is not None
+        walk_sha = resume.sha if resume is not None else current_sha
+        plan = await plan_for(walk_sha, resume)
+        if plan is not None:
+            plan.caught_up = caught_up
+        outcome = await self._full_walk(project_id, project_path, walk_sha, session, plan)
+        if outcome is WalkOutcome.RESTART:
+            walk_sha = current_sha
+            plan = await plan_for(walk_sha, None)
+            caught_up = False
+            outcome = await self._full_walk(project_id, project_path, walk_sha, session, plan)
+        if outcome is WalkOutcome.COMPLETE and (state is not None or (plan is not None and plan.saved)):
+            try:
+                await clear_walk(c.record_sync_point, project_id)
+            except Exception as e:
+                self.logger.warning("Could not clear the walk position of project %s: %s", project_id, e)
+        return outcome, walk_sha
+
+    async def _bring_walked_part_to_head(
+        self, session: GitSession, project_id: int, project_path: str, resume: WalkState, head_sha: str,
+    ) -> WalkState | None:
+        """A git walk left open at an older commit: bring the paths the walk already passed to ``head_sha``, then return the position at
+        ``head_sha``, from which the rest is listed and written. A move the last run began and did not finish (``moving_to``) is finished
+        first, to the commit it aimed at; only then does the newer head get its own step. ``None``: start the walk again (a commit is gone,
+        the position does not fit the change, or the difference could not be applied)."""
+        state: WalkState | None = resume
+        if state.moving_to:
+            state = await self._move_walked_part(session, project_id, project_path, state, state.moving_to, head_sha)
+        if state is not None and state.sha != head_sha:
+            state = await self._move_walked_part(session, project_id, project_path, state, head_sha, head_sha)
+        if state is None:
+            with contextlib.suppress(Exception):
+                await clear_walk(self.c.record_sync_point, project_id)
+        return state
+
+    async def _move_walked_part(
+        self, session: GitSession, project_id: int, project_path: str, resume: WalkState, target: str, head_sha: str,
+    ) -> WalkState | None:
+        """One step of ``_bring_walked_part_to_head``: apply the difference from ``resume.sha`` to ``target`` to the paths up to the cursor
+        (as any change is applied: deletes removed, adds stored, edits updated and re-indexed). The intent (``moving_to``) is saved first,
+        with the commit and cursor it starts from, so a run that dies half-way finishes this same move, not a later one that cannot see
+        what the unfinished one changed (a file deleted and restored, or edited and reverted, in between). Applying it twice is harmless."""
+        c = self.c
+        cursor = resume.cursor
+
+        def walked(path: str) -> bool:
+            return path <= cursor  # the cursor is an entry key in git's tree order (see _entry_key)
+
+        why = ""
+        try:
+            if not (await asyncio.to_thread(session.has_commit, resume.sha) and await asyncio.to_thread(session.has_commit, target)):
+                why = "a commit of the open walk is gone"
+        except Exception as e:
+            self.logger.warning("Project %s: could not look for the open walk's commit: %s", project_id, e)
+            why = "the commit could not be looked up"
+        if not why:
+            try:
+                await save_walk(c.record_sync_point, project_id, replace(resume, moving_to=target))
+                if not await self._sync_repo_incremental_git(
+                    session, project_id, project_path, resume.sha, target, within=walked,
+                ):
+                    why = "the difference could not be applied"
+            except Exception as e:
+                self.logger.warning("Project %s: bringing the walked part to %s raised: %s", project_id, target[:8], e)
+                why = "the difference could not be applied"
+        if why:
+            self.logger.warning("Project %s: the open walk cannot go on (%s); walking from the first page", project_id, why)
+            return None
+        moved = replace(resume, sha=target, moving_to="")
+        try:
+            await save_walk(c.record_sync_point, project_id, moved)
+        except Exception as e:
+            # The intent stays saved: the next run applies the same difference again, then goes on.
+            self.logger.warning("Could not save the walk position of project %s: %s", project_id, e)
+        return moved
+
     async def _full_walk(
-        self, project_id: int, project_path: str, walk_ref: str, session: GitSession | None,
+        self, project_id: int, project_path: str, walk_ref: str, session: GitSession | None, plan: WalkPlan | None = None,
     ) -> WalkOutcome:
         """The full sync: from the git listing when there is one, else the GraphQL walk."""
         if session is None:
-            return await self._sync_repo_full(project_id, project_path, walk_ref)
+            if plan is None:
+                return await self._sync_repo_full(project_id, project_path, walk_ref)
+            return await self._sync_repo_full(project_id, project_path, walk_ref, plan=plan)
         listing = await self._git_listing(session, project_path)
         tally = FilterTally(self._policy)
         if tally.active:
@@ -812,18 +990,20 @@ class ReposSync:
         except ContentDeferred as deferred:
             await self._defer_code(project_id, project_path, deferred.cause, known_delta=True)
             return WalkOutcome.FAILED_NOTED
-        return await self._sync_repo_full(project_id, project_path, walk_ref, listing=listing)
+        return await self._sync_repo_full(project_id, project_path, walk_ref, listing=listing, plan=plan)
 
     async def _sync_repo_incremental_git(
         self, session: GitSession, project_id: int, project_path: str, from_sha: str, to_sha: str,
+        within: Callable[[str], bool] | None = None,
     ) -> bool:
         """Incremental sync from ``git diff-tree`` between the synced commit and the head: no 1,000-file cap, no API call but one Compare
         when an edited rename is to be told from a delete and an add. ``False`` leaves the work to a full listing (the old commit is not in
-        the cache, or a name is not valid UTF-8 and needs GitLab's spelling)."""
+        the cache, or a name is not valid UTF-8 and needs GitLab's spelling). ``within`` limits the difference to the paths it accepts (the
+        part of a full walk that is already done)."""
         if not await asyncio.to_thread(session.has_commit, from_sha):
             self.logger.info("Project %s: the synced commit is not in the listing; listing the whole tree", project_id)
             return False
-        stream = session.diff(from_sha)
+        stream = session.diff(from_sha, to_sha)
         async with contextlib.aclosing(stream):
             entries = [entry async for entry in stream]
         raw_deletes, raw_adds, raw_modifies = map_raw_diff(entries)
@@ -831,6 +1011,10 @@ class ReposSync:
             deletes_in = {p.decode(): sha for p, sha in raw_deletes.items()}
             adds_in = {p.decode(): sha for p, sha in raw_adds.items()}
             modifies_in = {p.decode(): sha for p, sha in raw_modifies.items()}
+            if within is not None:
+                deletes_in = {p: sha for p, sha in deletes_in.items() if within(p)}
+                adds_in = {p: sha for p, sha in adds_in.items() if within(p)}
+                modifies_in = {p: sha for p, sha in modifies_in.items() if within(p)}
         except UnicodeDecodeError:
             self.logger.info("Project %s: a changed name is not valid UTF-8; listing the whole tree", project_id)
             return False
@@ -878,7 +1062,9 @@ class ReposSync:
         if upserts:
             all_ok = await self._upsert_code_files_by_paths(project_id, project_path, list(upserts), ref=to_sha, known=upserts) and all_ok
         removed = [*deletes, *(old for old, _ in renames)]
-        if removed:
+        if removed and within is None:
+            # Not for the walked part of an open walk: a folder emptied up to the cursor may still hold files after it, which are not stored
+            # yet. The walk's own prune at its end removes the folders the head no longer has.
             await self._cleanup_emptied_folders(project_id, project_path, removed)
         if not all_ok:
             self.logger.warning("Incremental git sync for project %s completed with partial failures; checkpoint not advanced", project_id)
@@ -1424,6 +1610,7 @@ class ReposSync:
 
     async def _sync_repo_full(
         self, project_id: int, project_path: str, walk_ref: str = "HEAD", *, listing: GitListing | None = None,
+        plan: WalkPlan | None = None,
     ) -> WalkOutcome:
         """Full sync of the synced branch's folders and blobs at ``walk_ref``: one paginated GraphQL walk, or, with ``listing``, the
         pages of a git listing (no API call).
@@ -1442,7 +1629,11 @@ class ReposSync:
         the problem unless the outcome is ``FAILED_NOTED``.
         """
         c = self.c
-        after_cursor = ""
+        resume = plan.resume if plan is not None else None
+        resumed = resume is not None
+        after_cursor = resume.cursor if resume is not None and listing is None else ""
+        pages_done = resume.page if resume is not None else 0
+        pages_this_run = 0
         seen: set[str] = set()
         folders_walked = 0
         blobs_walked = 0
@@ -1454,7 +1645,8 @@ class ReposSync:
         # The listing path judged its tree before it got here (``_full_walk``); the API walk meets the tree page by page.
         walk_tally = FilterTally(self._policy) if listing is None else None
 
-        async def handle(page_trees: list[dict[str, Any]], page_blobs: list[dict[str, Any]]) -> None:
+        def observe(page_trees: list[dict[str, Any]], page_blobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            """What a page adds to the walk's view of the tree (no write); returns the folders to keep."""
             nonlocal all_ok, folders_walked, blobs_walked
             if any(n.get("pathMissing") for n in page_trees + page_blobs):
                 # An entry that cannot be keyed is not known to be gone: nothing is removed this walk.
@@ -1466,11 +1658,16 @@ class ReposSync:
             folders_walked += len(page_trees)
             if walk_tally is not None and walk_tally.active:
                 walk_tally.add(str(n.get("path") or "") for n in page_blobs)
-            if self._rules_known:
-                page_trees = [n for n in page_trees if self._policy.keeps_folder(str(n.get("path") or ""))]
-            seen.update(str(n["webPath"]) for n in page_trees if n.get("webPath"))
+            kept = [n for n in page_trees if self._policy.keeps_folder(str(n.get("path") or ""))] if self._rules_known else list(page_trees)
+            seen.update(str(n["webPath"]) for n in kept if n.get("webPath"))
             seen.update(str(n["webPath"]) for n in page_blobs if n.get("webPath")
                         and not _should_skip_dotfile_repo_path(str(n.get("path") or ""), self._policy))
+            blobs_walked += len(page_blobs)
+            return kept
+
+        async def handle(page_trees: list[dict[str, Any]], page_blobs: list[dict[str, Any]]) -> None:
+            nonlocal all_ok
+            page_trees = observe(page_trees, page_blobs)
             if page_trees:
                 all_ok = await self._persist_folder_records(
                     page_trees, project_id, deferred, claimed,
@@ -1480,11 +1677,70 @@ class ReposSync:
                     page_blobs, project_id, project_path, commit_sha=_commit_ref(walk_ref),
                     deferred=deferred, claimed=claimed,
                 ) and all_ok
-                blobs_walked += len(page_blobs)
+
+        async def save_position(page: int, cursor: str) -> bool:
+            """Keep where the walk stands. Only at a clean boundary: nothing failed and no entry waits for the end of the walk."""
+            if plan is None or not all_ok or deferred or claimed:
+                return False
+            try:
+                await save_walk(c.record_sync_point, project_id, plan.state_at(page, cursor))
+            except Exception as e:
+                self.logger.warning("Could not save the walk position of project %s: %s", project_id, e)
+                return False
+            plan.saved = True
+            return True
+
+        def share_spent() -> str | None:
+            if plan is None:
+                return None
+            if plan.deadline is not None and time.monotonic() >= plan.deadline:
+                return "time"
+            if listing is None and plan.limits.api_pages and pages_this_run >= plan.limits.api_pages:
+                return "calls"
+            return None
+
+        async def cut(why: str, page: int, cursor: str) -> WalkOutcome | None:
+            """Stop here for this run when the share is spent and the position could be kept."""
+            if not await save_position(page, cursor):
+                return None
+            share = "time" if why == "time" else "GitLab calls"
+            self.logger.info("Code walk of project %s stopped after %s page(s): this run's %s share is spent", project_id, page, share)
+            c.note_planned_pause(
+                f"code of project {project_path}: this run's {share} share was spent, so the sync stopped after {page} page(s); "
+                "the next sync continues there"
+            )
+            return WalkOutcome.CUT
 
         if listing is not None:
-            for page_trees, page_blobs in listing.pages():
-                await handle(page_trees, page_blobs)
+            items = listing.items
+            start = 0
+            if resumed:
+                offset = _git_resume_offset(listing, resume, moved=bool(plan and plan.caught_up))
+                if offset is None:
+                    self.logger.warning("Project %s: the saved walk position is not in the listing; walking from the first page", project_id)
+                    await clear_walk(c.record_sync_point, project_id)
+                    return WalkOutcome.RESTART
+                start = offset
+
+            def split(chunk: list[Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                return ([listing.node(i) for i in chunk if i.kind == "tree"], [listing.node(i) for i in chunk if i.kind == "blob"])
+
+            # What an earlier run wrote is read again without writing, so the prune stays exact.
+            for lo in range(0, start, PAGE_SIZE):
+                observe(*split(items[lo:min(lo + PAGE_SIZE, start)]))
+            consumed = start
+            while consumed < len(items):
+                chunk = items[consumed:consumed + PAGE_SIZE]
+                await handle(*split(chunk))
+                consumed += len(chunk)
+                pages_done = -(-consumed // PAGE_SIZE)
+                pages_this_run += 1
+                if plan is not None and consumed < len(items):
+                    cursor = _entry_key(items[consumed - 1])
+                    if (why := share_spent()) is not None and (outcome := await cut(why, pages_done, cursor)) is not None:
+                        return outcome
+                    if pages_this_run % plan.limits.save_every == 0:
+                        await save_position(pages_done, cursor)
         else:
             pending: asyncio.Task[tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]] | None = (
                 asyncio.create_task(self._fetch_entries_page(project_path, project_id, after_cursor, walk_ref))
@@ -1493,6 +1749,13 @@ class ReposSync:
                 while pending is not None:
                     kind, page_trees, page_blobs, page_info = await pending
                     pending = None
+                    if resumed and pages_this_run == 0 and (kind == "empty" or (kind == "data" and not page_trees and not page_blobs)):
+                        # The saved commit or cursor is not one GitLab answers for any more (a force push and a prune): nothing was
+                        # written from it, so the walk starts again from the first page. A failed read (an outage, a GraphQL error)
+                        # says nothing about the commit: the position stays and the run fails like any other.
+                        self.logger.warning("Project %s: the saved walk position is gone; walking from the first page", project_id)
+                        await clear_walk(c.record_sync_point, project_id)
+                        return WalkOutcome.RESTART
                     if kind in ("abort", "limited"):
                         return WalkOutcome.FAILED
                     if kind == "empty":
@@ -1511,6 +1774,13 @@ class ReposSync:
                             self._fetch_entries_page(project_path, project_id, after_cursor, walk_ref)
                         )
                     await handle(page_trees, page_blobs)
+                    pages_done += 1
+                    pages_this_run += 1
+                    if plan is not None and continue_paging:
+                        if (why := share_spent()) is not None and (outcome := await cut(why, pages_done, after_cursor)) is not None:
+                            return outcome
+                        if pages_done % plan.limits.save_every == 0:
+                            await save_position(pages_done, after_cursor)
             finally:
                 if pending is not None and not pending.done():
                     pending.cancel()
@@ -1547,7 +1817,8 @@ class ReposSync:
             "" if all_ok else " (INCOMPLETE - checkpoint withheld)",
         )
         # Checked before anything is removed: the unresolved-name pruning below removes records too.
-        if all_ok and walk_tally is not None and (why := walk_tally.refusal(project_path, walk_ref)) is not None:
+        # A continued walk counted only this run's pages, so the tally cannot judge it (it continues only a walk with nothing stored).
+        if all_ok and not resumed and walk_tally is not None and (why := walk_tally.refusal(project_path, walk_ref)) is not None:
             self.logger.error("%s", why)
             await self._keep_stored_code(project_id, project_path)
             c.note_sync_problem(f"code of project {project_path}: {why}")
@@ -1564,7 +1835,13 @@ class ReposSync:
                 await self._keep_stored_code(project_id, project_path, only=keep)
             # Reported as a notice (see _git_listing), not a sync problem: a sync problem would also stop the unlink of what GitLab deleted.
             return WalkOutcome.FAILED_NOTED
-        if all_ok:
+        if all_ok and resumed:
+            # What an earlier run wrote is not written again: it must still count as seen by a full sync in progress.
+            await self._keep_stored_code(project_id, project_path)
+        # A continued API walk did not see the pages an earlier run wrote, so it cannot tell what is gone from what it did not
+        # meet; it only continues a walk that began with nothing stored, which has nothing stale to remove. A git listing is read
+        # whole (the skipped pages without a write), so its prune is exact.
+        if all_ok and (listing is not None or not resumed):
             all_ok = await self._remove_unwalked(project_id, seen)
         return WalkOutcome.COMPLETE if all_ok else WalkOutcome.FAILED
 
@@ -1616,8 +1893,9 @@ class ReposSync:
             )
         live = [n for n in nodes if not n.get("isDeleted")]
         await before_removing(len(live))
-        for node in live:
-            await c.data_entities_processor.on_record_deleted(node.get("id") or node.get("_key"))
+        # A walk left open would continue over records that are gone.
+        await clear_walk(c.record_sync_point, project_id)
+        await self._delete_records([n.get("id") or n.get("_key") for n in live])
         await self._drop_tip(project_id)
         return len(live)
 
@@ -1635,8 +1913,9 @@ class ReposSync:
                     raise_on_error=True,
                 )
             gone = [n for n in nodes if not n.get("isDeleted") and n.get("externalRecordId") not in seen]
-            for node in gone:
-                await c.data_entities_processor.on_record_deleted(node.get("id") or node.get("_key"))
+            # Deepest first, so a folder goes after what hangs under it.
+            gone.sort(key=lambda n: str(n.get("externalRecordId") or "").count("/"), reverse=True)
+            await self._delete_records([n.get("id") or n.get("_key") for n in gone])
         except Exception as e:
             self.logger.error("Could not remove files the walk of project %s did not find: %s", project_id, e)
             return False
@@ -1698,14 +1977,16 @@ class ReposSync:
         if not moved_from or deferred is None or claimed is None:
             return await self._process_records(updates)
         c = self.c
-        claimed.update(moved_from.values())
         updates = sorted(updates, key=lambda u: u.external_record_id.count("/"))
         try:
             snap = await c.data_entities_processor.get_records_by_external_ids(c.connector_id, sorted(
                 set(moved_from.values()) | {u.external_record_id for u in updates}
                 | {p for u in updates if (p := u.record.parent_external_record_id)}))
             same = await self._same_entries([(snap.get(moved_from.get(u.external_record_id, "")), u) for u in updates])
+            claimed.update(o for o in moved_from.values() if (h := snap.get(o)) is not None and is_live_record(h))
         except Exception as e:
+            # Not known which old ids are stored: every one stays claimed, so no other entry takes a record this walk could not move.
+            claimed.update(moved_from.values())
             self.logger.error("Could not read the stored code records to move: %s", e, exc_info=True)
             return False
         move = _moves_left({u.external_record_id: moved_from.get(u.external_record_id) for u in updates}, same)
@@ -2089,9 +2370,9 @@ class ReposSync:
         extra_renames: list[tuple[str, str]] = []
         promoted_deletes: set[str] = set()
         promoted_adds: set[str] = set()
+        stored = await self._stored_by_external_ids([_code_blob_web_path(project_path, p) for p in deletes])
         for old_path in deletes:
-            old_external_id = _code_blob_web_path(project_path, old_path)
-            existing = await self.c.data_entities_processor.get_record_by_external_id(self.c.connector_id, old_external_id)
+            existing = stored.get(_code_blob_web_path(project_path, old_path))
             if existing is None:
                 continue
             stored_sha = getattr(existing, "external_revision_id", None) or ""
@@ -2282,22 +2563,42 @@ class ReposSync:
                 nodes.append({"path": repo_path, "name": name, "sha": str(blob_sha), "type": "blob",
                                "webPath": web_path, "webUrl": _ref_web_url(c._gitlab_base_url, web_path, "HEAD")})
 
-        if nodes:
+        for start in range(0, len(nodes), _DELTA_CHUNK):
             all_ok = await self.build_code_file_records(
-                nodes, project_id, project_path, commit_sha=_commit_ref(ref),
+                nodes[start:start + _DELTA_CHUNK], project_id, project_path, commit_sha=_commit_ref(ref),
             ) and all_ok
         return all_ok
+
+    async def _stored_by_external_ids(self, external_ids: list[str]) -> dict[str, Record]:
+        """The stored records for ``external_ids``, read in chunks of ``_DELTA_CHUNK`` (one store read per chunk, not one per path)."""
+        c = self.c
+        found: dict[str, Record] = {}
+        for start in range(0, len(external_ids), _DELTA_CHUNK):
+            found.update(await c.data_entities_processor.get_records_by_external_ids(
+                c.connector_id, external_ids[start:start + _DELTA_CHUNK],
+            ))
+        return found
+
+    async def _delete_records(self, record_ids: list[str]) -> None:
+        """Delete records in chunks of ``_DELTA_CHUNK``, each chunk in one transaction. A record under a deleted one is kept and
+        re-pointed (as a single delete does); one already in the trash goes too, as the source no longer has it. Raises when a chunk
+        could not be deleted."""
+        c = self.c
+        for start in range(0, len(record_ids), _DELTA_CHUNK):
+            chunk = record_ids[start:start + _DELTA_CHUNK]
+            result = await c.data_entities_processor.on_records_deleted_cascade(
+                chunk, c.connector_id, cascade_children=False, include_trashed_roots=True,
+            )
+            if not (result or {}).get("success", False):
+                raise RuntimeError(f"Deleting {len(chunk)} code record(s) failed: {(result or {}).get('reason')}")
 
     async def _delete_code_files_by_paths(
         self, project_id: int, project_path: str, paths: list[str]
     ) -> None:
-        """Delete code file records by repo-relative paths."""
-        c = self.c
-        for repo_path in paths:
-            external_id = _code_blob_web_path(project_path, repo_path)
-            record = await c.data_entities_processor.get_record_by_external_id(c.connector_id, external_id)
-            if record:
-                await c.data_entities_processor.on_record_deleted(record.id)
+        """Delete code file records by repo-relative paths: one read and one delete per chunk of paths."""
+        external_ids = [_code_blob_web_path(project_path, p) for p in dict.fromkeys(paths)]
+        stored = await self._stored_by_external_ids(external_ids)
+        await self._delete_records([stored[e].id for e in external_ids if e in stored])
 
     # ------------------------------------------------------------------
     # Folder management
@@ -2330,12 +2631,11 @@ class ReposSync:
         code_files_enabled = self._code_files_indexing_enabled()
         record_updates: list[RecordUpdate] = []
 
-        for prefix in sorted(prefixes, key=lambda p: p.count("/")):
+        ordered = sorted(prefixes, key=lambda p: p.count("/"))
+        stored = await self._stored_by_external_ids([_code_tree_web_path(project_path, p) for p in ordered])
+        for prefix in ordered:
             web_path = _code_tree_web_path(project_path, prefix)
-            existing = await c.data_entities_processor.get_record_by_external_id(
-                c.connector_id, web_path
-            )
-            if existing:
+            if web_path in stored:
                 continue
             parent_prefix = prefix.rpartition("/")[0] if "/" in prefix else None
             tree_record = self._build_folder_record(
@@ -2371,21 +2671,39 @@ class ReposSync:
         if not candidate_dirs:
             return
         sorted_dirs = sorted(candidate_dirs, key=lambda p: p.count("/"), reverse=True)
-        deleted_count = 0
+        ids = {d: _code_tree_web_path(project_path, d) for d in sorted_dirs}
+        folders = await self._stored_by_external_ids(list(ids.values()))
+        if not folders:
+            return
+        # Which stored folders still hold a live record: one read per chunk of folders, for all of them.
+        held: dict[str, set[str]] = {}
+        async with c.data_store_provider.transaction() as tx_store:
+            parents = list(folders)
+            for start in range(0, len(parents), _DELTA_CHUNK):
+                rows = await tx_store.get_nodes_by_field_in(
+                    CollectionNames.RECORDS.value, "externalParentId", parents[start:start + _DELTA_CHUNK],
+                    return_fields=["_key", "externalRecordId", "externalParentId", "connectorId", "isDeleted"],
+                    raise_on_error=True,
+                )
+                for row in rows:
+                    if row.get("connectorId") == c.connector_id and is_live_record(row):
+                        held.setdefault(str(row.get("externalParentId")), set()).add(str(row.get("externalRecordId")))
+        # Deepest first: a folder whose only live children are folders emptied in this pass is empty too.
+        gone: set[str] = set()
+        doomed: list[str] = []
         for dir_prefix in sorted_dirs:
-            tree_external_id = _code_tree_web_path(project_path, dir_prefix)
-            folder = await c.data_entities_processor.get_record_by_external_id(c.connector_id, tree_external_id)
+            external_id = ids[dir_prefix]
+            folder = folders.get(external_id)
             if folder is None:
                 continue
-            children = await c.data_entities_processor.get_records_by_parent(c.connector_id, tree_external_id)
-            if children:
-                self.logger.debug("Folder %r still has %d child(ren) in project %s; keeping", dir_prefix, len(children), project_id)
+            if held.get(external_id, set()) - gone:
+                self.logger.debug("Folder %r still has child(ren) in project %s; keeping", dir_prefix, project_id)
                 continue
-            self.logger.info("Deleting emptied folder record %r (id=%s) for project %s", dir_prefix, folder.id, project_id)
-            await c.data_entities_processor.on_record_deleted(folder.id)
-            deleted_count += 1
-        if deleted_count:
-            self.logger.info("Folder cleanup removed %d emptied folder record(s) for project %s", deleted_count, project_id)
+            gone.add(external_id)
+            doomed.append(folder.id)
+        if doomed:
+            await self._delete_records(doomed)
+            self.logger.info("Folder cleanup removed %d emptied folder record(s) for project %s", len(doomed), project_id)
 
     # ------------------------------------------------------------------
     # Code file record building

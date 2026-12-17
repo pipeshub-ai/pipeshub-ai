@@ -25,7 +25,7 @@ import os
 import shutil
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path  # noqa: TC003
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
@@ -65,6 +65,7 @@ from app.utils import error_class
 from harness_core.repos import git_cli
 
 from .code_scheme import read_code_scheme, write_code_scheme
+from .walk_state import read_walk
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Sequence
@@ -516,8 +517,10 @@ class GitSession:
                 self._entries = [entry async for entry in stream]
         return self._entries
 
-    def diff(self, from_sha: str) -> Any:  # noqa: ANN401
-        return off_loop(self.repo.diff_tree(self.listing, from_sha), kill=self.repo.kill_streams)
+    def diff(self, from_sha: str, to_sha: str | None = None) -> Any:  # noqa: ANN401
+        """The raw difference from ``from_sha`` to the head, or to ``to_sha`` (a commit the fetched listing also holds)."""
+        listing = self.listing if to_sha in (None, self.head_sha) else replace(self.listing, head_sha=to_sha)
+        return off_loop(self.repo.diff_tree(listing, from_sha), kill=self.repo.kill_streams)
 
     def has_commit(self, sha: str) -> bool:
         return self.repo.has_commit_tree(self.listing.version_dir, sha)
@@ -909,7 +912,7 @@ class GitLabGit:
         attempt = 0
         while True:
             try:
-                session = await self._refresh(key, project_path, head_sha)
+                session = await self._refresh(key, project_path, head_sha, await self._walk_commits(project_id))
             except ListingError as err:
                 failure = err.failure
             except OSError as e:
@@ -962,11 +965,20 @@ class GitLabGit:
         with contextlib.suppress(Exception):
             await self._lasting(project_id, await self._scheme(project_id), cause)
 
-    async def _refresh(self, key: RepoKey, project_path: str, head_sha: str) -> GitSession:
+    async def _walk_commits(self, project_id: int) -> list[str]:
+        """The commits the project's open walk is positioned at (and moving to): the listing keeps them through its compaction."""
+        try:
+            walk = await read_walk(self.c.record_sync_point, project_id)
+        except Exception as e:
+            logger.warning("Could not read the open walk of project %s: %s", project_id, e)
+            return []
+        return [sha for sha in (walk.sha, walk.moving_to) if sha] if walk is not None else []
+
+    async def _refresh(self, key: RepoKey, project_path: str, head_sha: str, keep: Sequence[str] = ()) -> GitSession:
         beat = _Beat()
         repo = self._listing_repo(project_path, beat)
         with beat:
-            listing = await repo.refresh(key, head_sha, stop=_Stop(self.tombstones, key))
+            listing = await repo.refresh(key, head_sha, stop=_Stop(self.tombstones, key), keep=keep)
         self.stats["fetches"] += 1 if listing.refetched else 0
         self.stats["bytes"] += listing.bytes_received
         return GitSession(self, key, repo, listing, head_sha)

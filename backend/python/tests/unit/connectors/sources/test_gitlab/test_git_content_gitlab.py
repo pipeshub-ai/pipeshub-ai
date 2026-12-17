@@ -1151,7 +1151,7 @@ class TestTheLeaseIsHeldWhileGitIsUsed(TestCacheAccess):
         git = repos.git
         seen: list[bool] = []
 
-        async def refresh(k, path, head):
+        async def refresh(k, path, head, keep=()):
             seen.append(_other_account_checks(tmp_path))  # while the listing is being made
             return SimpleNamespace(key=k)
 
@@ -1168,7 +1168,7 @@ class TestTheLeaseIsHeldWhileGitIsUsed(TestCacheAccess):
         repos, key = self._leased_repos(tmp_path)
         git = repos.git
 
-        async def refresh(k, path, head):
+        async def refresh(k, path, head, keep=()):
             return SimpleNamespace(key=k)
 
         async def project(project_id, project_path, default_branch):
@@ -1195,7 +1195,7 @@ class TestTheLeaseIsHeldWhileGitIsUsed(TestCacheAccess):
         git = repos.git
         failing = False
 
-        async def refresh(k, path, head):
+        async def refresh(k, path, head, keep=()):
             if failing:
                 raise RuntimeError("the second listing failed")
             return SimpleNamespace(key=k)
@@ -1367,7 +1367,7 @@ class TestTheLeaseIsHeldWhileGitIsUsed(TestCacheAccess):
         repos, key = self._leased_repos(tmp_path)
         git = repos.git
 
-        async def refresh(k, path, head):
+        async def refresh(k, path, head, keep=()):
             return SimpleNamespace(key=k)
 
         git._refresh = refresh  # type: ignore[method-assign]

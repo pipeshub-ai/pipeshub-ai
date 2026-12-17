@@ -1,0 +1,134 @@
+"""The saved position of a cut-short full sync: what is stored, and when a run may continue from it."""
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.connectors.sources.gitlab import walk_state as ws
+from app.modules.parsers.code_parser.gitattributes import parse_linguist_exclusions
+from app.modules.parsers.code_parser.path_policy import PathPolicy
+
+pytestmark = pytest.mark.anyio
+
+
+def state(**kw: object) -> ws.WalkState:
+    base = {"sha": "aaa", "source": ws.SOURCE_API, "page": 5, "cursor": "cur", "virgin": True, "policy": "p", "path": "g/p", "branch": "main"}
+    return ws.WalkState(**{**base, **kw})
+
+
+def may(s: ws.WalkState | None, **kw: object) -> bool:
+    args = {"source": ws.SOURCE_API, "path": "g/p", "branch": "main", "policy": "p", "head_sha": "aaa"}
+    return ws.may_continue(s, **{**args, **kw})
+
+
+async def test_a_saved_position_reads_back_and_clears() -> None:
+    stored: dict = {}
+
+    async def update(key: str, data: dict) -> None:
+        stored.update(data)
+
+    sp = MagicMock(update_sync_point=update, read_sync_point=AsyncMock(side_effect=lambda key: dict(stored)))
+    await ws.save_walk(sp, 7, state())
+    assert all(isinstance(v, (int, str, bool)) for v in stored.values()), "flat scalars only (Neo4j refuses maps and lists)"
+    assert stored["keepOnFullSync"] is True, "a platform full sync keeps it"
+    assert await ws.read_walk(sp, 7) == state()
+    await ws.clear_walk(sp, 7)
+    assert await ws.read_walk(sp, 7) is None
+
+
+@pytest.mark.parametrize("bad", [{"walkPage": -1}, {"walkPage": True}, {"walkPage": "5"}, {"walkSource": "svn"}, {"walkVirgin": "yes"},
+                                 {"walkCursor": None}, {"walkV": 2}, {"walkSha": ""}])
+async def test_a_position_this_build_does_not_understand_is_none(bad: dict) -> None:
+    good = {"walkV": 1, "walkSha": "aaa", "walkSource": "api", "walkPage": 5, "walkCursor": "c", "walkVirgin": True}
+    sp = MagicMock(read_sync_point=AsyncMock(return_value={**good, **bad}))
+    assert await ws.read_walk(sp, 1) is None
+
+
+async def test_an_unreadable_keep_point_raises() -> None:
+    with pytest.raises(RuntimeError):
+        await ws.read_walk(MagicMock(read_sync_point=AsyncMock(side_effect=RuntimeError("down"))), 1)
+
+
+def test_an_api_walk_continues_at_its_own_commit_when_the_head_moved() -> None:
+    assert may(state(), head_sha="bbb")
+
+
+@pytest.mark.parametrize("change", [{"path": "g/renamed"}, {"branch": "dev"}, {"policy": "other"}, {"source": ws.SOURCE_GIT}])
+def test_a_position_from_other_rules_or_another_source_is_not_continued(change: dict) -> None:
+    assert not may(state(), **change)
+
+
+def test_an_api_walk_that_began_with_records_stored_is_not_continued() -> None:
+    assert not may(state(virgin=False))
+
+
+def test_a_git_walk_continues_when_the_head_moved() -> None:
+    git = state(source=ws.SOURCE_GIT, virgin=False)
+    assert may(git, source=ws.SOURCE_GIT)
+    assert may(git, source=ws.SOURCE_GIT, head_sha="bbb")
+
+
+def test_nothing_saved_is_nothing_to_continue() -> None:
+    assert not may(None)
+
+
+def test_the_fingerprint_follows_every_rule_that_decides_what_is_kept() -> None:
+    plain = ws.policy_fingerprint(PathPolicy(), 1)
+    assert plain == ws.policy_fingerprint(PathPolicy(), 1)
+    assert plain != ws.policy_fingerprint(PathPolicy(), 2), "the Exclude meaning"
+    assert plain != ws.policy_fingerprint(PathPolicy(exclude_globs=["docs/**"]), 1), "an Exclude entry"
+    linguist = parse_linguist_exclusions("gen/** linguist-generated\n")
+    assert plain != ws.policy_fingerprint(PathPolicy(linguist=linguist), 1), ".gitattributes"
+
+
+def test_the_limits_come_from_the_environment_per_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert ws.WalkLimits.from_env().api_pages == ws.DEFAULT_API_PAGES_PER_RUN
+    monkeypatch.setenv(ws.PAGES_PER_RUN_ENV, "3")
+    monkeypatch.setenv(ws.BUDGET_ENV, "0")
+    monkeypatch.setenv(ws.SAVE_EVERY_ENV, "junk")
+    limits = ws.WalkLimits.from_env()
+    assert (limits.api_pages, limits.budget_s, limits.save_every) == (3, 0.0, ws.DEFAULT_SAVE_EVERY_PAGES)
+
+
+# ---------------------------------------------------------------------------------------------------- git cursor in tree order
+
+
+class _Item:
+    def __init__(self, path: str, kind: str) -> None:
+        self.path, self.kind = path, kind
+
+
+class _Listing:
+    head_sha = "bbb"
+
+    def __init__(self, *entries: tuple[str, str]) -> None:
+        self.items = [_Item(*e) for e in entries]
+
+
+def _walk_at(cursor: str, *, sha: str = "aaa", page: int = 1) -> ws.WalkState:
+    return ws.WalkState(sha, ws.SOURCE_GIT, page, cursor, False, "p", "g/p", "main")
+
+
+def test_a_folder_sorts_as_its_name_with_a_slash_like_git_does() -> None:
+    from app.connectors.sources.gitlab.repos import _entry_key
+    tree_order = [("a.b", "blob"), ("a", "tree"), ("a/x", "blob"), ("a0", "blob")]
+    keys = [_entry_key(_Item(*e)) for e in tree_order]
+    assert keys == sorted(keys) == ["a.b", "a/", "a/x", "a0"]
+
+
+def test_a_moved_walk_goes_on_after_the_cursor_even_when_that_path_is_gone() -> None:
+    from app.connectors.sources.gitlab.repos import _git_resume_offset
+    listing = _Listing(("a", "tree"), ("a/x", "blob"), ("c", "blob"), ("d", "blob"))
+    assert _git_resume_offset(listing, _walk_at("b"), moved=True) == 2
+    assert _git_resume_offset(listing, _walk_at("a/"), moved=True) == 1, "a cursor at a folder: its files are still to do"
+    assert _git_resume_offset(listing, _walk_at("zzz"), moved=True) == 4
+
+
+def test_an_unmoved_walk_needs_its_cursor_in_the_listing_and_a_page_count_that_fits() -> None:
+    from app.connectors.sources.gitlab.repos import PAGE_SIZE, _git_resume_offset
+    entries = [(f"f{i:05d}", "blob") for i in range(PAGE_SIZE + 10)]
+    listing = _Listing(*entries)
+    assert _git_resume_offset(listing, _walk_at(f"f{PAGE_SIZE - 1:05d}", page=1), moved=False) == PAGE_SIZE
+    assert _git_resume_offset(listing, _walk_at(f"f{PAGE_SIZE - 1:05d}", page=2), moved=False) is None, "a lying page count"
+    assert _git_resume_offset(listing, _walk_at("nope", page=1), moved=False) is None, "a path that is not there"

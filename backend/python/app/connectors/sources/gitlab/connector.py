@@ -327,6 +327,7 @@ class GitLabConnector(BaseConnector):
         self._auditor_fallback_warned: bool = False
         self._code_file_timestamp_backfill_task = None
         self.sync_problems: list[str] = []
+        self.planned_pauses: set[str] = set()
         self.run_state = SyncRunState()
 
         # Dedicated executor: isolates blocking python-gitlab threads from the
@@ -507,6 +508,7 @@ class GitLabConnector(BaseConnector):
         try:
             await self.repos.cancel_timestamp_backfill()
             self.sync_problems = []
+            self.planned_pauses = set()
             self.deletion_checks.clear()
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitLab sync")
@@ -529,6 +531,13 @@ class GitLabConnector(BaseConnector):
             await self.projects.sync_all_projects()
             self.repos.schedule_timestamp_backfill()
             self.raise_if_sync_incomplete()
+        except GitLabSyncIncompleteError as e:
+            if self.sync_problems and all(problem in self.planned_pauses for problem in self.sync_problems):
+                # Only a walk that stopped on purpose and continues next run: the run is incomplete, but nothing went wrong.
+                self.logger.warning("GitLab sync paused: %s", e)
+            else:
+                self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
+            raise
         except Exception as e:
             self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
             raise
@@ -607,6 +616,12 @@ class GitLabConnector(BaseConnector):
 
     def note_sync_problem(self, problem: str) -> None:
         """Record a part of the source this sync could not read; the sync carries on."""
+        self.sync_problems.append(problem)
+
+    def note_planned_pause(self, problem: str) -> None:
+        """A part of the source this run left for the next one on purpose (a walk that spent its share). It keeps the sync
+        incomplete, like any problem, but is not logged as an error."""
+        self.planned_pauses.add(problem)
         self.sync_problems.append(problem)
 
     def note_failed_read(self, what: str, response: object) -> None:
