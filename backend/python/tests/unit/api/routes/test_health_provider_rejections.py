@@ -113,6 +113,25 @@ async def test_a_forbidden_key_is_a_settings_error_too() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_gateway_refusing_the_model_for_this_key_is_not_called_a_rejected_key() -> None:
+    # LiteLLM's body; the SDK keeps its "error" object as the exception's body.
+    error = _status_error(openai.PermissionDeniedError, 403, {
+        "message": "The requested model 'GPT Luna-6' is not available for this API key, or the model name is invalid.",
+        "type": "key_model_access_denied", "param": "model", "code": "403",
+    })
+    config = {"provider": "litellmProxy", "configuration": {"model": "GPT Luna-6", "apiKey": "sk-1"}}
+
+    resp, body = await _check_llm(error, config=config)
+
+    assert resp.status_code == 400
+    assert body["message"].startswith(
+        "LiteLLM Proxy won't let this API key use the model \"GPT Luna-6\", or has no model by that name."
+    )
+    assert "was rejected" not in body["message"]
+    assert body["details"]["error_code"] == "auth_error"
+
+
+@pytest.mark.asyncio
 async def test_a_missing_model_is_a_400_that_names_the_model() -> None:
     error = _status_error(openai.NotFoundError, 404, {"error": {"code": "DeploymentNotFound", "message": "gone"}})
 

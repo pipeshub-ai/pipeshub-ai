@@ -874,6 +874,16 @@ def provider_response_status(exc: BaseException) -> int | None:
     return next((status for e in _chain(exc) if not _ours(e) and (status := _status_code(e)) is not None), None)
 
 
+def provider_denied_model(exc: BaseException) -> bool:
+    """A gateway's 403 for a model this key may not call, or has no model by that name.
+
+    LiteLLM marks it ``key_model_access_denied`` (``team_``, ``user_``, ``org_`` for the other scopes).
+    """
+    return any(
+        not _ours(e) and str(getattr(e, "type", "") or "").endswith("model_access_denied") for e in _chain(exc)
+    )
+
+
 def _llm_not_configured(exc: BaseException) -> bool:
     try:
         from app.utils.llm import LLMNotConfiguredError
