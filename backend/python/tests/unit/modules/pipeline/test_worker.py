@@ -29,6 +29,11 @@ from app.modules.pipeline.worker import (
 )
 from app.services.messaging.config import IndexingEvent, StreamMessage
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.model_identity.errors import (
+    GatewayPolicyError,
+    GatewayPolicyKind,
+    record_refusal,
+)
 from app.utils.user_errors import ENRICHMENT_FAILED
 from tests.support import stage_worker_harness as _harness
 from tests.unit.modules.pipeline.fakes import ClassifyStage, StubIO
@@ -2162,3 +2167,76 @@ async def test_the_stage_worker_still_lets_an_ordinary_store_failure_reach_the_c
     h.stage.result = VectorStoreError("Failed to store documents in vector store", details={"error": "boom"})
     with pytest.raises(VectorStoreError):
         await h.deliver(job)
+
+
+def _refusing_run(h: _Harness, result: StageResult, kind: GatewayPolicyKind) -> None:
+    """The stage's model call is refused by the gateway (as the identity hook records it), then the stage asks to retry."""
+    async def run(job: StageJob, io: StageIO) -> StageResult:
+        record_refusal(GatewayPolicyError(kind, 403), "background")
+        return result
+
+    h.stage.run = run  # type: ignore[method-assign]
+
+
+@pytest.mark.asyncio
+async def test_a_model_access_refusal_fails_at_once_instead_of_retrying() -> None:
+    from app.modules.pipeline.worker import MODEL_ACCESS_REFUSED
+
+    h, job = _Harness(), _job()
+    h.seed(job)
+    _refusing_run(h, StageResult(outcome=StageOutcome.RETRY, reason="Classification failed: 403"), GatewayPolicyKind.MODEL_ACCESS)
+    with pytest.raises(StageFailed):
+        await h.deliver(job)
+    state = h.state(job)
+    assert state.status is ProgressStatus.FAILED
+    assert state.reason is not None and state.reason.startswith(MODEL_ACCESS_REFUSED) and "Classification failed: 403" in state.reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [True, False], ids=["after-a-model-access-refusal", "plain"])
+async def test_a_run_past_its_budget_fails_only_after_a_model_access_refusal(refused: bool) -> None:
+    """The gateway records a refusal before it settles with the fleet, so the stage's deadline can cut the run after it."""
+    from app.modules.pipeline.worker import MODEL_ACCESS_REFUSED
+
+    h, job = _Harness(), _job()
+    h.seed(job)
+    h.stage.budget_s = 0.01
+
+    async def run(job: StageJob, io: StageIO) -> StageResult:
+        if refused:
+            record_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, 403), "background")
+        await asyncio.sleep(0.2)
+        return StageResult(outcome=StageOutcome.COMPLETED)
+
+    h.stage.run = run  # type: ignore[method-assign]
+    with pytest.raises(StageFailed if refused else StageRetry):
+        await h.deliver(job)
+    state = h.state(job)
+    assert state.reason is not None and "budget" in state.reason
+    assert state.reason.startswith(MODEL_ACCESS_REFUSED) is refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["BUDGET", "RATE_LIMIT"])
+async def test_a_budget_or_rate_limit_refusal_still_retries(kind: str) -> None:
+    h, job = _Harness(), _job()
+    h.seed(job)
+    _refusing_run(h, StageResult(outcome=StageOutcome.RETRY, reason="LLM failed"), GatewayPolicyKind[kind])
+    with pytest.raises(StageRetry):
+        await h.deliver(job)
+    assert h.state(job).status is ProgressStatus.QUEUED
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_in_an_earlier_run_does_not_fail_the_next_one() -> None:
+    h, job = _Harness(), _job()
+    h.seed(job)
+    _refusing_run(h, StageResult(outcome=StageOutcome.RETRY, reason="403"), GatewayPolicyKind.MODEL_ACCESS)
+    with pytest.raises(StageFailed):
+        await h.deliver(job)
+    other = _job(virtual_record_id="vr-2")
+    h.seed(other)
+    del h.stage.run  # back to the fake stage's own run
+    h.stage.result = StageResult(outcome=StageOutcome.RETRY, reason="LLM returned nothing")
+    with pytest.raises(StageRetry):
+        await h.deliver(other)

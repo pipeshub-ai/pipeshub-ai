@@ -13,6 +13,7 @@ import {
   setConnectionIdentityForwarding,
 } from '../../../../src/modules/configuration_manager/controller/ai_gateway_identity.controller';
 import { stripAiModelsStoredConfig } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets';
+import { captureLogRecords } from '../../../helpers/log-capture';
 import {
   connectionIdentityForwardingSchema,
   identityPolicySchema,
@@ -178,6 +179,19 @@ describe('ai gateway identity', () => {
   });
 
   describe('connection forwarding', () => {
+    let checks: any[];
+    let execute: sinon.SinonStub;
+
+    beforeEach(() => {
+      checks = [];
+      execute = sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (
+        this: { uri: string; body: string },
+      ) {
+        checks.push({ uri: this.uri, ...JSON.parse(this.body) });
+        return { statusCode: 200, data: { status: 'healthy' } };
+      });
+    });
+
     async function put(
       store: any,
       connectionId: string,
@@ -187,12 +201,150 @@ describe('ai gateway identity', () => {
       const parsed = connectionIdentityForwardingSchema.parse({ params: { connectionId }, body });
       const res = response();
       await setConnectionIdentityForwarding(store, events, appConfig)(
-        { params: parsed.params, body: parsed.body } as any,
+        { params: parsed.params, body: parsed.body, headers: {} } as any,
         res as any,
         () => undefined,
       );
       return res;
     }
+
+    describe('the service key for background work (LiteLLM)', () => {
+      it('is tried on every model of the connection, with the new settings, before it is saved', async () => {
+        const store = keyedStore({ [MODELS_PATH]: seed() });
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
+        expect(res.statusCode).to.equal(200);
+        expect(checks.map((check) => check.configuration.model).sort()).to.deep.equal(['a', 'b']);
+        for (const check of checks) {
+          expect(check.uri).to.match(/\/api\/v1\/health-check\/llm$/);
+          expect(check.provider).to.equal('litellmProxy');
+          expect(check.configuration.identityForwardingEnabled).to.equal(true);
+          expect(check.configuration.identityForwardingServiceAuth).to.equal('apiKey');
+          expect(check.configuration.identityForwardingServiceApiKey).to.equal('sk-new');
+        }
+        expect(store.read(MODELS_PATH).llm[0].configuration.identityForwardingServiceApiKey).to.equal('sk-new');
+      });
+
+      it('is tried when only the stored key is kept', async () => {
+        const store = keyedStore({ [MODELS_PATH]: seed() });
+        await put(store, 'conn-1', forwarding);
+        expect(checks).to.have.length(2);
+        expect(checks[0].configuration.identityForwardingServiceApiKey).to.equal('sk-svc');
+      });
+
+      it('is refused, with nothing saved, when LiteLLM will not let it use one of the models', async () => {
+        const store = keyedStore({ [MODELS_PATH]: seed() });
+        const before = await store.get(MODELS_PATH);
+        execute.callsFake(async function (this: { body: string }) {
+          const { configuration } = JSON.parse(this.body);
+          return configuration.model === 'b'
+            ? { statusCode: 403, data: { message: "This LiteLLM key isn't allowed to use b." } }
+            : { statusCode: 200, data: { status: 'healthy' } };
+        });
+        const events = eventService();
+        const records = captureLogRecords();
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-limited' }, events);
+        expect(res.statusCode).to.equal(400);
+        const warned = records.filter((r) => r.message === 'ai_model.health_check.failed');
+        expect(warned.map((r) => [r.level, r.status])).to.deep.equal([['warning', 403]]);
+        expect(warned[0]?.metadata).to.deep.equal({ model_type: 'llm', provider: 'litellmProxy' });
+        expect(JSON.stringify(records)).to.not.include('sk-limited').and.to.not.include("isn't allowed");
+        expect(res.body.message).to.include("can't be used with b");
+        expect(res.body.message).to.include("This LiteLLM key isn't allowed to use b.");
+        expect(res.body.message).to.include('Nothing was saved');
+        expect(res.body.message).to.not.include('sk-limited');
+        expect(await store.get(MODELS_PATH)).to.equal(before);
+        expect(events.published).to.have.length(0);
+      });
+
+      for (const [label, body] of [
+        ['clearing the key', { ...forwarding, serviceApiKey: '' }],
+        ['switching forwarding off', { ...forwarding, enabled: false }],
+        ['signing background work with a JWT', { ...forwarding, serviceAuth: 'jwt' }],
+      ] as const) {
+        it(`is not tried, and never blocks, when ${label}`, async () => {
+          const store = keyedStore({ [MODELS_PATH]: seed() });
+          execute.resolves({ statusCode: 403, data: { message: 'refused' } });
+          const res = await put(store, 'conn-1', body);
+          expect(res.statusCode).to.equal(200);
+          expect(execute.called).to.equal(false);
+        });
+      }
+
+      it('passes on an AI service that could not run the check, with nothing saved', async () => {
+        const store = keyedStore({ [MODELS_PATH]: seed() });
+        const before = await store.get(MODELS_PATH);
+        execute.resolves({ statusCode: 503, data: { detail: 'The AI service is starting' } });
+        const parsed = connectionIdentityForwardingSchema.parse({
+          params: { connectionId: 'conn-1' },
+          body: { ...forwarding, serviceApiKey: 'sk-new' },
+        });
+        const res = response();
+        const next = sinon.stub();
+        await setConnectionIdentityForwarding(store as any, eventService() as any, appConfig)(
+          { params: parsed.params, body: parsed.body, headers: {} } as any,
+          res as any,
+          next,
+        );
+        expect(next.calledOnce).to.equal(true);
+        expect(next.firstCall.args[0]).to.be.instanceOf(Error);
+        expect(res.body).to.equal(undefined);
+        expect(await store.get(MODELS_PATH)).to.equal(before);
+      });
+
+      it('is not tried on a connection of another provider', async () => {
+        const models = seed();
+        for (const entry of models.llm) entry.provider = 'openAICompatible';
+        const store = keyedStore({ [MODELS_PATH]: models });
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
+        expect(res.statusCode).to.equal(200);
+        expect(execute.called).to.equal(false);
+      });
+
+      it('is not tried on image, speech or decision models, which background work never calls, and they are still saved', async () => {
+        const models = seed();
+        const [first] = models.llm;
+        for (const modelType of ['imageGeneration', 'tts', 'stt', 'decision']) {
+          models[modelType] = [{ ...first, modelKey: modelType, configuration: { ...first.configuration, model: modelType } }];
+        }
+        const store = keyedStore({ [MODELS_PATH]: models });
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
+        expect(res.statusCode).to.equal(200);
+        expect(checks.map((check) => check.uri.split('/').pop())).to.deep.equal(['llm', 'llm']);
+        for (const modelType of ['imageGeneration', 'tts', 'stt', 'decision']) {
+          expect(store.read(MODELS_PATH)[modelType][0].configuration.identityForwardingServiceApiKey).to.equal('sk-new');
+        }
+      });
+
+      it('refuses a key of only spaces, which would be saved and sent as the key', () => {
+        const parse = (serviceApiKey: string) =>
+          connectionIdentityForwardingSchema.safeParse({
+            params: { connectionId: 'conn-1' },
+            body: { ...forwarding, serviceApiKey },
+          }).success;
+        expect(parse('   ')).to.equal(false);
+        expect(parse('')).to.equal(true);
+        expect(parse('sk-new')).to.equal(true);
+      });
+
+      it('answers 409, with nothing saved, when a model joins the connection during the check', async () => {
+        const store = keyedStore({ [MODELS_PATH]: seed() });
+        let added = false;
+        execute.callsFake(async () => {
+          if (!added) {
+            added = true;
+            const raw = await store.get<string>(MODELS_PATH);
+            const doc = store.read(MODELS_PATH);
+            doc.llm.push({ ...doc.llm[0], modelKey: 'd', configuration: { ...doc.llm[0].configuration, model: 'd' } });
+            await store.compareAndSet(MODELS_PATH, raw, `encrypted:${JSON.stringify(doc)}`);
+          }
+          return { statusCode: 200, data: { status: 'healthy' } };
+        });
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
+        expect(res.statusCode).to.equal(409);
+        expect(store.read(MODELS_PATH).llm.map((entry: any) => entry.configuration.identityForwardingServiceApiKey))
+          .to.deep.equal(['sk-svc', 'sk-svc', 'sk-svc', 'sk-svc']);
+      });
+    });
 
     it('writes every entry of the connection and no other', async () => {
       const store = keyedStore({ [MODELS_PATH]: seed() });
@@ -278,6 +430,8 @@ describe('ai gateway identity', () => {
         ).to.deep.equal(['b']);
         expect(JSON.stringify(store.read(MODELS_PATH))).to.equal(before);
         expect(events.published).to.deep.equal([]);
+        // The new secret is not sent to either endpoint to try the background key.
+        expect(execute.called).to.equal(false);
       });
     }
 

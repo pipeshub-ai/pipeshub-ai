@@ -15,6 +15,8 @@ import json
 import logging
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from email.utils import parsedate_to_datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -266,8 +268,34 @@ def classify_for_user(message: str, *, require_prefix: bool = False) -> tuple[st
     return hit.error_code, hit.user_message()
 
 
+_watched_refusals: ContextVar[list[GatewayPolicyError] | None] = ContextVar("watched_refusals", default=None)
+
+
+@contextmanager
+def watch_refusals() -> Iterator[list[GatewayPolicyError]]:
+    """Collect the gateway refusals met by the model calls made inside this block (one pipeline stage run)."""
+    seen: list[GatewayPolicyError] = []
+    token = _watched_refusals.set(seen)
+    try:
+        yield seen
+    finally:
+        _watched_refusals.reset(token)
+
+
+def _note_watched(error: GatewayPolicyError) -> None:
+    seen = _watched_refusals.get()
+    if seen is not None:
+        seen.append(error)
+
+
 def record_refusal(error: GatewayPolicyError, workload_class: str) -> None:
     metrics.inc(metrics.GATEWAY_POLICY_REFUSALS, error.kind.value, workload_class)
+    _note_watched(error)
+
+
+def note_remote_refusal(error: GatewayPolicyError) -> None:
+    """A refusal a service met for this stage's request. The service counted it, so only the watcher is told."""
+    _note_watched(error)
 
 
 def _chain(exc: BaseException | None, *, causes_only: bool = False) -> Iterator[BaseException]:
@@ -352,6 +380,7 @@ def report_background_refusal(error: GatewayPolicyError, *, now: float | None = 
     """
     from app.services.resource_governor.feedback import get_default_downstream_feedback
 
+    _note_watched(error)
     get_default_downstream_feedback().report_throttle("llm_gateway")
     if error.kind is GatewayPolicyKind.RATE_LIMIT:
         return
