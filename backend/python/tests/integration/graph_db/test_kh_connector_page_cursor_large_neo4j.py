@@ -136,6 +136,7 @@ async def test_cursor_pages_of_a_large_connector_stay_within_the_memory_bound(
                 rows = page["rows"]
                 assert len(rows) == PAGE, f"page {number}"
                 ids = {r["id"] for r in rows}
+                assert len(ids) == len(rows), f"page {number} holds a row twice"
                 assert not ids & seen, f"page {number} repeats a row"
                 seen |= ids
                 last = rows[-1]
