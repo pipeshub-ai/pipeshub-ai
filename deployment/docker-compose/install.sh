@@ -139,6 +139,8 @@ _unquote() {
       printf '%s' "${v%"${v##*[![:space:]]}"}" ;;
   esac
 }
+# The repository this run was given, before the saved one fills in for it (apply_requested_image_repo).
+_ASKED_IMAGE="${PIPESHUB_IMAGE:-}"
 PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
 PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_unquote "$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)")}"
 # The PostgreSQL metrics exporters start wherever PostgreSQL runs; off, saved in .env, keeps them off on later runs. A name of its
@@ -166,7 +168,8 @@ COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
 # The same files, as the hints print them for an operator to paste: each shell-quoted, so a path with a space stays one.
 COMPOSE_FILES_SHOWN="$(printf '%q ' "${BASE_COMPOSE_FILES[@]}")"
 COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
-APP_IMAGE_REPO="${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}"
+DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"
+APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
 DEFAULT_PROJECT="pipeshub-ai"
 PROJECT_NAME="$DEFAULT_PROJECT"
 INSTALL_SEPARATE=false
@@ -703,12 +706,16 @@ pg_password_ok() {
 
 # The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
 # value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+# With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
+# runs over several lines spans to the line that closes it. A value that never closes fails that mode. args: file [lines]
 env_assignments() {
-  awk '
-    q != "" { if (index($0, q)) q = ""; next }
+  awk -v lines="${2:-}" '
+    q != "" { if (index($0, q)) { q = ""; if (lines != "") print s, NR }; next }
     { sub(/^export[ \t]+/, "") }
-    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$1"
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) { q = c; s = NR; next } }
+    lines != "" { print NR, NR }
+    END { if (lines != "" && q != "") exit 1 }' "$1"
 }
 
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
@@ -733,6 +740,14 @@ env_unquoted() {
   val="$(_unquote "$(get_existing_val "$1" "")")"
   printf '%s' "${val:-${2:-}}"
 }
+
+# Given no repository, the saved one as the rest of the installer reads .env (an `export` line counts, a line inside a
+# quoted value does not), before any image is checked or --reconfigure writes .env back from it. The start-up read
+# above sees only `^PIPESHUB_IMAGE=` lines.
+if [[ -z "$_ASKED_IMAGE" ]]; then
+  PIPESHUB_IMAGE="$(env_unquoted PIPESHUB_IMAGE "")"
+  APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
+fi
 
 # A saved value the installer generates or derives when there is none: one Compose reads as empty ("" or '') takes
 # the default as a missing one does; any other keeps its quotes, so a rewritten .env means what it did. args: key default
@@ -1266,14 +1281,22 @@ derive_compose_profiles() {
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
 # without sed/awk so it works identically on macOS and Linux.
 persist_env_var() {
-  local key="$1" val="$2" tmp line found=false
+  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last
+  local -a ends=()
   [[ -f "$ENV_FILE" ]] || return 0
+  # A line inside a quoted value is that value's text (env_assignments), whatever it looks like: never replaced. A
+  # replaced assignment goes whole, with the later lines of its value. Checked before anything is written.
+  spans="$(env_assignments "$ENV_FILE" lines)" || die "${ENV_FILE} has a quoted value that never closes, so ${key} cannot be saved in it. Close the quote, then run again."
+  while read -r first last; do [[ -z "$first" ]] || ends[first]="$last"; done <<< "$spans"
   tmp="$(mktemp)"
   while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    (( n > skip )) || continue
     # Also match the commented placeholder form ("# KEY=hint") so turning a
     # documented knob on replaces its hint instead of leaving both lines.
-    if [[ "$line" == "${key}="* || "$line" == "# ${key}="* ]]; then
-      printf '%s=%s\n' "$key" "$val"; found=true
+    # An `export KEY=` line is the key's assignment too (`. .env` and Compose read it): replaced, not joined by a second.
+    if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "${key}="* || "$line" == "# ${key}="* || "$line" =~ ^export[[:space:]]+${key}= ]]; then
+      printf '%s=%s\n' "$key" "$val"; found=true; skip="${ends[n]}"
     else
       printf '%s\n' "$line"
     fi
@@ -3565,6 +3588,29 @@ apply_requested_image_source() {
   export_requested_image_source
 }
 
+# PIPESHUB_IMAGE given to a run that reuses .env: re-reading .env would hand Compose the saved repository while the
+# image checks use the new one (APP_IMAGE_REPO), so it is re-applied and saved with the image source, like a new tag.
+# After apply_requested_image_source, which starts the list afresh.
+apply_requested_image_repo() {
+  local saved
+  # Given none, the repository is the one `. .env` just read and expanded, as Compose reads it.
+  [[ -n "$_ASKED_IMAGE" ]] || APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
+  # A saved line (an `export` one too) counts as `. .env`, just run, expanded it: what Compose runs. No line, or an
+  # empty one, is the default repository (the installer writes the line only for another one), not a change from it.
+  saved="$DEFAULT_APP_IMAGE_REPO"
+  [[ -z "$(env_unquoted PIPESHUB_IMAGE "")" ]] || saved="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
+  [[ -n "$_ASKED_IMAGE" && "$_ASKED_IMAGE" != "$saved" ]] || return 0
+  # The engine steps alone restart the app and exit before the save, so the new repository would run without being saved.
+  if $ENGINES_ONLY; then
+    die "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app. Add --upgrade to this command to change it and the engines in one run."
+  fi
+  info "Image repository: ${saved} -> ${_ASKED_IMAGE}"
+  # The pin names a digest in the old repository, and Compose prefers it to PIPESHUB_IMAGE. A launch that pins the new
+  # repository's digest drops this entry (pin_release_images), so the save keeps that digest.
+  _REQUESTED_SOURCE_VARS+=("PIPESHUB_IMAGE=$_ASKED_IMAGE" PIPESHUB_APP_PINNED=)
+  export_requested_image_source
+}
+
 # Re-applied after every re-read of .env, which still holds the old values until the save below.
 export_requested_image_source() {
   local kv
@@ -3591,6 +3637,7 @@ if $FLAG_UPGRADE; then
   SKIP_WIZARD=true
   # Before the engine check, which reads the capabilities of the image this run will start.
   apply_requested_image_source
+  apply_requested_image_repo
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
@@ -3601,6 +3648,7 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
   apply_requested_image_source
+  apply_requested_image_repo
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
@@ -6284,6 +6332,10 @@ pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
   rm -f "$_COSIGN_ERR"
   env_file_set PIPESHUB_APP_PINNED "$app"
   env_file_set PIPESHUB_SANDBOX_PINNED "$sandbox"
+  # These digests are the ones to keep: a pin queued to be cleared (a changed repository) would replace them at the save.
+  local kv kept=()
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do [[ "$kv" == PIPESHUB_*_PINNED=* ]] || kept+=("$kv"); done
+  _REQUESTED_SOURCE_VARS=(${kept[@]+"${kept[@]}"})
 }
 
 # ── Offline bundle (R41SUPPLY-FU-7, ADR-SEC-06 D2) ───────────────────────────
