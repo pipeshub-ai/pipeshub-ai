@@ -1233,6 +1233,16 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
   check_exact "--upgrade naming the default over an exported mirror exits 0" "$rc" "0"
   check "the default over an exported mirror is a change" "$(cat "$work/out.txt")" "Image repository: registry.internal:5000/old/app -> ${default_repo}"
   check_exact "and the mirror's pin is cleared" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED="
+  # A run given no repository checks the one an `export` line saved, the one `. .env` and Compose use.
+  for saved in 'export PIPESHUB_IMAGE=registry.internal:5000/old/app' 'export PIPESHUB_IMAGE="registry.internal:5000/old/app"'; do
+    printf '%s\n' "${exported[@]:0:7}" "$saved" >"$work/.env"
+    : >"$work/docker.log"
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--upgrade over an exported repository exits 0 (${saved})" "$rc" "0"
+    check "the exported repository is the image checked (${saved})" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:0.6.0-slim "
+    check_exact "the default repository is not checked (${saved})" "$(grep -c "${default_repo}:" "$work/docker.log")" "0"
+  done
   # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
   (
     for fn in env_file_set persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
