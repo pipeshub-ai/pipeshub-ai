@@ -84,6 +84,12 @@ class SourceMetadataReader(ABC):
         """A mail's fields, from a message read with ``mail_expand``; here the ones the record holds."""
         return held
 
+    def context_lines(self, fields: EditionFields) -> list[str]:
+        """The lines that tell a model reading a record what its held ``fields`` say (``Record.to_llm_context``, after
+        the record's own header lines), one fact a line; none here. The values are the source's own words, so a reader that shows them limits their
+        length and keeps each on one line."""
+        return []
+
 
 class _HeldDriveMetadata:
     def fields_for(self, metadata: Mapping[str, Any], held: EditionFields) -> EditionFields:

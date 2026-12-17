@@ -555,6 +555,11 @@ class Record(StampedOnce):
             if weburl:
                 lines.append(f"Web URL: {weburl}")
 
+        if self.edition_fields:
+            from app.connectors.core.base.source_metadata import source_metadata  # imported here: that module imports this one
+
+            lines.extend(source_metadata().context_lines(self.edition_fields))
+
         if self.semantic_metadata:
             if include_full_semantic:
                 lines.extend(self.semantic_metadata.to_llm_context())
