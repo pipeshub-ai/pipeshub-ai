@@ -911,6 +911,7 @@ async def remove_personal_oauth_apps(config_service: ConfigurationService, org_i
         # cannot be read raises instead of reading as a type with no apps.
         def drop_theirs(apps: Any) -> Any:  # noqa: ANN401
             nonlocal dropped
+            dropped = 0  # per attempt: a retry after a lost write must not keep the earlier attempt's count
             if not isinstance(apps, list):
                 return NO_CHANGE
             kept = [
