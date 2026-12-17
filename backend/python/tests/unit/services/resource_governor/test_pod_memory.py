@@ -1271,3 +1271,49 @@ async def test_a_terminal_answer_gives_up_the_requests_place_and_is_logged_after
     full = logged_line(caplog.records, logging.WARNING, "parse.refused_memory")
     terminal = logged_line(caplog.records, logging.ERROR, "parse.refused_memory")
     assert full.reason == "full" and terminal.reason == "never_fits"
+
+
+class _BlockingReclaimer:
+    """A reclaim that runs until the test lets it end: an admit is held inside it, with the admission lock."""
+
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+        self.go = asyncio.Event()
+
+    async def reclaim(self) -> None:
+        self.entered.set()
+        await self.go.wait()
+
+
+@pytest.mark.asyncio
+async def test_a_text_route_price_keeps_its_bytes_on_the_ledger_while_another_admit_waits_inside_reclaim() -> None:
+    """The pod holds one ``mid`` parse. A holds it. B is refused that room and waits inside the reclaim (holding the admission
+    lock) when A's text route is priced again. A's bytes must stay on the ledger until A's own decision: B, re-reading after
+    the reclaim, still sees A and is refused, and A keeps its ticket. Given up first, B took a ticket beside A."""
+    reclaimer = _BlockingReclaimer()
+    guard = PodMemoryGuard(FakeView(3000 * MIB, SETTLED_AFTER_DOCLING), FOOT, reclaimer, FakeDocling(), mode=Mode.ENFORCE, clock=Clock())
+    a = await guard.admit("mid", 1, None, request_key="a")
+    assert isinstance(a, Ticket)
+    b_task = asyncio.create_task(guard.admit("mid", 2, None, request_key="b"))
+    await asyncio.wait_for(reclaimer.entered.wait(), 5)
+    price_task = asyncio.create_task(guard.price_text_route(a, "mid", 1, None, None))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    reclaimer.go.set()
+    b, priced = await asyncio.wait_for(asyncio.gather(b_task, price_task), 15)
+    assert isinstance(b, Full), f"B was admitted beside A: {b!r}"
+    assert priced is None and a.nbytes == 1000 * MIB
+    assert guard._tickets == 1000 * MIB
+
+
+@pytest.mark.asyncio
+async def test_a_text_route_price_that_is_refused_gives_its_bytes_back() -> None:
+    guard, view, _ = _guard(3000 * MIB, SETTLED_AFTER_DOCLING)
+    a = await guard.admit("mid", 1, None, request_key="a")
+    assert isinstance(a, Ticket)
+    view.used = 2500 * MIB  # the pod filled up since: A's text route no longer fits
+    refused = await guard.price_text_route(a, "mid", 1, None, None)
+    assert isinstance(refused, (Full, NeverFits))
+    assert a.nbytes == 0 and guard._tickets == 0
+    a.release()
+    assert guard._tickets == 0

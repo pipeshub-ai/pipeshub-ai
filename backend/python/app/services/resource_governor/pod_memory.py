@@ -483,7 +483,14 @@ class PodMemoryGuard:
         self._log_warn("parse.would_refuse_memory", reason=kind, footprint_bytes=footprint)
         return
 
-    async def _decide(self, footprint: int, *, measured: bool, key: object = None) -> Admission:
+    def _others(self, own: Ticket | None) -> int:
+        """The ledger's bytes less ``own``'s (call under ``_lock``): the figure a decision for a held ticket's own bytes reads."""
+        return self._tickets - (own.nbytes if own is not None and not own._released else 0)
+
+    async def _decide(self, footprint: int, *, measured: bool, key: object = None, own: Ticket | None = None) -> Admission:
+        """*own*: a held ticket whose bytes this decision prices again. They stay on the ledger while it runs, so a decision
+        for another parse that is waiting on the same lock still counts them; only this one leaves them out, and a ``Ticket``
+        answer is *own* itself (the ledger is not touched)."""
         # Docling first, memory after: a reading taken before Docling said its models are loaded may not hold them yet.
         dview = await self._docling_view()
         # A failed or timed-out health read has no start id; it is not a restart, or one blip would start the five
@@ -503,9 +510,9 @@ class PodMemoryGuard:
         reading = await self._read()
         if reading is None:
             self._log_error("parse.memory_blind")
-            return self._issue(footprint, key)
+            return self._issue(footprint, key, own)
         with self._lock:
-            idle_of_ours = self._tickets == 0 and self._unguarded == 0
+            idle_of_ours = self._others(own) == 0 and self._unguarded == 0
         now0 = self._clock()
         if dview.busy:
             if idle_of_ours:
@@ -545,9 +552,9 @@ class PodMemoryGuard:
             limit, used = reading.limit_bytes, reading.used_bytes
             headroom = self._headroom(limit)
             with self._lock:
-                tickets, generation = self._tickets, self._generation
+                tickets, generation = self._others(own), self._generation
                 # A release or a parse that started or ended during the read makes the reading older than the ledger.
-                quiet = self._tickets == 0 and self._unguarded == 0 and not dview.busy and generation == read_generation
+                quiet = tickets == 0 and self._unguarded == 0 and not dview.busy and generation == read_generation
             if quiet and loaded:
                 self._settled = (used, self._clock(), generation)
                 self._floor_seen = used if self._floor_seen is None else min(self._floor_seen, used)
@@ -561,7 +568,7 @@ class PodMemoryGuard:
                 self.persistently_full = False  # the pod admits again: the flags describe now, not the past
                 self.undersized = False
                 self._waiting_done(key)
-                return self._issue(footprint, key)
+                return self._issue(footprint, key, own)
             if attempt == 0:
                 if not await self._reclaim():
                     break
@@ -574,7 +581,7 @@ class PodMemoryGuard:
                 reading = again
         limit = reading.limit_bytes
         with self._lock:
-            quiet = self._tickets == 0 and self._unguarded == 0 and not dview.busy
+            quiet = self._others(own) == 0 and self._unguarded == 0 and not dview.busy
         pod_floor = min(self._floor_seen if self._floor_seen is not None else POD_BASE_BYTES, POD_BASE_BYTES)
         idle_headroom = self._idle_headroom(limit)
         if quiet and loaded and measured and pod_floor + footprint + idle_headroom > limit:
@@ -605,7 +612,7 @@ class PodMemoryGuard:
                     self.admitted_alone["unpriced"] += 1
                     self._log_warn("parse.admitted_unpriced", footprint_bytes=footprint, used_bytes=reading.used_bytes)
                 self._waiting_done(key)
-                return self._issue(footprint, key)  # as before the guard existed: the pod is alone, nothing else can be asked of it
+                return self._issue(footprint, key, own)  # as before the guard existed: the pod is alone, nothing else can be asked of it
         if not (idle_of_ours and (dview.busy or not loaded)):
             # Docling is converting for nobody, or does not have its models: making way cannot help this request, and a
             # place it kept would hold the pod empty for others (it may keep coming back for hours).
@@ -649,31 +656,33 @@ class PodMemoryGuard:
         """A PDF admitted on its OCR look (unmeasured) runs its text route after all. That route's price is decided
         again, measured when ``Footprint.measured`` says so, with this ticket's bytes given up first: a pod that could
         not hold the file on that route refuses it as ``admit`` would have. Admitted, the ticket keeps the bytes; refused,
-        it holds none."""
+        it holds none.
+
+        The bytes stay on the ledger until the answer is known (as ``extend`` keeps them): only this decision leaves them
+        out. Given up first, a decision for another parse already waiting on the lock would see them gone and admit
+        beside them, then this one would take them back: two parses on a pod that holds one."""
         if self.mode is not Mode.ENFORCE or not self._footprint.measured(reader, size_bytes, pages, pdf_route):
             return None
-        with self._lock:
-            if ticket._released:
-                return None
-            held = ticket.nbytes
-            self._tickets = max(0, self._tickets - held)
-            ticket.nbytes = 0
-            self._generation += 1
         async with self._admit_lock:
-            decision = await self._decide(held, measured=True, key=ticket.key)
-        if isinstance(decision, Ticket):
             with self._lock:
-                if ticket._released:  # the parse ended meanwhile: nothing would give these bytes back
-                    self._tickets = max(0, self._tickets - decision.nbytes)
+                if ticket._released:
+                    return None
+                held = ticket.nbytes
+            decision = await self._decide(held, measured=True, key=ticket.key, own=ticket)
+            if isinstance(decision, Ticket):
+                return None
+            with self._lock:
+                if not ticket._released:
+                    self._tickets = max(0, self._tickets - ticket.nbytes)
+                    ticket.nbytes = 0
                     self._generation += 1
-                else:
-                    ticket.nbytes = decision.nbytes
-            return None
         self.refused["full" if isinstance(decision, Full) else "never_fits"] += 1
         return decision
 
-    def _issue(self, footprint: int, key: object = None) -> Ticket:
+    def _issue(self, footprint: int, key: object = None, own: Ticket | None = None) -> Ticket:
         self._busy_since = None  # a conversion that began after our own parse did is not the one that has run for ten minutes
+        if own is not None:
+            return own  # its bytes are on the ledger already
         with self._lock:
             self._tickets += footprint
         return Ticket(self, footprint, key)
