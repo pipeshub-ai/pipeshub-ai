@@ -15,6 +15,7 @@ import json
 from typing import Any
 
 import pytest
+from fastapi.responses import StreamingResponse
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
@@ -102,7 +103,10 @@ def _model(provider: str) -> Any:  # noqa: ANN401
     return model
 
 
-async def _first_request(provider: str, user: str) -> dict[str, Any]:
+async def _first_request(provider: str, user: str, *, relayed_for: str | None = None) -> dict[str, Any]:
+    """The first model request of a chat turn. ``relayed_for``: the turn comes from a service caller (a chat bot
+    signed in as a service account) that names the person it relays, as the agent route hands an assistant turn to
+    the chat stream (``agent.assistant_as_quick_search``)."""
     model = _model(provider)
     body = {
         "query": QUESTION, "chatMode": "internal_search", "conversationId": "conv-twin",
@@ -111,9 +115,23 @@ async def _first_request(provider: str, user: str) -> dict[str, Any]:
         ],
         "currentTime": "2026-12-17T11:11:11.111Z", "timezone": "Asia/Kolkata",
     }
-    await run_turn(model, DOCS, body, user=user, email=f"{user}@corp.example", query_string=b"sendUserInfo=false")
+    if relayed_for is not None:
+        body["callerEmail"] = relayed_for
+    await run_turn(
+        model, DOCS, body, user=user, email=f"{user}@corp.example", query_string=b"sendUserInfo=false",
+        handler=_as_service_caller if relayed_for is not None else None,
+    )
     assert model.payloads, "the turn made no model call"
     return model.payloads[0]
+
+
+async def _as_service_caller(request: Any, **services: Any) -> StreamingResponse:  # noqa: ANN401
+    """The chat stream run for a service account, as the agent route runs the assistant's turn."""
+    from app.api.routes.chatbot import ChatQuery, _generate_chat_stream_via_agent_loop
+
+    request.state.user["isServiceAccount"] = True
+    query = ChatQuery(**json.loads(await request.body()))
+    return StreamingResponse(_generate_chat_stream_via_agent_loop(request=request, query_info=query, **services))
 
 
 def _without_markers(node: Any) -> Any:  # noqa: ANN401
@@ -200,6 +218,28 @@ async def test_mutant_without_the_salt_is_caught(provider: str, monkeypatch: pyt
     monkeypatch.setattr("app.agents.agent_loop.prompt_cache.registry.scope_salt", lambda _scope: "")
     a, b = [await _first_request(provider, user) for user in TWINS]
     assert any("share" in f for f in isolation_findings(a, b))
+
+
+BOT = "bot-service-account"
+RELAYED = ("ana@corp.example", "ben@corp.example")
+
+
+@pytest.mark.timeout(120)
+async def test_people_relayed_by_a_bot_to_the_chat_stream_never_share_a_cache_entry() -> None:
+    a, b = [await _first_request("openai", BOT, relayed_for=email) for email in RELAYED]
+    assert isolation_findings(a, b) == []
+
+
+@pytest.mark.timeout(120)
+async def test_mutant_chat_stream_keyed_by_the_service_account_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Negative control: keyed by the account the bot signs in as, the people it relays share one cache."""
+    monkeypatch.setattr(
+        "app.api.routes.chatbot.cache_principal", lambda user, _email=None: f"user:{user.get('userId')}",
+    )
+    a, b = [await _first_request("openai", BOT, relayed_for=email) for email in RELAYED]
+    findings = isolation_findings(a, b)
+    assert any("same prompt_cache_key" in f for f in findings)
+    assert any("share" in f for f in findings)
 
 
 def test_the_salt_is_per_person_and_keyed() -> None:
