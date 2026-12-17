@@ -507,6 +507,37 @@ class TestResumeSyncServices:
         claim.close.assert_awaited_once()
 
 
+    async def test_shutdown_cancels_the_stale_repairs_drain_wake_before_the_producer_closes(self) -> None:
+        """A wake the periodic stale repair started is detached: the repair loop's cancel does not end it. Shutdown cancels it
+        with the resume tasks, after the consumers stop and before the producer closes, so it publishes nothing into the unwind."""
+        import app.connectors_main as cm
+        from app.connectors_main import shutdown_container_resources
+
+        container = _make_container()
+        wake = asyncio.create_task(asyncio.sleep(420))
+        cm._REPAIR_WAKES.add(wake)
+        wake.add_done_callback(cm._REPAIR_WAKES.discard)
+        order: list[str] = []
+
+        async def stop_consumers(_c):  # noqa: ANN202
+            order.append("wake cancelled" if wake.done() else "wake running")
+
+        async def stop_producer(*_a, **_k):  # noqa: ANN202
+            order.append("wake cancelled" if wake.done() else "wake running")
+
+        try:
+            with patch("app.connectors_main.stop_kafka_consumers", stop_consumers), patch(
+                "app.connectors_main.stop_sync_reaper", AsyncMock()
+            ), patch("app.connectors_main.stop_messaging_producer", stop_producer):
+                with contextlib.suppress(Exception):
+                    await shutdown_container_resources(container)
+            assert order[0] == "wake running", "the consumers stop first"
+            assert wake.cancelled(), "the repair's wake outlived shutdown"
+            assert "wake running" not in order[1:], "the producer closed while the wake could still publish"
+        finally:
+            wake.cancel()
+            cm._REPAIR_WAKES.discard(wake)
+
 # ---------------------------------------------------------------------------
 # initialize_connector_registry
 # ---------------------------------------------------------------------------

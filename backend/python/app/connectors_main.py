@@ -1463,9 +1463,11 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
 
         # Then the boot resume: its tasks are cancelled and joined, each licence still held is given back with one bounded
         # attempt (what is left is recovered by the takeover rule), and the claim store closes.
+        # The stale repair's drain wakes too (detached: cancelling the repair loop does not end one already started): a wake
+        # left running would keep publishing for minutes while the producer closes, and clear the flag of an event that never lands.
         takeovers = getattr(container, "resume_takeover_tasks", None)
-        if isinstance(takeovers, set) and takeovers:
-            pending = list(takeovers)
+        pending = [*(takeovers if isinstance(takeovers, set) else ()), *_REPAIR_WAKES]
+        if pending:
             for task in pending:
                 task.cancel()
             await asyncio.wait(pending, timeout=10)
