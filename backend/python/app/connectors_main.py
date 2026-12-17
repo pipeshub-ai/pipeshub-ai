@@ -427,14 +427,20 @@ async def _note_pod_heartbeats(graph_provider: IGraphDBProvider, docs: list[dict
                 await observe_pod_heartbeat(graph_provider, doc["id"], doc, now_ms)
 
 
-async def _repair_stale(graph_provider: IGraphDBProvider, logger: logging.Logger, docs: list[dict]) -> list[str]:
+async def _repair_stale(graph_provider: IGraphDBProvider, logger: logging.Logger, docs: list[dict], *, requeue: bool = False) -> list[str]:
     """Repair each running status in ``docs`` whose heartbeat has not moved for the stale window, only while its document
-    still shows that run (a sync that started since keeps it). Returns the connector ids repaired."""
+    still shows that run (a sync that started since keeps it). Returns the connector ids repaired. ``requeue``: see
+    ``repair_stale_sync``."""
     now = coordination_now_ms()
     return [
         doc["id"] for doc in docs
-        if doc.get("id") and sync_progress_is_stale(doc, now, logger) and await repair_stale_sync(graph_provider, doc["id"], doc, now)
+        if doc.get("id") and sync_progress_is_stale(doc, now, logger)
+        and await repair_stale_sync(graph_provider, doc["id"], doc, now, requeue=requeue)
     ]
+
+
+# Wake tasks the periodic repair started: held until they end, so they are not collected mid-flight.
+_REPAIR_WAKES: set[asyncio.Task] = set()
 
 
 async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logging.Logger, org_id: str) -> None:
@@ -454,8 +460,14 @@ async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logg
             error_class.log_failure(logger, "stale_sync_repair.failed", e, level=logging.WARNING, include_error_text=False, step="read_leases")
             return
         docs = [doc for doc in docs if doc["id"] not in live]
-    if repaired := await _repair_stale(graph_provider, logger, docs):
+    # Queued, not left IDLE: no boot follows this pass, and a boot that ran while the dead run still looked alive (a pod-clock
+    # heartbeat is only judged dead a stale window after a reader noted it) wrote its marker and started nothing. The drain
+    # re-issues only a QUEUED row, and this pass wakes it rather than wait for another sync to end.
+    if repaired := await _repair_stale(graph_provider, logger, docs, requeue=True):
         logger.warning("Marked failed the syncs that made no progress for the stale window", extra={"repaired": len(repaired)})
+        task = spawn_detached(_wake_queued_start(graph_provider, logger, repaired, org_id), name="stale_sync_repair_wake")
+        _REPAIR_WAKES.add(task)
+        task.add_done_callback(_REPAIR_WAKES.discard)
 
 
 async def repair_stale_syncs(graph_provider: IGraphDBProvider, logger: logging.Logger) -> None:
@@ -701,8 +713,12 @@ def _hold_takeover_task(app_container: ConnectorAppContainer, task: asyncio.Task
 _WAKE_PAUSES = (0.0, 5.0, 15.0, 30.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0)
 
 
-async def _wake_queued_start(graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, org_id: str) -> None:
-    """Release a connector a takeover queued, without waiting for another sync to end. Retried while it stays queued."""
+async def _wake_queued_start(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, connector_ids: str | list[str], org_id: str,
+) -> None:
+    """Release connectors a takeover or the stale repair queued, without waiting for another sync to end. Retried while any
+    of them stays queued."""
+    waiting = [connector_ids] if isinstance(connector_ids, str) else list(connector_ids)
     with for_org(str(org_id), job="resume_sync"):
         for pause in _WAKE_PAUSES:
             await asyncio.sleep(pause)
@@ -710,14 +726,20 @@ async def _wake_queued_start(graph_provider: IGraphDBProvider, logger: logging.L
                 await drain_queued_syncs(graph_provider, logger)
                 # A drain that published it has not started it: a consumer at capacity queues it again. It is watched
                 # until it leaves the queue (a drain's own grace stops a republish of one that is not flagged).
-                doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
-                if not doc or doc.get("status") != AppStatus.QUEUED.value:
+                still = []
+                for connector_id in waiting:
+                    doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+                    if doc and doc.get("status") == AppStatus.QUEUED.value:
+                        still.append(connector_id)
+                waiting = still
+                if not waiting:
                     return  # started, or gone
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 error_class.log_failure(
-                    logger, "resume_claim.wake_failed", e, level=logging.WARNING, include_error_text=False, connector_id=connector_id
+                    logger, "resume_claim.wake_failed", e, level=logging.WARNING, include_error_text=False,
+                    connector_id=",".join(waiting),
                 )
 
 

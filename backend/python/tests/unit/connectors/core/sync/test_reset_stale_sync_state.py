@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import AppStatus
+from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.core import org_context
 from tests.support.org_partitioned_graph import ArangoLikeGraph, FakeGraph, PgLikeGraph
 
@@ -433,10 +434,15 @@ class TestThePeriodicCheck:
             if passes > 2:
                 raise asyncio.CancelledError
 
-        with pytest.raises(asyncio.CancelledError):
+        with patch("app.connectors_main._wake_queued_start", AsyncMock()) as wake, pytest.raises(asyncio.CancelledError):
             await repair_stale_syncs_forever(gp, _LOG, sleep=sleep)
+        await asyncio.sleep(0)
 
-        assert apps["dead"]["status"] == AppStatus.IDLE.value
+        # Queued for the drain, which this pass wakes: no boot follows a periodic repair, and the drain re-issues only a QUEUED row.
+        assert apps["dead"]["status"] == AppStatus.QUEUED.value
+        assert apps["dead"][ConnectorStateKeys.PENDING_RESYNC] is True
+        assert apps["dead"][ConnectorStateKeys.LAST_SYNC_OUTCOME] == SyncRunOutcome.FAILED.value
+        assert [c.args[2:] for c in wake.await_args_list] == [(["dead"], "o1")]
         assert apps["running"]["status"] == "SYNCING"
         # One repair: the second pass finds the dead one repaired and leaves the running one alone.
         assert gp.update_node_fields_if_match.await_count == 1
@@ -464,10 +470,14 @@ class TestThePeriodicCheck:
         gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
         gp.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
 
-        with patch("app.connectors_main.get_coordinator", return_value=_manager(live=())):
+        with patch("app.connectors_main.get_coordinator", return_value=_manager(live=())), \
+                patch("app.connectors_main._wake_queued_start", AsyncMock()) as wake:
             await repair_stale_syncs(gp, _LOG)
+            await asyncio.sleep(0)
 
-        assert apps["dead"]["status"] == AppStatus.IDLE.value
+        assert apps["dead"]["status"] == AppStatus.QUEUED.value
+        assert apps["dead"][ConnectorStateKeys.PENDING_RESYNC] is True
+        wake.assert_awaited_once()
         assert apps["running"]["status"] == "SYNCING"
 
     async def test_a_failing_pass_is_logged_and_the_next_one_still_runs(self) -> None:

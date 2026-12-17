@@ -297,6 +297,46 @@ def test_a_dead_row_with_a_pod_clock_heartbeat_is_resumed_by_the_first_boot_a_st
     assert all(r[0][0] >= 3800.0 for r in first.values()), "nothing started before a stale window had passed since the note"
 
 
+def _dead_rows_then_periodic_repair(w, *, at, pod=1):
+    """The dead rows of ``_dead_rows``; then, ``at`` s in, one pass of the product's periodic stale repair on the live pod ``pod``. No boot
+    follows it. The drain is the product's: every pass re-issues the QUEUED rows still flagged."""
+    dead = _dead_rows(w)
+
+    def setup(world, pg):
+        import app.connectors.core.sync.resume_claim as rc
+        import app.connectors_main as cm
+
+        dead(world, pg)
+        world.drain_repeats = True
+
+        async def periodic():
+            await asyncio.sleep(at)
+            from tests.support.resume_world import _POD
+
+            _POD.set(pod)
+            rc._PROCESS_VAR.set(world.pods[pod].proc)
+            await cm.repair_stale_syncs(world._graph_shared(), LOG)
+            while cm._REPAIR_WAKES:
+                await asyncio.gather(*list(cm._REPAIR_WAKES), return_exceptions=True)
+
+        world.fault_task = asyncio.get_running_loop().create_task(periodic())
+    return setup
+
+
+@pytest.mark.parametrize("w", [-299.0, 299.0, -3600.0])
+def test_a_dead_row_both_live_pods_booted_beside_is_resumed_by_the_periodic_repair_with_no_later_boot(w) -> None:
+    """The writer (its store never open, its clock ``w`` s off) is killed with its run on the row; both peers boot inside the stale window
+    (60 s and 120 s): they note the pod-clock heartbeat, take it as alive, and start nothing. They stay up and nothing boots again. The
+    periodic repair, a stale window after the note, marks the run failed: the connector is queued and the drain resumes it, once, and no
+    licence is begun on a live run. Left IDLE with ``pendingResync`` (the drain re-issues only a QUEUED row), it would wait for a boot."""
+    with _oss_replicas():
+        runs, rep, rows, *_ = _world(pods=3, skews=[w, 0.0, 0.0], open_after=[10**6, 0.0, 0.0], kind="webhook", stagger=60.0, crash={0: 0.0},
+                                     local_coordinator=True, setup=_dead_rows_then_periodic_repair(w, at=2400.0), limit=9000.0)
+    assert rep["live_licences"] == 0
+    assert all(len(r) == 1 for r in runs.values()), f"each dead row is resumed exactly once: {list(runs.items())[:2]}"
+    assert all(r[0][0] >= 2400.0 for r in runs.values()), "nothing started before the repair"
+
+
 @pytest.mark.parametrize("w", [3600.0, 86400.0])
 def test_a_dead_row_written_by_a_clock_far_ahead_is_never_resumed_twice_or_beside_a_live_run(w) -> None:
     """Outside the envelope, ahead: the pod-clock start reads as in the future, so the catch-up is delayed by the writer's skew (stated); never a

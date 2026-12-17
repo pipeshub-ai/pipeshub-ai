@@ -116,6 +116,7 @@ class World:
         local_coordinator: bool = False,  # OSS's coordinator: it reports no liveness
         stamp_write_gap: float = 0.0,  # time between a run taking its start stamp and the row carrying it (the write is in flight)
         stamp_pod: int = -1,  # the pod whose clock stamps the starts of runs the drain and users cause (-1: the store's clock)
+        drain_repeats: bool = False,  # every drain pass publishes the QUEUED rows still flagged (the product's drain); default: the first pass only
         consumer_init: float = 0.0,  # time a consumer spends between redeeming and writing the first status (a zombie spends long)  # every licensed start event is delivered a second time this long after it was published
     ) -> None:
         self.ids = ids
@@ -127,6 +128,7 @@ class World:
         self.virtual = virtual
         self.redeliver_after = redeliver_after
         self.consumer_init = consumer_init
+        self.drain_repeats = drain_repeats
         self.stamp_pod = stamp_pod
         self.real_open = real_open
         self._local: Any = None
@@ -412,6 +414,11 @@ class World:
                 w.drained = True
                 for c, r in list(w.rows.items()):
                     if r["status"] == "QUEUED":
+                        w.publish(c, "drain", None, -1)
+            elif w.drain_repeats:
+                for c, r in list(w.rows.items()):
+                    if r["status"] == "QUEUED" and r.get("pendingResync"):
+                        r["pendingResync"] = False  # cleared once the re-issue is accepted, as the product's drain does
                         w.publish(c, "drain", None, -1)
 
         async def is_webhook(cls_or_cfg: Any, *a: Any) -> bool:  # noqa: ANN401

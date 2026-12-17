@@ -146,11 +146,16 @@ async def observe_pod_heartbeat(graph_provider: IGraphDBProvider, connector_id: 
 
 async def repair_stale_sync(
     graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int, *, owe_resync: bool = True,
+    requeue: bool = False,
 ) -> bool:
     """Mark the run ``doc`` shows as running failed and the connector IDLE, only while the stored document still shows that
-    run with that heartbeat: a sync that started or touched it since keeps it. True when the repair was written."""
+    run with that heartbeat: a sync that started or touched it since keeps it. True when the repair was written.
+
+    ``requeue``: the resume it is owed goes to the drain (QUEUED, as the capacity gate parks a start) instead of waiting for the
+    next boot. The periodic repair asks for it: no boot follows it, and the drain only re-issues a QUEUED row."""
+    queue = requeue and owe_resync
     updates: dict[str, Any] = {
-        "status": AppStatus.IDLE.value,
+        "status": AppStatus.QUEUED.value if queue else AppStatus.IDLE.value,
         "isLocked": False,
         "updatedAtTimestamp": now_ms,
         ConnectorStateKeys.LAST_SYNC_FINISHED_AT: now_ms,
@@ -164,6 +169,8 @@ async def repair_stale_sync(
         # Every interrupted run is owed a resume, an incremental one too (as the start-up sweep does): a peer's resume
         # marker must not hide it from the boot. Not asked for when a person just stopped the sync (``owe_resync=False``).
         updates[ConnectorStateKeys.PENDING_RESYNC] = True
+    if queue:
+        updates["queuedAtTimestamp"] = now_ms
     expected = {
         "status": doc.get("status"),
         "updatedAtTimestamp": doc.get("updatedAtTimestamp"),
