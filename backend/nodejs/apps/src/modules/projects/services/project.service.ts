@@ -653,7 +653,9 @@ export class ProjectService {
       role: 'viewer' | 'editor';
     }>,
     /** Receives who was a member before this write. */
-    onPrevious?: (members: ReadonlyArray<{ principalId: unknown; principalType?: string }>) => void,
+    onPrevious?: (
+      members: ReadonlyArray<{ principalId: unknown; principalType?: string }>,
+    ) => void,
   ): Promise<ProjectDto> {
     const { role, project } = await this.assertAccess(
       orgId,
@@ -667,7 +669,7 @@ export class ProjectService {
     this.assertNotArchived(project);
     refuseUnkeptAclVersions();
 
-    onPrevious?.([...(project.members ?? [])]);
+    onPrevious?.([...project.members]);
     const saved = await getProjectRepository().upsertMembers(
       projectId,
       members.map((m) => ({

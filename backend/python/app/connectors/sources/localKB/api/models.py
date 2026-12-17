@@ -217,9 +217,9 @@ class CreatePermissionsResponse(BaseModel):
     role: str = Field(..., description="Granted role")
     kbId: str = Field(..., description="Knowledge base ID")
     details: Dict[str, Any] = Field(..., description="Details of the permissions created")
-    addedUsers: List[str] = Field(default_factory=list, description="Users who had no access before this call")
-    addedTeams: List[str] = Field(default_factory=list, description="Teams that had no access before this call")
-    updatedUsers: List[str] = Field(default_factory=list, description="Users who had access with another role")
+    addedUsers: list[str] = Field(default_factory=list, description="Users who had no access before this call")
+    addedTeams: list[str] = Field(default_factory=list, description="Teams that had no access before this call")
+    updatedUsers: list[str] = Field(default_factory=list, description="Users who had access with another role")
 
 
 class UpdatePermissionResponse(BaseModel):
@@ -229,7 +229,7 @@ class UpdatePermissionResponse(BaseModel):
     teamIds: List[str] = Field(..., description="Team ID")
     newRole: str = Field(..., description="New role")
     kbId: str = Field(..., description="Knowledge base ID")
-    changedUsers: List[str] = Field(default_factory=list, description="Users whose role this call changed")
+    changedUsers: list[str] = Field(default_factory=list, description="Users whose role this call changed")
 
 
 class RemovePermissionResponse(BaseModel):
@@ -238,7 +238,7 @@ class RemovePermissionResponse(BaseModel):
     userIds: List[str] = Field(..., description="User ID")
     teamIds: List[str] = Field(..., description="Team ID")
     kbId: str = Field(..., description="Knowledge base ID")
-    removedUsers: List[str] = Field(default_factory=list, description="Users who had access before this call")
+    removedUsers: list[str] = Field(default_factory=list, description="Users who had access before this call")
 
 
 class ListPermissionsResponse(BaseModel):
@@ -263,8 +263,8 @@ class SuccessResponse(BaseModel):
 
 class KnowledgeBaseDeletedResponse(SuccessResponse):
     """A deleted knowledge base: who could open it, for the notice Node sends. Node drops these before answering."""
-    notifyUsers: List[str] = Field(default_factory=list)
-    notifyTeams: List[str] = Field(default_factory=list)
+    notifyUsers: list[str] = Field(default_factory=list)
+    notifyTeams: list[str] = Field(default_factory=list)
     name: Optional[str] = None
 
 class RestoredRecord(BaseModel):

@@ -133,12 +133,14 @@ describe('handlers that trigger a notification', () => {
       ],
     } as any);
     sinon.stub(ProjectService, 'softDelete').resolves(undefined as any);
-    sinon.stub(ProjectKnowledgeBaseService, 'deleteLinkedKb').resolves(undefined as any);
+    sinon
+      .stub(ProjectKnowledgeBaseService, 'deleteLinkedKb')
+      .resolves(undefined as any);
 
     await deleteProject({} as any)(
       req({ params: { projectId: GROUP }, headers: {} }),
       res,
-      sinon.stub(),
+      sinon.stub() as any,
     );
     await settle();
 
@@ -153,7 +155,7 @@ describe('handlers that trigger a notification', () => {
         { patService: { revokeToken: revoke } } as any,
         req({ params: { tokenId: GROUP }, body: {} }),
         { json: sinon.stub() } as any,
-        sinon.stub(),
+        sinon.stub() as any,
       );
 
     await run();

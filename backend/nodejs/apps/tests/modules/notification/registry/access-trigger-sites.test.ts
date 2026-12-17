@@ -1,7 +1,10 @@
 import 'reflect-metadata';
 // As the app does: config loads before any controller, or the controllers' import cycle breaks.
 import '../../../../src/config';
-import { inRequestOrg, withRequestOrg } from '../../../helpers/request-org-context';
+import {
+  inRequestOrg,
+  withRequestOrg,
+} from '../../../helpers/request-org-context';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
@@ -107,8 +110,15 @@ describe('handlers that trigger an access notification', () => {
   }
 
   // The connector service names who this call changed; a repeat tells no one, and the response keeps its shape.
-  const callWith = async (handler: any, body: Record<string, unknown>, data: Record<string, unknown>, ok = 200) => {
-    sinon.stub(ConnectorServiceCommand.prototype, 'execute').resolves({ statusCode: ok, data } as any);
+  const callWith = async (
+    handler: any,
+    body: Record<string, unknown>,
+    data: Record<string, unknown>,
+    ok = 200,
+  ) => {
+    sinon
+      .stub(ConnectorServiceCommand.prototype, 'execute')
+      .resolves({ statusCode: ok, data } as any);
     await inRequestOrg(handler({ connectorBackend: 'http://c' } as any))(
       req({ params: { kbId: 'kb1' }, body: { role: 'READER', ...body } }),
       res,
@@ -118,26 +128,54 @@ describe('handlers that trigger an access notification', () => {
   };
 
   it('createKBPermission tells only the people this share added or re-roled', async () => {
-    await callWith(createKBPermission, { userIds: [MEMBER, OTHER] }, {
-      success: true, grantedUsers: [], addedUsers: [OTHER], updatedUsers: [MEMBER], addedTeams: [],
-    }, 201);
-    expect(sent()).to.deep.equal([['collection.shared', [OTHER]], ['collection.accessChanged', [MEMBER]]]);
+    await callWith(
+      createKBPermission,
+      { userIds: [MEMBER, OTHER] },
+      {
+        success: true,
+        grantedUsers: [],
+        addedUsers: [OTHER],
+        updatedUsers: [MEMBER],
+        addedTeams: [],
+      },
+      201,
+    );
+    expect(sent()).to.deep.equal([
+      ['collection.shared', [OTHER]],
+      ['collection.accessChanged', [MEMBER]],
+    ]);
     const body = res.json.firstCall.args[0];
-    expect(body.permissionResult).to.deep.equal({ success: true, grantedUsers: [] });
+    expect(body.permissionResult).to.deep.equal({
+      success: true,
+      grantedUsers: [],
+    });
   });
 
   it('createKBPermission tells no one when everyone already had that access', async () => {
-    await callWith(createKBPermission, { userIds: [MEMBER] }, { success: true, addedUsers: [], updatedUsers: [], addedTeams: [] }, 201);
+    await callWith(
+      createKBPermission,
+      { userIds: [MEMBER] },
+      { success: true, addedUsers: [], updatedUsers: [], addedTeams: [] },
+      201,
+    );
     expect(emit.called).to.equal(false);
   });
 
   it('updateKBPermission tells only those whose role changed', async () => {
-    await callWith(updateKBPermission, { userIds: [MEMBER, OTHER] }, { success: true, changedUsers: [OTHER] });
+    await callWith(
+      updateKBPermission,
+      { userIds: [MEMBER, OTHER] },
+      { success: true, changedUsers: [OTHER] },
+    );
     expect(sent()).to.deep.equal([['collection.accessChanged', [OTHER]]]);
   });
 
   it('removeKBPermission tells only those who had access', async () => {
-    await callWith(removeKBPermission, { userIds: [MEMBER, OTHER] }, { success: true, removedUsers: [MEMBER], teamIds: [] });
+    await callWith(
+      removeKBPermission,
+      { userIds: [MEMBER, OTHER] },
+      { success: true, removedUsers: [MEMBER], teamIds: [] },
+    );
     expect(sent()).to.deep.equal([['collection.accessRemoved', [MEMBER]]]);
   });
 
@@ -179,14 +217,31 @@ describe('handlers that trigger an access notification', () => {
   it('deleteKnowledgeBase tells who could open it, team members too, and answers without that list', async () => {
     sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
       statusCode: 200,
-      data: { team: { members: [{ userId: OTHER }, { userId: ACTOR }] }, pagination: { hasNextPage: false } },
+      data: {
+        team: { members: [{ userId: OTHER }, { userId: ACTOR }] },
+        pagination: { hasNextPage: false },
+      },
     } as any);
-    await callWith(deleteKnowledgeBase, {}, {
-      success: true, message: 'deleted', notifyUsers: [ACTOR, MEMBER], notifyTeams: ['t1'], name: 'Docs',
-    });
-    expect(sent()).to.deep.equal([['collection.deleted', [MEMBER]], ['collection.deleted', [OTHER]]]);
+    await callWith(
+      deleteKnowledgeBase,
+      {},
+      {
+        success: true,
+        message: 'deleted',
+        notifyUsers: [ACTOR, MEMBER],
+        notifyTeams: ['t1'],
+        name: 'Docs',
+      },
+    );
+    expect(sent()).to.deep.equal([
+      ['collection.deleted', [MEMBER]],
+      ['collection.deleted', [OTHER]],
+    ]);
     expect(emit.firstCall.args[1].data.name).to.equal('Docs');
-    expect(res.json.firstCall.args[0]).to.deep.equal({ success: true, message: 'deleted' });
+    expect(res.json.firstCall.args[0]).to.deep.equal({
+      success: true,
+      message: 'deleted',
+    });
   });
 
   it('deleteKnowledgeBase tells no one when the delete was refused', async () => {
@@ -196,21 +251,44 @@ describe('handlers that trigger an access notification', () => {
   });
 
   it('deleteAgent tells who it was shared with, team members too, and answers without that list', async () => {
-    setConversationRepository({ softDeleteByAgent: sinon.stub().resolves(0) } as never);
-    sinon.stub(AIServiceCommand.prototype, 'execute')
-      .onFirstCall().resolves({ statusCode: 200, data: { status: 'success', notifyUsers: [ACTOR, MEMBER], notifyTeams: ['t1'], name: 'Helper' } } as any)
-      .onSecondCall().resolves({ statusCode: 200, data: { team: { members: [{ userId: OTHER }] }, pagination: { hasNextPage: false } } } as any);
+    setConversationRepository({
+      softDeleteByAgent: sinon.stub().resolves(0),
+    } as never);
+    sinon
+      .stub(AIServiceCommand.prototype, 'execute')
+      .onFirstCall()
+      .resolves({
+        statusCode: 200,
+        data: {
+          status: 'success',
+          notifyUsers: [ACTOR, MEMBER],
+          notifyTeams: ['t1'],
+          name: 'Helper',
+        },
+      } as any)
+      .onSecondCall()
+      .resolves({
+        statusCode: 200,
+        data: {
+          team: { members: [{ userId: OTHER }] },
+          pagination: { hasNextPage: false },
+        },
+      } as any);
     try {
-      await inRequestOrg(deleteAgent({ aiBackend: 'http://ai', connectorBackend: 'http://c' } as any))(
-        req({ params: { agentKey: 'agent-1' } }),
-        res,
-        next,
-      );
+      await inRequestOrg(
+        deleteAgent({
+          aiBackend: 'http://ai',
+          connectorBackend: 'http://c',
+        } as any),
+      )(req({ params: { agentKey: 'agent-1' } }), res, next);
       await settle();
     } finally {
       setConversationRepository();
     }
-    expect(sent()).to.deep.equal([['agent.deleted', [MEMBER]], ['agent.deleted', [OTHER]]]);
+    expect(sent()).to.deep.equal([
+      ['agent.deleted', [MEMBER]],
+      ['agent.deleted', [OTHER]],
+    ]);
     expect(emit.firstCall.args[1].data.name).to.equal('Helper');
     expect(res.json.firstCall.args[0]).to.deep.equal({ status: 'success' });
   });

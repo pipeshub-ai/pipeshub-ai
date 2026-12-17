@@ -2,7 +2,10 @@ import { Logger } from '../../../libs/services/logger.service';
 import { getNotificationRepository } from '../../../libs/repositories/notification';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { NotificationContainer } from '../../notification/container/notification.container';
-import { SHARED_CHAT_EMAIL, notifyAccess } from '../../notification/registry/access-events';
+import {
+  SHARED_CHAT_EMAIL,
+  notifyAccess,
+} from '../../notification/registry/access-events';
 
 const logger = Logger.getInstance({ service: 'Chat Share Notifications' });
 
