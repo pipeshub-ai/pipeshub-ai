@@ -109,13 +109,17 @@ class Render:
         values = {"id": p.id, "name": p.name, "path": p.path, "path_with_namespace": p.path_with_namespace,
                       "name_with_namespace": p.path_with_namespace.replace("/", " / "), "description": None,
                       "web_url": f"{self.base}/{p.path_with_namespace}", "visibility": p.visibility,
-                      "namespace": self.namespace(p.namespace), "default_branch": p.default_branch if p.head() else None,
+                      "namespace": self.namespace(p.namespace),
                       "archived": p.archived, "created_at": iso(p.commits[min(p.commits, key=lambda s: p.commits[s].date)].date)
                       if p.commits else iso(self.gl.clock.t), "last_activity_at": iso(self.gl.clock.t),
-                      "issues_enabled": p.issues_enabled, "merge_requests_enabled": p.merge_requests_enabled,
-                      "empty_repo": not bool(p.head())}
+                      "issues_enabled": p.issues_enabled, "merge_requests_enabled": p.merge_requests_on,
+                      "empty_repo": not bool(p.head()), **p.feature_levels()}
+        # An empty repository still names its default branch; a project without the repository feature
+        # names none (lib/api/entities/basic_project_details.rb: only when read_code is allowed).
+        if p.repository_enabled:
+            values["default_branch"] = p.default_branch
         if definition == "API_Entities_BasicProjectDetails":
-            for k in ("archived", "issues_enabled", "merge_requests_enabled", "empty_repo"):
+            for k in ("archived", "issues_enabled", "merge_requests_enabled", "empty_repo", *p.feature_levels()):
                 values.pop(k)
         return spec.make(definition, **values)
 
@@ -458,8 +462,7 @@ class Api:
     # ------------------------------------------------------------ issues
 
     def _issue_listing(self, me: User, p: Project) -> list[Issue]:
-        if not p.issues_enabled:
-            raise Reply(403, {"message": "403 Forbidden"})
+        # With the feature off GitLab answers 200 with no items (not 403); can_read_issue is False for each.
         return [i for i in p.issues.values() if self.gl.can_read_issue(me, i)]
 
     @staticmethod
@@ -544,8 +547,15 @@ class Api:
 
     # ------------------------------------------------------------ merge requests
 
+    def mr_project(self, me: User, ref: str) -> Project:
+        """The project for a merge request call: 403 when its feature is off, as GitLab answers."""
+        p = self.code_project(me, ref)
+        if not p.merge_requests_on:
+            raise Reply(403, {"message": "403 Forbidden"})
+        return p
+
     def mrs(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
-        p = self.code_project(me, id)
+        p = self.mr_project(me, id)
         items = [m for m in p.mrs.values() if self.gl.can_read_mr(me, m)]
         items = self._order(self._window(self._iids(items, q), q), q)
         if q.get("state") in ("opened", "closed", "merged", "locked"):
@@ -554,7 +564,7 @@ class Api:
         raise Reply(200, [self.r.mr(m) for m in chunk], h)
 
     def _mr(self, me: User, id: str, iid: str) -> MergeRequest:  # noqa: A002
-        p = self.code_project(me, id)
+        p = self.mr_project(me, id)
         m = p.mrs.get(int(iid))
         if m is None or not self.gl.can_read_mr(me, m):
             raise not_found("404 Not found")

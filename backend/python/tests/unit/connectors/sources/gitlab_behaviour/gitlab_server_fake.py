@@ -127,6 +127,12 @@ class GLProject:
     iterations: list[dict[str, Any]] = field(default_factory=list)
     # 403 is what a GitLab without iterations (no Premium) answers.
     iterations_status: int = 200
+    # What the payload says of each feature; None leaves the key out, as GitLab does for a token that
+    # cannot see it. ``disabled`` also makes the merge request listing answer 403 (the issue listing answers 200 with no items) and the payload drop ``default_branch``.
+    repository_access_level: str | None = "enabled"
+    issues_access_level: str | None = "enabled"
+    merge_requests_access_level: str | None = "enabled"
+    omit_default_branch: bool = False
 
     @property
     def namespace_path(self) -> str:
@@ -144,7 +150,7 @@ class GLProject:
         return f"{BASE_URL}/{self.path_with_namespace}"
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        out = {
             "id": self.id, "name": self.name, "path": self.name,
             "path_with_namespace": self.path_with_namespace,
             "name_with_namespace": self.path_with_namespace.replace("/", " / "),
@@ -152,6 +158,12 @@ class GLProject:
             "default_branch": self.default_branch, "visibility": self.visibility,
             "archived": self.archived, "web_url": self.web_url(),
         }
+        if self.omit_default_branch or self.repository_access_level == "disabled":
+            del out["default_branch"]
+        for key in ("repository_access_level", "issues_access_level", "merge_requests_access_level"):
+            if getattr(self, key) is not None:
+                out[key] = getattr(self, key)
+        return out
 
 
 @dataclass
@@ -575,6 +587,10 @@ class FakeGitLab:
         return _not_found()
 
     def _readable_items(self, viewer: GLUser | None, project: GLProject, kind: str) -> list[dict[str, Any]]:
+        level = project.issues_access_level if kind == "issues" else project.merge_requests_access_level
+        if level == "disabled":
+            # GitLab shows no item of a feature that is off, to REST and GraphQL alike (a count of 0).
+            return []
         items = project.issues if kind == "issues" else project.merge_requests
         if kind == "issues" and not (viewer and viewer.is_admin) and self._level_for(viewer, project) < REPORTER:
             items = [i for i in items if not i["confidential"]]
@@ -591,6 +607,10 @@ class FakeGitLab:
 
     def _work_items(self, req: SeenRequest, project: GLProject, tail: list[str], raw_path: str) -> Reply:
         kind = tail[0]
+        # With issues off gitlab.com answers an empty list (X-Total: 0) and 404 for one issue (``_readable_items``);
+        # with merge requests off it answers 403.
+        if kind == "merge_requests" and project.merge_requests_access_level == "disabled":
+            return _json({"message": "403 Forbidden"}, status=403)
         items = self._readable_items(self._viewer(req), project, kind)
         if len(tail) == 1:
             selected = list(items)
@@ -634,6 +654,8 @@ class FakeGitLab:
         return None
 
     def _repository(self, req: SeenRequest, project: GLProject, tail: list[str], raw_path: str) -> Reply:
+        if project.repository_access_level == "disabled":
+            return _json({"message": "403 Forbidden"}, status=403)
         if tail[:1] == ["branches"]:
             if tail[1] != project.default_branch or project.head is None:
                 return _not_found("Branch")
