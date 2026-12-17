@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2153,
- "claimedTestFiles": 4584,
- "claimedTests": 50166,
+ "claimedTestFiles": 4586,
+ "claimedTests": 50189,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3805
+  "unit": 3807
  },
  "components": [
   {
@@ -11580,8 +11580,8 @@
    "id": "SBX",
    "name": "Sandbox broker and run_code",
    "status": "built (runc proven; gVisor/Kata not)",
-   "files": 197,
-   "tests": 2716,
+   "files": 199,
+   "tests": 2739,
    "filesByLevel": {
     "cohesion": 5,
     "contract": 3,
@@ -11589,7 +11589,7 @@
     "gate-slow": 1,
     "integration": 1,
     "integration-docker": 26,
-    "unit": 159
+    "unit": 161
    },
    "testsByLevel": {
     "cohesion": 29,
@@ -11598,7 +11598,7 @@
     "gate-slow": 2,
     "integration": 2,
     "integration-docker": 337,
-    "unit": 2236
+    "unit": 2259
    },
    "markers": {
     "chaos": 1,
@@ -11868,7 +11868,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_coding_sandbox.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_factory_health.py",
@@ -11889,10 +11889,22 @@
      "tests": 27
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_broker.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_machine.py",
      "level": "unit",
      "markers": [],
      "tests": 15
+    },
+    {
+     "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_wait.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_confinement_bwrap_order.py",
@@ -12575,7 +12587,7 @@
      "path": "backend/python/tests/unit/harness_core/sandbox/test_c2_19_sandbox_cap.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "backend/python/tests/unit/harness_core/sandbox/test_ch16_provider_failover.py",
@@ -18034,15 +18046,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 971,
-   "tests": 20805,
+   "files": 973,
+   "tests": 20827,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 952
+    "unit": 954
    },
    "testsByLevel": {
     "contract": 93,
@@ -18050,7 +18062,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20624
+    "unit": 20646
    },
    "markers": {
     "ai_agents": 6,
@@ -18739,7 +18751,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_coding_sandbox.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_factory_health.py",
@@ -18760,10 +18772,22 @@
      "tests": 27
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_broker.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_machine.py",
      "level": "unit",
      "markers": [],
      "tests": 15
+    },
+    {
+     "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_wait.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_confinement_bwrap_order.py",
