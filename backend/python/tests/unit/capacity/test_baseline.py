@@ -529,6 +529,99 @@ def test_a_container_restart_onto_a_surviving_ledger_starts_clean_and_keeps_the_
     assert control.baseline.floor == 5 * GIB and reborn.snapshot()["baseline_ws"] == 5 * GIB
 
 
+# ---- warm parse workers: a parse worker stays resident after its job, with no charge in the ledger ----------------------
+
+
+class _World:
+    """Services hold ``services`` bytes; ``warm`` is a retired-but-resident worker; ``units`` are running units that use ``used`` each."""
+
+    def __init__(self, services: int, used: int) -> None:
+        self.services, self.used, self.warm, self.workers, self.units = services, used, 0, 0, 0
+        self.now = 1_000_000.0
+
+    def resident(self) -> int:
+        return self.services + self.warm + self.units * self.used
+
+    def clock(self) -> float:
+        return self.now
+
+
+def test_a_reading_with_a_warm_worker_resident_is_not_an_idle_reading(ledger: Path) -> None:
+    budget = open_budget(ledger)
+    world = _World(5 * GIB, 0)
+    tracker = BaselineTracker(budget, world.resident, world.clock, lambda: world.workers)
+    tracker.update()
+    assert tracker.floor == 5 * GIB
+    world.warm, world.workers = int(1.2 * GIB), 1  # a job ended; its worker stays warm and the ledger holds nothing
+    tracker.update()
+    assert tracker.floor == 5 * GIB, "the warm worker's memory was taken into the floor"
+    assert tracker.persist({})[STATE_KEY][0] == 5 * GIB
+
+
+def test_a_warm_worker_is_not_withheld_from_admission_after_it_exits(ledger: Path) -> None:
+    services, est = 5 * GIB, int(1.5 * GIB)
+    budget = open_budget(ledger, mem=10 * GIB)
+    world = _World(services, int(1.2 * GIB))
+    tracker = BaselineTracker(budget, world.resident, world.clock, lambda: world.workers)
+    tracker.update()
+    world.warm, world.workers = int(1.2 * GIB), 1
+    tracker.update()
+    world.warm, world.workers = 0, 0  # the worker exits; work resumes before the next idle reading
+    world.now += 61
+    permits = []
+    for _ in range(10):
+        permit = budget.try_reserve(Demand(Family.PARSE, 1, est, "small"))
+        if permit is None:
+            break
+        permits.append(permit)
+        world.units += 1
+        tracker.update()
+        world.now += 10
+    for _ in range(200):  # a backlog that never idles: three refresh windows
+        tracker.update()
+        world.now += 10
+    assert len(permits) == 3  # (10 - 5) / 1.5
+
+
+def test_the_floor_follows_an_idle_reading_once_the_workers_have_exited(ledger: Path) -> None:
+    budget = open_budget(ledger)
+    world = _World(5 * GIB, 0)
+    world.warm, world.workers = int(1.2 * GIB), 1
+    tracker = BaselineTracker(budget, world.resident, world.clock, lambda: world.workers)
+    tracker.update()
+    assert tracker.floor == 0  # never an idle reading while the worker is resident
+    world.warm, world.workers = 0, 0
+    tracker.update()
+    assert tracker.floor == 5 * GIB and budget.snapshot()["baseline_ws"] == 5 * GIB
+
+
+def test_the_governor_counts_the_resident_lane_workers_of_its_domain(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from app.services.resource_governor.controller import ResourceGovernor
+
+    count = ResourceGovernor._resident_lane_workers
+    domain = SimpleNamespace(lanes=SimpleNamespace(held_count=lambda: (3, 2)))
+    monkeypatch.setenv("PARSE_LANES", "off")
+    assert count(domain) == 0  # no lanes: no worker is counted, and the lanes are not even opened
+    monkeypatch.setenv("PARSE_LANES", "on")
+    assert count(domain) == 2  # resident tokens, running or warm
+    assert count(SimpleNamespace(lanes=None)) == 0
+
+
+def test_the_container_link_hands_the_worker_count_to_its_baseline(ledger: Path) -> None:
+    from app.services.resource_governor.container_link import AutoInputs
+    from app.services.resource_governor.models import Ceilings
+
+    def workers() -> int:
+        return 1
+
+    auto = AutoInputs(resolve_kwargs={}, heavy_cap=None, budget=open_budget(ledger), tick_s=15)
+    fleet = Ceilings(**dict.fromkeys(Ceilings.__dataclass_fields__, 4))
+    link = auto.link(fleet, fleet, logging.getLogger("t"), resident_workers=workers)
+    assert link is not None and link.controller.baseline._resident_workers is workers
+
+
 def test_a_controller_that_loses_the_role_mid_tick_is_fenced(ledger: Path) -> None:
     """The controller passes its epoch to the baseline write: a write from a controller that has just lost the role does not land."""
     a, b = open_budget(ledger, service="a"), open_budget(ledger, service="b")

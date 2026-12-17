@@ -9,7 +9,8 @@ The baseline is the container's ``anon + shmem`` (``memory.stat``) less the memo
 
 * ``held`` is each live unit's observed RSS, else its estimate (:meth:`MemberBudget.held_bytes`). Running work is in ``anon`` and
   also in the ledger's charge, so it is taken off here; without that the baseline would rise with the work and never fall back.
-* ``floor`` is the last reading taken while nothing was held. It keeps a unit that uses less than its estimate from lowering the
+* ``floor`` is the last reading taken while nothing was held and no parse worker was resident (a warm worker keeps its memory for
+  up to a minute after its job ended, with no charge in the ledger, so a reading with one in it is not the services' memory). It keeps a unit that uses less than its estimate from lowering the
   baseline under what the services hold at rest.
   The floor is kept in the controller's persisted state (``STATE_KEY``), so a controller elected after a crash or a stall starts
   from it instead of from nothing. A fresh container has none and takes its first reading.
@@ -63,9 +64,11 @@ class BaselineTracker:
     """Reads the container's resident memory and publishes the ledger's baseline. Call :meth:`update` on the controller's tick."""
 
     def __init__(self, ledger: _Ledger, reader: Callable[[], int | None] = cgroup.memory_resident_v2,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, resident_workers: Callable[[], int] | None = None) -> None:
         self._ledger = ledger
         self._reader = reader
+        # How many warm workers the container holds that the ledger does not charge; ``None`` means there are none to count.
+        self._resident_workers = resident_workers
         self._clock = clock
         self.floor = 0
         self.floor_ms = 0
@@ -98,11 +101,16 @@ class BaselineTracker:
         self.floor, self.floor_ms = value, int(now * 1000)
         self._window_start, self._window_min = now, None
 
+    def _read(self) -> tuple[Any, int]:
+        """The container's memory and its resident workers, read together under the ledger lock."""
+        resident = self._reader()
+        return resident, (self._resident_workers() if self._resident_workers is not None else 0)
+
     def update(self, epoch: int | None = None) -> int | None:
         """Publish the baseline (fenced to ``epoch`` when given); the value, or ``None`` when the container's memory cannot be read (nothing is changed)."""
         # Idle means nothing was held while the memory was read: both are taken under the ledger lock, since a unit can reserve,
         # allocate and release between two separate reads.
-        held, resident = self._ledger.held_while(self._reader)
+        held, (resident, workers) = self._ledger.held_while(self._read)
         held = max(0, held)
         if resident is None:
             if not self._logged_missing:
@@ -110,7 +118,7 @@ class BaselineTracker:
                 _LOG.warning("capacity baseline: no cgroup v2 memory.stat; the memory ledger runs without a baseline")
             return None
         now = self._clock()
-        if held <= 0:
+        if held <= 0 and workers <= 0:
             self._set_floor(resident, now)
         elif self.floor > 0:
             seen = max(0, resident - held)
