@@ -53,3 +53,35 @@ async def test_ga04_a_command_that_passes_and_one_that_times_out() -> None:
 def test_ga04_without_run_code_there_is_no_command_port() -> None:
     ports = pipeshub_verify_ports(context=object(), workspace=None, tools=_RunCode(ToolExecution("ok", "")), has_run_code=False, ctx=CTX)
     assert ports.commands is None and ports.files is None and ports.citations is not None
+
+
+async def test_a_chat_citation_is_a_source_the_run_read_by_its_record_and_block() -> None:
+    """MEM-V2-CIT-1b QA r2-3: a chat citation's content is emptied before it leaves the answer path; the gate finds its
+    words in the block the run read, so a quotation from that chat still checks."""
+    from app.harness.run_gates import RunCitationSources
+    from harness_core.gates.verify import check_citations
+    from tests.unit.agents.adapter.conftest import make_context
+
+    said = "We agreed to ship the plan in May."
+
+    def chat(record_id: str, blocks: list[tuple[str, str]]) -> dict[str, object]:
+        return {
+            "id": record_id, "org_id": "org-1", "virtual_record_id": f"vr-{record_id}", "record_name": "A",
+            "record_type": "CHAT", "origin": "CONNECTOR", "connector_name": "", "mime_type": "text/plain", "weburl": "",
+            "block_containers": {"blocks": [
+                {"id": block_id, "index": i, "type": "text", "data": text} for i, (block_id, text) in enumerate(blocks)
+            ], "block_groups": []},
+        }
+
+    context = make_context()
+    # Another chat holding a block of the same id, read first: the block is found by its own record.
+    context.tool_state["tool_records"] = [
+        chat("chat:sess-b", [("pv-2", "Something else entirely.")]),
+        chat("chat:sess-a", [("pv-1", "An earlier message."), ("pv-2", said)]),
+    ]
+    target = "https://app.example/record/chat:sess-a/preview#blockIndex=1"
+    sources = RunCitationSources(context)
+    assert await sources.source_text(target) == said
+    result = await check_citations(f'You wrote "ship the plan in May" [1]({target}).', sources)
+    assert result.passed, result
+    assert await sources.source_text("https://app.example/record/chat:other/preview#blockIndex=0") is None

@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2154,
  "claimedTestFiles": 4585,
- "claimedTests": 50176,
+ "claimedTests": 50177,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -10145,7 +10145,7 @@
    "name": "Approvals, interactions, flow guard and unknown effects",
    "status": "built (flow guard on by default)",
    "files": 168,
-   "tests": 1307,
+   "tests": 1308,
    "filesByLevel": {
     "component": 2,
     "contract": 5,
@@ -10160,7 +10160,7 @@
     "e2e-browser": 20,
     "integration": 12,
     "integration-docker": 10,
-    "unit": 1225
+    "unit": 1226
    },
    "markers": {
     "docker": 4
@@ -10675,7 +10675,7 @@
      "path": "backend/python/tests/unit/harness/test_ga04_pipeshub_verify_ports.py",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "backend/python/tests/unit/harness/test_layer_ask_answers.py",

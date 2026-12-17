@@ -327,7 +327,8 @@ class TestChatCitation:
         # QA-CIT1b-1: the fragment enrichment runs after the metadata is built and wrote the words back.
         [citation] = _cite([_split_chat_record()], agent=agent)
         _assert_text_free(citation)
-        assert citation["metadata"]["quoteHash"] == _quote_hash_of(SECRET)
+        # Text joined from children is no quote (QA r2-1), so not hashed either; the block is still named.
+        assert "quoteHash" not in citation["metadata"] and citation["metadata"]["blockId"] == "pv-1"
 
     @pytest.mark.asyncio
     async def test_the_streamed_chunks_carry_none_of_its_words(self) -> None:
@@ -574,3 +575,59 @@ class TestQuoteOncePerAnswer:
         _, [after] = normalize_citations_and_chunks(_answer([changed]), [], records=[changed], quote_memo=memo)
         assert before["metadata"]["quote"] == {"exact": NORMALISED}
         assert after["metadata"]["quote"] == {"exact": "Now it ships in June."}
+
+
+class TestQuoteBasis:
+    """QA r2: the stored hash is `quote_hash` of the block's own text, the bound is on the normalised text, code is quoted."""
+
+    @pytest.mark.parametrize("text", ["Cafe­́ plan", "e​́t", "ᄀ​ᅡ 한"])
+    def test_the_stored_hash_is_the_hash_of_the_block_text(self, text: str) -> None:
+        [citation] = _cite([_with_block(_stored_record("rec-1"), data=text)])
+        meta = citation["metadata"]
+        assert meta["quoteHash"] == quote_hash(text)
+        assert meta["quoteHash"] == quote_hash(meta["quote"]["exact"])
+
+    def test_the_bound_is_on_the_normalised_text(self) -> None:
+        text = "x " * 4095 + "xy"  # 8192 code points normalised, longer raw once spaces are doubled
+        raw = text.replace(" ", "  ")
+        assert len(" ".join(raw.split())) == 8192 < len(raw)
+        [citation] = _cite([_with_block(_stored_record("rec-1"), data=raw)])
+        assert citation["metadata"]["quote"] == {"exact": text}
+
+    def test_a_code_block_is_quoted(self) -> None:
+        record = _with_block(_stored_record("rec-1"), type="code", data={"text": "def plan():\n    return 'May'"})
+        [citation] = _cite([record])
+        assert citation["metadata"]["quote"] == {"exact": "def plan(): return 'May'"}
+
+    @pytest.mark.parametrize("agent", [False, True])
+    def test_a_container_whose_words_are_in_its_children_has_no_quote(self, agent: bool) -> None:
+        # QA r2-1: an inline-image paragraph is an empty container with text and image children; their joined text
+        # (with an "Image" placeholder) is not the source's words, so it is no quote.
+        record = _stored_record("rec-1", external_revision_id="etag-7")
+        record["block_containers"]["blocks"] = [
+            {"id": "blk-1", "index": 0, "type": "text", "data": "", "content_hash": RECON},
+            {"id": "blk-1a", "index": 1, "type": "text", "data": "Click Save", "parent_block_index": 0, "format": "txt"},
+            {"id": "blk-1b", "index": 2, "type": "image", "data": {"uri": "https://img.example/s.png"}, "parent_block_index": 0},
+            {"id": "blk-1c", "index": 3, "type": "text", "data": "then Close", "parent_block_index": 0, "format": "txt"},
+        ]
+        [citation] = _cite([record], agent=agent)
+        meta = citation["metadata"]
+        assert "Image" in citation["content"], "the displayed text still shows where the image was"
+        assert not QUOTE_FIELDS & meta.keys()
+        assert (meta["blockId"], meta["blockHash"], meta["externalRevisionId"]) == (
+            "blk-1", _sri("sha256", bytes.fromhex(SHA)), "etag-7",
+        )
+        assert "Image" not in json.dumps({k: meta[k] for k in meta if k not in ("blockText", "webUrl")})
+        assert "_assembledText" not in meta, "the internal mark never leaves the answer path"
+
+    def test_a_chat_id_alone_makes_a_citation_text_free(self) -> None:
+        # QA r2-5: metadata built without `get_enhanced_metadata` (no kind) but naming a chat record.
+        from app.utils.citation_fields import finish_answer_citations
+
+        [citation] = finish_answer_citations([{
+            "content": SECRET, "chunkIndex": 1, "citationType": "vectordb|document",
+            "metadata": {"recordId": "chat:sess-a", "blockId": "pv-1", "blockType": "text", "blockText": SECRET,
+                         "recordName": "Private A", "webUrl": "https://x.example/#:~:text=SECRET"},
+        }])
+        _assert_text_free(citation)
+        assert citation["metadata"]["quoteHash"] == quote_hash(SECRET)

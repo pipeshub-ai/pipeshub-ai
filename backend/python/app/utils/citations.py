@@ -13,7 +13,7 @@ from app.utils.chat_helpers import (
     is_base64_image,
     valid_group_labels,
 )
-from app.utils.citation_fields import QuoteMemo, finish_answer_citations
+from app.utils.citation_fields import ASSEMBLED_TEXT, QuoteMemo, finish_answer_citations
 from app.utils.logger import create_logger
 from app.utils.text_fragments import SourceFormat, split_fragment_directive
 from app.web.url import display_domain
@@ -1006,6 +1006,8 @@ def _enrich_metadata_from_fragment(
     if metadata.get("blockText"):
         return
     metadata["blockText"] = display_content
+    # Joined from the children, with a placeholder per image: shown, but not the source's words to quote.
+    metadata[ASSEMBLED_TEXT] = True
     if not fragment_text or metadata.get("hideWeburl"):
         return
     origin = metadata.get("origin") or record.get("origin") or ""

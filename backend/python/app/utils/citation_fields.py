@@ -31,6 +31,8 @@ _QUOTE_MAX = 8192
 _TOKEN_MAX = 1024
 # Only these blocks' text is the source's own words. A table's summary and a row's sentence are written by a model.
 _QUOTED_BLOCK_TYPES = frozenset({"text", "code"})
+# Set on a citation whose `blockText` was joined from the block's children; never emitted.
+ASSEMBLED_TEXT = "_assembledText"
 
 # The reconciliation hash is `<sha256 hex>:<md5 hex>` (or the sha256 alone, code units); its sha256 is the block's hash.
 _RECONCILIATION_HASH = re.compile(r"^([0-9a-f]{64})(?::[0-9a-f]{32})?$")
@@ -106,7 +108,10 @@ def _quote_fields(metadata: dict[str, Any], memo: QuoteMemo | None = None) -> di
     """The quote of a cited block: its normalised text, the span of it, and its hash. With `memo`, each block's are
     worked out once: a streamed answer resolves its citations again on every chunk."""
     text = metadata.get("blockText")
-    if "blockId" not in metadata or metadata.get("blockType") not in _QUOTED_BLOCK_TYPES or not isinstance(text, str):
+    if (
+        "blockId" not in metadata or metadata.get("blockType") not in _QUOTED_BLOCK_TYPES
+        or metadata.get(ASSEMBLED_TEXT) or not isinstance(text, str)
+    ):
         return {}
     if memo is None:
         return _quote_of(text)
@@ -153,7 +158,8 @@ def finish_answer_citations(citations: list[dict[str, Any]], memo: QuoteMemo | N
             finished.append(citation)
             continue
         metadata = {**metadata, **_quote_fields(metadata, memo)}
-        if metadata.get("sourceKind") == CHAT_SOURCE_KIND:
+        metadata.pop(ASSEMBLED_TEXT, None)
+        if is_chat_record({"source_kind": metadata.get("sourceKind")}, metadata.get("recordId")):
             finished.append({**citation, "content": "", "metadata": chat_citation_metadata(metadata)})
         else:
             finished.append({**citation, "metadata": metadata})
@@ -161,6 +167,7 @@ def finish_answer_citations(citations: list[dict[str, Any]], memo: QuoteMemo | N
 
 
 __all__ = [
+    "ASSEMBLED_TEXT",
     "CHAT_RECORD_ID_PREFIX",
     "CHAT_SOURCE_KIND",
     "QuoteMemo",
