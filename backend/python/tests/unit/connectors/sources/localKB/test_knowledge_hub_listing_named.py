@@ -1060,3 +1060,34 @@ class TestOneGateForConcurrentAsks:
         with _with_listing(Together(NamedSet([NODES[0]]))):
             await _call(service)
         assert service.gate_calls == 1
+
+
+class TestTheMetaReadFailing:
+    @pytest.mark.parametrize("code", [422, 503])
+    async def test_the_page_stands_when_the_one_row_read_for_the_options_fails(self, code: int) -> None:
+        class Failing(Service):
+            async def get_nodes(self, **kw: Any) -> KnowledgeHubNodesResponse:  # noqa: ANN401
+                self.calls.append(kw)
+                return KnowledgeHubNodesResponse(success=False, error="refused", errorCode=code, items=[])
+
+        service = Failing()
+        with _with_listing(Listing(NamedSet(NODES))):
+            result = await _call(service, limit=3, include="availableFilters,permissions")
+        assert result.success and [i.id for i in result.items] == ["n001", "n002", "n003"]
+        assert result.permissions is None and result.filters.applied is not None and result.filters.available is None
+        assert len(service.calls) == 1
+
+
+class TestAnEmptyTextWithNoListing:
+    async def test_the_plain_listing_under_a_connection_limit_keeps_the_text_it_was_sent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _limited(monkeypatch)
+        seen: list[dict[str, Any]] = []
+
+        async def inside(request: Any, service: Any, query: Any, *, bounded: Any, params: dict[str, Any]) -> Any:  # noqa: ANN401
+            seen.append(params)
+            return KnowledgeHubNodesResponse(success=True, items=[])
+
+        monkeypatch.setattr(knowledge_hub_router, "_root_inside_connection", inside)
+        with _with_listing(NO_LISTING):
+            await _call(Service(), request=_request({}), q="")
+        assert seen and seen[0]["q"] == ""

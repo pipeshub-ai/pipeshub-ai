@@ -576,3 +576,21 @@ class TestOneGateForTheHooks:
         with patch.object(KnowledgeHubService, "named_gate", none):
             await ask(world, Both(["app0"], [_named(0)]), node_types="app,record")
         assert reads == 1
+
+
+class TestTheAppsLeaveBetweenPages:
+    async def test_no_record_is_lost_when_the_apps_a_cursor_was_issued_in_are_gone(self) -> None:
+        records = [_named(i) for i in range(6)]
+        world = World({"app0": app_row("app0", name="zzz")}, ["app0"])         # sorts after every record
+        first = await ask(world, NamedListing(["app0"], records), limit=1, node_types="app,record")
+        assert [i.id for i in first.items] == ["app0"] and first.pagination.nextCursor
+        gone = NamedListing([], records)                  # app0 was untagged in between
+        ids: list[str] = []
+        cursor = first.pagination.nextCursor
+        for _ in range(20):
+            page = await ask(world, gone, cursor=cursor, limit=1, node_types="app,record")
+            ids += [i.id for i in page.items]
+            cursor = page.pagination.nextCursor
+            if not cursor:
+                break
+        assert ids == [f"r{i:03d}" for i in range(6)]

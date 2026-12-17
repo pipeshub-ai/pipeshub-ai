@@ -81,7 +81,8 @@ class NamedSet:
     #: rule for the rest. It raises ``NamedFallback`` when it cannot answer in time, and the request is then read the way a listing that cannot be named is read.
     arrows: "Callable[[list[str]], Awaitable[dict[str, bool]]] | None" = field(default=None, compare=False)
     #: The listing fields of the rows of ONE page that the node's own document does not carry (the connector, size and extension, the parent the row is listed under...), by row id, built
-    #: the way the provider builds its rows. Asked after the page was cut, like ``arrows``, and it raises ``NamedFallback`` the same way.
+    #: the way the provider builds its rows. Asked for the rows of ONE page, after the page was cut, unless the request filters or sorts by a value only it supplies (the size, the connector): then it is asked for every named id
+    #: (at most ``NAMED_MAX``) before the cut. It raises ``NamedFallback`` the same way.
     fields: "Callable[[list[str]], Awaitable[dict[str, Mapping[str, Any]]]] | None" = field(default=None, compare=False)
     #: Whether the ``record_types`` filter of the store this listing reads holds a folder whose record type matches (the rows of the PostgreSQL listing: any record) or only the rows that are records
     #: (Neo4j and ArangoDB: ``nodeType = 'record'``). A listing names the store's own rule; the default is the one every listing had.

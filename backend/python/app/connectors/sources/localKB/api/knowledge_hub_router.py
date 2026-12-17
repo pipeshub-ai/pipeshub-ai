@@ -551,7 +551,7 @@ async def _handle_get_nodes(
         if bounded is not None and bounded.mode == "named" and not listing.active:
             raise _bad_cursor()
         listing_params = {
-            "q": q or None, "sort_by": sort_by, "sort_order": sort_order, "node_types": node_types,
+            "q": (q or None) if listing.active else q, "sort_by": sort_by, "sort_order": sort_order, "node_types": node_types,
             "record_types": record_types, "origins": origins, "connector_ids": connector_ids,
             "author_ids": ",".join(parsed_author_ids) if parsed_author_ids else None,
             "indexing_status": indexing_status, "created_at": created_at, "updated_at": updated_at,
@@ -1204,7 +1204,7 @@ async def _listing_named(
     if bounded is not None and bounded.key is not None:
         # Resumed by the sort value and id of the last row handed out, so a row that stopped matching in between neither repeats nor hides another one (an offset would).
         # The leading apps are their own run at the front: a cursor from there (``apps_done`` unset) continues them, one from after them continues the rest.
-        if front and not bounded.apps_done:
+        if _leads_with_apps(query) and not bounded.apps_done:
             tail = [*_apps_after(rows[:front], bounded.key, query), *rows[front:]]
         else:
             tail = _apps_after(rows[front:], bounded.key, query)
@@ -1234,9 +1234,7 @@ async def _listing_named(
         row = rows[index]
         return {"key": (getattr(row, _SORT_ATTR.get(query["sort_by"], "name")), row.id), "apps_done": leads and index >= front}
 
-    filters, permissions, first = await _page_meta(request, service, query, org_id, extras, limited=limited)
-    if first is not None and not first.success:
-        return first
+    filters, permissions = await _page_meta(request, service, query, org_id, extras, limited=limited)
     return KnowledgeHubNodesResponse(
         success=True,
         items=page,
@@ -1363,10 +1361,10 @@ def _apps_after(rows: list[NodeItem], key: tuple[object, str], query: dict[str, 
 
 async def _page_meta(
     request: Request, service: KnowledgeHubService, query: dict[str, Any], org_id: str, extras: list[str] | None, *, limited: bool,
-) -> tuple[FiltersInfo, Any, Any]:
-    """``(filters, permissions, first)`` of a page no search read answered: the applied filters are the request's own, with no read; the options and the permissions come from one row
+) -> tuple[FiltersInfo, Any]:
+    """``(filters, permissions)`` of a page no search read answered: the applied filters are the request's own, with no read; the options and the permissions come from one row
     read, only when asked. That row is read without the Author filter: the options and the permissions do not depend on it, and a read narrowed by it can be too wide to answer
-    (the page itself was assembled already). ``first`` is that read, for the caller to return when it failed."""
+    (the page itself was assembled already). When that read fails the page stands, with the request's applied filters and no options or permissions."""
     user_id = query["user_id"]
     filters = FiltersInfo(applied=await service._applied_filters(
         None, user_id, org_id, q=query["q"], node_types=query["node_types"], record_types=query["record_types"],
@@ -1375,14 +1373,17 @@ async def _page_meta(
         size=query["size"], sort_by=query["sort_by"], sort_order=query["sort_order"],
     ))
     if not extras:
-        return filters, None, None
+        return filters, None
     first = await service.get_nodes(
         **{**query, "page": 1, "limit": 1, "cursor": None, "flattened": True, "include": extras, "author_ids": None},
         **({"within_app_ids": await _within_apps(request, org_id, user_id)} if limited else {}),
     )
-    if first.success and first.filters is not None:
+    if not first.success:
+        _log.warning("knowledge_hub.page_meta.unavailable code=%s", first.errorCode)
+        return filters, None
+    if first.filters is not None:
         filters.available = first.filters.available
-    return filters, first.permissions, first
+    return filters, first.permissions
 
 
 async def _within_apps(request: Request, org_id: str, user_id: str) -> frozenset:
@@ -1450,9 +1451,7 @@ async def _listing_refill(
         if len(remaining) > limit:
             # A page of apps only, and more apps follow: no search read answers it, so its filters come as a named page's do.
             end = seen + len(lead_rows)
-            filters, permissions, first = await _page_meta(request, service, query, org_id, extras, limited=limited)
-            if first is not None and not first.success:
-                return first
+            filters, permissions = await _page_meta(request, service, query, org_id, extras, limited=limited)
             last = lead_rows[-1]
             return KnowledgeHubNodesResponse(
                 success=True,
