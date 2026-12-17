@@ -272,6 +272,22 @@ describe('OrgEraser', () => {
     expect(repo.markChecked.called).to.equal(false);
   });
 
+  it('a sweep that fails before the final check is not reported as the sweep of an erased organisation', async () => {
+    const key = `${SESSION_ENDED_PREFIX}${ORG}/u1`;
+    kv.set(key, '{"at":1,"type":"LOGOUT"}');
+    // the store refuses to remove the session-end records; the rest of the step goes on
+    const del = deps.kv.delete;
+    deps.kv.delete = async (k: string) => {
+      if (k.startsWith(SESSION_ENDED_PREFIX)) throw new Error('store down');
+      return del(k);
+    };
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('residual');
+    const warn = deps.logger.warn as unknown as sinon.SinonStub;
+    expect(warn.calledWithMatch('Session-end records not swept before the final check')).to.equal(true);
+    expect(warn.calledWithMatch('Session-end records of an erased organisation not swept')).to.equal(false);
+  });
+
   it('a sweep that fails once is tried again and removes the records', async () => {
     const key = `${SESSION_ENDED_PREFIX}${ORG}/u1`;
     kv.set(key, '{"at":1,"type":"LOGOUT"}');

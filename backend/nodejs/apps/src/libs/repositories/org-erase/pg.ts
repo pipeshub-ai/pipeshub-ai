@@ -294,15 +294,26 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
     );
   }
 
-  async listEraseDue(cutoff: Date, limit: number): Promise<DeletedOrg[]> {
-    return (await this.deletedOrgs())
+  async listEraseDue(
+    cutoff: Date,
+    limit: number,
+    now: Date,
+  ): Promise<DeletedOrg[]> {
+    const due: DeletedOrg[] = [];
+    // `identity.deleted_orgs` does not return the progress, so each candidate's retry time is read in its own unit, in
+    // delete order, until `limit` are found: one waiting out a failed check holds no slot.
+    for (const o of (await this.deletedOrgs())
       .filter(
-        (o): o is typeof o & { deleted_at: Date } =>
-          o.deleted_at !== null && o.deleted_at <= cutoff,
+        (r): r is typeof r & { deleted_at: Date } =>
+          r.deleted_at !== null && r.deleted_at <= cutoff,
       )
-      .sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime())
-      .slice(0, limit)
-      .map((o) => ({ id: o.org_id, deletedAt: o.deleted_at }));
+      .sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime())) {
+      if (due.length >= limit) break;
+      const { retryAt } = await this.getProgress(o.org_id, 'deleted');
+      if (retryAt && retryAt > now) continue;
+      due.push({ id: o.org_id, deletedAt: o.deleted_at });
+    }
+    return due;
   }
 
   async getProgress(

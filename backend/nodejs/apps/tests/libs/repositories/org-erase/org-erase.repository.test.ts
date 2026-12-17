@@ -130,13 +130,16 @@ describe('MongoOrgEraseRepository', () => {
     } as never);
     const cutoff = new Date('2026-10-01');
     const repo = new MongoOrgEraseRepository({ dueFilter: { kind: { $ne: 'x' } } });
-    const rows = await repo.listEraseDue(cutoff, 5);
+    const now = new Date('2026-12-01');
+    const rows = await repo.listEraseDue(cutoff, 5, now);
     expect(rows[0]!.id).to.equal('507f1f77bcf86cd799439012');
+    // An org waiting out a failed final check is left out before the limit, so it holds no slot.
     expect(find.firstCall.args[0]).to.deep.equal({
       kind: { $ne: 'x' },
       isDeleted: true,
       deletedAt: { $lte: cutoff },
       'erase.erasedAt': { $exists: false },
+      'erase.retryAt': { $not: { $gt: now } },
     });
   });
 

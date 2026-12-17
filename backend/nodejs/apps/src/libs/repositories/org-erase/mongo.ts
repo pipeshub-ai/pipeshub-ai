@@ -220,13 +220,19 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
     );
   }
 
-  async listEraseDue(cutoff: Date, limit: number): Promise<DeletedOrg[]> {
+  async listEraseDue(
+    cutoff: Date,
+    limit: number,
+    now: Date,
+  ): Promise<DeletedOrg[]> {
     const rows = await Org.find(
       {
         ...this.dueFilter,
         isDeleted: true,
         deletedAt: { $lte: cutoff },
         [this.paths.deleted.erasedAt]: { $exists: false },
+        // No retry time, or one that has passed (`$not` also matches a missing field).
+        [this.paths.deleted.retryAt]: { $not: { $gt: now } },
       },
       { _id: 1, deletedAt: 1 },
     )

@@ -268,7 +268,7 @@ export class OrgEraser {
     }
 
     // This service writes them; whatever the sweep could not remove is counted as residual below.
-    await this.sweepSessionEnds(orgId);
+    await this.sweepSessionEnds(orgId, 'beforeCheck');
     const residual = await this.zeroCheck(orgId, python, retained);
     if (filesLeft > 0) residual.files = filesLeft;
     const ok = Object.keys(residual).length === 0;
@@ -296,7 +296,7 @@ export class OrgEraser {
       });
       return 'residual';
     }
-    if (!(await this.sweepSessionEnds(orgId))) {
+    if (!(await this.sweepSessionEnds(orgId, 'erased'))) {
       this.unswept.add(orgId);
       this.scheduleSweep();
     }
@@ -309,10 +309,14 @@ export class OrgEraser {
   /**
    * Removes the organisation's session-end records: before the zero check, and again once the erase is stamped for one
    * written meanwhile (a held record retried while the erase ran); a held record written later is removed by its own
-   * writer. Answers whether the records went.
+   * writer. Answers whether the records went. `stage` says which: a failure before the check is counted as residual by
+   * that check (nothing is erased yet); one after the stamp is swept again later (`unswept`).
    */
-  private async sweepSessionEnds(orgId: string): Promise<boolean> {
-    // Tried a few times here; an organisation whose sweep fails every try is swept again later (`unswept`).
+  private async sweepSessionEnds(
+    orgId: string,
+    stage: 'beforeCheck' | 'erased',
+  ): Promise<boolean> {
+    // Tried a few times here before giving up.
     let failure: unknown;
     for (let attempt = 0; attempt < SWEEP_ATTEMPTS; attempt++) {
       try {
@@ -327,7 +331,9 @@ export class OrgEraser {
       }
     }
     this.deps.logger.warn(
-      'Session-end records of an erased organisation not swept',
+      stage === 'erased'
+        ? 'Session-end records of an erased organisation not swept'
+        : 'Session-end records not swept before the final check; the check counts them as left',
       {
         orgId,
         error_type: failure instanceof Error ? failure.name : typeof failure,
@@ -339,7 +345,8 @@ export class OrgEraser {
   /** Sweeps again every erased organisation whose session-end records are still left; answers how many still are. */
   async retryUnsweptSessionEnds(): Promise<number> {
     for (const orgId of [...this.unswept]) {
-      if (await this.sweepSessionEnds(orgId)) this.unswept.delete(orgId);
+      if (await this.sweepSessionEnds(orgId, 'erased'))
+        this.unswept.delete(orgId);
     }
     if (this.unswept.size > 0) this.scheduleSweep();
     return this.unswept.size;

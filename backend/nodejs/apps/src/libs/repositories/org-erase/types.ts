@@ -41,8 +41,11 @@ export interface OrgEraseRepository {
   listUndeactivated(limit: number): Promise<DeletedOrg[]>;
   /** Records that the deactivation completed. */
   markDeactivated(orgId: string, at: Date): Promise<void>;
-  /** Deleted on or before `cutoff` and not erased by the `deleted` track; oldest delete first. */
-  listEraseDue(cutoff: Date, limit: number): Promise<DeletedOrg[]>;
+  /**
+   * Deleted on or before `cutoff`, not erased by the `deleted` track, and not waiting out a failed final check (its
+   * `retryAt` after `now`); oldest delete first. Waiting ones are left out before `limit`, so they hold no slot.
+   */
+  listEraseDue(cutoff: Date, limit: number, now: Date): Promise<DeletedOrg[]>;
   /** The track's progress (empty when it never started, or the organisation is unknown). */
   getProgress(orgId: string, track: OrgEraseTrack): Promise<OrgEraseProgress>;
   /** Asks again: stamps `requestedAt`, and counts an attempt when `retry`. */
