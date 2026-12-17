@@ -83,6 +83,31 @@ describe('toast onClose: once, with its reason, on every way a toast can end', (
     expect(useToastStore.getState().toasts.filter((t) => !t.isExiting)).toEqual([]);
   });
 
+  it('a handler given to a loading toast after it was replaced is kept for its outcome, and the one that already fired is not called again', () => {
+    const first = vi.fn();
+    const later = vi.fn();
+    const id = toast.loading('Working', { onClose: first });
+    toast.info('Other');
+    expect(first.mock.calls).toEqual([['replaced']]);
+    toast.update(id, { onClose: later });
+    toast.update(id, { variant: 'success', title: 'Done' });
+    expect(later).not.toHaveBeenCalled();
+    toast.dismiss(id);
+    expect(later.mock.calls).toEqual([['dismissed']]);
+    expect(first).toHaveBeenCalledTimes(1);
+  });
+
+  it('an action that dismisses its own toast and then carries on is finished before onClose hears of it', () => {
+    const order: string[] = [];
+    const id: string = toast.success('Removed', {
+      onClose: (reason) => order.push(`close:${reason}`),
+      action: { label: 'Undo', onClick: () => { toast.dismiss(id); order.push('rest of the action'); } },
+    });
+    runToastAction(id, () => useToastStore.getState().toasts[0].action?.onClick?.());
+    useToastStore.getState().removeToast(id, 'action');
+    expect(order).toEqual(['rest of the action', 'close:action']);
+  });
+
   it('a toast with a longer life than the others is not ended early, and its handler is not called while it shows', () => {
     const onClose = vi.fn();
     toast.success('Saved', { onClose, duration: 10_000 });

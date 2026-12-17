@@ -49,6 +49,27 @@ describe('toast onClose through the host: what the reader pressed is the reason'
     expect(order).toEqual(['undo', 'close:action']);
   });
 
+  it('an action that replaces its loading toast and publishes the outcome under the old id leaves that outcome open', async () => {
+    const outcomeClosed = vi.fn();
+    render(<ToastContainer />);
+    let id = '';
+    act(() => {
+      id = toast.loading('Working', {
+        action: {
+          label: 'Cancel',
+          onClick: () => {
+            toast.info('Other');
+            toast.update(id, { variant: 'success', title: 'Done', onClose: outcomeClosed });
+          },
+        },
+      });
+    });
+    await screen.findByText('Working');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(outcomeClosed).not.toHaveBeenCalled();
+    expect(useToastStore.getState().toasts.some((t) => t.title === 'Done' && !t.isExiting)).toBe(true);
+  });
+
   it('a press on the card text closes it as `close`', async () => {
     const onClose = vi.fn();
     render(<ToastContainer />);

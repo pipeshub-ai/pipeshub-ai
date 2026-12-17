@@ -3359,6 +3359,22 @@ describe('Knowledge base page — an edition\'s extra listing parameters', () =>
     expect(urlNow()).toContain(`groupIds=${ID}`);
   });
 
+  it('reading the link again once the names are known leaves the search the reader has typed since', async () => {
+    extraEdition.set({ keys: [], known: false });
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    // Typed, and not yet in the link (the link follows after the debounce).
+    act(() => useKnowledgeBaseStore.getState().setAllRecordsSearchQuery('budget'));
+    act(() => extraEdition.set(ON));
+
+    await waitFor(() => expect(lastParams()).toMatchObject({ groupIds: ID }));
+    expect(useKnowledgeBaseStore.getState().allRecordsSearchQuery).toBe('budget');
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter.extra).toEqual({ groupIds: ID });
+  });
+
   it('applies the edition\'s rules for the values to a link read before the names were known', async () => {
     extraEdition.set({ keys: [], known: false });
     extraEdition.normalize = (bag) => (bag?.groupIds ? { ...bag, groupIds: bag.groupIds.split(',').slice(0, 2).join(',') } : bag);

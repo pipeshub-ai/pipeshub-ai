@@ -109,11 +109,17 @@ let actingOn: string | null = null;
  */
 export function runToastAction(id: string, run: () => void): void {
   const before = actingOn;
+  const outer = deferredCloses;
+  const owed: [string, ToastCloseReason][] = [];
   actingOn = resolveToastId(id);
+  // The closes the action brings about (its own `dismiss`) are told once it has finished, not in the middle of it.
+  deferredCloses = owed;
   try {
     run();
   } finally {
     actingOn = before;
+    deferredCloses = outer;
+    for (const [closedId, reason] of owed) closeOrDefer(closedId, reason);
   }
 }
 
@@ -152,6 +158,8 @@ function scheduleRemoval(id: string, duration: number | null | undefined, remove
 // and its success or error comes back as the current toast when it arrives.
 type ToastSnapshot = Omit<Toast, 'id' | 'createdAt' | 'isExiting'> & { renderDescription?: () => ReactNode };
 const replacedLoading = new Map<string, ToastSnapshot>();
+/** A handler given to a loading toast after it was replaced: it goes to the outcome. (The one it had fired at replacement.) */
+const closeForReplaced = new Map<string, (reason: ToastCloseReason) => void>();
 // A returned outcome has a new id; updates and dismissals sent to the old id follow it.
 const forwardedIds = new Map<string, string>();
 
@@ -191,12 +199,14 @@ function apiToastToFoldInto(toast: NewToast): string | null {
 function foldedUpdate(
   foldInto: string,
   title: string,
-  options: Pick<ToastOptions, 'icon' | 'duration' | 'showCloseButton' | 'placement'> | undefined,
+  options: Pick<ToastOptions, 'icon' | 'duration' | 'showCloseButton' | 'placement' | 'onClose'> | undefined,
 ): Partial<Omit<Toast, 'id' | 'createdAt'>> {
   const current = useToastStore.getState().toasts.find((t) => t.id === foldInto);
   const showCloseButton = options?.showCloseButton ?? current?.showCloseButton;
   return {
     title,
+    // The caller's close handler goes with its title: it is told when this toast closes.
+    ...(options?.onClose ? { onClose: options.onClose } : {}),
     ...(options?.icon ? { icon: options.icon } : {}),
     ...(showCloseButton !== undefined ? { showCloseButton } : {}),
     ...(options?.placement ? { placement: options.placement } : {}),
@@ -406,6 +416,8 @@ export const useToastStore = create<ToastStore>()(
         if (!get().toasts.some((t) => t.id === id && isShowing(t))) {
           replacedLoading.delete(requestedId);
           replacedLoading.delete(id);
+          closeForReplaced.delete(requestedId);
+          closeForReplaced.delete(id);
         }
         // A toast still waiting for its turn is simply dropped.
         if (get().toasts.some((t) => t.id === id && t.isWaiting)) {
@@ -460,6 +472,7 @@ export const useToastStore = create<ToastStore>()(
         const showing = get().toasts.some((t) => t.id === id && !t.isExiting);
         // (a waiting toast counts as showing here: it is updated where it waits)
         if (replaced && !showing) {
+          if (updatedOnClose) closeForReplaced.set(id, updatedOnClose);
           const next: ToastSnapshot = {
             ...replaced,
             ...toastUpdates,
@@ -470,11 +483,13 @@ export const useToastStore = create<ToastStore>()(
             return;
           }
           replacedLoading.delete(id);
+          const outcomeOnClose = updatedOnClose ?? closeForReplaced.get(id);
+          closeForReplaced.delete(id);
           // The outcome's own close button and lifetime, not the loading toast's.
           const { duration: _loadingDuration, showCloseButton: _loadingClose, ...outcome } = next;
           const newId = get().addToast({
             ...outcome,
-            ...(updatedOnClose ? { onClose: updatedOnClose } : {}),
+            ...(outcomeOnClose ? { onClose: outcomeOnClose } : {}),
             ...(toastUpdates.duration !== undefined ? { duration: toastUpdates.duration } : {}),
             ...(toastUpdates.showCloseButton !== undefined ? { showCloseButton: toastUpdates.showCloseButton } : {}),
           });
@@ -516,6 +531,7 @@ export const useToastStore = create<ToastStore>()(
         onCloseByToastId.clear();
         renderDescriptionByToastId.clear();
         replacedLoading.clear();
+        closeForReplaced.clear();
         forwardedIds.clear();
         forgetApiErrorToast();
         removalTimers.forEach((timer) => {

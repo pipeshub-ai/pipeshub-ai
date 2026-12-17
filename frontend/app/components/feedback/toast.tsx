@@ -15,7 +15,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
 import type { Toast as ToastType, ToastCloseReason, ToastVariant } from '@/lib/store/toast-store';
-import { getToastRenderDescription, runToastAction } from '@/lib/store/toast-store';
+import { getToastRenderDescription, isToastActive, runToastAction } from '@/lib/store/toast-store';
 import { Link } from '@/lib/navigation';
 
 // ========================================
@@ -199,7 +199,8 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
                   if (toast.isExiting) return;
                   // A handler that dismisses its own toast still ends it as the action's.
                   runToastAction(toast.id, () => toast.action?.onClick?.());
-                  onDismiss(toast.id, 'action');
+                  // Only this card is ended: if the action handed its id on to another toast (an outcome shown under it), that one is not the reader's to close.
+                  if (isToastActive(toast.id)) onDismiss(toast.id, 'action');
                 }}
               >
                 {toast.action.icon && <MaterialIcon name={toast.action.icon} size={14} />}

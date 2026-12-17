@@ -381,11 +381,11 @@ function KnowledgeBasePageContent() {
   // Whether the link was last read while it was unknown which extras are in use: it is read again once known.
   const hydratedBeforeKnown = useRef(false);
 
-  const hydrateFromUrl = (force: boolean) => {
+  const hydrateFromUrl = () => {
     const currentUrl = searchParams.toString();
 
     // Skip if we already processed this exact URL (prevents echo from the write-effect below)
-    if (!force && currentUrl === lastHydratedUrl.current) return;
+    if (currentUrl === lastHydratedUrl.current) return;
 
     // On initial mount, Next.js may have empty searchParams while location has the real query
     const locationSearch = typeof window !== 'undefined' ? window.location.search.replace(/^\?/, '') : '';
@@ -424,14 +424,26 @@ function KnowledgeBasePageContent() {
     }
   };
 
+  // Once it is known which extras are in use, only the extras are read from the link again: the search and the rest of the filter may have changed in the
+  // store since (the link follows them after a delay), and reading those from the older link would undo them.
+  const rehydrateExtrasFromUrl = () => {
+    hydratedBeforeKnown.current = false;
+    if (!getIsAllRecordsMode(searchParams)) return;
+    const store = useKnowledgeBaseStore.getState();
+    const extra = normalizeListingExtras(parseAllRecordsParams(searchParams, extraKeysRef.current).filter.extra);
+    // Nothing the link carries is in use (or the edition's rules took it all): the filter keeps what the reader has set since.
+    if (extrasKey(extra) === extrasKey(store.allRecordsFilter.extra)) return;
+    store.hydrateAllRecordsFilter({ ...store.allRecordsFilter, extra: extra ?? undefined });
+  };
+
   // Read URL → Store: Always apply URL params to store when URL changes
   useEffect(() => {
-    hydrateFromUrl(false);
+    hydrateFromUrl();
   }, [searchParams]);
 
   // The link was read before it was known which extras are in use: read it again now, even though the URL itself has not changed.
   useEffect(() => {
-    if (extraKeysKnown && hydratedBeforeKnown.current) hydrateFromUrl(true);
+    if (extraKeysKnown && hydratedBeforeKnown.current) rehydrateExtrasFromUrl();
   }, [extraKeysKnown, extraKeysKey]);
 
   // Parameters that turned out not to be in use leave the filter, and the URL follows.
