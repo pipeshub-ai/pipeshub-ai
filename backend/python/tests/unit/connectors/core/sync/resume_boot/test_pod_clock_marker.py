@@ -348,6 +348,39 @@ def test_a_dead_row_written_by_a_clock_far_ahead_is_never_resumed_twice_or_besid
     assert all(len(r) <= 1 for r in runs.values())
 
 
+# --- a writer far ahead: the catch-up is delayed by the writer's lead, never duplicated ---------------------------------------------------
+_AHEAD = pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "the stated cost of a writer's clock more than the envelope ahead: its pod-clock start reads as in the future, so no boot catches the "
+    "connector up until the store's clock has passed that start plus 600 s: a delay bounded by the writer's lead, never a second run"))
+
+
+@pytest.mark.parametrize("w", [0.0, 900.0, 3600.0, pytest.param(86400.0, marks=_AHEAD)])
+def test_a_webhook_catch_up_after_a_writer_far_ahead_died_is_delayed_by_its_lead(w) -> None:
+    """The writer (clock ``w`` ahead) runs the drain before its store ever opens and dies at 600 s; a peer boots 2 h later. Inside the lead
+    (+1 day) the catch-up waits for a boot later than the start plus the lead plus 600 s (``test_the_ahead_delay_ends_with_the_lead``)."""
+    runs, rep, *_ = _world(pods=2, skews=[w, 0.0], open_after=[10**6, 0.0], stagger=7200.0, kind="webhook", crash={0: 600.0}, limit=12000.0)
+    assert rep["webhook_missed"] == 0, f"{rep['webhook_missed']} webhook catch-ups missed by a boot 2 h after the run"
+    assert not _twice(runs) or all(len(r) == 2 for r in _twice(runs).values())
+
+
+def test_the_ahead_delay_ends_with_the_lead() -> None:
+    """The bound of the delay above: a boot later than the writer's lead (a day) plus the allowance catches every connector up, once."""
+    runs, rep, *_ = _world(pods=2, skews=[86400.0, 0.0], open_after=[10**6, 0.0], stagger=86400.0 + 1500.0, kind="webhook", crash={0: 600.0}, limit=200000.0)
+    assert rep["webhook_missed"] == 0
+    assert all(len(r) == 2 and r[1][0] >= 86400.0 for r in runs.values()), "the drain's run is the writer's; the catch-up is the later boot's, once"
+
+
+@pytest.mark.parametrize("w", [0.0, pytest.param(86400.0, marks=_AHEAD)])
+def test_a_dead_row_with_a_pod_clock_heartbeat_far_ahead_is_resumed_by_a_boot_after_a_stale_window(w) -> None:
+    """OSS's coordinator (heartbeat liveness). The writer runs the drain (900 s runs) before its store ever opens and is killed at 300 s; a peer
+    boots 40 minutes later, past the 30 minute stale window. Control (no skew): the dead rows are resumed. A day ahead: the start reads as in the future,
+    so the resume waits for the writer's lead (the cell above)."""
+    with _oss_replicas():
+        runs, rep, *_ = _world(pods=2, skews=[w, 0.0], open_after=[10**6, 0.0], stagger=2400.0, kind="webhook", run_seconds=900.0, crash={0: 300.0},
+                               local_coordinator=True, limit=6000.0)
+    assert rep["webhook_missed"] == 0, f"{rep['webhook_missed']} dead rows not resumed by a boot 40 min later"
+
+
 def test_the_correction_retry_is_held_by_the_container_so_that_shutdown_cancels_it() -> None:
     """The retry of the store-clock correction is a task of the container's ``resume_takeover_tasks`` (shutdown cancels that set first and
     joins it): while a start write is still in flight after the first correction, the pod holds such a task."""
