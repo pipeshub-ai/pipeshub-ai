@@ -7,6 +7,8 @@ import { expect } from 'chai';
 import type { ChatMemoryAllowance } from '../../../src/modules/agent-harness/application/chat-records';
 import { ChatNodeReconciler, type ChatNodeStore } from '../../../src/modules/agent-harness/application/memory-parts/chat-node-reconciler';
 import { PartReconciler } from '../../../src/modules/agent-harness/application/memory-parts/part-reconciler';
+import { PartChangeConsumer } from '../../../src/modules/agent-harness/application/memory-parts/part-change-consumer';
+import type { IMessageConsumer } from '../../../src/libs/types/messaging.types';
 import { InMemoryChatNodes } from '../../../src/modules/agent-harness/adapters/in-memory-chat-nodes';
 import { InMemoryPartRegistry } from '../../../src/modules/agent-harness/adapters/in-memory-part-registry';
 import { silentHarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
@@ -107,5 +109,90 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
     const broken = new InMemoryChatNodes();
     broken.sync = async () => { throw new Error('graph down'); };
     expect(await reconciler(broken).tick()).to.deep.include({ sessions: 1, skipped: 0 });
+  });
+
+  it('QA-C34-4: every page of sessions and of nodes is read, and no call carries more than 500 nodes', async () => {
+    const chats: Record<string, FakeChat> = {};
+    for (let i = 0; i < 1250; i += 1) chats[`s${String(i).padStart(5, '0')}`] = { owner: 'u1' };
+    const { store } = world(chats);
+    const nodes = new InMemoryChatNodes();
+    const stale = Array.from({ length: 2300 }, (_, i) => ({ recordId: `chat:z${String(i).padStart(5, '0')}`, createdAt: null, lastActivityAt: null }));
+    await nodes.sync(ORG, stale, []);
+    const calls: Array<{ put: number; remove: number }> = [];
+    const sync = nodes.sync.bind(nodes);
+    nodes.sync = (org, put, remove) => { calls.push({ put: put.length, remove: remove.length }); return sync(org, put, remove); };
+    expect(await new ChatNodeReconciler({ conversations: store, allowance: allowing(), nodes }).reconcileOrg(ORG)).to.deep.equal({ put: 1250, removed: 2300 });
+    expect(nodes.nodes.get(ORG)!.size).to.equal(1250);
+    expect(calls.every((c) => c.put + c.remove <= 500 && (c.put === 0 || c.remove === 0))).to.equal(true);
+    // Removals first.
+    expect(calls.map((c) => (c.remove > 0 ? 'r' : 'p')).join('')).to.equal('rrrrrppp');
+  });
+
+  it('QA-C34-3: a write the graph refuses never holds a removal, and each call stands alone; the pass still fails', async () => {
+    const { store } = world({ a: { owner: 'u1' } });
+    const nodes = new InMemoryChatNodes();
+    await nodes.sync(ORG, [{ recordId: 'chat:gone', createdAt: null, lastActivityAt: null }], []);
+    const sync = nodes.sync.bind(nodes);
+    nodes.sync = async (org, put, remove) => { if (put.length > 0) throw new Error('refused'); return sync(org, put, remove); };
+    let raised = 0;
+    await new ChatNodeReconciler({ conversations: store, allowance: allowing(), nodes }).reconcileOrg(ORG).catch(() => { raised += 1; });
+    expect(raised).to.equal(1);
+    expect(nodes.nodes.get(ORG)!.has('chat:gone')).to.equal(false);
+    // And the other way round: a refused removal does not stop the writes.
+    const other = new InMemoryChatNodes();
+    await other.sync(ORG, [{ recordId: 'chat:gone', createdAt: null, lastActivityAt: null }], []);
+    const write = other.sync.bind(other);
+    other.sync = async (org, put, remove) => { if (remove.length > 0) throw new Error('refused'); return write(org, put, remove); };
+    await new ChatNodeReconciler({ conversations: store, allowance: allowing(), nodes: other }).reconcileOrg(ORG).catch(() => { raised += 1; });
+    expect(raised).to.equal(2);
+    expect(other.nodes.get(ORG)!.has('chat:a')).to.equal(true);
+  });
+
+  it('QA-C34-5: the tombstone removes a deleted or memory-off chat\'s node at once, and keeps a live one', async () => {
+    const chats: Record<string, FakeChat> = { a: { owner: 'u1' }, b: { owner: 'u1' } };
+    const { store } = world(chats);
+    const nodes = new InMemoryChatNodes();
+    const reconciler = new ChatNodeReconciler({ conversations: store, allowance: allowing(), nodes });
+    await reconciler.reconcileOrg(ORG);
+    chats.a!.deleted = true;
+    expect(await reconciler.removeIfGone(ORG, 'a')).to.equal(true);
+    expect(await reconciler.removeIfGone(ORG, 'b')).to.equal(false);
+    expect([...nodes.nodes.get(ORG)!.keys()]).to.deep.equal(['chat:b']);
+  });
+
+  it('QA-C34-5: the change consumer runs the tombstone on a delete, memory or owner change only, and never fails the change on it', async () => {
+    const asked: string[] = [];
+    const ingestion = { syncMany: async () => [] } as unknown as PartIngestion;
+    const logger = { ...silentHarnessLogger, warn: (event: string) => { asked.push(event); } };
+    const consumer = new PartChangeConsumer(ingestion, () => ({}) as IMessageConsumer, logger, 1, undefined, undefined, undefined, {
+      removeIfGone: async (_org: string, session: string) => { asked.push(session); if (session === 'boom') throw new Error('graph down'); return true; },
+    });
+    for (const [kind, session] of [['session.deleted', 'd'], ['session.memory', 'm'], ['session.owner', 'o'], ['session.sharing', 's'], ['messages.added', 'x'], ['session.deleted', 'boom']] as const) {
+      await consumer.apply({ orgId: ORG, sessionId: session, kind, messageIds: [] });
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(asked).to.deep.equal(['d', 'm', 'o', 'boom', 'memory_chat_nodes.tombstone_failed']);
+  });
+
+  it('QA-C34-11/12: a parts failure does not skip the chat nodes, and a chat-node failure logs its status code', async () => {
+    const { store } = world({ a: { owner: 'u1' } });
+    const nodes = new InMemoryChatNodes();
+    await nodes.sync(ORG, [{ recordId: 'chat:deleted', createdAt: null, lastActivityAt: null }], []);
+    const ingestion = { syncSession: async () => ({ put: 0, removed: 0, restated: 0 }) } as unknown as PartIngestion;
+    const registry = new InMemoryPartRegistry();
+    registry.repairOrphans = async () => { throw new Error('registry down'); };
+    const warned: Array<Record<string, unknown>> = [];
+    const logger = { ...silentHarnessLogger, warn: (_e: string, meta?: Record<string, unknown>) => { warned.push(meta ?? {}); } };
+    const failing = new InMemoryChatNodes();
+    failing.idsAfter = async () => { throw Object.assign(new Error('refused'), { statusCode: 422 }); };
+    for (const n of [nodes, failing]) {
+      await new PartReconciler({
+        ingestion, registry, conversations: store, orgs: async () => [ORG], orgDeleted: async () => false,
+        lease: { tryAcquire: async () => true, release: async () => undefined }, holderId: 'h', logger,
+        chatNodes: new ChatNodeReconciler({ conversations: store, allowance: allowing(), nodes: n }),
+      }).tick();
+    }
+    expect([...nodes.nodes.get(ORG)!.keys()]).to.deep.equal(['chat:a']);
+    expect(warned.map((m) => [m['event'], m['statusCode']])).to.deep.include(['memory_chat_nodes.reconcile_failed', 422]);
   });
 });

@@ -22,10 +22,10 @@ def _graph(**answers: object) -> AsyncMock:
 
 async def test_a_node_holds_its_id_kind_org_and_known_dates_only() -> None:
     graph = _graph()
-    assert await MemoryGraph(graph).put_chat_nodes("o1", [ChatNode("chat:a", 1, 2), ChatNode("chat:b")]) == 2
+    assert await MemoryGraph(graph).put_chat_nodes("o1", [ChatNode("chat:a", 1, 2), ChatNode("chat:b"), ChatNode("chat:b")]) == 2
     graph.batch_upsert_nodes.assert_awaited_once_with(
-        [{"id": "chat:a", "orgId": "o1", "kind": "chat", "createdAt": 1, "lastActivityAt": 2},
-         {"id": "chat:b", "orgId": "o1", "kind": "chat"}],
+        [{"id": "o1:chat:a", "orgId": "o1", "kind": "chat", "createdAt": 1, "lastActivityAt": 2},
+         {"id": "o1:chat:b", "orgId": "o1", "kind": "chat", "createdAt": None, "lastActivityAt": None}],
         "memoryItems",
     )
     assert await MemoryGraph(graph).put_chat_nodes("o1", []) == 0
@@ -35,25 +35,25 @@ async def test_an_unconfirmed_write_raises() -> None:
     with pytest.raises(MemoryGraphWriteError):
         await MemoryGraph(_graph(upsert=False)).put_chat_nodes("o1", [ChatNode("chat:a")])
     with pytest.raises(MemoryGraphWriteError):
-        await MemoryGraph(_graph(delete=False, page=[{"_key": "chat:a"}])).remove_chat_nodes("o1", ["chat:a"])
+        await MemoryGraph(_graph(delete=False, page=[{"_key": "o1:chat:a"}])).remove_chat_nodes("o1", ["chat:a"])
 
 
 async def test_removal_names_only_the_orgs_own_nodes() -> None:
-    graph = _graph(page=[{"_key": "chat:a"}])
+    graph = _graph(page=[{"_key": "o1:chat:a"}])
     assert await MemoryGraph(graph).remove_chat_nodes("o1", ["chat:a", "chat:other-org"]) == 1
     _, kwargs = graph.get_documents_paginated.call_args
     assert kwargs["filters"] == {"orgId": "o1", "kind": "chat"}
-    assert kwargs["conditions"] == (Cond("_key", ONE_OF, ["chat:a", "chat:other-org"]),)
+    assert kwargs["conditions"] == (Cond("_key", ONE_OF, ["o1:chat:a", "o1:chat:other-org"]),)
     assert kwargs["raise_on_error"] is True
-    graph.delete_nodes.assert_awaited_once_with(["chat:a"], "memoryItems")
+    graph.delete_nodes.assert_awaited_once_with(["o1:chat:a"], "memoryItems")
     assert await MemoryGraph(_graph()).remove_chat_nodes("o1", []) == 0
 
 
 async def test_the_listing_asks_for_the_failure_and_caps_the_page() -> None:
-    graph = _graph(page=[{"_key": "chat:a"}])
+    graph = _graph(page=[{"_key": "o1:chat:a"}])
     assert await MemoryGraph(graph).chat_node_ids("o1", "chat:0", 5000) == ["chat:a"]
-    args, kwargs = graph.get_documents_paginated.call_args
-    assert args[2] == 1000 and kwargs["after_key"] == "chat:0" and kwargs["raise_on_error"] is True
+    _, kwargs = graph.get_documents_paginated.call_args
+    assert kwargs["limit"] == 1000 and kwargs["after_key"] == "o1:chat:0" and kwargs["raise_on_error"] is True
 
 
 async def test_an_erased_orgs_chat_nodes_go_page_by_page_and_no_other_orgs() -> None:
@@ -66,7 +66,7 @@ async def test_an_erased_orgs_chat_nodes_go_page_by_page_and_no_other_orgs() -> 
 
     graph = InMemoryGraph()
     for org, key in [("org-1", "chat:s0"), ("org-1", "chat:s1"), ("org-1", "chat:s2"), ("org-2", "chat:other")]:
-        graph.add_node("memoryItems", {"_key": key, "orgId": org, "kind": "chat"})
+        graph.add_node("memoryItems", {"_key": f"{org}:{key}", "orgId": org, "kind": "chat"})
     pages = []
     while True:
         report = await erase_org_page(graph, _NoBlobs(), "org-1", page=2)

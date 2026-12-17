@@ -9,6 +9,10 @@ const PATH = '/api/v1/entity/internal/memory/chat-nodes';
 const TIMEOUT_MS = 30_000;
 const TOKEN_TTL = '5m';
 
+/** The route takes whole milliseconds or null: one odd date must not refuse a whole batch. */
+const wholeMs = (at: number | null): number | null =>
+  at !== null && Number.isFinite(at) ? Math.trunc(at) : null;
+
 const idsSchema = z.object({ ids: z.array(z.string()) }).passthrough();
 
 export interface ConnectorChatNodesConfig {
@@ -54,10 +58,8 @@ export class ConnectorChatNodes implements ChatNodes {
     await this.call(orgId, HttpMethod.POST, '', {
       put: put.map((n) => ({
         recordId: n.recordId,
-        ...(n.createdAt !== null ? { createdAt: n.createdAt } : {}),
-        ...(n.lastActivityAt !== null
-          ? { lastActivityAt: n.lastActivityAt }
-          : {}),
+        createdAt: wholeMs(n.createdAt),
+        lastActivityAt: wholeMs(n.lastActivityAt),
       })),
       remove: [...remove],
     });

@@ -10,6 +10,14 @@ import { harnessLogMeta, type HarnessLogger } from '../harness-log';
 import type { ChatNodeReconciler } from './chat-node-reconciler';
 import type { PartIngestion } from './part-ingestion';
 
+const statusCodeOf = (error: unknown): number | undefined => {
+  const code =
+    error !== null && typeof error === 'object'
+      ? (error as { statusCode?: unknown }).statusCode
+      : undefined;
+  return typeof code === 'number' ? code : undefined;
+};
+
 /** N3 (design 10.1): the reconciliation period. */
 export const PART_RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
 const LEASE_NAME = 'memory-part-reconciler';
@@ -120,6 +128,10 @@ export class PartReconciler {
             }),
           );
         }
+        // Apart from the parts: a registry that cannot be reached does not keep a deleted chat's node.
+        await forEnumeratedOrg(orgId, 'memory-chat-nodes-reconcile', () =>
+          this.reconcileChatNodes(orgId),
+        );
       }
       this.deps.logger.info(
         'memory_parts.reconciled',
@@ -226,7 +238,6 @@ export class PartReconciler {
       if (page.length < PAGE || last === undefined) break;
       after = last;
     }
-    await this.reconcileChatNodes(orgId);
     return report;
   }
 
@@ -245,6 +256,8 @@ export class PartReconciler {
         harnessLogMeta('memory_chat_nodes.reconcile_failed', {
           orgId,
           errorType: error instanceof Error ? error.name : typeof error,
+          // A 4xx from the graph's service is a bug that will not heal; a 503 is an outage that will.
+          statusCode: statusCodeOf(error),
         }),
       );
     }

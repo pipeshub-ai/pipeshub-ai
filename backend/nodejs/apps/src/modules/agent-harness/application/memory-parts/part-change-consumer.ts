@@ -7,6 +7,7 @@ import type {
 } from '../../../../libs/types/messaging.types';
 import { PartPoisonError } from '../../domain/memory-parts';
 import { harnessLogMeta, type HarnessLogger } from '../harness-log';
+import type { ChatNodeReconciler } from './chat-node-reconciler';
 import type { PartIngestion, PartSyncOutcome } from './part-ingestion';
 import { deliveryHeartbeat } from '../../../../libs/services/delivery-heartbeat';
 
@@ -80,6 +81,13 @@ export const partConsumerCount = (
 
 /** The consumer group the parts layer reads `conversation-changes` in; the Redis stream is trimmed behind it. */
 export const PART_REGISTRY_GROUP = 'memory-part-registry';
+
+/** Changes after which a conversation may be no chat record any more: its node's tombstone is checked at once. */
+const TOMBSTONE_KINDS = new Set([
+  'session.deleted',
+  'session.memory',
+  'session.owner',
+]);
 
 const MESSAGE_KINDS = new Set([
   'messages.added',
@@ -181,6 +189,8 @@ export class PartChangeConsumer {
       new Promise((resolve) => setTimeout(resolve, ms)),
     /** A cheap read of the store (`PartRegistry.ping`): it throws while the store is unreachable. */
     private readonly probe: () => Promise<void> = () => Promise.resolve(),
+    /** Memory's chat nodes (CHAT-3): their tombstones; absent, nodes go only with the reconciliation. */
+    private readonly chatNodes?: Pick<ChatNodeReconciler, 'removeIfGone'>,
   ) {}
 
   async start(): Promise<void> {
@@ -236,6 +246,7 @@ export class PartChangeConsumer {
 
   /** Resolves once the change is applied or parked; never rejects, so the broker consumer never crashes or stops. */
   apply(change: ConversationChangeEvent): Promise<void> {
+    if (TOMBSTONE_KINDS.has(change.kind)) this.tombstone(change);
     const key = `${change.orgId}:${change.sessionId}`;
     const rows =
       MESSAGE_KINDS.has(change.kind) && change.messageIds.length > 0
@@ -269,6 +280,24 @@ export class PartChangeConsumer {
       void run.finally(() => {
         if (this.tails.get(key) === run) this.tails.delete(key);
       });
+    });
+  }
+
+  /** Not awaited: the parts never wait on the graph. A failure is logged and left to the next reconciliation. */
+  private tombstone(change: ConversationChangeEvent): void {
+    const nodes = this.chatNodes;
+    if (nodes === undefined) return;
+    void forOrg(change.orgId, 'memory-chat-nodes', () =>
+      nodes.removeIfGone(change.orgId, change.sessionId),
+    ).catch((error: unknown) => {
+      this.logger.warn(
+        'memory_chat_nodes.tombstone_failed',
+        harnessLogMeta('memory_chat_nodes.tombstone_failed', {
+          orgId: change.orgId,
+          sessionId: change.sessionId,
+          errorType: error instanceof Error ? error.name : typeof error,
+        }),
+      );
     });
   }
 

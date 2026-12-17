@@ -66,7 +66,6 @@ from app.core.org_context import (
     system_unscoped,
 )
 from app.edition import extra_node_collections
-from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.exceptions.graph_db_exceptions import (
     GraphIndexNotReady,
     GraphLockUnavailableError,
@@ -409,6 +408,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     refuse_key_field,
     requested_scope_ids,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.property_projection_queries import (
     CHANGE_INDEX_FIELDS,
     build_records_needing_projection_aql,

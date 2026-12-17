@@ -260,7 +260,7 @@ export function describeChatRecordsContract(fx: ChatRecordsFixture): void {
       expect(await records.resolveCitation(fx.newId(), { sourceKind: 'chat', recordId: w.recordId, blockId })).to.equal(null);
     });
 
-    it("CHAT-06: memory off, temporary and classic chats get no record or node; memory switched off later, the owner's switch, the org's policy and a delete remove the record, its blocks and (at the next pass) the node", async () => {
+    it("CHAT-06: memory off, temporary and classic chats get no record or node; memory switched off later, the owner's switch, the org's policy and a delete remove the record, its blocks and (at the next pass, or at once by its tombstone) the node", async () => {
       const off = new Set<string>();
       let orgOff = false;
       const allowance = chatMemoryAllowance(
@@ -323,6 +323,15 @@ export function describeChatRecordsContract(fx: ChatRecordsFixture): void {
       expect(await nodeIds(deleted.org)).to.deep.equal([deleted.recordId]);
       expect(await pass(deleted.org)).to.deep.equal({ put: 0, removed: 1 });
       expect(await nodeIds(deleted.org)).to.deep.equal([]);
+
+      // The tombstone, run on the change: the node goes at once, and a live chat's stays.
+      const tomb = await chat();
+      await pass(tomb.org);
+      const reconciler = new ChatNodeReconciler({ conversations: repo, allowance, nodes });
+      expect(await reconciler.removeIfGone(tomb.org, tomb.id)).to.equal(false);
+      expect(await repo.setMemoryOn(tomb.id, { orgId: tomb.org, userId: tomb.user }, false)).to.equal(true);
+      expect(await reconciler.removeIfGone(tomb.org, tomb.id)).to.equal(true);
+      expect(await nodeIds(tomb.org)).to.deep.equal([]);
     });
   });
 }

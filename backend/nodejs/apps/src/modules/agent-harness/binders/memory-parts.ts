@@ -13,12 +13,7 @@ import { PartIngestion } from '../application/memory-parts/part-ingestion';
 import { PartReconciler } from '../application/memory-parts/part-reconciler';
 import { ChatNodeReconciler } from '../application/memory-parts/chat-node-reconciler';
 import { chatMemoryAllowance } from '../application/chat-records';
-import { PERSONAL_MEMORY } from '../domain/memory';
-import {
-  AGENT_HARNESS_MEMORY_SETTINGS,
-  type MemorySettings,
-} from '../ports/memory-store';
-import { boundOrNull, HarnessBinder } from './context';
+import { HarnessBinder, memorySettingsOf } from './context';
 import { AGENT_HARNESS_MEMORY_PARTS } from './tokens';
 
 /**
@@ -71,10 +66,7 @@ export const bindMemoryParts: HarnessBinder = ({
               conversations,
               // The org's policy as the edition binds it (unbound: personal memory for every org), and the owner's switch.
               allowance: chatMemoryAllowance(
-                boundOrNull<MemorySettings>(
-                  container,
-                  AGENT_HARNESS_MEMORY_SETTINGS,
-                ) ?? { read: () => Promise.resolve(PERSONAL_MEMORY) },
+                memorySettingsOf(container),
                 dependencies.memory?.choices,
               ),
               nodes: parts.chatNodes,
@@ -88,6 +80,7 @@ export const bindMemoryParts: HarnessBinder = ({
           undefined,
           undefined,
           () => registry.ping(),
+          chatNodes,
         ),
         reconciler: new PartReconciler({
           ingestion,

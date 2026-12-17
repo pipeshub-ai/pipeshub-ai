@@ -6,6 +6,8 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import jwt from 'jsonwebtoken';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command';
 import {
   ChatNodesUnavailableError,
@@ -13,6 +15,7 @@ import {
 } from '../../../src/modules/agent-harness/adapters/connector-chat-nodes';
 
 const config = { connectorBackend: 'http://connectors:8088', jwtSecret: 'user-secret', scopedJwtSecret: 'scoped-secret' };
+const GOLDEN = join(__dirname, '../../../../../python/tests/fixtures/memory/chat_nodes_sync_request.json');
 type Call = { uri: string; method: string; body?: string; headers: Record<string, string> };
 
 describe('CHAT-3 ConnectorChatNodes', () => {
@@ -38,16 +41,19 @@ describe('CHAT-3 ConnectorChatNodes', () => {
     expect([claimsOf(calls[0]!)['orgId'], claimsOf(calls[0]!)['scopes']]).to.deep.equal(['org-1', ['memory:graph']]);
   });
 
-  it('writes and removes with a body of record ids and known dates only; nothing to do sends nothing', async () => {
-    const calls = capture({ statusCode: 200, data: { put: 2, removed: 1 } });
+  it('writes and removes with the body the connectors route is tested with (whole-ms dates or null); nothing to do sends nothing', async () => {
+    const calls = capture({ statusCode: 200, data: { put: 3, removed: 1 } });
     const nodes = new ConnectorChatNodes(() => config);
-    await nodes.sync('org-1', [{ recordId: 'chat:a', createdAt: 1, lastActivityAt: 2 }, { recordId: 'chat:b', createdAt: null, lastActivityAt: null }], ['chat:c']);
+    await nodes.sync('org-1', [
+      { recordId: 'chat:aaa', createdAt: 1, lastActivityAt: 2 },
+      { recordId: 'chat:bbb', createdAt: null, lastActivityAt: null },
+      { recordId: 'chat:ccc', createdAt: 1700000000000.9, lastActivityAt: Number.NaN },
+    ], ['chat:ddd']);
     await nodes.sync('org-1', [], []);
     expect(calls).to.have.length(1);
-    expect(JSON.parse(calls[0]!.body!)).to.deep.equal({
-      put: [{ recordId: 'chat:a', createdAt: 1, lastActivityAt: 2 }, { recordId: 'chat:b' }],
-      remove: ['chat:c'],
-    });
+    // The same file is sent through the real route, auth and graph in
+    // backend/python/tests/integration/graph_db/postgres/test_memory_chat_nodes_route_pg.py.
+    expect(JSON.parse(calls[0]!.body!)).to.deep.equal(JSON.parse(readFileSync(GOLDEN, 'utf8')));
   });
 
   for (const answer of [{ statusCode: 503, data: {} }, { statusCode: 200, data: { nodes: [] } }]) {
