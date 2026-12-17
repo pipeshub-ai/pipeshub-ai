@@ -123,6 +123,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INVOKED_DIR="$(pwd)"
 cd "$SCRIPT_DIR" || exit 1
 ENV_FILE="${SCRIPT_DIR}/.env"
+# A save of .env that failed and could not be put back leaves its copy (persist_env_var): either file may be the whole
+# one, so nothing reads or writes .env until a person has settled it.
+if [[ -e "${ENV_FILE}.pipeshub-previous" || -L "${ENV_FILE}.pipeshub-previous" ]]; then
+  die "${ENV_FILE}.pipeshub-previous is left from a save of ${ENV_FILE} that could not be finished. Compare the two files, keep the whole one as ${ENV_FILE}, delete ${ENV_FILE}.pipeshub-previous, then run again."
+fi
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
@@ -708,13 +713,23 @@ pg_password_ok() {
 # Compose both read an indented line as an assignment). The lines inside a quoted value that runs over several lines
 # (Compose allows it) are that value's text, not assignments, and are left out.
 # With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
-# runs over several lines spans to the line that closes it. A value that never closes fails that mode. args: file [lines]
+# runs over several lines spans to the line that closes it. A value that never closes fails that mode. Quotes close as
+# `. .env` reads them: inside double quotes a backslash escapes the next character (\" and \\), inside single quotes
+# nothing is escaped. args: file [lines]
 env_assignments() {
   awk -v lines="${2:-}" '
-    q != "" { if (index($0, q)) { q = ""; if (lines != "") print s, NR }; next }
+    function closes(str, q,    i, ch) {
+      for (i = 1; i <= length(str); i++) {
+        ch = substr(str, i, 1)
+        if (q == "\"" && ch == "\\") i++
+        else if (ch == q) return i
+      }
+      return 0
+    }
+    q != "" { if (closes($0, q)) { q = ""; if (lines != "") print s, NR }; next }
     { sub(/^[ \t]+/, ""); sub(/^export[ \t]+/, "") }
     /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) { q = c; s = NR; next } }
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) { q = c; s = NR; next } }
     lines != "" { print NR, NR }
     END { if (lines != "" && q != "") exit 1 }' "$1"
 }
@@ -1285,8 +1300,6 @@ persist_env_var() {
   local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last bak="${ENV_FILE}.pipeshub-previous"
   local -a ends=()
   [[ -f "$ENV_FILE" ]] || return 0
-  # A copy left by a save that did not finish may be the only whole .env: never written over.
-  [[ ! -e "$bak" && ! -L "$bak" ]] || die "${bak} is left from a save of ${ENV_FILE} that did not finish, so ${key} cannot be saved. Check ${ENV_FILE} against it, then delete ${bak} and run again."
   # A line inside a quoted value is that value's text (env_assignments), whatever it looks like: never replaced. A
   # replaced assignment goes whole, with the later lines of its value. Checked before anything is written.
   spans="$(env_assignments "$ENV_FILE" lines)" || die "${ENV_FILE} has a quoted value that never closes, so ${key} cannot be saved in it. Close the quote, then run again."
@@ -1309,6 +1322,7 @@ persist_env_var() {
   # Overwrite contents rather than `mv` so the file keeps its inode, ownership,
   # chmod 600, and any symlinks pointing at it. A write cut short would leave .env partial, its secrets gone: a private
   # copy beside it is made first and put back on a failure, and a copy that cannot be made stops the save untouched.
+  # The copy stays only when it could not be put back, for a person to settle (the check at start-up).
   if ! (umask 077 && cp "$ENV_FILE" "$bak"); then
     rm -f "${tmp:?}" "${bak:?}"
     die "Could not copy ${ENV_FILE} to ${bak} before saving ${key} (is the disk full?). ${ENV_FILE} was not changed."
@@ -1316,7 +1330,8 @@ persist_env_var() {
   if ! cat "$tmp" > "$ENV_FILE"; then
     rm -f "${tmp:?}"
     cat "$bak" > "$ENV_FILE" || die "Saving ${key} in ${ENV_FILE} failed partway, and it could not be put back: copy ${bak} over it."
-    die "Saving ${key} in ${ENV_FILE} failed; it was put back from ${bak}, which is kept. Fix the cause (is the disk full?), delete ${bak} and run again."
+    rm -f "${bak:?}"
+    die "Saving ${key} in ${ENV_FILE} failed (is the disk full?); ${ENV_FILE} was left unchanged."
   fi
   rm -f "${tmp:?}" "${bak:?}"
 }
