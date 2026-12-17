@@ -90,9 +90,12 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, Any]
         yield w
 
 
-def _peak(plan: Any) -> int:  # noqa: ANN401
+def _peak(plan: Any) -> int | None:  # noqa: ANN401
+    """The largest memory figure anywhere in the plan, or None when no operator reported one (not a measured zero)."""
     args = plan.get("args") or {}
-    return max([args.get("GlobalMemory") or 0, args.get("Memory") or 0, *(_peak(c) for c in plan.get("children", []))])
+    seen = [v for v in (args.get("GlobalMemory"), args.get("Memory")) if isinstance(v, (int, float))]
+    seen += [p for p in (_peak(c) for c in plan.get("children", [])) if p is not None]
+    return max(seen) if seen else None
 
 
 @pytest.mark.parametrize(("sort_field", "sort_dir"), [("name", "ASC"), ("updatedAt", "DESC")])
@@ -115,7 +118,9 @@ async def test_cursor_pages_of_a_large_connector_stay_within_the_memory_bound(
             rows = [r.data() for r in result]
             profile = result.consume().profile
             assert profile, "the page statement ran without a profile"
-            peaks.append(_peak(profile))
+            peak = _peak(profile)
+            assert peak is not None, "the page statement's profile reported no memory figure"
+            peaks.append(peak)
         return rows
 
     g.client.execute_query = profiled
