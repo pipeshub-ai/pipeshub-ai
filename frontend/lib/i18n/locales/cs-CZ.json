@@ -6269,7 +6269,6 @@
       "title": "Vlastní systémový prompt",
       "subtitle": "Nastavte vlastní systémový prompt pro odpovědi AI",
       "fieldLabel": "Vlastní systémový prompt",
-      "useDefault": "Použít výchozí prompt",
       "placeholder": "Sem zadejte svůj vlastní systémový prompt",
       "helperText": "Tento prompt se použije ve všech chatových interakcích s AI k řízení odpovědí asistenta. Změny se projeví okamžitě u nových konverzací.",
       "calloutHeading": "Konfigurace promptu",
@@ -6504,7 +6503,6 @@
         "label": "Zobrazovat ukázková data Acme Corp v mých odpovědích, vyhledávání a záznamech",
         "offForEveryone": "Správce ukázku vypnul pro všechny.",
         "title": "Ukázková data",
-        "useDefault": "Použít výchozí nastavení",
         "yourChoice": "Vaše vlastní volba."
       },
       "chatPanel": {
@@ -12263,9 +12261,9 @@
   },
   "setupRequired": {
     "emailOff": {
-        "title": "E-mail není nastaven",
-        "body": "Tento server zatím neumí odesílat e-maily, takže nelze poslat žádný odkaz ani kód. Požádejte správce PipesHub, aby zapnul e-mail."
-      },
+      "title": "E-mail není nastaven",
+      "body": "Tento server zatím neumí odesílat e-maily, takže nelze poslat žádný odkaz ani kód. Požádejte správce PipesHub, aby zapnul e-mail."
+    },
     "llm": {
       "title": "Pro pokračování připojte model AI",
       "body": "PipesHub potřebuje model AI, než může odpovídat nebo spustit agenta.",
@@ -12293,9 +12291,7 @@
     "dismiss": "Zavřít"
   },
   "storageSettings": {
-    "nav": "Úložiště",
     "title": "Úložiště",
-    "subtitle": "Kde jsou uloženy nahrané soubory. Disk tohoto serveru funguje hned; pokud chcete, nastavte svůj cloud.",
     "keysSaved": "Klíče jsou uložené, ale nikdy se nezobrazují. Pro uložení změny je zadejte znovu."
   },
   "setupList": {
@@ -12394,9 +12390,13 @@
       },
       "storage": {
         "question": "Kde mají být soubory uloženy?",
-        "hint": "Později můžete v Nastavení, Úložiště přejít do svého cloudu.",
+        "hint": "Po nastavení nelze změnit.",
         "local": "Tento server (místní)",
-        "s3": "Amazon S3"
+        "s3": "Amazon S3",
+        "localNote": "Na tomto serveru. Není co nastavovat",
+        "s3Note": "Bucket ve vašem účtu AWS",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Kontejner ve vašem účtu Azure"
       },
       "app": {
         "question": "Kterou aplikaci mám číst jako první?",

@@ -10,6 +10,7 @@ import { SWRConfig } from "swr"
 import { axiosFetcher } from "@/lib/api"
 import { UploadProgressTracker } from "../components/upload-progress-tracker"
 import { SetupRequiredCard } from "./components/setup-required-card"
+import { SetupPanel } from "./components/setup-panel"
 import { ToastContainer } from "../components/feedback"
 import { I18nextProvider, useTranslation } from 'react-i18next'
 import i18n from '@/lib/i18n/config'
@@ -249,6 +250,7 @@ function AppLayout({
         <UploadProgressTracker key="upload-progress-tracker" />
         {/* What a refused action needs when no chat composer is on screen to show it. */}
         <SetupRequiredCard key="setup-required-card" floating />
+        <SetupPanel key="setup-panel" />
         {/* Full-name guard — blocks access until the user sets their full name */}
         <FullNameDialog
           key="full-name-dialog"

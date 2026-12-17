@@ -8,7 +8,9 @@ import { Box, Button, Flex, IconButton, Text, VisuallyHidden } from '@radix-ui/t
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
-import { useSetupProgress, type SetupStepId } from './setup-status';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { useUsersStore } from '@/app/(main)/workspace/users/store';
+import { useSetupProgress, type SetupStepId, type SetupStepSpec } from './setup-status';
 
 // Per person: hiding the finished list and having seen the spotlight are each one person's choice.
 const hiddenKey = (userId: string) => `pipeshub:setup-list:hidden:${userId}`;
@@ -64,9 +66,12 @@ export function SetupList() {
   const complete = doneCount === steps.length;
   if (complete && hidden) return null;
   const next = steps.find((s) => !s.done);
-  const go = (route: string) => {
+  const go = (step: SetupStepSpec & { done: boolean }) => {
     endSpotlight();
-    router.push(route);
+    if (step.id === 'storage' && step.done) return;
+    if (step.panel === 'invite') useUsersStore.getState().openInvitePanel();
+    if (step.panel) useSetupRequiredStore.getState().openPanel(step.panel);
+    else if (step.route) router.push(step.route);
   };
   const label = (id: SetupStepId) => t(`setupList.steps.${id}.label`);
 
@@ -154,7 +159,8 @@ export function SetupList() {
                   <li key={step.id}>
                     <button
                       type="button"
-                      onClick={() => go(step.route)}
+                      className="setup-list-row"
+                      onClick={() => go(step)}
                       style={{
                         display: 'flex',
                         alignItems: 'flex-start',
@@ -164,7 +170,6 @@ export function SetupList() {
                         padding: 'var(--space-2)',
                         border: 'none',
                         borderRadius: 'var(--radius-1)',
-                        background: step.id === next?.id ? 'var(--olive-3)' : 'transparent',
                         cursor: 'pointer',
                         textAlign: 'left',
                       }}
@@ -207,7 +212,7 @@ export function SetupList() {
         )}
       </Box>
       {spotlight && !belowDesktop && open && !complete && next && (
-        <SetupSpotlight target={ref} onStart={() => go(next.route)} onLater={endSpotlight} />
+        <SetupSpotlight target={ref} onStart={() => go(next)} onLater={endSpotlight} />
       )}
     </>
   );

@@ -11,18 +11,19 @@ const MESSAGES: Record<SetupKind, string> = {
   embedding:
     'No embedding model is chosen yet. A workspace admin can add one in Settings → AI Models.',
   storage:
-    'File storage is not confirmed yet. A workspace admin can save it in Settings → Storage.',
+    'File storage is not confirmed yet. A workspace admin can save it from the setup list in the PipesHub app.',
   smtp: 'Email is not set up yet. A workspace admin can set it up in Settings → Mail.',
 };
 
 /** The action needs settings an admin has not saved yet; the client shows its setup card for `missing`. */
 export class SetupRequiredError extends DomainHttpError {
-  constructor(missing: readonly SetupKind[]) {
+  /** `canFix`: the caller is a workspace admin, so a surface without the setup card may link the settings. */
+  constructor(missing: readonly SetupKind[], canFix = false) {
     super(
       SETUP_REQUIRED,
       missing.map((kind) => MESSAGES[kind]).join(' '),
       424,
-      { missing },
+      canFix ? { missing, canFix } : { missing },
     );
   }
 }

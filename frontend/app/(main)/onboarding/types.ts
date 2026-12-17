@@ -193,6 +193,8 @@ export interface StorageConfigResponse {
   storageType: StorageProviderType;
   /** S3: no keys are stored and the server's IAM role is used. Keys themselves are never read back. */
   useIamRole?: boolean;
+  /** Nobody has chosen the storage yet: `storageType` is only the boot default. */
+  confirmPending?: boolean;
   s3AccessKeyId?: string;
   s3SecretAccessKey?: string;
   s3Region?: string;

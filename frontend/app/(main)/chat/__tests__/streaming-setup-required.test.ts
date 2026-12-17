@@ -100,6 +100,16 @@ describe('a send refused for missing setup', () => {
     expect(useChatStore.getState().pendingConversations[slotId]).toBeUndefined();
   });
 
+  it('keeps an earlier held question in the queue when another one is refused', async () => {
+    const slotId = chat();
+    fetchMock.mockResolvedValueOnce(setupRefusal()).mockResolvedValueOnce(setupRefusal());
+    await send(slotId, QUESTION);
+    await send(slotId, 'And the travel policy?');
+
+    expect(useSetupRequiredStore.getState().held?.question).toBe('And the travel policy?');
+    expect(JSON.stringify(useChatStore.getState().slots[slotId])).toContain(QUESTION);
+  });
+
   it('holds no question for an attachment-only send', async () => {
     const slotId = chat();
     fetchMock.mockResolvedValueOnce(setupRefusal());

@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
-import { clearNewInstallMarker } from '../../enterprise_search/utils/default-chat-model';
+import { isStoragePending } from '../utils/require-confirmed-storage';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -469,7 +469,7 @@ export const getStorageConfig =
 
       const parsedConfig = parseKvObject(storageConfig) as Partial<
         Record<string, string>
-      > & { confirmPending?: boolean };
+      >;
       const userId =
         (_req as AuthenticatedUserRequest).user?.userId ?? null;
 
@@ -576,7 +576,12 @@ export const getStorageConfig =
           .json({
             storageType,
             ...(JSON.parse(localConfig || '{}') as object),
-            ...(parsedConfig.confirmPending ? { confirmPending: true } : {}),
+            ...((await isStoragePending(
+              storageConfig,
+              (_req as AuthenticatedUserRequest).user?.orgId,
+            ))
+              ? { confirmPending: true }
+              : {}),
           })
           .end();
         return;
@@ -4754,10 +4759,6 @@ export const deleteAIModelProvider =
           return;
         }
         throw error;
-      }
-
-      if (targetModelType === 'embedding') {
-        await clearNewInstallMarker(keyValueStoreService);
       }
 
       const event: Event =

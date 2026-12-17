@@ -506,6 +506,7 @@ export function createConversationalRouter(container: Container): Router {
   router.post(
     '/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
+    hydrateScopedUser(appConfig),
     storageGate,
     internalAttachmentUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
@@ -1474,6 +1475,7 @@ export function createAgentConversationalRouter(container: Container): Router {
   router.post(
     '/:agentKey/conversations/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
+    hydrateScopedUser(appConfig, keyValueStoreService),
     requireConfirmedStorage(keyValueStoreService),
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),

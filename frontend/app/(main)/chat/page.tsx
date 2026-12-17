@@ -112,7 +112,6 @@ import { scheduleOriginOf } from './schedule-origin';
 import { useSetupChat } from './setup-chat/use-setup-chat';
 import { SetupConversation } from './setup-chat/setup-conversation';
 import { SetupStepCard } from './setup-chat/setup-step-card';
-import { SetupPanels } from './setup-chat/setup-panels';
 import { MemberWelcome } from './member-welcome';
 
 /** Empties the agent fields the chat page fills from the agent detail. */
@@ -2097,7 +2096,6 @@ function ChatContent() {
 
       {backgroundAgentsShown.value && isMobile && <BackgroundAgentsHost isMobile open={backgroundAgentsShown.open} />}
 
-      {showSetupChat && <SetupPanels mailDone={setupChat.mailDone} onSaved={setupChat.refresh} />}
 
       {/* File Preview - slide-over panel (attachments and file chips), as in All records */}
       {panelPreviewProps && (

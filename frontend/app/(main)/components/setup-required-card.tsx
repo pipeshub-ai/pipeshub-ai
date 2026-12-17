@@ -1,8 +1,6 @@
 'use client';
 
 import { createPortal } from 'react-dom';
-import Link from 'next/link';
-import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Text, Theme } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -10,19 +8,11 @@ import { keepHeldQuestion } from '@/app/(main)/chat/utils/queued-send';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { useSetupRequiredStore, type HeldQuestion, type SetupKind } from '@/lib/store/setup-required-store';
 
-/** Where an admin sets each one up. */
-const SETTINGS: Record<SetupKind, string | null> = {
-  llm: '/workspace/ai-models',
-  embedding: '/workspace/ai-models',
-  storage: '/workspace/storage',
-  smtp: '/workspace/mail',
-};
-
 const ICON: Record<SetupKind, string> = { llm: 'memory', embedding: 'hub', storage: 'folder', smtp: 'mail' };
 
 /**
  * Says what the last refused action needs, above the composer or floating at the foot of the page.
- * An admin gets the settings page that fixes it; a member (or a role not yet known) is told to ask one.
+ * An admin gets the panel that fixes it; a member (or a role not yet known) is told to ask one.
  * A held chat question can be asked again from here.
  */
 export function SetupRequiredCard({
@@ -41,19 +31,19 @@ export function SetupRequiredCard({
   const composers = useSetupRequiredStore((s) => s.composers);
   const fromChat = useSetupRequiredStore((s) => s.fromChat);
   const dismiss = useSetupRequiredStore((s) => s.dismiss);
-  const resolve = useSetupRequiredStore((s) => s.resolve);
-  const pathname = usePathname();
+  const panel = useSetupRequiredStore((s) => s.panel);
+  const openPanel = useSetupRequiredStore((s) => s.openPanel);
   const isAdmin = useUserStore(selectIsAdmin) === true;
   const kind = missing[0];
+  // The card would sit on top of the panel it opened.
+  if (panel) return null;
   // A held question is its chat's: other pages and other chats don't show it.
   if (floating && (composers > 0 || fromChat)) return null;
   if (fromChat && held && shownSlotId && held.slotId !== shownSlotId) return null;
   const asking = floating ? null : held;
   // Nothing left to set up: only the question is left to ask.
   if (!kind && !asking) return null;
-  const href = isAdmin && kind ? SETTINGS[kind] : null;
-  // Already on the page that sets it up: nothing to point at.
-  if (floating && href && pathname?.startsWith(href)) return null;
+  const opens = isAdmin ? kind : undefined;
   const body = asking ? t('setupRequired.held', { question: asking.question }) : t(`setupRequired.${kind}.body`);
 
   const node = (
@@ -103,7 +93,7 @@ export function SetupRequiredCard({
           >
             {t('setupRequired.dismiss')}
           </Button>
-          {asking && onAskAgain && (!shownSlotId || shownSlotId === asking.slotId) ? (
+          {asking && (!kind || !isAdmin) && onAskAgain && (!shownSlotId || shownSlotId === asking.slotId) ? (
             <Button
               size="3"
               variant="outline"
@@ -114,15 +104,9 @@ export function SetupRequiredCard({
               {t('setupRequired.askAgain')}
             </Button>
           ) : null}
-          {href ? (
-            <Button size="3" asChild>
-              <Link
-                href={href}
-                onClick={() => {
-                  // Followed: the card is done, unless a chat question still waits behind it.
-                  if (!fromChat) resolve(missing);
-                }}
-              >{t(`setupRequired.${kind}.action`)}</Link>
+          {opens ? (
+            <Button size="3" onClick={() => openPanel(opens)}>
+              {t(`setupRequired.${opens}.action`)}
             </Button>
           ) : null}
         </Flex>

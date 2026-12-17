@@ -5806,7 +5806,6 @@
       "title": "Prompt del sistema personalizado",
       "subtitle": "Configura el prompt del sistema personalizado para las respuestas de la IA",
       "fieldLabel": "Prompt del sistema personalizado",
-      "useDefault": "Usar el prompt predeterminado",
       "placeholder": "Introduce aquí tu prompt del sistema personalizado",
       "helperText": "Este prompt se usará en todas las interacciones del chat de IA para guiar las respuestas del asistente. Los cambios se aplican de inmediato a las conversaciones nuevas.",
       "calloutHeading": "Configuración del prompt",
@@ -6039,7 +6038,6 @@
         "label": "Mostrar los datos de demostración de Acme Corp en mis respuestas, búsquedas y registros",
         "followingDefault": "Siguiendo el valor predeterminado: se muestran hasta que su organización tenga datos propios y después se ocultan.",
         "yourChoice": "Su propia elección.",
-        "useDefault": "Usar el valor predeterminado",
         "offForEveryone": "Un administrador los ha desactivado para todos.",
         "everyoneLabel": "Ofrecer la demostración a todo el mundo",
         "everyoneDescription": "Al desactivarla, la demostración desaparece de las respuestas, las búsquedas y los registros de todo el mundo, y las cuentas de ejemplo dejan de poder iniciar sesión. No se elimina nada."
@@ -12053,9 +12051,9 @@
   },
   "setupRequired": {
     "emailOff": {
-        "title": "El correo no está configurado",
-        "body": "Este servidor aún no puede enviar correos, así que no se puede enviar ningún enlace ni código. Pide a tu administrador de PipesHub que active el correo."
-      },
+      "title": "El correo no está configurado",
+      "body": "Este servidor aún no puede enviar correos, así que no se puede enviar ningún enlace ni código. Pide a tu administrador de PipesHub que active el correo."
+    },
     "llm": {
       "title": "Conecta un modelo de IA para continuar",
       "body": "PipesHub necesita un modelo de IA antes de poder responder o ejecutar un agente.",
@@ -12083,9 +12081,7 @@
     "dismiss": "Descartar"
   },
   "storageSettings": {
-    "nav": "Almacenamiento",
     "title": "Almacenamiento",
-    "subtitle": "Dónde se guardan los archivos subidos. El disco de este servidor funciona desde el principio; si lo prefieres, usa tu nube.",
     "keysSaved": "Las claves están guardadas pero nunca se muestran. Vuelve a introducirlas para guardar un cambio."
   },
   "setupList": {
@@ -12184,9 +12180,13 @@
       },
       "storage": {
         "question": "¿Dónde se guardan los archivos?",
-        "hint": "Más adelante puedes pasar a tu nube en Ajustes, Almacenamiento.",
+        "hint": "No se puede cambiar después de configurarlo.",
         "local": "Este servidor (local)",
-        "s3": "Amazon S3"
+        "s3": "Amazon S3",
+        "localNote": "En este servidor. Nada que configurar",
+        "s3Note": "Un bucket en tu cuenta de AWS",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Un contenedor en tu cuenta de Azure"
       },
       "app": {
         "question": "¿Qué app leo primero?",

@@ -1,10 +1,8 @@
 import { NextFunction, Request, RequestHandler, Response } from 'express';
 import {
-  readSetupSetting,
   requireConfirmedStorage,
+  setupRequired,
 } from '../../configuration_manager/utils/require-confirmed-storage';
-import { configPaths } from '../../configuration_manager/paths/paths';
-import { SetupRequiredError } from '../../../libs/errors/setup-required.error';
 import {
   FAIL_FAST_CACHE_TIMEOUT_MS,
   withTimeout,
@@ -145,7 +143,7 @@ export const fillDefaultChatModel =
       return;
     }
     if (hasNoLlm(aiModels)) {
-      next(new SetupRequiredError(['llm']));
+      next(await setupRequired(req, ['llm']));
       return;
     }
     const model = pickDefaultChatModel(aiModels?.llm);
@@ -171,7 +169,7 @@ export const requireChatModel =
       next();
       return;
     }
-    next(hasNoLlm(aiModels) ? new SetupRequiredError(['llm']) : undefined);
+    next(hasNoLlm(aiModels) ? await setupRequired(req, ['llm']) : undefined);
   };
 
 // Spreadsheets and images are read by a model while they are indexed, so without one they only fail there.
@@ -199,30 +197,9 @@ export const requireChatModelForFiles = (
   };
 };
 
-/** Once a model has been chosen, the built-in one is a fine successor: the install stops counting as new. */
-export const clearNewInstallMarker = async (
-  keyValueStoreService: unknown,
-): Promise<void> => {
-  try {
-    await withTimeout(
-      Promise.resolve(
-        (
-          keyValueStoreService as Partial<Pick<KeyValueStoreService, 'delete'>>
-        ).delete?.(configPaths.freshInstall),
-      ),
-      FAIL_FAST_CACHE_TIMEOUT_MS,
-    );
-  } catch (error: unknown) {
-    logger.warn('Could not clear the new-install marker', {
-      error_class: classifyError(error),
-    });
-  }
-};
-
 /**
- * What adding files needs: confirmed storage and, on a new install, an embedding
- * model the admin chose (the setup wizard used to ask for both). An upgraded
- * install keeps running on the built-in model. Lets through what can't be read.
+ * What adding files needs: a storage and an embedding model that somebody chose.
+ * Lets through what can't be read.
  */
 export const requireFileSetup =
   (keyValueStoreService?: KvGet): RequestHandler =>
@@ -230,33 +207,30 @@ export const requireFileSetup =
     let embeddingMissing = false;
     if (keyValueStoreService !== undefined) {
       try {
-        if (
-          await readSetupSetting(keyValueStoreService, configPaths.freshInstall)
-        ) {
-          const embeddings = await withTimeout(
-            embeddingReader(keyValueStoreService, req),
-            FAIL_FAST_CACHE_TIMEOUT_MS,
-          );
-          embeddingMissing =
-            !Array.isArray(embeddings) || embeddings.length === 0;
-          if (!embeddingMissing)
-            await clearNewInstallMarker(keyValueStoreService);
-        }
+        const embeddings = await withTimeout(
+          embeddingReader(keyValueStoreService, req),
+          FAIL_FAST_CACHE_TIMEOUT_MS,
+        );
+        embeddingMissing =
+          !Array.isArray(embeddings) || embeddings.length === 0;
       } catch (error: unknown) {
         logger.warn('Could not read the embedding setup; the request goes on', {
           error_class: classifyError(error),
         });
       }
     }
+    let storageRefusal: unknown;
     await requireConfirmedStorage(keyValueStoreService)(req, res, (error) => {
-      if (!embeddingMissing) {
-        next(error);
-        return;
-      }
-      next(
-        new SetupRequiredError(
-          error ? ['embedding', 'storage'] : ['embedding'],
-        ),
-      );
+      storageRefusal = error;
     });
+    if (!embeddingMissing) {
+      next(storageRefusal);
+      return;
+    }
+    next(
+      await setupRequired(
+        req,
+        storageRefusal ? ['embedding', 'storage'] : ['embedding'],
+      ),
+    );
   };

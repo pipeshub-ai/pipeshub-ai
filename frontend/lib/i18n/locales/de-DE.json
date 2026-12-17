@@ -5739,7 +5739,6 @@
       "title": "Benutzerdefinierter Systemprompt",
       "subtitle": "Konfigurieren Sie den benutzerdefinierten Systemprompt für KI-Antworten",
       "fieldLabel": "Benutzerdefinierter Systemprompt",
-      "useDefault": "Standardprompt verwenden",
       "placeholder": "Geben Sie hier Ihren benutzerdefinierten Systemprompt ein",
       "helperText": "Dieser Prompt wird in allen KI-Chat-Interaktionen verwendet, um die Antworten des Assistenten zu steuern. Änderungen werden sofort für neue Konversationen wirksam.",
       "calloutHeading": "Prompt-Konfiguration",
@@ -5974,7 +5973,6 @@
         "label": "Demodaten von Acme Corp in meinen Antworten, der Suche und den Datensätzen anzeigen",
         "offForEveryone": "Von einer Administration für alle ausgeschaltet.",
         "title": "Demodaten",
-        "useDefault": "Vorgabe verwenden",
         "yourChoice": "Ihre eigene Auswahl."
       },
       "chatPanel": {
@@ -11843,9 +11841,9 @@
   },
   "setupRequired": {
     "emailOff": {
-        "title": "E-Mail ist nicht eingerichtet",
-        "body": "Dieser Server kann noch keine E-Mails senden, daher kann kein Link und kein Code verschickt werden. Bitten Sie Ihren PipesHub-Admin, E-Mail zu aktivieren."
-      },
+      "title": "E-Mail ist nicht eingerichtet",
+      "body": "Dieser Server kann noch keine E-Mails senden, daher kann kein Link und kein Code verschickt werden. Bitten Sie Ihren PipesHub-Admin, E-Mail zu aktivieren."
+    },
     "llm": {
       "title": "Verbinden Sie ein KI-Modell, um fortzufahren",
       "body": "PipesHub braucht ein KI-Modell, bevor es antworten oder einen Agenten ausführen kann.",
@@ -11873,9 +11871,7 @@
     "dismiss": "Schließen"
   },
   "storageSettings": {
-    "nav": "Speicher",
     "title": "Speicher",
-    "subtitle": "Wo hochgeladene Dateien abgelegt werden. Die eigene Festplatte dieses Servers funktioniert sofort; Sie können auch Ihre Cloud angeben.",
     "keysSaved": "Schlüssel sind gespeichert, werden aber nie angezeigt. Geben Sie sie erneut ein, um eine Änderung zu speichern."
   },
   "setupList": {
@@ -11974,9 +11970,13 @@
       },
       "storage": {
         "question": "Wo sollen Dateien gespeichert werden?",
-        "hint": "Später können Sie unter Einstellungen, Speicher in Ihre Cloud wechseln.",
+        "hint": "Nach der Einrichtung nicht mehr änderbar.",
         "local": "Dieser Server (lokal)",
-        "s3": "Amazon S3"
+        "s3": "Amazon S3",
+        "localNote": "Auf diesem Server. Nichts einzurichten",
+        "s3Note": "Ein Bucket in Ihrem AWS-Konto",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Ein Container in Ihrem Azure-Konto"
       },
       "app": {
         "question": "Welche App soll ich zuerst lesen?",

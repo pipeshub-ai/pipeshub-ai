@@ -4,6 +4,8 @@ import { SetupRequiredError } from '../../../libs/errors/setup-required.error';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
+import { getOrgRepository } from '../../../libs/repositories/org';
+import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import {
   FAIL_FAST_CACHE_TIMEOUT_MS,
@@ -33,14 +35,52 @@ export const readSetupSetting: SetupSettingsReader = (
   key,
 ) => withTimeout(reader(keyValueStoreService, key), FAIL_FAST_CACHE_TIMEOUT_MS);
 
+/** The refusal for `missing`, saying whether this caller is an admin who can fix it. Unknown counts as not. */
+export const setupRequired = async (
+  req: unknown,
+  missing: ConstructorParameters<typeof SetupRequiredError>[0],
+): Promise<SetupRequiredError> => {
+  const { user } = req as { user?: { userId?: string; orgId?: string } };
+  let canFix = false;
+  if (user?.userId && user.orgId) {
+    try {
+      canFix = await withTimeout(
+        isUserOrgAdmin(user.userId, user.orgId),
+        FAIL_FAST_CACHE_TIMEOUT_MS,
+      );
+    } catch (error: unknown) {
+      logger.warn('Could not read the caller role for a setup refusal', {
+        error_class: classifyError(error),
+      });
+    }
+  }
+  return new SetupRequiredError(missing, canFix);
+};
+
 /**
- * Refuses with `SETUP_REQUIRED` until an admin has saved the file storage once.
- * Only a fresh install carries `confirmPending`, so an upgrade blocks nobody.
- * Lets the request through when the setting can't be read.
+ * Whether no admin has chosen the file storage yet. The server writes a bare `local` at first boot;
+ * a save adds `local` details (or another type). Finishing the old setup wizard counts as a choice too.
+ */
+export const isStoragePending = async (
+  stored: string | null,
+  orgId: string | undefined,
+): Promise<boolean> => {
+  const config = stored
+    ? (parseKvObject(stored) as { storageType?: unknown; local?: unknown } | null)
+    : null;
+  if (config?.storageType !== 'local' || config.local !== undefined) return false;
+  if (!orgId) return true;
+  const org = await getOrgRepository().getOnboardingStatus(orgId);
+  return org?.onBoardingStatus !== 'configured';
+};
+
+/**
+ * Refuses with `SETUP_REQUIRED` until the file storage has been chosen.
+ * Lets the request through when that can't be read.
  */
 export const requireConfirmedStorage =
   (keyValueStoreService?: Pick<KeyValueStoreService, 'get'>): RequestHandler =>
-  async (_req, _res, next) => {
+  async (req, _res, next) => {
     if (keyValueStoreService === undefined) {
       next();
       return;
@@ -51,16 +91,14 @@ export const requireConfirmedStorage =
         keyValueStoreService,
         configPaths.storageService,
       );
-      pending =
-        !!stored &&
-        (parseKvObject(stored) as { confirmPending?: unknown } | null)
-          ?.confirmPending === true;
+      const { user } = req as { user?: { orgId?: string } };
+      pending = await isStoragePending(stored, user?.orgId);
     } catch (error: unknown) {
       logger.warn('Could not read the storage setting; the request goes on', {
         error_class: classifyError(error),
       });
     }
-    next(pending ? new SetupRequiredError(['storage']) : undefined);
+    next(pending ? await setupRequired(req, ['storage']) : undefined);
   };
 
 /**

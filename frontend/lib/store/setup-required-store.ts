@@ -6,6 +6,9 @@ import type { AttachmentRef } from '@/app/(main)/chat/types';
 /** What an action can need that the workspace has not set up yet, as the server names it. */
 export type SetupKind = 'llm' | 'embedding' | 'storage' | 'smtp';
 
+/** What can be set up in a panel over the current page. */
+export type SetupPanelKind = SetupKind | 'invite';
+
 export const SETUP_KINDS: readonly SetupKind[] = ['llm', 'embedding', 'storage', 'smtp'];
 
 /** A chat question kept while its workspace is set up, so it can be asked again. */
@@ -25,6 +28,9 @@ interface SetupRequiredState {
   fromChat: boolean;
   /** Mounted chat composers. While one is on screen the card sits above it; otherwise it floats. */
   composers: number;
+  /** The setup panel that is open, if any. */
+  panel: SetupPanelKind | null;
+  openPanel: (panel: SetupPanelKind | null) => void;
   /** `held` is kept when the same question is refused again. */
   show: (missing: readonly SetupKind[], held?: HeldQuestion | null) => void;
   dismiss: () => void;
@@ -43,6 +49,8 @@ export const useSetupRequiredStore = create<SetupRequiredState>((set) => ({
   held: null,
   fromChat: false,
   composers: 0,
+  panel: null,
+  openPanel: (panel) => set({ panel }),
   show: (missing, held) =>
     set((s) => ({ missing: [...missing], held: held === undefined ? s.held : held, fromChat: Boolean(held) })),
   dismiss: () => set({ missing: [], held: null, fromChat: false }),
@@ -60,7 +68,10 @@ export const useSetupRequiredStore = create<SetupRequiredState>((set) => ({
 }));
 
 // A held question and its files are the signed-in person's: the next one on this browser must not see them.
-onSessionEnd(() => useSetupRequiredStore.getState().dismiss());
+onSessionEnd(() => {
+  useSetupRequiredStore.getState().dismiss();
+  useSetupRequiredStore.getState().openPanel(null);
+});
 
 /** Registers the calling chat composer while it is mounted. */
 export function useSetupCardComposer(): void {

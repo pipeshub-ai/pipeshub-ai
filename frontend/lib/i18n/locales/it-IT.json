@@ -6188,7 +6188,6 @@
       "title": "Prompt di sistema personalizzato",
       "subtitle": "Configura il prompt di sistema personalizzato per le risposte dell'AI",
       "fieldLabel": "Prompt di sistema personalizzato",
-      "useDefault": "Usa prompt predefinito",
       "placeholder": "Inserisci qui il tuo prompt di sistema personalizzato",
       "helperText": "Questo prompt verrà usato in tutte le interazioni di chat con l'AI per guidare le risposte dell'assistente. Le modifiche hanno effetto immediato per le nuove conversazioni.",
       "calloutHeading": "Configurazione del prompt",
@@ -6423,7 +6422,6 @@
         "label": "Mostra i dati demo di Acme Corp nelle mie risposte, ricerche e record",
         "offForEveryone": "Disattivata per tutti da un amministratore.",
         "title": "Dati demo",
-        "useDefault": "Usa l'impostazione predefinita",
         "yourChoice": "Scelta personale."
       },
       "chatPanel": {
@@ -12083,9 +12081,7 @@
     "dismiss": "Chiudi"
   },
   "storageSettings": {
-    "nav": "Archiviazione",
     "title": "Archiviazione",
-    "subtitle": "Dove vengono conservati i file caricati. Il disco di questo server funziona subito; se preferisci, puoi puntare al tuo cloud.",
     "keysSaved": "Le chiavi sono salvate ma non vengono mai mostrate. Inseriscile di nuovo per salvare una modifica."
   },
   "setupList": {
@@ -12184,9 +12180,13 @@
       },
       "storage": {
         "question": "Dove devono essere conservati i file?",
-        "hint": "Potrai passare al tuo cloud più tardi in Impostazioni, Archiviazione.",
+        "hint": "Non si può cambiare dopo la configurazione.",
         "local": "Questo server (locale)",
-        "s3": "Amazon S3"
+        "s3": "Amazon S3",
+        "localNote": "Su questo server. Niente da configurare",
+        "s3Note": "Un bucket nel tuo account AWS",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Un contenitore nel tuo account Azure"
       },
       "app": {
         "question": "Quale app devo leggere per prima?",
