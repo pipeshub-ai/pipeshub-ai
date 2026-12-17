@@ -712,6 +712,7 @@ _saved_env_val() { :; }
 eval "$(extract_fn _unquote "$INNER_INSTALLER")"
 eval "$(extract_fn env_assignments "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+eval "$(extract_fn env_file_set "$INNER_INSTALLER")"
 
 # The sandbox profile pairs with SANDBOX_MODE (broker, or docker while it
 # migrates); the plan step sets it before this runs (sandbox_plane_test.sh).
@@ -758,6 +759,36 @@ echo "== In-tree installer: persist_env_var replaces in place =="
   check_exact "a quoted value that never closes stops the save" "$rc" "1"
   check "and says why" "$out" "a quoted value that never closes"
   check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$ENV_FILE.before" && echo same)" "same"
+)
+
+echo "== In-tree installer: env_file_set replaces only a real assignment =="
+(
+  ENV_FILE="$TMP_ROOT/env_pin"
+  printf '%s\n' 'A=1' 'export PIPESHUB_APP_PINNED=old' 'B=2' >"$ENV_FILE"; chmod 644 "$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "an exported pin is replaced, one line left" "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_APP_PINNED=' "$ENV_FILE")" "1"
+  check_exact "with the new value" "$(env -i bash -c 'set -a; . "$1"; printf %s "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE")" "new"
+  check_exact "the file stays private" "$(stat -c %a "$ENV_FILE")" "600"
+  check_exact "and the shell's copy follows" "$PIPESHUB_APP_PINNED" "new"
+  # Lines inside a quoted value are its text: the value stays whole and the real pin is written once.
+  printf '%s\n' 'NOTE="a' 'PIPESHUB_APP_PINNED=y' 'export PIPESHUB_APP_PINNED=x"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a quoted value holding pin-like lines is left intact" \
+    "$(env -i bash -c 'set -a; . "$1" || exit 1; printf "%s|%s" "$NOTE" "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE" 2>/dev/null)" \
+    "a"$'\nPIPESHUB_APP_PINNED=y\nexport PIPESHUB_APP_PINNED=x|new'
+  check_exact "and the real pin is written once" "$(grep -cx 'PIPESHUB_APP_PINNED=new' "$ENV_FILE")" "1"
+  # A pin whose quoted value runs over several lines is replaced whole.
+  printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED="x' 'y"' 'B=2' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a pin over several lines is replaced whole" "$(cat "$ENV_FILE")" "$(printf '%s\n' 'A=1' 'B=2' 'PIPESHUB_APP_PINNED=new')"
+  # A quoted value that never closes: the run stops, names the file and key, and nothing is written.
+  printf '%s\n' 'A=1' 'NOTE="s3cr3t-value' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"; chmod 600 "$ENV_FILE"; cp -p "$ENV_FILE" "$TMP_ROOT/env_pin_before"
+  out="$(die() { echo "DIE $*"; exit 1; }; env_file_set PIPESHUB_APP_PINNED new)"; rc=$?
+  check_exact "a quoted value that never closes stops the pin" "$rc" "1"
+  check "and names the file and key" "$out" "${ENV_FILE} has a quoted value that never closes, so PIPESHUB_APP_PINNED"
+  check_exact "but not the value" "$(grep -c 's3cr3t-value' <<<"$out")" "0"
+  check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_pin_before" && echo same)" "same"
+  check_exact "with no temp file left beside it" "$(find "$TMP_ROOT" -maxdepth 1 -name 'env_pin.??????' | wc -l)" "0"
 )
 
 echo "== In-tree installer: the opt-in postgres profiles =="
