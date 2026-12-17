@@ -156,6 +156,9 @@ class AzureFilesStorageHelper:
         dest_path = new_path.strip("/")
         src_file_client.rename_file(dest_path, overwrite=True)
 
+    def share_names(self) -> list[str]:
+        return [share["name"] for share in self._service.list_shares()]
+
     def create_share(self, share: str) -> None:
         self._service.create_share(share)
 

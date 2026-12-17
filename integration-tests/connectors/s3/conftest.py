@@ -1,6 +1,14 @@
 # pyright: ignore-file
 
-"""S3 connector fixtures."""
+"""S3 connector fixtures.
+
+The suite runs against real AWS with the S3_* secrets, or against the S3 simulator
+(connectors-simulator's s3 source, deployment/docker-compose/integration/docker-compose.integration.s3-sim.yml)
+when S3_TEST_ENDPOINT_URL is set: integration-tests/connectors/s3_sim.env sets it with
+the simulator's fixture keys (its fixture file declares the suite's buckets), and connectors/s3_sim_seed.py uploads the lifecycle corpus.
+The connector needs nothing in its config for that; the compose file points every S3 connector of the stack at the simulator
+(S3_CONNECTOR_ENDPOINT_URL on pipeshub-ai).
+"""
 
 import os
 from typing import Any, AsyncGenerator, Dict
@@ -11,9 +19,16 @@ import pytest_asyncio
 from connector_lifecycle import RESOURCE_NAME, constructor, destructor
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 from helper.graph_provider import GraphProviderProtocol
+from helper.run_folder import RUN_FOLDER_PREFIX
 from helper.source_credentials import source_unavailable
 
+from connectors import s3_sim_seed
 from connectors.s3.s3_storage_helper import S3StorageHelper
+
+
+def s3_test_endpoint() -> str | None:
+    """Where the test process reaches the S3 simulator, or None for real AWS."""
+    return os.getenv("S3_TEST_ENDPOINT_URL") or None
 
 
 def s3_connector_config() -> dict[str, Any]:
@@ -40,7 +55,19 @@ def s3_storage():
             "The S3 bucket this suite syncs from is not configured.",
             secrets=["S3_ACCESS_KEY", "S3_SECRET_KEY"],
         )
-    return S3StorageHelper(access_key=access_key, secret_key=secret_key)
+    endpoint = s3_test_endpoint()
+    helper = S3StorageHelper(access_key=access_key, secret_key=secret_key, endpoint_url=endpoint)
+    if endpoint:
+        # CI starts the simulator itself, so not reaching it is a result, not a reason to skip.
+        try:
+            s3_sim_seed.seed_aws(endpoint, access_key, secret_key)
+            helper.list_objects(RESOURCE_NAME, prefix=f"{RUN_FOLDER_PREFIX}access-check/")
+        except Exception as exc:  # noqa: BLE001 - any failure here means the simulator is not there
+            reason = f"S3 simulator not reachable at {endpoint}: {exc}"
+            if os.getenv("CI"):
+                pytest.fail(reason)
+            pytest.skip(reason)
+    return helper
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="session")

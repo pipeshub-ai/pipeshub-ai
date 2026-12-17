@@ -1,0 +1,71 @@
+# Cloudflare R2 simulator for the cloudflare_r2 suite (integration-tests/connectors/cloudflare_r2). An
+# override, used after the stack's own file:
+#
+#   deployment/docker-compose/integration/r2-sim/make-certs.sh "$R2_SIM_TLS_DIR"
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.r2-sim.yml up -d
+#
+# The simulator is pipeshub-ai/connectors-simulator's s3 source, which answers Cloudflare R2 for its R2
+# account's keys (the same service as docker-compose.integration.s3-sim.yml; the definitions merge when both
+# files are used). It reads the account and the jurisdiction from the R2 host name, so the Host header must
+# reach it unchanged. The suite's buckets are declared in s3-sim/fixtures.yaml, in the seed's R2 account.
+#
+# The connector builds its address from the account ID and jurisdiction, always
+# https://<account>[.<jurisdiction>].r2.cloudflarestorage.com, so no setting can point it elsewhere. r2-tls
+# takes the simulator account's names as network aliases and answers them with a certificate from a CA made for
+# the run; pipeshub-ai trusts that CA through SSL_CERT_FILE (aiohttp, which fetches presigned URLs) and
+# AWS_CA_BUNDLE (botocore, which ignores SSL_CERT_FILE). The bundle keeps the public roots, so the live suites
+# on the same shard still reach their real hosts. Only these two names are captured: every other R2 account,
+# and every other Cloudflare host, still resolves to Cloudflare.
+#
+# To combine with another override that replaces pipeshub-ai's trust store (sharepoint-sim), make this one's
+# bundle on top of that one's (see make-certs.sh) and list this file last. Never stop or recreate r2-tls while
+# a connector syncs: without the aliases the names resolve to Cloudflare again.
+services:
+  s3-sim:
+    image: ${S3_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["s3"]
+    environment:
+      CONNSIM_SOURCES: s3
+      # The R2 account id is derived from the seed (R2_ACCOUNT_ID in cloudflare_r2_sim.env, r2-sim/make-certs.sh).
+      CONNSIM_SEED: "42"
+      CONNSIM_PRESET: small
+      CONNSIM_WORKERS: "1"
+      # No generated buckets or objects: the accounts hold only what the fixture file declares (the suites'
+      # keys, role and buckets; integration-tests/unit/test_s3_sim_env.py keeps it in step with the env files).
+      CONNSIM_S3_BUCKETS: "0"
+      CONNSIM_S3_OBJECTS: "0"
+      CONNSIM_S3_FIXTURES: /fixtures/s3.yaml
+    volumes:
+      - ./s3-sim/fixtures.yaml:/fixtures/s3.yaml:ro
+    ports:
+      - "127.0.0.1:8114:80"
+    mem_limit: 512m
+
+  r2-tls:
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    restart: always
+    depends_on:
+      s3-sim:
+        condition: service_healthy
+    volumes:
+      - ./r2-sim/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${R2_SIM_TLS_DIR:?run r2-sim/make-certs.sh and set R2_SIM_TLS_DIR}/tls.pem:/etc/nginx/tls/tls.pem:ro
+      - ${R2_SIM_TLS_DIR}/tls.key:/etc/nginx/tls/tls.key:ro
+    networks:
+      default:
+        # The simulator's R2 account (R2_ACCOUNT_ID in connectors/cloudflare_r2_sim.env, r2-sim/make-certs.sh).
+        aliases:
+          - a4ba2024313b269dadf44478fda4de2b.r2.cloudflarestorage.com
+          - a4ba2024313b269dadf44478fda4de2b.eu.r2.cloudflarestorage.com
+    mem_limit: 128m
+
+  pipeshub-ai:
+    environment:
+      - SSL_CERT_FILE=/etc/pipeshub-it/r2-ca-bundle.pem
+      - AWS_CA_BUNDLE=/etc/pipeshub-it/r2-ca-bundle.pem
+    volumes:
+      - ${R2_SIM_TLS_DIR}/ca-bundle.pem:/etc/pipeshub-it/r2-ca-bundle.pem:ro
+    depends_on:
+      r2-tls:
+        condition: service_started

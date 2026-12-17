@@ -7,7 +7,9 @@ earlier Azure Files review harness, so each test drives the code path it names.
 """
 
 import logging
+import socket
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -32,8 +34,10 @@ from app.connectors.sources.azure_files.connector import (
     get_file_extension,
 )
 from app.models.entities import FileRecord
+from app.sources.client.http.address_guard import AddressNotAllowedError
 from app.sources.external.azure.azure_files import CREDENTIALS_REJECTED
-from app.utils.url_fetcher import FetchError
+from app.utils import url_fetcher
+from app.utils.url_fetcher import PRIVATE_ADDRESS_SWITCH_ENV
 from tests.unit.connectors.sources.test_azure_files_pp341 import (
     FakeDataSource,
     FakeProcessor,
@@ -277,9 +281,24 @@ class TestConnectionTestReasons:
 
 
 # ---------------------------------------------------------------------------
-# §13.5: the file endpoint is public and https
+# §13.5: the file endpoint is https and an address this deployment may reach
 # ---------------------------------------------------------------------------
+def _resolves_to(address: str) -> Callable[..., list[tuple]]:
+    """getaddrinfo answering ``address`` for any name, so a host name needs no DNS."""
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    return lambda *_a, **_k: [(family, socket.SOCK_STREAM, 6, "", (address, 0))]
+
+
 class TestEndpoint:
+    """The endpoint follows the rule for admin-configured hosts (PIPESHUB_BLOCK_PRIVATE_ADDRESSES),
+    like the MinIO and R2 clients: private addresses only while blocking is off; loopback,
+    link-local and cloud metadata never; https always."""
+
+    @pytest.fixture(autouse=True)
+    def _blocking_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The deployment default; a test that needs blocking on sets it.
+        monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+
     def _conn(self, url: str) -> AzureFilesConnector:
         conn = _connector(FakeDataSource({}), FakeProcessor())
         conn.config_service.get_config = AsyncMock(return_value={"auth": {"connectionString": "x"}})
@@ -300,21 +319,89 @@ class TestEndpoint:
         ):
             return await conn.init()
 
-    async def test_http_endpoint_is_refused(self) -> None:
+    @pytest.mark.parametrize("blocking", ["true", "false"])
+    async def test_http_endpoint_is_refused(self, blocking: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, blocking)
         conn = self._conn("http://acct.file.core.windows.net")
         with pytest.raises(ConnectorInitError, match="https"):
             await self._init(conn)
         assert conn.data_source is None or isinstance(conn.data_source, FakeDataSource)
 
-    @pytest.mark.parametrize("url", ["https://127.0.0.1:8443", "https://169.254.169.254", "https://10.0.0.5"])
-    async def test_internal_endpoint_is_refused(self, url: str) -> None:
+    async def test_http_private_endpoint_is_refused_with_blocking_off(self) -> None:
+        """Allowing the deployment's network does not allow plain http: the key signs every request."""
+        with pytest.raises(ConnectorInitError, match="https"):
+            await self._init(self._conn("http://10.0.0.5:10000/devstoreaccount1"))
+
+    @pytest.mark.parametrize("blocking", ["true", "false"])
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://127.0.0.1:8443",
+            "https://[::1]",
+            "https://169.254.169.254",
+            "https://0.0.0.0",
+            "https://localhost:8443",
+        ],
+    )
+    async def test_loopback_link_local_and_metadata_are_refused_either_way(
+        self, url: str, blocking: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, blocking)
+        conn = self._conn(url)
+        with pytest.raises(ConnectorInitError, match="not a public address"):
+            await self._init(conn)
+        assert isinstance(conn.data_source, FakeDataSource)
+
+    @pytest.mark.parametrize("url", ["https://10.0.0.5", "https://172.18.0.4:8443", "https://[fd00::5]"])
+    async def test_private_endpoint_is_refused_with_blocking_on(self, url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
+        conn = self._conn(url)
+        with pytest.raises(ConnectorInitError, match=f"not a public address.*{PRIVATE_ADDRESS_SWITCH_ENV} is on"):
+            await self._init(conn)
+        assert isinstance(conn.data_source, FakeDataSource)
+
+    @pytest.mark.parametrize("blocking", [None, "false"])
+    @pytest.mark.parametrize("url", ["https://10.0.0.5", "https://172.18.0.4:8443", "https://[fd00::5]"])
+    async def test_private_endpoint_is_accepted_with_blocking_off(
+        self, url: str, blocking: str | None, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        if blocking is not None:
+            monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, blocking)
+        conn = self._conn(url)
+        assert await self._init(conn) is True
+        assert conn.account_url == url
+
+    async def test_private_host_name_follows_the_setting(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A name on the deployment's network (a private endpoint, a simulator behind TLS) is
+        resolved and judged by the address it names."""
+        url = "https://azure-files-sim:8443/devstoreaccount1"
+        monkeypatch.setattr(url_fetcher.socket, "getaddrinfo", _resolves_to("172.18.0.4"))
+        assert await self._init(self._conn(url)) is True
+
+        monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
         with pytest.raises(ConnectorInitError, match="not a public address"):
             await self._init(self._conn(url))
 
-    async def test_public_https_endpoint_is_accepted(self) -> None:
-        with patch("app.connectors.sources.azure_files.connector.validate_public_http_url") as validate:
+    async def test_host_name_resolving_to_loopback_is_refused_with_blocking_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(url_fetcher.socket, "getaddrinfo", _resolves_to("127.0.0.1"))
+        with pytest.raises(ConnectorInitError, match="not a public address"):
+            await self._init(self._conn("https://files.attacker.example"))
+
+    @pytest.mark.parametrize("blocking", ["true", "false"])
+    async def test_public_https_endpoint_is_accepted(self, blocking: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, blocking)
+        monkeypatch.setattr(url_fetcher.socket, "getaddrinfo", _resolves_to("20.60.0.10"))
+        assert await self._init(self._conn("https://acct.file.core.windows.net")) is True
+
+    @pytest.mark.parametrize(("blocking", "allow_private"), [("true", False), ("false", True), (None, True)])
+    async def test_endpoint_check_follows_the_deployment_setting(
+        self, blocking: str | None, allow_private: bool, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        if blocking is not None:
+            monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, blocking)
+        with patch("app.connectors.sources.azure_files.connector.check_url_allowed") as check:
             assert await self._init(self._conn("https://acct.file.core.windows.net")) is True
-        validate.assert_called_once_with("https://acct.file.core.windows.net")
+        check.assert_called_once_with("https://acct.file.core.windows.net", allow_private=allow_private)
 
     async def test_endpoint_that_cannot_be_read_is_refused(self) -> None:
         """A SAS connection string whose FileEndpoint is no Azure host has no account name;
@@ -326,7 +413,8 @@ class TestEndpoint:
             await self._init(conn)
         assert isinstance(conn.data_source, FakeDataSource)
 
-    async def test_missing_account_name_still_checks_the_endpoint(self) -> None:
+    async def test_missing_account_name_still_checks_the_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
         conn = self._conn("https://10.0.0.5")
         conn._client.get_account_name.side_effect = ValueError("no account name")
         with pytest.raises(ConnectorInitError, match="not a public address"):
@@ -334,9 +422,9 @@ class TestEndpoint:
 
     async def test_unresolvable_endpoint_is_refused_with_the_reason(self) -> None:
         with patch(
-            "app.connectors.sources.azure_files.connector.validate_public_http_url",
-            side_effect=FetchError("Could not resolve hostname 'nope.example'"),
-        ), pytest.raises(ConnectorInitError, match="Could not resolve"):
+            "app.connectors.sources.azure_files.connector.check_url_allowed",
+            side_effect=AddressNotAllowedError("Could not find a server named 'nope.example'."),
+        ), pytest.raises(ConnectorInitError, match="Could not find a server named 'nope.example'"):
             await self._init(self._conn("https://nope.example"))
 
 

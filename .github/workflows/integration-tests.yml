@@ -29,6 +29,7 @@ on:
             - nextcloud
             - bookstack
             - minio
+            - cloudflare_r2
             - sharepoint
             - sharepoint_sim
             - bookstack_sim
@@ -78,6 +79,13 @@ on:
             - resilience
             - permissions
             - storage
+      # S3, Cloudflare R2, Azure Blob, Azure Files and GCS run against local simulators on every run. Tick this to
+      # run them against the real accounts in the repository secrets instead (no simulator is started).
+      real_cloud_storage:
+        description: 'Run the S3, Cloudflare R2, Azure Blob, Azure Files and GCS suites against the real cloud accounts in the secrets, not their simulators'
+        required: false
+        default: false
+        type: boolean
       commit_hash:
         description: 'Full 40-character commit SHA to test (defaults to the dispatched branch). For a fork PR, the SHA you reviewed.'
         required: false
@@ -282,7 +290,9 @@ jobs:
       TEST_NEO4J_USERNAME: ${{ secrets.TEST_NEO4J_USERNAME }}
       TEST_NEO4J_PASSWORD: ${{ secrets.TEST_NEO4J_PASSWORD }}
       TEST_NEO4J_DATABASE: ${{ secrets.TEST_NEO4J_DATABASE }}
-      S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
+      # The blob suites' cloud keys reach only a real_cloud_storage dispatch; every other run uses the
+      # simulators, whose fixed test values come from their env files (Use the ... simulator steps).
+      S3_ACCESS_KEY: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.S3_ACCESS_KEY || '' }}
       # The PostgreSQL connector syncs from a database that runs in the
       # integration stack, so these are fixed test values rather than
       # secrets. The connector reaches it by service name from inside the
@@ -342,16 +352,24 @@ jobs:
       ZAMMAD_TEST_URL: http://localhost:8096
       ZAMMAD_CONNECTOR_URL: http://zammad-railsserver:3000
       COMPOSE_PROFILES: ${{ format('{0},{1},{2},{3},{4},{5},{6}', (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'nextcloud' || github.event.inputs.connectors == 'bookstack'))) && 'selfhosted-sources' || '', (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zammad')) && 'zammad-source' || '', (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'smb')) && 'smb-source' || '', needs.setup.outputs.message_broker == 'kafka' && 'kafka' || '', (matrix.shard == 'connectors-2' || matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'confluence' || github.event.inputs.connectors == 'jira' || github.event.inputs.connectors == 'jira_sim'))) && 'atlassian-sim' || '', (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'gmail_workspace' || github.event.inputs.connectors == 'gmail_individual'))) && 'gmail-sim' || '', (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'notion')) && 'notion-sim' || '') }}
-      S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
-      S3_REGION: ${{ secrets.S3_REGION }}
-      # Optional: the S3 IAM role and second-bucket tests skip while these are unset.
-      S3_ROLE_ARN: ${{ secrets.S3_ROLE_ARN }}
-      S3_EXTERNAL_ID: ${{ secrets.S3_EXTERNAL_ID }}
-      S3_SECOND_TEST_BUCKET: ${{ secrets.S3_SECOND_TEST_BUCKET }}
+      S3_SECRET_KEY: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.S3_SECRET_KEY || '' }}
+      S3_REGION: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.S3_REGION || '' }}
+      # Optional on the real-AWS lane: the S3 IAM role and second-bucket tests skip while these are unset.
+      S3_ROLE_ARN: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.S3_ROLE_ARN || '' }}
+      S3_EXTERNAL_ID: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.S3_EXTERNAL_ID || '' }}
+      S3_SECOND_TEST_BUCKET: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.S3_SECOND_TEST_BUCKET || '' }}
       S3_BUCKET: ${{ secrets.S3_BUCKET }}
-      GCS_SERVICE_ACCOUNT_JSON: ${{ secrets.GCS_SERVICE_ACCOUNT_JSON }}
-      AZURE_BLOB_CONNECTION_STRING: ${{ secrets.AZURE_BLOB_CONNECTION_STRING }}
-      AZURE_FILES_CONNECTION_STRING: ${{ secrets.AZURE_FILES_CONNECTION_STRING }}
+      GCS_SERVICE_ACCOUNT_JSON: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.GCS_SERVICE_ACCOUNT_JSON || '' }}
+      AZURE_BLOB_CONNECTION_STRING: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.AZURE_BLOB_CONNECTION_STRING || '' }}
+      # No R2 account exists for CI yet: these secrets are for a real_cloud_storage dispatch of cloudflare_r2 once
+      # one does (an Admin Read & Write token; the buckets must exist). Without them that lane fails as not configured.
+      R2_ACCOUNT_ID: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.R2_ACCOUNT_ID || '' }}
+      R2_ACCESS_KEY_ID: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.R2_ACCESS_KEY_ID || '' }}
+      R2_SECRET_ACCESS_KEY: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.R2_SECRET_ACCESS_KEY || '' }}
+      R2_TEST_BUCKET: ${{ github.event.inputs.real_cloud_storage == 'true' && (vars.R2_TEST_BUCKET || 'pipeshub-r2-test') || '' }}
+      R2_SECOND_TEST_BUCKET: ${{ github.event.inputs.real_cloud_storage == 'true' && (vars.R2_SECOND_TEST_BUCKET || 'pipeshub-r2-test-2') || '' }}
+      R2_EU_TEST_BUCKET: ${{ github.event.inputs.real_cloud_storage == 'true' && vars.R2_EU_TEST_BUCKET || '' }}
+      AZURE_FILES_CONNECTION_STRING: ${{ github.event.inputs.real_cloud_storage == 'true' && secrets.AZURE_FILES_CONNECTION_STRING || '' }}
       # The AI model provider is the repository variable TEST_AI_MODEL_PROVIDER
       # (openAI, azureOpenAI or openAICompatible; openAI when unset). Every provider's
       # settings are always passed, so switching provider is that one variable. The model setup,
@@ -535,6 +553,39 @@ jobs:
       CONNSIM_GOOGLE_REF: 4ea24c6aff7e33838269ac71cdf20f460c82687f
       GOOGLE_SIM_IMAGE: pipeshub/connectors-simulator:google-it
       NEEDS_GOOGLE_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'google_drive_workspace_sim') && 'true' || 'false' }}
+      # The blob storage suites run against simulators unless a dispatch sets real_cloud_storage. None needs a cloud
+      # secret or a dataset: the suites write their own objects. Every lane runs a connectors-simulator source, built
+      # from the commit its CONNSIM_*_REF names.
+      # - cloudflare_r2 (shard 1): connectors-simulator's s3 source (R2 dialect), behind a TLS front that takes its
+      #   fake account's R2 host names as network aliases, because the connector always calls
+      #   https://<account>[.<jurisdiction>].r2.cloudflarestorage.com. Only those two names are captured.
+      # - azure_files (shard 2): connectors-simulator's azurefiles source (Azurite has no File service), signed with
+      #   Azurite's published development key. The connector refuses a file endpoint that is not https, so the override
+      #   puts a TLS front before it and has the app trust a per-run CA. CONNSIM_AZUREFILES_REF is the connectors-simulator
+      #   commit with connsim/sources/azurefiles; its image is built like the other connectors-simulator sources.
+      # - gcs (shard 3): connectors-simulator's gcs source (JSON API, IAM checked, and the OAuth token exchange); its
+      #   fixture file (gcs-sim/fixtures.yaml) declares the suite's project, service account and bucket, and the suite
+      #   makes the account's key per run. STORAGE_EMULATOR_HOST is container-wide, so the override never joins a
+      #   lane that needs real Cloud Storage. CONNSIM_GCS_REF is the connectors-simulator commit with connsim/sources/gcs.
+      # - azure_blob (shard 4): connectors-simulator's azureblob source with Azurite's published development account.
+      #   CONNSIM_AZUREBLOB_REF is the connectors-simulator commit with connsim/sources/azureblob.
+      # - s3 (shard 5): connectors-simulator's s3 source (S3 + STS, IAM checked), with no generated buckets; its
+      #   fixture file (s3-sim/fixtures.yaml) declares the suites' key, role and buckets. S3_CONNECTOR_ENDPOINT_URL points every S3 connector of the stack at it (shard 5
+      #   runs nothing else against S3). CONNSIM_S3_REF is the connectors-simulator commit with connsim/sources/s3.
+      # The compose file sets CONNSIM_AZUREFILES_SHARE_COUNT=0 so its account stays the suite's alone.
+      CONNSIM_AZUREFILES_REF: 2c598436d4673c719b63e004f515fd27ba0dfb3d
+      AZURE_FILES_SIM_IMAGE: pipeshub/connectors-simulator:azure-files-it
+      CONNSIM_S3_REF: 2c598436d4673c719b63e004f515fd27ba0dfb3d
+      S3_SIM_IMAGE: pipeshub/connectors-simulator:s3-it
+      CONNSIM_GCS_REF: 2c598436d4673c719b63e004f515fd27ba0dfb3d
+      GCS_SIM_IMAGE: pipeshub/connectors-simulator:gcs-it
+      CONNSIM_AZUREBLOB_REF: 2c598436d4673c719b63e004f515fd27ba0dfb3d
+      AZURE_BLOB_SIM_IMAGE: pipeshub/connectors-simulator:azure-blob-it
+      NEEDS_R2_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'cloudflare_r2')) && github.event.inputs.real_cloud_storage != 'true' && 'true' || 'false' }}
+      NEEDS_AZURE_FILES_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'azure_files')) && github.event.inputs.real_cloud_storage != 'true' && 'true' || 'false' }}
+      NEEDS_GCS_SIM: ${{ (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'gcs')) && github.event.inputs.real_cloud_storage != 'true' && 'true' || 'false' }}
+      NEEDS_AZURE_BLOB_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'azure_blob')) && github.event.inputs.real_cloud_storage != 'true' && 'true' || 'false' }}
+      NEEDS_S3_SIM: ${{ (matrix.shard == 'connectors-5' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 's3')) && github.event.inputs.real_cloud_storage != 'true' && 'true' || 'false' }}
       SHAREPOINT_TEST_SITE_NAMES: ${{ secrets.SHAREPOINT_TEST_SITE_NAMES }}
       SHAREPOINT_TEST_EXPECTED_USER_EMAILS: ${{ secrets.SHAREPOINT_TEST_EXPECTED_USER_EMAILS }}
       SHAREPOINT_TEST_TENANT_ID: ${{ secrets.SHAREPOINT_TEST_TENANT_ID }}
@@ -672,7 +723,7 @@ jobs:
       # any shard and run on dispatch only.
       # Rebalance with scripts/shard_balance.py when a suite grows, and keep
       # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
-      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or gitlab_sim"
+      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or gitlab_sim or cloudflare_r2"
       CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim"
       CONN_SHARD_3: "notion or confluence or gcs or zammad or sharepoint_sim or postgres or salesforce"
       CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim"
@@ -1147,6 +1198,98 @@ jobs:
           echo "BOX_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.box-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/box_sim.env >> "$GITHUB_ENV"
 
+      - name: Check out the S3 simulator
+        if: env.NEEDS_R2_SIM == 'true' || env.NEEDS_S3_SIM == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pipeshub-ai/connectors-simulator
+          ref: ${{ env.CONNSIM_S3_REF }}
+          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
+          path: connectors-simulator-s3
+          persist-credentials: false
+
+      - name: Build the S3 simulator
+        if: env.NEEDS_R2_SIM == 'true' || env.NEEDS_S3_SIM == 'true'
+        run: docker build -q -t "$S3_SIM_IMAGE" connectors-simulator-s3
+
+      # make-certs.sh makes a CA for this run only (its key is deleted, the certificates expire in two days) and
+      # writes ca-bundle.pem = the runner's public roots + that CA. pipeshub-ai gets it as SSL_CERT_FILE (aiohttp,
+      # which fetches presigned URLs) and AWS_CA_BUNDLE (botocore ignores SSL_CERT_FILE). The public roots stay
+      # because shard 1 also runs live suites (sharepoint, github, web) from the same container.
+      - name: Use the Cloudflare R2 simulator
+        if: env.NEEDS_R2_SIM == 'true'
+        run: |
+          deployment/docker-compose/"$IT_COMPOSE"/r2-sim/make-certs.sh "$RUNNER_TEMP/r2-sim-tls"
+          echo "R2_SIM_TLS_DIR=$RUNNER_TEMP/r2-sim-tls" >> "$GITHUB_ENV"
+          echo "R2_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.r2-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/cloudflare_r2_sim.env >> "$GITHUB_ENV"
+
+      - name: Check out the Cloud Storage simulator
+        if: env.NEEDS_GCS_SIM == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pipeshub-ai/connectors-simulator
+          ref: ${{ env.CONNSIM_GCS_REF }}
+          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
+          path: connectors-simulator-gcs
+          persist-credentials: false
+
+      # The env file sets GCS_SIM_URL, so the gcs suite fails rather than skips if the simulator is not up.
+      - name: Use the Cloud Storage simulator
+        if: env.NEEDS_GCS_SIM == 'true'
+        run: |
+          docker build -q -t "$GCS_SIM_IMAGE" connectors-simulator-gcs
+          echo "GCS_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.gcs-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/gcs_sim.env >> "$GITHUB_ENV"
+
+      - name: Check out the Azure Blob simulator
+        if: env.NEEDS_AZURE_BLOB_SIM == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pipeshub-ai/connectors-simulator
+          ref: ${{ env.CONNSIM_AZUREBLOB_REF }}
+          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
+          path: connectors-simulator-azure-blob
+          persist-credentials: false
+
+      # The env file points the test process at the published port and the connector at the service name. Load it
+      # only like this: its connection strings contain ';', which a shell would cut.
+      - name: Use the Azure Blob simulator
+        if: env.NEEDS_AZURE_BLOB_SIM == 'true'
+        run: |
+          docker build -q -t "$AZURE_BLOB_SIM_IMAGE" connectors-simulator-azure-blob
+          echo "AZURE_BLOB_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.azure-blob-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/azure_blob_sim.env >> "$GITHUB_ENV"
+
+      - name: Use the S3 simulator
+        if: env.NEEDS_S3_SIM == 'true'
+        run: |
+          echo "S3_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.s3-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/s3_sim.env >> "$GITHUB_ENV"
+
+      - name: Check out the Azure Files simulator
+        if: env.NEEDS_AZURE_FILES_SIM == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pipeshub-ai/connectors-simulator
+          ref: ${{ env.CONNSIM_AZUREFILES_REF }}
+          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
+          path: connectors-simulator-azure-files
+          persist-credentials: false
+
+      # No dataset: the suites write their own files. make-certs.sh makes a CA for this run only (its key is deleted
+      # once the front's certificate is signed) and a bundle of the runner's public roots plus that CA, which the
+      # override hands pipeshub-ai as SSL_CERT_FILE. No other TLS-front simulator runs on shard 2; one that joins
+      # it must chain its bundle (make-certs.sh takes a base bundle as its second argument).
+      - name: Use the Azure Files simulator
+        if: env.NEEDS_AZURE_FILES_SIM == 'true'
+        run: |
+          docker build -q -t "$AZURE_FILES_SIM_IMAGE" connectors-simulator-azure-files
+          deployment/docker-compose/"$IT_COMPOSE"/azure-files-sim/make-certs.sh "$RUNNER_TEMP/azure-files-sim-tls"
+          echo "AZURE_FILES_SIM_TLS_DIR=$RUNNER_TEMP/azure-files-sim-tls" >> "$GITHUB_ENV"
+          echo "AZURE_FILES_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.azure-files-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/azure_files_sim.env >> "$GITHUB_ENV"
+
       - name: Pull pre-built base images
         run: |
           for pair in PYTHON_DEPS_IMAGE=python-deps RUNTIME_BASE_IMAGE=runtime; do
@@ -1225,7 +1368,7 @@ jobs:
       - name: 'Neo4j: Start services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE $R2_SIM_COMPOSE $GCS_SIM_COMPOSE $AZURE_BLOB_SIM_COMPOSE $S3_SIM_COMPOSE $AZURE_FILES_SIM_COMPOSE up -d
 
       - name: 'Neo4j: Wait for core services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
@@ -1401,10 +1544,10 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/docker-logs/neo4j
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE ps -a \
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE $R2_SIM_COMPOSE $GCS_SIM_COMPOSE $AZURE_BLOB_SIM_COMPOSE $S3_SIM_COMPOSE $AZURE_FILES_SIM_COMPOSE ps -a \
             > ../../integration-tests/reports/docker-logs/neo4j/_containers.txt 2>&1 || true
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE $R2_SIM_COMPOSE $GCS_SIM_COMPOSE $AZURE_BLOB_SIM_COMPOSE $S3_SIM_COMPOSE $AZURE_FILES_SIM_COMPOSE config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE $R2_SIM_COMPOSE $GCS_SIM_COMPOSE $AZURE_BLOB_SIM_COMPOSE $S3_SIM_COMPOSE $AZURE_FILES_SIM_COMPOSE logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/neo4j/${svc}.log" 2>&1 || true
           done
           # Since boot, so the ArangoDB dump also shows a Neo4j-half kill. Only the global
@@ -1424,13 +1567,13 @@ jobs:
       - name: 'Neo4j: Tear down services (preserve images)'
         if: always() && (matrix.graph_db == 'neo4j' || matrix.graph_db == 'both')
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE $R2_SIM_COMPOSE $GCS_SIM_COMPOSE $AZURE_BLOB_SIM_COMPOSE $S3_SIM_COMPOSE $AZURE_FILES_SIM_COMPOSE down -v
 
       - name: 'ArangoDB: Start services'
         id: arango-start
         if: ${{ !cancelled() && steps.ai-provider.outcome == 'success' && (matrix.graph_db == 'arango' || matrix.graph_db == 'both') }}
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE $R2_SIM_COMPOSE $GCS_SIM_COMPOSE $AZURE_BLOB_SIM_COMPOSE $S3_SIM_COMPOSE $AZURE_FILES_SIM_COMPOSE up -d
 
       - name: 'ArangoDB: Wait for core services'
         id: arango-core
@@ -1581,10 +1724,10 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/docker-logs/arango
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE ps -a \
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE $R2_SIM_COMPOSE $GCS_SIM_COMPOSE $AZURE_BLOB_SIM_COMPOSE $S3_SIM_COMPOSE $AZURE_FILES_SIM_COMPOSE ps -a \
             > ../../integration-tests/reports/docker-logs/arango/_containers.txt 2>&1 || true
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE $R2_SIM_COMPOSE $GCS_SIM_COMPOSE $AZURE_BLOB_SIM_COMPOSE $S3_SIM_COMPOSE $AZURE_FILES_SIM_COMPOSE config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE $R2_SIM_COMPOSE $GCS_SIM_COMPOSE $AZURE_BLOB_SIM_COMPOSE $S3_SIM_COMPOSE $AZURE_FILES_SIM_COMPOSE logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/arango/${svc}.log" 2>&1 || true
           done
           # Since boot, so the ArangoDB dump also shows a Neo4j-half kill. Only the global
@@ -1604,7 +1747,7 @@ jobs:
       - name: 'ArangoDB: Tear down services (preserve images)'
         if: always() && (matrix.graph_db == 'arango' || matrix.graph_db == 'both')
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE $R2_SIM_COMPOSE $GCS_SIM_COMPOSE $AZURE_BLOB_SIM_COMPOSE $S3_SIM_COMPOSE $AZURE_FILES_SIM_COMPOSE down -v
 
       - name: Collect Playwright artifacts into reports
         if: always() && env.RUN_PLAYWRIGHT == 'true'

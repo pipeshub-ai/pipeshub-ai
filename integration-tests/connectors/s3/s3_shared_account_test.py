@@ -2,9 +2,9 @@
 
 """S3 on a shared AWS account: a read-only key that can list more buckets than it may read.
 
-Runs against real AWS with the suite's S3 key and writes nothing to S3. The key
-must be able to list its buckets, read at least one, and be refused on at least
-one other; otherwise the module skips.
+Runs against real AWS, or the S3 simulator (see conftest.py), with the suite's S3
+key and writes nothing to S3. The key must be able to list its buckets, read at
+least one, and be refused on at least one other; otherwise the module skips.
 
   TC-SHARED-001  Only the readable buckets get a group; every object of them has a record
   TC-SHARED-002  One notice names every bucket that was skipped; no per-bucket notices

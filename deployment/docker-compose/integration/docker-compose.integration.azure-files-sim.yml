@@ -1,0 +1,62 @@
+# Azure Files simulator for the azure_files suites (integration-tests/connectors/azure_files/). An override, used
+# after the stack's own file:
+#
+#   deployment/docker-compose/integration/azure-files-sim/make-certs.sh "$AZURE_FILES_SIM_TLS_DIR"
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.azure-files-sim.yml up -d
+#
+# Azurite has no File service, so the simulator is pipeshub-ai/connectors-simulator's azurefiles source: the
+# documented REST operations the connector and the suite's storage helper use, SharedKey and SAS signatures checked
+# against Azurite's published development key (not a secret), state in one process's memory.
+#
+# The connector refuses a file endpoint that is not https, and the simulator speaks plain http. So azure-files-tls
+# answers https://azure-files-tls with a certificate from a CA made for the run, pipeshub-ai trusts that CA through
+# SSL_CERT_FILE (OpenSSL reads it, so aiohttp, which the Azure SDK sends through, does), and the connection string
+# names it in FileEndpoint. That name resolves to a private address, which the connector accepts unless
+# PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on. The test process uses the published port over plain http
+# (integration-tests/connectors/azure_files_sim.env), so it needs no certificate.
+#
+# Only the Azure Files connector is pointed at the simulator; the live suite reaches a real storage account when
+# AZURE_FILES_SIM_URL is unset, and this file changes nothing else in the stack.
+services:
+  azure-files-sim:
+    image: ${AZURE_FILES_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["azurefiles"]
+    environment:
+      CONNSIM_SOURCES: azurefiles
+      # Shares, folders and file bytes live in one process's memory.
+      CONNSIM_WORKERS: "1"
+      # Signatures are recomputed, so a wrong key, an expired SAS and a List-only SAS are refused as Azure refuses
+      # them (TC-KEY-REJECTED, TC-SAS-EXPIRED, TC-LIST-ONLY-SAS).
+      CONNSIM_AZUREFILES_AUTH: strict
+      # The shared share the lifecycle and scenario-matrix suites sync from (connector_lifecycle.RESOURCE_NAME),
+      # there at boot as it is pre-provisioned on the real account. Tests create and delete their other shares.
+      CONNSIM_AZUREFILES_SHARES: pipeshub-integration-tests
+      # No generated shares (the preset's would add three): the suites sync every share they list.
+      CONNSIM_AZUREFILES_SHARE_COUNT: "0"
+    # 8125, the simulator's own port: 8089-8118 are the stack's other services'.
+    ports:
+      - "127.0.0.1:8125:80"
+    # File bytes are held in memory: TC-LARGE-FILE writes 40 MiB, TC-DELETE-SYNCING 600 files.
+    mem_limit: 1g
+
+  azure-files-tls:
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    restart: always
+    depends_on:
+      azure-files-sim:
+        condition: service_healthy
+    volumes:
+      - ./azure-files-sim/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${AZURE_FILES_SIM_TLS_DIR:?run azure-files-sim/make-certs.sh and set AZURE_FILES_SIM_TLS_DIR}/tls.pem:/etc/nginx/tls/tls.pem:ro
+      - ${AZURE_FILES_SIM_TLS_DIR}/tls.key:/etc/nginx/tls/tls.key:ro
+    mem_limit: 128m
+
+  pipeshub-ai:
+    environment:
+      - SSL_CERT_FILE=/etc/pipeshub-it/azure-files-ca-bundle.pem
+    volumes:
+      - ${AZURE_FILES_SIM_TLS_DIR}/ca-bundle.pem:/etc/pipeshub-it/azure-files-ca-bundle.pem:ro
+    depends_on:
+      azure-files-tls:
+        condition: service_started

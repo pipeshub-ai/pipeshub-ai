@@ -304,14 +304,18 @@ async def expected_paths_for_connector(
     graph_provider: Any, org_id: str, connector_id: str
 ) -> dict[str, tuple[str, str | None]]:
     """``record id -> (virtual record id, expected folder)`` for every indexed record."""
+    from app.core import org_context
     from app.utils.storage_path import build_hierarchical_storage_path
 
     out: dict[str, tuple[str, str | None]] = {}
     after_key, page = None, 500
     while True:
-        records = await graph_provider.get_records_by_status(
-            org_id, connector_id, ["COMPLETED"], limit=page, after_key=after_key
-        )
+        # get_records_by_status is org-scoped: with no org bound it raises MissingOrgContext (ORG_CONTEXT_MODE
+        # defaults to enforce). Bind the org being checked, as a backend job does for its own org.
+        with org_context.for_org(org_id, job="it-storage-layout"):
+            records = await graph_provider.get_records_by_status(
+                org_id, connector_id, ["COMPLETED"], limit=page, after_key=after_key
+            )
         for record in records:
             if record.virtual_record_id:
                 out[record.id] = (

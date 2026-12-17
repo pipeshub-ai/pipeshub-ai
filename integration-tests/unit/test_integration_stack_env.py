@@ -19,7 +19,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 _INTEGRATION = _ROOT / "deployment/docker-compose/integration"
 _TEMPLATE = _INTEGRATION / "env.template"
 # Set per run by the workflow or script that layers the file, not by a developer's env file.
-_PER_RUN = {"BOX_SIM_TLS_DIR", "GOOGLE_SIM_TLS_DIR", "SHAREPOINT_SIM_TLS_DIR", "SIM_TLS_DIR", "SLACK_SIM_TLS_DIR"}
+_PER_RUN = {"BOX_SIM_TLS_DIR", "GOOGLE_SIM_TLS_DIR", "SHAREPOINT_SIM_TLS_DIR", "SIM_TLS_DIR", "SLACK_SIM_TLS_DIR", "R2_SIM_TLS_DIR", "AZURE_FILES_SIM_TLS_DIR"}
 _STACKS = sorted(p for p in _INTEGRATION.glob("docker-compose.integration.*.yml"))
 
 

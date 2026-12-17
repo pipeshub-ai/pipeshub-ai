@@ -10,7 +10,7 @@ from aiobotocore.session import AioSession
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from app.sources.client.s3.s3 import S3Client, S3Response
+from app.sources.client.s3.s3 import S3Client, S3Response, s3_client_kwargs
 
 
 class S3DataSource:
@@ -44,7 +44,7 @@ class S3DataSource:
             yield
             return
         session = await self._get_session()
-        async with session.create_client('s3') as s3_client:
+        async with session.create_client('s3', **s3_client_kwargs()) as s3_client:
             token = self._shared_client.set(s3_client)
             try:
                 yield
@@ -59,7 +59,7 @@ class S3DataSource:
             yield shared
             return
         session = await self._get_session()
-        async with session.create_client('s3') as s3_client:
+        async with session.create_client('s3', **s3_client_kwargs()) as s3_client:
             yield s3_client
 
     def _handle_s3_response(self, response: object) -> S3Response:
@@ -1211,7 +1211,7 @@ class S3DataSource:
             # This ensures compatibility with all S3 buckets, including those that require SigV4
             # Explicitly pass region_name to ensure presigned URLs use the correct region
             s3_config = Config(signature_version='s3v4')
-            async with session.create_client('s3', config=s3_config, region_name=region_name) as s3_client:
+            async with session.create_client('s3', region_name=region_name, **s3_client_kwargs(s3_config)) as s3_client:
                 # generate_presigned_url is a synchronous method in boto3 that just generates a URL string
                 # It doesn't perform I/O, so we can call it directly
                 # aiobotocore makes it a coroutine; await it when it is one

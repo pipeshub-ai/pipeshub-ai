@@ -5,7 +5,7 @@ Azure Files connector – connector checklist integration tests
 =============================================================
 
 Each case creates its own short-lived shares (deleted afterwards) and its own
-connector, against the real storage account.
+connector, against the storage account (or the simulator; see conftest.py).
 
   TC-SAS-EXPIRED      — a SAS that expires after the first sync: the next sync deletes
                         nothing, the owner is told the credentials were rejected, and
@@ -13,7 +13,7 @@ connector, against the real storage account.
   TC-KEY-REJECTED     — a wrong account key is refused on Enable, naming the rejected
                         credentials, and the owner is notified
   TC-LIST-ONLY-SAS    — a List-only SAS is refused on Enable, naming the Read permission
-  TC-ENDPOINT         — a connection string pointing at a private address or plain http
+  TC-ENDPOINT         — a connection string pointing at a loopback address or plain http
                         is refused on Enable
   TC-SHARE-GONE-GROUP — a deleted selected share takes its record group too, and the
                         owner is told once
@@ -54,6 +54,12 @@ from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 from connectors.azure_files.azure_files_storage_helper import (  # type: ignore[import-not-found]
     AzureFilesStorageHelper,
 )
+from connectors.azure_files.conftest import (  # type: ignore[import-not-found]
+    connector_connection_string,
+    connector_endpoint_for,
+    sim_mode,
+    storage_connection_string,
+)
 from helper.clients.agents_client import AgentsClient
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import wait_until_graph_condition
@@ -73,7 +79,8 @@ def _share_name(tag: str) -> str:
 
 
 def _connection_parts() -> dict[str, str]:
-    raw = os.environ["AZURE_FILES_CONNECTION_STRING"]
+    """The parts of the connection string the connector is given."""
+    raw = connector_connection_string()
     return dict(part.split("=", 1) for part in raw.split(";") if "=" in part)
 
 
@@ -86,7 +93,7 @@ def _sas_connection_string(permission: str, expiry: datetime | None = None) -> s
         generate_account_sas,
     )
 
-    service = ShareServiceClient.from_connection_string(os.environ["AZURE_FILES_CONNECTION_STRING"])
+    service = ShareServiceClient.from_connection_string(storage_connection_string())
     token = generate_account_sas(
         service.account_name,
         service.credential.account_key,
@@ -94,13 +101,20 @@ def _sas_connection_string(permission: str, expiry: datetime | None = None) -> s
         permission=AccountSasPermissions(read="r" in permission, list="l" in permission),
         expiry=expiry or datetime.now(UTC) + timedelta(hours=2),
     )
-    return f"FileEndpoint={service.primary_endpoint};SharedAccessSignature={token}"
+    return f"FileEndpoint={connector_endpoint_for(service)};SharedAccessSignature={token}"
 
 
 def _wrong_key_connection_string() -> str:
     parts = _connection_parts()
     # A well-formed key that is not the account's.
     wrong = "d3JvbmdrZXk" + "A" * 77 + "=="
+    if sim_mode():
+        # The simulator answers no *.file.core.windows.net host, so the default-host form cannot reach it: the
+        # same wrong key goes to its endpoint instead, which is still checked the way Azure checks it.
+        return (
+            f"DefaultEndpointsProtocol=https;AccountName={parts['AccountName']};AccountKey={wrong};"
+            f"FileEndpoint={parts['FileEndpoint']}"
+        )
     return (
         f"DefaultEndpointsProtocol=https;AccountName={parts['AccountName']};AccountKey={wrong};"
         f"EndpointSuffix={parts.get('EndpointSuffix', 'core.windows.net')}"
@@ -111,7 +125,7 @@ def _config(
     shares: list[str] | None, connection_string: str | None = None, folders: list[str] | None = None,
 ) -> dict[str, Any]:
     config: dict[str, Any] = {"auth": {
-        "connectionString": connection_string or os.getenv("AZURE_FILES_CONNECTION_STRING"),
+        "connectionString": connection_string or connector_connection_string(),
     }}
     values: dict[str, Any] = {}
     if shares is not None:
