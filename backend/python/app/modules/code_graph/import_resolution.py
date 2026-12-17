@@ -26,7 +26,11 @@ __all__ = ["ImportResolution", "resolve_import_specifier"]
 
 _JS_EXTENSIONS = (".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 _JS_INDEX_FILES = tuple(f"index{ext}" for ext in _JS_EXTENSIONS)
-_PY_EXTENSIONS = (".py", ".pyi")
+# Cython after Python, and its implementation (.pyx) before its declarations (.pxd).
+_PY_EXTENSIONS = (".py", ".pyi", ".pyx", ".pxd")
+_PY_MODULE_EXTENSIONS = tuple(ext for ext in _PY_EXTENSIONS if ext != ".pyi")
+# A package's initializer: Cython compiles `__init__.pyx` as one.
+_PY_INITS = tuple(f"__init__{ext}" for ext in _PY_MODULE_EXTENSIONS)
 # TypeScript ESM (node16/nodenext/bundler) imports a source by its emitted name:
 # `./foo.js` while the repo holds `foo.ts`.
 _TS_SOURCE_FOR_EMITTED = {
@@ -102,10 +106,10 @@ class ImportResolution:
                     if root not in roots:
                         roots.append(root)
                     break
-            if path == "__init__.py" or path.endswith("/__init__.py"):
-                module, table = path[: -len("__init__.py")].rstrip("/"), self._packages_by_suffix
-            elif path.endswith(".py"):
-                module, table = path[:-3], self._modules_by_suffix
+            if posixpath.basename(path) in _PY_INITS:
+                module, table = posixpath.dirname(path), self._packages_by_suffix
+            elif path.endswith(_PY_MODULE_EXTENSIONS):
+                module, table = posixpath.splitext(path)[0], self._modules_by_suffix
             else:
                 continue
             parts = module.split("/") if module else []
@@ -135,20 +139,28 @@ class ImportResolution:
         # on the tail of known paths -- but only where the first segment is a
         # top-level package. `telemetry/logging.py` inside the `app` package is
         # `app.telemetry.logging`, never `logging`.
-        for table, suffix in ((self._modules_by_suffix, f"/{rel}.py"),
-                              (self._packages_by_suffix, f"/{rel}/__init__.py")):
-            matches = [
-                p for p in table.get(rel, ())
-                if self._is_source_root(p[: -len(suffix)])
-            ]
-            if len(matches) == 1:
+        for table, package in ((self._modules_by_suffix, False), (self._packages_by_suffix, True)):
+            by_root: dict[str, list[str]] = {}
+            for p in table.get(rel, ()):
+                suffix = f"/{rel}/{posixpath.basename(p)}" if package else f"/{rel}{posixpath.splitext(p)[1]}"
+                if self._is_source_root(p[: -len(suffix)]):
+                    by_root.setdefault(p[: -len(suffix)], []).append(p)
+            if len(by_root) == 1:
+                # One module per root: `_tree.pyx` and its `_tree.pxd` are one module, read from the .pyx.
+                root, paths = next(iter(by_root.items()))
+                # A module in the full order (a `.pyi` the suffix index leaves out first), as a relative import finds it.
+                match = (min(paths, key=lambda p: _PY_EXTENSIONS.index(posixpath.splitext(p)[1])) if package
+                         else self._python_candidates(f"{root}/{rel}"))
                 # Only ever drops a match, never makes one: leaving a namespace folder out of an ambiguous set
                 # would hand `import asana` to whichever script folder (code-generator/asana.py) is left.
-                return None if self._inside_package(matches[0][: -len(suffix)], from_file) else matches[0]
+                return None if self._inside_package(root, from_file) else match
         return None
 
     def _is_source_root(self, directory: str) -> bool:
-        return f"{directory}/__init__.py" not in self._files
+        return not self._is_package(directory)
+
+    def _is_package(self, directory: str) -> bool:
+        return any(f"{directory}/{init}" in self._files for init in _PY_INITS)
 
     def _inside_package(self, directory: str, from_file: str) -> bool:
         """A source root candidate that is a namespace folder somewhere inside a package (`app/modules/parsers`,
@@ -156,15 +168,14 @@ class ImportResolution:
         exception, which a script run or pytest puts on sys.path (`from gcal_fakes import ...`)."""
         parts = directory.split("/")
         return directory != posixpath.dirname(from_file) and any(
-            f"{'/'.join(parts[:i])}/__init__.py" in self._files for i in range(1, len(parts)))
+            self._is_package("/".join(parts[:i])) for i in range(1, len(parts)))
 
     def _python_candidates(self, base: str) -> str | None:
-        for ext in _PY_EXTENSIONS:
-            candidate = f"{base}{ext}"
-            if candidate in self._files:
-                return candidate
-        init = f"{base}/__init__.py"
-        return init if init in self._files else None
+        # A package before a same-named Cython module, as Python's finder puts a package before an extension module;
+        # `.py`/`.pyi` keep their place before it.
+        candidates = (*(f"{base}{ext}" for ext in _PY_EXTENSIONS[:2]), *(f"{base}/{init}" for init in _PY_INITS),
+                      *(f"{base}{ext}" for ext in _PY_EXTENSIONS[2:]))
+        return next((candidate for candidate in candidates if candidate in self._files), None)
 
     # -- javascript / typescript ----------------------------------------
 

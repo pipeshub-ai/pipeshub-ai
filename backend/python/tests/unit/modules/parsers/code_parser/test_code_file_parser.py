@@ -1,8 +1,12 @@
 """Parsing source files into blocks and deferred edge facts."""
+import time
+
 import pytest
 
 from app.modules.parsers.code_parser import CodeFileParser, code_file_parser
 from app.modules.parsers.code_parser.engine import decode_source, parse_code
+from app.modules.parsers.code_parser.languages import cython
+from app.modules.parsers.text_decoding import decode_text
 
 NESTED_PY = b'''
 class Outer:
@@ -163,6 +167,56 @@ def test_docstring_extraction_with_annotated_signature():
 )
 def test_decode_source_reads_windows_1252(raw: bytes, expected: str) -> None:
     assert decode_source(raw) == expected.encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("# -*- coding: koi8-r -*-\ns = 'Привет'\n".encode("koi8-r"),
+                     "# -*- coding: koi8-r -*-\ns = 'Привет'\n", id="koi8-r"),
+        pytest.param("#!/usr/bin/env python\n# vim: set fileencoding=latin-1 :\n# \x81\n".encode("latin-1"),
+                     "#!/usr/bin/env python\n# vim: set fileencoding=latin-1 :\n# \x81\n", id="latin-1-line-2"),
+        pytest.param("# coding: no-such-codec\n# café\n".encode("cp1252"), "# coding: no-such-codec\n# café\n",
+                     id="unknown-codec"),
+        pytest.param("\n\n# coding: koi8-r\n# ж\n".encode("koi8-r"), "\n\n# coding: koi8-r\n# Ö\n",
+                     id="cookie-past-line-2"),
+    ],
+)
+def test_decode_source_honours_a_pep_263_coding_declaration(raw: bytes, expected: str) -> None:
+    """A file that is not UTF-8 is read in the encoding its first two lines declare (PEP 263); a cookie further
+    down, or a codec Python does not know, leaves the Windows-1252 fallback."""
+    assert decode_source(raw).decode("utf-8") == expected
+
+
+@pytest.mark.parametrize("codec", ["base64", "rot13", "undefined", "unicode_escape", "utf-16", "utf-7", "zlib"])
+def test_a_cookie_naming_a_codec_no_source_is_in_is_ignored(codec: str) -> None:
+    """Binary transforms raise and escape codecs rewrite the text (`\\n` becoming a newline moves every line):
+    such a declaration leaves the Windows-1252 fallback, and decoding never raises."""
+    raw = f"# -*- coding: {codec} -*-\ns = 'a\\nb'  # caf\xe9\n".encode("latin-1")
+    assert decode_source(raw).decode("utf-8") == f"# -*- coding: {codec} -*-\ns = 'a\\nb'  # café\n"
+
+
+def test_a_cookie_on_line_2_counts_only_under_a_comment_or_blank_line_1() -> None:
+    raw = "x = 1\n# coding: koi8-r\n# ж\n".encode("koi8-r")
+    assert decode_source(raw).decode("utf-8") == "x = 1\n# coding: koi8-r\n# Ö\n"
+
+
+def test_text_that_is_not_source_ignores_a_coding_line() -> None:
+    """A Markdown heading such as "# Video transcoding: base64 notes" is no declaration: decode_text without
+    ``source_code`` neither applies it nor raises."""
+    raw = "# Video transcoding: base64 notes\ncaf\xe9\n".encode("latin-1")
+    assert decode_text(raw) == "# Video transcoding: base64 notes\ncafé\n"
+    koi = "# coding: koi8-r\n# ж\n".encode("koi8-r")
+    assert decode_text(koi) == "# coding: koi8-r\n# Ö\n"
+    assert decode_text(koi, source_code=True) == "# coding: koi8-r\n# ж\n"
+
+
+def test_a_declared_encoding_keeps_block_text_and_offsets() -> None:
+    raw = "# -*- coding: koi8-r -*-\ndef привет():\n    return 'мир'\n\ndef other():\n    return 1\n".encode("koi8-r")
+    container = CodeFileParser().parse_to_blocks(raw, "m.py", "m.py", "python")
+    named = _blocks_by_name(container)
+    assert named["привет"].data["text"].endswith("def привет():\n    return 'мир'\n\n")
+    assert named["other"].data["start_line"] == 5
 
 
 @pytest.mark.asyncio
@@ -330,3 +384,275 @@ def test_functions_passed_as_values_never_crowd_out_a_blocks_calls(monkeypatch: 
     facts = _facts(CodeFileParser().parse_to_blocks(source, "m.py", "m.py", "python"), "f")
     assert sorted((f["relation"], f["toName"]) for f in facts) == [
         ("CALLS", "consume"), ("CALLS", "important"), ("INDIRECT_CALL", "alpha"), ("INDIRECT_CALL", "beta")]
+
+
+CYTHON_PYX = b'''cimport numpy as cnp
+from libc.math cimport sqrt
+
+ctypedef double DTYPE_t
+
+cdef inline int _fast(int a, int b) nogil:
+    return a + b
+
+def helper(x):
+    """Help."""
+    return sqrt(x)
+
+cpdef double dist(double[:] a):
+    return sqrt(a[0])
+
+cdef extern from "math.h":
+    double cos(double x)
+
+cdef class Tree(Base):
+    cdef public int n
+    cpdef int size(self) except -1:
+        return self.n
+'''
+
+
+@pytest.mark.parametrize("name", ["tree.pyx", "tree.pxd"])
+def test_cython_files_are_read_with_the_python_grammar(name: str) -> None:
+    """scikit-learn and pandas keep core code in .pyx, behind `cimport` lines the Python grammar cannot read.
+    `def`, `cdef`/`cpdef` functions and `cdef class` are definitions; the other Cython lines stay in the
+    file's blocks as text."""
+    container = CodeFileParser().parse_to_blocks(CYTHON_PYX, name, f"src/{name}")
+
+    named = _blocks_by_name(container)
+    assert {"helper", "_fast", "dist", "Tree", "size"} <= set(named)
+    assert named["helper"].code_metadata.language == "python"
+    assert named["helper"].code_metadata.docstring == "Help."
+    assert named["size"].code_metadata.qualified_name == "method:Tree.size"
+    assert named["dist"].data["text"].startswith("cpdef double dist(double[:] a):")
+    assert "".join(b.data["text"] for b in container.blocks[:-1]) == CYTHON_PYX.decode()
+
+
+def test_cython_masking_keeps_every_offset() -> None:
+    masked = cython.mask(CYTHON_PYX)
+    assert len(masked) == len(CYTHON_PYX)
+    assert masked.count(b"\n") == CYTHON_PYX.count(b"\n")
+    assert b"cimport" not in masked
+    assert masked.index(b"dist(") == CYTHON_PYX.index(b"dist(")
+    assert cython.mask(b"def f(x):\n    return x\n") == b"def f(x):\n    return x\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        pytest.param(b"class A:\n    def m(self):\n        pass\n    def n(self):\n        pass\ndef f():\n    pass\n",
+                     "a.py", id="python-methods"),
+        pytest.param(b"class A {\n  m() {\n    return 1;\n  }\n  n() {\n    return 2;\n  }\n}\n", "a.js", id="js-methods"),
+        pytest.param(b"# c\n  # indented comment\ndef f():\n    pass\n", "a.py", id="indented-gap"),
+        pytest.param(b"class Demand:\n    cpu: int  # tokens\n    mem_bytes: int\n    # spare\n    gpu: int\n",
+                     "a.py", id="trailing-comment"),
+        pytest.param(b"from a import *  # noqa: F403\n\nx = 1\n", "a.py", id="trailing-comment-import"),
+        pytest.param(b"export interface Row {\n  toolName: string;\n  label: string; // shown\n  done: boolean;\n}\n",
+                     "a.ts", id="ts-semicolons"),
+        pytest.param(b"  export enum C {\n    A = 1,\n    B = 2,\n  }\n  \n  export enum D {\n    X = 1,\n  }\n",
+                     "a.ts", id="ts-trailing-comma"),
+    ],
+)
+def test_a_block_ends_on_its_own_last_line_not_the_next_definitions_first(source: bytes, name: str) -> None:
+    """A member's span ran to the next member's first byte, past that line's indentation, so its endLine was the
+    next definition's start line and its text ended with the indentation."""
+    container = CodeFileParser().parse_to_blocks(source, name, name)
+    spans = [b for b in container.blocks if b.data.get("start_line")]
+    for block in spans:
+        assert block.data["text"].endswith("\n"), (block.name, block.data["text"])
+        assert block.data["end_line"] - block.data["start_line"] + 1 == block.data["text"].count("\n")
+    for before, after in zip(spans, spans[1:]):
+        if before.parent_index == after.parent_index and before.parent_block_index == after.parent_block_index:
+            assert before.data["end_line"] < after.data["start_line"], (before.name, after.name)
+
+
+def _cython_names(source: bytes) -> set[str]:
+    container = CodeFileParser().parse_to_blocks(source, "m.pyx", "m.pyx")
+    return {name for name in _blocks_by_name(container) if name}
+
+
+def test_a_bracket_in_a_cython_string_or_comment_does_not_swallow_the_file() -> None:
+    source = b'cdef str OPEN = "("\ncdef str CLOSE = \')\'  # :(\nx = 1  # :(\n\ndef f():\n    return 1\n\ncdef class C:\n    def g(self):\n        return 2\n'
+    assert {"f", "C", "g"} <= _cython_names(source)
+
+
+@pytest.mark.parametrize(("source", "names"), [
+    pytest.param(b"cdef int[:] f(int[:] a):\n    return a\n", {"f"}, id="memoryview-return"),
+    pytest.param(b"cdef np.ndarray[double, ndim=2] g(x):\n    return x\n", {"g"}, id="ndarray-return"),
+    pytest.param(b"cdef inline int h(int x): return x\n\ndef k():\n    return h(1)\n", {"h", "k"}, id="one-line-body"),
+    pytest.param(b"cdef void a(int n) nogil:\n    pass\ncdef int b(int n) except *:\n    return n\n"
+                 b"cdef int c(int n) noexcept nogil:\n    return n\n", {"a", "b", "c"}, id="suffixes"),
+    pytest.param(b"cdef int f(int a,\n          int b) except -1:\n    return a\n", {"f"}, id="multi-line-header"),
+    pytest.param(b"cdef public class A [object AObj, type AType]:\n    def m(self):\n        pass\n", {"A", "m"},
+                 id="public-class-c-names"),
+])
+def test_cython_function_and_class_headers_are_definitions(source: bytes, names: set[str]) -> None:
+    assert names <= _cython_names(source)
+
+
+def test_a_python_file_is_never_masked_as_cython() -> None:
+    """`cdef` is a plain identifier in Python: a broken .py keeps its `cdef(...)` call as upstream reads it."""
+    source = b"cdef = load()\ncdef(3)\n\ndef broken(:\n    pass\n"
+    py = CodeFileParser().parse_to_blocks(source, "m.py", "m.py")
+    calls = {f["toName"] for b in py.blocks for f in (b.code_metadata.pending_edges or []) if f.get("toName")}
+    assert {"load", "cdef"} <= calls
+    assert [s.text for s in parse_code(source, "python").symbols] == [
+        s.text for s in parse_code(source, "python", cython_source=False).symbols]
+    assert cython.mask(source) != source  # what the .pyx path would have changed
+
+
+@pytest.mark.parametrize(("source", "names"), [
+    pytest.param(b"def a():\n    return 1\n\ndef f(ndarray[object] arr, object key not None, const char* s, int n=3):\n"
+                 b"    return arr\n\ndef b():\n    return 2\n", {"a", "f", "b"}, id="typed-parameters"),
+    pytest.param(b"def f(int n):\n    cdef int i\n    for i from 0 <= i < n:\n        g(i)\n\ndef h():\n    pass\n",
+                 {"f", "h"}, id="for-from"),
+    pytest.param(b'IF UNAME_SYSNAME == "Windows":\n    def win():\n        pass\nELIF X:\n    pass\nELSE:\n'
+                 b"    def other():\n        pass\n", {"win", "other"}, id="compile-time-if"),
+    pytest.param(b"cdef class E:\n    property public_id:\n        def __get__(self):\n            return 1\n"
+                 b"    def m(self):\n        return <object>self.x if <int>self.y else c'*'\n\ndef after(x):\n"
+                 b"    return f(&x)\n", {"E", "public_id", "m", "after"}, id="property-casts-char-address"),
+    pytest.param(b"cdef public class T(B) [\n    object TObj, type TType ]:\n    def m(self):\n        pass\n",
+                 {"T", "m"}, id="multi-line-c-names"),
+])
+def test_cython_constructs_the_python_grammar_cannot_read_are_masked(source: bytes, names: set[str]) -> None:
+    container = CodeFileParser().parse_to_blocks(source, "m.pyx", "m.pyx")
+    assert names <= {name for name in _blocks_by_name(container) if name}
+    assert "parse_error_line" not in container.blocks[-1].data
+
+
+def test_a_cython_file_with_no_definitions_is_read_as_lines() -> None:
+    """A .pxd of declarations only is no single giant block: it is tiled in line spans like a file with no grammar."""
+    source = b"".join(b"cdef extern from \"h%d.h\":\n    int f%d(int x)\n\n" % (i, i) for i in range(100))
+    container = CodeFileParser().parse_to_blocks(source, "decls.pxd", "decls.pxd")
+    spans = container.blocks[:-1]
+    assert len(spans) > 1 and max(b.data["end_line"] - b.data["start_line"] + 1 for b in spans) <= 80
+    assert "".join(b.data["text"] for b in spans) == source.decode()
+
+
+def test_a_cython_file_read_as_lines_keeps_its_imports_and_calls() -> None:
+    parsed = parse_code(b"import os\n\nos.getcwd()\n", "python", cython_source=True)
+    assert all(s.name is None for s in parsed.symbols)
+    assert {"os", "getcwd"} <= {f.to_name for f in parsed.pending}
+
+
+def test_an_escaped_newline_keeps_a_cython_string_open() -> None:
+    source = b'cdef int n\ns = "foo\\\ncdef NOT_A_DECL"\ndef f(): pass\n'
+    assert cython.mask(source)[11:] == source[11:]
+
+
+def test_a_one_line_cython_class_is_a_class() -> None:
+    source = b"cdef class Foo(Base): pass\ncdef class Bar: pass\n"
+    assert [(s.kind, s.name) for s in parse_code(source, "python", cython_source=True).symbols if s.name] == [
+        ("class", "Foo"), ("class", "Bar")]
+
+
+def test_cython_cast_masking_is_linear_in_the_statement() -> None:
+    """Each cast looks back only at the bytes before it, never at the whole statement so far: four times the casts
+    take about four times as long, where the quadratic scan took sixteen."""
+    def statement(pairs: int) -> bytes:
+        return b"x = (" + b" and ".join([b"b <double>a", b"(<double>a)"] * pairs) + b")\n"
+
+    def fastest(source: bytes) -> float:
+        took = []
+        for _ in range(3):
+            started = time.perf_counter()
+            cython.mask(source)
+            took.append(time.perf_counter() - started)
+        return min(took)
+
+    small, large = statement(1000), statement(4000)
+    assert fastest(large) < 8 * fastest(small)
+    masked = cython.mask(large)
+    assert masked.count(b"<double>") == 4000 and len(masked) == len(large)
+
+
+def test_code_between_block_comments_is_not_a_trailing_comment() -> None:
+    source = b"void f() {} /*a*/ int x = compute(); /*b*/\nvoid g() {}\n"
+    assert "compute" in {f.to_name for f in parse_code(source, "cpp").pending}
+    # `/*/ x */` is still one comment: the `/*/` that opens it is no `*/`.
+    assert [s.text for s in parse_code(b"void f() {} /*/ x */\nvoid g() {}\n", "cpp").symbols] == [
+        "void f() {} /*/ x */\n", "void g() {}\n"]
+
+
+def test_a_rust_attribute_after_a_definition_is_not_a_trailing_comment() -> None:
+    """`#` opens a comment in Python or Ruby, not in Rust (`#[inline]`) or C (`#define`)."""
+    source = b"fn a() {} #[inline] fn b() {\n    work();\n}\n"
+    b = next(s for s in parse_code(source, "rust").symbols if s.name == "b")
+    assert b.text.startswith("#[inline] fn b() {") or b.text.startswith("fn b() {")
+
+
+def test_a_cython_file_still_broken_after_masking_has_no_facts() -> None:
+    """Facts read from a tree the mask could not repair are noise (a parameter name read as a call)."""
+    parsed = parse_code(b"x = compute(1)\ny = ) (\n", "python", cython_source=True)
+    assert parsed.symbols and all(s.name is None for s in parsed.symbols)
+    assert parsed.pending == []
+    assert parsed.parse_error_line == 2
+
+
+def test_a_backslash_continued_cython_statement_is_masked_whole() -> None:
+    source = (b'cdef extern from "x.h" \\\n    namespace "y" nogil:\n    cdef cppclass K:\n'
+              b"        K(int handler)\n\ndef f():\n    return 1\n")
+    masked = cython.mask(source)
+    assert masked.split(b"\n")[:4] == [b" " * len(line) for line in source.split(b"\n")[:4]]
+    parsed = parse_code(source, "python", cython_source=True)
+    assert [s.name for s in parsed.symbols if s.name] == ["f"] and parsed.parse_error_line is None
+
+
+def test_a_backslash_continued_cython_header_is_a_definition() -> None:
+    source = (b"cdef public api object \\\n        wrap(const shared_ptr[CBuf]& buf, base):\n"
+              b"    cdef Buf result = Buf.__new__(Buf)\n    return result\n\n"
+              b"cdef public class \\\n        Holder(Base):\n    def m(self):\n        pass\n")
+    masked = cython.mask(source)
+    assert len(masked) == len(source) and masked.count(b"\n") == source.count(b"\n")
+    parsed = parse_code(source, "python", cython_source=True)
+    assert [(s.kind, s.name) for s in parsed.symbols if s.name] == [
+        ("function", "wrap"), ("class", "Holder"), ("method", "m")]
+    assert parsed.parse_error_line is None
+
+
+def test_a_cython_class_continued_right_after_cdef_keeps_its_class() -> None:
+    source = b"cdef\\\n class C:\n    def f(self): pass\n"
+    masked = cython.mask(source)
+    assert len(masked) == len(source) and masked.count(b"\n") == source.count(b"\n")
+    assert [(s.kind, s.name) for s in parse_code(source, "python", cython_source=True).symbols if s.name] == [
+        ("class", "C"), ("method", "f")]
+
+
+def test_a_ruby_empty_regex_after_a_definition_keeps_its_call() -> None:
+    """`//` opens a comment in C-family languages, not in Ruby, where it is an empty regex."""
+    source = b"def a; end; //.match(s)\ndef b\n  work()\nend\n"
+    assert "match" in {f.to_name for f in parse_code(source, "ruby").pending}
+
+
+@pytest.mark.parametrize(("source", "names"), [
+    pytest.param("cdef class Café:\n    def m(self):\n        pass\n".encode(), {"Café", "m"}, id="class"),
+    pytest.param("cdef int café(int n, ñame not None):\n    return n\n\ndef m():\n    pass\n".encode(),
+                 {"café", "m"}, id="function"),
+])
+def test_cython_headers_with_utf8_names_are_definitions(source: bytes, names: set[str]) -> None:
+    assert len(cython.mask(source)) == len(source)
+    assert names <= {s.name for s in parse_code(source, "python", cython_source=True).symbols if s.name}
+
+
+def test_a_long_cython_parameter_type_is_read_in_linear_time() -> None:
+    """Four times the type bytes take about four times as long, where retrying at every byte took sixteen."""
+    def header(size: int) -> bytes:
+        return b"def f(" + b"A" * size + b" x):\n    return x\n"
+
+    def fastest(source: bytes) -> float:
+        took = []
+        for _ in range(3):
+            started = time.perf_counter()
+            cython.mask(source)
+            took.append(time.perf_counter() - started)
+        return min(took)
+
+    small, large = header(4000), header(16000)
+    assert fastest(large) < 8 * fastest(small)
+    assert cython.mask(large).endswith(b" x):\n    return x\n") and cython.mask(large)[6:16006].strip() == b""
+
+
+def test_a_multiline_string_stays_inside_its_cython_declaration() -> None:
+    source = b'cdef str s = """\ndef ghost():\n    pass\n"""\ndef real(): pass\n'
+    masked = cython.mask(source)
+    assert len(masked) == len(source) and masked.count(b"\n") == source.count(b"\n")
+    assert {s.name for s in parse_code(source, "python", cython_source=True).symbols if s.name} == {"real"}
