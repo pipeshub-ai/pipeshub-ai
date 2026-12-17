@@ -13,6 +13,7 @@ import {
   setConnectionIdentityForwarding,
 } from '../../../../src/modules/configuration_manager/controller/ai_gateway_identity.controller';
 import { stripAiModelsStoredConfig } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets';
+import { captureLogRecords } from '../../../helpers/log-capture';
 import {
   connectionIdentityForwardingSchema,
   identityPolicySchema,
@@ -240,8 +241,13 @@ describe('ai gateway identity', () => {
             : { statusCode: 200, data: { status: 'healthy' } };
         });
         const events = eventService();
+        const records = captureLogRecords();
         const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-limited' }, events);
         expect(res.statusCode).to.equal(400);
+        const warned = records.filter((r) => r.message === 'ai_model.health_check.failed');
+        expect(warned.map((r) => [r.level, r.status])).to.deep.equal([['warning', 403]]);
+        expect(warned[0]?.metadata).to.deep.equal({ model_type: 'llm', provider: 'litellmProxy' });
+        expect(JSON.stringify(records)).to.not.include('sk-limited').and.to.not.include("isn't allowed");
         expect(res.body.message).to.include("can't be used with b");
         expect(res.body.message).to.include("This LiteLLM key isn't allowed to use b.");
         expect(res.body.message).to.include('Nothing was saved');
@@ -294,17 +300,17 @@ describe('ai gateway identity', () => {
         expect(execute.called).to.equal(false);
       });
 
-      it('is not tried on image or speech models, which background work never calls, and they are still saved', async () => {
+      it('is not tried on image, speech or decision models, which background work never calls, and they are still saved', async () => {
         const models = seed();
         const [first] = models.llm;
-        for (const modelType of ['imageGeneration', 'tts', 'stt']) {
+        for (const modelType of ['imageGeneration', 'tts', 'stt', 'decision']) {
           models[modelType] = [{ ...first, modelKey: modelType, configuration: { ...first.configuration, model: modelType } }];
         }
         const store = keyedStore({ [MODELS_PATH]: models });
         const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
         expect(res.statusCode).to.equal(200);
         expect(checks.map((check) => check.uri.split('/').pop())).to.deep.equal(['llm', 'llm']);
-        for (const modelType of ['imageGeneration', 'tts', 'stt']) {
+        for (const modelType of ['imageGeneration', 'tts', 'stt', 'decision']) {
           expect(store.read(MODELS_PATH)[modelType][0].configuration.identityForwardingServiceApiKey).to.equal('sk-new');
         }
       });

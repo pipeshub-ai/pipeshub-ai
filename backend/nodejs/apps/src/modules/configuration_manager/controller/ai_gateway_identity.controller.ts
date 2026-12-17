@@ -126,12 +126,13 @@ export function putIdentityPolicy(keyValueStoreService: KeyValueStoreService) {
 }
 
 const LITELLM_PROXY = 'litellmProxy';
-// Background work never calls these, and their checks only reach the proxy's /health with the model's own key, so a
-// check could not tell whether the background key is allowed.
+// Background work never calls these, and their checks send the model's own key (image and speech reach the proxy's
+// /health; decision builds its client with `apiKey`), so a check could not tell whether the background key is allowed.
 const NO_BACKGROUND_CALLS: ReadonlySet<string> = new Set([
   'imageGeneration',
   'tts',
   'stt',
+  'decision',
 ]);
 
 /** A connection member's configuration once these forwarding settings are applied to it. */
@@ -253,7 +254,16 @@ async function checkBackgroundKey(
     if (result.ok) continue;
     // The AI service could not be reached: that says nothing about the key.
     if (result.unavailable) throw result.unavailable;
-    const { entry } = members[index] as { entry: AIModelConfiguration };
+    const { modelType, entry } = members[index] as {
+      modelType: string;
+      entry: AIModelConfiguration;
+    };
+    // The provider's text can quote the key, so only the shape of the refusal is logged.
+    logger.warn('ai_model.health_check.failed', {
+      model_type: modelType,
+      provider: entry.provider,
+      status: result.status,
+    });
     const name = String(
       entry.modelFriendlyName || entry.configuration.model || entry.modelKey,
     );

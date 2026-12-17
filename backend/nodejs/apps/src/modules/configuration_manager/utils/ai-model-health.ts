@@ -31,7 +31,12 @@ export async function healthCheckModel(
   configuration: Record<string, unknown>,
   flags: HealthCheckFlags,
   timeoutMs?: number,
-): Promise<{ ok: boolean; message: string; unavailable?: Error }> {
+): Promise<{
+  ok: boolean;
+  message: string;
+  unavailable?: Error;
+  status?: number;
+}> {
   const options: AICommandOptions = {
     uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(modelType)}`,
     method: HttpMethod.POST,
@@ -60,5 +65,6 @@ export async function healthCheckModel(
   return {
     ok: false,
     message: data.message || data.error?.message || 'Health check failed',
+    status: response?.statusCode,
   };
 }

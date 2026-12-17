@@ -2193,6 +2193,30 @@ async def test_a_model_access_refusal_fails_at_once_instead_of_retrying() -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [True, False], ids=["after-a-model-access-refusal", "plain"])
+async def test_a_run_past_its_budget_fails_only_after_a_model_access_refusal(refused: bool) -> None:
+    """The gateway records a refusal before it settles with the fleet, so the stage's deadline can cut the run after it."""
+    from app.modules.pipeline.worker import MODEL_ACCESS_REFUSED
+
+    h, job = _Harness(), _job()
+    h.seed(job)
+    h.stage.budget_s = 0.01
+
+    async def run(job: StageJob, io: StageIO) -> StageResult:
+        if refused:
+            record_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, 403), "background")
+        await asyncio.sleep(0.2)
+        return StageResult(outcome=StageOutcome.COMPLETED)
+
+    h.stage.run = run  # type: ignore[method-assign]
+    with pytest.raises(StageFailed if refused else StageRetry):
+        await h.deliver(job)
+    state = h.state(job)
+    assert state.reason is not None and "budget" in state.reason
+    assert state.reason.startswith(MODEL_ACCESS_REFUSED) is refused
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["BUDGET", "RATE_LIMIT"])
 async def test_a_budget_or_rate_limit_refusal_still_retries(kind: str) -> None:
     h, job = _Harness(), _job()

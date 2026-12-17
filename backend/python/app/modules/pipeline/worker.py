@@ -384,6 +384,7 @@ class StageJobHandler:
 
         trace: JobTrace | None = None
         budget: asyncio.Timeout | None = None
+        refusals: list[GatewayPolicyError] = []
         try:
             if refusal is not None:
                 # The budget of this revision is spent: an automatic re-dispatch must not send anything. A stage the
@@ -406,7 +407,10 @@ class StageJobHandler:
                 # The stage's own deadline cut off a request that never answered: a hang is a failed send.
                 trace.meter.failed += trace.abandoned
                 trace.abandoned = 0
-            result = StageResult(outcome=StageOutcome.RETRY, reason=f"ran past its {stage.budget_s:.0f}s budget")
+            # A refusal met before the deadline (the gateway records it before settling with the fleet) still fails the stage.
+            result = _fail_refused_model_access(
+                StageResult(outcome=StageOutcome.RETRY, reason=f"ran past its {stage.budget_s:.0f}s budget"), refusals
+            )
         except ConnectorBeingDeleted:
             await self._commit_sends(job, run_attempt, trace)
             raise
