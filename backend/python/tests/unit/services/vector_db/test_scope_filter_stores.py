@@ -136,13 +136,13 @@ async def test_qdrant_never_uses_an_empty_should_which_matches_everything() -> N
 
 
 async def test_opensearch_keeps_the_requests_filter_whole_inside_must_and_the_translation_in_filter() -> None:
-    [plain] = await sr.captured("opensearch", [sr.plain_requests()["dense_text_arms"]])
-    [req] = await sr.captured("opensearch", [scoped()])
-    hybrid = req["kwargs"]["body"]["query"]["hybrid"]["queries"]
-    knn = next(q for q in hybrid if "knn" in q)["knn"]["dense_embedding"]["filter"]
-    assert knn["bool"]["must"] == [plain["kwargs"]["body"]["query"]["hybrid"]["queries"][1]["knn"]["dense_embedding"]["filter"]]
+    plain = [c["kwargs"]["body"]["query"] for c in await sr.captured("opensearch", [sr.plain_requests()["dense_text_arms"]])]
+    legs = [c["kwargs"]["body"]["query"] for c in await sr.captured("opensearch", [scoped()])]       # one search per leg
+    assert len(legs) == 2
+    knn = next(q for q in legs if "knn" in q)["knn"]["dense_embedding"]["filter"]
+    assert knn["bool"]["must"] == [next(q for q in plain if "knn" in q)["knn"]["dense_embedding"]["filter"]]
     assert "terms_set" in json.dumps(knn["bool"]["filter"]) and "scopeGeneration" in json.dumps(knn["bool"]["filter"])
-    bm25 = next(q for q in hybrid if "bool" in q)["bool"]
+    bm25 = next(q for q in legs if "bool" in q)["bool"]
     assert bm25["filter"][0] == knn                                                   # both legs carry the same filter
 
 
@@ -155,8 +155,11 @@ async def test_opensearch_matches_nothing_with_match_none_never_an_empty_bool() 
 
 
 def redis_filters(cmds: list) -> tuple[str, str]:
-    cmd = next(c for c in cmds if c[0] in ("FT.HYBRID", "FT.SEARCH"))
-    return cmd[3], cmd[cmd.index("FILTER") + 1] if "FILTER" in cmd else ""
+    """The lexical leg's query ("" when the request has no words, so no lexical leg) and the KNN leg's filter ("" when it has none)."""
+    searches = [c[2] for c in cmds if c[0] == "FT.SEARCH"]
+    knn = next(q for q in searches if "=>[KNN" in q)
+    lexical = next((q for q in searches if "=>[KNN" not in q), "")
+    return lexical, knn[1:knn.index(")=>[KNN")] if knn.startswith("(") else ""
 
 
 async def test_redis_ands_the_translation_with_the_requests_own_filter_on_both_legs_and_reads_the_connectors_once() -> None:

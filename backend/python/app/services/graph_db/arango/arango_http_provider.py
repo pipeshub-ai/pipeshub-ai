@@ -419,6 +419,7 @@ from app.services.graph_db.push_claim import (
     PushExpect,
     PushSet,
 )
+from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
 from app.services.graph_db.taxonomy import (
     CATEGORY_HIERARCHY_PARENTS,
     MAX_TAXONOMY_ALIASES,
@@ -1408,17 +1409,15 @@ BLOCK_DELETE_BATCH_SIZE = 1000
 
 
 # The dates a time range bounds, read beside each pair of a shared timeline
-# walk (``dated_scope``). Such a walk keeps every pair, in walk order, and the
-# first in range wins per virtual id once the range is applied, where the live
-# read keeps the first pair of each virtual id that passed its own bounds.
+# walk (``dated_scope``). Such a walk keeps every pair; the smallest record id in
+# range wins per virtual id once the range is applied, as in the live read.
 _AQL_DATED_FIELDS = (
     ", created: record.sourceCreatedAtTimestamp, updated: record.sourceLastModifiedTimestamp,"
     f" origin: record.{SOURCE_TIMESTAMP_ORIGIN_FIELD}"
 )
-_AQL_DEDUPED_RETURN = """COLLECT virtualRecordId = pair.virtualRecordId INTO groups
-                LET recordId = FIRST(groups).pair.recordId
-                FILTER recordId != null
-                RETURN {virtualRecordId: virtualRecordId, recordId: recordId}"""
+# Every distinct pair; the smallest record id per virtual id is taken in Python (`_smallest_record_per_virtual_id`), by the same code-point
+# comparison `check_access` uses. AQL's `MIN` compares strings by the server's collation, which differs for mixed-case keys.
+_AQL_DEDUPED_RETURN = "RETURN DISTINCT {virtualRecordId: pair.virtualRecordId, recordId: pair.recordId}"
 _AQL_DATED_RETURN = "RETURN pair"
 
 
@@ -1429,6 +1428,11 @@ def _aql_row_limit(bind_vars: dict[str, Any], limit: int | None) -> str:
         return ""
     bind_vars["rowLimit"] = int(limit)
     return "FILTER record.virtualRecordId != null\n                        LIMIT @rowLimit"
+
+
+def _smallest_record_per_virtual_id(results: list[dict] | None) -> dict[str, str]:
+    """``virtualRecordId -> recordId`` over the pair rows, the smallest record id winning."""
+    return smallest_per_virtual_id((r.get("virtualRecordId"), r.get("recordId")) for r in results or () if r)
 
 
 def _dated_rows(results: list[dict] | None) -> list[DatedRow]:
@@ -12834,6 +12838,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         reason: str | None = None,
         *,
         entities_owed: bool = False,
+        promoted_ids: list[str] | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -12844,6 +12849,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             new_indexing_status (str): The new indexing status to set
             virtual_record_id (Optional[str]): The virtual record ID to set on duplicates
             transaction (Optional[str]): Optional transaction ID
+            promoted_ids (Optional[list[str]]): When given, the ids of the duplicates updated are appended to it
 
         Returns:
             int: Number of records updated
@@ -12996,7 +13002,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 if not bookkeeping_ok:
                     return -1
 
-            promoted = await self._promote_queued_copies(updated_records, transaction)
+            promoted = await self._promote_queued_copies(updated_records, transaction, promoted_ids)
             self.logger.debug(
                 f"✅ Updated {promoted} of {len(queued_records)} QUEUED duplicate record(s) to status {new_indexing_status}"
             )
@@ -13010,9 +13016,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="update_queued_duplicates_status")
             return -1
 
-    async def _promote_queued_copies(self, updates: list[dict], transaction: str | None) -> int:
+    async def _promote_queued_copies(
+        self, updates: list[dict], transaction: str | None, promoted_ids: list[str] | None = None
+    ) -> int:
         """Write each copy's new status only while it is still QUEUED and holds no Force reindex request, in the statement that
-        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written."""
+        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written;
+        ``promoted_ids``, when given, gets their ids."""
         if not updates:
             return 0
         rows = await self.http_client.execute_aql(
@@ -13021,7 +13030,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR cur IN @@collection
                     FILTER cur._key == doc._key AND cur.indexingStatus == "QUEUED" AND cur.refreshIntentId == null
                     UPDATE cur WITH UNSET(doc, "_key") IN @@collection
-                    RETURN 1
+                    RETURN cur._key
             """,
             {
                 "nodes": [waiting_marked(CollectionNames.RECORDS.value, n) for n in self._translate_nodes_to_arango(updates)],
@@ -13029,7 +13038,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             },
             txn_id=transaction,
         )
-        return len(rows or [])
+        written = rows or []
+        if promoted_ids is not None:
+            promoted_ids.extend(written)
+        return len(written)
 
     async def batch_upsert_record_permissions(
         self,
@@ -30275,11 +30287,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if with_dates:
                 return _dated_rows(results)
             elapsed = time.time() - query_start
-            virtual_id_to_record_id = {
-                r["virtualRecordId"]: r["recordId"]
-                for r in results
-                if r and r.get("virtualRecordId") and r.get("recordId")
-            } if results else {}
+            virtual_id_to_record_id = _smallest_record_per_virtual_id(results)
 
             self.logger.debug(
                 f"Connector {connector_id}: found {len(virtual_id_to_record_id)} virtualRecordIds in {elapsed:.3f}s"
@@ -30487,11 +30495,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return _dated_rows(results)
             elapsed = time.time() - query_start
             kb_filter_info = f"filtered: {len(kb_ids)} KBs" if kb_ids else "all KBs"
-            virtual_id_to_record_id = {
-                r["virtualRecordId"]: r["recordId"]
-                for r in results
-                if r and r.get("virtualRecordId") and r.get("recordId")
-            } if results else {}
+            virtual_id_to_record_id = _smallest_record_per_virtual_id(results)
 
             self.logger.debug(
                 f"KB query ({kb_filter_info}): found {len(virtual_id_to_record_id)} virtualRecordIds in {elapsed:.3f}s"
@@ -30950,8 +30954,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 tasks.extend(connector_task(cid) for cid in connector_app_ids)
                 tasks.append(kb_task(None))
             else:
-                # Scope order, so a virtualRecordId shared by two scoped apps
-                # resolves to the one named first.
                 connector_set = set(connector_app_ids)
                 connectors_to_query = [cid for cid in scope if cid in connector_set]
                 tasks.extend(connector_task(cid) for cid in connectors_to_query)
@@ -30998,9 +31000,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     self.logger.error(f"Task {i} failed: {str(result)}")
                     continue
                 if result:
-                    for vid, rid in result.items():
-                        if vid not in virtual_id_to_record_id:
-                            virtual_id_to_record_id[vid] = rid
+                    merge_smallest(virtual_id_to_record_id, result)
 
             total_time = time.time() - start_time
             self.logger.debug(

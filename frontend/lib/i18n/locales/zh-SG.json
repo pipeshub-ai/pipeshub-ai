@@ -875,6 +875,7 @@
     "emptyCollection": "此集合为空",
     "addFirstItem": "添加您的第一个项目以开始使用",
     "folderEmpty": "此文件夹为空",
+    "emptyPageMore": "此页没有项目，后面可能还有。",
     "itemStats": "此集合文件夹内有 {{collections}} 个集合、{{files}} 个文件",
     "searchPlaceholder": "例如：销售文档",
     "searchMinChars": "搜索至少需要输入 2 个字符",
@@ -884,6 +885,7 @@
     "noRecords": "未找到记录",
     "collectionsLoadFailed": "无法加载您的合集。请检查网络连接，然后选择“{{action}}”。",
     "searchEmptyHint": "未找到您要查找的内容。请尝试搜索其他内容。",
+    "filtersUnread": "部分筛选条件暂时无法检查。可检查后此列表会立即加载，也可以清除筛选条件查看全部内容。",
     "adjustFiltersHint": "请选择其他来源或调整筛选条件",
     "addFromCollectionsHint": "您可以从合集中添加公司的文件或文件夹",
     "addFilesHint": "添加您的文件或文件夹",
@@ -4184,6 +4186,7 @@
         "saveSuccessDescription": "您以后可以随时更改此限制",
         "languageSaveSuccess": "回复语言已保存",
         "languageSaveSuccessDescription": "从下一条消息起，新的回答将使用该语言",
+        "saveWarning": "已保存，但有一条警告",
         "saveError": "更新实验室设置失败",
         "discardSuccess": "已放弃编辑",
         "discardSuccessDescription": "您的更改已被还原"
