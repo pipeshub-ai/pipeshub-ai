@@ -59,6 +59,7 @@ describe('notification extensions', () => {
 
   it('binds one emitter once and `notify` reaches it', async () => {
     const publishEvent = sinon.stub().resolves();
+    useNotificationExtensions({ events: [extra] });
     const container = new Container();
     container
       .bind(NotificationProducer)
@@ -78,12 +79,9 @@ describe('notification extensions', () => {
       container.get(NOTIFICATION_EMITTER),
     );
     expect(
-      await notify('group.deleted', {
-        orgId: 'o',
-        recipientUserIds: ['u'],
-        data: { groupId: 'g', groupName: 'G', bucket: 1 },
-      }),
-    ).to.be.a('boolean');
+      await notify('x.happened', { orgId: 'o', recipientUserIds: ['u'] }),
+    ).to.equal(true);
+    expect(publishEvent.calledOnce).to.equal(true);
   });
 
   it('counts mail-only sends on a cache set after the emitter was built', async () => {

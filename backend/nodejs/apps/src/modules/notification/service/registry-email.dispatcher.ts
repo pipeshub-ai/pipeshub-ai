@@ -47,7 +47,7 @@ export class RegistryEmailDispatcher implements INotificationEmailDispatcher {
   ) {}
 
   /** Never throws. */
-  async dispatch(input: EmailDispatchInput): Promise<void> {
+  async dispatch(input: EmailDispatchInput): Promise<boolean | undefined> {
     const orgId = input.orgId;
     const userId = input.assignedTo;
     const intent = input.emailIntent as unknown as Record<string, unknown>;
@@ -120,6 +120,8 @@ export class RegistryEmailDispatcher implements INotificationEmailDispatcher {
         type: input.notification?.type,
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
+    return true;
   }
 }

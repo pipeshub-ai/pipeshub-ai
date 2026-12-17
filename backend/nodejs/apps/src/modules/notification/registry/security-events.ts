@@ -61,18 +61,31 @@ export const SECURITY_EVENTS: readonly NotificationEventDefinition<SecurityEvent
     },
   ];
 
-/** Tells the person at this address, in every org they belong to. Never throws and never waits for the caller. */
-export function notifyEachMembership(email: string, type: string): void {
+/**
+ * Tells the person at this address, in every org they belong to. Never throws and never waits for the caller.
+ * `account` is the one the change was made on: it is told even if its address has changed since.
+ */
+export function notifyEachMembership(
+  email: string,
+  type: string,
+  account?: { orgId: string; userId: string },
+): void {
   const bucket = minuteBucket();
+  const tell = ({ orgId, userId }: { orgId: string; userId: string }): void => {
+    void notify(type, {
+      orgId,
+      recipientUserIds: [userId],
+      data: { userId, bucket },
+    });
+  };
+  if (account) tell(account);
   membershipsOf(email).then(
     (memberships) => {
-      for (const { orgId, userId } of memberships) {
-        void notify(type, {
-          orgId,
-          recipientUserIds: [userId],
-          data: { userId, bucket },
-        });
-      }
+      memberships
+        .filter(
+          (m) => m.orgId !== account?.orgId || m.userId !== account.userId,
+        )
+        .forEach(tell);
     },
     () => undefined,
   );
