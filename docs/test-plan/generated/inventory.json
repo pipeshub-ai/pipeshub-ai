@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2155,
- "claimedTestFiles": 4587,
- "claimedTests": 50185,
+ "harnessTestFiles": 2156,
+ "claimedTestFiles": 4593,
+ "claimedTests": 50241,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3808
+  "unit": 3814
  },
  "components": [
   {
@@ -7340,19 +7340,19 @@
    "id": "TGW",
    "name": "Tool gateway, effects and invoker",
    "status": "built",
-   "files": 99,
-   "tests": 746,
+   "files": 100,
+   "tests": 749,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 7,
     "integration-docker": 2,
-    "unit": 89
+    "unit": 90
    },
    "testsByLevel": {
     "cohesion": 8,
     "contract": 85,
     "integration-docker": 18,
-    "unit": 635
+    "unit": 638
    },
    "markers": {
     "docker": 2
@@ -7887,6 +7887,12 @@
     },
     {
      "path": "backend/python/tests/unit/harness_core/tools/test_registry_restricted.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/tools/test_schema_caps.py",
      "level": "unit",
      "markers": [],
      "tests": 3
@@ -9649,7 +9655,7 @@
    "name": "Skills",
    "status": "built (creator scoping by CPS, merged at a168c7d5c)",
    "files": 47,
-   "tests": 638,
+   "tests": 642,
    "filesByLevel": {
     "component": 1,
     "contract": 2,
@@ -9664,7 +9670,7 @@
     "gate-slow": 1,
     "integration": 5,
     "integration-docker": 19,
-    "unit": 549
+    "unit": 553
    },
    "markers": {
     "docker": 6,
@@ -9874,7 +9880,7 @@
      "path": "backend/python/tests/unit/services/skills/test_package_importer.py",
      "level": "unit",
      "markers": [],
-     "tests": 69
+     "tests": 73
     },
     {
      "path": "frontend/app/(main)/workspace/sidebar/__tests__/sidebar-skills-visibility.test.tsx",
@@ -17449,19 +17455,19 @@
    "id": "LAB",
    "name": "Labs, flags and rollout",
    "status": "built",
-   "files": 44,
-   "tests": 390,
+   "files": 45,
+   "tests": 395,
    "filesByLevel": {
     "cohesion": 4,
     "e2e-browser": 1,
     "integration": 1,
-    "unit": 38
+    "unit": 39
    },
    "testsByLevel": {
     "cohesion": 53,
     "e2e-browser": 3,
     "integration": 5,
-    "unit": 329
+    "unit": 334
    },
    "markers": {
     "mcp_hub_default": 2
@@ -17706,6 +17712,12 @@
      "level": "unit",
      "markers": [],
      "tests": 9
+    },
+    {
+     "path": "frontend/app/(main)/workspace/labs/__tests__/labs-save-warnings.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/workspace/labs/__tests__/page.test.tsx",
@@ -18046,15 +18058,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 971,
-   "tests": 20805,
+   "files": 973,
+   "tests": 20812,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 952
+    "unit": 954
    },
    "testsByLevel": {
     "contract": 93,
@@ -18062,7 +18074,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20624
+    "unit": 20631
    },
    "markers": {
     "ai_agents": 6,
@@ -20085,7 +20097,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_record_query_tool.py",
      "level": "unit",
      "markers": [],
-     "tests": 26
+     "tests": 27
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_resolver_placeholders.py",
@@ -20142,6 +20154,12 @@
      "tests": 24
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_tool_consistency.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_turn_filters.py",
      "level": "unit",
      "markers": [],
@@ -20175,7 +20193,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_tool_people_param.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 17
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_tools.py",
@@ -21972,6 +21990,12 @@
      "level": "unit",
      "markers": [],
      "tests": 27
+    },
+    {
+     "path": "backend/python/tests/unit/agents/chat_modes/test_prefetch_citation_consistency.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_private_answer_stream.py",
@@ -24581,15 +24605,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 686,
-   "tests": 6599,
+   "files": 687,
+   "tests": 6620,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 605
+    "unit": 606
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6244
+    "unit": 6265
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -28082,10 +28106,16 @@
      "tests": 2
     },
     {
+     "path": "frontend/lib/store/__tests__/toast-store-onclose.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 20
+    },
+    {
      "path": "frontend/lib/store/__tests__/toast-store.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 41
+     "tests": 42
     },
     {
      "path": "frontend/lib/store/__tests__/upload-store.test.ts",
@@ -28717,15 +28747,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 396,
-   "tests": 2981,
+   "files": 398,
+   "tests": 3000,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 380
+    "unit": 382
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2925
+    "unit": 2944
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29275,6 +29305,12 @@
      "tests": 4
     },
     {
+     "path": "frontend/app/(main)/workspace/ai-models/__tests__/add-model-form-extras.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
+    },
+    {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/ai-mode-api.test.ts",
      "level": "unit",
      "markers": [],
@@ -29392,7 +29428,7 @@
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/use-batch-add-models.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/use-model-discovery.test.ts",
@@ -29668,7 +29704,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/config-success-dialog.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 10
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/connector-catalog-layout.test.tsx",
@@ -30004,7 +30040,7 @@
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/sync-toggle-feedback.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/url-field.test.ts",
@@ -30227,6 +30263,12 @@
      "level": "unit",
      "markers": [],
      "tests": 9
+    },
+    {
+     "path": "frontend/app/(main)/workspace/labs/__tests__/labs-save-warnings.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/workspace/labs/__tests__/page.test.tsx",
@@ -31117,7 +31159,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 155,
-   "tests": 581,
+   "tests": 583,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 86,
@@ -31129,7 +31171,7 @@
     "unit": 29
    },
    "testsByLevel": {
-    "cohesion": 84,
+    "cohesion": 86,
     "deployment": 0,
     "e2e-browser": 0,
     "fault": 69,
@@ -31276,7 +31318,7 @@
      "path": "backend/python/tests/cohesion/test_wp87_air_gapped.py",
      "level": "cohesion",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "backend/python/tests/cohesion/test_wp87_operator_docs.py",

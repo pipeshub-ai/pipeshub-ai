@@ -890,6 +890,7 @@
     "emptyCollection": "Questa raccolta è vuota",
     "addFirstItem": "Aggiungi il primo elemento per iniziare",
     "folderEmpty": "Questa cartella è vuota",
+    "emptyPageMore": "Nessun elemento in questa pagina. Potrebbero essercene altri.",
     "itemStats": "Hai {{collections}} raccolte e {{files}} file in questa cartella della raccolta",
     "searchPlaceholder": "es.: Documenti vendite",
     "searchMinChars": "Per la ricerca servono almeno 2 caratteri",
@@ -899,6 +900,7 @@
     "noRecords": "Nessun record trovato",
     "collectionsLoadFailed": "Non è stato possibile caricare le tue raccolte. Controlla la connessione, poi seleziona {{action}}.",
     "searchEmptyHint": "Non è stato trovato ciò che stai cercando. Prova a cercare qualcos'altro.",
+    "filtersUnread": "Alcuni filtri non si sono potuti ancora verificare. Questo elenco si carica non appena è possibile, oppure cancella i filtri per vedere tutto.",
     "adjustFiltersHint": "Seleziona un'origine diversa o modifica i filtri",
     "addFromCollectionsHint": "Puoi aggiungere i file o le cartelle aziendali dalle Raccolte",
     "addFilesHint": "Aggiungi i tuoi file o cartelle",
@@ -4284,6 +4286,7 @@
         "saveSuccessDescription": "Puoi modificare il limite in futuro",
         "languageSaveSuccess": "Lingua delle risposte salvata",
         "languageSaveSuccessDescription": "Le nuove risposte la useranno dal prossimo messaggio",
+        "saveWarning": "Salvato, con un avviso",
         "saveError": "Impossibile aggiornare le impostazioni di Labs",
         "discardSuccess": "Modifiche scartate",
         "discardSuccessDescription": "Le tue modifiche sono state annullate"

@@ -42,6 +42,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.conditions import Cond, EdgeSpec
 from app.services.graph_db.copy_fence import CopyFence
 from app.services.graph_db.push_claim import PushClaim, PushExpect, PushSet
+from app.services.graph_db.record_choice import keep_smallest
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
 from app.utils import error_class
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
@@ -5622,6 +5623,7 @@ class IGraphDBProvider(ABC):
         reason: str | None = None,
         *,
         entities_owed: bool = False,
+        promoted_ids: list[str] | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -5640,6 +5642,8 @@ class IGraphDBProvider(ABC):
             virtual_record_id (Optional[str]): Optional virtual record ID to set
             transaction (Optional[str]): Optional transaction ID
             reason (Optional[str]): Optional failure/status reason to set on duplicates
+            promoted_ids (Optional[list[str]]): When given, the ids of the duplicates this call
+                updated are appended to it (the reference record is never among them)
 
         When at least one duplicate is promoted to COMPLETED or EMPTY, the
         reference record is marked ``duplicateReconcilePending`` in the same
@@ -6012,6 +6016,9 @@ class IGraphDBProvider(ABC):
         Each virtualRecordId maps to the specific recordId (the record's key/id) that the user
         has permission to access. This prevents cross-connector leakage where multiple connectors
         share the same virtualRecordId but only one is accessible to the user.
+        When several accessible records carry one virtualRecordId, the smallest record id is the one
+        returned (the rule ``check_access`` states), whatever grant or app reached it: readers with the
+        same access are given the same record.
 
         Args:
             user_id (str): The userId field value in users collection
@@ -6034,8 +6041,9 @@ class IGraphDBProvider(ABC):
             raise_on_error: raise when any part of the permission read fails,
                 instead of leaving that part out. Without it, a failed read and a
                 user who can reach nothing both return {}.
-            exclude_app_ids: apps to leave out even where the user has access,
-                e.g. the Acme Corp demo for someone who switched it off.
+            exclude_app_ids: apps (connectors and Collections) to leave out even where the user has access,
+                e.g. the Acme Corp demo for someone who switched it off. An excluded app contributes no mapping,
+                even when ``filters`` names it.
 
         Returns:
             Dict[str, str]: Mapping of virtualRecordId -> recordId
@@ -6055,7 +6063,7 @@ class IGraphDBProvider(ABC):
         """``get_accessible_virtual_record_ids`` with every record kept: ``{virtualRecordId: (recordId, ...)}``, the
         ids sorted, of each record that passes the whole enumeration (apps and selection, metadata filters, the
         demo-app exclusion, dates, indexed, live and not internal). Several records can share a virtual record
-        id; the one-record map keeps whichever it met first, so which record it names depends on the others. This
+        id; the one-record map keeps the smallest record id among them, whoever can open it. This
         one does not choose: a search under people checks each record and lets the smallest readable one
         decide. Never cached; raises on any failure (an incomplete list would read as fewer records)."""
         pass
@@ -9145,8 +9153,7 @@ class IGraphDBProvider(ABC):
                 continue
             if not all(scope.admits(row) for scope in scopes):
                 continue
-            if vrid not in records_by_vrid or record_id < records_by_vrid[vrid]:
-                records_by_vrid[vrid] = record_id
+            keep_smallest(records_by_vrid, vrid, record_id)
         accessible_nodes = [row for row in rows if row.get("id") in asked_nodes]
         return AccessCheck(
             node_ids=frozenset(row["id"] for row in accessible_nodes),
