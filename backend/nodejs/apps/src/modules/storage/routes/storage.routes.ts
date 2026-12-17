@@ -94,6 +94,7 @@ export function createStorageRouter(container: Container): Router {
           processingType: FileProcessingType.BUFFER,
           maxFileSize,
           strictFileUpload: true,
+          memoryBudget: false,
         });
         const upload = service.upload();
         upload(req, res, (err: any) => {
@@ -740,6 +741,7 @@ export function createStorageRouter(container: Container): Router {
       processingType: FileProcessingType.BUFFER,
       maxFileSize: BUFFER_WRITE_MAX_BYTES,
       strictFileUpload: true,
+      memoryBudget: false,
     }).getMiddleware,
     ValidationMiddleware.validate(DocumentIdParams),
     async (
@@ -769,6 +771,7 @@ export function createStorageRouter(container: Container): Router {
           processingType: FileProcessingType.BUFFER,
           maxFileSize,
           strictFileUpload: true,
+          memoryBudget: false,
         });
         const upload = service.upload();
         upload(req, res, (err: any) => {

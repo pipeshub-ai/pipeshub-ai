@@ -483,6 +483,9 @@ services:
       # only — the shrink brake always reads true cgroup occupancy.
       - GOVERNOR_BASELINE_MEMORY_MB=${GOVERNOR_BASELINE_MEMORY_MB:-}
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
+      # Uploads (Node API). Blank keeps the defaults: 60 s and 512 MiB.
+      - UPLOAD_IDLE_TIMEOUT_SECONDS=${UPLOAD_IDLE_TIMEOUT_SECONDS:-}
+      - UPLOAD_MEMORY_BUDGET_MB=${UPLOAD_MEMORY_BUDGET_MB:-}
       # LLM calls in flight per LLM-calling service (default 24). Blank keeps it.
       - MAX_CONCURRENT_INDEXING_LLM_CALLS=${MAX_CONCURRENT_INDEXING_LLM_CALLS:-}
       # CPUs and bytes of memory the capacity plan may use, instead of the container's

@@ -54,6 +54,13 @@ export class LargePayloadError extends HttpError {
   }
 }
 
+/** The request stopped arriving: the client sent nothing for longer than the server waits. */
+export class RequestTimeoutError extends HttpError {
+  constructor(message: string, metadata?: ErrorMetadata) {
+    super('REQUEST_TIMEOUT', message, HTTP_STATUS.REQUEST_TIMEOUT, metadata);
+  }
+}
+
 export class PaymentRequiredError extends HttpError {
   constructor(message: string, metadata?: ErrorMetadata) {
     super('PAYMENT_REQUIRED', message, HTTP_STATUS.PAYMENT_REQUIRED, metadata);
