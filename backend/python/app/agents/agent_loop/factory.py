@@ -1345,7 +1345,7 @@ class PipesHubAgentFactory:
 
         # Registered first, so outside the retry: it counts a call only once every retry failed.
         hooks.wrapper(HookEvent.PRE_MODEL_CALL).use(provider_failures(
-            context.org_id, context.llm_provider, context.config_service,
+            getattr(context, "org_id", ""), getattr(context, "llm_provider", ""), getattr(context, "config_service", None),
         ))
 
         # LLM transport retry (429/5xx/network) with SSE "retrying..." status
