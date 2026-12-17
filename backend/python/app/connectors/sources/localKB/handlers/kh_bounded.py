@@ -162,6 +162,12 @@ class BoundedCursor:
     #: The (id, type) of the node the listing was read under, ``(None, None)`` for the root, stamped only when it carries
     #: ``listing_ext``; None when the cursor holds none (or a malformed one).
     parent: tuple[str | None, str | None] | None = None
+    #: A page of the leading apps (``mode == "apps"``): the sort value and id of the last row handed out, so the next page resumes after it by key and not by offset.
+    key: tuple[object, str] | None = None
+    #: A search page of a listing whose leading apps were all handed out already.
+    apps_done: bool = False
+    #: A search page of a listing whose leading apps were cut at ``LEADING_APPS_MAX``: the pages that follow keep saying so.
+    capped: bool = False
 
 
 def bound_key(sources: Mapping[str, Iterable[str]] | None) -> str:
@@ -175,6 +181,7 @@ def bound_key(sources: Mapping[str, Iterable[str]] | None) -> str:
 def encode_bounded_cursor(
     mode: str, seen: int, position: Position | None = None, params: Mapping[str, object] | None = None,
     *, bound: str | None = None, parent: tuple[str | None, str | None] | None = None,
+    key: tuple[object, str] | None = None, apps_done: bool = False, capped: bool = False,
 ) -> str:
     """A next-page cursor for a listing read inside a bound. Not signed, and
     need not be: every row it leads to is checked against the bound again, so
@@ -194,6 +201,12 @@ def encode_bounded_cursor(
             payload["a"] = position.anchor  # only with an extension: any other cursor is what it was
         if parent is not None:
             payload["o"] = list(parent)     # where it was read: another node's cursor is refused
+        if key is not None:
+            payload["k"] = [key[0], key[1]]
+        if apps_done:
+            payload["ph"] = 1
+        if capped:
+            payload["cp"] = 1
     raw = json.dumps(payload, separators=(",", ":")).encode()
     return _CURSOR_PREFIX + base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
@@ -237,10 +250,19 @@ def decode_bounded_cursor(token: str) -> BoundedCursor:
     place = payload.get("o") if isinstance(params, dict) and params.get("listing_ext") is not None else None
     parent = (place[0], place[1]) if isinstance(place, list) and len(place) == 2 and all(
         v is None or isinstance(v, str) for v in place) else None
+    listed = isinstance(params, dict) and params.get("listing_ext") is not None
+    raw_key = payload.get("k") if listed else None
+    key = (raw_key[0], raw_key[1]) if (
+        isinstance(raw_key, list) and len(raw_key) == 2 and isinstance(raw_key[1], str)
+        and (raw_key[0] is None or (isinstance(raw_key[0], (int, float, str)) and not isinstance(raw_key[0], bool)))
+    ) else None
+    apps_done = listed and payload.get("ph") == 1
+    capped = listed and payload.get("cp") == 1
     valid = (
+        (mode != "apps" or (listed and key is not None)) and
         (bound is None or isinstance(bound, str)) and
         isinstance(issued_at, int) and not isinstance(issued_at, bool) and issued_at >= 0 and
-        mode in ("browse", "search")
+        mode in ("browse", "search", "named", "apps")
         and all(isinstance(v, int) and not isinstance(v, bool) for v in (seen, page, skip))
         and seen >= 0 and page >= 1 and skip >= 0
         and (cursor is None or isinstance(cursor, str))
@@ -248,4 +270,4 @@ def decode_bounded_cursor(token: str) -> BoundedCursor:
     )
     if not valid:
         raise ValueError("unreadable cursor")
-    return BoundedCursor(mode, seen, Position(cursor=cursor, page=page, skip=skip, anchor=anchor), params, bound, issued_at, parent)
+    return BoundedCursor(mode, seen, Position(cursor=cursor, page=page, skip=skip, anchor=anchor), params, bound, issued_at, parent, key, apps_done, capped)
