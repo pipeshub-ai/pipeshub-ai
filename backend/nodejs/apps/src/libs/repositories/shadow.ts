@@ -139,6 +139,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listEraseDue',
   'listUndeactivated',
   'getProgress',
+  'getVerifications',
   'pageOlderThan',
   'newestLiveIds',
   'pageForRetention',

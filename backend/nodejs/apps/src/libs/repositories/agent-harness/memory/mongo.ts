@@ -59,6 +59,22 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     return stored.map((document) => entryOf(document as MemoryDocument));
   }
 
+  async citing(
+    orgId: string,
+    recordId: string,
+    limit: number,
+  ): Promise<MemoryEntry[]> {
+    const stored = await AgentMemoryModel.find({
+      orgId,
+      citations: { $exists: true },
+      'citations.recordId': recordId,
+    })
+      .sort({ memoryId: 1 })
+      .limit(Math.max(limit, 1))
+      .lean();
+    return stored.map((document) => entryOf(document as MemoryDocument));
+  }
+
   async list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]> {
     const query: QueryFilter<MemoryDocument> = { orgId };
     if (filter.ownerId !== undefined) query.ownerId = filter.ownerId;

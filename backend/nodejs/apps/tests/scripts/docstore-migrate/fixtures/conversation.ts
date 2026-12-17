@@ -175,6 +175,20 @@ const build = (): Record<string, unknown[]> => {
     // no usable organisation: not copied
     { ...citation(C_BAD, ORG1, 'rec-3'), metadata: { recordId: 'rec-3', recordName: 'x', mimeType: 'text/plain', origin: 'UPLOAD', extension: '', webUrl: '', previewRenderable: true, orgId: 'not-an-id' } },
   ],
+  // CIT-2: a checked citation and one whose last read failed, with no revision or read time
+  citationVerifications: [
+    {
+      _id: `${String(ORG1)}:${String(C1)}`, orgId: String(ORG1), citationId: String(C1), status: 'moved',
+      lastVerifiedAt: at('2026-03-02T10:00:00.000Z'), verifiedRevision: 'etag-"7"',
+      checks: [{ step: 'revision', passed: false }, { step: 'quote', passed: true }], policy: { mode: 'on_event', maxAgeMs: null },
+    },
+    {
+      _id: `${String(ORG1)}:cit-web`, orgId: String(ORG1), citationId: 'cit-web', status: 'unreachable',
+      lastVerifiedAt: null, verifiedRevision: null, checks: [], policy: { mode: 'ttl', maxAgeMs: 86400000 },
+    },
+    // its id is not its <org>:<citation>: not copied
+    { _id: 'stray', orgId: String(ORG1), citationId: 'cit-x', status: 'verified', lastVerifiedAt: null, verifiedRevision: null, checks: [], policy: { mode: 'immutable', maxAgeMs: null } },
+  ],
   };
 };
 

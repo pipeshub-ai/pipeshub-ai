@@ -50,6 +50,15 @@ export interface MemoryStore {
   ): Promise<{ memory: MemoryEntry; created: boolean }>;
   get(orgId: string, memoryId: string): Promise<MemoryEntry | null>;
   byIds(orgId: string, memoryIds: readonly string[]): Promise<MemoryEntry[]>;
+  /**
+   * The org's memories whose citations name `recordId`, by id, at most `limit`: memory's own reverse index, so a
+   * record's change reaches the memories resting on it without reading any other store.
+   */
+  citing(
+    orgId: string,
+    recordId: string,
+    limit: number,
+  ): Promise<MemoryEntry[]>;
   /** Newest first (ties by id), at most `filter.limit`. */
   list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]>;
   /**

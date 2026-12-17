@@ -79,6 +79,29 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
+  citing(
+    orgId: string,
+    recordId: string,
+    limit: number,
+  ): Promise<MemoryEntry[]> {
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: false },
+      async (k) => {
+        // memories_by_cited_record (harness_0015): containment on the embedded citations, only rows that carry them
+        const { rows } = await k.query<{ doc: unknown }>(
+          `/* pipeshub:harness.memories_citing */ SELECT doc FROM harness.memories
+          WHERE org_id = $1 AND doc ? 'citations' AND doc->'citations' @> $2::jsonb
+          ORDER BY memory_id LIMIT $3`,
+          [orgId, JSON.stringify([{ recordId }]), Math.max(limit, 1)],
+        );
+        return rows.map((row) => entryOf(row.doc));
+      },
+    );
+  }
+
   list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]> {
     const p = new Params();
     const where = [`org_id = ${p.add(orgId)}`];

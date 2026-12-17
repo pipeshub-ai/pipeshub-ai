@@ -89,6 +89,24 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     });
   }
 
+  async citing(
+    orgId: string,
+    recordId: string,
+    limit: number,
+  ): Promise<MemoryEntry[]> {
+    return [...this.entries.values()]
+      .filter(
+        (entry) =>
+          entry.orgId === orgId &&
+          (entry.citations ?? []).some((c) => c.recordId === recordId),
+      )
+      .sort((a, b) =>
+        a.memoryId < b.memoryId ? -1 : a.memoryId > b.memoryId ? 1 : 0,
+      )
+      .slice(0, Math.max(limit, 1))
+      .map(copy);
+  }
+
   async list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]> {
     return [...this.entries.values()]
       .filter(

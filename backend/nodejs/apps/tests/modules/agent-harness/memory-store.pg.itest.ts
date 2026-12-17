@@ -29,6 +29,7 @@ import {
 const ORG_ARGS = {
   get: 0,
   byIds: 0,
+  citing: 0,
   list: 0,
   update: 0,
   delete: 0,

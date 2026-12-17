@@ -20,6 +20,9 @@ import { inMongoDurableTransaction } from '../../src/libs/repositories/agent-har
 import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeCitationVerificationContract } from './contract/citation-verification.contract';
+import { MongoCitationVerificationStore } from '../../src/libs/repositories/citation-verification/mongo';
+import { CitationVerificationModel } from '../../src/modules/enterprise_search/schema/citation.verification.schema';
 import { CONVERSATION_ORG_ARGS, OrgLedger, inOrg, scoped } from './pg-store-harness';
 import {
   Fold,
@@ -60,6 +63,14 @@ describe('MongoConversationRepository against a real MongoDB', function () {
 
   // Each call runs as a request of its org does, as on PostgreSQL: methods that name no org act for the bound one.
   const ledger = new OrgLedger();
+  describe('citation verification contract (CIT-03)', () => {
+    describeCitationVerificationContract({
+      store: new MongoCitationVerificationStore(),
+      newOrg: () => new mongoose.Types.ObjectId().toHexString(),
+      countRows: (orgId) => CitationVerificationModel.countDocuments({ orgId }),
+    });
+  });
+
   describeConversationContract({
     repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
     unbound: new MongoConversationRepository(),

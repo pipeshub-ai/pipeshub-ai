@@ -202,6 +202,18 @@ export interface ConversationChatSessions {
   expires_at: Date | null;
 }
 
+export interface ConversationCitationVerifications {
+  org_id: string;
+  id: string;
+  citation_id: string;
+  status: string;
+  last_verified_at: Date | null;
+  verified_revision: string | null;
+  checks: Generated<unknown>;
+  policy_mode: string;
+  policy_max_age_ms: string | null;
+}
+
 export interface ConversationCitations {
   org_id: string;
   id: string;
@@ -739,6 +751,7 @@ export interface DB {
   'conversation.chat_messages': ConversationChatMessages;
   'conversation.chat_session_members': ConversationChatSessionMembers;
   'conversation.chat_sessions': ConversationChatSessions;
+  'conversation.citation_verifications': ConversationCitationVerifications;
   'conversation.citations': ConversationCitations;
   'conversation.redacted_records': ConversationRedactedRecords;
   'conversation.semantic_search_members': ConversationSemanticSearchMembers;
