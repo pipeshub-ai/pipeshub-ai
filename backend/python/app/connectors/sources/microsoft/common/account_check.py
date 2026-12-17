@@ -171,6 +171,24 @@ async def withdraw_unconfirmed_accounts(
                 await _save(sync_point, log, new_state if saved_ok else saved_state,
                             new_state | {"pending_notice": json.dumps(sorted(still_owed))})
             return trusted
+    if lost or (state is not None and pending):
+        # A notice is owed only for an account that is no longer linked. A withdrawal can return without writing (access
+        # writes are skipped while the connector's access is not kept up to date), and an owed id saved before a
+        # withdrawal that failed can outlive the save that should have dropped it: either way the account is still
+        # linked and has its access, so the owner is not told it lost it, on this sync or a later one.
+        try:
+            linked = {u.source_user_id for u in await processor.get_app_user_links(connector.connector_id)}
+        except Exception as e:
+            log.warning(f"Could not read the stored users after the withdrawal; no notice is sent this run: {e}")
+            return trusted
+        closed = [u for u in closed if u.source_user_id not in linked]
+        gone = [u for u in gone if u.source_user_id not in linked]
+        if state is not None and pending & linked:
+            stored_now = new_state if saved_ok else saved_state
+            pending -= linked
+            unlinked_state = stored_now | {"pending_notice": json.dumps(sorted(pending))}
+            if await _save(sync_point, log, stored_now, unlinked_state):
+                new_state = unlinked_state
     if closed:
         asked_ids = {u.source_user_id for u in asked}
         read_gone = sum(u.source_user_id in asked_ids for u in gone)

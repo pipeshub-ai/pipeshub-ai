@@ -245,6 +245,55 @@ async def test_a_close_whose_withdrawal_failed_is_not_told_once_a_read_confirms_
     assert json.loads(w.c.user_sync_point.data[ACCOUNT_CHECK_KEY]["pending_notice"]) == []
 
 
+@pytest.mark.asyncio
+async def test_a_withdrawal_that_writes_nothing_tells_the_owner_nothing_on_any_sync(world: Callable[[list[str]], World]) -> None:
+    """While the connector's access writes are skipped, ``withdraw_app_user_access`` returns without unlinking anyone."""
+    w = world(["a", "x"])
+    w.status["x"] = _odata(500)
+    w.c.user_sync_point.data[ACCOUNT_CHECK_KEY] = {"streaks": json.dumps({"x": UNCONFIRMED_SYNCS_BEFORE_CLOSE - 1})}
+    w.c.data_entities_processor.withdraw_app_user_access.side_effect = None   # returns, writes nothing
+    w.list(["a"], complete=False)
+
+    for _ in range(3):                                          # past the bound on every one of them
+        await w.sync()
+
+    assert "x" in w.stored, "nothing was withdrawn"
+    assert not _closing_notices(w), "x still has access, so the owner is not told it lost it"
+    assert json.loads(w.c.user_sync_point.data[ACCOUNT_CHECK_KEY]["pending_notice"]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_close_whose_withdrawal_and_undo_save_failed_is_not_told_later(world: Callable[[list[str]], World]) -> None:
+    w = world(["a", "x"])
+    w.status["x"] = _odata(500)
+    w.c.user_sync_point.data[ACCOUNT_CHECK_KEY] = {"streaks": json.dumps({"x": UNCONFIRMED_SYNCS_BEFORE_CLOSE - 1})}
+    withdraw = w.c.data_entities_processor.withdraw_app_user_access.side_effect
+    w.c.data_entities_processor.withdraw_app_user_access.side_effect = RuntimeError("graph unavailable")
+    sp = w.c.user_sync_point
+    real_update, saves = sp.update_sync_point, []
+
+    async def first_save_only(key: str, data: dict[str, Any]) -> None:
+        saves.append(data)
+        if len(saves) > 1:                                      # the save that would drop x's owed notice fails
+            raise RuntimeError("store down")
+        await real_update(key, data)
+
+    sp.update_sync_point = first_save_only
+    w.list(["a"], complete=False)
+    await w.sync()
+    assert json.loads(sp.data[ACCOUNT_CHECK_KEY]["pending_notice"]) == ["x"]   # left owed by the failed save
+
+    sp.update_sync_point = real_update
+    w.c.data_entities_processor.withdraw_app_user_access.side_effect = withdraw
+    for status in ("present", ConnectionError("no route")):     # a confirming read, then one that never reached Microsoft
+        w.status["x"] = status
+        await w.sync()
+
+    assert "x" in w.stored
+    assert not _closing_notices(w), "x never lost access, so the owner is not told it did"
+    assert json.loads(sp.data[ACCOUNT_CHECK_KEY]["pending_notice"]) == []
+
+
 @pytest.mark.parametrize("name", ["outlook", "sharepoint"])
 @pytest.mark.asyncio
 async def test_a_failed_withdrawal_leaves_a_complete_listing_trusted(name: str) -> None:
