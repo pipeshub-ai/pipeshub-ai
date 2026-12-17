@@ -322,7 +322,7 @@ class TestEnrichTicketLlmContext:
         mock_ds = MagicMock()
         enrichment_service._is_cloud.clear()
 
-        async def _build_ds(_config, connector_id, _connector_name):
+        async def _build_ds(_config, connector_id, _connector_name, _public_only_for=None):
             enrichment_service._is_cloud[connector_id] = True
             return mock_ds
 
