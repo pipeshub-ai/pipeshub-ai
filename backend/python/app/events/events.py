@@ -120,6 +120,7 @@ from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_f
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
 from app.modules.parsers.plain_table_layout import is_row_cap_note, row_cap_note
 from app.modules.parsers.push_origin import record_is_push_origin
+from app.modules.parsers.signed_envelope import signed_content
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
@@ -227,6 +228,7 @@ from app.utils.user_errors import (
     PDF_PAGE_LIMIT_NOTE,
     RETRY_SCHEDULED,
     binary_text_file,
+    signed_file_without_content,
 )
 
 if TYPE_CHECKING:
@@ -3159,6 +3161,25 @@ class EventProcessor:
             )
             self.logger.debug(f"file_content type: {type(file_content)} length: {content_len}")
             record_type = doc.get("recordType")
+            held = None if record_type == RecordTypes.CODE_FILE.value else file_types.inside_envelope(extension, record_name)
+            if held is not None:
+                # A signed envelope (.p7m) is read as the file it holds, under that file's labels. `content_rev` stays
+                # the envelope's: it is what the source sent and what a same-bytes update is compared with.
+                if spool is not None:
+                    file_content = await asyncio.to_thread(spool.read_bytes)
+                    spool = None
+                inner = (
+                    await asyncio.to_thread(signed_content, bytes(file_content))
+                    if isinstance(file_content, (bytes, bytearray)) else None
+                )
+                if inner is None:
+                    await self.processor._mark_record(
+                        record_id, ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason=signed_file_without_content()
+                    )
+                    yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                    yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                    return
+                file_content, (extension, mime_type) = inner, held
             # What this run's parse will be recorded as: the type the event carries now, never the graph's at write time.
             parser_identity.begin_run_identity(None, path_decided=parser_identity.path_decides(
                 mime_type, extension, record_name, record_type, event_data.get("filePath"),
@@ -3175,7 +3196,8 @@ class EventProcessor:
                 dispatch, spool, scans_for_secrets=scans_for_secrets, code_ext=code_ext
             )
             if spool is not None and not self._reads_from_file(dispatch, spool, scans_for_secrets=scans_for_secrets):
-                # A parser that cannot read a file takes bytes: this is the one place a spool file is read whole.
+                # A parser that cannot read a file takes bytes: with the signed envelope above, the only places a spool
+                # file is read whole.
                 file_content = await asyncio.to_thread(spool.read_bytes)
                 spool = None
 
