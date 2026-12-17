@@ -105,13 +105,19 @@ class TestNeedsWholeDocument:
         "round up to the nearest dollar", "the battery will run down", "a low down payment",  # open phrases
         "Find the total on invoice INV-2026-0931", "list the fields on the form",  # a weak operation and a kind
         "What is the comprehensiv deductible?",                                  # a scope's typo needs a document
-        "a summery dress for the offsite",
+        "a summery dress for the offsite", "What time is sundown?", "work stops after sundown",
+        "What is the full form of SLA?", "Please complete the form", "Is the form complete?",
+        "What is the full notice period?", "the entire notice period", "What is the full invoice number?",
+        "each letter of the acronym", "What is the full manual process for refunds?",
+        "Did everyone see the all-hands notice?",
     ])
     def test_a_pinpoint_question_with_those_words_stays_ordinary(self, text: str) -> None:
         assert needs_whole_document(None, text) is False
 
     def test_a_kind_of_document_or_a_misspelt_scope_counts_beside_an_exhaustive_scope(self) -> None:
         assert needs_whole_document(None, "read the whole invoice") is True
+        assert needs_whole_document(None, "Give me the full notice.") is True
+        assert needs_whole_document(None, "send me the whole signed letter") is True
         assert needs_whole_document(None, "go through the comprehensiv report") is True
 
     def test_spaces_inside_a_summary_word_cost_linear_time(self) -> None:
