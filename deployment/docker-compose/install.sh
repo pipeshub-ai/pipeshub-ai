@@ -706,11 +706,13 @@ pg_password_ok() {
 
 # The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
 # value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+# With "lines" as a second argument, the numbers of the lines outside such a value instead. args: file [lines]
 env_assignments() {
-  awk '
+  awk -v lines="${2:-}" '
     q != "" { if (index($0, q)) q = ""; next }
+    lines != "" { print NR }
     { sub(/^export[ \t]+/, "") }
-    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
       if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$1"
 }
 
@@ -1277,14 +1279,17 @@ derive_compose_profiles() {
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
 # without sed/awk so it works identically on macOS and Linux.
 persist_env_var() {
-  local key="$1" val="$2" tmp line found=false
+  local key="$1" val="$2" tmp line found=false n=0 outside
   [[ -f "$ENV_FILE" ]] || return 0
+  # A line inside a quoted value is that value's text (env_assignments), whatever it looks like: never replaced.
+  outside=" $(env_assignments "$ENV_FILE" lines | tr '\n' ' ')"
   tmp="$(mktemp)"
   while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
     # Also match the commented placeholder form ("# KEY=hint") so turning a
     # documented knob on replaces its hint instead of leaving both lines.
     # An `export KEY=` line is the key's assignment too (`. .env` and Compose read it): replaced, not joined by a second.
-    if [[ "$line" == "${key}="* || "$line" == "# ${key}="* || "$line" =~ ^export[[:space:]]+${key}= ]]; then
+    if [[ "$outside" == *" $n "* ]] && [[ "$line" == "${key}="* || "$line" == "# ${key}="* || "$line" =~ ^export[[:space:]]+${key}= ]]; then
       printf '%s=%s\n' "$key" "$val"; found=true
     else
       printf '%s\n' "$line"

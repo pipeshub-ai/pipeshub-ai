@@ -710,6 +710,7 @@ eval "$(extract_fn derive_compose_profiles "$INNER_INSTALLER")"
 eval "$(extract_fn opt_in_profiles "$INNER_INSTALLER")"
 _saved_env_val() { :; }
 eval "$(extract_fn _unquote "$INNER_INSTALLER")"
+eval "$(extract_fn env_assignments "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
 
 # The sandbox profile pairs with SANDBOX_MODE (broker, or docker while it
@@ -742,6 +743,11 @@ echo "== In-tree installer: persist_env_var replaces in place =="
   printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
   persist_env_var COMPOSE_PROFILES "graph-neo4j"
   check "missing key appended" "$(cat "$ENV_FILE")" "COMPOSE_PROFILES=graph-neo4j"
+  # Lines inside a quoted value are its text: only the hint outside it is replaced, and the value still sources.
+  printf '%s\n' 'NOTE="a' '# COMPOSE_PROFILES=x' 'COMPOSE_PROFILES=y' 'export COMPOSE_PROFILES=z"' '# COMPOSE_PROFILES=hint' >"$ENV_FILE"
+  persist_env_var COMPOSE_PROFILES "graph-neo4j"
+  check_exact "only the hint outside a quoted value is replaced" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' 'NOTE="a' '# COMPOSE_PROFILES=x' 'COMPOSE_PROFILES=y' 'export COMPOSE_PROFILES=z"' 'COMPOSE_PROFILES=graph-neo4j')"
 )
 
 echo "== In-tree installer: the opt-in postgres profiles =="
@@ -1317,9 +1323,26 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     check_exact "and the export line is replaced, not joined by a second (${saved})" "$(image_lines):$(grep -E '^(export[[:space:]]+)?PIPESHUB_IMAGE=' "$work/.env")" \
       "1:PIPESHUB_IMAGE=registry.internal:5000/new/app"
   done
+  # A line inside a quoted value is that value's text, whatever it looks like: a save leaves it, or .env no longer sources.
+  sourced() { env -i bash -c 'set -a; . "$1" || exit 1; printf "%s|%s|%s" "${COMPOSE_PROJECT_NAME:-}" "${PIPESHUB_IMAGE:-}" "$HAND_NOTE"' _ "$work/.env" 2>/dev/null; }
+  for closing in 'export COMPOSE_PROJECT_NAME=inside"' 'COMPOSE_PROJECT_NAME=inside"'; do
+    printf '%s\n' "${exported[@]:0:7}" 'HAND_NOTE="first line' "$closing" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "a reuse over a quoted value ending in '${closing}' exits 0" "$rc" "0"
+    check_exact "and .env still sources, the value intact (${closing})" "$(sourced)" "testproj||first line"$'\n'"${closing%\"}"
+    check_exact "and the project name is written once (${closing})" "$(grep -c '^COMPOSE_PROJECT_NAME=testproj$' "$work/.env")" "1"
+  done
+  printf '%s\n' "${exported[@]:0:7}" "PIPESHUB_IMAGE=registry.internal:5000/old/app" 'HAND_NOTE="first line' 'export PIPESHUB_IMAGE=evil"' >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade changing the repository beside a quoted value ending in 'export PIPESHUB_IMAGE=evil\"' exits 0" "$rc" "0"
+  check_exact "and .env still sources, with the new repository and the value intact" "$(sourced)" "testproj|registry.internal:5000/new/app|first line"$'\nexport PIPESHUB_IMAGE=evil'
+  check_exact "and the real repository line is the one replaced" "$(grep -c '^PIPESHUB_IMAGE=registry.internal:5000/new/app$' "$work/.env"):$(grep -c 'old/app' "$work/.env")" "1:0"
+  check_exact "and the closing line is untouched" "$(grep -cx 'export PIPESHUB_IMAGE=evil"' "$work/.env")" "1"
   # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
   (
-    for fn in env_file_set persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
+    for fn in env_file_set env_assignments persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
     . "$work/pin-fns.sh"
     image_verify_mode() { echo off; }; warn() { :; }
     pin_release_image() { printf '%s@sha256:%s' "$2" "$(printf 'd%.0s' {1..64})"; }
