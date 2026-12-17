@@ -38,8 +38,8 @@ export const readSetupSetting: SetupSettingsReader = (
   key,
 ) => withTimeout(reader(keyValueStoreService, key), FAIL_FAST_CACHE_TIMEOUT_MS);
 
-let lockedReader: (req: unknown) => Promise<readonly SetupKind[]> = async () =>
-  [];
+let lockedReader: (req: unknown) => Promise<readonly SetupKind[]> = () =>
+  Promise.resolve([]);
 
 /** For a build where some callers cannot set one of these, admin or not. */
 export const useSetupLockedReader = (next: typeof lockedReader): void => {
@@ -53,7 +53,10 @@ export const setupRequired = async (
 ): Promise<SetupRequiredError> => {
   let locked: readonly SetupKind[] = [];
   try {
-    const all = await withTimeout(lockedReader(req), FAIL_FAST_CACHE_TIMEOUT_MS);
+    const all = await withTimeout(
+      lockedReader(req),
+      FAIL_FAST_CACHE_TIMEOUT_MS,
+    );
     locked = missing.filter((kind) => all.includes(kind));
   } catch (error: unknown) {
     logger.warn('Could not read what the caller may set up', {
