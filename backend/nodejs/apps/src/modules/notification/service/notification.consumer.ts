@@ -117,7 +117,7 @@ const parsedValue = (value: unknown): unknown => {
 
 /** Sends nothing: a consumer built without the email port, as tests build it. */
 const noEmail: INotificationEmailDispatcher = {
-  dispatch: () => Promise.resolve(),
+  dispatch: () => Promise.resolve(true),
 };
 
 /**

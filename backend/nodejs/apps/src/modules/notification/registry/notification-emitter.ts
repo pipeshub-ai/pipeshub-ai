@@ -46,7 +46,7 @@ export type MailOnlySender = (message: {
   dedupeKey?: string;
   redirectLink?: string;
   emailIntent: Record<string, unknown>;
-}) => Promise<void>;
+}) => Promise<boolean | undefined>;
 
 export interface NotificationPublisher {
   start(): Promise<void>;
@@ -54,7 +54,7 @@ export interface NotificationPublisher {
     eventType: EventType;
     timestamp: number;
     payload: NotificationEventPayload;
-  }): Promise<void>;
+  }): Promise<boolean | undefined>;
 }
 
 /**
@@ -122,7 +122,7 @@ export class NotificationEmitter {
 
     if (def.inbox === false) {
       if (!emailIntent || !this.mailOnly) return false;
-      await this.mailOnly({
+      const sent = await this.mailOnly({
         type,
         orgId: input.orgId,
         recipientUserIds: input.recipientUserIds,
@@ -131,11 +131,11 @@ export class NotificationEmitter {
         redirectLink: def.link?.(data),
         emailIntent,
       });
-      return true;
+      return sent !== false;
     }
 
     await this.publisher.start();
-    await this.publisher.publishEvent({
+    const published = await this.publisher.publishEvent({
       eventType: EventType.NewNotificationEvent,
       timestamp: Date.now(),
       payload: {
@@ -152,7 +152,7 @@ export class NotificationEmitter {
         emailIntent,
       } as unknown as NotificationEventPayload,
     });
-    return true;
+    return published !== false;
   }
 
   private listed(name: string): Set<string> {

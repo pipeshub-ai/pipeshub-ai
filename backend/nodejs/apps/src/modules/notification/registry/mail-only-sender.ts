@@ -26,22 +26,26 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
   const resolve = deps.resolveRecipients ?? resolveNotificationRecipientUserIds;
   const local = new TtlCache<true>(SENT_TTL_MS, 10_000);
 
-  const firstTime = async (
-    userId: string,
-    dedupeKey: string,
-  ): Promise<boolean> => {
-    const key = `email:v1:mail-only:${userId}:${dedupeKey}`;
+  const firstTime = async (key: string): Promise<boolean> => {
+    // This process's own claims are kept too, so the cache going or coming back between two sends cannot mail twice.
+    if (local.get(key)) return false;
+    local.set(key, true);
     const shared = cache();
     if (shared) {
       try {
         return (await shared.increment(key, { ttl: SENT_TTL_MS / 1000 })) <= 1;
       } catch {
-        // Fall through to the counter of this process.
+        // Only this process's claim counts.
       }
     }
-    if (local.get(key)) return false;
-    local.set(key, true);
     return true;
+  };
+
+  const release = async (key: string): Promise<void> => {
+    local.delete(key);
+    await cache()
+      ?.delete(key)
+      .catch(() => undefined);
   };
 
   return async (message) => {
@@ -50,11 +54,15 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
       message.recipientUserIds,
       message.recipientRoles,
     );
+    let delivered = true;
     for (const userId of userIds) {
-      if (message.dedupeKey && !(await firstTime(userId, message.dedupeKey))) {
+      const key = message.dedupeKey
+        ? `email:v1:mail-only:${userId}:${message.dedupeKey}`
+        : undefined;
+      if (key && !(await firstTime(key))) {
         continue;
       }
-      await deps.dispatcher.dispatch({
+      const sent = await deps.dispatcher.dispatch({
         orgId: message.orgId,
         assignedTo: userId,
         dedupeKey: message.dedupeKey,
@@ -62,6 +70,11 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
         emailIntent: message.emailIntent,
         notification: { id: '', type: message.type },
       } as unknown as EmailDispatchInput);
+      if (sent === false) {
+        delivered = false;
+        if (key) await release(key);
+      }
     }
+    return delivered;
   };
 }
