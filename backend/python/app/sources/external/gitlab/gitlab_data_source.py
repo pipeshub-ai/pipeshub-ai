@@ -1107,6 +1107,97 @@ class GitLabDataSource:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
     # Used by:
+    #   gitlab/git_dates.py - the per-file fallback when git cannot date the files
+    def commit_dates_for_path(
+        self,
+        project_id: int | str,
+        path: str,
+        ref_name: str | None = None,
+        *,
+        max_pages: int = 5,
+        per_page: int = 100,
+    ) -> GitLabResponse:
+        """The newest and the oldest commit date of a path, reading at most ``max_pages`` pages of the path's commit list.
+
+        ``data``: ``newest_committed_date``, ``oldest_committed_date`` (``None`` when the list is longer than ``max_pages`` pages:
+        the oldest commit was not reached, and a middle one is never given as the oldest), ``capped`` and ``calls``. Without
+        ``X-Total-Pages`` (GitLab leaves it out for a long list) the pages are followed one by one through ``X-Next-Page``.
+        """
+        calls = 0
+        try:
+            p = self._project(project_id)
+            query_data: dict[str, object] = {"path": path, "per_page": per_page, "page": 1}
+            if ref_name is not None:
+                query_data["ref_name"] = ref_name
+
+            def page(number: int) -> tuple[list[dict[str, object]] | None, Any]:
+                nonlocal calls
+                calls += 1
+                resp = self._sdk.http_request("get", p.commits.path, query_data={**query_data, "page": number})
+                resp.raise_for_status()
+                payload = resp.json()
+                return (payload if isinstance(payload, list) else None), resp
+
+            first, resp = page(1)
+            if first is None:
+                return GitLabResponse(success=False, error="Unexpected commits response")
+            if not first:
+                data: dict[str, object] = {"newest_committed_date": None, "oldest_committed_date": None, "capped": False, "calls": calls}
+                return GitLabResponse(success=True, data=data)
+            newest, oldest, capped = first[0], first[-1], False
+            total_text = resp.headers.get("X-Total-Pages")
+            next_text = resp.headers.get("X-Next-Page")
+            if total_text and total_text.isdigit():
+                total = int(total_text)
+                if total > max_pages:
+                    capped = True
+                elif total > 1:
+                    last, _ = page(total)
+                    if last is None:
+                        return GitLabResponse(success=False, error="Unexpected commits response")
+                    oldest = last[-1] if last else first[-1]
+            else:
+                number = 1
+                while next_text and next_text.isdigit() and len(first) >= per_page:
+                    if number >= max_pages:
+                        capped = True
+                        break
+                    number += 1
+                    first, resp = page(number)
+                    if first is None:
+                        return GitLabResponse(success=False, error="Unexpected commits response")
+                    next_text = resp.headers.get("X-Next-Page")
+                    if first:
+                        oldest = first[-1]
+            data = {
+                "newest_committed_date": newest.get("committed_date"),
+                "oldest_committed_date": None if capped else oldest.get("committed_date"),
+                "capped": capped,
+                "calls": calls,
+            }
+            return GitLabResponse(success=True, data=data)
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
+    #   gitlab/git_dates.py - the size that admits a history fetch
+    def get_project_repository_size(self, project_id: int | str) -> GitLabResponse:
+        """``statistics.repository_size`` of a project, in bytes (one call); ``data`` is the integer, or ``None`` when the
+        answer has no statistics (the token cannot read them)."""
+        try:
+            p = self._project(project_id)
+            project_path = p.commits.path.removesuffix("/repository/commits")  # the encoded id python-gitlab builds
+            resp = self._sdk.http_request("get", project_path, query_data={"statistics": True})
+            resp.raise_for_status()
+            body = resp.json()
+            stats = body.get("statistics") if isinstance(body, dict) else None
+            size = stats.get("repository_size") if isinstance(stats, dict) else None
+            ok = isinstance(size, int) and not isinstance(size, bool) and size >= 0
+            return GitLabResponse(success=True, data=size if ok else None)
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
     #   gitlab/repos.py - ReposSync._sync_repo_incremental (incremental diff rename detection)
     #   gitlab/repos.py - ReposSync._upsert_code_files_by_paths
     def list_repo_tree(

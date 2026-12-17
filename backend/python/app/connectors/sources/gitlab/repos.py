@@ -20,6 +20,7 @@ import contextlib
 import json
 import math
 import mimetypes
+import re
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
@@ -90,6 +91,7 @@ from .constants import (
     GITLAB_COMPARE_DIFF_LIMIT,
     PREVIEW_RENDERABLE_EXTENSIONS,
 )
+from .git_dates import FALLBACK_PAGE_CAP, GitLabDates
 from .git_sync import (
     GITATTRIBUTES,
     STAMP_VERSION,
@@ -128,6 +130,12 @@ _BUILT_IN_POLICY = PathPolicy()
 CODE_ID_SCHEME = 2
 # A project whose encoded ids could not be moved tries the moving walk at most once a day.
 _ID_SCHEME_RETRY_MS = 24 * 3600 * 1000
+_SIZE_TTL_S = 6 * 3600
+# What the date backfill reads of a record: its id, the path it was stored under and the two dates.
+_DATE_FIELDS = [
+    "_key", "externalRecordId", "recordName", "webUrl", "isDeleted", "sourceCreatedAtTimestamp", "sourceLastModifiedTimestamp",
+]
+_SHA_40 = re.compile(r"[0-9a-f]{40}")
 
 
 class LinguistRead(NamedTuple):
@@ -150,6 +158,8 @@ class ReposSync:
     def __init__(self, connector: "GitLabConnector") -> None:
         self.c = connector
         self.logger = connector.logger
+        self._dates: GitLabDates | None = None
+        self._sizes: dict[int, tuple[float, int | None]] = {}
         # Per project, loaded at the start of each run.
         self._policy = _BUILT_IN_POLICY
         # False while a project's .gitattributes could not be read: its folders are then kept as stored.
@@ -2091,34 +2101,64 @@ class ReposSync:
         finally:
             c._code_file_timestamp_backfill_task = None
 
-    async def _run_code_file_timestamp_backfill(self, project_id: int) -> None:
-        """Backfill timestamps for code files with null created/updated timestamps.
+    @property
+    def dates(self) -> GitLabDates:
+        """The project file dates machinery (history walk, per-file fallback), built on first use."""
+        if self._dates is None:
+            self._dates = GitLabDates(self)
+        return self._dates
 
-        Never fabricates Record objects from raw graph nodes — that drops
-        type-document fields (file_path, extension, file_hash) and corrupts
-        the stored record on write-back. Instead, only record IDs and paths
-        are extracted from the node dicts, and timestamps are written via
-        ``batch_update_nodes`` (a partial merge that touches only the named
-        properties).
-        """
-        from app.utils.time_conversion import get_epoch_timestamp_in_ms
+    def raw_path_map(self, project_id: int) -> Callable[[bytes], str | None] | None:
+        """Git's raw path bytes -> the spelling a record was stored under, for names that are not valid UTF-8 (the listing's id
+        map). None: only valid UTF-8 names are matched."""
+        return None
+
+    async def _repository_size(self, project_id: int) -> int | None:
+        """``statistics.repository_size`` in bytes, one call per project per ``_SIZE_TTL_S`` (it only prices a history fetch); None
+        when GitLab does not give it."""
+        import time
 
         c = self.c
-        batch_size = 100
+        held = self._sizes.get(project_id)
+        if held is not None and time.monotonic() - held[0] < _SIZE_TTL_S:
+            return held[1]
+        try:
+            res = await c.runtime.ds_call(c.data_source.get_project_repository_size, project_id)
+        except Exception:
+            return None
+        data = getattr(res, "data", None)
+        size = data if getattr(res, "success", False) and isinstance(data, int) and not isinstance(data, bool) else None
+        if getattr(res, "success", False):
+            self._sizes[project_id] = (time.monotonic(), size)
+        return size
+
+    async def _run_code_file_timestamp_backfill(self, project_id: int) -> None:
+        """Write the source dates of a project's code files.
+
+        The project's own history gives them (one blobless fetch, one ``git log`` walk, no call per file) and rewrites every record
+        whose dates differ. Only when git cannot be used does the per-file API path date the files that have none, under a call
+        budget; what stays undated is retried with backoff. A head already walked is not read again: nothing is read from the graph.
+
+        Never fabricates Record objects from raw graph nodes: only record ids and paths are taken from the node dicts, and the dates
+        are written by ``batch_update_nodes`` (a partial merge that touches only the named properties).
+        """
+        c = self.c
         try:
             await c.runtime.refresh_token_if_needed()
+            git = await self._history_target(project_id)
+            if git is not None and self.dates.history._walked.get(self.dates.git.key_of(project_id)) == git[0]:
+                return  # this head's dates are written; what the walk could not date stays undated, with no call per file
             external_group_id = f"{project_id}-code-repository"
             async with c.data_store_provider.transaction() as tx_store:
                 nodes = await tx_store.get_nodes_by_filters(
                     collection=CollectionNames.RECORDS.value,
-                    filters={
-                        "connectorId": c.connector_id, "recordType": RecordType.CODE_FILE.value,
-                        "externalGroupId": external_group_id,
-                        "sourceCreatedAtTimestamp": None, "sourceLastModifiedTimestamp": None,
-                    },
+                    filters={"connectorId": c.connector_id, "recordType": RecordType.CODE_FILE.value, "externalGroupId": external_group_id},
+                    return_fields=_DATE_FIELDS,
                 )
 
             path_to_record_ids: dict[str, list[str]] = {}
+            stored: dict[str, tuple[int | None, int | None]] = {}  # record id -> its stored (created, updated)
+            pending: set[str] = set()
             for node in nodes:
                 if node.get("isDeleted"):
                     continue
@@ -2134,72 +2174,173 @@ class ReposSync:
                 if not file_path:
                     continue
                 path_to_record_ids.setdefault(file_path, []).append(record_id)
+                created, updated = node.get("sourceCreatedAtTimestamp"), node.get("sourceLastModifiedTimestamp")
+                stored[record_id] = (created, updated)
+                if created is None and updated is None:
+                    pending.add(file_path)
 
-            file_paths = list(path_to_record_ids.keys())
-            if file_paths:
-                self.logger.info(
-                    "Timestamp backfill for project %s: %s file(s) pending.",
-                    project_id, len(file_paths),
-                )
-            for offset in range(0, len(file_paths), batch_size):
-                await c.runtime.refresh_token_if_needed()
-                batch_paths = file_paths[offset:offset + batch_size]
-                try:
-                    timestamp_by_path = await self._fetch_code_file_timestamps_batch(project_id, batch_paths)
-                except Exception as e:
-                    self.logger.warning("Failed to fetch timestamps for project %s: %s", project_id, e)
-                    continue
-                patches: list[dict[str, Any]] = []
-                for file_path in batch_paths:
-                    created_ms, updated_ms = timestamp_by_path.get(file_path, (None, None))
-                    if created_ms is None and updated_ms is None:
-                        continue
-                    for record_id in path_to_record_ids[file_path]:
-                        patch: dict[str, Any] = {"id": record_id, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}
-                        if created_ms is not None:
-                            patch["sourceCreatedAtTimestamp"] = created_ms
-                        if updated_ms is not None:
-                            patch["sourceLastModifiedTimestamp"] = updated_ms
-                        patches.append(patch)
-                if patches:
-                    try:
-                        # Indexing writes these records right after the sync saved them;
-                        # execute_in_transaction runs the patch again on a write conflict.
-                        await c.data_store_provider.execute_in_transaction(
-                            lambda tx_store, patches: tx_store.batch_update_nodes(patches, CollectionNames.RECORDS.value),
-                            patches,
-                        )
-                    except Exception as e:
-                        self.logger.warning(
-                            "Failed to patch %s timestamp(s) for project %s: %s",
-                            len(patches), project_id, e,
-                        )
+            if not path_to_record_ids:
+                return
+            walked = await self._dates_from_history(project_id, git, path_to_record_ids, stored)
+            if walked is not None:
+                pending -= walked  # git ran: a file it did not date waits for the next run, no per-file call
+                if pending:
+                    self.logger.info("Project %s: %s code file(s) not dated by the history.", project_id, len(pending))
+                return
+            await self._backfill_by_api(project_id, sorted(pending), path_to_record_ids)
         except Exception as e:
             self.logger.error(
                 "Code file timestamp backfill failed for project %s: %s", project_id, e, exc_info=True,
             )
 
+    async def _history_target(self, project_id: int) -> tuple[str, str] | None:
+        """``(synced head, project path)`` when the project's history may date its files now, else None (no checkpoint, git off)."""
+        sha, project_path, _branch = await self._get_code_repo_checkpoint(project_id)
+        if not isinstance(sha, str) or not _SHA_40.fullmatch(sha) or not isinstance(project_path, str) or not project_path:
+            return None
+        if not await self.dates.git.enabled():
+            return None  # git is off: no size call, no history
+        return sha, project_path
+
+    async def _dates_from_history(
+        self, project_id: int, git: tuple[str, str] | None, path_to_record_ids: dict[str, list[str]],
+        stored: dict[str, tuple[int | None, int | None]],
+    ) -> set[str] | None:
+        """Dates from the project's history at the synced commit, written for every record whose dates differ. The paths dated,
+        or None when git cannot date them now and the per-file path may (a deferral dates nothing: the empty set)."""
+        if git is None:
+            return None
+        sha, project_path = git
+        dates = self.dates
+        size = await self._repository_size(project_id)
+        outcome = await dates.dates_for(
+            project_id, project_path, sha, list(path_to_record_ids), size_bytes=size, to_stored=self.raw_path_map(project_id),
+        )
+        if outcome.action == "defer":
+            self.logger.info("Project %s: file dates wait for the next run (%s).", project_id, outcome.reason)
+            return set()
+        if outcome.action == "api":
+            return None
+        if outcome.reason == "already_walked":
+            return set(path_to_record_ids)
+        patches = self._date_patches(outcome.dates, path_to_record_ids, stored)
+        if patches and not await self._write_date_patches(project_id, patches):
+            return set(outcome.dates)  # a failed write: the next run walks again
+        dates.mark_walked(project_id, project_path, sha)
+        return set(outcome.dates)
+
+    @staticmethod
+    def _date_patches(
+        walked: dict[str, tuple[int, int]], path_to_record_ids: dict[str, list[str]], stored: dict[str, tuple[int | None, int | None]],
+    ) -> list[dict[str, Any]]:
+        """One patch per record whose own stored dates differ from the walk's for its path: every record of a path is compared."""
+        from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+        patches: list[dict[str, Any]] = []
+        now = get_epoch_timestamp_in_ms()
+        for path, (created_ms, updated_ms) in walked.items():
+            patches.extend(
+                {"id": rid, "updatedAtTimestamp": now, "sourceCreatedAtTimestamp": created_ms, "sourceLastModifiedTimestamp": updated_ms}
+                for rid in path_to_record_ids.get(path, ())
+                if stored.get(rid) != (created_ms, updated_ms)
+            )
+        return patches
+
+    async def _write_date_patches(self, project_id: int, patches: list[dict[str, Any]], batch_size: int = 500) -> bool:
+        c = self.c
+        ok = True
+        for offset in range(0, len(patches), batch_size):
+            chunk = patches[offset:offset + batch_size]
+            try:
+                # Indexing writes these records right after the sync saved them; execute_in_transaction runs the patch again on a conflict.
+                await c.data_store_provider.execute_in_transaction(
+                    lambda tx_store, chunk: tx_store.batch_update_nodes(chunk, CollectionNames.RECORDS.value), chunk,
+                )
+            except Exception as e:
+                ok = False
+                self.logger.warning("Failed to patch %s timestamp(s) for project %s: %s", len(chunk), project_id, e)
+        return ok
+
+    async def _backfill_by_api(self, project_id: int, file_paths: list[str], path_to_record_ids: dict[str, list[str]]) -> None:
+        """The per-file path (git cannot be used): files with no dates, one path at a time under the call budget; those it does not
+        reach or that are past the page cap stay undated and are tried again after a growing number of runs."""
+        from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+        c = self.c
+        batch_size = 100
+        if not file_paths or not self.dates.backoff.due(project_id):
+            return
+        self.logger.info("Timestamp backfill for project %s: %s file(s) pending.", project_id, len(file_paths))
+        self.dates.budget.new_run()
+        left = 0
+        for offset in range(0, len(file_paths), batch_size):
+            await c.runtime.refresh_token_if_needed()
+            batch_paths = file_paths[offset:offset + batch_size]
+            try:
+                timestamp_by_path = await self._fetch_code_file_timestamps_batch(project_id, batch_paths)
+            except Exception as e:
+                self.logger.warning("Failed to fetch timestamps for project %s: %s", project_id, e)
+                left += len(batch_paths)
+                continue
+            patches: list[dict[str, Any]] = []
+            for file_path in batch_paths:
+                created_ms, updated_ms = timestamp_by_path.get(file_path, (None, None))
+                if created_ms is None and updated_ms is None:
+                    left += 1
+                    continue
+                for record_id in path_to_record_ids[file_path]:
+                    patch: dict[str, Any] = {"id": record_id, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}
+                    if created_ms is not None:
+                        patch["sourceCreatedAtTimestamp"] = created_ms
+                    if updated_ms is not None:
+                        patch["sourceLastModifiedTimestamp"] = updated_ms
+                    patches.append(patch)
+            if patches:
+                await self._write_date_patches(project_id, patches)
+        self.dates.backoff.record(project_id, left)
+
     async def _code_file_source_timestamps(self, project_id: int, file_path: str, ref: str = "HEAD") -> tuple[int | None, int | None]:
-        """Fetch created/updated timestamps from GitLab commit history for one path."""
+        """Created/updated dates of one path from GitLab's commit list, at most ``FALLBACK_PAGE_CAP`` pages of it. A path whose
+        list is longer has no known oldest commit and stays undated."""
         c = self.c
         if not file_path:
             return (None, None)
-        res = await c.runtime.ds_call(c.data_source.list_commits_for_path, project_id=project_id, path=file_path, ref_name=ref)
+        res = await c.runtime.ds_call(
+            c.data_source.commit_dates_for_path, project_id=project_id, path=file_path, ref_name=ref, max_pages=FALLBACK_PAGE_CAP,
+        )
         if not res.success or not res.data:
             return (None, None)
         data = res.data
-        created_ms = _gitlab_timestamp_to_ms(data.get("oldest_committed_date"))
-        updated_ms = _gitlab_timestamp_to_ms(data.get("newest_committed_date"))
-        return (created_ms, updated_ms)
+        extra = data.get("calls")
+        if isinstance(extra, int) and extra > 1:
+            self.dates.budget.spend(extra - 1)
+        if data.get("capped"):
+            self.logger.info("gitlab.file_dates.page_cap project=%s cap=%s", project_id, FALLBACK_PAGE_CAP)
+            return (None, None)
+        return (_gitlab_timestamp_to_ms(data.get("oldest_committed_date")), _gitlab_timestamp_to_ms(data.get("newest_committed_date")))
 
     async def _fetch_code_file_timestamps_batch(self, project_id: int, paths: list[str]) -> dict[str, tuple[int | None, int | None]]:
-        """Fetch commit-history timestamps for many paths (bounded concurrency)."""
+        """Fetch commit-history timestamps for many paths (bounded concurrency, under the per-file call budget)."""
         semaphore = asyncio.Semaphore(_GITLAB_BACKFILL_CONCURRENCY)
         results: dict[str, tuple[int | None, int | None]] = {}
         ref = self._link_ref()
+        budget = self.dates.budget
+        spent = asyncio.Event()
 
         async def fetch_one(path: str) -> None:
             async with semaphore:
+                if spent.is_set():
+                    results[path] = (None, None)
+                    return
+                paused = getattr(self.c.runtime, "paused_for", None)
+                if callable(paused) and isinstance(p := paused(), (int, float)) and not isinstance(p, bool) and p > 0:
+                    spent.set()  # the account's quota is spent: nothing more this run
+                    results[path] = (None, None)
+                    return
+                if not await budget.take(1):
+                    spent.set()  # the budget is gone for this run: the rest stays undated
+                    results[path] = (None, None)
+                    return
                 try:
                     results[path] = await self._code_file_source_timestamps(project_id, path, ref)
                 except Exception as e:

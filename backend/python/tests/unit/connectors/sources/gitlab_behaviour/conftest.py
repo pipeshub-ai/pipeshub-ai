@@ -155,6 +155,12 @@ def fake_network(monkeypatch: pytest.MonkeyPatch, gitlab: FakeGitLab) -> None:
 
 
 @pytest.fixture(autouse=True)
+def git_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake GitLab serves REST and GraphQL only: file dates take the per-file path (git off), as these behaviours describe."""
+    monkeypatch.setenv("GITLAB_GIT_MODE", "api")
+
+
+@pytest.fixture(autouse=True)
 def sdk_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """python-gitlab's rate-limit and retry waits, recorded instead of slept."""
     import gitlab.utils as gitlab_utils

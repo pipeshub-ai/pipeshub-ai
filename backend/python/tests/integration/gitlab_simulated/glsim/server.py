@@ -290,7 +290,7 @@ class Api:
         add("GET", r"/api/v4/projects", self.projects,
             {"membership", "min_access_level", "owned", "simple", "search", "search_namespaces", "order_by", "sort",
              "pagination", "id_after", "page", "per_page"})
-        add("GET", rf"/api/v4/projects/{P}", self.project, set())
+        add("GET", rf"/api/v4/projects/{P}", self.project, {"statistics"})
         add("GET", rf"/api/v4/projects/{P}/members/all", self.project_members_all, {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/issues", self.issues,
             {"updated_after", "updated_before", "created_after", "created_before", "order_by", "sort", "state",
@@ -434,7 +434,13 @@ class Api:
         raise Reply(200, [render(p) for p in chunk], h)
 
     def project(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
-        return self.r.project(self.readable_project(me, id))
+        p = self.readable_project(me, id)
+        body = self.r.project(p)
+        if q.get("statistics") == "true" and self.gl.can_read_code(me, p):
+            # the bytes of the head's files, as ``statistics.repository_size`` counts the repository's (the field the history fetch is priced by)
+            head = p.head()
+            body["statistics"] = {"repository_size": sum(len(b) for b in head.tree.values()) if head else 0}
+        return body
 
     def project_members_all(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
         p = self.readable_project(me, id)
