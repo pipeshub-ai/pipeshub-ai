@@ -145,6 +145,9 @@ class StageJob(BaseModel):
     not_before_ms: int = Field(default=0, ge=0)
     # Run even when the stored fingerprint matches.
     force: bool = False
+    # The indexing request that led to this job asked that its outcome be reported (``recordEvents``). Not kept in the
+    # stage state, so a job the sweep publishes again does not carry it.
+    record_events: bool = False
     # Content facts of the revision, so successors' ``applies`` needs no content read.
     mime_type: str | None = None
     text_digest: str
@@ -211,6 +214,7 @@ class StageJob(BaseModel):
         priority: Priority,
         trigger: str,
         force: bool = False,
+        record_events: bool = False,
     ) -> "StageJob":
         return cls(
             stage=stage,
@@ -224,6 +228,7 @@ class StageJob(BaseModel):
             priority=priority,
             trigger=trigger,
             force=force,
+            record_events=record_events,
             mime_type=view.mime_type,
             text_digest=view.text_digest,
             blocks_digest=view.blocks_digest,

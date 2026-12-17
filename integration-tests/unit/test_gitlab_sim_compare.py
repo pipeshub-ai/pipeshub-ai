@@ -88,7 +88,7 @@ def test_what_the_sync_wants_leaves_out_the_dotfile_the_internal_upload_and_the_
 
 
 def test_an_upload_is_known_by_its_path_whatever_host_is_in_front() -> None:
-    assert norm("http://gitlab-sim/api/v4/projects/10/uploads/abc/shot.png") == "/api/v4/projects/10/uploads/abc/shot.png"
+    assert norm("https://gitlab-sim.internal/api/v4/projects/10/uploads/abc/shot.png") == "/api/v4/projects/10/uploads/abc/shot.png"
 
 
 def test_planted_over_share_is_caught() -> None:

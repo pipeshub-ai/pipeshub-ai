@@ -55,9 +55,14 @@ def rfc3339(epoch_ms: object) -> str | None:
     return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def read_time() -> str:
+    """Now, as the contract writes a time: when a record read for an answer was read."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def mark_fetched(record: dict[str, Any]) -> dict[str, Any]:
     """Stamps on a record just read the time it was read, which its citations carry as `fetchedAt`."""
-    record["fetched_at"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    record["fetched_at"] = read_time()
     return record
 
 
@@ -178,5 +183,6 @@ __all__ = [
     "is_chat_record",
     "mark_fetched",
     "quote_hash",
+    "read_time",
     "rfc3339",
 ]
