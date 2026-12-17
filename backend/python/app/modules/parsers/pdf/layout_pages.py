@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import logging
 import os
 import re
 import tempfile
@@ -88,34 +89,63 @@ def _drop_unmapped_glyphs(regions: list[LayoutRegion]) -> list[LayoutRegion]:
     return kept
 
 
-def _layout_of(pdf_path: str) -> list[ParsedPageData]:
-    pages: list[ParsedPageData] = []
-    with pdfplumber.open(pdf_path) as pdf:
-        raster_cache = DocumentRasterCache(pdf_path, num_pages=len(pdf.pages))
-        model_rasters = DocumentRasterCache(
-            pdf_path, dpi=MODEL_DPI, num_pages=len(pdf.pages), window=MODEL_RASTER_WINDOW_PAGES
+def _table_collector(spool_dir: str | None, pdf_path: str):  # noqa: ANN202
+    """The job collector of the structure-model shadow run, or ``None``. Failing to make one is not a parse failure."""
+    if not spool_dir:
+        return None
+    try:
+        from app.modules.parsers.pdf.table_hybrid_flow import (
+            TableJobCollector,
+            shadow_active,
         )
-        for page_index, page in enumerate(pdf.pages):
-            regions = _drop_unmapped_glyphs(
-                extract_layout_regions(
-                    page, pdf_path=pdf_path, raster_cache=raster_cache, model_raster_cache=model_rasters
-                )
-            )
-            # pdf.pages keeps every Page, and each caches its parsed chars and
-            # layout: ~5 MB a page until the PDF is closed.
-            page.close()
-            pages.append(
-                ParsedPageData(
-                    page_number=page_index + 1,
-                    width=float(page.width),
-                    height=float(page.height),
-                    regions=regions,
-                )
-            )
-    return pages
+
+        return TableJobCollector(spool_dir, pdf_path) if shadow_active() else None
+    except Exception as e:
+        from app.utils.error_class import log_failure
+
+        # an error opening the spool can name the document's path
+        log_failure(logging.getLogger(__name__), "table_hybrid.no_collector", e, level=logging.WARNING, include_error_text=False)
+        return None
 
 
-def parse_pdf_layout(pdf_bytes: bytes) -> list[ParsedPageData]:
+def _layout_of(pdf_path: str, spool_dir: str | None = None) -> list[ParsedPageData]:
+    pages: list[ParsedPageData] = []
+    collector = None
+    try:
+        collector = _table_collector(spool_dir, pdf_path)
+        with pdfplumber.open(pdf_path) as pdf:
+            raster_cache = DocumentRasterCache(pdf_path, num_pages=len(pdf.pages))
+            model_rasters = DocumentRasterCache(
+                pdf_path, dpi=MODEL_DPI, num_pages=len(pdf.pages), window=MODEL_RASTER_WINDOW_PAGES
+            )
+            for page_index, page in enumerate(pdf.pages):
+                regions = _drop_unmapped_glyphs(
+                    extract_layout_regions(
+                        page, pdf_path=pdf_path, raster_cache=raster_cache, model_raster_cache=model_rasters,
+                        **({"table_collector": collector, "page_index": page_index} if collector is not None else {}),
+                    )
+                )
+                # pdf.pages keeps every Page, and each caches its parsed chars and
+                # layout: ~5 MB a page until the PDF is closed.
+                page.close()
+                pages.append(
+                    ParsedPageData(
+                        page_number=page_index + 1,
+                        width=float(page.width),
+                        height=float(page.height),
+                        regions=regions,
+                    )
+                )
+        return pages
+    finally:
+        # The collector holds the rendered document open: close it on a failed parse too (the worker outlives it).
+        if collector is not None:
+            collector.close()
+
+
+def parse_pdf_layout(pdf_bytes: bytes, spool_dir: str | None = None) -> list[ParsedPageData]:
+    """The pages' layout regions. With *spool_dir*, also spool the table jobs of the structure-model shadow run there;
+    that never changes the result and never raises."""
     _cap_cv2_threads()
     # The rasteriser reads the file by path.
     tmp_path: str | None = None
@@ -124,7 +154,7 @@ def parse_pdf_layout(pdf_bytes: bytes) -> list[ParsedPageData]:
             tmp_path = tmp.name
             tmp.write(pdf_bytes)
             tmp.flush()
-        return _layout_of(tmp_path)
+        return _layout_of(tmp_path, spool_dir)
     finally:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
@@ -133,11 +163,11 @@ def parse_pdf_layout(pdf_bytes: bytes) -> list[ParsedPageData]:
         _release_freed_memory()
 
 
-def parse_pdf_layout_file(pdf_path: str) -> list[ParsedPageData]:
+def parse_pdf_layout_file(pdf_path: str, spool_dir: str | None = None) -> list[ParsedPageData]:
     """``parse_pdf_layout`` of a file that is already on disk (a record's spool file): the job carries the path, the
     worker opens the file read-only and never writes or removes it."""
     _cap_cv2_threads()
     try:
-        return _layout_of(pdf_path)
+        return _layout_of(pdf_path, spool_dir)
     finally:
         _release_freed_memory()

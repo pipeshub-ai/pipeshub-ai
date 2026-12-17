@@ -169,6 +169,19 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'too few valid words'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "f'raster failed: {e!r}'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', 'hard_reject_reason'): 1,
+    # the table-structure shadow's job records and measurement lines (a table's route), never a record's field
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', "'none'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', "failure or 'none'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', 'reason'): 2,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'keyword', "'collect_error'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'keyword', 'why'): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'budget'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'cap_hit'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'malformed'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'page_too_large'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'spool_full'"): 2,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', 'plan.reason'): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', 'reason'): 1,
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'ai_mode'"): 1,  # a log field: page OCR skipped for the AI mode
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'model_returned_no_text'"): 1,  # a log line's field, never a record's
     ('modules/parsers/pptx/chat_presentation.py', 'attribute', 'reason'): 1,
@@ -205,6 +218,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/artifact_registry/versioning.py', 'dict', 'None'): 1,
     ('services/artifact_registry/versioning.py', 'dict', 'PENDING_RECONCILE_REASON'): 1,
     ('services/docling/client.py', 'attribute', 'reason'): 1,
+    ('services/docling/table_structure.py', 'attribute', 'reason'): 1,  # why the structure model's child could not start
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Agent not found or no permission'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Cannot reindex deleted record'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Folder not found'"): 1,
