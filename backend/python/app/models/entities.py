@@ -556,7 +556,8 @@ class Record(StampedOnce):
                 lines.append(f"Web URL: {weburl}")
 
         if self.edition_fields:
-            from app.connectors.core.base.source_metadata import source_metadata  # imported here: that module imports this one
+            # Imported here: that module imports this one.
+            from app.connectors.core.base.source_metadata import source_metadata
 
             lines.extend(source_metadata().context_lines(self.edition_fields))
 
