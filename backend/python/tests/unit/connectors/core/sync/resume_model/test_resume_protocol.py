@@ -296,13 +296,14 @@ def test_the_pending_gauge_and_the_override_gauge_are_published() -> None:
     rc.STATUS.reset()
     rc.STATUS.active, rc.STATUS.remaining, rc.STATUS.unclaimed = True, 4, True
     rc.STATUS.store_shut_since = 1.0
-    with patch.dict(rc._METRICS, {"m": (G("pending"), G("oldest"), G("unclaimed"), G("taken"))}, clear=True):
+    with patch.dict(rc._METRICS, {"m": (G("pending"), G("oldest"), G("unclaimed"), G("taken")), "skew": (G("skew"), G("skewed"))}, clear=True):
         async def go():
             rc.publish_status_metrics()
 
         run_virtual(go)
     assert gauges["pending"][("waiting_for_store",)] == 4.0 and gauges["pending"][("resuming",)] == 0.0
     assert gauges["unclaimed"][()] == 1.0
+    assert gauges["skew"][()] == 0.0 and gauges["skewed"][()] == 0.0
     rc.STATUS.reset()
 
 

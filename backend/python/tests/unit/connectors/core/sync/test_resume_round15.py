@@ -4,7 +4,7 @@ exactly the runs that are alive in this process.
 QA-79: a row left ``syncStartClock=pod`` (the correction missed) covered its connector on every later boot, for good.
 QA-80: the sweep's "started here" skip was a loose mark: a user-link pass set it, a licensed start did not.
 QA-81: an older pod's run start left the previous run's corrected store time on the row, and readers took it for the new run's."""
-# ruff: noqa: ANN202, ANN001
+# ruff: noqa: ANN202
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +16,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.connectors.core.sync import resume_claim as rc
-from app.connectors.core.sync.resume_claim import OWED_ALWAYS, PgResumeClaimStore, ResumeClaim, ResumeJob, StartOutcome
+from app.connectors.core.sync.resume_claim import (
+    OWED_ALWAYS,
+    PgResumeClaimStore,
+    ResumeClaim,
+    ResumeJob,
+    StartOutcome,
+)
 from app.connectors.core.sync.sync_coordinator import Admission, LocalSyncCoordinator
 from tests.support.resume_fake_pg import FakePg
 from tests.support.resume_world import run_virtual
@@ -154,7 +160,11 @@ async def _stamp_before_the_store():
 
 
 async def test_a_correction_whose_start_write_has_not_landed_is_retried_until_it_lands_and_is_then_written() -> None:
-    from app.connectors_main import _Built, _correct_pod_clock_starts, _retry_pod_clock_corrections
+    from app.connectors_main import (
+        _Built,
+        _correct_pod_clock_starts,
+        _retry_pod_clock_corrections,
+    )
 
     stamp, store = await _stamp_before_the_store()
     rows = _Rows({}, lands_after=3)
@@ -170,7 +180,11 @@ async def test_a_correction_whose_start_write_has_not_landed_is_retried_until_it
 
 
 async def test_a_correction_that_failed_is_retried() -> None:
-    from app.connectors_main import _Built, _correct_pod_clock_starts, _retry_pod_clock_corrections
+    from app.connectors_main import (
+        _Built,
+        _correct_pod_clock_starts,
+        _retry_pod_clock_corrections,
+    )
 
     stamp, store = await _stamp_before_the_store()
     rows = _Rows({"lastSyncStartedAtTimestamp": stamp, "syncStartClock": "pod"}, fail_first=2)
@@ -336,7 +350,7 @@ async def test_a_licensed_start_redeemed_when_the_store_opens_is_not_reset_by_th
         graph.rows["licensed"] = {"orgId": "o1", "status": "IDLE", "isLocked": False, rc.BOOT_RESUME_TOKEN: None}
 
         async def consumer():
-            while rc.active_store() is None:
+            while rc.active_store() is None:  # noqa: ASYNC110 - the store opens on its own task: polled like the consumer's redelivery
                 await asyncio.sleep(0.005)
             adm, _ = await coordinator.begin("licensed")
             assert adm is Admission.GRANTED
@@ -354,7 +368,10 @@ async def test_a_licensed_start_redeemed_when_the_store_opens_is_not_reset_by_th
 async def test_a_user_link_pass_on_a_crash_left_row_does_not_stop_the_sweep_from_resetting_it() -> None:
     """A user-link pass is not a sync and holds no lease: it must not make the sweep leave a dead SYNCING row (single replica: nothing
     else frees it before the next boot)."""
-    from tests.unit.services.messaging.test_entity_handler import _connector, _link_service
+    from tests.unit.services.messaging.test_entity_handler import (
+        _connector,
+        _link_service,
+    )
 
     async def link_pass(graph, coordinator):
         now = int(_time.time() * 1000)
@@ -403,7 +420,10 @@ def test_the_sweeps_check_of_a_coordinator_that_cannot_answer_is_that_the_run_is
 
 # --- the writers of the clock fields, and the decision's use of an unknown start (each is a rule a later reader depends on) --------------
 async def test_the_user_link_pass_marks_a_start_taken_before_the_store_clock_was_known() -> None:
-    from tests.unit.services.messaging.test_entity_handler import _connector, _link_service
+    from tests.unit.services.messaging.test_entity_handler import (
+        _connector,
+        _link_service,
+    )
 
     rows = _Graph({"c1": {"orgId": "o1", "status": "IDLE", "isActive": True}})
     svc = _link_service({"c1": _connector()})
@@ -413,14 +433,14 @@ async def test_the_user_link_pass_marks_a_start_taken_before_the_store_clock_was
     with patch("app.services.messaging.kafka.handlers.entity._LINK_DEBOUNCE_SEC", 0), \
             patch("app.services.messaging.kafka.handlers.entity.get_coordinator", return_value=None):
         assert await svc._link_connector("c1") is True
-    start = [p for p in rows.written if "lastSyncStartedAtTimestamp" in p][0]
+    start = next(p for p in rows.written if "lastSyncStartedAtTimestamp" in p)
     assert start["syncStartClock"] == "pod" and start["syncStartedAtStore"] is None and start["syncStartedAtStoreFor"] is None
     rc.store_decided()
     rows.written.clear()
     with patch("app.services.messaging.kafka.handlers.entity._LINK_DEBOUNCE_SEC", 0), \
             patch("app.services.messaging.kafka.handlers.entity.get_coordinator", return_value=None):
         assert await svc._link_connector("c1") is True
-    assert [p for p in rows.written if "lastSyncStartedAtTimestamp" in p][0]["syncStartClock"] == "store"
+    assert next(p for p in rows.written if "lastSyncStartedAtTimestamp" in p)["syncStartClock"] == "store"
 
 
 async def test_a_run_start_written_by_the_products_writer_is_marked_with_the_clock_it_is_on() -> None:
@@ -560,3 +580,11 @@ async def test_the_skew_alarm_threshold_is_below_every_skew_at_which_the_residua
     plain_threshold = store.window_seconds - rc.UNKNOWN_START_SKEW_SECONDS
     assert rc.UNKNOWN_START_SKEW_SECONDS <= always_owed_threshold
     assert rc.UNKNOWN_START_SKEW_SECONDS <= plain_threshold, "the alarm must fire before a plain connector can be run again"
+
+
+@pytest.mark.parametrize(("offset_s", "rel", "visible"), [(400, -900, True), (0, -900, False), (-400, -300, False), (-400, 0, True)])
+def test_a_pod_clock_start_is_read_on_this_pods_own_view_of_the_stores_clock(offset_s, rel, visible) -> None:
+    """The reader moves the writer's pod-clock time by its own measured offset (store minus this pod) before it allows the skew."""
+    claim = _claim_at()
+    claim.store.clock_offset_ms = offset_s * 1000
+    assert claim._start_visible(OWED_ALWAYS, 0, _view(rel)) is visible

@@ -4,7 +4,7 @@ and the coordinator are the model's).
 A start written before a pod knew the store's clock carries ``syncStartClock: pod``. The mark means "do not order by this timestamp"; it
 covers a connector for the skew the contract allows and no longer, and the writer's correction is retried (QA-79). The sweep is the
 product's, over the World's rows (QA-67, QA-80)."""
-# ruff: noqa: ANN202, ANN001
+# ruff: noqa: ANN202
 from __future__ import annotations
 
 import asyncio
