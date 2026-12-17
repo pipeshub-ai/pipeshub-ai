@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
- "claimedTestFiles": 4610,
- "claimedTests": 50562,
+ "claimedTestFiles": 4615,
+ "claimedTests": 50633,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3830
+  "unit": 3835
  },
  "components": [
   {
@@ -24665,15 +24665,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 694,
-   "tests": 6759,
+   "files": 699,
+   "tests": 6830,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 613
+    "unit": 618
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6404
+    "unit": 6475
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24791,7 +24791,7 @@
      "path": "frontend/app/(main)/chat/__tests__/chat-page.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 99
+     "tests": 101
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/chat-share-adapter.test.ts",
@@ -25176,6 +25176,12 @@
      "level": "unit",
      "markers": [],
      "tests": 2
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/record-preview-range.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 21
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/recs2-engine-sandbox-missing.test.ts",
@@ -28067,13 +28073,13 @@
      "path": "frontend/lib/record-content/__tests__/fetch-progress-xhr.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 8
     },
     {
      "path": "frontend/lib/record-content/__tests__/fetch.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 7
     },
     {
      "path": "frontend/lib/record-content/__tests__/grant-source.test.ts",
@@ -28094,10 +28100,22 @@
      "tests": 12
     },
     {
+     "path": "frontend/lib/record-content/__tests__/pdf-range-transport.handover.real-pdfjs.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
+    },
+    {
      "path": "frontend/lib/record-content/__tests__/pdf-range-transport.lifecycle.test.ts",
      "level": "unit",
      "markers": [],
      "tests": 4
+    },
+    {
+     "path": "frontend/lib/record-content/__tests__/pdf-range-transport.page-tree.real-pdfjs.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
     },
     {
      "path": "frontend/lib/record-content/__tests__/pdf-range-transport.real-pdfjs.test.ts",
@@ -28109,13 +28127,25 @@
      "path": "frontend/lib/record-content/__tests__/pdf-range-transport.span-remount-destroy.real-pdfjs.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 7
     },
     {
      "path": "frontend/lib/record-content/__tests__/pdf-range-transport.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 36
+    },
+    {
+     "path": "frontend/lib/record-content/__tests__/warm-pages.real-pdfjs.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 12
+    },
+    {
+     "path": "frontend/lib/record-content/__tests__/warm-pages.when-idle.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "frontend/lib/socket/__tests__/notification-socket.session-check.test.ts",

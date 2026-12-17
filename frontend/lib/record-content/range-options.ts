@@ -7,6 +7,8 @@ export const RECORD_RANGE_THRESHOLD_BYTES = 32 * MIB;
 export const RECORD_RANGE_CHUNK_BYTES = 1 * MIB;
 /** The server answers at most this span as a partial response, so a larger pdf.js request is split. */
 export const RECORD_RANGE_MAX_SPAN_BYTES = 8 * MIB;
+/** A viewer that waits on more than this at once before its opened page is drawn is reading most of the file: it is opened whole instead. */
+export const RECORD_RANGE_MAX_OUTSTANDING_BYTES = 64 * MIB;
 
 /** The options the PDF loader forwards to pdf.js's `getDocument`: no background fetch, no streaming, 1 MiB chunks. */
 export const RECORD_RANGE_LOADER_OPTIONS = {

@@ -122,8 +122,8 @@ vi.mock('@/chat/utils/fetch-models-for-context', () => ({
 }));
 
 vi.mock('@/app/components/file-preview', () => ({
-  FilePreviewInlinePanel: ({ file, onClose }: { file: { name: string }; onClose: () => void }) => (
-    <aside aria-label="Preview panel">
+  FilePreviewInlinePanel: ({ file, onClose }: { file: { name: string; rangeSource?: unknown }; onClose: () => void }) => (
+    <aside aria-label="Preview panel" data-range-read={file.rangeSource ? 'yes' : 'no'}>
       {file.name}
       <button type="button" onClick={onClose}>Close preview</button>
     </aside>
@@ -1836,7 +1836,44 @@ describe('Chat page — projects and previews', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
     // It slides out before it goes.
+    expect(screen.getByRole('complementary', { name: 'Preview panel' }).textContent).toContain('handbook.pdf');
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull());
+  });
+
+  it('a Close in fullscreen right after leaving the docked pane does not mount the docked viewer again', () => {
+    renderPage();
+    const rangeSource = { length: 1, destroy: vi.fn() };
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'big.pdf', url: '', type: 'application/pdf', size: 1, rangeSource },
+        previewMode: 'sidebar',
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    act(() => useChatStore.getState().setPreviewMode('fullscreen'));
+
+    // Inside the docked pane's slide-out: the Close has destroyed the range source the docked viewer would read.
+    act(() => useChatStore.getState().clearPreview());
+
+    expect(screen.queryByLabelText('Fullscreen preview')).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull();
+  });
+
+  it('moving a range-read file to fullscreen leaves one viewer: the docked panel goes in the same render', () => {
+    renderPage();
+    const rangeSource = { length: 1, destroy: vi.fn() };
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'big.pdf', url: '', type: 'application/pdf', size: 1, rangeSource },
+        previewMode: 'sidebar',
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    expect(screen.getByRole('complementary', { name: 'Preview panel' }).getAttribute('data-range-read')).toBe('yes');
+
+    act(() => useChatStore.getState().setPreviewMode('fullscreen'));
+
+    // No waiting for the slide-out: two viewers would share the file's one byte-range connection.
+    expect(screen.getByLabelText('Fullscreen preview').textContent).toBe('big.pdf');
+    expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull();
   });
 
   it('shows the fullscreen preview when asked for it', () => {
