@@ -71,6 +71,19 @@ describe('SetupRequiredCard', () => {
     expect(screen.queryByRole('button', { name: 'Review embeddings' })).toBeNull();
   });
 
+  it('keeps a held question off a new chat, which has no slot yet', () => {
+    useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'hi' });
+    card({ onAskAgain: () => true, shownSlotId: null });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('still says who can, beside a held question', () => {
+    useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'hi' });
+    useSetupRequiredStore.getState().show(['embedding'], undefined, ['embedding']);
+    card();
+    expect(screen.getByText(/Your question is saved: “hi” It is set once for the whole installation\. Ask the installation's administrator/)).toBeTruthy();
+  });
+
   it('SC-04 asks a held question again, once, and clears the card', () => {
     const askAgain = vi.fn(() => true);
     useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'What is our leave policy?' });

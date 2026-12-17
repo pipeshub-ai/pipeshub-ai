@@ -12150,7 +12150,8 @@
       },
       "embeddings": {
         "ask": "Después, el modelo de embeddings. Me permite buscar en tus documentos por significado, no solo por palabras que coinciden. El que proporciona el sistema se ejecuta en este servidor y no necesita clave.",
-        "done": "Hecho. La búsqueda está configurada."
+        "done": "Hecho. La búsqueda está configurada.",
+        "skip": "De acuerdo. Seguirá en la lista hasta que se añada un modelo de embeddings."
       },
       "storage": {
         "ask": "Luego el almacenamiento: dónde se guardan los archivos que indexo. El disco de este servidor funciona sin más, o indícame tu bucket de S3.",

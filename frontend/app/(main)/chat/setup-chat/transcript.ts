@@ -9,7 +9,7 @@ export interface SetupLine {
   key: string;
 }
 
-/** Steps the workspace works without, so they can be put off. A model, embeddings and storage cannot. */
+/** Steps the workspace works without, so they can be put off. A model, storage and an embedding model this admin can set cannot. */
 export const SKIPPABLE_STEPS: readonly SetupStepId[] = ['app', 'mail', 'invite'];
 
 /** The first step neither done nor put off, or null when the setup chat has nothing left to ask. */

@@ -11940,7 +11940,8 @@
       },
       "embeddings": {
         "ask": "Als Nächstes das Embedding-Modell. Damit kann ich Ihre Dokumente nach Bedeutung durchsuchen, nicht nur nach passenden Wörtern. Das vom System bereitgestellte läuft auf diesem Server und braucht keinen Schlüssel.",
-        "done": "Erledigt. Die Suche ist eingerichtet."
+        "done": "Erledigt. Die Suche ist eingerichtet.",
+        "skip": "Gut. Der Schritt bleibt auf der Liste, bis ein Embedding-Modell hinzugefügt wird."
       },
       "storage": {
         "ask": "Dann der Speicher: wo die Dateien liegen, die ich indexiere. Die Festplatte dieses Servers funktioniert sofort, oder Sie verweisen mich auf Ihren S3-Bucket.",

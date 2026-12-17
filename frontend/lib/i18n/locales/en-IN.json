@@ -11940,7 +11940,8 @@
       },
       "embeddings": {
         "ask": "Next, the embedding model. It lets me search your documents by meaning, not just by matching words. The system-provided one runs on this server and needs no key.",
-        "done": "Done. Search is set up."
+        "done": "Done. Search is set up.",
+        "skip": "Fine. It stays on the list until an embedding model is added."
       },
       "storage": {
         "ask": "Then storage: where the files I index are kept. This server's own disk works out of the box, or point me at your S3 bucket.",
