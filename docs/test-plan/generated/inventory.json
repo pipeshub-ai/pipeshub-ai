@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2153,
  "claimedTestFiles": 4584,
- "claimedTests": 50175,
+ "claimedTests": 50177,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -13820,7 +13820,7 @@
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
    "files": 363,
-   "tests": 2596,
+   "tests": 2597,
    "filesByLevel": {
     "component": 2,
     "contract": 6,
@@ -13837,7 +13837,7 @@
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2273
+    "unit": 2274
    },
    "markers": {
     "docker": 63,
@@ -14091,7 +14091,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_answer.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 12
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_binary_cache_docker.py",
@@ -18035,7 +18035,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 971,
-   "tests": 20805,
+   "tests": 20806,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18050,7 +18050,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20624
+    "unit": 20625
    },
    "markers": {
     "ai_agents": 6,
@@ -21935,7 +21935,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_evidence.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 17
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_evidence_trim.py",

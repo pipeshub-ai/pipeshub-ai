@@ -217,6 +217,8 @@ _LINK_RE: Final = re.compile(
 )
 _BRACKET_REF_RE: Final = re.compile(r"\[\s*(ref\d+)\s*\]")
 _BARE_REF_RE: Final = re.compile(r"(?<![\w/.=(\[-])(ref\d+)(?![\w/-])")
+# A citation id as a link or bare URL names it: ``ref8`` or the ``https://ref8.xyz`` the model is shown.
+_REF_TARGET_RE: Final = re.compile(r"ref\d+|https?://ref\d+\.xyz/?")
 # Anything a markdown renderer (GFM autolinks included) could turn into a link: any scheme, `www.` and `mailto:`,
 # in any case, with the parentheses or angle brackets around it.
 _BARE_URL_RE: Final = re.compile(
@@ -232,53 +234,64 @@ _SLOT: Final = "\x00"
 def accept_turn_citations(
     text: str, mapper: CitationRefMapper, passages: Iterable[ShownPassage] = (),
 ) -> tuple[str, int, int]:
+    """`accepted_turn_citations` without the count of citation ids removed."""
+    return accepted_turn_citations(text, mapper, passages)[:3]
+
+
+def accepted_turn_citations(
+    text: str, mapper: CitationRefMapper, passages: Iterable[ShownPassage] = (),
+) -> tuple[str, int, int, int]:
     """``text`` with only citations of this turn's evidence: a link whose target is one of the turn's ids, or one of
     its block links, stays; any other link keeps its words and loses its target (words that are only a label or a
     number go too); a bracketed or bare id outside the set and a bare URL outside it are removed. A kept link to one
-    of ``passages`` that holds several blocks then points at the block its claim came from. Returns the text and the
-    counts kept and removed."""
+    of ``passages`` that holds several blocks then points at the block its claim came from. Returns the text, the
+    counts kept and removed, and how many of those removed named a citation id (``refN``, ``https://refN.xyz``)."""
     ref_to_url = mapper.ref_to_url
     passages = list(passages)
     # The blocks a passage of several blocks shows are cited by their own links too, as the passage's ref is.
     urls = set(ref_to_url.values()) | {url for passage in passages for url, _ in passage.blocks}
     kept_links: list[str] = []
-    kept = removed = 0
+    kept = removed = removed_refs = 0
 
     def keep(link_text: str) -> str:
         kept_links.append(link_text)
         return f"{_SLOT}{len(kept_links) - 1}{_SLOT}"
 
     def link(match: re.Match[str]) -> str:
-        nonlocal kept, removed
+        nonlocal kept, removed, removed_refs
         space, bang, words, target = match.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
         if target in ref_to_url or target in urls:
             kept += 1
             return space + keep(f"{bang}[{words}]({target})")
         removed += 1
+        removed_refs += bool(_REF_TARGET_RE.fullmatch(target))
         dropped = words.strip().lower() in _LABELS or _NUMBER_ONLY_RE.fullmatch(words)
         return "" if dropped else space + words
 
     def bracket(match: re.Match[str]) -> str:
-        nonlocal kept, removed
+        nonlocal kept, removed, removed_refs
         if match.group(1) in ref_to_url:
             kept += 1
             return keep(f"[source]({match.group(1)})")
         removed += 1
+        removed_refs += 1
         return ""
 
     def bare(match: re.Match[str]) -> str:
-        nonlocal removed
+        nonlocal removed, removed_refs
         if match.group(1) in ref_to_url:
             return match.group(0)
         removed += 1
+        removed_refs += 1
         return ""
 
     def bare_url(match: re.Match[str]) -> str:
-        nonlocal removed
+        nonlocal removed, removed_refs
         if match.group("url") in urls:
             return match.group(0)
         removed += 1
+        removed_refs += bool(_REF_TARGET_RE.fullmatch(match.group("url")))
         return ""
 
     # Kept links are set aside while the rest is searched, so nothing outside them can pass as one.
@@ -286,7 +299,7 @@ def accept_turn_citations(
     text = _BRACKET_REF_RE.sub(bracket, text)
     text = _BARE_URL_RE.sub(bare_url, _BARE_REF_RE.sub(bare, text))
     text = re.sub(f"{_SLOT}(\\d+){_SLOT}", lambda m: kept_links[int(m.group(1))], text)
-    return _cite_blocks(text, passages, ref_to_url), kept, removed
+    return _cite_blocks(text, passages, ref_to_url), kept, removed, removed_refs
 
 
 # A fenced code block's opening line: up to three spaces, then three or more backticks or tildes.

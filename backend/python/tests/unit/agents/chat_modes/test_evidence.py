@@ -6,6 +6,7 @@ import pytest
 
 from app.agents.chat_modes.evidence import (
     accept_turn_citations,
+    accepted_turn_citations,
     passages_from_units,
     render_doc,
 )
@@ -130,6 +131,14 @@ class TestCitationsInAnAnswer:
             f"A {ref} B ref9 C [ref9] D https://evil.example.com/x E {_url('rec-1', 3)}", mapper,
         )
         assert text == f"A {ref} B  C  D  E {_url('rec-1', 3)}"
+
+    def test_only_removed_citation_ids_count_as_ids(self) -> None:
+        # The unresolved-citation warning counts these: an ordinary link or URL removed is not a broken citation.
+        mapper, _ = self._mapper()
+        written = ("A [source](ref9) B [x](https://ref8.xyz) C [ref7] D ref6 E https://ref5.xyz "
+                   "F [mail](mailto:a@b.c) G [site](https://example.com) H https://example.com/x")
+        _, kept, removed, removed_refs = accepted_turn_citations(written, mapper)
+        assert (kept, removed, removed_refs) == (0, 8, 5)
 
 
 # A link the model writes from injected document text: none may keep a target outside this turn's evidence.

@@ -838,22 +838,24 @@ def _keep_turn_citations(text: str, ref_mapper: object, context: Any) -> str:  #
 
 
 def _kept_turn_citations(text: str, ref_mapper: object, context: Any) -> tuple[str, int]:  # noqa: ANN401
-    """`_keep_turn_citations`, and how many citations it removed (for `citations.unresolved_refs`)."""
+    """`_keep_turn_citations`, and how many citation ids it removed (for `citations.unresolved_refs`)."""
     from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY, turn_profile
-    from app.agents.chat_modes.evidence import accept_turn_citations
+    from app.agents.chat_modes.evidence import accepted_turn_citations
     from app.utils.chat_helpers import CitationRefMapper
 
     if not text or not turn_profile(context).private:
         return text, 0
     mapper = ref_mapper if isinstance(ref_mapper, CitationRefMapper) else CitationRefMapper()
-    kept, accepted, removed = accept_turn_citations(text, mapper, context.tool_state.get(SHOWN_STATE_KEY) or ())
+    kept, accepted, removed, removed_refs = accepted_turn_citations(
+        text, mapper, context.tool_state.get(SHOWN_STATE_KEY) or ())
     if removed:
         logger.info("citations.private_removed", extra={"kept": accepted, "removed": removed})
-    return kept, removed
+    # Only citation ids: an ordinary link or URL it removes is on `citations.private_removed`, not unresolved.
+    return kept, removed_refs
 
 
 def _keep_turn_citations_in_parts(parts: list[dict[str, Any]], ref_mapper: object, context: Any) -> int:  # noqa: ANN401
-    """`_keep_turn_citations` on every text part; how many citations it removed in all."""
+    """`_keep_turn_citations` on every text part; how many citation ids it removed in all."""
     removed = 0
     for part in parts:
         if part.get("type") == "text" and part.get("content"):
