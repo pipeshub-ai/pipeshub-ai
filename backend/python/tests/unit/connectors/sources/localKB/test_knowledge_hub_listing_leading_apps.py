@@ -594,3 +594,12 @@ class TestTheAppsLeaveBetweenPages:
             if not cursor:
                 break
         assert ids == [f"r{i:03d}" for i in range(6)]
+
+
+class TestNoPreviousPageIsClaimedWithoutACursor:
+    async def test_every_page_of_the_walk_from_the_apps_to_the_search_says_previous_only_with_a_cursor(self) -> None:
+        # The pages of a listing read in bounded steps go forward only: Previous is offered only when a cursor leads back.
+        _, pages = await walk(apps_world(5), Listing([f"app{i}" for i in range(5)]), limit=2)
+        assert len(pages) >= 4
+        for page in pages:
+            assert not page.pagination.hasPrev or page.pagination.prevCursor

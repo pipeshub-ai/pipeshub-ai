@@ -1457,7 +1457,7 @@ async def _listing_refill(
                 success=True,
                 items=lead_rows,
                 pagination=PaginationInfo(
-                    limit=limit, totalItems=seen + len(remaining), totalCapped=True, hasNext=True, hasPrev=seen > 0,
+                    limit=limit, totalItems=seen + len(remaining), totalCapped=True, hasNext=True, hasPrev=False,
                     startIndex=seen + 1, endIndex=end, currentPageItems=len(lead_rows),
                     nextCursor=encode_bounded_cursor(
                         "apps", end, None, params, bound=bound_key(connection_limit(request.state.user)),
@@ -1501,7 +1501,7 @@ async def _listing_refill(
             totalItems=seen + len(lead_rows) + len(read.kept),
             totalCapped=following is not None or capped,
             hasNext=following is not None,
-            hasPrev=seen > 0,
+            hasPrev=False,
             startIndex=seen + 1 if items else 0,
             endIndex=seen + len(items),
             currentPageItems=len(items),
