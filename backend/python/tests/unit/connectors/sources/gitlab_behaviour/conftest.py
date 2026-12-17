@@ -236,3 +236,9 @@ def deletion_clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     clock.advance = lambda seconds: setattr(clock, "offset_ms", clock.offset_ms + int(seconds * 1000))
     monkeypatch.setattr(deletions.SYSTEM_CLOCK, "now_ms", lambda: int(time.time() * 1000) + clock.offset_ms)
     return clock
+
+
+@pytest.fixture(autouse=True)
+def _api_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These suites test the API path; the git path has its own (``test_git_sync_gitlab.py`` and the git glsim tests)."""
+    monkeypatch.setenv("GITLAB_GIT_MODE", "api")

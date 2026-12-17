@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import math
 import mimetypes
@@ -24,7 +25,7 @@ from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
-from urllib.parse import quote, unquote
+from urllib.parse import unquote
 
 from fastapi import HTTPException
 
@@ -43,14 +44,12 @@ from app.connectors.core.code_file_limits import (
     CODE_FILE_MAX_SIZE_BYTES,
     oversized_file,
 )
-from app.connectors.core.constants import (
-    IconPaths,
-)
 from app.connectors.core.registry.code_indexing_flags import (
     code_branch,
     code_exclude_globs,
     code_indexing_flags,
 )
+from app.connectors.sources.github_teams.prune_guard import FilterTally
 from app.models.entities import (
     CodeFileRecord,
     FileRecord,
@@ -90,6 +89,25 @@ from .constants import (
     _GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS,
     GITLAB_COMPARE_DIFF_LIMIT,
     PREVIEW_RENDERABLE_EXTENSIONS,
+)
+from .git_sync import (
+    GITATTRIBUTES,
+    STAMP_VERSION,
+    GitApi,
+    GitDefer,
+    GitLabGit,
+    GitListing,
+    GitReady,
+    GitSession,
+    GlEntry,
+    encoded_ids,
+    escape_path,
+    map_raw_diff,
+    new_nonce,
+    pair_moves,
+    resolve_names,
+    stamp_valid,
+    unresolved_keep_ids,
 )
 from .models import GitlabLiterals, RecordUpdate
 from .runtime import is_rate_limited
@@ -136,6 +154,9 @@ class ReposSync:
         self._policy = _BUILT_IN_POLICY
         # False while a project's .gitattributes could not be read: its folders are then kept as stored.
         self._rules_known = True
+        # Lists and diffs a repository with git; the API path below is its fallback.
+        self.git = GitLabGit(self)
+        self._git_off_pending: dict[int, str] = {}  # project -> the cause git is unusable for, recorded once the API path has worked
 
     # ------------------------------------------------------------------
     # Entry point
@@ -248,14 +269,6 @@ class ReposSync:
         # checkpoint describe one commit, and walked records are pinned to it like incremental ones.
         walk_ref = current_sha
 
-        linguist_read = await self._load_linguist_exclusions(project_id, current_sha)
-        self._policy = PathPolicy(
-            linguist=getattr(linguist_read, "rules", None) or LinguistExclusions(),
-            exclude_globs=code_exclude_globs(c.sync_filters),
-        )
-        # An unknown read (a mock, or a failure) never lets a folder go: only a known answer judges them.
-        rules_known = getattr(linguist_read, "state", "failed") != "failed"
-        self._rules_known = rules_known
         last_sha, last_path, last_branch = await self._get_code_repo_checkpoint(project_id)
         # A checkpoint from before branch selection was taken on the default branch.
         last_branch = last_branch or default_branch
@@ -280,16 +293,57 @@ class ReposSync:
             # Saved Exclude entries are read differently than when this project was last synced: only a walk removes what they now exclude.
             self.logger.info("Exclude Paths of project %s are read differently now; walking the whole tree", project_id)
             last_sha = None
+
+        # Git lists and diffs the repository when it may and can; the API path below is the fallback. A run with nothing to do
+        # (the head is the checkpoint) reads nothing from git.
+        session: GitSession | None = None
+        self._git_off_pending.pop(project_id, None)
+        if last_sha is None or last_sha != current_sha:
+            opened = await self._open_git(project_id, project_path, current_sha)
+            if isinstance(opened, GitDefer):
+                await self._defer_code(project_id, project_path, opened.cause, known_delta=last_sha != current_sha)
+                return
+            if isinstance(opened, GitReady):
+                session = opened.session
+            else:
+                self.logger.info("Project %s: code is listed through the API (git: %s)", project_id, getattr(opened, "cause", None))
+                if getattr(opened, "lasting", False):
+                    self._git_off_pending[project_id] = opened.cause
+        linguist_read: LinguistRead | None
+        if session is not None:
+            linguist_read = await self._gitattributes_from_git(session, project_path)
+            if linguist_read is None:
+                # Listed, but the rules cannot be read: nothing is created or pruned on a guessed policy. The same cause on three runs in a
+                # row is lasting, and then the API path lists (a rule file git cannot give is no reason to stop syncing for good).
+                if not await self.git.transient(project_id, "gitattributes_unreadable"):
+                    await self._defer_code(project_id, project_path, "gitattributes_unreadable", known_delta=True)
+                    return
+                self._git_off_pending[project_id] = "gitattributes_unreadable"
+                session = None
+                linguist_read = await self._load_linguist_exclusions(project_id, current_sha)
+            else:
+                await self.git.listed_ok(project_id)
+        else:
+            linguist_read = await self._load_linguist_exclusions(project_id, current_sha)
+        self._policy = PathPolicy(
+            linguist=getattr(linguist_read, "rules", None) or LinguistExclusions(),
+            exclude_globs=code_exclude_globs(c.sync_filters),
+        )
+        # An unknown read (a mock, or a failure) never lets a folder go: only a known answer judges them.
+        rules_known = getattr(linguist_read, "state", "failed") != "failed"
+        self._rules_known = rules_known
         if last_sha is not None:
             await self._clean_skipped_folders(project_id, project_path, rules_known=rules_known)
         if last_sha is None:
             self.logger.info("No code-repo checkpoint for project %s; running full sync", project_id)
-            outcome = await self._sync_repo_full(project_id, project_path, walk_ref)
+            outcome = await self._full_walk(project_id, project_path, walk_ref, session)
             if outcome is WalkOutcome.COMPLETE:
                 await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch, stamp=True)
                 # The walk removed every folder the rules do not keep, so what is stored is current.
                 if rules_known:
                     await self._note_folder_policy(project_id)
+                if session is None:
+                    await self._note_owed_calls(project_id)
             else:
                 self.logger.warning(
                     "Full sync for project %s completed with errors; "
@@ -302,34 +356,35 @@ class ReposSync:
 
         # May this run's checkpoint write carry the id-scheme stamp? Only when earned: it was valid,
         # nothing encoded is stored, or a walk completed. A failed id walk must not be stamped by
-        # the incremental that follows it.
-        stamp_ok = False
+        # the incremental that follows it. Listed through git means the stored ids were proved raw.
+        stamp_ok = session is not None
         id_walk_failed = False
-        extras = await self._get_code_sync_point(project_id)
-        if extras.get("idScheme") == _id_scheme_stamp(last_sha, project_path):
-            stamp_ok = True
-        else:
-            due = _id_walk_due(extras)
-            # The marker spares the scan of every stored id on each run inside the window.
-            encoded = (extras.get("idSchemeEncoded") is True and not due) or await self._stored_code_has_encoded_ids(project_id)
-            if not encoded:
+        if session is None:
+            extras = await self._get_code_sync_point(project_id)
+            if extras.get("idScheme") == _id_scheme_stamp(last_sha, project_path):
                 stamp_ok = True
-                await self._stamp_code_id_scheme(project_id, last_sha, project_path)
-            elif due:
-                # Before the walk: a crash or cancellation mid-walk still counts as today's attempt.
-                await self._note_id_walk_attempt(project_id)
-                self.logger.info("Project %s stores percent-encoded code ids; walking to move them", project_id)
-                try:
-                    outcome = await self._sync_repo_full(project_id, project_path, walk_ref)
-                except Exception as e:
-                    self.logger.warning("Id walk of project %s raised: %s", project_id, e, exc_info=True)
-                    outcome = WalkOutcome.FAILED
-                if outcome is WalkOutcome.COMPLETE:
-                    await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch, stamp=True)
-                    return
-                # Never freeze the code on it: the incremental runs from last_sha, retried tomorrow.
-                self.logger.warning("Id walk of project %s did not finish; syncing changes since %s", project_id, last_sha[:8])
-                id_walk_failed = True
+            else:
+                due = _id_walk_due(extras)
+                # The marker spares the scan of every stored id on each run inside the window.
+                encoded = (extras.get("idSchemeEncoded") is True and not due) or await self._stored_code_has_encoded_ids(project_id)
+                if not encoded:
+                    stamp_ok = True
+                    await self._stamp_code_id_scheme(project_id, last_sha, project_path)
+                elif due:
+                    # Before the walk: a crash or cancellation mid-walk still counts as today's attempt.
+                    await self._note_id_walk_attempt(project_id)
+                    self.logger.info("Project %s stores percent-encoded code ids; walking to move them", project_id)
+                    try:
+                        outcome = await self._full_walk(project_id, project_path, walk_ref, None)
+                    except Exception as e:
+                        self.logger.warning("Id walk of project %s raised: %s", project_id, e, exc_info=True)
+                        outcome = WalkOutcome.FAILED
+                    if outcome is WalkOutcome.COMPLETE:
+                        await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch, stamp=True)
+                        return
+                    # Never freeze the code on it: the incremental runs from last_sha, retried tomorrow.
+                    self.logger.warning("Id walk of project %s did not finish; syncing changes since %s", project_id, last_sha[:8])
+                    id_walk_failed = True
 
         if last_sha == current_sha:
             if branch_changed:
@@ -345,7 +400,10 @@ class ReposSync:
 
         incremental_raised = False
         try:
-            incremental_ok = await self._sync_repo_incremental(project_id, project_path, last_sha, current_sha)
+            if session is not None:
+                incremental_ok = await self._sync_repo_incremental_git(session, project_id, project_path, last_sha, current_sha)
+            else:
+                incremental_ok = await self._sync_repo_incremental(project_id, project_path, last_sha, current_sha)
         except Exception as e:
             # e.g. a graph error in folder cleanup: fall back rather than fail every remaining project
             self.logger.warning(
@@ -362,7 +420,7 @@ class ReposSync:
             return
 
         self.logger.warning("Incremental code sync failed for project %s; falling back to full sync", project_id)
-        outcome = await self._sync_repo_full(project_id, project_path, walk_ref)
+        outcome = await self._full_walk(project_id, project_path, walk_ref, session)
         if outcome is not WalkOutcome.COMPLETE:
             self.logger.warning(
                 "Full sync fallback for project %s completed with errors; "
@@ -383,6 +441,239 @@ class ReposSync:
             c.note_sync_problem(f"code of project {project_path}: changes since {last_sha[:8]} are pending")
         else:
             await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch, stamp=True)
+            if session is None:
+                await self._note_owed_calls(project_id)
+
+    # ------------------------------------------------------------------
+    # Git
+    # ------------------------------------------------------------------
+
+    async def _open_git(self, project_id: int, project_path: str, head_sha: str) -> GitReady | GitDefer | GitApi:
+        """May git list this project, and can it? Git lists when the scheme stamp is valid or the exact scan finds no encoded id among the
+        project's stored code files; otherwise the walk through the API migrates the ids first."""
+        if self.git.mode == "api":
+            return GitApi("disabled")
+        try:
+            checkpoint = await self._get_code_sync_point(project_id)
+            scheme = await read_code_scheme(self.c.record_sync_point, project_id)
+        except Exception as e:
+            self.logger.warning("Could not read the stamp of project %s: %s", project_id, e)
+            return GitApi("state_unreadable")
+        if not stamp_valid(checkpoint, scheme) and (
+            (checkpoint.get("idSchemeEncoded") is True and not _id_walk_due(checkpoint))
+            or await self._stored_code_has_encoded_ids(project_id)
+        ):
+            return GitApi("encoded_ids")
+        return await self.git.open(project_id, project_path, head_sha)
+
+    async def _defer_code(self, project_id: int, project_path: str, cause: str, *, known_delta: bool) -> None:
+        """Git could not serve this run and the API is not to list in its place: the checkpoint stays, stored code is noted kept, and a
+        sync problem is recorded only when a known change is left unapplied."""
+        self.logger.warning("Code of project %s deferred to the next run (git: %s)", project_id, cause)
+        await self._keep_stored_code(project_id, project_path)
+        if known_delta:
+            self.c.note_sync_problem(f"code of project {project_path}: the repository could not be read through git ({cause}); changes are pending")
+
+    async def _gitattributes_from_git(self, session: GitSession, project_path: str) -> LinguistRead | None:
+        """The root ``.gitattributes`` rules from the listing (its blob id) and one capped fetch of its bytes. A file absent from the
+        listing means no rules; one listed whose bytes cannot be had is ``None``."""
+        sha = next((e.sha.decode() for e in await session.entries() if e.path == GITATTRIBUTES.encode() and e.kind == b"blob"), None)
+        if sha is None:
+            return LinguistRead("absent")
+        data = await self.git.read_gitattributes(session, sha, project_path)
+        if data is None:
+            return None
+        if not data:
+            return LinguistRead("absent")
+        return LinguistRead("rules", parse_linguist_exclusions(data.decode("utf-8", errors="replace")))
+
+    async def _gitlab_folder_listing(self, project_path: str, ref: str, parent: str, recursive: bool = False) -> list[GlEntry] | None:  # noqa: FBT001, FBT002
+        """GitLab's own listing of one folder: how it spells the names under it (``recursive``: everything below it, each entry's ``name`` its
+        whole path). ``None`` when it cannot be read."""
+        c = self.c
+        found: list[GlEntry] = []
+        cursor = ""
+        while True:
+            try:
+                res = await c.runtime.ds_call_async(
+                    c.data_source.get_repo_subtree_g, project_id=project_path, ref=ref, path=parent, after_cursor=cursor, recursive=recursive,
+                )
+            except Exception as e:
+                self.logger.warning("Could not list folder %r of %s: %s", parent, project_path, e)
+                return None
+            if is_rate_limited(res) or not res.success or not res.data:
+                return None
+            try:
+                tree = (((json.loads(res.data).get("data") or {}).get("project") or {}).get("repository") or {}).get("paginatedTree")
+            except (json.JSONDecodeError, AttributeError):
+                return None
+            if tree is None:
+                return None
+            for node in tree.get("nodes") or []:
+                for kind, group in (("tree", node.get("trees")), ("blob", node.get("blobs"))):
+                    found.extend(
+                        GlEntry(str((n.get("path") if recursive else n.get("name"))), kind, str(n.get("sha")))  # type: ignore[arg-type]
+                        for n in (group or {}).get("nodes") or []
+                    )
+            info = tree.get("pageInfo") or {}
+            if not info.get("hasNextPage") or not info.get("endCursor") or info["endCursor"] == cursor:
+                return found
+            cursor = str(info["endCursor"])
+
+    async def _git_listing(self, session: GitSession, project_path: str) -> GitListing:
+        entries = await session.entries()
+
+        async def lister(parent: str, recursive: bool) -> list[GlEntry] | None:  # noqa: FBT001
+            return await self._gitlab_folder_listing(project_path, session.head_sha, parent, recursive)
+
+        resolution = await resolve_names(entries, lister)
+        if resolution.collisions or resolution.unresolved:
+            self.logger.warning(
+                "Project %s: %s name(s) share GitLab's spelling with another and %s name(s) could not be matched",
+                project_path, len(resolution.collisions), len(resolution.unresolved),
+            )
+            from app.connectors.core.base.connector.failure_notices import (
+                notify_warning,
+            )
+            named = ", ".join(sorted({p for p, _ in resolution.collisions}))[:300]
+            await notify_warning(
+                self.c, "some file names are not stored",
+                f"In {project_path}, file names that are not valid UTF-8 are spelled by GitLab like another path"
+                f"{' (' + named + ')' if named else ''} or could not be matched; the other path keeps the record, and records already stored are kept.",
+            )
+        return GitListing(
+            resolution.items, project_path=project_path, base_url=self.c._gitlab_base_url, head_sha=session.head_sha,
+            link_ref=self._link_ref(), unresolved=resolution.unresolved, proved_empty=session.proved_empty(),
+        )
+
+    async def _full_walk(
+        self, project_id: int, project_path: str, walk_ref: str, session: GitSession | None,
+    ) -> WalkOutcome:
+        """The full sync: from the git listing when there is one, else the GraphQL walk."""
+        if session is None:
+            return await self._sync_repo_full(project_id, project_path, walk_ref)
+        listing = await self._git_listing(session, project_path)
+        tally = FilterTally(self._policy)
+        if tally.active:
+            tally.add(listing.blob_paths())
+        why = tally.refusal(project_path, walk_ref)
+        if why is not None:
+            self.logger.error("%s", why)
+            await self._keep_stored_code(project_id, project_path)
+            self.c.note_sync_problem(f"code of project {project_path}: {why}")
+            return WalkOutcome.FAILED_NOTED
+        return await self._sync_repo_full(project_id, project_path, walk_ref, listing=listing)
+
+    async def _sync_repo_incremental_git(
+        self, session: GitSession, project_id: int, project_path: str, from_sha: str, to_sha: str,
+    ) -> bool:
+        """Incremental sync from ``git diff-tree`` between the synced commit and the head: no 1,000-file cap, no API call but one Compare
+        when an edited rename is to be told from a delete and an add. ``False`` leaves the work to a full listing (the old commit is not in
+        the cache, or a name is not valid UTF-8 and needs GitLab's spelling)."""
+        if not await asyncio.to_thread(session.has_commit, from_sha):
+            self.logger.info("Project %s: the synced commit is not in the listing; listing the whole tree", project_id)
+            return False
+        stream = session.diff(from_sha)
+        async with contextlib.aclosing(stream):
+            entries = [entry async for entry in stream]
+        raw_deletes, raw_adds, raw_modifies = map_raw_diff(entries)
+        try:
+            deletes_in = {p.decode(): sha for p, sha in raw_deletes.items()}
+            adds_in = {p.decode(): sha for p, sha in raw_adds.items()}
+            modifies_in = {p.decode(): sha for p, sha in raw_modifies.items()}
+        except UnicodeDecodeError:
+            self.logger.info("Project %s: a changed name is not valid UTF-8; listing the whole tree", project_id)
+            return False
+
+        policy = self._policy
+        deletes: dict[str, str] = {
+            p: sha for p, sha in deletes_in.items() if is_sensitive_path(p) or not _should_skip_dotfile_repo_path(p, policy)
+        }
+        adds = {p: sha for p, sha in adds_in.items() if not _should_skip_dotfile_repo_path(p, policy)}
+        modifies: dict[str, str] = {}
+        for path, sha in modifies_in.items():
+            if is_sensitive_path(path):
+                deletes[path] = sha  # the stored record holds the old content, secret included
+            elif not _should_skip_dotfile_repo_path(path, policy):
+                modifies[path] = sha
+
+        renames: list[tuple[str, str]] = []
+        # A move whose old record is not stored is a plain add where the records are moved (and is not looked up here: that read would
+        # leave the pair to a Compare for nothing).
+        renames.extend(pair_moves(deletes, adds))
+        moved_new = {n: adds[n] for _, n in renames}
+        for old, new in renames:
+            deletes.pop(old, None)
+            adds.pop(new, None)
+        if deletes and adds:
+            for old, new in await self._edited_renames(project_id, from_sha, to_sha, set(deletes), set(adds)):
+                moved_new[new] = adds.pop(new)
+                deletes.pop(old)
+                renames.append((old, new))
+        self.logger.info(
+            "Incremental git sync for project %s: %s deletes, %s adds, %s modifies, %s renames",
+            project_id, len(deletes), len(adds), len(modifies), len(renames),
+        )
+
+        all_ok = True
+        if deletes:
+            await self._delete_code_files_by_paths(project_id, project_path, list(deletes))
+        if renames:
+            all_ok = await self._apply_code_renames(project_id, project_path, renames, ref=to_sha, known=moved_new) and all_ok
+        upserts = {**adds, **modifies}
+        if upserts:
+            all_ok = await self._upsert_code_files_by_paths(project_id, project_path, list(upserts), ref=to_sha, known=upserts) and all_ok
+        removed = [*deletes, *(old for old, _ in renames)]
+        if removed:
+            await self._cleanup_emptied_folders(project_id, project_path, removed)
+        if not all_ok:
+            self.logger.warning("Incremental git sync for project %s completed with partial failures; checkpoint not advanced", project_id)
+        return all_ok
+
+    async def _edited_renames(
+        self, project_id: int, from_sha: str, to_sha: str, deletes: set[str], adds: set[str],
+    ) -> list[tuple[str, str]]:
+        """A rename whose content changed has no shared blob id: one Compare names it. A Compare that fails or overflows leaves the pair as
+        a delete and an add."""
+        c = self.c
+        res = await c.runtime.ds_call(c.data_source.compare_commits, project_id=project_id, from_sha=from_sha, to_sha=to_sha, straight=True)
+        if not res.success or res.data is None:
+            return []
+        data = res.data
+        diffs = (data.get("diffs") if isinstance(data, dict) else getattr(data, "diffs", None)) or []
+        overflow = data.get("compare_timeout") if isinstance(data, dict) else getattr(data, "compare_timeout", None)
+        if overflow or len(diffs) >= GITLAB_COMPARE_DIFF_LIMIT:
+            return []
+        found = _classify_compare_diffs(diffs, self._policy)[3]
+        return [(old, new) for old, new in found if old in deletes and new in adds]
+
+    async def _note_owed_calls(self, project_id: int) -> None:
+        """After a full sync through the API: the code records queued for indexing are calls owed on this account (one per file read at
+        index time). One snapshot per project, deleted when nothing is pending; every GitLab connector on the account counts them."""
+        from app.connectors.core.base.content_cache.source_choice import OwedLedger
+        from app.connectors.core.base.content_cache.types import RepoKey
+
+        from .git_sync import account_key
+        c = self.c
+        try:
+            graph = getattr(c.data_entities_processor.data_store_provider, "graph_provider", None)
+            if graph is None:
+                return
+            group = await graph.get_record_group_by_external_id(c.connector_id, f"{project_id}-code-repository")
+            pending = 0 if group is None else int(await graph.count_nodes_by_filters(
+                CollectionNames.RECORDS.value, {"recordGroupId": group.id, "orgId": c.data_entities_processor.org_id},
+                {"indexingStatus": ["NOT_STARTED", "QUEUED"]},
+            ))
+            org = str(c.data_entities_processor.org_id)
+            ledger = OwedLedger(c.config_service, org_id=org, connector_id=str(c.connector_id), connector_type="gitlab")
+            account = account_key(c._gitlab_base_url, c._token_account_id, str(c.connector_id))
+            key = RepoKey(org, str(c.connector_id), str(project_id))
+            if pending:
+                await ledger.write(account, key, pending, persisted=True)
+            else:
+                await ledger.delete(account, key)
+        except Exception as e:
+            self.logger.warning("Could not record the calls owed for project %s: %s", project_id, e)
 
     # ------------------------------------------------------------------
     # Checkpoints
@@ -428,14 +719,24 @@ class ReposSync:
     ) -> None:
         """Persist the head commit SHA, and the path and branch it was synced under, after a successful sync.
         ``stamp``: the code ids are known to be raw at this commit (see ``CODE_ID_SCHEME``)."""
+        # Every write carries a fresh nonce. The keep-point's scheme stamp (which says the stored ids are raw, so git may list) is
+        # written after it and only when earned: a write that does not earn it leaves a nonce the stamp has never seen.
+        nonce = new_nonce()
         data: dict[str, Any] = {
             GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch,
-            "exclude_meaning": EXCLUDE_MEANING_VERSION,
+            "exclude_meaning": EXCLUDE_MEANING_VERSION, "nonce": nonce,
         }
         if stamp:
             data |= {"idScheme": _id_scheme_stamp(commit_sha, project_path), "idSchemeEncoded": False}
         await self.c.record_sync_point.update_sync_point(_code_sync_point_key(project_id), data)
+        if stamp:
+            await write_code_scheme(
+                self.c.record_sync_point, project_id, stampV=STAMP_VERSION, stampNonce=nonce, stampSha=commit_sha,
+            )
         await self._record_synced_commit(project_id, commit_sha)
+        cause = self._git_off_pending.pop(project_id, None)
+        if cause:
+            await self.git.record_lasting(project_id, cause)
 
     async def _get_code_sync_point(self, project_id: int) -> dict[str, Any]:
         """The project's code sync point as stored; empty when it is missing or cannot be read."""
@@ -460,21 +761,39 @@ class ReposSync:
         )
 
     async def _stored_code_has_encoded_ids(self, project_id: int) -> bool:
-        """Whether a live code record of the project has an id with ``%`` in it, which only GitLab's encoding
-        (or a literal ``%`` in a file name) puts there. A read that fails answers True: the walk decides."""
+        """The exact scan: whether a live code file of the project holds an id that is not the one built from its stored path.
+
+        Reads the project's ``codeFiles`` documents (``filePath``) and the ``records`` they belong to (``externalRecordId``). A literal ``%``
+        in a name rebuilds to the same id, so it is not flagged; a project renamed since is judged by the id's own prefix. A read that
+        fails answers True: the walk decides."""
         c = self.c
         try:
             async with c.data_store_provider.transaction() as tx_store:
-                nodes = await tx_store.get_nodes_by_filters(
+                records = await tx_store.get_nodes_by_filters(
                     collection=CollectionNames.RECORDS.value,
-                    filters={"connectorId": c.connector_id, "externalGroupId": f"{project_id}-code-repository"},
-                    return_fields=["externalRecordId", "isDeleted"],
+                    filters={"connectorId": c.connector_id, "externalGroupId": f"{project_id}-code-repository",
+                             "recordType": RecordType.CODE_FILE.value},
+                    return_fields=["_key", "externalRecordId", "isDeleted"],
+                    raise_on_error=True,
+                )
+                live = {str(n.get("id") or n.get("_key")): n for n in records
+                        if not n.get("isDeleted") and "/-/blob/" in str(n.get("externalRecordId") or "")}
+                if not live:
+                    return False
+                group = await tx_store.get_record_group_by_external_id(c.connector_id, f"{project_id}-code-repository")
+                if group is None:
+                    return True  # records without their group: not a state to list over
+                files = await tx_store.get_nodes_by_filters(
+                    collection=CollectionNames.CODE_FILES.value,
+                    filters={"connectorId": c.connector_id, "recordGroupId": group.id},
+                    return_fields=["_key", "filePath"],
                     raise_on_error=True,
                 )
         except Exception as e:
             self.logger.warning("Could not read the stored code ids of project %s: %s", project_id, e)
             return True
-        return any("%" in str(n.get("externalRecordId") or "") for n in nodes if not n.get("isDeleted"))
+        paths = {str(n.get("id") or n.get("_key")): n.get("filePath") for n in files}
+        return encoded_ids((str(n.get("externalRecordId") or ""), paths.get(key)) for key, n in live.items())
 
     # ------------------------------------------------------------------
     # Skipped-tree clean-up (folders stored before the rules skipped them)
@@ -541,8 +860,11 @@ class ReposSync:
     # Full sync
     # ------------------------------------------------------------------
 
-    async def _sync_repo_full(self, project_id: int, project_path: str, walk_ref: str = "HEAD") -> WalkOutcome:
-        """Full sync of the synced branch's folders and blobs via one paginated GraphQL walk at ``walk_ref``.
+    async def _sync_repo_full(
+        self, project_id: int, project_path: str, walk_ref: str = "HEAD", *, listing: GitListing | None = None,
+    ) -> WalkOutcome:
+        """Full sync of the synced branch's folders and blobs at ``walk_ref``: one paginated GraphQL walk, or, with ``listing``, the
+        pages of a git listing (no API call).
 
         Each page's folders and blobs are persisted immediately so only ~2 pages
         of entries are in memory at any time (the page being processed plus the
@@ -568,62 +890,78 @@ class ReposSync:
         deferred: list[tuple[str | None, RecordUpdate]] = []
         claimed: set[str] = set()
 
-        pending: asyncio.Task[tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]] | None = (
-            asyncio.create_task(self._fetch_entries_page(project_path, project_id, after_cursor, walk_ref))
-        )
-        try:
-            while pending is not None:
-                kind, page_trees, page_blobs, page_info = await pending
-                pending = None
-                if kind in ("abort", "limited"):
-                    return WalkOutcome.FAILED
-                if kind == "empty":
-                    break
-                continue_paging, next_cursor = _should_continue_repo_tree_pagination(page_info)
-                if continue_paging and next_cursor == after_cursor:
-                    self.logger.error(
-                        "Repository walk for project %s stalled: cursor %r did not advance; "
-                        "stopping without advancing the checkpoint.",
-                        project_id, next_cursor,
-                    )
-                    return WalkOutcome.FAILED
-                after_cursor = next_cursor
-                if continue_paging:
-                    pending = asyncio.create_task(
-                        self._fetch_entries_page(project_path, project_id, after_cursor, walk_ref)
-                    )
-                if any(n.get("pathMissing") for n in page_trees + page_blobs):
-                    # An entry that cannot be keyed is not known to be gone: nothing is removed this walk.
-                    self.logger.error("Repository walk for project %s met an entry without a path", project_id)
-                    all_ok = False
-                # What this walk writes: a blob the path policy leaves out is not kept.
-                # A folder inside a skipped tree gets no record, and one stored earlier is removed with the rest;
-                # with the rules unknown every folder stays (a failed read must not drop what it may force in).
-                folders_walked += len(page_trees)
-                if self._rules_known:
-                    page_trees = [n for n in page_trees if self._policy.keeps_folder(str(n.get("path") or ""))]
-                seen.update(str(n["webPath"]) for n in page_trees if n.get("webPath"))
-                seen.update(str(n["webPath"]) for n in page_blobs if n.get("webPath")
-                            and not _should_skip_dotfile_repo_path(str(n.get("path") or ""), self._policy))
-                if page_trees:
-                    all_ok = await self._persist_folder_records(
-                        page_trees, project_id, deferred, claimed,
-                    ) and all_ok
-                if page_blobs:
-                    all_ok = await self.build_code_file_records(
-                        page_blobs, project_id, project_path, commit_sha=_commit_ref(walk_ref),
-                        deferred=deferred, claimed=claimed,
-                    ) and all_ok
-                    blobs_walked += len(page_blobs)
-        finally:
-            if pending is not None and not pending.done():
-                pending.cancel()
-                try:
-                    await pending
-                except (asyncio.CancelledError, Exception):
-                    pass
+        async def handle(page_trees: list[dict[str, Any]], page_blobs: list[dict[str, Any]]) -> None:
+            nonlocal all_ok, folders_walked, blobs_walked
+            if any(n.get("pathMissing") for n in page_trees + page_blobs):
+                # An entry that cannot be keyed is not known to be gone: nothing is removed this walk.
+                self.logger.error("Repository walk for project %s met an entry without a path", project_id)
+                all_ok = False
+            # What this walk writes: a blob the path policy leaves out is not kept.
+            # A folder inside a skipped tree gets no record, and one stored earlier is removed with the rest;
+            # with the rules unknown every folder stays (a failed read must not drop what it may force in).
+            folders_walked += len(page_trees)
+            if self._rules_known:
+                page_trees = [n for n in page_trees if self._policy.keeps_folder(str(n.get("path") or ""))]
+            seen.update(str(n["webPath"]) for n in page_trees if n.get("webPath"))
+            seen.update(str(n["webPath"]) for n in page_blobs if n.get("webPath")
+                        and not _should_skip_dotfile_repo_path(str(n.get("path") or ""), self._policy))
+            if page_trees:
+                all_ok = await self._persist_folder_records(
+                    page_trees, project_id, deferred, claimed,
+                ) and all_ok
+            if page_blobs:
+                all_ok = await self.build_code_file_records(
+                    page_blobs, project_id, project_path, commit_sha=_commit_ref(walk_ref),
+                    deferred=deferred, claimed=claimed,
+                ) and all_ok
+                blobs_walked += len(page_blobs)
+
+        if listing is not None:
+            for page_trees, page_blobs in listing.pages():
+                await handle(page_trees, page_blobs)
+        else:
+            pending: asyncio.Task[tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]] | None = (
+                asyncio.create_task(self._fetch_entries_page(project_path, project_id, after_cursor, walk_ref))
+            )
+            try:
+                while pending is not None:
+                    kind, page_trees, page_blobs, page_info = await pending
+                    pending = None
+                    if kind in ("abort", "limited"):
+                        return WalkOutcome.FAILED
+                    if kind == "empty":
+                        break
+                    continue_paging, next_cursor = _should_continue_repo_tree_pagination(page_info)
+                    if continue_paging and next_cursor == after_cursor:
+                        self.logger.error(
+                            "Repository walk for project %s stalled: cursor %r did not advance; "
+                            "stopping without advancing the checkpoint.",
+                            project_id, next_cursor,
+                        )
+                        return WalkOutcome.FAILED
+                    after_cursor = next_cursor
+                    if continue_paging:
+                        pending = asyncio.create_task(
+                            self._fetch_entries_page(project_path, project_id, after_cursor, walk_ref)
+                        )
+                    await handle(page_trees, page_blobs)
+            finally:
+                if pending is not None and not pending.done():
+                    pending.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await pending
 
         if folders_walked + blobs_walked == 0:
+            if listing is not None:
+                # Git proves an empty branch only when the head's tree is the empty tree: any other empty answer keeps everything.
+                if listing.proved_empty:
+                    self.logger.info("The branch of project %s is empty (empty tree)", project_id)
+                    return WalkOutcome.COMPLETE if await self._remove_unwalked(project_id, set()) else WalkOutcome.FAILED
+                await self._keep_stored_code(project_id, project_path)
+                c.note_sync_problem(
+                    f"code of project {project_path}: the git listing was empty for a commit that has files; existing records kept"
+                )
+                return WalkOutcome.FAILED_NOTED
             # GitLab answers a ref it cannot resolve with an empty tree, not an error: an empty walk
             # removes the stored code only when a second, independent read agrees the tree is empty.
             if await self._tree_has_entries(project_id, walk_ref) is not False:
@@ -642,6 +980,18 @@ class ReposSync:
             project_id, folders_walked, blobs_walked,
             "" if all_ok else " (INCOMPLETE - checkpoint withheld)",
         )
+        if all_ok and listing is not None and listing.unresolved:
+            # A name GitLab's listing could not be matched to may have a stored record under a spelling this run does not know: those
+            # records (and their folders) are kept, everything else is pruned as usual. The checkpoint stays, so the next run looks again.
+            keep = unresolved_keep_ids(project_path, listing.unresolved)
+            if keep is None:
+                await self._keep_stored_code(project_id, project_path)
+            else:
+                if not await self._remove_unwalked(project_id, seen | keep):
+                    return WalkOutcome.FAILED
+                await self._keep_stored_code(project_id, project_path, only=keep)
+            # Reported as a notice (see _git_listing), not a sync problem: a sync problem would also stop the unlink of what GitLab deleted.
+            return WalkOutcome.FAILED_NOTED
         if all_ok:
             all_ok = await self._remove_unwalked(project_id, seen)
         return WalkOutcome.COMPLETE if all_ok else WalkOutcome.FAILED
@@ -661,8 +1011,8 @@ class ReposSync:
             return None
         return bool(res.data)
 
-    async def _keep_stored_code(self, project_id: int, project_path: str) -> None:
-        """Note the project's stored files and folders kept for this run, so the unlink after
+    async def _keep_stored_code(self, project_id: int, project_path: str, only: set[str] | None = None) -> None:
+        """Note the project's stored files and folders kept for this run (``only``: those with these external ids), so the unlink after
         a full sync leaves them alone; a lookup that fails makes the run incomplete instead."""
         c = self.c
         try:
@@ -670,14 +1020,14 @@ class ReposSync:
                 nodes = await tx_store.get_nodes_by_filters(
                     collection=CollectionNames.RECORDS.value,
                     filters={"connectorId": c.connector_id, "externalGroupId": f"{project_id}-code-repository"},
-                    return_fields=["_key"],
+                    return_fields=["_key", "externalRecordId"],
                     raise_on_error=True,
                 )
         except Exception as e:
             self.logger.error("Could not read the stored code of project %s to keep it: %s", project_id, e)
             c.note_sync_problem(f"code of project {project_path}: stored code could not be kept: {e}")
             return
-        record_ids = [rid for n in nodes if (rid := n.get("id") or n.get("_key"))]
+        record_ids = [rid for n in nodes if (only is None or n.get("externalRecordId") in only) and (rid := n.get("id") or n.get("_key"))]
         c.data_entities_processor.note_kept_records(c.connector_id, record_ids)
 
     async def remove_code(self, project_id: int, before_removing: Callable[[int], Awaitable[None]]) -> int:
@@ -1219,8 +1569,9 @@ class ReposSync:
 
     async def _apply_code_renames(
         self, project_id: int, project_path: str, renames: list[tuple[str, str]], ref: str = "HEAD",
+        known: dict[str, str] | None = None,
     ) -> bool:
-        """Apply in-place rename for a list of ``(old_path, new_path)`` pairs."""
+        """Apply in-place rename for a list of ``(old_path, new_path)`` pairs. ``known`` (new path -> blob id, from a git diff) spares the tree reads."""
         if not renames:
             return True
         c = self.c
@@ -1235,6 +1586,10 @@ class ReposSync:
 
         new_sha_map: dict[str, str] = {}
         name_map: dict[str, str] = {}
+        if known is not None:
+            new_sha_map = {p: known[p] for p in new_paths if p in known}
+            name_map = {p: p.rsplit("/", 1)[-1] for p in new_paths if p in known}
+            by_parent = {}
         for parent, child_paths in by_parent.items():
             tree_res = await c.runtime.paged_list(
                 c.data_source.list_repo_tree, project_id=project_id, ref=ref, path=parent, recursive=False,
@@ -1297,9 +1652,9 @@ class ReposSync:
         return all_ok
 
     async def _upsert_code_files_by_paths(
-        self, project_id: int, project_path: str, paths: list[str], ref: str = "HEAD"
+        self, project_id: int, project_path: str, paths: list[str], ref: str = "HEAD", known: dict[str, str] | None = None,
     ) -> bool:
-        """Upsert code file records for given repo-relative paths."""
+        """Upsert code file records for given repo-relative paths. ``known`` (path -> blob id, from a git diff) spares the tree reads."""
         c = self.c
         unique_paths = list(dict.fromkeys(paths))
         if not unique_paths:
@@ -1311,6 +1666,17 @@ class ReposSync:
         for repo_path in unique_paths:
             parent = repo_path.rpartition("/")[0] if "/" in repo_path else None
             by_parent.setdefault(parent, []).append(repo_path)
+
+        if known is not None:
+            for repo_path in unique_paths:
+                blob_sha = known.get(repo_path)
+                if not blob_sha:
+                    all_ok = False
+                    continue
+                web_path = _code_blob_web_path(project_path, repo_path)
+                nodes.append({"path": repo_path, "name": repo_path.rsplit("/", 1)[-1], "sha": blob_sha, "type": "blob",
+                              "webPath": web_path, "webUrl": _ref_web_url(c._gitlab_base_url, web_path, "HEAD")})
+            by_parent = {}
 
         for parent, child_paths in by_parent.items():
             tree_res = await c.runtime.paged_list(
@@ -2027,8 +2393,8 @@ def _ref_web_url(base_url: str, web_path: str, ref: str) -> str:
     for kind in ("blob", "tree"):
         marker = f"/-/{kind}/HEAD/"
         if marker in web_path:
-            return base_url + quote(web_path.replace(marker, f"/-/{kind}/{ref}/", 1), safe="/")
-    return base_url + quote(web_path, safe="/")
+            return base_url + escape_path(web_path.replace(marker, f"/-/{kind}/{ref}/", 1))
+    return base_url + escape_path(web_path)
 
 
 def _code_sync_point_key(project_id: int) -> str:

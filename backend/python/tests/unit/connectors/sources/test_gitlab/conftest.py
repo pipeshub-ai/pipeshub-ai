@@ -281,3 +281,7 @@ def _runtime(c: MagicMock, fake_time: FakeTime) -> RuntimeHelper:
     return runtime
 
 
+@pytest.fixture(autouse=True)
+def _api_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These suites test the API path; the git path has its own (``test_git_sync_gitlab.py`` and the git glsim tests)."""
+    monkeypatch.setenv("GITLAB_GIT_MODE", "api")

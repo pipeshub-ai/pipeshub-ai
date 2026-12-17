@@ -239,14 +239,19 @@ class World:
         self.absent_reads: list[str] = []
         self.index_failures: list[tuple[str, str]] = []
         self.sync_errors: list[BaseException] = []
+        self.git_host: Any = None
+        self.git_dir: Any = None
 
     # ------------------------------------------------------------------ setup
 
     @classmethod
     async def create(cls, backend: str, monkeypatch: Any, *, behaviour: Behaviour | None = None,  # noqa: ANN401
-                     personal: bool = False, domain: str = "acme.com", soft_delete: bool | None = None) -> "World":
+                     personal: bool = False, domain: str = "acme.com", soft_delete: bool | None = None,
+                     git: bool = False) -> "World":
         graph = await graph_provider(backend, monkeypatch)
         world = cls(backend, graph, GitLab(behaviour), personal=personal, domain=domain)
+        if git:
+            await world._start_git_host()
         world.soft_delete = bool(os.environ.get("GITLAB_SIM_TRASH")) if soft_delete is None else soft_delete
         world.server.start()
         world._patch(monkeypatch)
@@ -262,6 +267,32 @@ class World:
               "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.APPS.value)
         await world.add_pipeshub_user(world.creator_email, user_id=world.creator_id)
         return world
+
+    async def _start_git_host(self) -> None:
+        """Every commit of the simulator is also made in a real bare repository, served over https the way gitlab.com serves them
+        (``glsim/git_host.py``). Must run before the first project is added."""
+        import shutil
+        import ssl
+        import tempfile
+        from pathlib import Path
+
+        from tests.integration.gitlab_simulated.glsim.git_host import (
+            GitLabGitHost,
+            GitLabMirror,
+        )
+        from tests.support.git_host import https_pki
+
+        self.git_dir = Path(tempfile.mkdtemp(prefix="glsim-git-"))
+        self._rmtree = shutil.rmtree
+        ca, cert, key = https_pki(["localhost"])
+        for name, text in (("ca", ca), ("cert", cert), ("key", key)):
+            (self.git_dir / f"{name}.pem").write_text(text)
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(str(self.git_dir / "cert.pem"), str(self.git_dir / "key.pem"))
+        self.gl.git_mirror = GitLabMirror(self.git_dir / "srv")
+        self.git_host = GitLabGitHost(self.git_dir / "srv", self.gl)
+        await self.git_host.start("127.0.0.1", tls=tls)
+        self.git_ca = str(self.git_dir / "ca.pem")
 
     def _patch(self, monkeypatch: Any) -> None:  # noqa: ANN401
         world, gl = self, self.gl
@@ -388,6 +419,10 @@ class World:
         connector = cls(self.logger, self.processor, self.store, self.config_service,
                         self.connector_id, "personal" if self.personal else "team", self.creator_id)
         assert await connector.init() is True, self.logs.text()[-2000:]
+        if self.git_host is not None:
+            from pathlib import Path
+            connector.repos.git.configure(
+                cache_root=Path(self.git_dir) / "cache", ca_file=self.git_ca, base_url=f"https://localhost:{self.git_host.port}")
         self.connector = connector
         return connector
 
@@ -724,6 +759,10 @@ class World:
             with contextlib.suppress(Exception):
                 await self.connector.cleanup()
         self.server.stop()
+        if self.git_host is not None:
+            with contextlib.suppress(Exception):
+                await self.git_host.stop()
+            self._rmtree(self.git_dir, ignore_errors=True)
         with contextlib.suppress(Exception):
             await self.graph.delete_connector_instance(self.connector_id, self.org_id)
 

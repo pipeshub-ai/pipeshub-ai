@@ -50,6 +50,8 @@ class Behaviour:
 
     note_bumps_issue: bool = True          # a new, edited or deleted comment moves updated_at
     compare_detects_renames: bool = True   # compare reports exact-content moves as renamed_file
+    graphql_folder_entry_latin1: bool = False  # a folder's own entry spells its invalid byte as Latin-1 while its children's paths drop it (seen on gitlab.com)
+    compare_detects_edited_renames: bool = False  # compare also reports a moved file whose content changed a little as renamed_file
     compare_max_files: int = 1000          # beyond this the compare answers overflow=true
     issues_keyset: bool = True             # GitLab >= 18.3: pagination=keyset on project issues
     members_expose_public_email: bool = True  # UserBasic carries public_email (current GitLab)

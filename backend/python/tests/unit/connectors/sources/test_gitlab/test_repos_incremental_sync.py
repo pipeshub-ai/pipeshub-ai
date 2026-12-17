@@ -1067,7 +1067,15 @@ def _policy_world(
     c.data_source = MagicMock()
     nodes = [{"_key": f"key:{p}", "externalRecordId": prefix + p, "isDeleted": False} for p in stored_folders]
     nodes.append({"_key": "key:file", "externalRecordId": f"/{_PROJECT_PATH}/-/blob/HEAD/vendor/x.py", "isDeleted": False})
-    stored = MagicMock(get_nodes_by_filters=AsyncMock(return_value=nodes))
+    async def read_nodes(*, collection: str, **_: object) -> list[dict]:
+        if collection == "codeFiles":  # the exact scan of stored ids: the stored file's path rebuilds its id
+            return [{"_key": "key:file", "filePath": "vendor/x.py"}]
+        return nodes
+
+    stored = MagicMock(
+        get_nodes_by_filters=AsyncMock(side_effect=read_nodes),
+        get_record_group_by_external_id=AsyncMock(return_value=MagicMock(id="group")),
+    )
 
     from contextlib import asynccontextmanager
 

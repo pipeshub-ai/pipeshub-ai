@@ -121,7 +121,8 @@ class SyncPoints:
         self.points.setdefault(key, {}).update(data)
 
     def only(self) -> dict[str, Any]:
-        (point,) = self.points.values()
+        # The keep-point (``gitlab-code-scheme/<id>``) holds the scheme stamp; the checkpoint is the other.
+        (point,) = (p for k, p in self.points.items() if not k.startswith("gitlab-code-scheme/"))
         return point
 
 

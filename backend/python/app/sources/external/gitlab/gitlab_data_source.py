@@ -1229,6 +1229,54 @@ class GitLabDataSource:
         except Exception as e:
             return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))
 
+    async def get_repo_subtree_g(
+        self, project_id: int | str, ref: str | None, path: str, after_cursor: str = "", *, recursive: bool = False,
+    ) -> GitLabResponse:
+        """One page of the entries directly under ``path`` (``""`` is the root), or all below it with ``recursive``. Used to learn how GitLab
+        spells a name that is not valid UTF-8; ``data`` is the raw JSON body, as ``get_repo_entries_g`` gives it."""
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+        query = """
+        query ($fullPath: ID!, $branch: String!, $path: String!, $afterCursor: String!, $recursive: Boolean!) {
+          project(fullPath: $fullPath) {
+            repository {
+              paginatedTree(path: $path, recursive: $recursive, ref: $branch, after: $afterCursor) {
+                nodes {
+                  trees {
+                    nodes { name path sha type }
+                  }
+                  blobs {
+                    nodes { name path sha type }
+                  }
+                }
+                pageInfo { endCursor hasNextPage }
+              }
+            }
+          }
+        }
+        """
+        try:
+            resp = await self.http_client.post(
+                f"{self._base_url}/api/graphql",
+                headers=headers,
+                json={"query": query, "variables": {
+                    "fullPath": project_id, "branch": ref or "HEAD", "path": path, "afterCursor": after_cursor, "recursive": recursive}},
+            )
+            resp.raise_for_status()
+            signal = read_rate_limit_headers(resp.status_code, resp.headers)
+            return GitLabResponse(
+                success=True, data=resp.content,
+                rate_limit_remaining=signal.remaining, rate_limit_reset_in=signal.reset_in,
+            )
+        except httpx.HTTPStatusError as e:
+            signal = read_rate_limit_headers(e.response.status_code, e.response.headers)
+            return GitLabResponse(
+                success=False, error=f"{type(e).__name__}: {e}", status_code=e.response.status_code,
+                retry_after=signal.wait,
+                rate_limit_remaining=signal.remaining, rate_limit_reset_in=signal.reset_in,
+            )
+        except Exception as e:
+            return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))
+
     # ------------------------------------------------------------------
     # Work items (GraphQL): the deleted-item check
     # ------------------------------------------------------------------

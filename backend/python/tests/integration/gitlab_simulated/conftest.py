@@ -44,12 +44,15 @@ def trash(request) -> bool | None:
 @pytest.fixture(params=["neo4j", "arango"])
 async def world(request, monkeypatch, trash) -> AsyncIterator[World]:
     allow_the_simulator(monkeypatch)
+    # The API path is what most of these tests are about; ``@pytest.mark.git`` runs a test with git listing on (the world's git host).
+    monkeypatch.setenv("GITLAB_GIT_MODE", "auto" if request.node.get_closest_marker("git") else "api")
     marker = request.node.get_closest_marker("behaviour")
     behaviour = Behaviour(**marker.kwargs) if marker else Behaviour()
     personal = request.node.get_closest_marker("personal") is not None
     # Nothing is wiped: each test's people live on a domain of their own.
     domain = f"acme-{uuid.uuid4().hex[:8]}.example"
-    w = await World.create(request.param, monkeypatch, behaviour=behaviour, personal=personal, domain=domain, soft_delete=trash)
+    git = request.node.get_closest_marker("git") is not None
+    w = await World.create(request.param, monkeypatch, behaviour=behaviour, personal=personal, domain=domain, soft_delete=trash, git=git)
     yield w
     gaps = list(dict.fromkeys(w.gl.gaps))
     await w.destroy()
@@ -70,3 +73,4 @@ async def org(world) -> dict[str, Any]:
 def pytest_configure(config) -> None:
     config.addinivalue_line("markers", "behaviour(**fields): simulator behaviour switches for this test")
     config.addinivalue_line("markers", "personal: run the GitLab Personal connector")
+    config.addinivalue_line("markers", "git: list and diff the repository through the simulated git host")

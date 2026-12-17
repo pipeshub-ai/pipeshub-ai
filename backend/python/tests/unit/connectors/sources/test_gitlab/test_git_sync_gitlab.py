@@ -1,0 +1,289 @@
+"""The rules of listing a GitLab repository with git: keys, links, the stamp, failures, moves and names (no network, no git)."""
+from __future__ import annotations
+
+import pytest
+
+from app.connectors.sources.github_teams.git_source import DiffEntry
+from app.connectors.sources.gitlab import git_sync as gs
+from harness_core.repos import git_cli
+
+EMPTY = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"  # git's id of the empty blob, written out so a wrong constant is seen
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+
+
+def _entry(path: bytes, status: bytes, old_mode: int, new_mode: int, old_sha: str, new_sha: str) -> DiffEntry:
+    return DiffEntry(status, old_mode, new_mode, old_sha, new_sha, path)
+
+
+class TestWebUrl:
+    def test_weburl_encoding(self) -> None:
+        """Links carry GitLab's safe set; the record id keeps the raw path."""
+        url = gs.blob_web_url("https://gl.example/", "g/p", "abc", "dir/a b#c%d?é.py")
+        assert url == "https://gl.example/g/p/-/blob/abc/dir/a%20b%23c%25d%3F%C3%A9.py"
+        assert gs.escape_path("x(1)+[2]!$&'=,;:@~_-.") == "x(1)+%5B2%5D!$&'=,;:@~_-."
+
+
+class TestStamp:
+    scheme = {"stampV": 2, "stampNonce": "n1", "stampSha": A}
+
+    def test_valid_when_no_checkpoint(self) -> None:
+        assert gs.stamp_valid(None, self.scheme)
+        assert gs.stamp_valid({}, self.scheme)
+
+    def test_valid_when_nonce_and_sha_match(self) -> None:
+        assert gs.stamp_valid({"last_commit_sha": A, "nonce": "n1"}, self.scheme)
+
+    @pytest.mark.parametrize("checkpoint", [
+        {"last_commit_sha": A},  # an older build wrote it
+        {"last_commit_sha": A, "nonce": "other"},
+        {"last_commit_sha": B, "nonce": "n1"},
+    ])
+    def test_invalid_when_checkpoint_is_not_the_stamped_one(self, checkpoint: dict) -> None:
+        assert not gs.stamp_valid(checkpoint, self.scheme)
+
+    @pytest.mark.parametrize("scheme", [
+        {}, {"stampV": 1, "stampNonce": "n", "stampSha": A}, {"stampV": True, "stampNonce": "n", "stampSha": A},
+        {"stampV": 2, "stampNonce": "", "stampSha": A}, {"stampV": 2, "stampNonce": "n"}, {"stampV": 2, "stampNonce": 5, "stampSha": A},
+    ])
+    def test_invalid_stamp(self, scheme: dict) -> None:
+        assert not gs.stamp_valid(None, scheme)
+
+
+class TestExactScan:
+    P = "/g/p/-/blob/HEAD/"
+
+    def test_raw_ids_pass(self) -> None:
+        assert not gs.encoded_ids([(f"{self.P}a b.py", "a b.py"), (f"{self.P}100%.py", "100%.py")])
+
+    def test_encoded_id_found(self) -> None:
+        assert gs.encoded_ids([(f"{self.P}a%20b.py", "a b.py")])
+
+    def test_renamed_project_is_not_flagged(self) -> None:
+        assert not gs.encoded_ids([("/other/name/-/blob/HEAD/a.py", "a.py")])
+
+    @pytest.mark.parametrize("row", [("/g/p/-/blob/HEAD/a.py", None), ("/g/p/-/tree/HEAD/d", "d"), ("/g/p/-/blob/HEAD/a.py", "")])
+    def test_unreadable_row_means_walk(self, row: tuple) -> None:
+        assert gs.encoded_ids([row])
+
+
+class TestEmptyListing:
+    def test_empty_listing_rule(self) -> None:
+        """Only the empty tree id proves a repository empty; a listing of no files that is not proved empty prunes nothing."""
+        from types import SimpleNamespace
+
+        def session(head_tree: str) -> gs.GitSession:
+            repo = SimpleNamespace(head_tree=lambda _dir, _sha: head_tree)
+            return gs.GitSession(None, None, repo, SimpleNamespace(version_dir="d"), "h")  # type: ignore[arg-type]
+
+        assert session(gs.EMPTY_TREE).proved_empty()
+        assert not session("f" * 40).proved_empty()
+        assert gs.GitListing([], project_path="g/p", base_url="https://x", head_sha="h", link_ref="h", proved_empty=True).proved_empty
+        assert not gs.GitListing([], project_path="g/p", base_url="https://x", head_sha="h", link_ref="h").proved_empty
+
+
+class TestGitOffSpacing:
+    def test_git_off_spacing(self) -> None:
+        assert [gs.spacing_after_failure(n).skips for n in range(7)] == [1, 3, 7, 15, 31, 31, 31]
+        assert [gs.spacing_after_failure(n).fails for n in range(3)] == [1, 2, 3]
+
+
+class TestVerdicts:
+    @pytest.mark.parametrize(("failure", "action", "cause"), [
+        (git_cli.GitFailure("http_status", "429"), gs.Action.DEFER, "rate_limit"),
+        (git_cli.GitFailure("auth", gs.AUTH_FORBIDDEN), gs.Action.API, "forbidden"),
+        (git_cli.GitFailure("auth", "401"), gs.Action.API, "unauthorized"),
+        (git_cli.GitFailure("not_found"), gs.Action.API, "not_found"),
+        (git_cli.GitFailure("object_format"), gs.Action.API, "object_format"),
+        (git_cli.GitFailure("filter_ignored"), gs.Action.API, "filter_ignored"),
+        (git_cli.GitFailure("disk", "budget"), gs.Action.API, "disk_budget"),
+        (git_cli.GitFailure("memory", "alone"), gs.Action.API, "memory_budget"),
+        (git_cli.GitFailure("not_our_ref"), gs.Action.API_ONCE, "not_our_ref"),
+        (git_cli.GitFailure("timeout"), gs.Action.DEFER, "timeout"),
+    ])
+    def test_table(self, failure: git_cli.GitFailure, action: gs.Action, cause: str) -> None:
+        v = gs.verdict_for(failure)
+        assert (v.action, v.cause) == (action, cause)
+
+    def test_429_never_lists_through_the_api_and_transient_counts(self) -> None:
+        assert gs.verdict_for(git_cli.GitFailure("http_status", "429")).rate_limited
+        assert gs.verdict_for(git_cli.GitFailure("timeout")).transient
+        assert not gs.verdict_for(git_cli.GitFailure("auth", "401")).transient
+
+
+class TestPairing:
+    def test_pairing_rules(self) -> None:
+        # one delete and one add of a blob pair whatever their names
+        assert gs.pair_moves({"a.py": A}, {"x/b.py": A}) == [("a.py", "x/b.py")]
+        # the empty blob is never paired
+        assert gs.pair_moves({"a": EMPTY}, {"b": EMPTY}) == []
+        # several sharing a blob: the same basename wins, in path order; the odd one stays delete+add
+        assert gs.pair_moves({"a/f.py": A, "b/g.py": A}, {"c/f.py": A, "d/h.py": A}) == [("a/f.py", "c/f.py")]
+        assert gs.pair_moves({"b/f.py": A, "a/f.py": A}, {"c/f.py": A, "d/f.py": A}) == [("a/f.py", "c/f.py"), ("b/f.py", "d/f.py")]
+        # different blobs never pair
+        assert gs.pair_moves({"a": A}, {"b": B}) == []
+
+
+class TestRawDiff:
+    def test_map_raw_diff(self) -> None:
+        reg, link, exe, git = 0o100644, 0o120000, 0o100755, 0o160000
+        d, a, m = gs.map_raw_diff([
+            _entry(b"del", b"D", reg, 0, A, "0" * 40),
+            _entry(b"add", b"A", 0, reg, "0" * 40, B),
+            _entry(b"mod", b"M", reg, reg, A, B),
+            _entry(b"chmod", b"M", reg, exe, A, A),
+            _entry(b"tolink", b"T", reg, link, A, A),
+            _entry(b"sub-in", b"A", 0, git, "0" * 40, C),
+            _entry(b"sub-out", b"D", git, 0, C, "0" * 40),
+            _entry(b"link-to-sub", b"T", reg, git, A, C),
+            _entry(b"sub-to-file", b"T", git, reg, C, A),
+        ])
+        assert d == {b"del": A, b"link-to-sub": A}
+        assert a == {b"add": B, b"sub-to-file": A}
+        assert m == {b"mod": B, b"tolink": A}, "an executable-bit change alone is no change; file to symlink is one"
+
+
+class TestFetchRefresh:
+    async def test_git_401_refreshes_once(self) -> None:
+        tokens = ["old"]
+        renewals: list[int] = []
+
+        async def renew() -> bool:
+            renewals.append(1)
+            tokens[0] = "new"
+            return True
+
+        host = gs.GitLabHost(lambda: "https://gl.example", lambda: tokens[0], renew)
+        assert await host.refresh_token("old") == "new"
+        assert await host.refresh_token("old") == "new", "a caller that finds the token changed does not renew again"
+        assert len(renewals) == 1
+
+    async def test_token_that_cannot_be_renewed(self) -> None:
+        host = gs.GitLabHost(lambda: "https://gl.example", lambda: "pat", None)
+        assert await host.refresh_token("pat") is None
+
+
+def _te(path: bytes, kind: bytes, sha: str) -> git_cli.TreeEntry:
+    return git_cli.TreeEntry(b"040000" if kind == b"tree" else b"100644", kind, sha.encode(), path)
+
+
+class TestNames:
+    async def test_valid_names_need_no_lister(self) -> None:
+        async def lister(_: str, __: bool = False) -> list[gs.GlEntry] | None:
+            raise AssertionError("no call for valid names")
+
+        out = await gs.resolve_names([_te(b"d", b"tree", C), _te(b"d/a.py", b"blob", A)], lister)
+        assert [i.path for i in out.items] == ["d", "d/a.py"] and not out.unresolved
+
+    async def test_non_utf8_file_matched_by_sha(self) -> None:
+        raw = b"caf\xe9.py"
+
+        async def lister(path: str, _recursive: bool = False) -> list[gs.GlEntry] | None:
+            return [gs.GlEntry("cafÃ©.py".encode("latin-1").decode("latin-1"), "blob", A)]
+
+        out = await gs.resolve_names([_te(raw, b"blob", A)], lister)
+        assert [i.path for i in out.items] == ["cafÃ©.py"] and out.items[0].raw == raw
+
+    async def test_unlisted_folder_is_unresolved_not_guessed(self) -> None:
+        async def lister(_: str, __: bool = False) -> list[gs.GlEntry] | None:
+            return None
+
+        out = await gs.resolve_names([_te(b"\xff.py", b"blob", A), _te(b"ok.py", b"blob", B)], lister)
+        assert out.unresolved == [b"\xff.py"] and [i.path for i in out.items] == ["ok.py"]
+
+    async def test_collision_keeps_the_valid_path(self) -> None:
+        raw = b"caf\xe9.py"
+        spelled = raw.decode("latin-1")
+
+        async def lister(_: str, __: bool = False) -> list[gs.GlEntry] | None:
+            return [gs.GlEntry(spelled, "blob", A)]
+
+        out = await gs.resolve_names([_te(raw, b"blob", A), _te(spelled.encode(), b"blob", B)], lister)
+        assert [(i.path, i.raw) for i in out.items] == [(spelled, spelled.encode())]
+        assert out.collisions == [(spelled, raw)]
+
+    async def test_gitlinks_are_not_files(self) -> None:
+        async def lister(_: str, __: bool = False) -> list[gs.GlEntry] | None:
+            return []
+
+        out = await gs.resolve_names([git_cli.TreeEntry(b"160000", b"commit", C.encode(), b"sub")], lister)
+        assert out.items == [] and out.gitlinks == 1
+
+
+class TestNamesRound2:
+    async def test_nested_non_utf8_resolved_through_the_addressable_ancestor(self) -> None:
+        """``bad\\351/sub\\350/n.py``: GitLab cannot be asked for ``bad`` (the byte is dropped from its spelling), so the folders below
+        are matched in the listing of the nearest folder it can be asked for."""
+        calls: list[tuple[str, bool]] = []
+        top, sub, leaf = "1" * 40, "2" * 40, "3" * 40
+
+        async def lister(path: str, recursive: bool) -> list[gs.GlEntry] | None:
+            calls.append((path, recursive))
+            if not recursive:
+                return [gs.GlEntry("bad", "tree", top)] if path == "" else None
+            return [gs.GlEntry("bad", "tree", top), gs.GlEntry("bad/sub\u00e8", "tree", sub), gs.GlEntry("bad/sub\u00e8/n.py", "blob", leaf)]
+
+        out = await gs.resolve_names(
+            [_te(b"bad\xe9", b"tree", top), _te(b"bad\xe9/sub\xe8", b"tree", sub), _te(b"bad\xe9/sub\xe8/n.py", b"blob", leaf)], lister,
+        )
+        assert sorted(i.path for i in out.items) == ["bad", "bad/sub\u00e8", "bad/sub\u00e8/n.py"] and not out.unresolved
+        assert calls.count(("", True)) == 1, "the ancestor is listed whole once"
+
+    async def test_twin_spelled_alike_is_a_collision_not_unresolved(self) -> None:
+        raw = b"caf\xe9.py"
+        spelled = raw.decode("latin-1")
+
+        async def lister(_: str, __: bool = False) -> list[gs.GlEntry] | None:
+            return [gs.GlEntry(spelled, "blob", A), gs.GlEntry(spelled, "blob", A)]
+
+        out = await gs.resolve_names([_te(raw, b"blob", A), _te(spelled.encode(), b"blob", A)], lister)
+        assert not out.unresolved
+        assert [(i.path, i.raw) for i in out.items] == [(spelled, spelled.encode())] and len(out.collisions) == 1
+
+    async def test_ambiguous_names_are_never_guessed(self) -> None:
+        """Two GitLab names fit one blob and nothing tells them apart: the name stays unresolved."""
+
+        async def lister(_: str, __: bool = False) -> list[gs.GlEntry] | None:
+            return [gs.GlEntry("one.py", "blob", A), gs.GlEntry("two.py", "blob", A)]
+
+        out = await gs.resolve_names([_te(b"\xff\xfe.py", b"blob", A)], lister)
+        assert out.unresolved == [b"\xff\xfe.py"] and out.items == []
+
+    def test_keep_ids_cover_every_spelling_and_every_folder_above(self) -> None:
+        ids = gs.unresolved_keep_ids("g/p", [b"bad\xe9/sub\xe8/n.py"])
+        assert ids is not None
+        assert "/g/p/-/blob/HEAD/bad/sub\u00e8/n.py" in ids and "/g/p/-/blob/HEAD/bad\u00e9/sub\u00e8/n.py" in ids
+        assert "/g/p/-/tree/HEAD/bad" in ids and "/g/p/-/tree/HEAD/bad/sub" in ids
+        assert "/g/p/-/blob/HEAD/plain/gone.py" not in ids
+        assert gs.unresolved_keep_ids("g/p", [b"\xff/" * 12 + b"x"]) is None, "too many spellings to list: the caller keeps everything"
+
+
+class TestRecordedSpelling:
+    async def test_children_are_matched_by_id_when_the_folder_part_of_their_paths_differs_from_the_folder_entry(self) -> None:
+        """Recorded on gitlab.com: the folder ``wn\\351`` is listed as ``wné``, but the paths of what is inside it say ``wn/s`` and
+        ``wn/s/h.py``. The children are matched by (type, id), and the key is the path GitLab gives the child."""
+        top, sub, leaf = "b355192d8b" + "0" * 30, "02b6af265e" + "0" * 30, "eb891d4095" + "0" * 30
+        asked: list[tuple[str, bool]] = []
+
+        async def lister(path: str, recursive: bool) -> list[gs.GlEntry] | None:
+            asked.append((path, recursive))
+            if not recursive:
+                return [gs.GlEntry("wné", "tree", top)] if path == "" else None
+            return [gs.GlEntry("wné", "tree", top), gs.GlEntry("wn/s", "tree", sub), gs.GlEntry("wn/s/h.py", "blob", leaf)]
+
+        out = await gs.resolve_names(
+            [_te(b"wn\xe9", b"tree", top), _te(b"wn\xe9/s\xe8", b"tree", sub), _te(b"wn\xe9/s\xe8/h.py", b"blob", leaf)], lister,
+        )
+        assert not out.unresolved
+        assert sorted(i.path for i in out.items) == ["wn/s", "wn/s/h.py", "wné"]
+        assert asked.count(("", True)) == 1, "the ancestor is listed whole once"
+
+    async def test_a_valid_child_of_an_odd_folder_takes_the_path_gitlab_gives_it(self) -> None:
+        top, leaf = "1" * 40, "2" * 40
+
+        async def lister(path: str, recursive: bool) -> list[gs.GlEntry] | None:
+            if not recursive:
+                return [gs.GlEntry("wdé", "tree", top)]
+            return [gs.GlEntry("wdé", "tree", top), gs.GlEntry("wd/g.py", "blob", leaf)]
+
+        out = await gs.resolve_names([_te(b"wd\xe9", b"tree", top), _te(b"wd\xe9/g.py", b"blob", leaf)], lister)
+        assert sorted(i.path for i in out.items) == ["wd/g.py", "wdé"]

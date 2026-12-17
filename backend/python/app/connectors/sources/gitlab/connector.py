@@ -577,6 +577,10 @@ class GitLabConnector(BaseConnector):
         """Release connector resources (background tasks, HTTP client, thread pool)."""
         self.logger.info("Cleaning up GitLab connector resources.")
         await self.repos.cancel_timestamp_backfill()
+        try:
+            await self.repos.git.close()
+        except Exception as e:
+            self.logger.warning("Failed to close the git listing helpers: %s", e)
         if self.data_source is not None:
             try:
                 await self.data_source.aclose()

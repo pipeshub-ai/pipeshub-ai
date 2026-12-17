@@ -173,3 +173,14 @@ async def test_a_host_without_allow_filter_sends_the_blobs_and_says_so(rig: Rig)
     repo, run = await rig.fetch(project, token, "--filter=blob:none", name="stage-nofilter")
     assert "filtering not recognized by server" in run.stderr
     assert _missing_blobs(repo, project.head().sha) == 0, "the control: without the option the blobs arrive"
+
+
+def test_graphql_spelling_contract(world) -> None:
+    """GitLab's GraphQL spells a file name that is not valid UTF-8 through Latin-1 and drops the invalid byte of a folder name (recorded
+    on gitlab.com); the connector's name matching rests on exactly this, so the simulator must say it the same way."""
+    from tests.integration.gitlab_simulated.glsim.gql import spell
+
+    assert spell("latin1-\udce9.py", blob=True) == "latin1-é.py"
+    assert spell("caf\udce9/x.py", blob=True) == "caf/x.py"
+    assert spell("caf\udce9", blob=False) == "caf"
+    assert spell("plain/é.py", blob=True) == "plain/é.py"

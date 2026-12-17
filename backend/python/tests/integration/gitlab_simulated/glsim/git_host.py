@@ -79,10 +79,15 @@ class GitLabMirror:
             stream += f"from {parent}\n".encode()
         stream += b"deleteall\n"
         for path, data in tree.items():
-            stream += f"M 100644 inline {path}\ndata {len(data)}\n".encode() + data + b"\n"
+            # a name that is not valid UTF-8 is kept in the model as a surrogate escape and goes to git as its bytes
+            stream += b"M 100644 inline " + path.encode("utf-8", "surrogateescape") + f"\ndata {len(data)}\n".encode() + data + b"\n"
         stream += b"\n"
         self._git(bare, "fast-import", "--quiet", "--force", data=bytes(stream))
         return self._git(bare, "rev-parse", ref)
+
+    def tree_sha(self, project: Project, commit: str, path: str) -> str:
+        """The id git gives the folder ``path`` of ``commit``."""
+        return self._git(self.bare(project), "rev-parse", f"{commit}:{path}")
 
     def point(self, project: Project, branch: str, sha: str) -> None:
         """The branch names the commit (a push): the host advertises it."""
@@ -104,6 +109,7 @@ class GitLabGitHost(GitHttpHost):
         self.users: list[str] = []  # the Basic user of every request, in order
         self.rate_limit_after: int | None = None  # requests served before the limit answers 429
         self._served = 0
+        self.fault: str | None = None  # a key of RECORDED: every request is refused that way until it is cleared
 
     def _refuse(self, fault: str, *, realm: bool = False) -> web.Response:
         status, body, _line = RECORDED[fault]
@@ -116,6 +122,10 @@ class GitLabGitHost(GitHttpHost):
         full_path = path.split(".git/", 1)[0] if ".git/" in path else path.removesuffix(".git")
         header = request.headers.get("Authorization") or ""
         self._served += 1
+        if self.fault is not None:
+            self.authorizations.append(header or None)
+            self.paths.append(request.path_qs)
+            return self._refuse(self.fault, realm=self.fault in {"unauthorized", "no_credentials"})
         if self.rate_limit_after is not None and self._served > self.rate_limit_after:
             self.authorizations.append(header or None)
             self.paths.append(request.path_qs)

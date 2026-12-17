@@ -232,6 +232,21 @@ def tree_diff(gl: World, a: dict[str, bytes], b: dict[str, bytes]) -> list[dict[
             out.append(diff_entry(old, new, a[old], b[new], renamed=True, diff=""))
         deleted = [d for d in deleted if d not in renamed_from.values()]
         added = [x for x in added if x not in renamed_from]
+        if gl.behaviour.compare_detects_edited_renames:
+            import difflib
+
+            edited: dict[str, str] = {}
+            for path in list(deleted):
+                best = max(
+                    (x for x in added if x not in edited),
+                    key=lambda x: difflib.SequenceMatcher(None, a[path], b[x]).ratio(), default=None,
+                )
+                if best is not None and difflib.SequenceMatcher(None, a[path], b[best]).ratio() >= 0.6:
+                    edited[best] = path
+            for new, old in edited.items():
+                out.append(diff_entry(old, new, a[old], b[new], renamed=True))
+            deleted = [d for d in deleted if d not in edited.values()]
+            added = [x for x in added if x not in edited]
     for path in sorted(set(deleted) | set(added) | set(modified)):
         if path in deleted:
             out.append(diff_entry(path, path, a[path], None, deleted=True))
