@@ -102,8 +102,11 @@ async def test_fd2_vector_store_rebuild_reads_the_table(flipped, monkeypatch: py
             await gate(request)
 
 
-def test_fd2_feature_flag_service_falls_back_to_the_table(flipped) -> None:
+def test_fd2_feature_flag_service_falls_back_to_the_table(flipped, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import edition
     from app.services.featureflag.featureflag import FeatureFlagService
+
+    monkeypatch.setattr(edition, "extra_platform_flag_defaults", lambda: {"ENABLE_ADDED_FLAG": True})
 
     provider = MagicMock()
     provider.get_flag_value.return_value = None
@@ -111,5 +114,7 @@ def test_fd2_feature_flag_service_falls_back_to_the_table(flipped) -> None:
     flags._provider = provider  # pyright: ignore[reportPrivateUsage]
     value = flipped(CONFIG.ENABLE_BETA_CONNECTORS)
     assert flags.is_feature_enabled(CONFIG.ENABLE_BETA_CONNECTORS) is value
+    # A flag the build adds reads the build's default; a flag no table lists stays off.
+    assert flags.is_feature_enabled("enable_added_flag") is True
     assert flags.is_feature_enabled("ENABLE_WORKFLOW_BUILDER") is False
     assert platform_settings.PLATFORM_FLAG_DEFAULTS is PLATFORM_FLAG_DEFAULTS
