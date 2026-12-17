@@ -453,8 +453,15 @@ class World:
         assert await connector.init() is True, self.logs.text()[-2000:]
         if self.git_host is not None:
             from pathlib import Path
-            connector.repos.git.configure(
-                cache_root=Path(self.git_dir) / "cache", ca_file=self.git_ca, base_url=f"https://localhost:{self.git_host.port}")
+
+            from app.connectors.sources.gitlab.git_dates import GitLabDates
+
+            git_url = f"https://localhost:{self.git_host.port}"
+            connector.repos.git.configure(cache_root=Path(self.git_dir) / "cache", ca_file=self.git_ca, base_url=git_url)
+            # The history for file dates reads the same host and cache as the listing, as it does against GitLab itself.
+            connector.repos._dates = GitLabDates(
+                connector.repos, cache_root=Path(self.git_dir) / "cache", ca_file=self.git_ca, base_url=git_url,
+            )
         self.connector = connector
         return connector
 

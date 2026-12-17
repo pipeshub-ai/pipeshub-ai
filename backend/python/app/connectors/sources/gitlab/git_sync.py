@@ -91,6 +91,7 @@ RATE_LIMIT_BLOCK_S: Final = 60.0  # after a refused rate limit no project tries 
 TRANSIENT_RUNS_LASTING: Final = 3  # the same transient cause on this many runs in a row counts as lasting
 MAX_SKIP_EXPONENT: Final = 5  # git-off spacing: 1, 3, 7, 15, 31 runs skipped, then 31 again
 MIN_FREE_BYTES: Final = 256 * 1024 * 1024
+MAX_LIVE_SERVERS: Final = 8  # object servers kept between index-time reads (one git process each)
 ACCESS_RECHECK_S: Final = 30.0  # the account is looked at again at most this often (index-time reads come one per file)
 LISTING_LIMITS: Final = (180.0, 1800.0)  # first-byte wait, whole-fetch deadline (seconds)
 
@@ -1038,9 +1039,18 @@ class GitLabGit:
             logger.warning("gitlab.git_sync.gitattributes_unreadable error_class=%s", type(e).__name__)
             return None
         finally:
-            # The per-project object server is not kept between projects or runs. Only it: close() would end git for the process.
-            if self._content is not None:
-                await self._content.close()
+            await self.close_servers()
+
+    async def trim_servers(self, keep: RepoKey) -> None:
+        """At most ``MAX_LIVE_SERVERS`` object servers stay for the index-time reads, the one just read kept."""
+        if self._content is not None:
+            await self._content.trim_servers(MAX_LIVE_SERVERS, keep=keep)
+
+    async def close_servers(self) -> None:
+        """Stops the per-project object servers (each waits for a read in progress): none is kept between projects or runs. Git stays
+        usable; the next read starts its server again."""
+        if self._content is not None:
+            await self._content.close()
 
     async def close(self) -> None:
         self._closed = True  # no use of git starts from here on

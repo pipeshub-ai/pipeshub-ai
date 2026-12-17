@@ -678,6 +678,12 @@ class ContentCache:
             await server.aclose()
         self.server_restarts += 1
 
+    async def trim_servers(self, at_most: int, *, keep: RepoKey | None = None) -> None:
+        """Stops the oldest object servers until at most ``at_most`` run (``keep``'s stays): one is started per repository read,
+        and a process that reads many repositories must not keep one for each."""
+        for key in [k for k in self._servers if k != keep][: max(0, len(self._servers) - at_most)]:
+            await self.restart_server(key)
+
     async def close(self) -> None:
         for key in list(self._servers):
             await self.restart_server(key)

@@ -396,6 +396,8 @@ class ReposSync:
             self._backfill_due.discard(project_id)
             self._evidence.pop(project_id, None)
             self._unsized.pop(project_id, None)
+            with contextlib.suppress(Exception):
+                await self.git.close_servers()
 
     async def _run_project(self, project_id: int, project_path: str, default_branch: str | None) -> None:
         """One project's code: the listing opened for it (and the lease on its copy) is given back when the project is done."""
@@ -2990,6 +2992,8 @@ class ReposSync:
             return await self.content.read(key, project_path, sha)
         finally:
             lease.release()
+            with contextlib.suppress(Exception):
+                await self.git.trim_servers(key)
 
     async def _fetch_code_file_content(
         self, record: CodeFileRecord

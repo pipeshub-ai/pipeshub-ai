@@ -1457,3 +1457,22 @@ class TestARefusedGateLeavesNothingClaimed(TestCacheAccess):
         monkeypatch.setattr(CacheAccess, "current", lambda self, org, connector, stamp: False)
         assert await git.lease(key) is None
         assert self._claims_held(tmp_path) == 0
+
+
+async def test_index_reads_keep_a_bounded_number_of_git_processes(tmp_path) -> None:
+    """One object server per repository read: past the bound the oldest stop (the one just read stays), whatever the number of projects."""
+    from app.connectors.core.base.content_cache.content_fetch import ContentCache
+
+    cache = ContentCache(tmp_path, lambda _r: None)
+    stopped: list[RepoKey] = []
+
+    async def restart(key: RepoKey) -> None:
+        cache._servers.pop(key, None)
+        stopped.append(key)
+
+    cache.restart_server = restart  # type: ignore[method-assign]
+    keys = [RepoKey("org-1", "conn", str(i)) for i in range(12)]
+    for key in keys:
+        cache._servers[key] = object()  # type: ignore[assignment]
+    await cache.trim_servers(8, keep=keys[0])
+    assert stopped == keys[1:5] and len(cache._servers) == 8 and keys[0] in cache._servers

@@ -108,14 +108,17 @@ async def test_unresolved_name_does_not_block_issue_unlink(world, org, monkeypat
 
 
 async def test_gitattributes_read_leaves_no_git_process(world, org) -> None:
-    """Reading .gitattributes at sync time must not leave a long-lived `git cat-file --batch` per project behind the sync, and the
-    connector's cleanup must stop whatever the listing started."""
+    """Reading .gitattributes (and the contents) at sync time must not leave a long-lived `git cat-file --batch` per project behind
+    the sync, and the connector's cleanup must stop whatever the index-time reads started after it."""
     gl, p = world.gl, org["project"]
     gl.commit(p, {".gitattributes": "*.gen.py linguist-generated\n", "a.py": "a = 1\n"})
-    await world.sync()
+    await world.sync(index=False)
     git = world.connector.repos.git
     servers = dict(getattr(git._content, "_servers", {}) or {}) if git._content is not None else {}
     alive_after_sync = [s.process.pid for s in servers.values() if s.process.returncode is None]
+    await world.index()
+    servers = dict(getattr(git._content, "_servers", {}) or {}) if git._content is not None else {}
+    assert servers, "the index-time reads went through git"
     await world.connector.cleanup()
     await asyncio.sleep(0.2)
     alive_after_cleanup = [s.process.pid for s in servers.values() if s.process.returncode is None]
