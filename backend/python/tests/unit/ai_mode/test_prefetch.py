@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -33,6 +34,21 @@ def ocr_models(monkeypatch) -> list[str]:
     gaps: list[str] = []
     monkeypatch.setattr(prefetch, "ocr_gaps", lambda: list(gaps))
     return gaps
+
+
+def _clear_artifacts_path(monkeypatch) -> None:
+    """Drop ``DOCLING_ARTIFACTS_PATH`` under every casing: Docling's settings loader (and ``operator_artifacts_path``)
+    match the name case-insensitively, so a host's ``docling_artifacts_path`` would count too."""
+    for key in [k for k in os.environ if k.upper() == "DOCLING_ARTIFACTS_PATH"]:
+        monkeypatch.delenv(key)
+
+
+@pytest.fixture(autouse=True)
+def no_host_docling_models(monkeypatch) -> None:
+    """Docling's models come from the cache unless a test bakes them: the host's own bake or artifacts path must not
+    change what ``missing`` reports."""
+    monkeypatch.setenv("PIPESHUB_DOCLING_MODELS_DIR", "off")
+    _clear_artifacts_path(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -593,3 +609,117 @@ def test_ocr_gaps_checks_every_pinned_ocr_model_by_its_hash(tmp_path, monkeypatc
     (tmp_path / "bad.onnx").write_bytes(b"x")
     monkeypatch.setattr(models, "SHIPPED", (good, models.ModelFile("bad.onnx", "https://example.invalid/b", "0" * 64)))
     assert prefetch.ocr_gaps() == ["bad.onnx"]
+
+
+def _bake_docling(root: Path) -> None:
+    """A models directory as the image bakes it: every pinned file at its pinned size."""
+    from app.modules.parsers.pdf import docling_models
+
+    for model in docling_models.DOCLING_PDF_MODELS:
+        for name, pin in model.files.items():
+            path = root / model.folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("wb") as handle:
+                handle.truncate(pin.size)
+
+
+@pytest.fixture
+def baked(tmp_path, monkeypatch) -> Path:
+    from app.modules.parsers.pdf import docling_models, docling_processor
+
+    root = tmp_path / "baked"
+    root.mkdir()
+    # The image's own path, as in a container: a directory the operator names is also hashed, which fake files fail.
+    monkeypatch.setattr(docling_models, "DEFAULT_DIR", str(root))
+    monkeypatch.delenv(docling_models.MODELS_DIR_ENV, raising=False)
+    _clear_artifacts_path(monkeypatch)
+    monkeypatch.setattr(docling_processor, "_baked_disabled", False)
+    return root
+
+
+def test_docling_models_baked_into_the_image_are_not_missing_offline(hub, baked, monkeypatch) -> None:
+    """The image carries both models; with the hub offline and an empty cache they are what the parser loads."""
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    _fill(hub)
+    import shutil
+
+    for repo in prefetch.DOCLING_REPOS:
+        shutil.rmtree(hub / f"models--{repo.replace('/', '--')}")
+    _bake_docling(baked)
+    assert prefetch.missing() == []
+
+
+def test_docling_models_are_missing_when_neither_the_image_nor_the_cache_has_them(hub, baked, monkeypatch) -> None:
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    _fill(hub)
+    import shutil
+
+    for repo in prefetch.DOCLING_REPOS:
+        shutil.rmtree(hub / f"models--{repo.replace('/', '--')}")
+    assert prefetch.missing() == list(prefetch.DOCLING_REPOS)
+
+
+def test_docling_models_in_the_cache_only_are_not_missing(hub, baked) -> None:
+    _fill(hub)  # a bare image directory, the cache full
+    assert prefetch.missing() == []
+
+
+def test_an_incomplete_baked_directory_falls_back_to_the_cache_as_the_parser_does(hub, baked) -> None:
+    _fill(hub)
+    _bake_docling(baked)
+    (baked / "docling-project--docling-layout-heron" / "model.safetensors").unlink()  # a file the active mode requires
+    import shutil
+
+    shutil.rmtree(hub / "models--docling-project--docling-layout-heron")
+    assert prefetch.missing() == ["docling-project/docling-layout-heron"]
+
+
+def test_an_operators_artifacts_path_that_lacks_the_models_is_missing_whatever_the_cache_holds(hub, baked, monkeypatch) -> None:
+    """Docling reads that directory and nothing else, so a full cache does not help."""
+    _fill(hub)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))  # empty
+    assert prefetch.missing() == list(prefetch.DOCLING_REPOS)
+
+
+def test_an_operators_artifacts_path_that_is_partial_or_absent_is_missing(hub, baked, monkeypatch) -> None:
+    monkeypatch.setenv("PDF_DOCLING_TABLE_MODE", "accurate")  # the file removed below is the accurate mode's: pin the mode
+    _fill(hub)
+    _bake_docling(baked)
+    (baked / "docling-project--docling-models" / "model_artifacts" / "tableformer" / "accurate"
+     / "tableformer_accurate.safetensors").unlink()
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))
+    assert prefetch.missing() == list(prefetch.DOCLING_REPOS)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked / "nowhere"))
+    assert prefetch.missing() == list(prefetch.DOCLING_REPOS)
+
+
+def test_an_operators_artifacts_path_that_holds_the_models_is_not_missing(hub, baked, monkeypatch) -> None:
+    _bake_docling(baked)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))
+    assert not [r for r in prefetch.missing() if r in prefetch.DOCLING_REPOS]  # the cache is empty: only the path counts
+
+
+def test_the_check_names_the_operators_directory_and_its_remedy_when_that_directory_lacks_the_models(
+    hub, baked, monkeypatch, capsys
+) -> None:
+    """With DOCLING_ARTIFACTS_PATH set Docling reads that directory only and the fill command refuses to run, so
+    the check must not send the operator to the cache."""
+    _fill(hub)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))  # empty
+
+    assert prefetch.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    for repo in prefetch.DOCLING_REPOS:
+        assert repo in err
+    assert str(baked) in err and "DOCLING_ARTIFACTS_PATH" in err and "or unset it" in err
+    assert prefetch.PREFETCH_COMMAND not in err and "is not in the model cache" not in err
+
+
+def test_the_check_still_names_the_fill_command_when_no_artifacts_path_is_set(hub, baked, monkeypatch, capsys) -> None:
+    import shutil
+
+    _fill(hub)
+    for repo in prefetch.DOCLING_REPOS:
+        shutil.rmtree(hub / f"models--{repo.replace('/', '--')}")
+    assert prefetch.main(["--check"]) == 1
+    assert prefetch.PREFETCH_COMMAND in capsys.readouterr().err

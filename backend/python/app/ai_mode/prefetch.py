@@ -1,4 +1,5 @@
 """The models a Private AI mode runs on: fetch them into the Hugging Face cache once, and check they are there.
+(Docling's two models are the exception: when the image carries them, ``missing`` finds them there.)
 
     python -m app.ai_mode.prefetch [MODEL ...]   # download (needs a route to huggingface.co); MODEL adds an embedder
     python -m app.ai_mode.prefetch --check       # exit 1 and name what is missing
@@ -108,8 +109,28 @@ def pinned_revision(model_name: str) -> str | None:
     return PINNED_REVISIONS.get(model_name) if private_mode() else None
 
 
+def docling_fix() -> str:
+    """The remedy for a Docling model that is missing. With ``DOCLING_ARTIFACTS_PATH`` set Docling reads that
+    directory only (and the fill command refuses to run), so the fix is to fill it or unset the variable."""
+    from app.modules.parsers.pdf.docling_models import operator_artifacts_path
+
+    directory = operator_artifacts_path()
+    if directory:
+        return f"fill the directory DOCLING_ARTIFACTS_PATH names ({directory}) or unset it"
+    return PREFETCH_COMMAND
+
+
 def missing_model_message(model_name: str) -> str:
     """The log line and error for a model that is not in the cache while hub downloads are off."""
+    if model_name in DOCLING_REPOS:
+        from app.modules.parsers.pdf.docling_models import operator_artifacts_path
+
+        directory = operator_artifacts_path()
+        if directory:
+            return (
+                f"Model '{model_name}' is not in the Docling models directory DOCLING_ARTIFACTS_PATH names "
+                f"({directory}), which Docling reads instead of the model cache (HF_HOME). To fix: {docling_fix()}"
+            )
     extra = "" if model_name in PINNED_REVISIONS or model_name in DOCLING_REPOS else f" {model_name}"
     return (
         f"Model '{model_name}' is not in the model cache (HF_HOME) and hub downloads are off (HF_HUB_OFFLINE=1, "
@@ -245,11 +266,28 @@ def missing(embedding_model: str | None = None) -> list[str]:
         if not _loadable(repo, revision, _RERANKER_INT8 if repo == _RERANKER else ())
     ]
     gaps.extend(repo for repo in _extra(embedding_model) if not _loadable(repo, None))
-    gaps.extend(
-        repo for repo, (revision, files) in DOCLING_FILES.items()
-        if not all(_cached(repo, revision, f) for f in files)
-    )
+    served = _docling_served_from_disk()
+    if served is None:
+        gaps.extend(
+            repo for repo, (revision, files) in DOCLING_FILES.items()
+            if not all(_cached(repo, revision, f) for f in files)
+        )
+    elif not served:
+        gaps.extend(DOCLING_REPOS)  # the loader reads the operator's directory only, whatever the cache holds
     return gaps
+
+
+def _docling_served_from_disk() -> bool | None:
+    """Where Docling reads its PDF models, as the parser chooses it (``docling_processor._baked_choice``): ``True``
+    when the image's directory holds them, ``None`` when it reads the Hugging Face cache, and for the operator's
+    ``DOCLING_ARTIFACTS_PATH`` (which it reads and nothing else) whether that directory holds them."""
+    from app.modules.parsers.pdf import docling_models, docling_processor
+
+    mode = docling_processor._table_mode_name()
+    directory, source, _ = docling_processor._baked_choice(mode)
+    if source == "operator":
+        return docling_models.complete(docling_models.operator_artifacts_path(), mode)
+    return True if directory is not None else None
 
 
 def ocr_gaps() -> list[str]:
