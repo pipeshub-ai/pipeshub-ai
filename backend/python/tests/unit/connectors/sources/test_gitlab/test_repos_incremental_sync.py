@@ -1194,7 +1194,7 @@ class TestPolicyCleanupWithoutWalk:
         absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
         c, repos = _policy_world(scheme=None, gitattributes=absent, stored_folders=["vendor", "node_modules"])
         nodes = await c.data_store_provider.transaction().__aenter__()
-        rows = await nodes.get_nodes_by_filters()
+        rows = await nodes.get_nodes_by_filters(collection="records")
         rows[0]["isDeleted"] = True  # vendor is in the trash
         nodes.get_nodes_by_filters = AsyncMock(return_value=rows)
 

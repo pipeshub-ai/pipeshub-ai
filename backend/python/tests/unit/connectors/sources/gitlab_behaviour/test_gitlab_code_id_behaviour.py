@@ -25,6 +25,7 @@ from app.config.constants.arangodb import MimeTypes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.sources.gitlab.repos import ReposSync
 from app.models.entities import Record
 
 if TYPE_CHECKING:
@@ -122,7 +123,7 @@ def id_scans(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     real = FakeDataStore.get_nodes_by_filters
 
     async def counting(self, collection, filters, return_fields=None, **kw) -> list:
-        if return_fields == ["externalRecordId", "isDeleted"]:
+        if return_fields == ["_key", "externalRecordId", "isDeleted"] and "recordType" in filters:  # the exact scan
             scans.append(1)
         return await real(self, collection, filters, return_fields, **kw)
 
@@ -370,7 +371,7 @@ async def test_an_unreadable_store_walks_instead_of_stamping(harness, gitlab, ch
     real = FakeDataStore.get_nodes_by_filters
 
     async def failing(self, collection, filters, return_fields=None, **kw) -> list:
-        if return_fields == ["externalRecordId", "isDeleted"]:
+        if return_fields == ["_key", "externalRecordId", "isDeleted"] and "recordType" in filters:  # the exact scan
             raise ConnectionError("graph unavailable")
         return await real(self, collection, filters, return_fields, **kw)
 
@@ -898,16 +899,20 @@ async def test_older_unencoded_folder_links_keep_look_alikes_apart(harness, gitl
 
 @pytest.mark.parametrize("page", [1, 100])
 async def test_a_new_folder_never_takes_the_record_an_older_compare_wrote_for_its_look_alike(
-    harness, gitlab, db, checkpoints, page,
+    harness, gitlab, db, checkpoints, monkeypatch, page,
 ) -> None:
     """A compare stores a folder at its raw id without a tree sha: its id names it, whatever its link says.
-    ``a b/x`` is new to the store; the literal folder's record on ``a%20b/x`` stays the literal folder's."""
+    ``a b/x`` is new to the store; the literal folder's record on ``a%20b/x`` stays the literal folder's.
+    The exact scan reads every id here as raw (a literal ``%`` rebuilds to itself), so the id walk is forced."""
     await synced_with(harness, gitlab, NESTED_LOOKALIKES)
     for path in ("a b/x/y.md", "a b/x", "a b"):
         del db.records[blob(path) if path.endswith(".md") else tree(path)]
     with_unencoded_folder_links(db, tree_sha=False)
     before = live_code(db)
     forget_id_check(checkpoints)
+    async def flagged(self, project_id: int) -> bool:
+        return True
+    monkeypatch.setattr(ReposSync, "_stored_code_has_encoded_ids", flagged)
     gitlab.graphql_page_size = page
 
     await harness.sync()

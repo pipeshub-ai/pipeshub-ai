@@ -450,6 +450,11 @@ class FakeDataStore:
         if collection == "recordGroups":
             nodes = [{"id": g.id, "connectorId": g.connector_id, "externalGroupId": g.external_group_id,
                       "name": g.name} for g in self.db.record_groups.values()]
+        elif collection == "codeFiles":
+            # A code file's own document: its stored path, under the group its record belongs to.
+            groups = {ext: g.id for ext, g in self.db.record_groups.items()}
+            nodes = [{"id": r.id, "connectorId": r.connector_id, "recordGroupId": groups.get(r.external_record_group_id),
+                      "filePath": r.file_path} for r in self.db.records.values() if getattr(r, "file_path", None) is not None]
         else:
             nodes = [{"id": r.id, "connectorId": r.connector_id, "externalRecordId": r.external_record_id,
                       "externalGroupId": r.external_record_group_id, "webUrl": r.weburl,
@@ -464,6 +469,9 @@ class FakeDataStore:
             # `_key` is the node's id, as both graph stores answer it.
             found = [{f: n.get("id" if f == "_key" else f) for f in return_fields} for n in found]
         return found
+
+    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> RecordGroup | None:
+        return await self.db.get_record_group_by_external_id(connector_id, external_id)
 
     async def get_record_by_key(self, key: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
         r = self.db.record_by_id(key)
