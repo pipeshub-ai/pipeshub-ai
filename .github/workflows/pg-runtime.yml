@@ -649,7 +649,7 @@ jobs:
   # 17 and 18 alike): the pull-request legs take about 17 minutes of pytest in all (the slow-server legs up to 0.5 s per reply about 14 of
   # them, the rest 3), each part with about 8 minutes of setup, against a 30 minute limit. The legs marked resume_gate (outages of 45 s and
   # more, doubles, the slow-server legs from 0.8 s and the 0.5 s legs at pool 1 and 2, the slow zombie) run on the nightly schedule and
-  # by hand, on both versions, in four more parts of about 29, 23 and 24 minutes of pytest (measured by QA on PostgreSQL 17 and 18: the slow-server legs from 0.5 s at pool 1 and 2 are the long ones), each with about 8 minutes of setup, against 60.
+  # by hand, on both versions, in four more parts of about 29, 23 and 24 minutes of pytest (measured on PostgreSQL 17 and 18: the slow-server legs from 0.5 s at pool 1 and 2 are the long ones), each with about 8 minutes of setup, against 60.
   resume-faults:
     if: >-
       github.event_name != 'pull_request' ||

@@ -407,7 +407,7 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
 APP_SCHEMA_GENERATION = 16
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"

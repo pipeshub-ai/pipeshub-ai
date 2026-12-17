@@ -88,7 +88,7 @@ async def test_the_first_delivery_of_a_licence_fences_the_row_before_the_prep_an
     assert result is True
     assert calls[:1] == ["fence"] and calls.index("fence") < calls.index("prep") < calls.index("spawn"), calls
     args = service.graph_provider.update_node_fields_if_match.await_args.args
-    assert args[3] == {"bootResumeToken": None}, "compare-and-set on the token the row holds now"
+    assert args[3] == {"bootResumeToken": None, "status": "IDLE", "lastSyncStartedAtTimestamp": None}, "compare-and-set on the row as it was read"
     assert args[2]["bootResumeToken"] == "tok" and args[2]["status"] == "FULL_SYNCING" and args[2]["lastSyncStartedAtTimestamp"] > 0
 
 
@@ -98,7 +98,13 @@ async def test_a_second_delivery_of_the_same_licence_is_dropped_by_the_row(servi
 
 
 async def test_a_delivery_that_loses_the_race_for_the_row_is_dropped(service) -> None:
-    result, calls = await _licensed(service, {"_key": "c1", "status": "IDLE"}, update=AsyncMock(return_value=False))
+    doc = {"_key": "c1", "status": "IDLE"}
+
+    async def lose(key, collection, updates, expected, *a, **k):
+        doc["bootResumeToken"] = "the-winners"  # the other delivery's write landed between this one's read and its write
+        return False
+
+    result, calls = await _licensed(service, doc, update=AsyncMock(side_effect=lose))
     assert result is True and calls == [], "a zombie consumer and its successor race on one row: one wins"
 
 
@@ -439,6 +445,8 @@ async def test_two_deliveries_that_both_read_the_row_before_either_writes_start_
     assert sorted(results) == [False, True], results
     assert row["bootResumeToken"] == "tok" and row["status"] == "SYNCING"
     assert await rc.begin_licence(graph, "c1", "tok", "SYNCING") is False, "a delivery after the start finds the token"
+    assert await rc.begin_licence(graph, "c1", "tok-of-the-next-boot", "SYNCING") == rc.LIVE_RUN, "the first start is alive: nothing is begun on it"
+    row["status"] = "IDLE"  # its run ended
     assert await rc.begin_licence(graph, "c1", "tok-of-the-next-boot", "SYNCING") is True, "a later licence is a new start"
 
 
@@ -513,6 +521,7 @@ async def test_a_start_that_fails_after_the_fence_releases_the_token_so_the_rede
             patch.object(service, "_update_app_status", AsyncMock(side_effect=[RuntimeError("lock write failed"), None, None])):
         first = await service._handle_start_sync("s3", payload)
         assert first is False and "bootResumeToken" not in row, "the failed start gives the token back"
+        assert row["status"] == "IDLE", "and the running status the fence wrote: no run is behind it, and a live-looking row would refuse the redelivery"
         second = await service._handle_start_sync("s3", payload)
     assert second is True and row["bootResumeToken"] == "tok" and stub.spawn.await_count == 1, "the redelivery began the start"
 

@@ -40,6 +40,7 @@ from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.registry.filters import read_saved_filters
 from app.connectors.core.registry.folder_id_scope import remove_contents_first
 from app.connectors.core.sync.resume_claim import (
+    LIVE_RUN,
     begin_licence,
     redeem_licence,
     release_licence,
@@ -120,6 +121,14 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 def _stored_type(connector_doc: dict[str, Any] | None) -> str:
     """The instance's stored type as a registry name ("Google Drive" -> "googledrive"), or ""."""
     return ((connector_doc or {}).get("type") or "").replace(" ", "").lower()
+
+
+def _over_run(payload: dict[str, Any]) -> tuple[int, int] | None:
+    """The running row the licence's publisher judged dead (``resumeOverRun``: its start and its last heartbeat), or None."""
+    raw = payload.get("resumeOverRun")
+    if isinstance(raw, (list, tuple)) and len(raw) == 2 and all(isinstance(v, int) and not isinstance(v, bool) for v in raw):
+        return (raw[0], raw[1])
+    return None
 
 
 def _message_timestamp_ms(payload: dict[str, Any]) -> int | None:
@@ -1100,10 +1109,16 @@ class EventService:
                 began = await begin_licence(
                     self.graph_provider, connector_id, str(licence),
                     AppStatus.FULL_SYNCING.value if effective_full_sync else AppStatus.SYNCING.value,
+                    over_run=_over_run(payload),
                 )
                 if began is None:
                     self.logger.warning(f"Could not record the start of {connector_id}'s resume licence; redelivering the event")
                     return False, False
+                if began == LIVE_RUN:
+                    # Another process's run is alive on the row (this process's own lease cannot see it). Nothing is begun; the catch-up
+                    # is on the row and that run's finish hands it back.
+                    self.logger.info(f"Resume of {connector_id} not begun: a run is alive; its finish will run the connector once more")
+                    return True, False
                 if not began:
                     self.logger.info(f"Resume of {connector_id} dropped: a delivery of this event already began it")
                     return True, False

@@ -1,4 +1,4 @@
-"""An ArangoDB whose apps rule is an earlier generation takes this build's writes: a database a round-14 build raised to generation 9 (a rule
+"""An ArangoDB whose apps rule is an earlier generation takes this build's writes: a database an earlier build raised to generation 9 (a rule
 with syncStartClock and syncStartedAtStore only) is widened by this build (generation 10), as is a generation-8 one. The rule is strict with
 additionalProperties false, so a field the live rule lacks refuses the write (and a licensed start is redelivered for ever). Real ArangoDB."""
 from __future__ import annotations
@@ -14,7 +14,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.sync import resume_claim as rc
 
-LOG = logging.getLogger("qa15regen")
+LOG = logging.getLogger("apps_rule_upgrade")
 APPS = CollectionNames.APPS.value
 pytestmark = pytest.mark.skipif(not os.getenv("ARANGO_IT_URL"), reason="needs ARANGO_IT_URL")
 
@@ -58,12 +58,12 @@ async def _writes(provider, key: str) -> dict:
     return out
 
 
-@pytest.mark.parametrize("live_rule", ["gen8", "gen9_round14"])
-async def test_qa15_an_install_at_an_earlier_rule_takes_this_builds_writes(live_rule) -> None:
+@pytest.mark.parametrize("live_rule", ["gen8", "gen9_earlier_build"])
+async def test_an_install_at_an_earlier_rule_takes_this_builds_writes(live_rule) -> None:
     from app.schema.arango.documents import APP_SCHEMA_GENERATION, app_schema
     from tests.integration.real_graph import connect_arango
 
-    db = f"qa15_regen_{live_rule}"
+    db = f"apps_rule_upgrade_{live_rule}"
     first = await connect_arango(LOG, db)
     rule = copy.deepcopy(app_schema)
     for field in (rc.START_AT_STORE_FOR, rc.HB_CLOCK, rc.HB_SEEN_VALUE, rc.HB_SEEN_AT):

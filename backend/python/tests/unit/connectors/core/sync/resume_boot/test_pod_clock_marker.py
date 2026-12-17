@@ -2,8 +2,8 @@
 and the coordinator are the model's).
 
 A start written before a pod knew the store's clock carries ``syncStartClock: pod``. The mark means "do not order by this timestamp"; it
-covers a connector for the skew the contract allows and no longer, and the writer's correction is retried (QA-79). The sweep is the
-product's, over the World's rows (QA-67, QA-80)."""
+covers a connector for the skew the contract allows and no longer, and the writer's correction is retried. The sweep is the
+product's, over the World's rows."""
 # ruff: noqa: ANN202
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def test_a_peer_reading_another_pods_drain_stamp_at_300s_skew_runs_nothing_twice
     assert rep["unstarted"] == 0
 
 
-# --- QA-79: a pod mark that is never corrected stops covering ------------------------------------------------------------------------------
+# --- a pod mark that is never corrected stops covering ------------------------------------------------------------------------------
 @pytest.mark.parametrize("skew", [0.0, -300.0, 300.0])
 def test_webhook_rows_stamped_by_a_pod_that_died_before_its_store_opened_are_caught_up_by_a_boot_an_hour_later(skew) -> None:
     """Pod 0's store never opens in its life; its drain runs the webhook rows on its own clock (``syncStartClock: pod``); it is killed at
@@ -126,7 +126,7 @@ def test_a_later_store_clock_run_clears_the_mark() -> None:
     assert {r.get("syncStartClock") for r in rows.values()} == {"store"}
 
 
-# --- QA-67 and QA-80 with the product's sweep over the World's rows -------------------------------------------------------------------------
+# --- the product's sweep over the World's rows -------------------------------------------------------------------------
 @pytest.mark.parametrize("open_after", [6.0, 30.0, 90.0])
 @pytest.mark.parametrize("kind", ["queued", "flagged_idle"])
 def test_a_single_replica_with_a_late_store_resets_none_of_the_runs_it_started(open_after, kind) -> None:
@@ -237,7 +237,7 @@ def test_plain_rows_run_on_a_far_off_pod_clock_are_not_run_again_by_a_peer_withi
     assert rep["unstarted"] == 0
 
 
-# --- QA-85 / the coordinator's rule: no licence is ever begun on a live run, and a dead row is resumed within the stated bound -----------------
+# --- no licence is ever begun on a live run, and a dead row is resumed within the stated bound -----------------
 LIVENESS = ["leases", "oss_local", "leases_unreadable"]
 OPENS_TOGETHER = [25.0, 20.0]
 WRITER_NEVER = [10**6, 20.0]

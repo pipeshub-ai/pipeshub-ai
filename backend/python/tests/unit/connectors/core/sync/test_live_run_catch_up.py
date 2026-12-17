@@ -1,0 +1,288 @@
+"""A catch-up owed to a connector whose run is alive is never published behind that run, and a licence is never begun on a live row.
+
+Two layers, both tested here: the boot resume's decision (``ResumeClaim._hold``) records the debt on the row with a compare-and-set
+(``pendingResync``) instead of publishing, and the start handler's fence (``begin_licence``) refuses a licence over a running row whose
+heartbeat is alive, whatever the process-local coordinator admitted. The run's own finish hands the flag back."""
+# ruff: noqa: ANN202, ANN001
+from __future__ import annotations
+
+import asyncio
+import logging
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from app.connectors.core.sync import resume_claim as rc
+from app.connectors.core.sync import sync_runner as sr
+from app.connectors.core.sync.resume_claim import (
+    JUDGED_RUN,
+    LIVE_RUN,
+    OWED_ALWAYS,
+    PgResumeClaimStore,
+    ResumeClaim,
+    ResumeJob,
+    StartOutcome,
+    begin_licence,
+    owe_catch_up_on_live_run,
+)
+from tests.support.resume_fake_pg import FakePg
+from tests.support.resume_world import run_virtual
+
+LOG = logging.getLogger("live_run_catch_up")
+NOW = 1_800_000_000_000
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    rc.reset_pod_clock_state()
+    rc.set_active_store(None)
+    yield
+    rc.reset_pod_clock_state()
+    rc.set_active_store(None)
+
+
+class Graph:
+    """A graph with the one conditional write the fence uses (a row of fields, a compare-and-set on some of them)."""
+
+    def __init__(self, row, *, move_on_read: dict | None = None, fail_read: bool = False):
+        self.row = dict(row)
+        self.move_on_read = move_on_read
+        self.fail_read = fail_read
+        self.writes: list[tuple[dict, dict, bool]] = []
+
+    async def get_document(self, cid=None, collection=None, raise_on_error=False, *, document_key=None):
+        if self.fail_read:
+            raise ConnectionError("down")
+        doc = dict(self.row)
+        if self.move_on_read:
+            self.row.update(self.move_on_read)  # the row moves right after this read
+            self.move_on_read = None
+        return doc
+
+    async def update_node_fields_if_match(self, cid, collection, updates, expected):
+        ok = all(self.row.get(k) == v for k, v in expected.items())
+        self.writes.append((dict(updates), dict(expected), ok))
+        if ok:
+            self.row.update(updates)
+        return ok
+
+
+def _row(**kw):
+    base = {"status": "SYNCING", "lastSyncStartedAtTimestamp": NOW - 600_000, "updatedAtTimestamp": NOW - 20_000, rc.HB_CLOCK: "store"}
+    base.update(kw)
+    return base
+
+
+def _begin(graph, token="t1", over=None):
+    with patch.object(rc, "coordination_now_ms", lambda: NOW):
+        return asyncio.run(begin_licence(graph, "c1", token, "SYNCING", over_run=over))
+
+
+# --- the row fence --------------------------------------------------------------------------------------------------------------
+def test_a_licence_is_not_begun_on_a_running_row_with_a_live_heartbeat_and_the_catch_up_goes_on_the_row() -> None:
+    g = Graph(_row())
+    assert _begin(g) == LIVE_RUN
+    assert g.row["pendingResync"] is True and g.row.get(rc.BOOT_RESUME_TOKEN) is None
+    assert g.row["lastSyncStartedAtTimestamp"] == NOW - 600_000 and g.row["updatedAtTimestamp"] == NOW - 20_000
+
+
+@pytest.mark.parametrize("status", ["SYNCING", "FULL_SYNCING"])
+def test_either_running_status_is_a_live_run(status) -> None:
+    assert _begin(Graph(_row(status=status))) == LIVE_RUN
+
+
+@pytest.mark.parametrize("status", ["IDLE", "QUEUED"])
+def test_a_licence_is_begun_on_a_row_that_is_not_running(status) -> None:
+    g = Graph(_row(status=status))
+    assert _begin(g) is True and g.row[rc.BOOT_RESUME_TOKEN] == "t1" and g.row["status"] == "SYNCING"
+
+
+def test_a_licence_is_begun_on_a_run_whose_heartbeat_is_a_whole_stale_window_old() -> None:
+    g = Graph(_row(updatedAtTimestamp=NOW - sr.stale_sync_after_ms() - 1000))
+    assert _begin(g) is True and g.row[rc.BOOT_RESUME_TOKEN] == "t1"
+
+
+def test_a_pod_clock_heartbeat_is_alive_until_a_reader_noted_it_a_stale_window_ago() -> None:
+    beat = NOW - 10_000_000
+    assert _begin(Graph(_row(updatedAtTimestamp=beat, **{rc.HB_CLOCK: "pod"}))) == LIVE_RUN  # never judged by its timestamp
+    noted = Graph(_row(updatedAtTimestamp=beat, **{rc.HB_CLOCK: "pod", rc.HB_SEEN_VALUE: beat, rc.HB_SEEN_AT: NOW - sr.stale_sync_after_ms() - 1000}))
+    assert _begin(noted) is True
+
+
+def test_a_licence_over_the_run_its_publisher_judged_dead_is_begun_and_over_no_other_run() -> None:
+    row = _row()  # a lapsed lease with a recent heartbeat: dead to the publisher, alive to the row
+    judged = (row["lastSyncStartedAtTimestamp"], row["updatedAtTimestamp"])
+    assert _begin(Graph(row), over=judged) is True
+    assert _begin(Graph(row), over=(judged[0], judged[1] - 1)) == LIVE_RUN  # the run has beaten since: alive
+    assert _begin(Graph(row), over=(judged[0] + 1, judged[1])) == LIVE_RUN  # another run
+
+
+def test_the_licence_that_began_is_dropped_on_redelivery() -> None:
+    g = Graph(_row(status="IDLE"))
+    assert _begin(g) is True
+    assert _begin(g) is False
+
+
+def test_another_licences_race_loses_even_when_the_row_moved() -> None:
+    g = Graph(_row(status="IDLE"), move_on_read={rc.BOOT_RESUME_TOKEN: "other"})
+    assert _begin(g) is False
+
+
+def test_a_run_that_starts_between_the_read_and_the_write_is_not_licensed_over() -> None:
+    g = Graph(_row(status="IDLE"), move_on_read={"status": "SYNCING", "lastSyncStartedAtTimestamp": NOW - 1000, "updatedAtTimestamp": NOW - 1000})
+    assert _begin(g) == LIVE_RUN and g.row.get(rc.BOOT_RESUME_TOKEN) is None and g.row["pendingResync"] is True
+
+
+def test_a_gone_row_is_dropped_and_an_unreadable_one_redelivered() -> None:
+    class Gone(Graph):
+        async def get_document(self, *a, **k):
+            return None
+
+    assert _begin(Gone(_row())) is False
+    assert _begin(Graph(_row(), fail_read=True)) is None
+
+
+def test_the_catch_up_is_not_written_on_a_row_whose_run_ended_in_the_meantime() -> None:
+    g = Graph(_row(status="IDLE"))
+    assert asyncio.run(owe_catch_up_on_live_run(g, "c1", _row())) is False
+    assert "pendingResync" not in g.row
+
+
+# --- the finish hands the flag back --------------------------------------------------------------------------------------------
+def test_the_runs_finish_re_issues_the_catch_up_recorded_on_its_row_and_clears_it() -> None:
+    from app.connectors.core.sync.sync_dispatcher import SubmitResult
+
+    row = _row(pendingResync=True, status="IDLE")
+    submitted = []
+
+    class G(Graph):
+        async def update_node(self, cid, collection, fields):
+            self.row.update(fields)
+            return True
+
+    class Disp:
+        async def submit(self, spec):
+            submitted.append(spec)
+            return SubmitResult.ACCEPTED
+
+    g = G(row)
+    with patch("app.connectors.core.sync.sync_dispatcher.get_dispatcher", lambda: Disp()):
+        asyncio.run(sr._reissue_pending_resync(g, LOG, "c1", SimpleNamespace(connector_id="c1")))
+    assert len(submitted) == 1 and g.row["pendingResync"] is False
+
+
+# --- the boot resume's decision -----------------------------------------------------------------------------------------------
+def _decide(row, *, owed=OWED_ALWAYS, leased=None, owe=True, wait_s=300.0):
+    """Phase B on one connector whose row is ``row``; what was published and what was recorded."""
+    from app.connectors_main import _row_view
+
+    seen = SimpleNamespace(published=[], owed_calls=0, judged=[], finished=[])
+
+    async def go():
+        pg = FakePg(0.05)
+        store = PgResumeClaimStore(LOG, pg.client(0), 3)
+        with patch.object(rc, "time", SimpleNamespace(time=lambda: pg.now_ms() / 1000, monotonic=lambda: asyncio.get_running_loop().time())):
+            store.boot_ms = await store.open_check()
+            await asyncio.sleep(wait_s)
+            now = pg.now_ms()
+            r = {"lastSyncStartedAtTimestamp": store.boot_ms - 600_000, "updatedAtTimestamp": now - 20_000, rc.START_CLOCK: "store", rc.HB_CLOCK: "store", **row}
+
+            async def read_row():
+                view = _row_view(r)
+                from dataclasses import replace
+                return view if leased is None else replace(view, leased=leased)
+
+            async def publish(token):
+                seen.published.append(token)
+                seen.judged.append(JUDGED_RUN.get())
+                return StartOutcome.STARTED
+
+            async def owe_catch_up():
+                seen.owed_calls += 1
+                return owe
+
+            async def never(*a):
+                raise AssertionError
+
+            claim = ResumeClaim(LOG, store)
+            await claim.resume_one(ResumeJob("c1", owed, read_row, publish, never, owe_catch_up))
+            await asyncio.sleep(5)
+            await claim.close()
+            seen.row = r
+
+    run_virtual(go)
+    return seen
+
+
+@pytest.mark.parametrize("leased", [True, None])
+def test_an_always_owed_connector_whose_run_is_alive_publishes_nothing_and_records_the_catch_up(leased) -> None:
+    seen = _decide({"status": "SYNCING"}, leased=leased)
+    assert seen.published == [] and seen.owed_calls == 1
+
+
+def test_an_always_owed_connector_whose_run_is_dead_is_resumed_over_exactly_that_run() -> None:
+    seen = _decide({"status": "SYNCING", "updatedAtTimestamp": 1_000}, leased=False)
+    assert len(seen.published) == 1 and seen.owed_calls == 0
+    assert seen.judged[0] == (seen.row["lastSyncStartedAtTimestamp"], seen.row["updatedAtTimestamp"])
+
+
+def test_a_connector_that_is_not_running_is_published_with_no_judged_run() -> None:
+    seen = _decide({"status": "IDLE"})
+    assert len(seen.published) == 1 and seen.judged == [None] and seen.owed_calls == 0
+
+
+def test_when_the_row_moved_before_the_catch_up_was_recorded_the_claim_is_given_back_and_decided_again() -> None:
+    seen = _decide({"status": "SYNCING"}, leased=True, owe=False)
+    assert seen.published == [] and seen.owed_calls >= 1  # the waiter asks again; nothing was started
+
+
+def test_a_job_with_no_way_to_record_the_catch_up_publishes_nothing_behind_a_live_run() -> None:
+    from app.connectors_main import _row_view
+
+    published = []
+
+    async def go():
+        pg = FakePg(0.05)
+        store = PgResumeClaimStore(LOG, pg.client(0), 3)
+        with patch.object(rc, "time", SimpleNamespace(time=lambda: pg.now_ms() / 1000, monotonic=lambda: asyncio.get_running_loop().time())):
+            store.boot_ms = await store.open_check()
+            await asyncio.sleep(300)
+            now = pg.now_ms()
+            r = {"status": "SYNCING", "lastSyncStartedAtTimestamp": store.boot_ms - 600_000, "updatedAtTimestamp": now - 20_000, rc.START_CLOCK: "store"}
+
+            async def read_row():
+                return _row_view(r)
+
+            async def publish(token):
+                published.append(token)
+                return StartOutcome.STARTED
+
+            async def never(*a):
+                raise AssertionError
+
+            claim = ResumeClaim(LOG, store)
+            await claim.resume_one(ResumeJob("c1", OWED_ALWAYS, read_row, publish, never))
+            await claim.close()
+
+    run_virtual(go)
+    assert published == []
+
+
+# --- a note that cannot be written is logged, at most once per connector per window ------------------------------------------------
+def test_a_heartbeat_note_that_fails_is_logged_once_per_connector_per_window(caplog) -> None:
+    import app.connectors_main as cm
+
+    class G:
+        async def update_node_fields_if_match(self, *a, **k):
+            raise RuntimeError("refused")
+
+    doc = {"id": "c1", "status": "SYNCING", cm.HB_CLOCK: "pod", "updatedAtTimestamp": 5}
+    cm._note_failure_logged_at.clear()
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(cm._note_pod_heartbeats(G(), LOG, [doc, dict(doc, id="c2")], NOW))
+        asyncio.run(cm._note_pod_heartbeats(G(), LOG, [doc], NOW))
+        assert sum("heartbeat_note_failed" in r.getMessage() or "heartbeat_note_failed" in str(getattr(r, "event", "")) for r in caplog.records) == 2
+        with patch.object(cm.time, "monotonic", lambda: 10**9):
+            asyncio.run(cm._note_pod_heartbeats(G(), LOG, [doc], NOW))
+    assert sum("heartbeat_note_failed" in r.getMessage() or "heartbeat_note_failed" in str(getattr(r, "event", "")) for r in caplog.records) == 3

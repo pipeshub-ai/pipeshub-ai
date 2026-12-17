@@ -1,4 +1,4 @@
-"""Round 14: the start-up sweep and the lease read against OSS's own coordinator."""
+"""The start-up sweep and the lease read against OSS's own coordinator."""
 # ruff: noqa: ANN202
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 from app.connectors.core.sync import resume_claim as rc
 from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
 
-LOG = logging.getLogger("round14")
+LOG = logging.getLogger("sweep_and_lease_read")
 
 
 def _graph(stuck=()):

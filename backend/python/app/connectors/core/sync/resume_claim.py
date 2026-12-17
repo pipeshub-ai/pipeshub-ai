@@ -125,6 +125,7 @@ class RowView:
     hb_seen_value: int = 0  # the heartbeat value a reader recorded on the row ...
     hb_seen_at_ms: int = 0  # ... and when, on the store's clock (the observation that declares a pod-clock heartbeat dead)
     start_unknown: bool = False  # ``last_started_ms`` was written from a pod clock: it only says "about then" (see ``UNKNOWN_START_SKEW_SECONDS``)
+    started_raw_ms: int = 0  # lastSyncStartedAtTimestamp exactly as the row holds it (``last_started_ms`` may be a corrected reading of it)
 
 
 def _seconds(name: str, default: int, logger: logging.Logger) -> int:
@@ -154,6 +155,7 @@ class _Process:
         self.started = time.monotonic()  # the process start, on the monotonic clock
         self.active: ResumeClaimStore | None = None  # the store this process's consumers redeem against and read the clock from
         self.pending = False  # a store is wanted but not decided: the pod's clock is the only one
+        self.own_clock = False  # run on the operator's override, with no claim store at all: the pod's clock is the only one for good
         self.pod_clock_starts: dict[str, tuple[int, int]] = {}  # connector -> (the value written, that moment without any store offset)
 
 
@@ -228,6 +230,12 @@ def store_decided() -> None:
     _p().pending = False
 
 
+def own_clock_only() -> None:
+    """This process runs without a claim store (the operator's override): its clock is the only one it will ever have, so what it stamps
+    says so (the start and the heartbeat are marked ``pod``) and a peer that has a store never judges them by their timestamps."""
+    _p().own_clock = True
+
+
 def store_clock_ready() -> bool:
     return not _p().pending
 
@@ -252,7 +260,7 @@ def run_start_stamp(connector_id: str) -> int:
     opening, or down), it is the pod's: that is remembered, and the row is marked (``start_clock_fields``) so that every pod reads it
     as "started, time unknown" and none resumes the connector for it. The stamp itself is not rewritten (the heartbeat is keyed on it)."""
     now = coordination_now_ms()
-    if _p().pending:
+    if _p().pending or _p().own_clock:
         store = _p().active
         _p().pod_clock_starts[connector_id] = (now, now - (store.clock_offset_ms if store is not None else 0))
     else:
@@ -269,7 +277,7 @@ def start_clock_fields(connector_id: str, stamp: int) -> dict[str, Any]:
 
 def heartbeat_fields() -> dict[str, Any]:
     """The row fields for a heartbeat written now: which clock it is on (the pod's while this process does not know the store's)."""
-    if _p().pending:
+    if _p().pending or _p().own_clock:
         return {HB_CLOCK: "pod"}
     return {HB_CLOCK: "store", HB_SEEN_VALUE: None, HB_SEEN_AT: None}
 
@@ -297,6 +305,7 @@ def forget_pod_clock_start(connector_id: str, written: int) -> None:
 def reset_pod_clock_state() -> None:
     """Back to a process that has not begun opening a store (tests)."""
     store_decided()
+    _p().own_clock = False
     STATUS.clock_skew_s = None
     STATUS._skew_logged_at = None
     _p().pod_clock_starts.clear()
@@ -317,38 +326,82 @@ async def redeem_licence(connector_id: str, token: str) -> bool | None:
 BOOT_RESUME_TOKEN = "bootResumeToken"
 
 
-async def begin_licence(graph_provider: Any, connector_id: str, token: str, status: str) -> bool | None:  # noqa: ANN401
+#: ``begin_licence``'s answer when the row shows a run that is alive: nothing is begun, and the catch-up the event carried is recorded
+#: on the row (``pendingResync``), so that run's own finish runs the connector once more.
+LIVE_RUN = "live_run"
+
+#: The run a phase-B decision judged dead, as the row showed it: (lastSyncStartedAtTimestamp, updatedAtTimestamp). Set by the claim around
+#: the publish; the event it publishes carries it, and ``begin_licence`` lets a licence begin over exactly that run and over no other
+#: running row. (The decision knew things the row cannot show, such as a lapsed sync lease.)
+JUDGED_RUN: contextvars.ContextVar[tuple[int, int] | None] = contextvars.ContextVar("resume_judged_run", default=None)
+
+_BEGIN_ATTEMPTS = 4
+
+
+async def owe_catch_up_on_live_run(graph_provider: Any, connector_id: str, doc: dict[str, Any]) -> bool:  # noqa: ANN401
+    """Record, on the row, the catch-up a live run owes: ``pendingResync``, as a compare-and-set on the run the row shows (its status and
+    its start), so the flag can never land on a row whose run ended or was replaced in the meantime. The run's finish hands the flag back
+    (``sync_runner._reissue_pending_resync``); a run that dies leaves it for the stale repair and the next boot. True when written."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.connectors.core.constants import ConnectorStateKeys
+
+    return bool(await graph_provider.update_node_fields_if_match(
+        connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True},
+        {"status": doc.get("status"), ConnectorStateKeys.LAST_SYNC_STARTED_AT: doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)},
+    ))
+
+
+async def begin_licence(
+    graph_provider: Any, connector_id: str, token: str, status: str, over_run: tuple[int, int] | None = None,  # noqa: ANN401
+) -> bool | str | None:
     """The fence at the first side effect of a licensed start: the run's first status write, made as a compare-and-set on the
     connector's row keyed by the licence token, before the full-sync prep and before the run is spawned.
 
     True: this delivery began the licence (the row now shows ``status``, the start time on the store's clock and the token).
     False: another delivery already did (a redelivery after a completed start, a zombie consumer and its successor race on one row,
-    exactly one wins): drop the event. None: the row could not be read or written: redeliver. No clock is compared.
+    exactly one wins): drop the event. ``LIVE_RUN``: the row shows a run that is alive (a running status whose heartbeat is not stale,
+    by the rule the stale repair uses), so nothing is begun; the catch-up is recorded on the row and the event is acked. The one running
+    row a licence may begin over is the run the publisher judged dead (``over_run``, which the event carries). None: the row could not
+    be read or written: redeliver. No pod clock is compared.
 
     The redeem is idempotent for the current token, so a redelivery always reaches this check; the row, not the store's marker,
     says whether the licence was used."""
     from app.config.constants.arangodb import CollectionNames
     from app.connectors.core.constants import ConnectorStateKeys
+    from app.connectors.core.sync.sync_runner import sync_progress_is_stale
 
+    start_key = ConnectorStateKeys.LAST_SYNC_STARTED_AT
     try:
-        doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
-        if not isinstance(doc, dict):
-            return False  # the connector is gone
-        current = doc.get(BOOT_RESUME_TOKEN)
-        if current == token:
-            return False
-        now = coordination_now_ms()
-        applied = await graph_provider.update_node_fields_if_match(
-            connector_id,
-            CollectionNames.APPS.value,
-            {
-                "status": status, ConnectorStateKeys.LAST_SYNC_STARTED_AT: now, "updatedAtTimestamp": now, BOOT_RESUME_TOKEN: token,
-                START_CLOCK: "store", START_AT_STORE: None, START_AT_STORE_FOR: None,
-                HB_CLOCK: "store", HB_SEEN_VALUE: None, HB_SEEN_AT: None,
-            },
-            {BOOT_RESUME_TOKEN: current},
-        )
-        return bool(applied)
+        for _ in range(_BEGIN_ATTEMPTS):
+            doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+            if not isinstance(doc, dict):
+                return False  # the connector is gone
+            current = doc.get(BOOT_RESUME_TOKEN)
+            if current == token:
+                return False
+            now = coordination_now_ms()
+            if doc.get("status") in _STATUS_RUNNING:
+                judged = over_run is not None and (int(doc.get(start_key) or 0), int(doc.get("updatedAtTimestamp") or 0)) == tuple(over_run)
+                if not judged and not sync_progress_is_stale(doc, now):
+                    if await owe_catch_up_on_live_run(graph_provider, connector_id, doc):
+                        return LIVE_RUN
+                    continue  # the row moved while it was read: ask again
+            applied = await graph_provider.update_node_fields_if_match(
+                connector_id,
+                CollectionNames.APPS.value,
+                {
+                    "status": status, start_key: now, "updatedAtTimestamp": now, BOOT_RESUME_TOKEN: token,
+                    START_CLOCK: "store", START_AT_STORE: None, START_AT_STORE_FOR: None,
+                    HB_CLOCK: "store", HB_SEEN_VALUE: None, HB_SEEN_AT: None,
+                },
+                {BOOT_RESUME_TOKEN: current, "status": doc.get("status"), start_key: doc.get(start_key)},
+            )
+            if applied:
+                return True
+            again = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+            if not isinstance(again, dict) or again.get(BOOT_RESUME_TOKEN) != current:
+                return False  # another delivery began a licence (or the connector went) between the read and the write
+        return None  # the row never held still: redeliver
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -356,15 +409,16 @@ async def begin_licence(graph_provider: Any, connector_id: str, token: str, stat
 
 
 async def release_licence(graph_provider: Any, connector_id: str, token: str) -> None:  # noqa: ANN401
-    """A licensed start that failed after the row fence and asks for a redelivery: take the token off the row again, so the redelivery
-    (which redeems the same licence) can begin it instead of finding its own token and being dropped. Compare-and-set on the token: a
+    """A licensed start that failed after the row fence and asks for a redelivery: take the token off the row again and the row's running
+    status with it (no run is behind it, and a running row with a fresh heartbeat is a live run to the fence), so the redelivery (which redeems
+    the same licence) can begin it instead of finding its own token and being dropped, or a live-looking row. Compare-and-set on the token: a
     row another licence has taken since is left alone. Best effort: a failure here leaves the old behaviour (the redelivery is dropped
     and the stale-sync repair and the next boot recover the connector)."""
-    from app.config.constants.arangodb import CollectionNames
+    from app.config.constants.arangodb import AppStatus, CollectionNames
 
     with contextlib.suppress(Exception):
         await graph_provider.update_node_fields_if_match(
-            connector_id, CollectionNames.APPS.value, {BOOT_RESUME_TOKEN: None}, {BOOT_RESUME_TOKEN: token}
+            connector_id, CollectionNames.APPS.value, {BOOT_RESUME_TOKEN: None, "status": AppStatus.IDLE.value}, {BOOT_RESUME_TOKEN: token}
         )
 
 
@@ -1261,6 +1315,10 @@ class ResumeJob:
     read_row: Callable[[], Awaitable[RowView]]
     publish: Callable[[str], Awaitable[StartOutcome]]  # hand the start to the consumers, carrying the licence token
     queue_failed: Callable[[], Awaitable[None]]  # a start that failed after the licence: queue it for the drain
+    #: Record the catch-up a live run owes on its row (``owe_catch_up_on_live_run``, on the row as it is now). True: recorded (or the
+    #: connector is gone); False: the row is no longer a running row (the run ended, or changed): decide again. None (a job built with
+    #: no way to record it): the live run is taken as the catch-up, as a run in flight always was for a connector owed nothing more.
+    owe_catch_up: Callable[[], Awaitable[bool]] | None = None
 
 
 @dataclass
@@ -1383,6 +1441,11 @@ class ResumeClaim:
         # takes it). Where the coordinator cannot say, while its heartbeat moves. A row left SYNCING by a pod that was killed is not
         # a run in flight: it is resumed, as it was before the claim existed, whenever the replacement boots (the repair that would
         # mark it failed runs after 30-35 minutes; waiting for it would leave the connector idle that long).
+        return self._run_alive(row)
+
+    def _run_alive(self, row: RowView) -> bool:
+        """Whether the run a running row shows is alive: its sync lease (the coordinator's word), or where the coordinator cannot say, its
+        heartbeat."""
         if row.leased is not None:
             return row.leased
         from app.connectors.core.sync.sync_runner import stale_sync_after_ms
@@ -1442,6 +1505,20 @@ class ResumeClaim:
                 self._finish_in_background(holder, stamp, started=True)
                 settled = True
                 return False
+            if job.owed == OWED_ALWAYS and row.status in _STATUS_RUNNING and self._run_alive(row):
+                # An always-owed connector's run that began before this boot is alive: it is not this resume's start (a catch-up is
+                # owed), and no event may be published behind it (a consumer in another process cannot see it). The catch-up is
+                # recorded on the row, and the run's own finish runs the connector once more (a run that dies leaves the flag for
+                # the stale repair and the next boot).
+                recorded = True if job.owe_catch_up is None else await job.owe_catch_up()
+                if not recorded:
+                    self._finish_in_background(holder, stamp, started=False)  # the row moved: ask again from the claim
+                    settled = True
+                    return True
+                holder.started = True
+                self._finish_in_background(holder, stamp, started=True)
+                settled = True
+                return False
             if row.status in _STATUS_RUNNING:
                 covered = False  # a run that is not in flight (``_serves_the_resume`` said so) served nothing: it died
             elif 0 < job.owed < OWED_ALWAYS:
@@ -1464,7 +1541,11 @@ class ResumeClaim:
                 self._finish_in_background(holder, stamp, started=False)
                 settled = True
                 return True
-            outcome = await job.publish(token)
+            judged = JUDGED_RUN.set((row.started_raw_ms, row.updated_ms) if row.status in _STATUS_RUNNING else None)
+            try:
+                outcome = await job.publish(token)
+            finally:
+                JUDGED_RUN.reset(judged)
             holder.started = outcome.counts_as_resumed
             if outcome.counts_as_resumed:
                 self._finish_in_background(holder, stamp, started=True)
