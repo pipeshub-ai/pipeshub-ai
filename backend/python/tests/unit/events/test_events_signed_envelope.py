@@ -1,6 +1,7 @@
 """A signed envelope (.p7m) reaches the handler of the file it holds, with that file's bytes."""
 from __future__ import annotations
 
+import hashlib
 import io
 import zipfile
 from pathlib import Path
@@ -24,7 +25,7 @@ from tests.unit.events.test_events import (
     _make_event_processor,
 )
 from tests.unit.events.test_events_file_types import _dispatch
-from tests.unit.events.test_spooled_input_parity import handle_of
+from tests.unit.events.test_spooled_input_parity import handle_of, text_pdf
 from tests.unit.modules.parsers.test_signed_envelope import signed
 from tests.unit.services.messaging.spool_support import spool  # noqa: F401
 
@@ -67,13 +68,10 @@ async def test_a_repository_file_named_p7m_is_not_unwrapped() -> None:
     assert "process_docx_document" not in routed
 
 
-async def test_a_large_envelope_leaves_the_held_file_in_its_spool(spool) -> None:  # noqa: F811
-    """A download large enough to be spooled is still parsed from the file, on its reader's own memory estimate."""
-    data = samples.make_dotx("s")
-    handle = handle_of(spool, signed(data))
+async def _index(event: dict, *, handle: object = None, record: dict | None = None) -> tuple[list, object, object, object]:
+    """Run *event* through the dispatcher with stand-in readers, the duplicate check left real."""
     ep, _logger, processor, graph = _make_event_processor()
-    graph.get_document.return_value = {"_key": "rec-1", "recordType": "FILE"}
-    event = _make_event_payload(extension="p7m", mime_type=_P7M, buffer=None, record_name="Minutes.docx.p7m")
+    graph.get_document.return_value = record or {"_key": "rec-1", "recordType": "FILE"}
 
     async def read(**_kw):  # noqa: ANN202
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id="rec-1"))
@@ -84,11 +82,35 @@ async def test_a_large_envelope_leaves_the_held_file_in_its_spool(spool) -> None
             setattr(processor, name, MagicMock(side_effect=lambda **kw: read(**kw)))
     shape_scan.governor_started()
     try:
-        with patch.object(ep, "_find_duplicate_records", AsyncMock(return_value=[])):
-            events = await _drain(ep.on_event(event, spool_handle=handle))
+        with (
+            patch.object(ep, "_find_duplicate_records", AsyncMock(return_value=[])),
+            patch.object(ep, "update_record_fields", AsyncMock(return_value=True)) as written,
+        ):
+            events = await _drain(ep.on_event(event, spool_handle=handle) if handle is not None else ep.on_event(event))
     finally:
         shape_scan.governor_stopped()
+    return events, processor, graph, written
+
+
+async def test_a_large_envelope_leaves_the_held_file_in_its_spool(spool) -> None:  # noqa: F811
+    """A download large enough to be spooled is still parsed from the file, on its reader's own memory estimate."""
+    data = samples.make_dotx("s")
+    handle = handle_of(spool, signed(data))
+    event = _make_event_payload(extension="p7m", mime_type=_P7M, buffer=None, record_name="Minutes.docx.p7m")
+    events, processor, _graph, _written = await _index(event, handle=handle)
     started = next(e for e in events if e.event == IndexingEvent.START_PARSING)
     assert (started.data.reader, started.data.spooled) == ("docx", True)
     assert processor.process_docx_document.call_args.kwargs["spool_handle"] is handle
     assert (Path(handle.path).read_bytes(), handle.size) == (data, len(data))
+
+
+@pytest.mark.parametrize("spooled", [False, True], ids=["in-memory", "spooled"])
+@pytest.mark.parametrize("name", ["Minutes.docx.p7m", "Contract.pdf.p7m"])  # a PDF is hashed first, by the page limit
+async def test_the_stored_checksum_is_the_envelopes(spool, name: str, spooled: bool) -> None:  # noqa: F811
+    """A source compares `md5Checksum` with the checksum of the file it sent: the held file's would read as a change
+    on every sync."""
+    envelope = signed(text_pdf(pages=2) if ".pdf" in name else samples.make_dotx("s"))
+    event = _make_event_payload(extension="p7m", mime_type=_P7M, buffer=None if spooled else envelope, record_name=name)
+    _events, _processor, _graph, written = await _index(event, handle=handle_of(spool, envelope) if spooled else None)
+    stored = [call.args[1]["md5Checksum"] for call in written.call_args_list if "md5Checksum" in call.args[1]]
+    assert stored == [hashlib.md5(envelope, usedforsecurity=False).hexdigest()]
