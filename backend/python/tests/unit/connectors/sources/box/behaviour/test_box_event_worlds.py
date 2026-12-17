@@ -18,7 +18,10 @@ stored: content no PipesHub user could see, which the walk leaves unwritten, and
 with no listing) or a user joining a group can make readable; it waits for the next walk. When a user joins a group,
 that also covers a stored item with a folder above it in Box that the graph never stored (the item was stored without
 its folders, through a share of its own or a move): the group's share on a folder higher up has no stored chain down to
-it until the next walk. Moves get no such allowance (below). Each world's last
+it until the next walk. A move within its owner, applied from the graph with no listing, leaves the same shape for
+what is under the moved item; a move across owners gets no such allowance (below). Either allowance holds from that
+step until a walk (a gap) stores the missing folder, or the item no longer has one. A mark keeps a move it merged a
+later event into, so its window lasts as long as the move is owed, whatever event came last. Each world's last
 check, after a complete platform full sync, allows only the access-only limit. While a walk is owed (a gap walk cut
 short, resumed by the next run), the events after its anchor wait for it to settle, so an item a not yet read
 event names may also be missing, until a run reads that event.
@@ -184,7 +187,7 @@ def unread_items(api: FakeBoxApi, checkpoints: Any) -> set[str]:  # noqa: ANN401
 
 def kept_items(checkpoints: Any, *, flagged_only: bool = False) -> set[str]:  # noqa: ANN401
     marks = (checkpoints.kv.get(MARKS) or {}).get("marks") or []
-    return {m["id"] for m in marks if not flagged_only or m.get("event_type") in FLAGGED}
+    return {m["id"] for m in marks if not flagged_only or m.get("event_type") in FLAGGED or m.get("moved") is True}
 
 
 # Changes the reconciler flags and retries instead of applying on read.
@@ -202,19 +205,26 @@ def stored_under(db: Any, item_ids: set[str]) -> set[str]:  # noqa: ANN401
 
 def check(api: FakeBoxApi, db: Any, people: list[str], seed: int, step: str, kept: set[str],  # noqa: ANN401
           flagged: set[str] = frozenset(), *, earlier: EarlierReaders | None = None, moved: str | None = None,
-          joined: bool = False, strict: bool = False, unread: set[str] = frozenset()) -> None:
+          joined: bool = False, strict: bool = False, unread: set[str] = frozenset(),
+          waiting: set[str] = frozenset()) -> set[str]:
     """No extra but under a flagged change not read back yet (or, after a gap, stale records); missing only by
-    the declared limits."""
+    the declared limits. Returns the stored items missing because a folder above them was never stored, allowed at
+    this step (``waiting``, carried until a walk, holds the ones allowed at earlier steps)."""
+    allowed: set[str] = set()
     window = stored_under(db, set(flagged))
     for user_id, d in differences(api, db, people).items():
         stale = earlier.stale_allowed(user_id, box_reads(api, user_id)) if earlier is not None else set()
         over = d["extra"] - window - stale
         assert not over, f"seed {seed} {step}: {user_id} over-reads {sorted(over)}"
         never_stored = set() if strict else set(api.items) - set(db.records)
+        orphaned = {i for i in d["missing"] if set(_above(api, i)) & never_stored
+                    and (joined or i in waiting or (moved is not None and moved in {i} | set(_above(api, i))))}
+        allowed |= orphaned
         unexplained = {i for i in d["missing"] if not only_by_access_only(api, user_id, i)
                        and not ({i} | set(_above(api, i))) & kept and i not in never_stored and i not in unread
-                       and not (joined and set(_above(api, i)) & never_stored)}
+                       and i not in orphaned}
         assert not unexplained, f"seed {seed} {step}: {user_id} misses {sorted(unexplained)}"
+    return allowed
 
 
 def _above(api: FakeBoxApi, item_id: str) -> list[str]:
@@ -249,6 +259,7 @@ async def event_world(box_api: FakeBoxApi, db: Any, checkpoints: Any, seed: int,
     await connector.run_sync()
     check(api, db, people, seed, "first walk", set())
     earlier, gapped = EarlierReaders(db), False
+    waiting: set[str] = set()
     earlier.note(api)
     for n in range(steps):
         gap = rng.random() < 0.12
@@ -272,10 +283,13 @@ async def event_world(box_api: FakeBoxApi, db: Any, checkpoints: Any, seed: int,
 
         await connector.run_sync()
 
-        check(api, db, people, seed, f"step {n} ({what}{', gap' if gap else ''})", kept_items(checkpoints),
-              kept_items(checkpoints, flagged_only=True), earlier=earlier if gapped else None,
-              moved=item_id if what.startswith("move") else None, joined=what == "member in",
-              strict=strict and what.startswith("share"), unread=unread_items(api, checkpoints))
+        if gap and position:
+            waiting = set()  # this run walked
+        waiting = check(api, db, people, seed, f"step {n} ({what}{', gap' if gap else ''})", kept_items(checkpoints),
+                        kept_items(checkpoints, flagged_only=True), earlier=earlier if gapped else None,
+                        moved=item_id if what == "move" else None, joined=what == "member in",
+                        strict=strict and what.startswith("share"), unread=unread_items(api, checkpoints),
+                        waiting=waiting)
         earlier.note(api)
     api.faults.clear()
     await connector.run_sync()

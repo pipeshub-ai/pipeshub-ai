@@ -80,6 +80,8 @@ export const AIModelsApi = {
       connectionId?: string;
       /** One declaration for the endpoint every model in the batch shares. */
       locality?: 'local';
+      /** Fields an edition adds to the add request. */
+      [field: string]: unknown;
     },
     options: SSEStreamingOptions,
     // Rows fail one by one through onError while others are saved, so refresh however it ends.
@@ -163,6 +165,8 @@ export const AIModelsApi = {
     isDefault?: boolean;
     contextLength?: number | null;
     locality?: 'local';
+    /** Fields an edition adds to the add request. */
+    [field: string]: unknown;
   }) => {
     const { modelName, ...rest } = payload;
     const body =
