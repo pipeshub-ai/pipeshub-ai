@@ -484,10 +484,14 @@ function TeamConnectorsPageContent() {
     newlyConfiguredConnectorId ? s.syncTogglePending[newlyConfiguredConnectorId] === 'on' : false
   );
 
+  // Why the dialog's last start failed, kept with the connector it was for.
+  const [startSyncError, setStartSyncError] = useState<{ id: string; message: string } | null>(null);
+
   // The dialog stays open (and closable) while the sync starts; the card shows it either way.
   const handleStartSyncingFromDialog = useCallback(async () => {
     const instanceId = newlyConfiguredConnectorId;
     if (!instanceId) return;
+    setStartSyncError(null);
     const typeName = connectorTypeInfo?.name ?? '';
     const instance = instances.find((i) => i._key === instanceId);
 
@@ -502,6 +506,12 @@ function TeamConnectorsPageContent() {
         description: t('workspace.connectors.toasts.syncStartedLongDescription'),
       },
       failureTitle: t('workspace.connectors.toasts.syncError'),
+      // A dismissed attempt that fails later must not replace the open dialog's reason.
+      onFailure: (message) => {
+        if (useConnectorsStore.getState().newlyConfiguredConnectorId === instanceId) {
+          setStartSyncError({ id: instanceId, message });
+        }
+      },
       action: async () => {
         const outcome = await startConnectorSync({ _key: instanceId, type: connectorTypeInfo?.type });
         if (outcome?.kind === 'requires-desktop') {
@@ -538,6 +548,7 @@ function TeamConnectorsPageContent() {
   const handleDoLater = useCallback(() => {
     setShowConfigSuccessDialog(false);
     setNewlyConfiguredConnectorId(null);
+    setStartSyncError(null);
   }, [setShowConfigSuccessDialog, setNewlyConfiguredConnectorId]);
 
   // ── Render ─────────────────────────────────────────────────
@@ -573,6 +584,7 @@ function TeamConnectorsPageContent() {
           onStartSyncing={handleStartSyncingFromDialog}
           onDoLater={handleDoLater}
           isStarting={isStartingSyncFromDialog}
+          error={startSyncError?.id === newlyConfiguredConnectorId ? startSyncError.message : undefined}
         />
         <AdminAccessRequiredDialog
           open={adminAccessDialogOpen}

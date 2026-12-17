@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
+from app.connectors.core.address_policy import connector_public_only
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.models.entities import (
@@ -165,6 +166,7 @@ async def _apply_live_ticket_context_metadata(
         frontend_url=frontend_url,
         config_service=config_service,
         readable_issue_ids=readable_issue_ids,
+        public_only_for=lambda connector_id: connector_public_only(graph_provider, connector_id),
     )
     app_id = record.get("connector_id") or record.get("connectorId")
     if connection_sources is not None and app_id not in set(connection_sources.get("apps") or ()):
