@@ -595,14 +595,14 @@ async def _handle_get_nodes(
                         named = NO_NAMED
                         held: dict[str, Any] = {}
                         if _named_candidate(query, bounded):
-                            named = await _named_set(request, knowledge_hub_service, query, listing, prepared, limited=limited, held=held)
+                            named = await _named_set(request, knowledge_hub_service, query, org_id, listing, prepared, limited=limited, held=held)
                         result = None
                         if named.nodes is not None:
                             # Listed from the nodes the listing names: each already admitted, so only the request's own
                             # filters, the connection limit and the page remain.
                             try:
                                 result = await _listing_named(
-                                    request, knowledge_hub_service, query, named.nodes,
+                                    request, knowledge_hub_service, query, org_id, named.nodes,
                                     bounded=bounded, params=listing_params, limited=limited, arrows=named.arrows, fields=named.fields,
                                     record_types_hold_folders=named.record_types_hold_folders,
                                 )
@@ -1127,11 +1127,11 @@ def _named_candidate(query: dict[str, Any], bounded: BoundedCursor | None) -> bo
 
 
 async def _named_set(
-    request: Request, service: KnowledgeHubService, query: dict[str, Any], listing: KnowledgeHubListing, prepared: object,
+    request: Request, service: KnowledgeHubService, query: dict[str, Any], org_id: str, listing: KnowledgeHubListing, prepared: object,
     *, limited: bool, held: dict[str, Any] | None = None,
 ) -> NamedSet:
     """What the listing names for this request. The root gate is read only if the listing asks for it."""
-    org_id, user_id = query["org_id"], query["user_id"]
+    user_id = query["user_id"]
 
     read: list[RootGate | None] = []
 
@@ -1148,7 +1148,7 @@ async def _named_set(
 
 
 async def _listing_named(
-    request: Request, service: KnowledgeHubService, query: dict[str, Any], nodes: list[Any],
+    request: Request, service: KnowledgeHubService, query: dict[str, Any], org_id: str, nodes: list[Any],
     *, bounded: BoundedCursor | None, params: dict[str, Any], limited: bool,
     arrows: Callable[[list[str]], Awaitable[dict[str, bool]]] | None = None,
     fields: Callable[[list[str]], Awaitable[dict[str, Mapping[str, Any]]]] | None = None,
@@ -1157,7 +1157,7 @@ async def _listing_named(
     """The root of an active listing read from the nodes it names, each already readable and admitted: the request's filters,
     the connection limit, the providers' order and one page of the rest, with exact totals. Read again on every page."""
     graph_provider = request.app.state.graph_provider
-    org_id, user_id, limit = query["org_id"], query["user_id"], query["limit"]
+    user_id, limit = query["user_id"], query["limit"]
     include = query["include"] or []
     extras = [i for i in include if i != "counts"] or None
     items = await service.named_node_items(user_id, org_id, nodes)
