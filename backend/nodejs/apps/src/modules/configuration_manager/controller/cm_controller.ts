@@ -4011,7 +4011,9 @@ export const addAIModelProvider =
 
         const newConfig = {
           provider,
-          configuration: endpoint ? { ...configuration, endpoint } : configuration,
+          configuration: endpoint
+            ? { ...configuration, endpoint }
+            : configuration,
           modelKey,
           isMultimodal,
           isDefault,
@@ -4420,7 +4422,9 @@ export const updateAIModelProvider =
           forwardingCredentialsCleared =
             moved && hasForwardingCredentials(latestSaved);
           current.model.configuration = mergeAiModelCredentials(
-            correctedTo ? { ...configuration, endpoint: correctedTo } : configuration,
+            correctedTo
+              ? { ...configuration, endpoint: correctedTo }
+              : configuration,
             moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
           );
           // A connection sends one key to one endpoint: a member saved with /v1 alone would make the next
@@ -4435,7 +4439,8 @@ export const updateAIModelProvider =
                   entry.modelKey !== modelKey &&
                   aiModelDestinationsDiffer(
                     correctedConfiguration,
-                    entry.configuration ?? {},
+                    (entry.configuration as
+                      Record<string, unknown> | undefined) ?? {},
                   ),
               ),
             );
