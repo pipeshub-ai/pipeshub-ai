@@ -34,6 +34,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
+from app.config.configuration_service import ConfigConflict
 from app.connectors.core.registry.filters import (
     FilterCollection,
     FilterOperator,
@@ -42,6 +43,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
 )
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -662,8 +664,11 @@ class FolderIdScoped:
 
 
 async def _saved(config_service: ConfigurationService, path: str, value: dict[str, Any]) -> bool:
-    """Whether ``value`` was written to ``path``; a store that could not take it is a write that did not happen."""
+    """Whether ``value`` was written to ``path``. A store that could not take it, a write that kept losing to another
+    writer, or a stored mark that cannot be read (so is not replaced) is a write that did not happen: a mark that cannot
+    be cleared stops the sync (``FilterSettingsUnavailableError``), and an applied mark not saved is applied again by
+    the next run."""
     try:
         return await config_service.update_config(path, lambda _current: value, keep_in_cache=False)
-    except ConnectionError:
+    except (ConnectionError, ConfigConflict, SecretUnavailable):
         return False
