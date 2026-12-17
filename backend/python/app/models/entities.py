@@ -559,7 +559,8 @@ class Record(StampedOnce):
             # Imported here: that module imports this one.
             from app.connectors.core.base.source_metadata import source_metadata
 
-            lines.extend(source_metadata().context_lines(self.edition_fields))
+            # Each on one line here too: the values are the source's words, and a line break in one would start a header line.
+            lines.extend(one_line(line) for line in source_metadata().context_lines(self.edition_fields))
 
         if self.semantic_metadata:
             if include_full_semantic:

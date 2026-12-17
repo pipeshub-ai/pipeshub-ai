@@ -86,8 +86,8 @@ class SourceMetadataReader(ABC):
 
     def context_lines(self, fields: EditionFields) -> list[str]:
         """The lines that tell a model reading a record what its held ``fields`` say (``Record.to_llm_context``, after
-        the record's own header lines), one fact a line; none here. The values are the source's own words, so a reader that shows them limits their
-        length and keeps each on one line."""
+        the record's own header lines), one fact a line; none here. The values are the source's own words: a line break in a line is escaped where
+        the lines are shown, and a reader limits their length."""
         return []
 
 
