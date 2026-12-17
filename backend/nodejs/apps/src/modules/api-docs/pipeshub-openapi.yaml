@@ -24374,6 +24374,21 @@ components:
             "No AI models found").
         models:
           $ref: '#/components/schemas/AIModelsConfig'
+        lockedModels:
+          type: object
+          additionalProperties: false
+          description: >-
+            Present only when the caller cannot set a model type: it says whether one is already set,
+            which the caller's own `models` do not show.
+          properties:
+            embedding:
+              type: object
+              additionalProperties: false
+              required:
+                - configured
+              properties:
+                configured:
+                  type: boolean
     GetModelsByTypeResponse:
       type: object
       additionalProperties: false

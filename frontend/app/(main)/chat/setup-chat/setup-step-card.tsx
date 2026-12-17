@@ -47,11 +47,14 @@ const typingElsewhere = (e: KeyboardEvent): boolean =>
 export function SetupStepCard({
   step,
   mailDone,
+  locked = false,
   onSkip,
   onSaved,
 }: {
   step: SetupStepId;
   mailDone: boolean;
+  /** This admin cannot do the step: it says who can, and offers only "Not now". */
+  locked?: boolean;
   onSkip: (step: SetupStepId) => void;
   /** A form saved: read what is set up again. */
   onSaved: () => void;
@@ -72,7 +75,7 @@ export function SetupStepCard({
     onModelSaved,
   });
   const embedding = useAiModelsManager({
-    enabled: step === 'embeddings',
+    enabled: step === 'embeddings' && !locked,
     registryCapability: 'embedding',
     initialCapabilitySection: 'embedding',
     orderProviders: defaultFirst,
@@ -94,6 +97,7 @@ export function SetupStepCard({
   ];
 
   const choices = (): Choice[] => {
+    if (locked) return [];
     switch (step) {
       case 'model':
         return llm.providers.map((p) => ({
@@ -151,15 +155,21 @@ export function SetupStepCard({
     return () => window.removeEventListener('keydown', onKey);
   }, [blocked]);
 
-  const loading = (step === 'model' && llm.loadingProviders) || (step === 'embeddings' && embedding.loadingProviders);
-  const hint = step === 'invite' && !mailDone ? t('setupChat.card.invite.hintNoMail') : t(`setupChat.card.${step}.hint`);
+  const loading =
+    !locked && ((step === 'model' && llm.loadingProviders) || (step === 'embeddings' && embedding.loadingProviders));
+  const question = locked ? t('setupRequired.embedding.lockedTitle') : t(`setupChat.card.${step}.question`);
+  const hint = locked
+    ? t('setupRequired.embedding.lockedBody')
+    : step === 'invite' && !mailDone
+      ? t('setupChat.card.invite.hintNoMail')
+      : t(`setupChat.card.${step}.hint`);
 
   return (
     <>
       {!blocked && (
         <Box
           role="group"
-          aria-label={t(`setupChat.card.${step}.question`)}
+          aria-label={question}
           style={{
             marginBottom: 'var(--space-2)',
             width: '100%',
@@ -176,7 +186,7 @@ export function SetupStepCard({
               {t('setupChat.card.eyebrow')}
             </Text>
             <Text size="3" weight="medium">
-              {t(`setupChat.card.${step}.question`)}
+              {question}
             </Text>
             <Text size="1" color="gray">
               {hint}
@@ -191,7 +201,7 @@ export function SetupStepCard({
               <ChoiceRows rows={rows} numbered />
             )}
           </Box>
-          {SKIPPABLE_STEPS.includes(step) && (
+          {(locked || SKIPPABLE_STEPS.includes(step)) && (
             <Flex justify="end" px="4" py="2" style={{ borderTop: '1px solid var(--olive-4)' }}>
               <Button size="3" variant="soft" color="gray" onClick={() => onSkip(step)}>
                 {t('setupChat.notNow')}

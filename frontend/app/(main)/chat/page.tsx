@@ -1605,6 +1605,7 @@ function ChatContent() {
         <SetupStepCard
           step={setupChat.current}
           mailDone={setupChat.mailDone}
+          locked={setupChat.steps?.find((s) => s.id === setupChat.current)?.locked}
           onSkip={setupChat.skip}
           onSaved={setupChat.refresh}
         />

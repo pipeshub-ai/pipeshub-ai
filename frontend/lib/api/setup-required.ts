@@ -5,10 +5,8 @@ import { SETUP_KINDS, useSetupRequiredStore, type SetupKind } from '@/lib/store/
 
 export const SETUP_REQUIRED = 'SETUP_REQUIRED';
 
-const kindsOf = (details: Record<string, unknown> | undefined): SetupKind[] => {
-  const missing = details?.missing;
-  return Array.isArray(missing) ? SETUP_KINDS.filter((k) => missing.includes(k)) : [];
-};
+const kindsOf = (value: unknown): SetupKind[] =>
+  Array.isArray(value) ? SETUP_KINDS.filter((k) => value.includes(k)) : [];
 
 // Binary requests get the JSON error body as bytes, and the toast decision is synchronous.
 const bodyOf = (data: unknown): unknown => {
@@ -21,12 +19,7 @@ const bodyOf = (data: unknown): unknown => {
   }
 };
 
-/**
- * What the refused action needs, from a raw axios error, a ProcessedError or a
- * stream error (anything with `code` and `details`). Null when the error is not
- * a setup refusal or names nothing this app knows.
- */
-export function missingSetupOf(error: unknown): SetupKind[] | null {
+const refusalOf = (error: unknown): Record<string, unknown> | null => {
   if (!error || typeof error !== 'object') return null;
   const e = error as Partial<ProcessedError> & { response?: { data?: unknown } };
   let code = e.code;
@@ -37,9 +30,25 @@ export function missingSetupOf(error: unknown): SetupKind[] | null {
     code = extractApiErrorCode(body);
     details = extractApiErrorDetails(body);
   }
-  if (code !== SETUP_REQUIRED) return null;
-  const kinds = kindsOf(details);
+  return code === SETUP_REQUIRED ? (details ?? {}) : null;
+};
+
+/**
+ * What the refused action needs, from a raw axios error, a ProcessedError or a
+ * stream error (anything with `code` and `details`). Null when the error is not
+ * a setup refusal or names nothing this app knows.
+ */
+export function missingSetupOf(error: unknown): SetupKind[] | null {
+  const kinds = kindsOf(refusalOf(error)?.missing);
   return kinds.length ? kinds : null;
+}
+
+/** Opens the card for a refusal. False when `error` is not one. */
+function showSetupRefusal(error: unknown): boolean {
+  const missing = missingSetupOf(error);
+  if (!missing) return false;
+  useSetupRequiredStore.getState().show(missing, undefined, kindsOf(refusalOf(error)?.locked));
+  return true;
 }
 
 // The settings saves that can satisfy a refusal.
@@ -68,8 +77,7 @@ export async function watchSetupResponse(response: Response): Promise<void> {
     .clone()
     .json()
     .catch(() => null);
-  const missing = missingSetupOf({ response: { data: body } });
-  if (missing) useSetupRequiredStore.getState().show(missing);
+  showSetupRefusal({ response: { data: body } });
 }
 
 const watched = new WeakSet<AxiosInstance>();
@@ -87,8 +95,7 @@ export function watchSetupRequired(client: AxiosInstance): void {
     if (method && method !== 'get' && method !== 'delete') noteSettingsSaved(response.config.url, response.config.data);
     return response;
   }, (error: unknown) => {
-    const missing = missingSetupOf(error);
-    if (missing) useSetupRequiredStore.getState().show(missing);
+    showSetupRefusal(error);
     return Promise.reject(error);
   });
 }

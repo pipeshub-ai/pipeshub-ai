@@ -12058,7 +12058,9 @@
     "embedding": {
       "title": "Conferma il modello di embedding per continuare",
       "body": "Rende i tuoi file ricercabili. Il modello integrato non richiede chiavi ed è difficile da cambiare dopo l'indicizzazione dei file.",
-      "action": "Rivedi gli embedding"
+      "action": "Rivedi gli embedding",
+      "lockedTitle": "Il modello di embedding non è configurato",
+      "lockedBody": "Si imposta una sola volta per l'intera installazione. Chiedi all'amministratore dell'installazione di aggiungerne uno."
     },
     "storage": {
       "title": "Scegli l'archiviazione dei file per continuare",

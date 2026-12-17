@@ -105,3 +105,19 @@ describe('SetupStepCard', () => {
     expect(screen.queryByRole('group')).toBeNull();
   });
 });
+
+describe('a step this admin cannot do', () => {
+  it('says who can, offers no provider, and can be put off', () => {
+    render(
+      <Theme>
+        <SetupStepCard step="embeddings" mailDone locked onSkip={onSkip} onSaved={() => undefined} />
+      </Theme>,
+    );
+    expect(screen.getByText("Embedding model isn't set up")).toBeTruthy();
+    expect(screen.queryByText('OpenAI')).toBeNull();
+    fireEvent.keyDown(window, { key: '1' });
+    expect(openAdd).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(onSkip).toHaveBeenCalledWith('embeddings');
+  });
+});

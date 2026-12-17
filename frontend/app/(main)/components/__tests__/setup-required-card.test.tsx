@@ -27,7 +27,7 @@ const card = (props: React.ComponentProps<typeof SetupRequiredCard> = {}) =>
 describe('SetupRequiredCard', () => {
   beforeEach(() => {
     who.isAdmin = true;
-    useSetupRequiredStore.setState({ missing: [], held: null, composers: 0, panel: null });
+    useSetupRequiredStore.setState({ missing: [], locked: [], held: null, composers: 0, panel: null });
   });
   afterEach(cleanup);
 
@@ -56,6 +56,19 @@ describe('SetupRequiredCard', () => {
       expect(screen.getByText('Ask your workspace admin to finish setting up the workspace.')).toBeTruthy();
       cleanup();
     }
+  });
+
+  it('tells an admin who cannot set the embedding model who can, after what they can set', () => {
+    useSetupRequiredStore.getState().show(['embedding', 'storage'], undefined, ['embedding']);
+    card();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose storage' }));
+    act(() => {
+      useSetupRequiredStore.getState().openPanel(null);
+      useSetupRequiredStore.getState().resolve(['storage']);
+    });
+    expect(screen.getByText("Embedding model isn't set up")).toBeTruthy();
+    expect(screen.getByText(/Ask the installation's administrator/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Review embeddings' })).toBeNull();
   });
 
   it('SC-04 asks a held question again, once, and clears the card', () => {

@@ -12274,7 +12274,9 @@
     "embedding": {
       "title": "Pro pokračování potvrďte model embeddingů",
       "body": "Umožňuje vyhledávání ve vašich souborech. Vestavěný model nepotřebuje klíč a po indexaci souborů se těžko mění.",
-      "action": "Zkontrolovat embeddingy"
+      "action": "Zkontrolovat embeddingy",
+      "lockedTitle": "Model pro embeddingy není nastaven",
+      "lockedBody": "Nastavuje se jednou pro celou instalaci. Požádejte správce instalace, aby ho přidal."
     },
     "storage": {
       "title": "Pro pokračování vyberte úložiště souborů",

@@ -23,6 +23,8 @@ export interface HeldQuestion {
 interface SetupRequiredState {
   /** Empty when nothing is waiting on setup. */
   missing: SetupKind[];
+  /** Kinds in `missing` that this person cannot set, admin or not. */
+  locked: SetupKind[];
   held: HeldQuestion | null;
   /** The last refusal was the held question itself, so its card belongs to that chat, not to other pages. */
   fromChat: boolean;
@@ -32,7 +34,7 @@ interface SetupRequiredState {
   panel: SetupPanelKind | null;
   openPanel: (panel: SetupPanelKind | null) => void;
   /** `held` is kept when the same question is refused again. */
-  show: (missing: readonly SetupKind[], held?: HeldQuestion | null) => void;
+  show: (missing: readonly SetupKind[], held?: HeldQuestion | null, locked?: readonly SetupKind[]) => void;
   dismiss: () => void;
   /** A settings save set these up. A held question keeps the card, to be asked from there. */
   resolve: (kinds: readonly SetupKind[]) => void;
@@ -46,14 +48,20 @@ interface SetupRequiredState {
  */
 export const useSetupRequiredStore = create<SetupRequiredState>((set) => ({
   missing: [],
+  locked: [],
   held: null,
   fromChat: false,
   composers: 0,
   panel: null,
   openPanel: (panel) => set({ panel }),
-  show: (missing, held) =>
-    set((s) => ({ missing: [...missing], held: held === undefined ? s.held : held, fromChat: Boolean(held) })),
-  dismiss: () => set({ missing: [], held: null, fromChat: false }),
+  show: (missing, held, locked = []) =>
+    set((s) => ({
+      missing: [...missing],
+      locked: [...locked],
+      held: held === undefined ? s.held : held,
+      fromChat: Boolean(held),
+    })),
+  dismiss: () => set({ missing: [], locked: [], held: null, fromChat: false }),
   resolve: (kinds) =>
     set((s) => ({ missing: s.missing.filter((k) => !kinds.includes(k)) })),
   registerComposer: () => {

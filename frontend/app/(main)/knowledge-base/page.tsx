@@ -30,7 +30,7 @@ import type { UploadFileItem } from './components';
 import { SelectionActionBar, useKbUploadExtras, useListingExtraKeys, normalizeListingExtras, interpretExtraListing } from '@/config';
 import { extrasKey, pickExtras, usableExtraKeys } from './listing-extras';
 import { useUploadStore, generateUploadId, dropRefusedUpload } from '@/lib/store/upload-store';
-import { SETUP_REQUIRED } from '@/lib/api/setup-required';
+import { SETUP_REQUIRED, missingSetupOf } from '@/lib/api/setup-required';
 import { notifyUploadFailures } from '@/lib/utils/upload-failure-feedback';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
 import { FileRejectionReason, parseFileRejectionReason } from '@/lib/constants/file-rejection-reason';
@@ -3077,6 +3077,11 @@ function KnowledgeBasePageContent() {
         await refreshData();
       } catch (error: unknown) {
         console.error('Failed to replace file:', error);
+        // An open dialog blocks every click on the setup card.
+        if (missingSetupOf(error)) {
+          setIsReplaceDialogOpen(false);
+          setItemToReplace(null);
+        }
 
         toastApiFailure(error, 'Failed to replace file', "We couldn't replace the file. Please try again in a moment.");
       } finally {

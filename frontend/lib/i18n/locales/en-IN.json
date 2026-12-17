@@ -11854,7 +11854,9 @@
     "embedding": {
       "title": "Confirm the embedding model to continue",
       "body": "It makes your files searchable. The built-in model needs no key, and it is hard to change once files are indexed.",
-      "action": "Review embeddings"
+      "action": "Review embeddings",
+      "lockedTitle": "Embedding model isn't set up",
+      "lockedBody": "It is set once for the whole installation. Ask the installation's administrator to add one."
     },
     "storage": {
       "title": "Choose file storage to continue",

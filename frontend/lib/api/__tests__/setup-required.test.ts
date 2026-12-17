@@ -77,3 +77,15 @@ describe('setup required', () => {
     expect(mocks.showErrorToast).not.toHaveBeenCalled();
   });
 });
+
+describe('a locked setting', () => {
+  afterEach(() => {
+    apiClient.defaults.adapter = undefined;
+  });
+
+  it('is kept with the card, so no action is offered for it', async () => {
+    answer(424, { error: { code: 'SETUP_REQUIRED', details: { missing: ['embedding'], locked: ['embedding'] } } });
+    await expect(apiClient.post('/api/v1/knowledgeBase/k1/upload', {})).rejects.toBeTruthy();
+    expect(useSetupRequiredStore.getState().locked).toEqual(['embedding']);
+  });
+});

@@ -25,7 +25,8 @@ export const SETUP_STEPS: readonly SetupStepSpec[] = [
   { id: 'invite', panel: 'invite', after: 'mail' },
 ];
 
-export type SetupDone = Record<SetupStepId, boolean>;
+/** `locked`: steps this admin cannot do themselves. */
+export type SetupDone = Record<SetupStepId, boolean> & { locked?: SetupStepId[] };
 
 const QUIET = { suppressErrorToast: true } as const;
 const CM = '/api/v1/configurationManager';
@@ -51,7 +52,13 @@ async function readStorageType(): Promise<string | undefined> {
 /** What is set up, read from the server each time: the list never trusts a flag of its own. */
 export async function readSetupDone(): Promise<SetupDone> {
   const [models, storageType, smtp, apps, users] = await Promise.all([
-    apiClient.get<{ models?: { llm?: unknown; embedding?: unknown } }>(`${CM}/ai-models`, QUIET).then((r) => r.data),
+    apiClient
+      .get<{
+        models?: { llm?: unknown; embedding?: unknown };
+        /** Model types set by someone else: the caller's own list says nothing about them. */
+        lockedModels?: { embedding?: { configured: boolean } };
+      }>(`${CM}/ai-models`, QUIET)
+      .then((r) => r.data),
     readStorageType(),
     apiClient.get<{ configured?: boolean }>(`${CM}/smtpConfig/status`, QUIET).then((r) => r.data),
     apiClient
@@ -61,9 +68,11 @@ export async function readSetupDone(): Promise<SetupDone> {
       .get<{ users?: unknown[]; pagination?: { totalCount?: number } }>('/api/v1/users', { ...QUIET, params: { page: 1, limit: 2 } })
       .then((r) => r.data),
   ]);
+  const lockedEmbedding = models?.lockedModels?.embedding;
   return {
+    ...(lockedEmbedding && { locked: ['embeddings' as const] }),
     model: nonEmpty(models?.models?.llm),
-    embeddings: nonEmpty(models?.models?.embedding),
+    embeddings: lockedEmbedding ? lockedEmbedding.configured : nonEmpty(models?.models?.embedding),
     storage: Boolean(storageType),
     app: nonEmpty(apps?.connectors),
     mail: smtp?.configured === true,
@@ -78,7 +87,9 @@ export const SETUP_STATUS_KEY = 'setup-list/status';
 export function useSetupProgress(isAdmin: boolean) {
   const { data, isLoading, error, mutate } = useSWR(isAdmin ? SETUP_STATUS_KEY : null, readSetupDone, SWR_POLICY.list30s);
   return {
-    steps: data ? SETUP_STEPS.map((spec) => ({ ...spec, done: data[spec.id] })) : null,
+    steps: data
+      ? SETUP_STEPS.map((spec) => ({ ...spec, done: data[spec.id], locked: data.locked?.includes(spec.id) ?? false }))
+      : null,
     isLoading,
     failed: Boolean(error),
     refresh: () => mutate(),

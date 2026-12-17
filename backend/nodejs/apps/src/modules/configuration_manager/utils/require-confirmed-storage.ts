@@ -1,6 +1,9 @@
 import { RequestHandler } from 'express';
 import { Container } from 'inversify';
-import { SetupRequiredError } from '../../../libs/errors/setup-required.error';
+import {
+  SetupKind,
+  SetupRequiredError,
+} from '../../../libs/errors/setup-required.error';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
@@ -35,14 +38,31 @@ export const readSetupSetting: SetupSettingsReader = (
   key,
 ) => withTimeout(reader(keyValueStoreService, key), FAIL_FAST_CACHE_TIMEOUT_MS);
 
+let lockedReader: (req: unknown) => Promise<readonly SetupKind[]> = async () =>
+  [];
+
+/** For a build where some callers cannot set one of these, admin or not. */
+export const useSetupLockedReader = (next: typeof lockedReader): void => {
+  lockedReader = next;
+};
+
 /** The refusal for `missing`, saying whether this caller is an admin who can fix it. Unknown counts as not. */
 export const setupRequired = async (
   req: unknown,
-  missing: ConstructorParameters<typeof SetupRequiredError>[0],
+  missing: readonly SetupKind[],
 ): Promise<SetupRequiredError> => {
+  let locked: readonly SetupKind[] = [];
+  try {
+    const all = await withTimeout(lockedReader(req), FAIL_FAST_CACHE_TIMEOUT_MS);
+    locked = missing.filter((kind) => all.includes(kind));
+  } catch (error: unknown) {
+    logger.warn('Could not read what the caller may set up', {
+      error_class: classifyError(error),
+    });
+  }
   const { user } = req as { user?: { userId?: string; orgId?: string } };
   let canFix = false;
-  if (user?.userId && user.orgId) {
+  if (user?.userId && user.orgId && locked.length < missing.length) {
     try {
       canFix = await withTimeout(
         isUserOrgAdmin(user.userId, user.orgId),
@@ -54,7 +74,7 @@ export const setupRequired = async (
       });
     }
   }
-  return new SetupRequiredError(missing, canFix);
+  return new SetupRequiredError(missing, canFix, locked);
 };
 
 /**
