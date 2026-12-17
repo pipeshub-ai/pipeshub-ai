@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 #: How long a cursor that carries an ``ext`` may be used, in seconds.
 EXT_CURSOR_MAX_AGE = 900
 
+#: The most apps a listing may put before its other rows (``KnowledgeHubListing.app_ids``); the listing returns at most one more, which says "cut".
+LEADING_APPS_MAX = 500
+
 #: The one detail every failure of an active listing answers with.
 LISTING_UNAVAILABLE_DETAIL = "The listing is not available right now. Please try again in a few seconds."
 
@@ -138,6 +141,12 @@ class KnowledgeHubListing(Protocol):
         search cursor's page. ``gate()`` reads the root gate, once. A listing with nothing to name inherits this default."""
         return NO_NAMED
 
+    async def app_ids(self, prepared: object, gate: GateReader) -> Sequence[str]:
+        """Ids of apps (connectors and collections) the listing puts BEFORE its other rows, at most ``LEADING_APPS_MAX + 1`` (one past the most says the answer was cut).
+        Asked only of an active listing at the root whose request names the app type. The caller keeps to the apps the viewer's gate lets through, the connection limit
+        and the request's filters, and builds the rows from the hub's own root read. A listing that adds none inherits this default."""
+        return ()
+
 
 class _NoListing:
     """The listing of a build with no hook: every member does nothing."""
@@ -169,6 +178,9 @@ class _NoListing:
 
     async def named_nodes(self, prepared: object, gate: GateReader) -> NamedSet:
         return NO_NAMED
+
+    async def app_ids(self, prepared: object, gate: GateReader) -> Sequence[str]:
+        return ()
 
 
 NO_LISTING: KnowledgeHubListing = _NoListing()

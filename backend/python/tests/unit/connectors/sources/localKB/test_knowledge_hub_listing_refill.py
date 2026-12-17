@@ -926,3 +926,24 @@ class TestAnchor:
         without = encode_bounded_cursor("search", 1, Position("c", 2, 3, anchor="n9"), {"q": "ab"})
         assert decode_bounded_cursor(without).position.anchor is None
         assert kh_bounded.is_bounded_cursor(with_ext)
+
+
+class TestCountsCoverTheWholeAnswer:
+    """``counts`` of a page whose one read covered the whole answer count every row that read kept, as they always did, not the page's rows."""
+
+    async def test_the_refill_counts_what_it_read_not_the_page(self) -> None:
+        with _with_listing(Listing(lambda item: True)):
+            page = await _call(Source(10), request=_request({"k": "1"}), include="counts", limit=3)
+        assert page.pagination.totalItems == 10
+        assert page.counts is not None and page.counts.total == 10
+
+    async def test_the_connection_limited_search_counts_what_it_read_not_the_page(self) -> None:
+        source = Source(10)
+        request = MagicMock()
+        request.state.user = {"userId": "u1", "orgId": "o1"}
+        query = {**BASE_ARGS, "limit": 3, "include": ["counts"], "q": "x", "org_id": "o1", "user_id": "u1"}
+        with patch.object(knowledge_hub_router, "ids_outside_connection", AsyncMock(return_value=set())):
+            page = await knowledge_hub_router._search_inside_connection(
+                request, source, query, frozenset({"a"}), seen=0, position=Position(), by_cursor=False, params={},
+            )
+        assert page.counts is not None and page.counts.total == page.pagination.totalItems == 10

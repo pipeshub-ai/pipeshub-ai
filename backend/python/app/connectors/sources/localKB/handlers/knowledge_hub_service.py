@@ -833,6 +833,45 @@ class KnowledgeHubService:
 
         return await self._walk_pages(fetch_single, cursor, page, limit, browse=parent_id is not None and not flatten), scope
 
+    async def _rows_to_items(self, rows: list[dict[str, Any]], user: Mapping[str, Any], user_key: str, org_id: str) -> list[NodeItem]:
+        """The listing rows of a provider page as response items: collection roles, the item, its people and the viewer's own web address. One place, so a row the listing
+        builds anywhere is the row ``get_nodes`` builds."""
+        await self._stamp_collection_roles(rows, user_key, org_id)
+        items = [self._doc_to_node_item(row) for row in rows]
+        await self.attach_people(items, org_id, user_key)
+        user_email = user.get('email')
+        for item in items:
+            if item.webUrl:
+                item.webUrl = substitute_user_email(item.webUrl, user_email, item.connector)
+        return items
+
+    async def root_app_rows(
+        self, user_id: str, org_id: str, gate: RootGate, app_ids: Iterable[str], *,
+        sort_by: str, sort_order: str, q: str | None = None, node_types: list[str] | None = None, record_types: list[str] | None = None,
+        origins: list[str] | None = None, connector_ids: list[str] | None = None, indexing_status: list[str] | None = None,
+        created_at: dict[str, int | None] | None = None, updated_at: dict[str, int | None] | None = None,
+        size: dict[str, int | None] | None = None, only_containers: bool = False, author_ids: list[str] | None = None,
+    ) -> list[NodeItem]:
+        """The rows the hub's ROOT listing shows for these apps and this viewer: the provider's root read (``get_knowledge_hub_root_nodes_v2``) over ``app_ids`` less
+        what ``gate`` does not let through, with every filter the root read takes, in the request's order, built as ``get_nodes`` builds a row. Not a search: a search lists
+        what lies below the apps. At most one read, of at most ``len(app_ids)`` rows."""
+        ids = sorted(set(app_ids) & set(gate.access.get("gated_app_ids") or ()))
+        if not ids:
+            return []
+        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        if not user:
+            return []
+        user_key = user.get("_key")
+        envelope = await self.graph_provider.get_knowledge_hub_root_nodes_v2(
+            user_app_ids=ids, user_key=user_key, org_id=org_id, limit=len(ids), sort_field=self._sort_field(sort_by),
+            sort_dir="ASC" if sort_order.lower() == "asc" else "DESC", after=None, direction="next", include_ids=False,
+            search_query=q, node_types=node_types, record_types=record_types, indexing_status=indexing_status,
+            created_at=created_at, updated_at=updated_at, size=size, origins=origins, connector_ids=connector_ids,
+            only_containers=only_containers, author_ids=author_ids,
+        )
+        rows = envelope["partitions"][0]["rows"]
+        return await self._rows_to_items(rows, user, user_key, org_id)
+
     def _only_signed_cursors(self, page: SearchPage, secret: bytes | None) -> SearchPage:
         """Hand out cursors only when they are signed.
 
@@ -1139,13 +1178,7 @@ class KnowledgeHubService:
             has_prev = page_result.prev_cursor is not None
             page_result = self._only_signed_cursors(page_result, await self._get_cursor_secret())
 
-            await self._stamp_collection_roles(page_result.rows, user_key, org_id)
-            items = [self._doc_to_node_item(row) for row in page_result.rows]
-            await self.attach_people(items, org_id, user_key)
-            user_email = user.get('email')
-            for item in items:
-                if item.webUrl:
-                    item.webUrl = substitute_user_email(item.webUrl, user_email, item.connector)
+            items = await self._rows_to_items(page_result.rows, user, user_key, org_id)
             total_count = page_result.total or 0
 
             available_filters = await filters_task if filters_task is not None else None
