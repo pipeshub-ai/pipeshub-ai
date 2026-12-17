@@ -1576,7 +1576,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const { quote, ...refs } = { ...VERIFICATION_FIELDS, sourceKind: 'chat' };
       await repo.createCitations([
         // A writer that sends the chat's text anyway: none of it is kept; ' Chat ' is the chat kind.
-        { id: chat, content: 'SECRET A', chunkIndex: 0, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS, sourceKind: ' Chat ', blockText: 'SECRET A' } },
+        { id: chat, content: 'SECRET A', chunkIndex: 0, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS, sourceKind: ' Chat ', blockText: 'SECRET A', webUrl: 'https://x.test/c#:~:text=SECRET%20A' } },
         // What CIT-1b writes: references and hashes, no name and no text.
         { id: textFree, content: '', chunkIndex: 1, citationType: 't', metadata: { ...meta, recordName: '', sourceKind: 'chat', blockId: 'pv-1', span: { start: 0, end: 7 }, quoteHash: VERIFICATION_FIELDS.quoteHash } },
         { id: record, content: 'kept', chunkIndex: 2, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS, blockText: 'kept' } },
@@ -1585,7 +1585,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const row = (id: string) => rows.find((r) => r._id === id)!;
       for (const id of [chat, textFree]) {
         expect(row(id).content, id).to.equal('');
-        expect(row(id).metadata).to.not.have.any.keys('quote', 'blockText', 'recordName');
+        // CIT-08: nor a link whose text fragment spells the words.
+        expect(row(id).metadata).to.not.have.any.keys('quote', 'blockText', 'recordName', 'webUrl');
         expect(row(id).metadata.sourceKind).to.equal('chat');
       }
       for (const [k, v] of Object.entries(refs)) expect(row(chat).metadata[k], k).to.deep.equal(v);

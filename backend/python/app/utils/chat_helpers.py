@@ -68,6 +68,13 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.vector_db.collection_registry import CollectionRegistry  # noqa: TC001
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.strategy import QueryContext
+from app.utils.citation_fields import (
+    chat_citation_metadata,
+    citation_fields,
+    is_chat_record,
+    mark_fetched,
+    rfc3339,
+)
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.jinja_templates import compiled_template, one_line
@@ -978,12 +985,16 @@ def graph_record_dates(base_doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def _put_graph_dates(record: dict[str, Any], base_doc: dict[str, Any], *, copy_of_another: bool) -> None:
-    """Sets ``record``'s dates from its graph document. A stored copy that belongs
-    to another record keeps none of its own, even where the graph has none."""
+    """Sets ``record``'s dates, and when its content was indexed, from its graph document. A stored
+    copy that belongs to another record keeps none of its own, even where the graph has none: nor
+    the revision and hash it was stored with, which a citation of this record must not carry."""
     if copy_of_another:
-        for name in _GRAPH_DATE_FIELDS.values():
+        for name in (*_GRAPH_DATE_FIELDS.values(), "external_revision_id", "md5_hash"):
             record.pop(name, None)
     record.update(graph_record_dates(base_doc))
+    indexed_at = rfc3339(base_doc.get("lastIndexTimestamp"))
+    if indexed_at:
+        record["indexed_at"] = indexed_at
 
 
 def _record_date_args(record_dict: dict[str, Any]) -> dict[str, Any]:
@@ -3051,6 +3062,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
                     logger.warning("FK enrichment: could not fetch blob for vrid %s", vrid)
                     virtual_record_id_to_result[vrid] = None
                     continue
+                mark_fetched(rec)
                 # Graph DB returns camelCase — normalize to snake_case on rec
                 try:
                     graph_rec = await graph_provider.get_document(
@@ -4175,6 +4187,12 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                     }
             if live:
                 enhanced_metadata.update(live_citation_metadata(record))
+            enhanced_metadata.update(citation_fields(
+                record, block, block_text, record_id=recordId,
+                quotable=block_type != BlockType.IMAGE.value,
+            ))
+            if is_chat_record(record, recordId):
+                return chat_citation_metadata(enhanced_metadata)
             if cited_as == "xlsx" or meta.get("sheetName"):
                 if isinstance(data, dict):
                     enhanced_metadata["sheetName"] = data.get("sheet_name", "")
@@ -4213,6 +4231,7 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
         if record:
+            mark_fetched(record)
             graphDb_record = (virtual_to_record_map or {}).get(virtual_record_id)
             if graphDb_record:
                 record_type = graphDb_record.get("recordType")
@@ -4338,7 +4357,7 @@ async def create_record_from_vector_metadata(
             "record_name": metadata.get("recordName", ""),
             "record_type": metadata.get("recordType", ""),
             "external_record_id": metadata.get("externalRecordId", virtual_record_id),
-            "external_revision_id": metadata.get("externalRevisionId", virtual_record_id),
+            "external_revision_id": metadata.get("externalRevisionId"),
             "version": metadata.get("version",""),
             "origin": metadata.get("origin",""),
             "connector_name": metadata.get("connector") or metadata.get("connectorName",""),

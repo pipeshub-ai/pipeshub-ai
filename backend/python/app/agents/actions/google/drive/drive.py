@@ -802,7 +802,7 @@ class GoogleDrive:
         try:
             file_info = await self.client.files_get(
                 fileId=file_id,
-                fields="id,name,mimeType,size,fileExtension",
+                fields="id,name,mimeType,size,fileExtension,headRevisionId,version",
                 supportsAllDrives=True,
             )
 
@@ -879,6 +879,8 @@ class GoogleDrive:
                 record_name=file_name if file_name else f"document.{ext}",
                 mime_type=effective_mime,
                 extension=ext,
+                # What the Drive connector stores as the record's revision.
+                revision=file_info.get("headRevisionId") or file_info.get("version"),
             )
 
             parser = FileContentParser(logger=logger, config_service=configuration_service)

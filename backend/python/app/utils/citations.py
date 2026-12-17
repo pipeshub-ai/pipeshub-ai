@@ -13,6 +13,7 @@ from app.utils.chat_helpers import (
     is_base64_image,
     valid_group_labels,
 )
+from app.utils.citation_fields import text_free_chat_citations
 from app.utils.logger import create_logger
 from app.utils.text_fragments import SourceFormat, split_fragment_directive
 from app.web.url import display_domain
@@ -1087,12 +1088,13 @@ def normalize_citations_and_chunks(
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
     if md_matches:
-        return _normalize_markdown_link_citations(
+        answer_text, citations = _normalize_markdown_link_citations(
             answer_text, md_matches, final_results, records,
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
         )
+        return answer_text, text_free_chat_citations(citations)
 
     return _strip_unresolved_ref_citations(answer_text), []
 
@@ -1325,10 +1327,11 @@ def normalize_citations_and_chunks_for_agent(
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
     if md_matches:
-        return _normalize_markdown_link_citations_for_agent(
+        answer_text, citations = _normalize_markdown_link_citations_for_agent(
             answer_text, md_matches, final_results, virtual_record_id_to_result, records,
             ref_to_url=ref_to_url, web_records=web_records,
         )
+        return answer_text, text_free_chat_citations(citations)
 
     return _strip_unresolved_ref_citations(answer_text), []
 
