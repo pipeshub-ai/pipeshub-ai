@@ -49,7 +49,7 @@ _AGGREGATIVE_OPERATION = r"""
     | evaluat (?: e | ion ) | analy (?: se | ze | sing | zing | sis )
     | critique | compar (?: e | ison ) | contrast
     | due \s+ diligence | deep \s+ dive
-    | run \s* -? \s* downs? | low \s* -? \s* downs? | round \s* -? \s* ups? | gist | pr[eé]cis
+    | run -? downs? | low -? downs? | round -? ups? | gist | pr[eé]cis
     | sum (?: s | med | ming )? \s+ (?: it \s+ | this \s+ | that \s+ )? up
 """
 
@@ -87,8 +87,13 @@ _DOCUMENT_NOUN = r"""
       document | doc | file | record | report | contract | agreement | policy
     | paper | deck | memo | minutes | transcript | spec (?: ification )?
     | attachment | pdf | page | pages | chapter | chapters | section | sections
-    | text | content | it | this | that | thing
-    | notice | letter | handbook | manual | guide | runbook | playbook | charter | certificate
+    | text | content | it | this | that
+"""
+
+# Kinds of document that count only beside an exhaustive scope ("the full notice", "the whole thing"): beside a weak
+# operation they mostly ask for one field ("find the total on the invoice").
+_DOCUMENT_KIND = r"""
+      thing | notice | letter | handbook | manual | guide | runbook | playbook | charter | certificate
     | invoice | receipt | statement | proposal | brief | pack | sheet | form | postmortem | addendum
 """
 
@@ -98,11 +103,14 @@ def _alt(pattern: str) -> re.Pattern[str]:
 
 
 # Long words that ask for the whole of something, matched with one typo (a letter wrong, missing, extra, or two
-# swapped: "overveiw", "summarsie"). Short words are left exact: one edit turns them into other words.
-_TYPO_TOLERANT: tuple[str, ...] = (
-    "overview", "summary", "summarise", "summarize", "summarised", "summarized", "rundown", "breakdown",
-    "highlights", "synopsis", "comprehensive",
+# swapped: "overveiw", "summarsie"). Short words are left exact: one edit turns them into other words. An operation's
+# typo counts as the operation; a scope's typo only as the scope, so it still needs a document beside it.
+_TYPO_TOLERANT_OPERATIONS: tuple[str, ...] = (
+    "overview", "summary", "summarise", "summarize", "summarised", "summarized", "rundown", "breakdown", "synopsis",
 )
+_TYPO_TOLERANT_SCOPES: tuple[str, ...] = ("comprehensive",)
+# Real words one edit from a target, which mean something else.
+_NOT_TYPOS: frozenset[str] = frozenset({"summery", "rundowns", "breakdowns", "overviews", "synopses"})
 _WORD_RE = re.compile(r"[a-z]+")
 # Three or more of one letter typed for emphasis ("fulll", "alll"): two, so the word is read as meant.
 _REPEATED_RE = re.compile(r"([a-z])\1{2,}", re.IGNORECASE)
@@ -121,9 +129,9 @@ def _one_edit_apart(word: str, target: str) -> bool:
     return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
 
 
-def _misspelt_aggregative(text: str) -> bool:
+def _misspelt(text: str, targets: tuple[str, ...]) -> bool:
     return any(
-        len(word) >= 7 and any(_one_edit_apart(word, target) for target in _TYPO_TOLERANT)
+        len(word) >= 7 and word not in _NOT_TYPOS and any(_one_edit_apart(word, target) for target in targets)
         for word in _WORD_RE.findall(text.lower())
     )
 
@@ -133,6 +141,7 @@ _AGGREGATIVE_OBJECT_RE = _alt(_AGGREGATIVE_OBJECT)
 _WEAK_OPERATION_RE = _alt(_WEAK_OPERATION)
 _EXHAUSTIVE_SCOPE_RE = _alt(_EXHAUSTIVE_SCOPE)
 _DOCUMENT_NOUN_RE = _alt(_DOCUMENT_NOUN)
+_DOCUMENT_KIND_RE = _alt(_DOCUMENT_KIND)
 
 
 def needs_whole_document(marker: str | None, *texts: str) -> bool:
@@ -159,14 +168,14 @@ def needs_whole_document(marker: str | None, *texts: str) -> bool:
     if not combined.strip():
         return False
 
-    if _AGGREGATIVE_OPERATION_RE.search(combined) or _misspelt_aggregative(combined):
+    if _AGGREGATIVE_OPERATION_RE.search(combined) or _misspelt(combined, _TYPO_TOLERANT_OPERATIONS):
         return True
     if _AGGREGATIVE_OBJECT_RE.search(combined):
         return True
 
     document_scoped = bool(_DOCUMENT_NOUN_RE.search(combined))
-    exhaustive = bool(_EXHAUSTIVE_SCOPE_RE.search(combined))
-    if exhaustive and document_scoped:
+    exhaustive = bool(_EXHAUSTIVE_SCOPE_RE.search(combined)) or _misspelt(combined, _TYPO_TOLERANT_SCOPES)
+    if exhaustive and (document_scoped or _DOCUMENT_KIND_RE.search(combined)):
         return True
     return bool(_WEAK_OPERATION_RE.search(combined)) and (document_scoped or exhaustive)
 

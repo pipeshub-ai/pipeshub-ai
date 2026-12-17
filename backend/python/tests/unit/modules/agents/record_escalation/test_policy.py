@@ -101,8 +101,22 @@ class TestNeedsWholeDocument:
         "What does the guide say about the K5 battery?", "Who wrote the runbook?",
         "What was the digest frequency setting?", "What is the thing called that resets the sensor?",
         "Where is the pack shipped from?", "Who is the summer intern?",          # one edit from "summary" is short
+        "highlight the wifi password", "please highlight the SLA response time",  # a weak operation, not "highlights"
+        "round up to the nearest dollar", "the battery will run down", "a low down payment",  # open phrases
+        "Find the total on invoice INV-2026-0931", "list the fields on the form",  # a weak operation and a kind
+        "What is the comprehensiv deductible?",                                  # a scope's typo needs a document
+        "a summery dress for the offsite",
     ])
     def test_a_pinpoint_question_with_those_words_stays_ordinary(self, text: str) -> None:
+        assert needs_whole_document(None, text) is False
+
+    def test_a_kind_of_document_or_a_misspelt_scope_counts_beside_an_exhaustive_scope(self) -> None:
+        assert needs_whole_document(None, "read the whole invoice") is True
+        assert needs_whole_document(None, "go through the comprehensiv report") is True
+
+    def test_spaces_inside_a_summary_word_cost_linear_time(self) -> None:
+        # One run of spaces between "run" and a non-match: no two quantifiers may split it between them.
+        text = "run" + " " * 50_000 + "x"
         assert needs_whole_document(None, text) is False
 
     def test_multiple_text_args(self) -> None:
