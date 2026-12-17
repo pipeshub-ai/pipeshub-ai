@@ -748,6 +748,16 @@ echo "== In-tree installer: persist_env_var replaces in place =="
   persist_env_var COMPOSE_PROFILES "graph-neo4j"
   check_exact "only the hint outside a quoted value is replaced" "$(cat "$ENV_FILE")" \
     "$(printf '%s\n' 'NOTE="a' '# COMPOSE_PROFILES=x' 'COMPOSE_PROFILES=y' 'export COMPOSE_PROFILES=z"' 'COMPOSE_PROFILES=graph-neo4j')"
+  # A value over several lines is replaced whole: none of its later lines is left behind.
+  printf '%s\n' 'A=1' 'export COMPOSE_PROFILES="x' 'y"' 'B=2' >"$ENV_FILE"
+  persist_env_var COMPOSE_PROFILES "graph-neo4j"
+  check_exact "a value over several lines is replaced whole" "$(cat "$ENV_FILE")" "$(printf '%s\n' 'A=1' 'COMPOSE_PROFILES=graph-neo4j' 'B=2')"
+  # A quoted value that never closes: the run stops and nothing is written.
+  printf '%s\n' 'A=1' 'COMPOSE_PROFILES="x' 'y' >"$ENV_FILE"; cp "$ENV_FILE" "$ENV_FILE.before"
+  out="$(die() { echo "DIE $*"; exit 1; }; persist_env_var COMPOSE_PROFILES "graph-neo4j")"; rc=$?
+  check_exact "a quoted value that never closes stops the save" "$rc" "1"
+  check "and says why" "$out" "a quoted value that never closes"
+  check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$ENV_FILE.before" && echo same)" "same"
 )
 
 echo "== In-tree installer: the opt-in postgres profiles =="
@@ -1340,6 +1350,21 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
   check_exact "and .env still sources, with the new repository and the value intact" "$(sourced)" "testproj|registry.internal:5000/new/app|first line"$'\nexport PIPESHUB_IMAGE=evil'
   check_exact "and the real repository line is the one replaced" "$(grep -c '^PIPESHUB_IMAGE=registry.internal:5000/new/app$' "$work/.env"):$(grep -c 'old/app' "$work/.env")" "1:0"
   check_exact "and the closing line is untouched" "$(grep -cx 'export PIPESHUB_IMAGE=evil"' "$work/.env")" "1"
+  # A saved line whose quoted value runs over several lines is replaced whole, its later lines with it.
+  printf '%s\n' "${exported[@]:0:7}" 'export PIPESHUB_IMAGE="registry.internal:5000/old/app' 'note"' "PIPESHUB_APP_PINNED=$old_pin" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade over a repository line quoted over two lines exits 0" "$rc" "0"
+  check_exact "and .env still sources to the new repository" "$(sourced)" "testproj|registry.internal:5000/new/app|"
+  check_exact "and holds one repository line, none of the old value left" \
+    "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_IMAGE=' "$work/.env"):$(grep -cx 'note"' "$work/.env")" "1:0"
+  printf '%s\n' "${exported[@]:0:5}" "${exported[6]}" 'export COMPOSE_PROFILES="graph-neo4j' 'sandbox"' >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "a reuse over profiles quoted over two lines exits 0" "$rc" "0"
+  check_exact "and .env still sources" "$(env -i bash -c 'set -a; . "$1" && echo ok' _ "$work/.env" 2>/dev/null)" "ok"
+  check_exact "and the profiles are written once, none of the old value left" \
+    "$(grep -cE '^(export[[:space:]]+)?COMPOSE_PROFILES=' "$work/.env"):$(grep -cx 'sandbox"' "$work/.env")" "1:0"
   # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
   (
     for fn in env_file_set env_assignments persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
