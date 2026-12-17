@@ -943,6 +943,10 @@ class Neo4jClient:
                 # fresh connection for the retry, so try that before doing
                 # anything to the driver other coroutines are using. A moved
                 # leader or a database briefly offline refused it before it ran.
+                # An IN TRANSACTIONS statement may have committed batches first:
+                # running it again would apply them twice.
+                if isinstance(first, (NotALeader, DatabaseUnavailable)) and COMMITS_IN_BATCHES.search(query):
+                    raise
                 log_event(self.logger, "db.query.retry", level=logging.WARNING, backend="neo4j", op="execute_query",
                           reason="connection_lost", error_type=type(first).__name__)
                 try:
