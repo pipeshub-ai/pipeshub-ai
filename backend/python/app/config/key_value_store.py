@@ -116,7 +116,9 @@ class KeyValueStore(ABC, Generic[T]):
         self, key: str, expected_raw: Optional[bytes], new_value: T, *, guard: Optional[WriteGuard] = None
     ) -> bool:
         """Store ``new_value`` only if the stored bytes still equal ``expected_raw`` (``None``: only if nothing is stored),
-        and, with ``guard``, only if the guard key still holds the guard's bytes, in one store operation.
+        and, with ``guard``, only if the guard key still holds the guard's bytes, in one store operation. A swap keeps the
+        key's expiry, as Redis ``KEEPTTL`` does: a key written with a TTL still expires when it would have, and one without
+        a TTL stays without.
 
         Returns ``False`` when another writer changed the key or the guard key. A backend
         failure raises, so an outage is never reported as a conflict.

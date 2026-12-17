@@ -8,6 +8,9 @@ from typing import Any, Callable, Generic, List, Optional, TypeVar
 
 import etcd3
 import grpc
+from etcd3 import etcdrpc
+from etcd3 import transactions as etcd_transactions
+from etcd3 import utils as etcd_utils
 from etcd3.events import DeleteEvent, PutEvent
 
 from app.config.key_value_store import (
@@ -43,6 +46,25 @@ _RETRY_MAX_SECONDS = 60.0
 def _guard_compare(c: Any, guard: Optional[WriteGuard]) -> list:  # noqa: ANN401
     """The guard as one more compare of the same transaction (a missing guard key fails it)."""
     return [] if guard is None else [c.transactions.value(guard[0]) == guard[1]]
+
+
+def _swap(
+    c: Any, key: str, expected_raw: Optional[bytes], new_bytes: bytes, guard: Optional[WriteGuard]  # noqa: ANN401
+) -> bool:
+    """One Txn: put ``new_bytes`` under ``key`` if it still holds ``expected_raw`` (``None``: if it is absent) and the guard
+    holds. A replace is sent with ``ignore_lease``, so the key keeps the lease it has when the Txn runs, as Redis KEEPTTL
+    does: a lease id read before the Txn can be revoked or replaced by then. etcd3's put op cannot ask for
+    ``ignore_lease``, so the request is built here."""
+    compare = [
+        etcd_transactions.Version(key) == 0 if expected_raw is None else etcd_transactions.Value(key) == expected_raw
+    ]
+    if guard is not None:
+        compare.append(etcd_transactions.Value(guard[0]) == guard[1])
+    put = etcdrpc.PutRequest(key=etcd_utils.to_bytes(key), value=new_bytes, ignore_lease=expected_raw is not None)
+    request = etcdrpc.TxnRequest(
+        compare=[x.build_message() for x in compare], success=[etcdrpc.RequestOp(request_put=put)]
+    )
+    return c.kvstub.Txn(request, c.timeout, credentials=c.call_credentials, metadata=c.metadata).succeeded
 
 
 @dataclass
@@ -451,21 +473,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         else:
             new_bytes = (new_value if isinstance(new_value, str) else json.dumps(new_value, default=str)).encode()
         try:
-            # The put keeps the key's lease: a plain put would detach it and make an expiring key permanent.
-            _, meta = await self._run(lambda c: c.get(key))
-            lease_id = getattr(meta, "lease_id", 0) or None
-            swapped, _ = await self._run(
-                lambda c: c.transaction(
-                    compare=[
-                        c.transactions.version(key) == 0
-                        if expected_raw is None
-                        else c.transactions.value(key) == expected_raw,
-                        *_guard_compare(c, guard),
-                    ],
-                    success=[c.transactions.put(key, new_bytes, lease=lease_id)],
-                    failure=[],
-                )
-            )
+            swapped = await self._run(lambda c: _swap(c, key, expected_raw, new_bytes, guard))
         except Exception as e:
             raise ConnectionError(f"Failed to compare-and-set key: {str(e)}") from e
         return bool(swapped)
