@@ -1,10 +1,11 @@
 """A flat connector page read by cursor stays within a bounded query memory on a connector of tens of thousands of records (Neo4j).
 
-A page read without a total ended its sorted node stream with ``ORDER BY ... LIMIT``, which the planner runs as a Top operator; on a
-connector of 32k records that held about 190 MiB, past a 192 MiB per-query memory cap, so every cursor page after the first failed
-in a deployment that sets one. The community server cannot set the cap from a test, so the test measures instead: it runs the page
-statement under ``PROFILE`` and bounds the peak operator memory. It seeds a 40,000-record connector and walks 4 pages by cursor under
-both sorts. The fixed statement peaks near 55 MiB; the old one above 190 MiB. The bound is 128 MiB.
+A page read without a total ended its sorted node stream with ``ORDER BY ... LIMIT``, which the planner runs as a Top operator. On a
+connector of 40,000 records that held about 894 MiB (measured under ``PROFILE`` on an uncapped store), so on a store that caps a query
+(the CI service sets ``db.memory.transaction.max=200m``, as production does) every cursor page after the first failed with a memory
+error. The test seeds a 40,000-record connector, walks 4 pages by cursor under both sorts on the stamped listing path, and bounds each
+page statement's peak operator memory at 128 MiB under ``PROFILE``; the fixed statement peaks at 53-67 MiB. It also asserts that no
+ERROR is logged and that the teardown leaves no node of its connector behind.
 
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD (see ``tests/integration/real_graph.py``).
 """
@@ -12,10 +13,11 @@ Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD (see ``tests/integration/real_graph
 from __future__ import annotations
 
 import contextlib
-import os
 import logging
+import os
 import uuid
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 from neo4j import GraphDatabase
@@ -44,15 +46,22 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, Any]
     except Exception as exc:
         backend_unavailable("neo4j", exc)
     run = uuid.uuid4().hex[:8]
+    # The stamp migration's flag, as production has it once every node carries listing state: the stamped listing path.
+    g.config_service.get_config = AsyncMock(return_value={"done": True})
     w = {"g": g, "org": f"org-{run}", "app": f"app-{run}", "run": run}
     async with contextlib.AsyncExitStack() as stack:
         async def clean() -> None:
-            while True:
-                gone = await g.client.execute_query(
-                    "MATCH (n) WHERE n.connectorId = $app OR n.id = $app WITH n LIMIT 5000 DETACH DELETE n RETURN count(*) AS c",
-                    parameters={"app": w["app"]})
-                if not gone or not gone[0]["c"]:
-                    break
+            # Small transactions: one delete of thousands of nodes is charged to a single query and runs past a capped store's limit.
+            for where in ("n.connectorId = $app", "n.id = $app"):
+                while True:
+                    gone = await g.client.execute_query(
+                        f"MATCH (n) WHERE {where} WITH n LIMIT 1000 DETACH DELETE n RETURN count(*) AS c",
+                        parameters={"app": w["app"]})
+                    if not gone or not gone[0]["c"]:
+                        break
+            left = await g.client.execute_query(
+                "MATCH (n) WHERE n.connectorId = $app OR n.id = $app RETURN count(n) AS c", parameters={"app": w["app"]})
+            assert left[0]["c"] == 0, "the fixture was not removed"
 
         stack.push_async_callback(g.disconnect)
         stack.push_async_callback(clean)
@@ -87,7 +96,10 @@ def _peak(plan: Any) -> int:  # noqa: ANN401
 
 
 @pytest.mark.parametrize(("sort_field", "sort_dir"), [("name", "ASC"), ("updatedAt", "DESC")])
-async def test_cursor_pages_of_a_large_connector_stay_within_the_memory_bound(world: dict[str, Any], sort_field: str, sort_dir: str) -> None:
+async def test_cursor_pages_of_a_large_connector_stay_within_the_memory_bound(
+    world: dict[str, Any], sort_field: str, sort_dir: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
     g = world["g"]
     driver = GraphDatabase.driver(os.environ["NEO4J_IT_URI"], auth=("neo4j", os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")))
     peaks: list[int] = []
@@ -123,4 +135,5 @@ async def test_cursor_pages_of_a_large_connector_stay_within_the_memory_bound(wo
     finally:
         driver.close()
     assert len(peaks) == PAGES
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR], "an ERROR was logged"
     assert max(peaks) <= PEAK_BOUND_MIB * 1024 * 1024, [round(p / 1048576) for p in peaks]
