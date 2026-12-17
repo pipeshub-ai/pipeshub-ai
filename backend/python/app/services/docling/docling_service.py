@@ -454,7 +454,12 @@ def _table_error(status_code: int, code: str, headers: dict[str, str] | None = N
     return JSONResponse(status_code=status_code, headers=headers, content={"success": False, "errorCode": code})
 
 
-@app.post("/table-structure", response_model=TableResponse)
+@app.post(
+    "/table-structure",
+    response_model=TableResponse,
+    # Same callers and token as /parse-pdf; a refused caller is answered before the form is read or a permit taken.
+    dependencies=[Depends(authMiddleware), Depends(require_parse_token)],
+)
 async def table_structure_endpoint(
     request: Request,
     x_table_deadline_ms: int | None = Header(default=None, alias=DEADLINE_HEADER),

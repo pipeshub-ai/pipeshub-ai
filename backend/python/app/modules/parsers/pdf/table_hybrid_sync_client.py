@@ -17,15 +17,19 @@ from app.modules.parsers.pdf.table_hybrid_client import (
     CONNECT_TIMEOUT_S,
     BatchOutcome,
     _error_code,
+    request_headers,
     service_url,
 )
-from app.services.docling.table_structure_schema import DEADLINE_HEADER, TableResponse
+from app.services.docling.table_structure_schema import TableResponse
 
 
 class SyncTableClient:
-    def __init__(self, base_url: str | None = None, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(
+        self, base_url: str | None = None, transport: httpx.BaseTransport | None = None, *, token: str | None = None
+    ) -> None:
         self._base_url = (base_url or service_url()).rstrip("/")
         self._transport = transport
+        self._token = token  # the parse service token minted by the caller (``table_structure_token``)
 
     def post_batch(self, meta: dict[str, Any], files: dict[str, bytes], *, deadline_ms: int, timeout_s: float) -> BatchOutcome:
         timeout = httpx.Timeout(timeout_s, connect=min(CONNECT_TIMEOUT_S, timeout_s))
@@ -36,7 +40,7 @@ class SyncTableClient:
                 f"{self._base_url}/table-structure",
                 data={"meta": json.dumps(meta, separators=(",", ":"))},
                 files={name: (f"{name}.png", data, "image/png") for name, data in files.items()},
-                headers={DEADLINE_HEADER: str(max(0, int(deadline_ms)))},
+                headers=request_headers(deadline_ms, self._token),
             ) as streamed:
                 # httpx bounds each read, not the whole answer: the worker's wait ends at timeout_s however the answer
                 # trickles in. shortcut: the upload is bounded per write only; a server that reads the request slowly

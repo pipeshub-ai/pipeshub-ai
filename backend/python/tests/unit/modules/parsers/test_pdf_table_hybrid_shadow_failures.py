@@ -24,6 +24,7 @@ from app.services.resource_governor import (
     set_default_downstream_feedback,
 )
 from app.services.resource_governor.feedback import DownstreamFeedback
+from tests.support.parse_token import docling_accepts_tokens, parse_token
 from tests.support.table_shadow import (
     CountingGate,
     FakeGovernor,
@@ -46,7 +47,8 @@ def env(tmp_path, monkeypatch, caplog) -> Iterator[None]:
     caplog.set_level(logging.INFO, logger="app.modules.parsers.pdf.table_hybrid_flow")
     fb = DownstreamFeedback()
     set_default_downstream_feedback(fb)
-    yield
+    with docling_accepts_tokens():  # the route admits only the parse service token; every run here sends one
+        yield
     assert get_default_downstream_feedback().drain().is_empty  # no downstream event after any failure case
     set_default_downstream_feedback(None)
 
@@ -90,7 +92,7 @@ async def run_doc(service: Service, n: int, *, transport=None, doc_s: float = 30
     spool_tables(adm.spool_dir, n)
     p1, p2, p3 = service.patched()
     with p1, p2, p3:
-        await coord.start(adm, "rec-1", "req-1")
+        await coord.start(adm, "rec-1", "req-1", token=await parse_token())
     return coord
 
 
@@ -276,7 +278,7 @@ async def test_an_unknown_record_id_is_logged_as_null(caplog) -> None:
     spool_tables(adm.spool_dir, 2)
     p1, p2, p3 = svc.patched()
     with p1, p2, p3:
-        await coord.start(adm, None, "req-9")
+        await coord.start(adm, None, "req-9", token=await parse_token())
     _, docs = parse_logs(caplog)
     assert docs[0]["record_id"] is None and docs[0]["request_id"] == "req-9"
 
@@ -336,7 +338,7 @@ async def test_one_table_the_endpoint_would_refuse_fails_alone_as_invalid_input(
         f.write("".join(json.dumps(x) + "\n" for x in lines))
     p1, p2, p3 = svc.patched()
     with p1, p2, p3:
-        await coord.start(adm, "rec-1", "req-1")
+        await coord.start(adm, "rec-1", "req-1", token=await parse_token())
     tables, docs = parse_logs(caplog)
     by = {t["key"]: t["reason"] for t in tables}
     assert by == {"p1:b0": "none", "p1:b1": "invalid_input", "p1:b2": "invalid_input", "p1:b3": "none"}
@@ -371,7 +373,7 @@ async def test_a_long_word_is_cut_and_counted_and_the_table_is_still_sent(caplog
         f.write("".join(json.dumps(x) + "\n" for x in lines))
     p1, p2, p3 = svc.patched()
     with p1, p2, p3:
-        await coord.start(adm, "rec-1", "req-1")
+        await coord.start(adm, "rec-1", "req-1", token=await parse_token())
     tables, docs = parse_logs(caplog)
     assert set(reasons(tables)) == {"none"} and docs[0]["long_words_cut"] == 1
 

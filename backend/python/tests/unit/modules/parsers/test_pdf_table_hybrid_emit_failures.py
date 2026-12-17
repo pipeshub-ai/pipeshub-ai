@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import logging
 import pickle
+from dataclasses import replace
 
+import jwt
 import pytest
 
+from app.core.org_context import for_org
 from app.modules.parsers import parse_pool
 from app.modules.parsers.pdf import opencv_layout_analyzer as ola
 from app.modules.parsers.pdf import table_hybrid_emit as emit
@@ -16,6 +19,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegionType
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
+from tests.support.parse_token import SCOPED_SECRET, TEST_ORG, SecretsConfig
 from tests.support.table_emit import (
     FakeModelClient,
     canonical,
@@ -127,10 +131,12 @@ def test_a_model_that_leaves_words_out_is_the_evidence_result_for_those_tables(m
     assert model_tables(pages[0])
 
 
-def test_the_model_config_pickles_and_has_no_credentials() -> None:
-    c = cfg()
+def test_the_model_config_pickles_and_carries_no_credential_but_its_parse_token() -> None:
+    c = replace(cfg(), token="short-lived-parse-token")
     assert pickle.loads(pickle.dumps(c)) == c
-    assert not {f for f in c.__dataclass_fields__ if any(x in f for x in ("token", "key", "secret", "password", "auth"))}
+    # the service token minted for this one parse call (the route admits nothing else), never a secret it is signed with
+    assert {f for f in c.__dataclass_fields__ if any(x in f for x in ("token", "key", "secret", "password", "auth"))} == {"token"}
+    assert "short-lived-parse-token" not in repr(c)
 
 
 # --- through the processor ------------------------------------------------------------------------------------------------
@@ -146,9 +152,12 @@ async def test_parse_document_hands_the_worker_a_configuration_only_for_record_c
 
     monkeypatch.setattr(parse_pool, "submit", inline)
     with_client(monkeypatch, FakeModelClient())
-    proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), None)  # type: ignore[arg-type]
-    pages = await proc.parse_document("a.pdf", PDF, table_model=True, record_id="rec-9")
+    proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), SecretsConfig())  # type: ignore[arg-type]
+    with for_org(TEST_ORG, job="test"):  # a record's parse runs for its org
+        pages = await proc.parse_document("a.pdf", PDF, table_model=True, record_id="rec-9")
     assert isinstance(seen[0][2], emit.ModelCfg) and seen[0][2].record_id == "rec-9" and seen[0][2].max_tables == 300 and seen[0][2].doc_seconds == 600.0
+    claims = jwt.decode(seen[0][2].token, SCOPED_SECRET, algorithms=["HS256"])
+    assert claims["scopes"] == ["document:parse"] and claims["orgId"] == TEST_ORG
     assert any(model_tables(p) for p in pages)
     seen.clear()
     await proc.parse_document("a.pdf", PDF)  # a chat attachment or other caller: no model call

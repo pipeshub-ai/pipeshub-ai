@@ -15,6 +15,7 @@ import pytest
 
 import app.services.docling.docling_service as mod
 from app.services.docling import table_structure as ts
+from tests.support.parse_token import docling_accepts_tokens, parse_token
 from tests.support.table_shadow import CountingGate, FakeGovernor, FakeSupervisor
 
 if TYPE_CHECKING:
@@ -30,6 +31,16 @@ def table(i: int, cap: int = 100) -> dict:
 
 def body(n: int, cap: int = 100) -> tuple[dict, dict]:
     return {"meta": json.dumps({"v": 1, "tables": [table(i, cap) for i in range(n)]})}, {f"c{i}": (f"c{i}.png", PNG, "image/png") for i in range(n)}
+
+
+@pytest.fixture(autouse=True)
+def accepts_tokens() -> Iterator[None]:
+    with docling_accepts_tokens():  # every request below carries the parse service token the route admits
+        yield
+
+
+async def auth() -> dict[str, str]:
+    return {"Authorization": f"Bearer {await parse_token()}"}
 
 
 @pytest.fixture
@@ -59,7 +70,7 @@ async def post(n: int = 2, *, headers: dict | None = None, cap: int = 100, data=
     d, f = body(n, cap)
     transport = httpx.ASGITransport(app=mod.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
-        return await c.post("/table-structure", data=data if data is not None else d, files=files if files is not None else f, headers=headers or {})
+        return await c.post("/table-structure", data=data if data is not None else d, files=files if files is not None else f, headers=await auth() | (headers or {}))
 
 
 async def test_one_permit_of_cost_one_and_one_reservation_per_table(wired) -> None:
@@ -215,7 +226,7 @@ async def test_a_request_queued_for_the_model_holds_no_permit(tmp_path) -> None:
         meta = {"v": 1, "tables": [{**table(0), "id": "sleep-0.8", "image": "c0"}]}
         transport = httpx.ASGITransport(app=mod.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
-            return await c.post("/table-structure", data={"meta": json.dumps(meta)}, files={"c0": ("c0.png", PNG, "image/png")}, headers={"X-Table-Deadline-Ms": "20000"})
+            return await c.post("/table-structure", data={"meta": json.dumps(meta)}, files={"c0": ("c0.png", PNG, "image/png")}, headers=await auth() | {"X-Table-Deadline-Ms": "20000"})
 
     async def conversion() -> bool:
         await asyncio.sleep(0.3)  # both requests are in; one runs, one waits for its turn

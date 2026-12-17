@@ -650,11 +650,13 @@ class ShadowCoordinator:
         self._busy = False
 
     def start(
-        self, admission: Admission, record_id: str | None, request_id: str | None, parse_wall_s: float | None = None
+        self, admission: Admission, record_id: str | None, request_id: str | None, parse_wall_s: float | None = None,
+        *, token: str | None = None,
     ) -> asyncio.Task[None]:
         """Start the detached run in a fresh context that keeps only the ids it logs. *parse_wall_s* is the wall time the
-        layout parse took, the denominator for a cost per table page."""
-        task = spawn_detached(self._run(admission, record_id, request_id, parse_wall_s), name="table-hybrid-shadow")
+        layout parse took, the denominator for a cost per table page. *token* is the parse service token every request
+        of the run sends (``table_structure_token``, minted while the caller's org is bound)."""
+        task = spawn_detached(self._run(admission, record_id, request_id, parse_wall_s, token), name="table-hybrid-shadow")
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
@@ -667,12 +669,15 @@ class ShadowCoordinator:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await t
 
-    async def _run(self, admission: Admission, record_id: str | None, request_id: str | None, parse_wall_s: float | None = None) -> None:
+    async def _run(
+        self, admission: Admission, record_id: str | None, request_id: str | None, parse_wall_s: float | None = None,
+        token: str | None = None,
+    ) -> None:
         stats = DocStats(record_id, request_id)
         stats.layout_parse_wall_s = None if parse_wall_s is None else round(parse_wall_s, 3)
         t0 = self._clock()
         try:
-            await self._phase2(admission.spool_dir, stats, t0)
+            await self._phase2(admission.spool_dir, stats, t0, token)
         except asyncio.CancelledError:
             stats.outcome = "cancelled"
             raise
@@ -684,7 +689,7 @@ class ShadowCoordinator:
             self._log_document(stats, admission.spool_dir)
             await asyncio.shield(asyncio.to_thread(remove_spool, admission.spool_dir))
 
-    async def _phase2(self, spool_dir: str, stats: DocStats, t0: float) -> None:
+    async def _phase2(self, spool_dir: str, stats: DocStats, t0: float, token: str | None = None) -> None:
         records = await asyncio.to_thread(_read_index, spool_dir)
         stats.tables_seen = len(records)
         stats.table_pages = len({r["page"] for r in records})
@@ -750,7 +755,7 @@ class ShadowCoordinator:
             stats.sent += len(ok_batch)
             sent_at = self._clock()
             outcome = await self._client_or_default().post_batch(
-                {"v": 1, "tables": specs}, files, deadline_ms=int(left * 1000), timeout_s=timeout
+                {"v": 1, "tables": specs}, files, deadline_ms=int(left * 1000), timeout_s=timeout, token=token
             )
             wall_ms = (self._clock() - sent_at) * 1000
             if outcome.kind != "ok":

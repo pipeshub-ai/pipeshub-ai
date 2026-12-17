@@ -9,12 +9,20 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from pydantic import ValidationError
 
+from app.config.constants.service import TokenScopes
+from app.core.org_context import bound_org_id
 from app.services.docling.table_structure_schema import DEADLINE_HEADER, TableResponse
+from app.utils.jwt import generate_jwt
+
+if TYPE_CHECKING:
+    from datetime import timedelta
+
+    from app.config.configuration_service import ConfigurationService
 
 UNSUPPORTED_LATCH_S = 300.0  # an old service (404) is not asked again for this long
 DOWN_LATCH_S = 30.0  # after a refused connection no document starts shadow work for this long
@@ -30,6 +38,23 @@ class BatchOutcome:
     status_code: int | None = None
 
 
+async def table_structure_token(config_service: ConfigurationService, ttl: timedelta | None = None) -> str:
+    """The bearer ``/table-structure`` admits: the parse service token (``DOCUMENT_PARSE``) for the bound org (the route
+    refuses a token without one). Raises when no org is bound or the token cannot be minted; nothing is sent without it."""
+    org_id = bound_org_id()
+    if not org_id:
+        raise LookupError("no org is bound; /table-structure admits only a token for one")
+    return await generate_jwt(config_service, {"scopes": [TokenScopes.DOCUMENT_PARSE.value], "orgId": org_id}, ttl)
+
+
+def request_headers(deadline_ms: int, token: str | None) -> dict[str, str]:
+    """The deadline header, and the bearer when there is one. Never logged."""
+    headers = {DEADLINE_HEADER: str(max(0, int(deadline_ms)))}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 def service_url() -> str:
     return os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081").rstrip("/")
 
@@ -40,9 +65,9 @@ class TableStructureClient:
         self._transport = transport
 
     async def post_batch(
-        self, meta: dict[str, Any], files: dict[str, bytes], *, deadline_ms: int, timeout_s: float
+        self, meta: dict[str, Any], files: dict[str, bytes], *, deadline_ms: int, timeout_s: float, token: str | None = None
     ) -> BatchOutcome:
-        """Send one batch. No retry: every failure is an outcome."""
+        """Send one batch with *token* as its bearer (``table_structure_token``). No retry: every failure is an outcome."""
         timeout = httpx.Timeout(timeout_s, connect=min(CONNECT_TIMEOUT_S, timeout_s))
         try:
             async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as http:
@@ -50,7 +75,7 @@ class TableStructureClient:
                     f"{self._base_url}/table-structure",
                     data={"meta": json.dumps(meta, separators=(",", ":"))},
                     files={name: (f"{name}.png", data, "image/png") for name, data in files.items()},
-                    headers={DEADLINE_HEADER: str(max(0, int(deadline_ms)))},
+                    headers=request_headers(deadline_ms, token),
                 )
         except httpx.ConnectError:
             return BatchOutcome("service_down")

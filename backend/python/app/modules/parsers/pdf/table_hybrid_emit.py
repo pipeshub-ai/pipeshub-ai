@@ -80,7 +80,8 @@ class TableClient(Protocol):
 
 @dataclass(frozen=True)
 class ModelCfg:
-    """What the worker needs to call the service; plain values only, it crosses the process boundary. No credentials."""
+    """What the worker needs to call the service; plain values only, it crosses the process boundary. The only
+    credential is ``token``, the parse service token minted for this one parse call; it is never logged or printed."""
 
     base_url: str
     record_id: str | None
@@ -89,6 +90,7 @@ class ModelCfg:
     max_tables: int
     doc_seconds: float
     timeout_s: float
+    token: str | None = field(default=None, repr=False)
 
 
 def emit_doc_seconds() -> float:
@@ -102,12 +104,15 @@ def hybrid_active() -> bool:
     return table_reconcile.table_extraction_mode() == "hybrid"
 
 
-def make_cfg(record_id: str | None, request_id: str | None, base_url: str, *, record_timeout_s: float, now: float | None = None) -> ModelCfg:
+def make_cfg(
+    record_id: str | None, request_id: str | None, base_url: str, *, record_timeout_s: float, now: float | None = None,
+    token: str | None = None,
+) -> ModelCfg:
     """The worker's configuration for one parse call. The record cutoff is ``0.8 * record timeout - 600 s`` from now."""
     now = time.time() if now is None else now
     return ModelCfg(
         base_url=base_url, record_id=record_id, request_id=request_id, cutoff_epoch=now + remaining_inline(record_timeout_s, 0.0),
-        max_tables=max_tables(), doc_seconds=emit_doc_seconds(), timeout_s=model_timeout_s(),
+        max_tables=max_tables(), doc_seconds=emit_doc_seconds(), timeout_s=model_timeout_s(), token=token,
     )
 
 
@@ -241,7 +246,7 @@ class TableEmitter:
     ) -> None:
         self.cfg = cfg
         self._pdf_path = pdf_path
-        self._client = client if client is not None else SyncTableClient(cfg.base_url)
+        self._client = client if client is not None else SyncTableClient(cfg.base_url, token=cfg.token)
         self._renderer = renderer
         self._clock = clock
         self._mono = mono

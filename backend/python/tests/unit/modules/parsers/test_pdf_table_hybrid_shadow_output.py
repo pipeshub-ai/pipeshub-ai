@@ -11,14 +11,18 @@ from typing import Never
 import httpx
 import pytest
 
+from app.core import org_context
+from app.core.org_context import for_org
 from app.modules.parsers import parse_pool
 from app.modules.parsers.pdf import opencv_layout_analyzer as ola
+from app.modules.parsers.pdf import table_hybrid_client
 from app.modules.parsers.pdf import table_hybrid_flow as flow
 from app.modules.parsers.pdf.layout_pages import parse_pdf_layout
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
 from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient
+from tests.support.parse_token import SecretsConfig
 from tests.support.table_shadow import parse_logs
 
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "table_hybrid"
@@ -91,10 +95,14 @@ async def test_parse_document_returns_the_same_pages_service_up_down_and_slow(tm
         return fn(*args)
 
     monkeypatch.setattr(parse_pool, "submit", inline_submit)
-    proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), None)  # type: ignore[arg-type]
+    proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), SecretsConfig())  # type: ignore[arg-type]
     base = pickle.dumps(await proc.parse_document("a.pdf", PDF, table_model=True, record_id="r0"), protocol=4)
 
     monkeypatch.setenv("PDF_TABLE_HYBRID_SHADOW", "true")
+    # A record's parse runs for its org and the token is minted for it; bound here without a request context, whose
+    # absence the document line must still show as null.
+    monkeypatch.setattr(org_context, "bound_org_id", lambda: "org-1")
+    monkeypatch.setattr(table_hybrid_client, "bound_org_id", lambda: "org-1")
     import asyncio
 
     def down(request) -> Never:
@@ -128,7 +136,7 @@ async def test_callers_that_do_not_ask_for_the_table_model_start_no_run(monkeypa
         return fn(*args)
 
     monkeypatch.setattr(parse_pool, "submit", inline_submit)
-    proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), None)  # type: ignore[arg-type]
+    proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), SecretsConfig())  # type: ignore[arg-type]
     await proc.parse_document("a.pdf", PDF)
 
 
@@ -143,8 +151,8 @@ async def test_a_failed_parse_removes_the_spool_and_frees_the_slot(tmp_path, mon
     coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(lambda r: httpx.Response(500))))
     flow.set_coordinator(coord)
     try:
-        proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), None)  # type: ignore[arg-type]
-        with pytest.raises(RuntimeError, match="worker died"):
+        proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), SecretsConfig())  # type: ignore[arg-type]
+        with pytest.raises(RuntimeError, match="worker died"), for_org("org-1", job="test"):
             await proc.parse_document("a.pdf", PDF, table_model=True, record_id="r")
         root = flow.spool_root()
         assert not os.path.exists(root) or os.listdir(root) == []
