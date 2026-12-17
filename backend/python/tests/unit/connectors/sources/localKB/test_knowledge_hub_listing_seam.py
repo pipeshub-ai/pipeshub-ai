@@ -66,7 +66,7 @@ BASE_ARGS: dict[str, Any] = {
 }
 
 
-class StubListing:
+class StubListing(KnowledgeHubListing):
     """A listing hook that records what the request does with it."""
 
     def __init__(self, *, ext: str | None = "k=1", active: bool = True, deadline: float | None = 50.0) -> None:

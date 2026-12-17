@@ -72,12 +72,28 @@ export interface AvailableFlagsResponse {
   flags: AvailableFlag[];
 }
 
+/** Something the server says about a save it kept, such as a part it could not finish; `message` is written for the admin. */
+export interface SaveWarning {
+  code: string;
+  message: string;
+}
+
 // ========================================
 // Helpers
 // ========================================
 
 export const bytesToMb = (bytes: number): number => Math.round(bytes / BYTES_PER_MB);
 export const mbToBytes = (mb: number): number => mb * BYTES_PER_MB;
+
+/** The warnings in a save's response: none when the field is missing or not a list, and entries without a code or message are skipped. */
+export function readSaveWarnings(body: unknown): SaveWarning[] {
+  const warnings: unknown = (body as { warnings?: unknown } | null | undefined)?.warnings;
+  if (!Array.isArray(warnings)) return [];
+  return warnings.filter(
+    (warning): warning is SaveWarning =>
+      typeof warning?.code === 'string' && typeof warning.message === 'string' && warning.message !== '',
+  );
+}
 
 // ========================================
 // API
@@ -91,8 +107,9 @@ export const LabsApi = {
   },
 
   /** POST /platform/settings — records only what is sent */
-  async saveSettings(changes: PlatformSettingsChanges): Promise<void> {
-    await apiClient.post(SETTINGS_URL, changes, { suppressErrorToast: true });
+  async saveSettings(changes: PlatformSettingsChanges): Promise<SaveWarning[]> {
+    const response = await apiClient.post(SETTINGS_URL, changes, { suppressErrorToast: true });
+    return readSaveWarnings(response?.data);
   },
 
   /** GET /platform/feature-flags/available — list of toggleable flags */

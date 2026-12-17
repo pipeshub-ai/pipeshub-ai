@@ -856,6 +856,7 @@
     "emptyCollection": "Diese Sammlung ist leer",
     "addFirstItem": "Fügen Sie Ihr erstes Element hinzu, um loszulegen",
     "folderEmpty": "Dieser Ordner ist leer",
+    "emptyPageMore": "Keine Elemente auf dieser Seite. Es können weitere folgen.",
     "itemStats": "Sie haben {{collections}} Sammlungen, {{files}} Dateien in diesem Sammlungsordner",
     "searchPlaceholder": "z.B.: Vertriebsdokumente",
     "searchMinChars": "Für die Suche sind mindestens 2 Zeichen erforderlich",
@@ -865,6 +866,7 @@
     "noRecords": "Keine Datensätze gefunden",
     "collectionsLoadFailed": "Ihre Sammlungen konnten nicht geladen werden. Prüfen Sie Ihre Verbindung und wählen Sie dann „{{action}}“.",
     "searchEmptyHint": "Keine passenden Ergebnisse gefunden. Versuchen Sie einen anderen Suchbegriff.",
+    "filtersUnread": "Einige Filter konnten noch nicht geprüft werden. Die Liste lädt, sobald sie geprüft werden können. Oder setzen Sie die Filter zurück, um alles zu sehen.",
     "adjustFiltersHint": "Wählen Sie eine andere Quelle oder passen Sie Ihre Filter an",
     "addFromCollectionsHint": "Sie können Unternehmensdateien oder -ordner über die Sammlungen hinzufügen",
     "addFilesHint": "Fügen Sie Ihre Dateien oder Ordner hinzu",
@@ -4107,6 +4109,7 @@
         "saveSuccessDescription": "Sie können das Limit später ändern",
         "languageSaveSuccess": "Antwortsprache gespeichert",
         "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
+        "saveWarning": "Gespeichert, mit einer Warnung",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"
