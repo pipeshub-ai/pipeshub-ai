@@ -23,11 +23,12 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import quote, unquote
 
 from fastapi import HTTPException
 
+from app.config import file_types
 from app.config.constants.arangodb import (
     SUPPORTED_CODE_FILE_EXTENSIONS,
     CollectionNames,
@@ -74,7 +75,14 @@ from app.modules.parsers.code_parser.path_policy import (
     exclude_meaning_stale,
 )
 from app.services.graph_db.common.record_visibility import is_live_record
+from app.utils.user_errors import unsupported_file_type
 
+from .code_scheme import (
+    current_folder_policy,
+    folder_policy_current,
+    read_code_scheme,
+    write_code_scheme,
+)
 from .constants import (
     _GITLAB_BACKFILL_CONCURRENCY,
     _GITLAB_RATE_LIMIT_WINDOW_MAX_SECONDS,
@@ -104,6 +112,14 @@ CODE_ID_SCHEME = 2
 _ID_SCHEME_RETRY_MS = 24 * 3600 * 1000
 
 
+class LinguistRead(NamedTuple):
+    """What reading a project's root ``.gitattributes`` came to: no file (``absent``, which means no rules),
+    its rules, or a read that failed (``failed``: the rules are not known, so nothing may be judged by them)."""
+
+    state: Literal["absent", "rules", "failed"]
+    rules: LinguistExclusions = LinguistExclusions()
+
+
 class WalkOutcome(Enum):
     COMPLETE = "complete"
     FAILED = "failed"
@@ -118,13 +134,19 @@ class ReposSync:
         self.logger = connector.logger
         # Per project, loaded at the start of each run.
         self._policy = _BUILT_IN_POLICY
+        # False while a project's .gitattributes could not be read: its folders are then kept as stored.
+        self._rules_known = True
 
     # ------------------------------------------------------------------
     # Entry point
     # ------------------------------------------------------------------
 
-    async def _load_linguist_exclusions(self, project_id: int, sha: str) -> LinguistExclusions:
-        """The project's root ``.gitattributes`` linguist rules at ``sha``; none when absent (P-7)."""
+    async def _load_linguist_exclusions(self, project_id: int, sha: str) -> LinguistRead:
+        """The project's root ``.gitattributes`` linguist rules at ``sha`` (P-7), and whether they could be read.
+
+        A file GitLab says is not there, or an empty one, is ``absent``: no rules. Any other answer that gives no
+        file (an error, a timeout, a body that cannot be decoded) is ``failed``. The sync itself goes on without
+        rules in both cases, as before; only a decision that removes records waits on ``failed``."""
         c = self.c
         try:
             res = await c.runtime.ds_call(
@@ -132,15 +154,23 @@ class ReposSync:
             )
         except Exception as e:
             self.logger.warning("Could not read .gitattributes for project %s: %s", project_id, e)
-            return LinguistExclusions()
-        content = getattr(res.data, "content", None) if res.success and res.data is not None else None
+            return LinguistRead("failed")
+        if not res.success:
+            # Only "the file is not there" is absence; "Commit Not Found" and "Project Not Found" are 404s too.
+            if getattr(res, "status_code", None) == HttpStatusCode.NOT_FOUND.value and "file not found" in str(
+                getattr(res, "error", "") or ""
+            ).lower():
+                return LinguistRead("absent")
+            self.logger.warning("Could not read .gitattributes for project %s: %s", project_id, getattr(res, "error", None))
+            return LinguistRead("failed")
+        content = getattr(res.data, "content", None) if res.data is not None else None
         if not content:
-            return LinguistExclusions()
+            return LinguistRead("absent")
         try:
             text = base64.b64decode(content).decode("utf-8", errors="replace")
         except (ValueError, TypeError):
-            return LinguistExclusions()
-        return parse_linguist_exclusions(text)
+            return LinguistRead("failed")
+        return LinguistRead("rules", parse_linguist_exclusions(text))
 
     def _link_ref(self) -> str:
         """The ref links and listings name: the admin's branch, else HEAD (the default branch)."""
@@ -218,10 +248,14 @@ class ReposSync:
         # checkpoint describe one commit, and walked records are pinned to it like incremental ones.
         walk_ref = current_sha
 
+        linguist_read = await self._load_linguist_exclusions(project_id, current_sha)
         self._policy = PathPolicy(
-            linguist=await self._load_linguist_exclusions(project_id, current_sha),
+            linguist=getattr(linguist_read, "rules", None) or LinguistExclusions(),
             exclude_globs=code_exclude_globs(c.sync_filters),
         )
+        # An unknown read (a mock, or a failure) never lets a folder go: only a known answer judges them.
+        rules_known = getattr(linguist_read, "state", "failed") != "failed"
+        self._rules_known = rules_known
         last_sha, last_path, last_branch = await self._get_code_repo_checkpoint(project_id)
         # A checkpoint from before branch selection was taken on the default branch.
         last_branch = last_branch or default_branch
@@ -246,11 +280,16 @@ class ReposSync:
             # Saved Exclude entries are read differently than when this project was last synced: only a walk removes what they now exclude.
             self.logger.info("Exclude Paths of project %s are read differently now; walking the whole tree", project_id)
             last_sha = None
+        if last_sha is not None:
+            await self._clean_skipped_folders(project_id, project_path, rules_known=rules_known)
         if last_sha is None:
             self.logger.info("No code-repo checkpoint for project %s; running full sync", project_id)
             outcome = await self._sync_repo_full(project_id, project_path, walk_ref)
             if outcome is WalkOutcome.COMPLETE:
                 await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch, stamp=True)
+                # The walk removed every folder the rules do not keep, so what is stored is current.
+                if rules_known:
+                    await self._note_folder_policy(project_id)
             else:
                 self.logger.warning(
                     "Full sync for project %s completed with errors; "
@@ -437,6 +476,62 @@ class ReposSync:
             return True
         return any("%" in str(n.get("externalRecordId") or "") for n in nodes if not n.get("isDeleted"))
 
+    # ------------------------------------------------------------------
+    # Skipped-tree clean-up (folders stored before the rules skipped them)
+    # ------------------------------------------------------------------
+
+    async def _note_folder_policy(self, project_id: int) -> None:
+        """Record that the project's stored folders were built under this build's rules (keep-point, see code_scheme)."""
+        try:
+            await write_code_scheme(self.c.record_sync_point, project_id, **current_folder_policy())
+        except Exception as e:
+            self.logger.warning("Could not record the folder rules of project %s: %s", project_id, e)
+
+    async def _clean_skipped_folders(self, project_id: int, project_path: str, *, rules_known: bool) -> None:
+        """Remove the stored folder records this run's path rules no longer keep, once per rules version.
+
+        Reads the project's stored records the way ``_remove_unwalked`` does and judges each folder by the
+        path in its id with ``PathPolicy.keeps_folder``: no GitLab call, no walk, the incremental sync that
+        follows is untouched. When the project's ``.gitattributes`` could not be read the rules are not
+        known (a folder it forces in would be removed), so nothing is removed and the version is not written;
+        the next run tries again. A failed read or removal does the same."""
+        c = self.c
+        try:
+            stored = await read_code_scheme(c.record_sync_point, project_id)
+        except Exception as e:
+            self.logger.warning("Could not read the folder rules of project %s; clean-up waits: %s", project_id, e)
+            return
+        if folder_policy_current(stored):
+            return
+        if not rules_known:
+            self.logger.warning(
+                "Project %s: .gitattributes could not be read; stored folders are kept until it can be", project_id,
+            )
+            return
+        prefix = f"/{project_path}/-/tree/HEAD/"
+        try:
+            async with c.data_store_provider.transaction() as tx_store:
+                nodes = await tx_store.get_nodes_by_filters(
+                    collection=CollectionNames.RECORDS.value,
+                    filters={"connectorId": c.connector_id, "externalGroupId": f"{project_id}-code-repository"},
+                    return_fields=["_key", "externalRecordId", "isDeleted"],
+                    raise_on_error=True,
+                )
+            gone = [
+                n for n in nodes
+                if not n.get("isDeleted")
+                and str(n.get("externalRecordId") or "").startswith(prefix)
+                and not self._policy.keeps_folder(str(n["externalRecordId"])[len(prefix):])
+            ]
+            for node in gone:
+                await c.data_entities_processor.on_record_deleted(node.get("id") or node.get("_key"))
+        except Exception as e:
+            self.logger.error("Could not remove the skipped folders of project %s: %s", project_id, e)
+            return
+        if gone:
+            self.logger.info("Removed %s folder record(s) inside skipped trees of project %s", len(gone), project_id)
+        await self._note_folder_policy(project_id)
+
     async def _record_synced_commit(self, project_id: int, commit_sha: str) -> None:
         await record_synced_commit(
             self.c.data_entities_processor, self.c.connector_id, f"{project_id}-code-repository", commit_sha,
@@ -502,6 +597,11 @@ class ReposSync:
                     self.logger.error("Repository walk for project %s met an entry without a path", project_id)
                     all_ok = False
                 # What this walk writes: a blob the path policy leaves out is not kept.
+                # A folder inside a skipped tree gets no record, and one stored earlier is removed with the rest;
+                # with the rules unknown every folder stays (a failed read must not drop what it may force in).
+                folders_walked += len(page_trees)
+                if self._rules_known:
+                    page_trees = [n for n in page_trees if self._policy.keeps_folder(str(n.get("path") or ""))]
                 seen.update(str(n["webPath"]) for n in page_trees if n.get("webPath"))
                 seen.update(str(n["webPath"]) for n in page_blobs if n.get("webPath")
                             and not _should_skip_dotfile_repo_path(str(n.get("path") or ""), self._policy))
@@ -509,7 +609,6 @@ class ReposSync:
                     all_ok = await self._persist_folder_records(
                         page_trees, project_id, deferred, claimed,
                     ) and all_ok
-                    folders_walked += len(page_trees)
                 if page_blobs:
                     all_ok = await self.build_code_file_records(
                         page_blobs, project_id, project_path, commit_sha=_commit_ref(walk_ref),
@@ -1468,6 +1567,14 @@ class ReposSync:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         elif file_role is FileRole.TEST and not test_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+        else:
+            refused = sync_time_refusal(file_name, file_path)
+            if refused is not None:
+                # The indexer would refuse it the same way once it reached it: record the outcome now and
+                # the file never enters the indexing queue.
+                record.indexing_status = ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+                record.extraction_status = ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+                record.reason = refused
         return record
 
     async def build_code_file_records(
@@ -1833,6 +1940,27 @@ def _should_skip_dotfile_repo_path(repo_path: str, policy: PathPolicy = _BUILT_I
     if basename.startswith("."):
         return True
     return not policy.keeps_file(repo_path, basename)
+
+
+def sync_time_refusal(file_name: str, file_path: str) -> str | None:
+    """The reason the indexer gives for a code file whose type it refuses, or None when it would read the file.
+
+    The decision is the indexer's own function (``file_types.gate_decision``, called by the record handler with
+    the same inputs for a CODE_FILE: judged on the extension of the file name alone). No size is known on the API
+    path, and the types an admin turned off are left to the indexer, which reads that setting."""
+    code_file_extension = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else None
+    extension = _blob_extension(file_name)
+    decision = file_types.gate_decision(
+        mime=_blob_mime_type(file_name, extension),
+        extension=extension or "unknown",
+        record_name=file_name,
+        is_code_file=True,
+        code_file_extension=code_file_extension,
+        file_path=file_path,
+        size_bytes=None,
+        disabled=frozenset(),
+    )
+    return None if decision.supported else unsupported_file_type(decision.judged_extension)
 
 
 def _blob_extension(file_name: str) -> str | None:

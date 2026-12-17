@@ -301,6 +301,241 @@ class TestSyncRepoFull:
 
 
 # ===========================================================================
+# Sync-time file type and skipped-folder decisions
+# ===========================================================================
+
+
+def _blob_node(path: str) -> dict:
+    wp = f"/ns/project/-/blob/HEAD/{path}"
+    return {"path": path, "name": path.rsplit("/", 1)[-1], "sha": "s1", "webPath": wp, "webUrl": f"https://gitlab.com{wp}"}
+
+
+async def _built(path: str) -> object:
+    c = make_mock_connector()
+    repos = ReposSync(c)
+    repos._process_records = AsyncMock()
+    await repos.build_code_file_records([_blob_node(path)], _PROJECT_ID, _PROJECT_PATH)
+    [update] = repos._process_records.call_args.args[0]
+    return update.record
+
+
+class TestTypeGateAtSync:
+    async def test_unsupported_at_sync(self) -> None:
+        """A file whose type indexing refuses is stored with the indexer's status and reason, and no event is asked for."""
+        from app.config.constants.arangodb import ProgressStatus
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            save_would_publish,
+        )
+        from app.utils.user_errors import unsupported_file_type
+
+        refused = await _built("asn/x.asn")
+        accepted = await _built("src/a.py")
+
+        assert refused.indexing_status == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+        assert refused.extraction_status == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+        assert refused.reason == unsupported_file_type("asn")
+        assert save_would_publish(refused, None) is False
+        assert accepted.indexing_status != ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+        assert accepted.reason is None
+        assert save_would_publish(accepted, None) is True
+
+    async def test_a_file_the_connector_does_not_index_stays_off_not_refused(self) -> None:
+        """AUTO_INDEX_OFF is the admin's choice and is kept as it is: the type decision is the indexer's, taken when a person indexes it."""
+        from app.config.constants.arangodb import ProgressStatus
+
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        repos._process_records = AsyncMock()
+        repos._code_files_indexing_enabled = MagicMock(return_value=False)
+        await repos.build_code_file_records([_blob_node("asn/x.asn")], _PROJECT_ID, _PROJECT_PATH)
+        [update] = repos._process_records.call_args.args[0]
+
+        assert update.record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
+        assert update.record.reason is None
+
+    def test_gate_contract(self) -> None:
+        """The sync-time decision equals the indexer's over every extension the registry knows, and some it does not."""
+        from app.config import file_types
+        from app.connectors.sources.gitlab.repos import sync_time_refusal
+        from app.utils.user_errors import unsupported_file_type
+
+        extensions = {e for ft in file_types.FILE_TYPES for e in ft.extensions}
+        extensions |= set(file_types.REPO_CODE_EXTENSIONS)
+        extensions |= {"asn", "so", "gz", "zzz", "PNG", "PdF", ""}
+        assert len(extensions) > 100
+        for ext in sorted(extensions):
+            name = f"file.{ext}" if ext else "Makefile"
+            # What the record handler passes for a CODE_FILE (services/messaging/kafka/handlers/record.py).
+            code_file_extension = name.rsplit(".", 1)[-1].lower() if "." in name else None
+            decision = file_types.gate_decision(
+                mime="text/plain", extension=ext or "unknown", record_name=name, is_code_file=True,
+                code_file_extension=code_file_extension, file_path=f"d/{name}", size_bytes=None, disabled=frozenset(),
+            )
+            expected = None if decision.supported else unsupported_file_type(decision.judged_extension)
+            assert sync_time_refusal(name, f"d/{name}") == expected, ext
+
+    async def test_reenable_requeues(self) -> None:
+        """The existing re-queue takes back a record the sync refused, and only through the status the sync wrote.
+
+        The migration reads the page of FILE_TYPE_NOT_SUPPORTED records (``list_unsupported_page``) and selects from it by the
+        gate; here the page is what the store would return for the records the sync built, so a sync that left a refused file
+        queued puts nothing on the page and nothing is taken back."""
+        from app.config import file_types
+        from app.config.constants.arangodb import ProgressStatus
+        from app.migrations.file_type_requeue.migration import is_selected
+
+        records = [await _built("asn/x.asn"), await _built("src/a.py")]
+        page = [r for r in records if r.indexing_status == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value]
+        rows = {r.id: {"mimeType": r.mime_type, "reason": r.reason} for r in page}
+        assert [r.record_name for r in page] == ["x.asn"]
+        assert [is_selected(r, rows[r.id], frozenset()) for r in page] == [(False, None)]  # still refused today
+
+        def registry_learns_the_type(**kw: object) -> file_types.GateDecision:
+            return file_types.GateDecision(True, kw["code_file_extension"], None)
+
+        with patch.object(file_types, "gate_decision", side_effect=registry_learns_the_type):
+            picked = [r.record_name for r in page if is_selected(r, rows[r.id], frozenset()) == (True, None)]
+        assert picked == ["x.asn"]
+
+
+class TestSkippedTreeFolders:
+    async def test_skipped_tree_folders(self) -> None:
+        """A new full sync creates no folder record inside a skipped tree, and does not count one as walked."""
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        trees = [
+            ("src", "src"), ("vendor", "vendor"), ("a", "a"), ("node_modules", "a/node_modules"), ("x", "a/node_modules/x"),
+            ("lib", "src/lib"),
+        ]
+        page = {"data": {"project": {"repository": {"paginatedTree": {
+            "nodes": [{
+                "trees": {"nodes": [
+                    {"name": n, "path": p, "sha": "t", "type": "tree", "webPath": f"/ns/project/-/tree/HEAD/{p}",
+                     "webUrl": "https://gitlab.com/x"} for n, p in trees]},
+                "blobs": {"nodes": [_blob_node("src/a.py")]},
+            }],
+            "pageInfo": {"hasNextPage": False, "endCursor": ""},
+        }}}}}
+        c.runtime.ds_call_async = AsyncMock(return_value=MagicMock(success=True, error=None, data=json.dumps(page)))
+        repos._process_records = AsyncMock(return_value=True)
+        repos._remove_unwalked = AsyncMock(return_value=True)
+
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is WalkOutcome.COMPLETE
+
+        written = [u.external_record_id for call in repos._process_records.await_args_list for u in call.args[0]]
+        folders = sorted(w for w in written if "/-/tree/" in w)
+        assert folders == sorted(f"/ns/project/-/tree/HEAD/{p}" for p in ("src", "a", "src/lib"))
+        # the walk removes what it did not write, so a stored skipped folder goes with it
+        seen = repos._remove_unwalked.await_args.args[1]
+        assert not any("node_modules" in w or "vendor" in w for w in seen)
+
+    async def test_a_forced_in_folder_keeps_its_record(self) -> None:
+        from app.modules.parsers.code_parser.gitattributes import (
+            parse_linguist_exclusions,
+        )
+        from app.modules.parsers.code_parser.path_policy import PathPolicy
+
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        repos._policy = PathPolicy(linguist=parse_linguist_exclusions("vendor/ours/** -linguist-vendored\n"))
+        page = {"data": {"project": {"repository": {"paginatedTree": {
+            "nodes": [{"trees": {"nodes": [
+                {"name": n, "path": p, "sha": "t", "type": "tree", "webPath": f"/ns/project/-/tree/HEAD/{p}", "webUrl": "u"}
+                for n, p in (("vendor", "vendor"), ("ours", "vendor/ours"), ("theirs", "vendor/theirs"))]},
+                "blobs": {"nodes": []}}],
+            "pageInfo": {"hasNextPage": False, "endCursor": ""},
+        }}}}}
+        c.runtime.ds_call_async = AsyncMock(return_value=MagicMock(success=True, error=None, data=json.dumps(page)))
+        repos._process_records = AsyncMock(return_value=True)
+        repos._remove_unwalked = AsyncMock(return_value=True)
+
+        await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH)
+
+        written = sorted(u.external_record_id for call in repos._process_records.await_args_list for u in call.args[0])
+        assert written == ["/ns/project/-/tree/HEAD/vendor", "/ns/project/-/tree/HEAD/vendor/ours"]
+
+
+class TestWalkWithSkippedTreesOnly:
+    @staticmethod
+    def _tree_only_page(paths: list[str]) -> MagicMock:
+        page = {"data": {"project": {"repository": {"paginatedTree": {
+            "nodes": [{"trees": {"nodes": [
+                {"name": p.rsplit("/", 1)[-1], "path": p, "sha": "t", "type": "tree",
+                 "webPath": f"/ns/project/-/tree/HEAD/{p}", "webUrl": "u"} for p in paths]}, "blobs": {"nodes": []}}],
+            "pageInfo": {"hasNextPage": False, "endCursor": ""},
+        }}}}}
+        return MagicMock(success=True, error=None, data=json.dumps(page))
+
+    async def test_a_tree_of_skipped_folders_alone_is_not_an_empty_answer(self) -> None:
+        """Folders the rules skip still count as walked: a repository holding only such a folder must not read as empty."""
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        c.runtime.ds_call_async = AsyncMock(return_value=self._tree_only_page(["node_modules"]))
+        repos._process_records = AsyncMock(return_value=True)
+        repos._remove_unwalked = AsyncMock(return_value=True)
+        repos._keep_stored_code = AsyncMock()
+
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is WalkOutcome.COMPLETE
+
+        c.runtime.ds_call.assert_not_awaited()  # the root listing that checks an empty answer was not needed
+        repos._keep_stored_code.assert_not_awaited()
+        c.note_sync_problem.assert_not_called()
+
+    async def test_unknown_rules_keep_every_walked_folder(self) -> None:
+        """A failed .gitattributes read must not drop the folders it may force in: the walk judges no folder then."""
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        repos._rules_known = False
+        c.runtime.ds_call_async = AsyncMock(return_value=self._tree_only_page(["vendor", "vendor/ours", "node_modules", "src"]))
+        repos._process_records = AsyncMock(return_value=True)
+        repos._remove_unwalked = AsyncMock(return_value=True)
+
+        await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH)
+
+        seen = repos._remove_unwalked.await_args.args[1]
+        assert seen == {f"/ns/project/-/tree/HEAD/{p}" for p in ("vendor", "vendor/ours", "node_modules", "src")}
+
+
+class TestEmptyAnswerPrunesOnlyWhenProvenEmpty:
+    @staticmethod
+    def _world(listing: object) -> tuple[MagicMock, ReposSync]:
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        empty = MagicMock(success=True, error=None, data=json.dumps(
+            {"data": {"project": {"repository": {"paginatedTree": {}}}}}))
+        c.runtime.ds_call_async = AsyncMock(return_value=empty)
+        c.runtime.ds_call = AsyncMock(return_value=listing)
+        repos._remove_unwalked = AsyncMock(return_value=True)
+        repos._keep_stored_code = AsyncMock()
+        return c, repos
+
+    async def test_empty_walk_no_prune(self) -> None:
+        """The tree answer is empty but REST lists entries: nothing is pruned, the checkpoint is withheld, the run says so."""
+        c, repos = self._world(MagicMock(success=True, data=[{"name": "README.md"}]))
+
+        outcome = await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH, "abc123")
+
+        assert outcome is WalkOutcome.FAILED_NOTED
+        repos._remove_unwalked.assert_not_awaited()
+        repos._keep_stored_code.assert_awaited_once()
+        c.note_sync_problem.assert_called_once()
+
+    @pytest.mark.parametrize("listing", [MagicMock(success=False, data=None), RuntimeError("down")])
+    async def test_a_listing_that_cannot_say_does_not_prune(self, listing: object) -> None:
+        c, repos = self._world(MagicMock())
+        c.runtime.ds_call = AsyncMock(side_effect=listing) if isinstance(listing, Exception) else AsyncMock(return_value=listing)
+
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH, "abc123") is WalkOutcome.FAILED_NOTED
+        repos._remove_unwalked.assert_not_awaited()
+
+    async def test_proven_empty_prunes(self) -> None:
+        _c, repos = self._world(MagicMock(success=True, data=[]))
+
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH, "abc123") is WalkOutcome.COMPLETE
+        repos._remove_unwalked.assert_awaited_once_with(_PROJECT_ID, set())
+
+
+# ===========================================================================
 # build_code_file_records tests
 # ===========================================================================
 

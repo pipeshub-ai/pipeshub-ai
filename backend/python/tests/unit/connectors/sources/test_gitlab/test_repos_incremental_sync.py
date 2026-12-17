@@ -1015,11 +1015,204 @@ class TestPathPolicy:
 
     async def test_an_unreadable_gitattributes_excludes_nothing_extra(self) -> None:
         c, repos = _make_incremental_connector()
-        c.runtime.ds_call = AsyncMock(side_effect=RuntimeError("404"))
+        c.runtime.ds_call = AsyncMock(side_effect=RuntimeError("boom"))
 
-        rules = await repos._load_linguist_exclusions(_PROJECT_ID, "sha")
+        read = await repos._load_linguist_exclusions(_PROJECT_ID, "sha")
 
-        assert not rules
+        assert read.state == "failed"
+        assert not read.rules.rules
+
+    @pytest.mark.parametrize(("answer", "state"), [
+        (MagicMock(success=False, status_code=404, error="404 File Not Found"), "absent"),
+        (MagicMock(success=False, status_code=404, error="404 Commit Not Found"), "failed"),
+        (MagicMock(success=False, status_code=404, error="404 Project Not Found"), "failed"),
+        (MagicMock(success=False, status_code=404, error=None), "failed"),
+        (MagicMock(success=True, data=MagicMock(content="")), "absent"),
+        (MagicMock(success=True, data=MagicMock(content=base64.b64encode(b"gen/** linguist-generated\n").decode())), "rules"),
+        (MagicMock(success=False, status_code=500, error="oops"), "failed"),
+        (MagicMock(success=False, status_code=401, error="no"), "failed"),
+        (MagicMock(success=True, data=MagicMock(content="@@not base64@@")), "failed"),
+    ])
+    async def test_the_read_tells_absent_rules_and_failed_apart(self, answer: MagicMock, state: str) -> None:
+        c, repos = _make_incremental_connector()
+        c.runtime.ds_call = AsyncMock(return_value=answer)
+
+        read = await repos._load_linguist_exclusions(_PROJECT_ID, "sha")
+
+        assert read.state == state
+        assert bool(read.rules.rules) is (state == "rules")
+
+
+_GITATTRIBUTES_FORCING_IN = b"vendor/ours/** -linguist-vendored -linguist-generated\n"
+
+
+def _policy_world(
+    *, scheme: dict | None, gitattributes: object, stored_folders: list[str],
+) -> tuple[MagicMock, ReposSync]:
+    """A project whose code was synced at ``old-sha`` (head is now ``new-sha``) holding the given folder records."""
+    from app.connectors.sources.gitlab.code_scheme import code_scheme_key
+
+    c, repos = _make_incremental_connector()
+    prefix = f"/{_PROJECT_PATH}/-/tree/HEAD/"
+
+    async def ds_call(method: object, **kwargs: object) -> object:
+        if kwargs.get("file_path") == ".gitattributes":
+            if isinstance(gitattributes, Exception):
+                raise gitattributes
+            return gitattributes
+        return branch_res("new-sha")
+
+    c.runtime.ds_call = AsyncMock(side_effect=ds_call)
+    c.runtime.paged_list = AsyncMock()
+    c.data_source = MagicMock()
+    nodes = [{"_key": f"key:{p}", "externalRecordId": prefix + p, "isDeleted": False} for p in stored_folders]
+    nodes.append({"_key": "key:file", "externalRecordId": f"/{_PROJECT_PATH}/-/blob/HEAD/vendor/x.py", "isDeleted": False})
+    stored = MagicMock(get_nodes_by_filters=AsyncMock(return_value=nodes))
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def transaction(*_: object, **__: object) -> AsyncIterator[MagicMock]:
+        yield stored
+
+    c.data_store_provider = MagicMock(transaction=transaction)
+
+    async def read_sync_point(key: str) -> dict | None:
+        return scheme if key == code_scheme_key(_PROJECT_ID) else None
+
+    c.record_sync_point.read_sync_point = AsyncMock(side_effect=read_sync_point)
+    repos._get_code_repo_checkpoint = AsyncMock(return_value=("old-sha", _PROJECT_PATH, "main"))
+    repos._sync_repo_incremental = AsyncMock(return_value=True)
+    return c, repos
+
+
+def _scheme_writes(c: MagicMock) -> list[dict]:
+    from app.connectors.sources.gitlab.code_scheme import code_scheme_key
+
+    return [
+        w.args[1] for w in c.record_sync_point.update_sync_point.await_args_list
+        if w.args[0] == code_scheme_key(_PROJECT_ID)
+    ]
+
+
+class TestPolicyCleanupWithoutWalk:
+    FOLDERS = ["vendor", "vendor/ours", "a/b/node_modules", "src", "src/lib"]
+
+    async def test_policy_cleanup_without_walk(self) -> None:
+        gitattributes = MagicMock(success=True, data=MagicMock(
+            content=base64.b64encode(_GITATTRIBUTES_FORCING_IN).decode()))
+        c, repos = _policy_world(scheme=None, gitattributes=gitattributes, stored_folders=self.FOLDERS)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        removed = sorted(w.args[0] for w in c.data_entities_processor.on_record_deleted.await_args_list)
+        # vendor/ours is forced in by .gitattributes, which keeps its parent vendor too.
+        assert removed == ["key:a/b/node_modules"]
+        # Nothing but the branch lookup and the .gitattributes read the run already makes.
+        assert [w.kwargs.get("file_path") for w in c.runtime.ds_call.await_args_list] == [None, ".gitattributes"]
+        c.runtime.paged_list.assert_not_awaited()
+        repos._sync_repo_full.assert_not_awaited()
+        repos._sync_repo_incremental.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "old-sha", "new-sha")
+        assert _scheme_writes(c) == [{"folderPolicy": 1, "builtinRules": 1, "keepOnFullSync": True}]
+
+    async def test_a_vendor_folder_nothing_forces_in_is_removed_and_the_version_written(self) -> None:
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=None, gitattributes=absent, stored_folders=self.FOLDERS)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        removed = sorted(w.args[0] for w in c.data_entities_processor.on_record_deleted.await_args_list)
+        assert removed == ["key:a/b/node_modules", "key:vendor", "key:vendor/ours"]
+        assert len(_scheme_writes(c)) == 1
+        repos._sync_repo_incremental.assert_awaited_once()
+
+    @pytest.mark.parametrize("stored", [
+        {"folderPolicy": 1, "builtinRules": 1}, ])
+    async def test_a_current_version_reads_no_records(self, stored: dict) -> None:
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=stored, gitattributes=absent, stored_folders=self.FOLDERS)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        c.data_entities_processor.on_record_deleted.assert_not_awaited()
+        assert _scheme_writes(c) == []
+
+    @pytest.mark.parametrize("stored", [
+        {"folderPolicy": 0, "builtinRules": 1}, {"folderPolicy": 1, "builtinRules": 0},
+        {"folderPolicy": 2, "builtinRules": 1}, {"folderPolicy": "1", "builtinRules": 1}, {"folderPolicy": True, "builtinRules": 1},
+    ])
+    async def test_any_other_version_is_cleaned_up(self, stored: dict) -> None:
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=stored, gitattributes=absent, stored_folders=["vendor"])
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        assert [w.args[0] for w in c.data_entities_processor.on_record_deleted.await_args_list] == ["key:vendor"]
+
+    async def test_policy_cleanup_waits_without_gitattributes(self) -> None:
+        for unreadable in (
+            RuntimeError("boom"), MagicMock(success=False, status_code=500, error="oops"),
+            MagicMock(success=False, status_code=404, error="404 Commit Not Found"),
+            MagicMock(success=False, status_code=404, error="404 Project Not Found"),
+        ):
+            c, repos = _policy_world(scheme=None, gitattributes=unreadable, stored_folders=self.FOLDERS)
+
+            await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+            c.data_entities_processor.on_record_deleted.assert_not_awaited()
+            assert _scheme_writes(c) == []
+            assert repos._rules_known is False  # a walk in this run keeps every folder as stored
+            repos._sync_repo_incremental.assert_awaited_once()  # the run itself goes on
+
+    @pytest.mark.parametrize(("gitattributes", "written"), [
+        (MagicMock(success=False, status_code=404, error="404 File Not Found"), True),
+        (MagicMock(success=False, status_code=500, error="oops"), False),
+    ])
+    async def test_a_first_walk_writes_the_version_only_when_the_rules_were_known(
+        self, gitattributes: MagicMock, written: bool,
+    ) -> None:
+        """A complete first walk removed every folder the rules refuse, so the version is current: unless the rules were not
+        known, when it may have kept (or dropped) the wrong ones and the clean-up must still run later."""
+        c, repos = _policy_world(scheme=None, gitattributes=gitattributes, stored_folders=[])
+        repos._get_code_repo_checkpoint = AsyncMock(return_value=(None, None, None))
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._sync_repo_full.assert_awaited_once()
+        assert bool(_scheme_writes(c)) is written
+
+    async def test_a_trashed_folder_is_not_removed_again(self) -> None:
+        """A folder already in the trash is left alone: removing it again would run the purge cascade."""
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=None, gitattributes=absent, stored_folders=["vendor", "node_modules"])
+        nodes = await c.data_store_provider.transaction().__aenter__()
+        rows = await nodes.get_nodes_by_filters()
+        rows[0]["isDeleted"] = True  # vendor is in the trash
+        nodes.get_nodes_by_filters = AsyncMock(return_value=rows)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        assert [w.args[0] for w in c.data_entities_processor.on_record_deleted.await_args_list] == ["key:node_modules"]
+
+    async def test_a_failed_removal_does_not_write_the_version(self) -> None:
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=None, gitattributes=absent, stored_folders=["vendor"])
+        c.data_entities_processor.on_record_deleted = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        assert _scheme_writes(c) == []
+        repos._sync_repo_incremental.assert_awaited_once()
+
+    async def test_an_unreadable_keep_point_waits(self) -> None:
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=None, gitattributes=absent, stored_folders=["vendor"])
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=RuntimeError("store down"))
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        c.data_entities_processor.on_record_deleted.assert_not_awaited()
+        assert _scheme_writes(c) == []
 
 
 # ===========================================================================
