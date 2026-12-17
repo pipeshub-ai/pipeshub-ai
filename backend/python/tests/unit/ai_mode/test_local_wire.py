@@ -1229,3 +1229,94 @@ async def test_an_answer_without_a_time_limit_ends_when_the_server_falls_silent(
             async for _ in response.aiter_raw():
                 pass
     assert lease_for("http://llm.internal:8080", 1).held() == 0
+
+
+def _answer_world(monkeypatch: pytest.MonkeyPatch, now: list[float]) -> None:
+    """A cpu call with a 10 s time limit and a 400-token output limit (100 s of answer at the floor rate), on a clock
+    the test moves."""
+    from types import SimpleNamespace
+
+    async def budget(*_: object, **__: object) -> EndpointBudget:
+        return EndpointBudget(4000, 1200, 1200, 400, 10.0)
+
+    monkeypatch.setattr(local_wire, "budget_for", budget)
+    monkeypatch.setattr(local_wire, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+
+async def test_an_answer_that_started_is_not_cut_off_at_the_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time limit is for an answer that never starts. One that started streams past it, to its output limit at
+    `ANSWER_FLOOR_TOKENS_PER_S`, keeps its slot all that time, and is ended only past it."""
+    from app.ai_mode.slots import lease_for
+
+    now = [0.0]
+    _answer_world(monkeypatch, now)
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    pool = lease_for("http://llm.internal:8080", 1)
+    pool._clock = lambda: now[0]
+    more, last = asyncio.Event(), asyncio.Event()
+
+    class Tokens(httpx.AsyncByteStream):
+        async def __aiter__(self):  # noqa: ANN204
+            yield b"data: one\n\n"
+            await more.wait()
+            yield b"data: two\n\n"
+            await last.wait()
+            yield b"data: three\n\n"
+
+    client._transport._inner = httpx.MockTransport(lambda request: httpx.Response(200, stream=Tokens()))
+    body = {"model": "gemma", "messages": [STATIC, {"role": "user", "content": "q"}], "stream": True}
+    with bind_call_context(_ctx("u1", "x")):
+        async with client.stream("POST", f"{ENDPOINT}/chat/completions", json=body) as response:
+            chunks = response.aiter_raw()
+            now[0] = 9.0  # the first words come just inside the limit
+            assert await anext(chunks) == b"data: one\n\n"
+            now[0] = 60.0  # past the 10 s limit and the first lease (40 s), within 9 + 100 s
+            more.set()
+            assert await anext(chunks) == b"data: two\n\n"
+            with pytest.raises(TimeoutError):
+                await pool.acquire("y", interactive=True, timeout_s=0)
+            now[0] = 110.0  # past 9 + 100 s: a writer this slow has stalled
+            last.set()
+            with pytest.raises(httpx.ReadTimeout):
+                await anext(chunks)
+    assert pool.held() == 0
+
+
+async def test_an_answer_that_never_starts_still_ends_at_the_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.ai_mode.slots import lease_for
+
+    now = [0.0]
+    _answer_world(monkeypatch, now)
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    started = asyncio.Event()
+
+    class Nothing(httpx.AsyncByteStream):
+        async def __aiter__(self):  # noqa: ANN204
+            started.set()
+            await asyncio.Event().wait()
+            yield b""
+
+    client._transport._inner = httpx.MockTransport(lambda request: httpx.Response(200, stream=Nothing()))
+    body = {"model": "gemma", "messages": [STATIC, {"role": "user", "content": "q"}], "stream": True}
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(httpx.ReadTimeout):
+        async with client.stream("POST", f"{ENDPOINT}/chat/completions", json=body) as response:
+            now[0] = 10.5  # the server took the request and wrote nothing within the limit
+            async for _ in response.aiter_raw():
+                pass
+    assert lease_for("http://llm.internal:8080", 1).held() == 0
+
+
+@pytest.mark.parametrize(("body", "thinking", "seconds"), [
+    ({"max_tokens": 500}, None, 125.0),
+    ({"max_completion_tokens": 300, "max_tokens": 500}, None, 75.0),
+    ({"max_tokens": 400}, 256, 164.0),
+    ({"options": {"num_predict": 200}}, None, 50.0),
+    ({"options": {"num_predict": -1}}, None, None),  # unlimited: the time limit alone applies
+    ({}, None, None),
+])
+def test_an_answers_time_is_its_output_limit_at_the_floor_rate(
+    body: dict[str, Any], thinking: int | None, seconds: float | None,
+) -> None:
+    assert local_wire._answer_time(body, thinking) == seconds
