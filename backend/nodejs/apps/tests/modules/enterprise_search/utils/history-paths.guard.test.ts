@@ -76,7 +76,8 @@ const HISTORY_PATHS: Record<string, Partial<Record<Builder, number>>> = {
   'src/modules/enterprise_search/utils/utils.ts': { historyTurns: 1, sealedHistoryTurns: 1, checkedHistoryTurns: 1 },
   // The durable import, its ledger and its label: no reader check runs there.
   'src/libs/repositories/agent-harness/history-source/mongo.ts': { historyTurns: 1, sealedHistoryTurns: 1, asHistory: 2 },
-  'src/libs/repositories/agent-harness/history-source/pg.ts': { asHistory: 2 },
+  // PostgreSQL's ledger is mongo.ts's harnessLedgerAfter, counted there.
+  'src/libs/repositories/agent-harness/history-source/pg.ts': { asHistory: 1 },
   // Every follow-up (stream and not, chat and agent), after historyForModel.
   'src/modules/enterprise_search/utils/follow-up-turn.ts': { formatPreviousConversations: 1 },
   // Regenerate, with the access its route's check found.

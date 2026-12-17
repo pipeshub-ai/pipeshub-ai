@@ -830,3 +830,8 @@ def skill_blobs() -> Iterator[object]:
     configure_skill_resource_blobs(blobs)
     yield blobs
     configure_skill_resource_blobs(None)
+    # The shipped pack files, indexed once per process (`bundled_files`): a test that set or built the index must not
+    # hand it to the next one.
+    import app.agents.agent_loop.skills.bundled_files as bundled
+
+    bundled._index = None  # pyright: ignore[reportPrivateUsage]

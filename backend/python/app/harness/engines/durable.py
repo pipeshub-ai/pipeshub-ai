@@ -125,6 +125,7 @@ from app.harness.repositories import (
 )
 from app.harness.run_gates import RunCitationSources
 from app.harness.run_policy.resolved import bind_run_tuning
+from app.harness.run_usage import NO_RUN_USAGE_SCOPE, RunUsageScope, run_usage
 from app.harness.schedules import SCHEDULE_CREATE_TOOL, schedule_asks, schedule_reader
 from app.harness.site_uploads import SiteUploads
 from app.harness.skills.pinned_labels import (
@@ -660,7 +661,12 @@ class PipesHubEngineAssembler:
                 pricing_model=model_name(run), ids=RandomIds(),
             )
             _ = bind_summarizer(env.context.tool_state, summarizing, model_id=model_name(run), guard=guard)
+            usage: RunUsageScope = NO_RUN_USAGE_SCOPE
             try:
+                # As the loop assembler: before the tools load and the first in-process model call, what this
+                # attempt's spend is recorded as beyond its ledger account, and whether it may spend (``RunUsagePort``).
+                usage = await run_usage().begin(run, model, log)
+                env.usage = usage
                 # Before the tools load: who the run's writes are from (OWD-18, an extension point).
                 await write_identity_port().prepare(run, env, policy, log)
                 # QA6-F7: a run whose pin grants a memory write scope proposes through the gateway, whatever runs it.
@@ -729,85 +735,97 @@ class PipesHubEngineAssembler:
                     input_max_mb=tuning.input_max_mb,
                 )
             except BaseException:
-                await close_environment(env.context, log)
+                try:
+                    await close_environment(env.context, log)
+                finally:
+                    await usage.end()
                 raise
-        runtime = dataclasses.replace(
-            runtime,
-            wrap_up=engine_wrap_up(model, run, claim, log, guard),
-            usage=AccountUsageLedger(claim.budget, RunAccountRef(run.org_id, run.run_id)) if claim.budget else None,
-            snapshot_ttl=timedelta(days=policy.snapshot_ttl_days()),
-            checkout=checkout,
-            result_cap_chars=tuning.result_cap_chars,
-            resource_caps=tuning.resources,
-        )
-        # WP-63: the run's allowed websites, folded again at each turn; the engine is told the ones it starts with.
-        # The upload card: a read-write site held after a private read asks the person once per run and site.
-        egress_control = self._egress_control
-        uploads = SiteUploads(
-            run_id=claim.run_id,
-            append=attempt.append,
-            run_events=attempt.run_events,
-            stamp=attempt.stamp,
-            presenter=runtime.presenter or SilentPresenter(),
-            ledger=runtime.ledger,
-            control=egress_control,
-            sandbox=shelf,
-            journal_asks=claim.journal_accepts(SITE_UPLOAD_ASKS),
-            log=log,
-        )
-        closers.append(uploads.close)
-        sites = RunSites(
-            policy, approvals.classification, runtime.ledger, claim.run_id, tuple(approvals.flow_rules), log,
-            uploads=uploads,
-        )
-        # What the engine is told it starts with; the turns' own reads ask the person, not this one.
-        told = await dataclasses.replace(sites, uploads=None)()
-        hosts = await told_repository_hosts(repository_hosts, log)
-        # ADR-RUN-03 D5: what the run cannot do is said in its brief and carried in its hand-back.
-        limits = run_limits(web=env.web_search_provider is not None, repository_hosts=hosts, unavailable=env.unavailable)
-        # R41-CLONE: the repositories the task names, each told as its clone command and, never cloned, said so.
-        named = named_repositories(claim.input_text, hosts)
-        typed = claim.journal_accepts(REPOSITORY_NOT_CLONED)
-        accepted = InputsAccepted.of(claim.journal_accepts)
-        if named:
-            log.info("engine.repositories_named", named=len(named), allowed=sum(r.allowed for r in named))
-        if isinstance(runtime.presenter, PipesHubEngineRunPresenter):
-            runtime.presenter.expect_repositories(named, typed=typed)
-            runtime.presenter.expect_inputs(accepted)
-        # SEC-A-02: a gateway result that makes the conversation hold more narrows the live sandbox before it is read.
-        live = LiveFlowHold(sites, egress_control, shelf, log)
-        runtime = dataclasses.replace(
-            runtime,
-            sites=live.sites,
-            egress_flow=live.narrow,
-            instructions=runtime.instructions
-            + sites_instructions(told)
-            + repository_instructions(hosts)
-            + limits_instructions(limits),
-            child_result=(
-                runtime.child_result.with_limits(limits, named=named, typed=typed, accepted=accepted)
-                if isinstance(runtime.child_result, EngineChildResult)
-                else runtime.child_result
-            ),
-            task_facts="\n\n".join(
-                line for line in (named_repositories_line(named), engine_time_line(run.prompt_time, run.timezone)) if line
-            ),
-        )
-        log.info(
-            "engine.assembly",
-            granted=len(granted),
-            withheld=len(catalog.effects()) - len(granted),
-            skills=len(runtime.skills),
-            engine=attempt.profile.engine.kind,
-        )
 
         async def close() -> None:
-            for closer in closers:
-                await closer()
-            await commands.aclose()
-            await tools.items.close()
-            await close_environment(env.context, log)
+            try:
+                for closer in closers:
+                    await closer()
+                await commands.aclose()
+                await tools.items.close()
+                await close_environment(env.context, log)
+            finally:
+                await usage.end()
 
+        # A runtime build() does not return is one the kernel never closes: from here to the return, a failure closes
+        # what the attempt acquired and ends its usage scope before it propagates, as the loop assembler does.
+        try:
+            runtime = dataclasses.replace(
+                runtime,
+                wrap_up=engine_wrap_up(model, run, claim, log, guard),
+                usage=AccountUsageLedger(claim.budget, RunAccountRef(run.org_id, run.run_id)) if claim.budget else None,
+                snapshot_ttl=timedelta(days=policy.snapshot_ttl_days()),
+                checkout=checkout,
+                result_cap_chars=tuning.result_cap_chars,
+                resource_caps=tuning.resources,
+            )
+            # WP-63: the run's allowed websites, folded again at each turn; the engine is told the ones it starts with.
+            # The upload card: a read-write site held after a private read asks the person once per run and site.
+            egress_control = self._egress_control
+            uploads = SiteUploads(
+                run_id=claim.run_id,
+                append=attempt.append,
+                run_events=attempt.run_events,
+                stamp=attempt.stamp,
+                presenter=runtime.presenter or SilentPresenter(),
+                ledger=runtime.ledger,
+                control=egress_control,
+                sandbox=shelf,
+                journal_asks=claim.journal_accepts(SITE_UPLOAD_ASKS),
+                log=log,
+            )
+            closers.append(uploads.close)
+            sites = RunSites(
+                policy, approvals.classification, runtime.ledger, claim.run_id, tuple(approvals.flow_rules), log,
+                uploads=uploads,
+            )
+            # What the engine is told it starts with; the turns' own reads ask the person, not this one.
+            told = await dataclasses.replace(sites, uploads=None)()
+            hosts = await told_repository_hosts(repository_hosts, log)
+            # ADR-RUN-03 D5: what the run cannot do is said in its brief and carried in its hand-back.
+            limits = run_limits(web=env.web_search_provider is not None, repository_hosts=hosts, unavailable=env.unavailable)
+            # R41-CLONE: the repositories the task names, each told as its clone command and, never cloned, said so.
+            named = named_repositories(claim.input_text, hosts)
+            typed = claim.journal_accepts(REPOSITORY_NOT_CLONED)
+            accepted = InputsAccepted.of(claim.journal_accepts)
+            if named:
+                log.info("engine.repositories_named", named=len(named), allowed=sum(r.allowed for r in named))
+            if isinstance(runtime.presenter, PipesHubEngineRunPresenter):
+                runtime.presenter.expect_repositories(named, typed=typed)
+                runtime.presenter.expect_inputs(accepted)
+            # SEC-A-02: a gateway result that makes the conversation hold more narrows the live sandbox before it is read.
+            live = LiveFlowHold(sites, egress_control, shelf, log)
+            runtime = dataclasses.replace(
+                runtime,
+                sites=live.sites,
+                egress_flow=live.narrow,
+                instructions=runtime.instructions
+                + sites_instructions(told)
+                + repository_instructions(hosts)
+                + limits_instructions(limits),
+                child_result=(
+                    runtime.child_result.with_limits(limits, named=named, typed=typed, accepted=accepted)
+                    if isinstance(runtime.child_result, EngineChildResult)
+                    else runtime.child_result
+                ),
+                task_facts="\n\n".join(
+                    line for line in (named_repositories_line(named), engine_time_line(run.prompt_time, run.timezone)) if line
+                ),
+            )
+            log.info(
+                "engine.assembly",
+                granted=len(granted),
+                withheld=len(catalog.effects()) - len(granted),
+                skills=len(runtime.skills),
+                engine=attempt.profile.engine.kind,
+            )
+        except BaseException:
+            await close()
+            raise
         return dataclasses.replace(runtime, close=close)
 
     def _runtime(

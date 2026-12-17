@@ -489,7 +489,8 @@
       "titleAgent": "{{name}} hat einen Agenten-Chat mit Ihnen geteilt",
       "body": "Sie können „{{chat}}“ jetzt öffnen.",
       "bodyNoTitle": "Sie können ihn jetzt unter „{{place}}“ öffnen.",
-      "someone": "Ein Kollege"
+      "someone": "Ein Kollege",
+      "open": "Chat öffnen"
     },
     "loadFailed": "Benachrichtigungen konnten nicht geladen werden",
     "updateFailed": "Benachrichtigung konnte nicht aktualisiert werden",
@@ -3393,7 +3394,7 @@
           "CAPS_TOO_LOW": "Die lokalen Modellserver sind für diesen Modus zu klein.",
           "SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
           "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen.",
-          "BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung ist auf einen privaten Modus festgelegt, daher kann dieser Modus nicht gewählt werden."
+          "BELOW_DEPLOYMENT_FLOOR": "Dieser Server wurde so installiert, dass er einen privaten Modus verlangt, daher können Cloud-Modelle hier nicht gewählt werden. Nur wer den Server betreibt, kann das ändern."
         },
         "liveness": {
           "live": "Sofort",
@@ -3410,7 +3411,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Private Modi sind für diese Bereitstellung nicht aktiviert.",
           "AI_MODE_CONTRACT_MISMATCH": "Die Moduseinstellungen des Servers haben sich geändert. Laden Sie die Seite neu und versuchen Sie es erneut.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung erlaubt diesen Modus nicht.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Dieser Server wurde so installiert, dass er einen privaten Modus verlangt, daher können Cloud-Modelle hier nicht gewählt werden. Nur wer den Server betreibt, kann das ändern.",
           "AI_MODE_CARD_BLOCKED": "Dieser Modus kann noch nicht gewählt werden.",
           "AI_MODE_SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
           "AI_MODE_DIFF_CHANGED": "Die KI-Modelleinstellungen haben sich seit dieser Vorschau geändert. Prüfen Sie die aktualisierten Änderungen und bestätigen Sie erneut.",
@@ -3528,7 +3529,8 @@
             "keepMax": "Behaltene Ergebnisse",
             "sparseList": "Stichwort-Suchlisten"
           }
-        }
+        },
+        "howToChange": "So ändern Sie das"
       },
       "locality": {
         "label": "Läuft in diesem Netzwerk (lokal)",

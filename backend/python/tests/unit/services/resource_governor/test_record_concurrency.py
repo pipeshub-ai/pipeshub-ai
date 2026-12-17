@@ -604,41 +604,30 @@ def test_memory_step_limit_contract() -> None:
     assert memory_step_limit(base, 100) == 12  # 0.5 * 1.0 / (2 * 0.02)
     assert memory_step_limit(base, 5) == 5  # never above the ledger room
     assert (
-        memory_step_limit(replace(base, unlanded=-3), 100) == 12
-    )  # a negative count is a caller bug: no widening
+        memory_step_limit(replace(base, outstanding_gb=-3.0), 100) == 12
+    )  # a negative figure is a caller bug: no widening
     assert memory_step_limit(replace(base, declared_per_record=0.0), 100) == 0
     assert (
         memory_step_limit(replace(base, k_hat=5.0, k_obs=1.0), 100) == 5
     )  # the learned ratio wins when larger
-    # memory that earlier records have yet to land is reserved first, at ratio x declared each
+    # memory that earlier records have yet to land (the ledger's figure) is reserved first
     assert (
-        memory_step_limit(replace(base, unlanded=4), 100) == 10
-    )  # 4 x 0.02 x 2 = 0.16 of the 1.0
+        memory_step_limit(replace(base, outstanding_gb=0.16), 100) == 10
+    )  # 0.16 of the 1.0
     assert (
-        memory_step_limit(replace(base, unlanded=40), 100) == 0
+        memory_step_limit(replace(base, outstanding_gb=1.6), 100) == 0
     )  # nothing left: no growth, never negative
+    assert (
+        memory_step_limit(replace(base, unlanded=40), 100) == 12
+    )  # a count of records is not memory: the step reads the ledger's figure only
 
 
-def test_the_reserve_holds_the_declared_part_because_no_ledger_does() -> None:
-    from app.services.resource_governor.memory_ratio import unlanded_reserve
-
-    # a headroom read from memory holds none of the unlanded records' declared size: declared x ratio, not the excess
-    assert unlanded_reserve(0.08, 2.0, declared_held=False) == pytest.approx(0.16)
-    assert unlanded_reserve(0.08, 2.0, declared_held=True) == pytest.approx(
-        0.08
-    )  # what a ledger caller would pass
+def test_the_step_reads_the_ledgers_figure_and_estimates_nothing_itself() -> None:
     base = PoolSignals(
-        now=0.0,
-        in_use=8,
-        k_obs=2.0,
-        warm_unlanded=0,
-        dynamic_headroom=1.0,
-        declared_per_record=0.02,
-        k_hat=1.0,
-        unlanded=4,
+        now=0.0, in_use=8, k_obs=2.0, warm_unlanded=0, dynamic_headroom=1.0, declared_per_record=0.02, k_hat=1.0, unlanded=4,
     )
-    # the step sizing uses the first form: 4 x 0.02 x 2 = 0.16 of the 1.0 headroom leaves 0.84 -> 10 records, not 11
-    assert memory_step_limit(base, 100) == 10
+    assert memory_step_limit(base, 100) == 12  # four unlanded records, no figure from the ledger: nothing is charged here
+    assert memory_step_limit(replace(base, outstanding_gb=0.16), 100) == 10  # 0.16 of the 1.0 headroom leaves 0.84 -> 10 records
 
 
 def test_key_verdict_contract() -> None:
@@ -720,7 +709,7 @@ def test_random_walk_keeps_the_invariants() -> None:
 
 def test_growth_waits_when_unlanded_records_owe_the_whole_headroom() -> None:
     # seed 31021 (4 GiB, k 8) at t = 533: seven records in the pool, four unlanded, observed ratio 12.25,
-    # headroom 0.565 GiB: the four owe 4 x 0.02 x 12.25 = 0.98 GiB, so the pool must not take another record
+    # headroom 0.565 GiB: the four owe 4 x 0.02 x 12.25 = 0.98 GiB (the ledger's figure), so the pool must not take another record
     k = KeySignals(share=0.05, admissions=9, zero_wait_admissions=9)
     c = make(initial=7, ceiling=16)
     d = c.step(
@@ -731,6 +720,7 @@ def test_growth_waits_when_unlanded_records_owe_the_whole_headroom() -> None:
             k_obs=12.25,
             k_hat=7.29,
             unlanded=4,
+            outstanding_gb=0.98,
             dynamic_headroom=0.565,
             room=1,
         )

@@ -268,13 +268,13 @@ describe('es_controller streaming answers', () => {
 
         const errors = run.res.eventsOf('RUN_ERROR')
         expect(errors).to.have.length(1)
-        expect(errors[0]?.data.message).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+        expect(errors[0]?.data.message).to.equal(CHAT_ERROR_MESSAGES.brieflyUnavailable)
         expect(run.res.body).to.not.match(/qdrant|cluster\.local/)
         if (flow.regenerate) {
           expectStoredAnswerKept(run)
         } else {
           expect(run.conversation().status).to.equal('Failed')
-          expect(run.answer()?.content).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+          expect(run.answer()?.content).to.equal(CHAT_ERROR_MESSAGES.brieflyUnavailable)
           expect(run.answer()?.errorCode).to.equal(undefined)
         }
       })

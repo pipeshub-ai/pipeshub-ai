@@ -2621,9 +2621,27 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             str: Transaction ID (e.g., "123456789")
         """
         try:
-            return await self.http_client.begin_transaction(read, write)
+            # Every edge cleanup names the collections a build adds (``_get_all_edge_collections``), so the transaction must
+            # declare them or the statement fails ("unregistered collection used in transaction"). Only ones that exist:
+            # naming a missing collection fails the transaction at begin. None are added in a default build.
+            declared = await self._with_added(read, write)
+            try:
+                return await self.http_client.begin_transaction(*declared)
+            except Exception as error:
+                # An added collection that was seen and then dropped is named by the begin's error (1203, collection not found):
+                # forget what was seen, look again, and begin once more with the ones that still exist.
+                missing = [c for c in ADDED_EDGE_COLLECTIONS if c in str(error)] if "1203" in str(error) else []
+                if not missing:
+                    raise
+                self.__dict__.setdefault("_added_edge_collections_seen", set()).difference_update(missing)
+                return await self.http_client.begin_transaction(*await self._with_added(read, write))
         except Exception:
             raise
+
+    async def _with_added(self, read: list[str], write: list[str]) -> tuple[list[str], list[str]]:
+        """``read`` and ``write`` with the added edge collections that exist (a cleanup in the transaction names them all)."""
+        added = await self._existing_added_edge_collections()
+        return [*read, *(c for c in added if c not in read)], [*write, *(c for c in added if c not in write)]
 
     async def commit_transaction(self, transaction: str) -> None:
         """
@@ -30286,10 +30304,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         raise_on_error: bool = False,
         with_dates: bool = False,
         limit: int | None = None,
+        exclude_app_ids: frozenset[str] = frozenset(),
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
         With ``with_dates`` and ``limit``, at most ``limit`` dated rows from each of the direct and team paths.
+        A KB in ``exclude_app_ids`` is left out, even when named in ``kb_ids``.
 
         Args:
             user_id: The userId field value
@@ -30315,7 +30335,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "FILTER kb._key IN @kb_ids"
                 if kb_ids
                 else "FILTER kb.isHidden != true"
-            ) + f" FILTER {aql_app_in_org('kb', '@kbOrgId')}"
+            ) + f" FILTER {aql_app_in_org('kb', '@kbOrgId')} FILTER kb._key NOT IN @exclude_app_ids"
             metadata_filter_lines = []
             if metadata_filters:
                 if metadata_filters.get("departments"):
@@ -30383,6 +30403,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "kb_type": Connectors.KNOWLEDGE_BASE.value,
                 "completedStatus": ProgressStatus.COMPLETED.value,
                 "@users": CollectionNames.USERS.value,
+                "exclude_app_ids": sorted(exclude_app_ids),
             }
 
             if kb_ids:
@@ -30894,16 +30915,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
+                kb_read = functools.partial(self._get_kb_virtual_ids, exclude_app_ids=exclude_app_ids)
                 if copies and row_limit is not None:
-                    return lambda: self._get_kb_virtual_ids(  # type: ignore[return-value]
+                    return lambda: kb_read(  # type: ignore[return-value]
                         user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
                         raise_on_error=True, with_dates=True, limit=row_limit,
                     )
                 if copies:
                     return rows_within(
                         shared,
-                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
-                        lambda span: self._get_kb_virtual_ids(
+                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
+                        lambda span: kb_read(
                             user_id, org_id, kb_filter, metadata_filters, time_range=span,
                             raise_on_error=True, with_dates=True,
                         ),
@@ -30912,14 +30934,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 if shared is not None:
                     return read_within(
                         shared,
-                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
-                        lambda: self._get_kb_virtual_ids(
+                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
+                        lambda: kb_read(
                             user_id, org_id, kb_filter, metadata_filters, time_range=shared.span,
                             raise_on_error=True, with_dates=True,
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
                     )
-                return self._get_kb_virtual_ids(
+                return kb_read(
                     user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
                     raise_on_error=raise_on_error,
                 )

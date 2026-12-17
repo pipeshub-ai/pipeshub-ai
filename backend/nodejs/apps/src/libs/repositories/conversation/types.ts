@@ -697,6 +697,64 @@ export interface HarnessSessionPatch {
   lastActivityAt?: number;
 }
 
+/** A session as the caller's unit of work already locked, created or bound it: its counter, ledger and, where the store keeps one, its change counter. */
+export interface DurableSessionState {
+  lastSeq: number;
+  ledger: HarnessLedgerDto | null;
+  rev?: number;
+}
+
+/** The durable session a run may write: its actor's own (any, for a collaborator's run), of the run's kind, live. */
+export interface DurableSessionScope {
+  actorId: string;
+  collaborator: boolean;
+  /** An agent chat of this agent; absent, a plain chat. */
+  agentKey?: string;
+}
+
+/** What a durable run's write sets on its session besides the rows. Only the fields present are written. */
+export type DurableRunState = Omit<
+  TurnSessionPatch,
+  'lastActivityAt' | 'title' | 'clearFailReason' | 'leaseRunId' | 'failReason'
+> & {
+  lastActivityAt?: number;
+  /** A string sets it; `null` clears it. */
+  failReason?: string | null;
+};
+
+/** The rows of a durable write: as given, or built once their citations have ids (an answer names its citations by id). */
+export type DurableRows =
+  | ReadonlyArray<NewMessage>
+  | {
+      citations: NewCitation[];
+      build: (citations: CitationDto[]) => ReadonlyArray<NewMessage>;
+    };
+
+interface DurableRowsWriteBase {
+  /**
+   * The session's ledger once the rows are stored, from the ledger it had, its counter before them, and the rows as a
+   * read returns them; null leaves it. Called only when the session has a ledger.
+   */
+  ledgerAfter: (
+    ledger: HarnessLedgerDto,
+    lastSeq: number,
+    rows: ReadonlyArray<IMessage & { seq: number }>,
+  ) => HarnessLedgerDto | null;
+  /** Kept to the newest `MAX_CONVERSATION_ERRORS` errors on every store; a `failReason` of `null` clears it. */
+  state?: DurableRunState;
+}
+
+/**
+ * Which session takes the rows: the one `scope` admits (absent: the session of that id in the org), read in this unit;
+ * or the session as the unit already holds it (`accounted`), whose checks were made when it was locked, created or
+ * bound. Counters that are no longer the session's are refused, never written past.
+ */
+export type DurableRowsWrite = DurableRowsWriteBase &
+  (
+    | { scope?: DurableSessionScope; accounted?: never }
+    | { accounted: DurableSessionState; scope?: never }
+  );
+
 /** A deleted session whose erasure was asked for and has not finished (the marker goes with the session). */
 export interface ErasureRequestDto {
   orgId: string;
@@ -1526,6 +1584,17 @@ export interface ConversationRepository {
     opts?: { forUpdate?: boolean },
     tx?: Tx,
   ): Promise<HarnessSessionRow | null>;
+  /**
+   * A durable run's rows appended to its session, with `write.state` and the session's ledger, in one unit of work:
+   * the rows' seq and change stamps follow the session's counters. The rows as stored; null when no session matches,
+   * and then nothing is written, citations included.
+   */
+  appendDurableRows(
+    ref: { sessionId: string; orgId: string },
+    rows: DurableRows,
+    write: DurableRowsWrite,
+    tx: Tx,
+  ): Promise<MessageDto[] | null>;
   /** False when the session does not exist. */
   setHarnessFields(
     id: string,

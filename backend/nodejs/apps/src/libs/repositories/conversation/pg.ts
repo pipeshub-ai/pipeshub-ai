@@ -36,7 +36,11 @@ import {
   replacedLabelHistory,
   sealAnswerForStorage,
 } from '../../../modules/enterprise_search/services/conversation/privacy/label';
-import type { IChatAttachmentRef } from '../../../modules/enterprise_search/types/conversation.interfaces';
+import type {
+  IChatAttachmentRef,
+  IMessage,
+} from '../../../modules/enterprise_search/types/conversation.interfaces';
+import { durableSessionAdmits } from './durable-session';
 import type { Tx } from '../uow';
 import {
   CitationSqlRow,
@@ -76,6 +80,10 @@ import type {
   SessionSummary,
   HarnessSessionRow,
   HarnessSessionPatch,
+  DurableRows,
+  DurableRowsWrite,
+  NewSessionError,
+  DurableSessionState,
   HarnessLedgerDto,
   HarnessVersionDto,
   ErasureRequestDto,
@@ -1855,6 +1863,22 @@ export class PgConversationRepository
     change: RunStateChange,
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
+    return this.writeRunState(id, change, tx);
+  }
+
+  /**
+   * `recordRunState`, and for a durable run its asker (`failedRunBy`, an error's `requestedBy`) and the error cap the
+   * document store's `$slice` keeps (`keepErrors`); without them, as `recordRunState` always wrote.
+   */
+  private async writeRunState(
+    id: string,
+    change: RunStateChange & {
+      failedRunBy?: string;
+      appendError?: NewSessionError & { requestedBy?: string };
+    },
+    tx?: Tx,
+    keepErrors?: number,
+  ): Promise<ChatSessionDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
     const modelPatch: Record<string, unknown> = {};
@@ -1872,7 +1896,11 @@ export class PgConversationRepository
             fail_reason = CASE WHEN $5::boolean THEN $6 ELSE s.fail_reason END,
             last_activity_at = CASE WHEN $7::boolean THEN $8::timestamptz ELSE s.last_activity_at END,
             model_info = s.model_info || $9::jsonb,
-            conversation_errors = CASE WHEN $10::jsonb IS NULL THEN s.conversation_errors ELSE s.conversation_errors || jsonb_build_array($10::jsonb) END,
+            conversation_errors = CASE WHEN $10::jsonb IS NULL THEN s.conversation_errors
+              WHEN $12::int IS NULL THEN s.conversation_errors || jsonb_build_array($10::jsonb)
+              ELSE (SELECT COALESCE(jsonb_agg(e ORDER BY i), '[]'::jsonb) FROM jsonb_array_elements(s.conversation_errors || jsonb_build_array($10::jsonb))
+                WITH ORDINALITY AS x(e, i) WHERE i > jsonb_array_length(s.conversation_errors) + 1 - $12) END,
+            failed_run_by = COALESCE($13, s.failed_run_by),
             version = s.version + CASE WHEN $10::jsonb IS NULL THEN 0 ELSE 1 END,
             updated_at = $11
           WHERE s.org_id = $1 AND s.id = $2::text RETURNING @{S}`),
@@ -1905,6 +1933,9 @@ export class PgConversationRepository
                     ...(err.metadata
                       ? { metadata: Object.fromEntries(err.metadata) }
                       : {}),
+                    ...(err.requestedBy !== undefined
+                      ? { requestedBy: err.requestedBy }
+                      : {}),
                   },
                   'conversation',
                   'conversation_errors',
@@ -1912,6 +1943,10 @@ export class PgConversationRepository
               )
             : null,
           now,
+          keepErrors ?? null,
+          change.failedRunBy !== undefined
+            ? (oidOf(change.failedRunBy) ?? null)
+            : null,
         ],
         DOC_SHAPE,
       );
@@ -3540,6 +3575,77 @@ export class PgConversationRepository
           : {}),
       };
     });
+  }
+
+  /**
+   * The session row is locked first, so the scope's check and the counters hold to the commit; the citations are saved
+   * after it and before the rows that name them.
+   */
+  async appendDurableRows(
+    ref: { sessionId: string; orgId: string },
+    rows: DurableRows,
+    write: DurableRowsWrite,
+    tx: Tx,
+  ): Promise<MessageDto[] | null> {
+    const row = await this.findHarnessSession(
+      ref.sessionId,
+      ref.orgId,
+      { forUpdate: true },
+      tx,
+    );
+    if (row === null) return null;
+    if (write.accounted === undefined) {
+      if (
+        write.scope !== undefined &&
+        !durableSessionAdmits(row, write.scope)
+      ) {
+        return null;
+      }
+    } else if (write.accounted.lastSeq !== row.nextSeq) {
+      // MongoDB refuses the same write on its unique (session, seq) index.
+      throw new ConflictError(
+        'The conversation changed while its run was being saved. Try again.',
+      );
+    }
+    const known: DurableSessionState = write.accounted ?? {
+      lastSeq: row.nextSeq,
+      ledger: row.harnessLedger ?? null,
+    };
+    const messages =
+      'build' in rows
+        ? rows.build(await this.createCitations(rows.citations, tx))
+        : rows;
+    const stored =
+      messages.length > 0
+        ? await this.appendMessages(ref.sessionId, ref.orgId, [...messages], tx)
+        : [];
+    const ledger = known.ledger
+      ? write.ledgerAfter(
+          known.ledger,
+          known.lastSeq,
+          stored as unknown as ReadonlyArray<IMessage & { seq: number }>,
+        )
+      : null;
+    if (write.state !== undefined) {
+      const saved = await this.writeRunState(
+        ref.sessionId,
+        write.state,
+        tx,
+        MAX_CONVERSATION_ERRORS,
+      );
+      if (saved === null) {
+        throw new NotFoundError('Chat session not found while saving the run');
+      }
+    }
+    if (ledger !== null) {
+      await this.setHarnessFields(
+        ref.sessionId,
+        ref.orgId,
+        { harnessLedger: ledger },
+        tx,
+      );
+    }
+    return stored;
   }
 
   async setHarnessFields(

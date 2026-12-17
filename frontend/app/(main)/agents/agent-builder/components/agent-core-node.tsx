@@ -26,6 +26,7 @@ import {
   normalizePaletteLabel,
   resolveNodeConnectorType,
   resolveNodeHeaderIconUrl,
+  webSearchMaterialIcon,
 } from '../display-utils';
 import { FLOW_NODE_CARD, FLOW_NODE_PANEL_BG, FLOW_NODE_WELL } from '../flow-theme';
 import { AgentRuntimeExtras, AgentRuntimeTailExtras } from '@/config';
@@ -288,16 +289,21 @@ function ConnectedChips({
     : undefined;
   return (
     <Flex wrap="wrap" gap="2" style={{ alignSelf: 'stretch' }}>
-      {shown.map((n) => (
+      {shown.map((n) => {
+        const material = webSearchMaterialIcon(n);
+        return (
         <ConnectionChip
           key={n.id}
           label={labelOf(n)}
           iconSrc={iconSrcFor?.(n)}
           iconFallbackSrc={iconFallback}
           connectorType={resolveNodeConnectorType(n)}
-          icon={iconOf?.(n)}
+          icon={
+            material ? <MaterialIcon name={material} size={14} color="var(--agent-flow-text)" /> : iconOf?.(n)
+          }
         />
-      ))}
+        );
+      })}
       {overflow > 0 ? (
         <ConnectionChip
           variant="more"
@@ -611,7 +617,7 @@ export function AgentCoreNode({
             </Section>
           ) : null}
 
-          {!readOnly || Object.keys(toRoleModels(data.config?.roleModels)).length > 0 ? (
+          {harnessOn && (!readOnly || Object.keys(toRoleModels(data.config?.roleModels)).length > 0) ? (
             <Section title={t('agentBuilder.subAgentModels.title')} icon="account_tree">
               <SubAgentModelsSection
                 nodeId={data.id}

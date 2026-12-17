@@ -163,7 +163,9 @@ from app.connectors.core.registry.connector_registry import (
     ConnectorRegistry,
 )
 from app.connectors.core.registry.filters import (
+    FilterCollection,
     FilterOptionsResponse,
+    FilterSettingsUnavailableError,
     SyncFilterKey,
     sync_filter_operator_problems,
     sync_filter_selection_problems,
@@ -317,16 +319,20 @@ from app.utils.logger import create_logger
 from app.utils.logging_fields import log_once
 from app.utils.not_indexed import not_indexed_note
 from app.utils.oauth_config import (
+    CREDENTIAL_REENTRY_MESSAGE,
     OAUTH_APP_OWNER_FIELD,
+    OAUTH_DESTINATION_KEYS,
     SALESFORCE_INSTANCE_URL_ERROR,
     SALESFORCE_LOGIN_URL_ERROR,
     check_oauth_url_settings,
     check_salesforce_login_url_setting,
     extract_oauth_error_message,
     get_oauth_config,
+    kept_secret_follows_new_address,
     oauth_app_owner,
     oauth_app_usable_by,
     pin_oauth_urls,
+    reuses_secret_for_new_destination,
     validate_oauth_destinations,
 )
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
@@ -1729,6 +1735,25 @@ def _without_masked_secrets(auth: dict[str, Any], secret_auth_fields: frozenset[
     }
 
 
+async def _auth_schema_fields(connector_registry: ConnectorRegistry, connector_type: str) -> list[Any]:
+    """Every auth field the connector's registry schemas declare."""
+    metadata = await connector_registry.get_connector_metadata(connector_type)
+    schemas = ((metadata.get(OAuthConfigKeys.CONFIG) or {}).get(OAuthConfigKeys.AUTH) or {}).get("schemas") if isinstance(metadata, dict) else None
+    return [
+        field
+        for schema in (schemas.values() if isinstance(schemas, dict) else [])
+        for field in (schema.get("fields") if isinstance(schema, dict) else None) or []
+    ]
+
+
+def _refuse_kept_secret_for_new_address(
+    sent_auth: dict[str, Any], stored_auth: dict[str, Any] | None, secret_auth_fields: frozenset[str], fields: list[Any],
+) -> None:
+    """400 when a save keeps a stored secret (sent back masked) while it moves the server."""
+    if kept_secret_follows_new_address(sent_auth, stored_auth, secret_auth_fields, fields):
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
+
+
 def _require_auth_is_object(auth: object, *, allow_null: bool = False) -> None:
     """400 when a supplied ``auth`` is not an object; the save paths read it as a dict."""
     if not isinstance(auth, dict) and not (allow_null and auth is None):
@@ -1760,6 +1785,50 @@ def _require_filter_sections_are_objects(filters: object) -> None:
             )
 
 
+def _strictly_readable(name: str, entry: dict[str, Any]) -> bool:
+    """Whether a strict filter load (``read_saved_filters``) would accept this entry rather than stop the sync."""
+    if "operator" not in entry or "type" not in entry:
+        return False
+    try:
+        FilterCollection.from_dict({name: entry}, strict=True)
+    except FilterSettingsUnavailableError:
+        return False
+    return True
+
+
+def _normalize_filter_sections(filters: object) -> None:
+    """Store an indexing filter where the loaders read it. Refusing the request instead would break callers the server
+    has always accepted.
+
+    The loaders skip a filter without ``operator`` or ``type`` (FilterCollection.from_dict; a strict loader refuses
+    it), and every indexing filter is a boolean: one sent with a boolean value and neither gets ``boolean`` / ``is``,
+    so a manual-indexing switch saved that way takes effect. Every loader reads only ``filters.<section>.values``: an
+    indexing filter beside ``values`` that the strict loader reads is moved into it (one already in ``values`` wins),
+    so the replaced section keeps it rather than dropping the saved filters, manual indexing among them. Any other
+    stays where it was sent and is ignored, as before: moved, it would stop a strict loader's sync. Sync filters are
+    stored as sent: moved, one would change the sync scope (and owe a full sync) or meet validation it never met.
+    Runs after ``_require_filter_sections_are_objects``.
+    """
+    if not isinstance(filters, dict):
+        return
+    section = filters.get("indexing")
+    if not isinstance(section, dict):
+        return
+    beside = [entry for name, entry in section.items() if name != "values"]
+    for entry in [*beside, *(section.get("values") or {}).values()]:
+        if isinstance(entry, dict) and isinstance(entry.get("value"), bool) and entry.get("type", "boolean") == "boolean":
+            entry.setdefault("type", "boolean")
+            entry.setdefault("operator", "is")
+    misplaced = [
+        name for name, entry in section.items()
+        if name != "values" and isinstance(entry, dict) and _strictly_readable(name, entry)
+    ]
+    if misplaced:
+        values = section["values"] = section.get("values") or {}
+        for name in misplaced:
+            values.setdefault(name, section.pop(name))
+
+
 def _saved_sync_values(config: object) -> dict[str, Any]:
     """A copy of the sync filter values saved in ``config``, taken before a save merges into it."""
     filters = config.get("filters") if isinstance(config, dict) else None
@@ -1780,19 +1849,25 @@ def _require_valid_auth_config(connector_type: str, auth_config: dict[str, Any])
 
 async def _owe_full_sync(
     connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, is_admin: bool, logger: logging.Logger,  # noqa: FBT001
+    *, indexing_changed: bool = False,
 ) -> None:
     """Record that the next sync must be a full one, before the filters that make it so are saved.
 
     Written first, so a failure here refuses the save and a retry still sees the change; written after, a failed write would leave the new
-    filters stored with no sync owed, and the retry (which compares equal values) would never write it.
+    filters stored with no sync owed, and the retry (which compares equal values) would never write it. An indexing filter change stamps
+    ``INDEXING_FILTERS_CHANGED_AT`` here too, for the same reason: the full sync de-indexes only with it. The stamp is a cut-off (records
+    indexed before it), so stamping before the save is safe, and the caller's update after the save moves it to the save's time.
 
     The caller writes it once more in its instance update after the save. The route checks ``isActive`` only once, so an enable racing
     the save can start a sync that sees this flag, clears it and reads the old filters; the second write keeps a full sync owed for
     the new ones. At worst a run that already read the new filters runs full once more.
     """
+    updates: dict[str, object] = {ConnectorStateKeys.PENDING_FULL_SYNC: True}
+    if indexing_changed:
+        updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] = get_epoch_timestamp_in_ms()
     owed = await connector_registry.update_connector_instance(
         connector_id=connector_id,
-        updates={ConnectorStateKeys.PENDING_FULL_SYNC: True},
+        updates=updates,
         user_id=user_id,
         org_id=org_id,
         is_admin=is_admin,
@@ -5418,6 +5493,8 @@ async def _full_save_oauth_app(
         return values
 
     sent = _values(incoming_auth)
+    # What the request typed: a secret sent back as the mask is not retyped.
+    typed = {name: value for name, value in sent.items() if value != REDACTED_PLACEHOLDER}
     stored = _values(stored_auth)
     named_app_id = incoming_auth.get(OAuthConfigKeys.OAUTH_CONFIG_ID)
     current_app_id = named_app_id or stored_auth.get(OAuthConfigKeys.OAUTH_CONFIG_ID)
@@ -5446,6 +5523,10 @@ async def _full_save_oauth_app(
             )
         # Values the request did not change come from the linked app, when it still exists.
         unchanged = app_values if current_app else stored
+        if reuses_secret_for_new_destination(
+            typed, unchanged, {k: (current_app or {}).get(k) for k in OAUTH_DESTINATION_KEYS}
+        ):
+            raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
     else:
         if not sent:
             return None
@@ -5470,7 +5551,10 @@ async def _full_save_oauth_app(
 
     if named_app_id:
         # Only what changed, so a value echoed from an older copy cannot reach a shared app.
-        app_auth: dict[str, Any] = {**changed, OAuthConfigKeys.OAUTH_CONFIG_ID: named_app_id}
+        # A secret typed again equals the app's, so it is not in `changed`, but the app's own
+        # save must still see it was typed.
+        retyped = {name: typed[name] for name in secret_fields if name in typed}
+        app_auth: dict[str, Any] = {**changed, **retyped, OAuthConfigKeys.OAUTH_CONFIG_ID: named_app_id}
         if AuthFieldKeys.CLIENT_ID in changed:
             # A new client ID goes with the secret sent for it, even one equal to the old secret.
             app_auth.update({name: sent[name] for name in secret_fields if name in sent})
@@ -6617,6 +6701,10 @@ async def update_connector_instance_auth_config(
         _reject_auth_the_connector_refuses(
             connector_type, auth_config_raw, _auth_section(cast(object, existing_config)), instance.get("authType"),
         )
+        _refuse_kept_secret_for_new_address(
+            auth_config_raw, _auth_section(cast(object, existing_config)), secret_auth_fields,
+            await _auth_schema_fields(connector_registry, connector_type),
+        )
 
         # Auto-create or update OAuth config if OAuth fields are provided and user is admin
         # This happens when admin updates connector auth with OAuth credentials directly
@@ -6870,6 +6958,7 @@ async def update_connector_instance_filters_sync_config(
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
         _require_filter_sections_are_objects(body.get("filters"))
+        _normalize_filter_sections(body.get("filters"))
 
         # Validation: Connector must be disabled
         if instance.get("isActive"):
@@ -6934,7 +7023,9 @@ async def update_connector_instance_filters_sync_config(
         needs_full_resync = code_filters_need_full_sync(existing_config, new_config) or indexing_changed
         secret_auth_fields = await _secret_auth_field_names(connector_registry, instance.get("type", ""))
         if needs_full_resync:
-            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
+            await _owe_full_sync(
+                connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=indexing_changed,
+            )
         # Save configuration
         if not await config_service.set_config(config_path, new_config, raise_on_error=True):
             logger.error(f"Failed to save filters-sync config for instance {connector_id}")
@@ -7048,6 +7139,7 @@ async def update_connector_instance_config(
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
         _require_filter_sections_are_objects(body.get("filters"))
+        _normalize_filter_sections(body.get("filters"))
         if "auth" in body:
             _require_auth_is_object(body["auth"])
         secret_auth_fields = await _secret_auth_field_names(connector_registry, connector_type)
@@ -7091,6 +7183,10 @@ async def update_connector_instance_config(
         # connector on every save.
         _incoming_auth = body.get("auth")
         _stored_auth = (existing_config or {}).get("auth") or {}
+        if isinstance(_incoming_auth, dict):
+            _refuse_kept_secret_for_new_address(
+                _incoming_auth, _stored_auth, secret_auth_fields, await _auth_schema_fields(connector_registry, connector_type)
+            )
         # A linked connector keeps no copy of its app's secrets, so a secret sent back in
         # full has nothing here to differ from; one that changes the app is caught when
         # the app is written below. A secret still stored on the connector does count.
@@ -7376,9 +7472,16 @@ async def update_connector_instance_config(
             new_config["oauth"] = None
 
         # This route saves filters too: the same rule as the filters route decides whether the next sync is a full one.
-        full_sync_owed = isinstance(body.get("filters"), dict) and code_filters_need_full_sync(existing_config, new_config)
+        saves_filters = isinstance(body.get("filters"), dict)
+        # An indexing change applies to records already synced only when they are synced again, as on the filters route.
+        indexing_changed = saves_filters and indexing_filters_changed(
+            ((existing_config or {}).get("filters") or {}).get("indexing"), (new_config.get("filters") or {}).get("indexing")
+        )
+        full_sync_owed = saves_filters and (code_filters_need_full_sync(existing_config, new_config) or indexing_changed)
         if full_sync_owed:
-            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
+            await _owe_full_sync(
+                connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=bool(indexing_changed),
+            )
         # Save configuration
         signs_out = auth_credentials_changed
         config_saved = await config_service.set_config(config_path, new_config, raise_on_error=True)
@@ -7419,6 +7522,9 @@ async def update_connector_instance_config(
             }
         if full_sync_owed:
             updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True  # Again, after the save: see _owe_full_sync.
+        if indexing_changed:
+            # The next full sync de-indexes what the new indexing filters leave out.
+            updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] = updates["updatedAtTimestamp"]
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,
@@ -10443,10 +10549,8 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
     auth_type = body.get("authType")
     if isinstance(auth_type, str) and auth_type and "authType" not in auth:
         auth = {**auth, "authType": auth_type}
-    auth = _without_masked_secrets(
-        _without_server_set_auth_fields(auth),
-        await _secret_auth_field_names(connector_registry, connector_type),
-    )
+    secret_auth_fields = await _secret_auth_field_names(connector_registry, connector_type)
+    auth = _without_masked_secrets(_without_server_set_auth_fields(auth), secret_auth_fields)
 
     connector_id = body.get("connectorId")
     stored_auth: dict[str, Any] | None = None
@@ -10468,6 +10572,10 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
         fixed_type = instance.get("authType") or stored_auth.get("authType")
         if fixed_type:
             auth = {**auth, "authType": fixed_type}
+    if kept_secret_follows_new_address(
+        auth, stored_auth, secret_auth_fields, await _auth_schema_fields(connector_registry, connector_type)
+    ):
+        return ConnectionCheckResult(success=False, message=CREDENTIAL_REENTRY_MESSAGE).model_dump()
     # The save would refuse these settings anyway; the form says why before it tries.
     problem = _auth_save_problem(connector_type, auth, stored_auth)
     if problem:
@@ -11055,6 +11163,14 @@ async def _create_or_update_oauth_config(
                 # Update the config with new credentials from form
                 if OAuthConfigKeys.CONFIG not in oauth_cfg:
                     oauth_cfg[OAuthConfigKeys.CONFIG] = {}
+
+                typed = {n: _oauth_field_value(auth_config, n) for n in oauth_field_names}
+                if reuses_secret_for_new_destination(
+                    {k: v for k, v in typed.items() if v is not None},
+                    oauth_cfg[OAuthConfigKeys.CONFIG],
+                    {k: oauth_cfg.get(k) for k in OAUTH_DESTINATION_KEYS},
+                ):
+                    raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
 
                 # Update all OAuth credential fields dynamically from auth_config
                 # This allows overriding existing OAuth config credentials
@@ -11713,6 +11829,10 @@ async def update_oauth_config(
         if new_config:
             existing_cfg = oauth_config.get(OAuthConfigKeys.CONFIG, {}) or {}
             cleaned = strip_redacted_fields(new_config)
+            if reuses_secret_for_new_destination(
+                cleaned, existing_cfg, {k: oauth_config.get(k) for k in OAUTH_DESTINATION_KEYS}
+            ):
+                raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
             merged = {**existing_cfg, **cleaned}
             _check_oauth_app_urls(connector_type, merged)
             oauth_config[OAuthConfigKeys.CONFIG] = merged

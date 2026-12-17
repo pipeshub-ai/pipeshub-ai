@@ -81,6 +81,13 @@ class TestDecisions(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue({"node_unit", "python_unit"} <= runs(path))
 
+    def test_the_local_mount_path_tables_run_both_the_node_and_the_python_reader(self) -> None:
+        # local-mount-path.test.ts (Node) and test_storage_search_mount_root.py (Python) read the same two tables.
+        for name in ("local-mount-path.cases.json", "local-mount-path.generated.json"):
+            with self.subTest(name=name):
+                checks = runs(f"backend/nodejs/apps/tests/modules/storage/providers/{name}")
+                self.assertTrue({"node_unit", "python_unit"} <= checks)
+
     def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
         checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
         self.assertIn("node_unit", checks)
