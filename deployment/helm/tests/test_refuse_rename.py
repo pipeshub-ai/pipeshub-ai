@@ -238,6 +238,9 @@ class RenameNotes(unittest.TestCase):
             self.assertIn(text, notes)
         # The reset command runs as printed: it names this release, its namespace and a chart argument.
         self.assertIn("helm upgrade ci <chart> --namespace default --reuse-values --set allowRename=false", notes)
+        # <chart> must be the chart being upgraded with: an older chart has no guard, so a reset with it leaves it off.
+        self.assertIn("chart and version you are upgrading with", notes)
+        self.assertNotIn("installed from", notes)
 
     def test_rr_5_notes_stay_quiet_by_default(self) -> None:
         notes = self.notes()
