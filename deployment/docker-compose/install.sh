@@ -1283,7 +1283,8 @@ persist_env_var() {
   while IFS= read -r line || [[ -n "$line" ]]; do
     # Also match the commented placeholder form ("# KEY=hint") so turning a
     # documented knob on replaces its hint instead of leaving both lines.
-    if [[ "$line" == "${key}="* || "$line" == "# ${key}="* ]]; then
+    # An `export KEY=` line is the key's assignment too (`. .env` and Compose read it): replaced, not joined by a second.
+    if [[ "$line" == "${key}="* || "$line" == "# ${key}="* || "$line" =~ ^export[[:space:]]+${key}= ]]; then
       printf '%s=%s\n' "$key" "$val"; found=true
     else
       printf '%s\n' "$line"
@@ -3583,9 +3584,10 @@ apply_requested_image_repo() {
   local saved
   # Given none, the repository is the one `. .env` just read and expanded, as Compose reads it.
   [[ -n "$_ASKED_IMAGE" ]] || APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
-  # Read as `. .env` and Compose read it (an `export` line counts). No saved line is the default repository (the
-  # installer writes the line only for another one), not a change from it.
-  saved="$(env_unquoted PIPESHUB_IMAGE "$DEFAULT_APP_IMAGE_REPO")"
+  # A saved line (an `export` one too) counts as `. .env`, just run, expanded it: what Compose runs. No line, or an
+  # empty one, is the default repository (the installer writes the line only for another one), not a change from it.
+  saved="$DEFAULT_APP_IMAGE_REPO"
+  [[ -z "$(env_unquoted PIPESHUB_IMAGE "")" ]] || saved="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
   [[ -n "$_ASKED_IMAGE" && "$_ASKED_IMAGE" != "$saved" ]] || return 0
   # The engine steps alone restart the app and exit before the save, so the new repository would run without being saved.
   if $ENGINES_ONLY; then

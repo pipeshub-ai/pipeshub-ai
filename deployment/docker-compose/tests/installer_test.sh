@@ -1283,6 +1283,40 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
   check "and names the key" "$(cat "$work/out.txt")" "PIPESHUB_IMAGE cannot be written to"
   check_exact "and pulls or starts nothing" "$(grep -cE ' (pull|up) ' "$work/docker.log")" "0"
   check_exact "and leaves .env as it was" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" "same"
+  # The saved repository is compared as `. .env` expands it, which is what Compose runs: that one given again, in its
+  # expanded form, is no change; another one still is, and its save replaces the `export` line.
+  image_lines() { grep -cE '^(export[[:space:]]+)?PIPESHUB_IMAGE=' "$work/.env"; }
+  for saved in 'export PIPESHUB_IMAGE=${REGISTRY}/old/app' 'export PIPESHUB_IMAGE="${REGISTRY}/old/app"'; do
+    reg_env=("${exported[@]:0:7}" "REGISTRY=registry.internal:5000" "$saved" "PIPESHUB_APP_PINNED=$old_pin")
+    for args in "--upgrade --print-env-only" "--yes --print-env-only"; do
+      printf '%s\n' "${reg_env[@]}" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh $args </dev/null >"$work/out.txt" 2>&1); rc=$?
+      check_exact "$args naming the expanded saved repository exits 0 (${saved})" "$rc" "0"
+      check_exact "$args naming the expanded saved repository is no change (${saved})" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+      check_exact "$args keeps the pin (${saved})" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED=$old_pin"
+      check_exact "$args writes no second repository line (${saved})" "$(image_lines)" "1"
+    done
+    for flag in --disable-engines --enable-engines; do
+      printf '%s\n' "${reg_env[@]}" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1)
+      check_exact "$flag naming the expanded saved repository is not refused (${saved})" "$(grep -c 'Changing the app image' "$work/out.txt")" "0"
+      printf '%s\n' "${reg_env[@]}" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1); rc=$?
+      check_exact "$flag naming another repository over \${REGISTRY} is refused (${saved})" "$rc" "1"
+      check "$flag over \${REGISTRY} names the way to change both (${saved})" "$(cat "$work/out.txt")" "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app"
+    done
+    printf '%s\n' "${reg_env[@]}" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--upgrade naming another repository over \${REGISTRY} exits 0 (${saved})" "$rc" "0"
+    check "the change names the expanded repositories (${saved})" "$(cat "$work/out.txt")" "Image repository: registry.internal:5000/old/app -> registry.internal:5000/new/app"
+    check_exact "and the pin is cleared (${saved})" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED="
+    check_exact "and the export line is replaced, not joined by a second (${saved})" "$(image_lines):$(grep -E '^(export[[:space:]]+)?PIPESHUB_IMAGE=' "$work/.env")" \
+      "1:PIPESHUB_IMAGE=registry.internal:5000/new/app"
+  done
   # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
   (
     for fn in env_file_set persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
