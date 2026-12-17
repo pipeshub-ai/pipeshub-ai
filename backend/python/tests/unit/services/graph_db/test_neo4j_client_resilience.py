@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from neo4j.exceptions import ClientError, ServiceUnavailable
+from neo4j.exceptions import ClientError, DatabaseUnavailable, Neo4jError, NotALeader, ServiceUnavailable
 
 from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
 from app.exceptions.indexing_exceptions import DocumentProcessingError
@@ -309,6 +309,29 @@ class TestReconnect:
         assert rows == [{"ok": True}]
         assert len(built) == 1
         built[0].close.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("code", "kind"), [
+        ("Neo.ClientError.Cluster.NotALeader", NotALeader),
+        ("Neo.TransientError.General.DatabaseUnavailable", DatabaseUnavailable),
+    ])
+    async def test_a_leader_change_is_retried_once(self, ensure_db, code, kind) -> None:
+        refused = Neo4jError._hydrate_neo4j(code=code, message="refused")
+        assert isinstance(refused, kind)
+        outcomes: list = [refused]
+        built: list = []
+
+        def factory(*a, **kw) -> MagicMock:
+            built.append(_driver(outcomes))
+            return built[-1]
+
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver", side_effect=factory):
+            client = _client()
+            await client.connect()
+            rows = await client.execute_query("RETURN 1")
+
+        assert rows == [{"ok": True}]
+        assert len(built) == 1
 
     @pytest.mark.asyncio
     async def test_a_reachable_driver_is_kept_after_two_failures(self, ensure_db) -> None:
