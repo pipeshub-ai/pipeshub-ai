@@ -108,6 +108,18 @@ describe('toast onClose: once, with its reason, on every way a toast can end', (
     expect(order).toEqual(['rest of the action', 'close:action']);
   });
 
+  it('an action that dismisses its toast and then clears all is finished before onClose hears of it, and keeps its reason', () => {
+    const order: string[] = [];
+    const other = vi.fn();
+    toast.info('Other', { onClose: other });
+    const id: string = toast.success('Removed', {
+      onClose: (reason) => order.push(`close:${reason}`),
+      action: { label: 'Undo', onClick: () => { toast.dismiss(id); useToastStore.getState().clearAll(); order.push('rest of the action'); } },
+    });
+    runToastAction(id, () => useToastStore.getState().toasts.find((t) => t.id === id)?.action?.onClick?.());
+    expect(order).toEqual(['rest of the action', 'close:action']);
+  });
+
   it('a toast with a longer life than the others is not ended early, and its handler is not called while it shows', () => {
     const onClose = vi.fn();
     toast.success('Saved', { onClose, duration: 10_000 });

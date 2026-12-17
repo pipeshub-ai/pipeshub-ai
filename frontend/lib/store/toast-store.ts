@@ -528,7 +528,13 @@ export const useToastStore = create<ToastStore>()(
 
       clearAll: () => {
         const closing = [...onCloseByToastId.entries()];
-        onCloseByToastId.clear();
+        // Inside an action or a replacement the notifications wait with the others, and a toast already owed its own reason keeps it.
+        const deferring = deferredCloses;
+        if (deferring) {
+          for (const [id] of closing) if (!deferring.some(([owedId]) => owedId === id)) deferring.push([id, 'cleared']);
+        } else {
+          onCloseByToastId.clear();
+        }
         renderDescriptionByToastId.clear();
         replacedLoading.clear();
         closeForReplaced.clear();
@@ -544,7 +550,7 @@ export const useToastStore = create<ToastStore>()(
           state.isHovered = false;
         });
         // With the list already empty, so a handler sees the store as it is now.
-        closing.forEach(([, handler]) => {
+        (deferring ? [] : closing).forEach(([, handler]) => {
           try {
             handler('cleared');
           } catch (error) {
