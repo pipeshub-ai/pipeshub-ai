@@ -584,7 +584,7 @@ class LookupsMixin(PgBase):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_linked_records")
             return []
 
-    async def get_record_parent_adjacency(self, record_ids: list[str], org_id: str, *, max_depth: int = 20, transaction: str | None = None) -> dict[str, Any]:
+    async def get_record_parent_adjacency(self, record_ids: list[str], org_id: str, *, max_depth: int = 20, transaction: str | None = None, raise_on_error: bool = False) -> dict[str, Any]:
         """Upward parent adjacency for location trails: the records, their hierarchy ancestors, and the groups and apps over them."""
         if not record_ids:
             return {"nodes": {}, "parents": {}}
@@ -624,6 +624,8 @@ class LookupsMixin(PgBase):
                 LEFT JOIN graph.nodes app ON app.org_id = $1 AND app.coll = 'apps' AND app.id = k.id AND (app.doc->>'orgId' IS NULL OR app.doc->>'orgId' = $3)
                 WHERE rec.id IS NOT NULL OR rg.id IS NOT NULL OR app.id IS NOT NULL""", org, keys, org_id, transaction=transaction)
         except Exception as e:
+            if raise_on_error:  # raised before logging: the caller that handles it logs it once
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_record_parent_adjacency")
             return {"nodes": {}, "parents": {}}

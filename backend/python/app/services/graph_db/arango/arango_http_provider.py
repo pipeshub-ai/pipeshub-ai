@@ -24801,8 +24801,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         max_depth: int = 20,
         transaction: str | None = None,
+        raise_on_error: bool = False,
     ) -> dict[str, Any]:
         """One-round-trip upward parent adjacency for Location trails."""
+        if record_ids and not self.http_client and raise_on_error:
+            raise RuntimeError("ArangoDB client is not connected")
         if not record_ids or not self.http_client:
             return {"nodes": {}, "parents": {}}
 
@@ -24941,6 +24944,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
             return {"nodes": nodes, "parents": parents}
         except Exception as exc:
+            if raise_on_error:  # raised before logging: the caller that handles it logs it once
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False,
                                     op="get_record_parent_adjacency")
             return {"nodes": {}, "parents": {}}

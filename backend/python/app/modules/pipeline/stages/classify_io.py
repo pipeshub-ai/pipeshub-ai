@@ -113,7 +113,7 @@ class GraphClassifyIO(RecordStageIO):
             lines = []
             # A failed read fails the job, which is retried: the lines are part of the stage's fingerprint, so a
             # trail left out once would read as a changed record the next time.
-            adjacency = await self._graph.get_record_parent_adjacency([owner], job.org_id)
+            adjacency = await self._graph.get_record_parent_adjacency([owner], job.org_id, raise_on_error=True)
             folders = shown_location(walk_ancestors(owner, adjacency)) or []
             if folders:
                 lines.append("Folder: " + " / ".join(_one_line(name) for name in folders)[:_MAX_FOLDER_CHARS])

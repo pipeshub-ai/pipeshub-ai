@@ -64,6 +64,8 @@ async def test_the_folder_and_dates_are_sent_with_the_name_and_type() -> None:
     # The trail is read once for the fingerprint and the call together.
     assert (await io.classify_config(io._job))["record"] == ["contratto.docx", "FILE", context]
     assert io._graph.get_record_parent_adjacency.await_count == 1
+    # Asked to raise: the stores answer a failed read as the empty adjacency, which is what a record with no folder has.
+    assert io._graph.get_record_parent_adjacency.await_args.kwargs == {"raise_on_error": True}
 
 
 async def test_a_record_with_no_folder_or_dates_sends_the_header_as_before() -> None:

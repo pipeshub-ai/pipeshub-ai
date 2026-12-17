@@ -10095,8 +10095,12 @@ class IGraphDBProvider(ABC):
         *,
         max_depth: int = 20,
         transaction: str | None = None,
+        raise_on_error: bool = False,
     ) -> dict[str, Any]:
         """Batched upward parent-adjacency for retrieved records (one round trip).
+
+        ``raise_on_error``: a read that failed raises instead of answering the empty adjacency, which is also what
+        a record with no parents answers. A caller that acts on "no parents" passes it.
 
         Structure + names only — does **not** apply breadcrumb priority or ACL.
         Every node is org-scoped (``orgId == org_id``; apps may omit orgId).

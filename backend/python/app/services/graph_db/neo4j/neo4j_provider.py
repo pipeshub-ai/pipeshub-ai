@@ -27561,8 +27561,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         max_depth: int = 20,
         transaction: str | None = None,
+        raise_on_error: bool = False,
     ) -> dict[str, Any]:
         """One-round-trip upward parent adjacency for Location trails."""
+        if record_ids and not self.client and raise_on_error:
+            raise RuntimeError("Neo4j client not connected")
         if not record_ids or not self.client:
             return {"nodes": {}, "parents": {}}
         depth = clamp_hops(max_depth, ceiling=20, floor=1)
@@ -27673,6 +27676,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 ]
             return {"nodes": nodes, "parents": parents}
         except Exception as exc:
+            if raise_on_error:  # raised before logging: the caller that handles it logs it once
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False,
                                     op="get_record_parent_adjacency")
             return {"nodes": {}, "parents": {}}
