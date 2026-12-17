@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2153,
- "claimedTestFiles": 4584,
- "claimedTests": 50166,
+ "claimedTestFiles": 4585,
+ "claimedTests": 50179,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3805
+  "unit": 3806
  },
  "components": [
   {
@@ -9649,7 +9649,7 @@
    "name": "Skills",
    "status": "built (creator scoping by CPS, merged at a168c7d5c)",
    "files": 47,
-   "tests": 638,
+   "tests": 642,
    "filesByLevel": {
     "component": 1,
     "contract": 2,
@@ -9664,7 +9664,7 @@
     "gate-slow": 1,
     "integration": 5,
     "integration-docker": 19,
-    "unit": 549
+    "unit": 553
    },
    "markers": {
     "docker": 6,
@@ -9874,7 +9874,7 @@
      "path": "backend/python/tests/unit/services/skills/test_package_importer.py",
      "level": "unit",
      "markers": [],
-     "tests": 69
+     "tests": 73
     },
     {
      "path": "frontend/app/(main)/workspace/sidebar/__tests__/sidebar-skills-visibility.test.tsx",
@@ -18034,15 +18034,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 971,
-   "tests": 20805,
+   "files": 972,
+   "tests": 20812,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 952
+    "unit": 953
    },
    "testsByLevel": {
     "contract": 93,
@@ -18050,7 +18050,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20624
+    "unit": 20631
    },
    "markers": {
     "ai_agents": 6,
@@ -18449,6 +18449,12 @@
      "level": "unit",
      "markers": [],
      "tests": 11
+    },
+    {
+     "path": "backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading_rendered_pointers.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_result_clearing.py",
@@ -31105,7 +31111,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 155,
-   "tests": 581,
+   "tests": 583,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 86,
@@ -31117,7 +31123,7 @@
     "unit": 29
    },
    "testsByLevel": {
-    "cohesion": 84,
+    "cohesion": 86,
     "deployment": 0,
     "e2e-browser": 0,
     "fault": 69,
@@ -31264,7 +31270,7 @@
      "path": "backend/python/tests/cohesion/test_wp87_air_gapped.py",
      "level": "cohesion",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "backend/python/tests/cohesion/test_wp87_operator_docs.py",
