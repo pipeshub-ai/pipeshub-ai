@@ -13,9 +13,10 @@ import httpx
 
 from harness_core.kernel.core.exceptions import TransportError
 
-# 529 is Anthropic's "overloaded_error", but any provider behind a gateway may relay it. 524 is a gateway's
-# "origin timed out": the model behind it was too busy to answer in time.
-RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504, 524, 529})
+# 529 is Anthropic's "overloaded_error", but any provider behind a gateway may relay it. A gateway's 524 ("origin
+# timed out") is not here: the model already ran out of time behind it, so a chat call sends it once more itself and
+# then says the model is busy, rather than wait through the whole retry schedule.
+RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504, 529})
 
 # OSError covers ConnectionError and TimeoutError (asyncio's too); the httpx types are what an SDK that does
 # not wrap its HTTP client lets through when the connection drops or a read times out.

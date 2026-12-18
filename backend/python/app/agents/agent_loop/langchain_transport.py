@@ -237,10 +237,34 @@ _MODEL_BUSY = "model_busy"  # error_classification.MODEL_BUSY (imported lazily t
 _GATEWAY_TIMEOUT = 524
 
 
+# Where a provider's own errors come from: its SDK and the HTTP clients under it. A failure raised by anything else
+# (a TypeError, a parse error in our code or LangChain's) is not the model's stream breaking.
+_PROVIDER_ERROR_PACKAGES = frozenset({
+    "openai", "anthropic", "httpx", "httpcore", "aiohttp", "h11", "h2", "urllib3", "requests", "botocore",
+    "google", "ollama", "mistralai", "groq", "cohere",
+})
+
+
+def _from_provider(exc: BaseException) -> bool:
+    """Whether ``exc``, or an error it was raised from, is a network or stream failure of the provider's side, by
+    where its type comes from. Only explicit causes count: an error of ours raised while handling one is ours."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        if isinstance(link, ConnectionError) or any(
+            cls.__module__.partition(".")[0] in _PROVIDER_ERROR_PACKAGES for cls in type(link).__mro__
+        ):
+            return True
+        link = link.__cause__
+    return False
+
+
 def _model_busy(exc: Exception, context: str) -> bool:
     """Whether the chat answers the failure "the model is busy, try again": a gateway gave up waiting on the model
-    (524), or a stream broke with no HTTP error answered and nothing the answer could name instead (a refusal, a
-    content filter, a key, quota or request problem)."""
+    (524), or a stream broke with a network or stream error from the provider, no HTTP error answered and nothing
+    the answer could name instead (a refusal, a content filter, a key, quota or request problem). Our own errors
+    keep their own answer."""
     from app.agents.agent_loop.error_classification import (
         _answered_status,
         classify_exception,
@@ -250,7 +274,7 @@ def _model_busy(exc: Exception, context: str) -> bool:
     errors = [s for s in (_answered_status(link) for link in _chain(exc)) if s is not None and s >= 400]
     if errors:
         return errors[0] == _GATEWAY_TIMEOUT
-    return context == "stream" and classify_exception(exc)[0] in ("server_error", "unknown")
+    return context == "stream" and _from_provider(exc) and classify_exception(exc)[0] in ("server_error", "unknown")
 
 
 def _is_transient_provider_error(exc: Exception) -> bool:
@@ -1099,10 +1123,15 @@ class LangChainTransport(LLMTransport):
                     )
                     raise self._wrap_error(original_exc, "stream") from original_exc
                 if not emitted and not resent:
+                    from app.agents.agent_loop.error_classification import (
+                        model_call_failure_kind,
+                    )
+
                     dropped = self._wrap_error(exc, "stream")
-                    if not dropped.retryable and dropped.code == _MODEL_BUSY:
-                        # The stream broke before any text, for no reason the answer could name: nothing reached the
-                        # caller, so send the call once more. A known transient failure is left to the retry wrapper.
+                    if not dropped.retryable and _model_busy(exc, "stream") and model_call_failure_kind(exc) is None:
+                        # The provider's stream broke before any text, for no reason the answer could name, or its
+                        # gateway timed out (524): nothing reached the caller, so send the call once more. A known
+                        # transient failure is left to the retry wrapper; busy local slots are not sent again.
                         resent = True
                         chunks.clear()
                         logger.warning(

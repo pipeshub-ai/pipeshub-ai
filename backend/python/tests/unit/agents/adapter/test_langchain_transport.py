@@ -2217,19 +2217,27 @@ class _FailsThenStreamsModel(_FakeModel):
         yield AIMessageChunk(content=self._text)
 
 
+def _provider_stream_error(text: str) -> Exception:
+    """What the provider's SDK raises when its stream breaks with an error it gives no status or type for."""
+    import httpx
+    import openai
+
+    return openai.APIError(text, httpx.Request("POST", "https://model.invalid/v1/chat/completions"), body=None)
+
+
 class TestAStreamThatBreaksBeforeAnyTextIsSentOnceMore:
     """A chat model's stream that fails before any text, for no reason the answer could name, is sent once more; a
     second failure, or one after text, is answered "the model is busy" (``model_busy``) instead of a generic failure."""
 
     async def test_one_failure_before_any_text_is_resent_and_the_answer_streams(self) -> None:
-        model = _FailsThenStreamsModel(RuntimeError("stream ended without a response"), failures=1)
+        model = _FailsThenStreamsModel(_provider_stream_error("stream ended without a response"), failures=1)
         events = [e async for e in LangChainTransport(model).stream([UserMessage(content="hi")])]
         assert model.stream_attempts == 2
         assert [e.delta for e in events if isinstance(e, TextDeltaEvent)] == ["answer"]
         assert events[-1].response.message.text == "answer"
 
     async def test_a_second_failure_is_answered_model_busy_and_not_resent_again(self) -> None:
-        model = _FailsThenStreamsModel(RuntimeError("stream ended without a response"), failures=5)
+        model = _FailsThenStreamsModel(_provider_stream_error("stream ended without a response"), failures=5)
         with pytest.raises(TransportError) as raised:
             async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
                 pass
@@ -2237,7 +2245,7 @@ class TestAStreamThatBreaksBeforeAnyTextIsSentOnceMore:
         assert raised.value.code == "model_busy" and raised.value.retryable is False
 
     async def test_a_failure_after_text_is_not_resent_and_is_answered_model_busy(self) -> None:
-        model = _FailsMidStreamModel(RuntimeError("stream ended early"), emit_before_failing=1)
+        model = _FailsMidStreamModel(_provider_stream_error("stream ended early"), emit_before_failing=1)
         with pytest.raises(TransportError) as raised:
             async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
                 pass
@@ -2262,14 +2270,38 @@ class TestAStreamThatBreaksBeforeAnyTextIsSentOnceMore:
                 pass
         assert model.stream_attempts == 1 and raised.value.code != "model_busy"
 
-    async def test_a_gateway_timeout_is_retryable_and_answered_model_busy(self) -> None:
+    async def test_a_gateway_timeout_is_sent_once_more_then_answered_model_busy(self) -> None:
+        """A 524 is not left to the retry wrapper's schedule: one resend here, then "the model is busy"."""
         exc = RuntimeError("Error code: 524")
         exc.status_code = 524
+        model = _FailsThenStreamsModel(exc, failures=5)
         with pytest.raises(TransportError) as raised:
-            async for _ in LangChainTransport(_FakeModel(raise_on_stream=exc)).stream([UserMessage(content="hi")]):
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
                 pass
-        assert raised.value.retryable is True and raised.value.status_code == 524
+        assert model.stream_attempts == 2
+        assert raised.value.retryable is False and raised.value.status_code == 524
         assert raised.value.code == "model_busy"
+
+    async def test_busy_local_slots_are_not_sent_again(self) -> None:
+        """The local wire already waited for a slot: a resend would only queue again."""
+        from app.ai_mode.local_wire import ModelSlotsBusy
+
+        model = _FailsThenStreamsModel(ModelSlotsBusy("no model slot freed in time"), failures=1)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 1 and raised.value.code == "model_busy"
+
+    @pytest.mark.parametrize(
+        "exc",
+        [TypeError("unsupported operand"), ValueError("could not parse the tool call"), RuntimeError("stream ended")],
+    )
+    async def test_our_own_errors_are_neither_resent_nor_called_busy(self, exc: Exception) -> None:
+        model = _FailsThenStreamsModel(exc, failures=1)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 1 and raised.value.code is None
 
     def test_the_busy_answer_tells_the_user_to_try_again(self) -> None:
         from app.agents.agent_loop.error_classification import model_failure_answer
