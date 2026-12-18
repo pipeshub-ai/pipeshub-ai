@@ -8,6 +8,7 @@ from harness_core.contracts.generated.events.child_completed import ChildComplet
 from harness_core.contracts.generated.events.child_spawned import ChildSpawnedEvent
 from harness_core.contracts.generated.events.context_cleared import ContextClearedEvent
 from harness_core.contracts.generated.events.context_compacted import ContextCompactedEvent
+from harness_core.contracts.generated.events.context_noted import ContextNotedEvent
 from harness_core.contracts.generated.events.egress_allowed import EgressAllowedEvent
 from harness_core.contracts.generated.events.egress_volume_alert import EgressVolumeAlertEvent
 from harness_core.contracts.generated.events.engine_checkpointed import EngineCheckpointedEvent
@@ -69,6 +70,7 @@ EVENT_WRITERS: Mapping[str, frozenset[str]] = MappingProxyType({
     "child.spawned": frozenset({"node"}),
     "context.cleared": frozenset({"worker"}),
     "context.compacted": frozenset({"worker"}),
+    "context.noted": frozenset({"worker"}),
     "egress.allowed": frozenset({"node"}),
     "egress.volume_alert": frozenset({"node"}),
     "engine.checkpointed": frozenset({"worker"}),
@@ -126,6 +128,7 @@ EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType({
     "child.spawned": ChildSpawnedEvent,
     "context.cleared": ContextClearedEvent,
     "context.compacted": ContextCompactedEvent,
+    "context.noted": ContextNotedEvent,
     "egress.allowed": EgressAllowedEvent,
     "egress.volume_alert": EgressVolumeAlertEvent,
     "engine.checkpointed": EngineCheckpointedEvent,
