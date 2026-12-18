@@ -826,6 +826,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._discovered_site_ids: set[str] = set()
         # Sites the sync filters excluded this run; what PipesHub stores for them is deleted.
         self._filtered_out_site_ids: set[str] = set()
+        self._filtered_out_sites: list[Site] = []
         # Every SharePoint REST read asks for a token, so a credential that stopped working is reported once a run.
         self._token_failure_notified = False
         self._discovery_complete = False
@@ -1334,6 +1335,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             self._health.skipped("site discovery", "part of the site listing failed")
         valid_sites = []
         self._filtered_out_site_ids = set()
+        self._filtered_out_sites = []
         for site in sites:
             if not self._validate_site_id(site.id):
                 self.logger.warning(f"⚠️ Invalid site ID format, skipping: '{site.id}' ({site.display_name or site.name})")
@@ -1341,6 +1343,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if not self._pass_site_ids_filters(site.id):
                 self.logger.info(f"⏭️ Skipping excluded site: '{site.display_name or site.name}' (ID: {site.id})")
                 self._filtered_out_site_ids.add(site.id)
+                self._filtered_out_sites.append(site)
                 continue
             valid_sites.append(site)
         self.logger.info(f"SharePoint sites in sync scope: {len(valid_sites)} (from {len(sites)} discovered)")
@@ -2019,6 +2022,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         must not decide what is deleted. New content the filter may leave out is still left out, and what is stored
         is kept up to date. The admin is told once which entries were not found."""
         if scope.is_everything:
+            # Cleared: nothing is missing, so a later filter tells its entries again.
+            await self._tell_folders_not_found([])
             return False
         # Every folder above a chosen one, read at the source to the root of its library: no folder stops the walk up,
         # and none is trusted where the store has it. A folder moved since the last sync (a parent of the chosen one
@@ -2100,9 +2105,21 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             "site_filter", f"/services/connectors/{self.connector_id}/sharepoint/site_filter_not_found", not_found,
             "SharePoint: sites in the site filter were not found",
             f"In the site filter of {self.display_name}, {entries} is not a site SharePoint has. Until every entry is "
-            "found the filter removes nothing: sites outside the ones found are not synced, and content already "
-            "synced from them stays. Fix or remove the entry to apply the filter.",
+            "found the filter removes nothing: sites synced before keep syncing, so their access follows SharePoint, "
+            "and no other site is added. Fix or remove the entry to apply the filter.",
         )
+
+    async def _held_sites(self) -> list[Site]:
+        """The sites a held site filter leaves out that PipesHub stores and no filter removed: they keep syncing, so
+        their access follows SharePoint's while the hold lasts. Kept unsynced, a reader removed at the source would
+        keep the old grant here."""
+        removed = await ContainerTracker(self.drive_delta_sync_point, FILTERED_SITES_SYNC_POINT_KEY).known()
+        try:
+            stored = await self._stored_record_groups({"groupType": RecordGroupType.SHAREPOINT_SITE.value})
+        except Exception as e:
+            self._health.skipped("stored sites", e)
+            return []
+        return [site for site in self._filtered_out_sites if site.id in stored and site.id not in removed]
 
     def _folders_not_found_path(self) -> str:
         return f"/services/connectors/{self.connector_id}/sharepoint/folder_filter_not_found"
@@ -2921,7 +2938,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         fields = await self._metadata_reader().fields_for(
             drive_id, item_id, held, changed=file_record.is_file and (is_new or is_updated)
         )
-        if apply_source_metadata(file_record, existing_record, fields):
+        # A restore stays a new write: the metadata update path would leave the item in the trash.
+        if apply_source_metadata(file_record, existing_record, fields) and not restoring:
             is_updated = True
             metadata_changed = True
         if access is None:
@@ -4276,16 +4294,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # Before any record is written: the users it names are found, and a change of it lists every library.
             await self._prepare_created_by()
             sites = await self._get_all_sites()
+            site_filter_held = await self._site_filter_held()
+            held_sites = await self._held_sites() if site_filter_held else []
+            sites += held_sites
             if self._disabled_set_unknown:
                 self.logger.warning("The disabled accounts are not known yet; no group is read until a trusted user listing")
             else:
                 await self._sync_user_groups(sites)
-            site_filter_held = await self._site_filter_held()
             await self._remove_deleted_sites(held=site_filter_held)
             if site_filter_held:
-                # A site that does not exist must not decide what is removed: the sites the filter leaves out are not
-                # synced, but what was synced from them stays.
-                for site_id in sorted(self._filtered_out_site_ids):
+                # A site that does not exist must not decide what is removed: what was synced from the sites the filter
+                # leaves out stays. The ones synced this run are seen by it, and must not keep what the source deleted.
+                for site_id in sorted(self._filtered_out_site_ids - {site.id for site in held_sites}):
                     await self._keep_stored_site(site_id)
                 # A removed site the filter includes again is synced now, so a later exclusion must remove it again.
                 removed = ContainerTracker(self.drive_delta_sync_point, FILTERED_SITES_SYNC_POINT_KEY)

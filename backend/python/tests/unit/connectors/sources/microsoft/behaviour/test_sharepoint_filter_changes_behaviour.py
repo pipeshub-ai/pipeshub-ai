@@ -7,7 +7,8 @@ it, as the processor does.
 - What a filter removed comes back when the filter is widened or cleared.
 - A page the date filter leaves out is removed, as a file is.
 - A Site In entry that names no site holds the filter: it removes nothing and the admin is told once, again when
-  the entries not found change.
+  the entries not found change. The sites it leaves out that were synced keep syncing, so their access follows
+  SharePoint's.
 """
 
 from __future__ import annotations
@@ -25,17 +26,22 @@ from sharepoint_behaviour_fakes import (
     drive_path,
     drive_payload,
     ready_connector,
+    role_assignment,
     root_item,
     route_sharepoint_http,
     serve_library_permissions,
     serve_site_pages_permissions,
+    sp_group,
+    sp_user,
 )
 from test_sharepoint_online_sync_behaviour import (
     OPS_DRIVE,
     OPS_ID,
+    OPS_REST,
     OPS_ROOT,
     PAGES,
     delta_pages,
+    rest_users,
     run_full_sync,
     serve_eng_and_ops,
     site_page,
@@ -162,6 +168,26 @@ class TestWhatAFilterRemovedComesBack:
         assert "pg1" in db.records
         assert not {"pg2", "pg-old"} & set(db.records)
 
+    async def test_a_restore_wins_over_a_metadata_change(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, drive_ids=ops_library(synced))
+        await run_full_sync(synced, db, checkpoints)
+        set_filters(synced)
+
+        class NewLabel:
+            def new_sync(self) -> None:
+                return None
+
+            async def fields_for(self, drive_id: str, item_id: str, held: Any, *, changed: bool) -> Any:  # noqa: ANN401
+                return {"label": "Confidential"}
+
+        synced._item_metadata = NewLabel()
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_RECORDS <= set(db.records)
+        assert not OPS_RECORDS & set(db.trash)
+
     async def test_a_record_a_user_deleted_stays_in_the_trash(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
         record = db.records.pop("i2")
         db.trash["i2"] = record.model_copy(update={"is_deleted": True, "delete_source": DeleteSource.USER})
@@ -194,6 +220,49 @@ class TestASiteFilterEntryThatNamesNoSite:
         assert OPS_RECORDS <= set(db.records)
         [notice] = site_notices(synced)
         assert "entry 2" in notice["message"]
+
+    async def test_a_reader_removed_from_a_held_site_loses_it(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        def ops_readers(*users: dict[str, Any]) -> None:
+            api.on("GET", f"{OPS_REST}/roleassignments", rest_users(*(role_assignment(u, "Read") for u in users)))
+
+        def can_read(email: str) -> bool:
+            return any(p.email == email for p in db.record_group_permissions[OPS_ID])
+
+        ops_readers(sp_user(11, "ana@contoso.com"), sp_user(12, "bo@contoso.com"))
+        await run_full_sync(synced, db, checkpoints)
+        assert can_read("bo@contoso.com")
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+        ops_readers(sp_user(11, "ana@contoso.com"))
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_RECORDS <= set(db.records)
+        assert can_read("ana@contoso.com") and not can_read("bo@contoso.com")
+
+    async def test_a_member_removed_from_a_group_of_a_held_site_loses_it(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+        api.on("GET", f"{OPS_REST}/sitegroups", rest_users(sp_group(6, "Ops Members")))
+        api.on("GET", f"{OPS_REST}/sitegroups/GetById(6)/users", rest_users(sp_user(12, "bo@contoso.com")))
+
+        await run_full_sync(synced, db, checkpoints)
+
+        [ops_members] = [members for group_id, members in db.user_groups.items() if group_id.startswith(f"{OPS_ID}-")]
+        assert ops_members == ["bo@contoso.com"]
+
+    async def test_a_site_never_synced_is_not_added_while_held(
+        self, connector: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        serve_eng_and_ops(api)
+        set_filters(connector, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+
+        await run_full_sync(connector, db, checkpoints)
+
+        assert OPS_ID not in db.record_groups
+        assert not OPS_RECORDS & set(db.records)
 
     async def test_once_fixed_the_filter_applies(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
         set_filters(synced, site_ids=sites("in", NO_SUCH_SITE))
