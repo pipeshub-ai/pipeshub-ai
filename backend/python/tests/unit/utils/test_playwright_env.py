@@ -188,6 +188,7 @@ def test_driver_start_still_asks_the_hook_point_for_its_env(package: str, monkey
         return real()
 
     monkeypatch.setattr(transport, "get_driver_env", spy)
+    monkeypatch.delenv("NODE_OPTIONS", raising=False)  # this driver start runs in-process; a blocking preload would hang it
     with importlib.import_module(f"{package}.sync_api").sync_playwright():
         pass
     assert seen, f"{package} no longer builds its driver env via _transport.get_driver_env; the NODE_OPTIONS fix is a no-op"
