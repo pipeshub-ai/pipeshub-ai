@@ -23,8 +23,9 @@ from collections.abc import Mapping
 _PRELOAD_FLAGS = frozenset(
     {"--require", "-r", "--import", "--loader", "--experimental-loader"}
 )
-# One option token: runs of non-space, with "double quoted" parts kept whole.
-_TOKEN = re.compile(r'(?:"(?:[^"\\]|\\.)*"|\S)+')
+# One option token: runs of anything but an ASCII space (Node splits on spaces only; a tab belongs to the
+# token), with "double quoted" parts kept whole.
+_TOKEN = re.compile(r'(?:"(?:[^"\\]|\\.)*"|[^ ])+')
 
 _lock = threading.Lock()
 _ENGINES = ("playwright", "patchright")
@@ -56,10 +57,12 @@ def strip_preloads(node_options: str) -> str:
     kept: list[str] = []
     skip_value = False
     for token in _TOKEN.findall(node_options or ""):
+        decoded = _decode(token)
+        if not decoded:
+            continue  # Node ignores an empty argument (""), including where a preload's value is expected
         if skip_value:
             skip_value = False
             continue
-        decoded = _decode(token)
         # Node reads "_" and "-" alike in option names (--experimental_loader).
         flag = decoded.split("=", 1)[0].replace("_", "-")
         if flag in _PRELOAD_FLAGS:
