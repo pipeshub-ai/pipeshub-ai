@@ -162,10 +162,10 @@ def _two_col_words(
 def _char_level_table_extraction(test: Callable[..., None]) -> Callable[..., None]:
     """Route word-level grid extraction back to the mocked pdfplumber calls,
     for tests that stub ``extract_table`` / ``Table.extract`` on mocks."""
-    def by_page(page: MagicMock, settings: Optional[dict[str, object]] = None) -> object:
+    def by_page(page: MagicMock, settings: Optional[dict[str, object]] = None, target: object = None, info: object = None) -> object:
         return page.extract_table(settings) if settings else page.extract_table()
 
-    def with_spans(page: MagicMock, settings: Optional[dict[str, object]] = None) -> object:
+    def with_spans(page: MagicMock, settings: Optional[dict[str, object]] = None, target: object = None, info: object = None) -> object:
         return by_page(page, settings), None
 
     return patch.object(ola, "_extract_table_by_words", new=by_page)(
@@ -1310,7 +1310,7 @@ class TestTablesSurviveTextBlocks:
         w, h = float(page.width), float(page.height)
         box = (70 / w, 80 / h, 400 / w, 150 / h)
         one_column = [[f"Setting{i} Value{i}"] for i in range(4)]
-        with patch.object(ola, "_reextract_grid_and_spans", return_value=(one_column, None)):
+        with patch.object(ola, "_reextract_grid_spans_and_bbox", return_value=(one_column, None, None)):
             out = _prefer_model_tables(page, w, h, [], page.extract_words(), [(box, 0.9)])
         assert [r.table_grid for r in out] == [[[f"Setting{i}", f"Value{i}"] for i in range(4)]]
 
