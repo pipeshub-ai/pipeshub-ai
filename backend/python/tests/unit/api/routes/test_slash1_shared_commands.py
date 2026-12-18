@@ -43,7 +43,9 @@ from app.api.routes.skills import (
     export_skill,
     get_categories,
     get_skill,
+    get_version,
     list_skills,
+    list_versions,
     publish_command,
     search_skills,
     transfer_skills,
@@ -204,6 +206,8 @@ class TestWhoMayPublishAndChange:
             with _as_role(role), pytest.raises(HTTPException) as exc:
                 await publish_command(_req(graph, who), "triage", PublishRequest(scope="org"))
             assert exc.value.status_code == (403 if who == "bo" else 404)
+            if who == "bo":
+                assert exc.value.detail == "Only the skill's owner can share it."
 
     async def test_any_owner_shares_any_skill_with_the_org(self, graph) -> None:
         asha = _req(graph, "asha")
@@ -261,6 +265,19 @@ class TestWhoMayPublishAndChange:
             assert exc.value.status_code == 403
         assert (await disable_skill(_req(graph, "asha"), "triage")).status_code == 200
 
+    async def test_versions_of_a_skill_the_caller_cannot_see_or_a_deleted_one_are_not_found(self, graph) -> None:
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        bo = _req(graph, "bo")
+        assert json.loads((await list_versions(_req(graph, "asha"), "triage")).body)["versions"]
+        for act in (list_versions(bo, "triage"), get_version(bo, "triage", "1.0.0")):
+            with pytest.raises(HTTPException) as exc:
+                await act
+            assert exc.value.status_code == 404
+        await delete_skill(_req(graph, "asha"), "triage")
+        with pytest.raises(HTTPException) as gone:
+            await list_versions(_req(graph, "asha"), "triage")
+        assert gone.value.status_code == 404
+
     async def test_an_org_admin_has_no_access_to_a_members_skill(self, graph) -> None:
         await create_skill(_req(graph, "asha"), TRIAGE)
         cy = _req(graph, "cy")
@@ -314,6 +331,10 @@ class TestAdminTransfer:
         skills = graph._col("agentSkills")
         assert (skills[f"{ORG}_triage"]["createdBy"], skills[f"{ORG}_runbook"]["createdBy"]) == ("bo-key", "bo-key")
         assert skills[f"{ORG}_triage"]["shares"] == ["team:ops:viewer"]
+        for doc in (skills[f"{ORG}_triage"], skills[f"{ORG}_runbook"]):
+            assert (doc["auditActions"][-1], doc["auditActorIds"][-1], doc["auditReasons"][-1]) == (
+                "transferred", "cy-key", "from:asha-key,to:bo-key",
+            )
         assert (await _page(_req(graph, "bo")))["runbook"]["role"] == "owner"
         assert "runbook" not in await _page(_req(graph, "asha"))
 

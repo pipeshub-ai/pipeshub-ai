@@ -1099,8 +1099,10 @@ async def publish_command(request: Request, name: str, payload: PublishRequest) 
     if payload.shares is None and payload.scope is None:
         raise HTTPException(status_code=400, detail="Say who to share the skill with: shares.")
     manager, ctx = await _build_manager(request)
-    await _reject_if_builtin_skill(manager, name, ctx)
+    # A skill the caller cannot see is a 404; one they can is the owner's to share, whatever their role.
+    await _load_skill_metadata(manager, name)
     _require_owner_of(ctx, await ctx["store"].sharing(name), "share")
+    await _reject_if_builtin_skill(manager, name, ctx)
     graph: IGraphDBProvider = ctx["graph_provider"]
     org_id = current_org_id()
     shares: list[SkillShare] = []
@@ -1152,7 +1154,10 @@ async def transfer_skills(request: Request, payload: TransferRequest) -> JSONRes
         raise HTTPException(status_code=404, detail="The new owner was not found.")
     if heir["_key"] == source["_key"]:  # type: ignore[index]
         raise HTTPException(status_code=400, detail="The new owner is the same user.")
-    moved = await move_skills(graph, org_id, [source["_key"], source.get("userId")], heir["_key"])  # type: ignore[index]
+    actor = await _get_user_key(_get_user_context(request)["userId"], graph, services["logger"])
+    moved = await move_skills(
+        graph, org_id, [source["_key"], source.get("userId")], heir["_key"], actor=actor,  # type: ignore[index]
+    )
     services["logger"].info(
         "skills: transferred %d skill(s) from %s to %s", moved, source["_key"], heir["_key"],  # type: ignore[index]
     )
@@ -1455,6 +1460,7 @@ async def list_versions(request: Request, name: str) -> JSONResponse:
     shared skill gets its current version alone: earlier ones may hold text its owner has since removed."""
     manager, ctx = await _build_manager(request)
     store: GraphSkillStore = ctx["store"]
+    await _load_skill_metadata(manager, name)  # 404 for a skill the caller cannot see or one deleted
     try:
         versions = await manager.list_versions(name) if _edits(ctx, await store.sharing(name)) else []
     except RegistryError as e:
@@ -1502,6 +1508,7 @@ async def get_version(request: Request, name: str, version: str) -> JSONResponse
     """A version of the skill. Who only uses a shared skill reads its current version alone; any other is
     answered as one that does not exist."""
     manager, ctx = await _build_manager(request)
+    await _load_skill_metadata(manager, name)  # 404 for a skill the caller cannot see or one deleted
     try:
         if _edits(ctx, await ctx["store"].sharing(name)):
             skill = await manager.get_version(name, version)
