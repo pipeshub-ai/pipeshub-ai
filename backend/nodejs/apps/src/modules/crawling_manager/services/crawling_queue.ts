@@ -39,3 +39,14 @@ export function crawlingRedisProvider(
     }),
   );
 }
+
+/**
+ * Idle tuning shared by every BullMQ worker on the crawling queues.
+ *
+ * An idle worker waits on `BZPOPMIN` and, each time it times out (`drainDelay`), runs a round of about eight commands to
+ * look for work. At BullMQ's default of 5 s that is about 1.7 commands a second per worker with nothing to do. A new job
+ * pushes a marker that ends the wait at once, and a delayed job sets the wait to its own due time, so a longer
+ * `drainDelay` costs no latency; it only spaces the empty rounds. 30 s matches `stalledInterval`, so the stalled-job
+ * check is the only other periodic call.
+ */
+export const CRAWLING_WORKER_DRAIN_DELAY_SECONDS = 30;

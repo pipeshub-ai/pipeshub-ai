@@ -13,7 +13,11 @@ import {
 } from '../../../libs/context/request-context';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { CrawlingSchedulerService } from './crawling_service';
-import { crawlingQueuePrefix, crawlingRedisProvider } from './crawling_queue';
+import {
+  CRAWLING_WORKER_DRAIN_DELAY_SECONDS,
+  crawlingQueuePrefix,
+  crawlingRedisProvider,
+} from './crawling_queue';
 import { reconcileConnectorSchedule } from './connector_schedule_orchestrator';
 import * as scheduledConnectorsClient from '../utils/scheduled_connectors_client';
 
@@ -136,6 +140,7 @@ export class ConnectorScheduleSweepService {
         connection: provider.createClient({ blocking: true }),
         prefix,
         concurrency: 1,
+        drainDelay: CRAWLING_WORKER_DRAIN_DELAY_SECONDS,
       });
       // BullMQ emits 'error' asynchronously; without a listener Node treats it as uncaught.
       const logAsyncError = (message: string) => (error: unknown) => {

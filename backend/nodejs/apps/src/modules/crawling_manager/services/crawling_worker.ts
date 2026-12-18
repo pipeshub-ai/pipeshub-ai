@@ -10,7 +10,11 @@ import {
   CrawlingResult,
   ICrawlingTaskService,
 } from './task/crawling_task_service';
-import { crawlingQueuePrefix, crawlingRedisProvider } from './crawling_queue';
+import {
+  CRAWLING_WORKER_DRAIN_DELAY_SECONDS,
+  crawlingQueuePrefix,
+  crawlingRedisProvider,
+} from './crawling_queue';
 import {
   bindLogContext,
   runWithRequestContext,
@@ -58,6 +62,7 @@ export class CrawlingWorkerService {
         concurrency: 5, // Process up to 5 jobs concurrently
         maxStalledCount: 3,
         stalledInterval: 30000, // 30 seconds
+        drainDelay: CRAWLING_WORKER_DRAIN_DELAY_SECONDS,
       };
 
       return new Worker(
