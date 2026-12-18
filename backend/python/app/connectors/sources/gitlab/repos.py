@@ -3258,12 +3258,17 @@ class ReposSync:
             chunk = patches[offset:offset + batch_size]
             try:
                 # Indexing writes these records right after the sync saved them; execute_in_transaction runs the patch again on a conflict.
-                await c.data_store_provider.execute_in_transaction(
+                written = await c.data_store_provider.execute_in_transaction(
                     lambda tx_store, chunk: tx_store.batch_update_nodes(chunk, CollectionNames.RECORDS.value), chunk,
                 )
             except Exception as e:
                 ok = False
                 self.logger.warning("Failed to patch %s timestamp(s) for project %s: %s", len(chunk), project_id, e)
+                continue
+            if written is False:
+                # Not every record was there to update (one removed since it was read): the next backfill reads them again.
+                ok = False
+                self.logger.warning("Patched only some of %s timestamp(s) for project %s", len(chunk), project_id)
         return ok
 
     async def _backfill_by_api(self, project_id: int, file_paths: list[str], path_to_record_ids: dict[str, list[str]]) -> None:

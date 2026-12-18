@@ -414,11 +414,15 @@ async def test_files_the_api_path_cannot_date_are_retried_after_a_backoff() -> N
     assert repos._written == []  # type: ignore[attr-defined]
 
 
-async def test_a_failed_write_does_not_mark_the_head_walked() -> None:
+@pytest.mark.parametrize("write", [
+    AsyncMock(side_effect=RuntimeError("down")),
+    AsyncMock(return_value=False),  # a record removed between the read and the update: the store refuses without raising
+], ids=["raised", "refused"])
+async def test_a_failed_write_does_not_mark_the_head_walked(write: AsyncMock) -> None:
     from app.connectors.sources.gitlab.git_dates import DateOutcome
 
     repos, c = _backfill_repos([_node("r1", "a.py")], DateOutcome("git", {"a.py": (1, 2)}))
-    c.data_store_provider.execute_in_transaction = AsyncMock(side_effect=RuntimeError("down"))
+    c.data_store_provider.execute_in_transaction = write
     await repos._run_code_file_timestamp_backfill(7)
     repos._dates.mark_walked.assert_not_called()  # type: ignore[attr-defined]
 
