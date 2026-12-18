@@ -1,6 +1,6 @@
 """The rules of the boot resume that are not a fleet scenario: the licence at the consumer, batching and lanes of the store,
 health and metrics, the operator's override, shutdown, the stamp of a run's start."""
-# ruff: noqa: ANN201, ANN202, ANN204
+# ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
 import asyncio
@@ -16,6 +16,7 @@ from app.connectors.core.sync.resume_claim import (
     StoreUnavailable,
 )
 from app.connectors.services.event_service import EventService
+from tests.support.platform_event_capture import captured_events, facts
 from tests.support.resume_fake_pg import FakePg
 from tests.support.resume_world import World, run_virtual
 from tests.unit.connectors.services.coordinator_stub import installed_stub
@@ -285,25 +286,18 @@ def test_the_error_line_comes_after_a_minute_and_then_every_ten_minutes(caplog: 
 
 
 def test_the_pending_gauge_and_the_override_gauge_are_published() -> None:
-    gauges: dict[str, dict] = {}
-
-    class G:
-        def __init__(self, name): self.name = name
-        def clear(self): gauges[self.name] = {}
-        def set(self, *labels, value): gauges.setdefault(self.name, {})[labels] = value
-        def inc(self, *a, **k): pass
-
     rc.STATUS.reset()
     rc.STATUS.active, rc.STATUS.remaining, rc.STATUS.unclaimed = True, 4, True
     rc.STATUS.store_shut_since = 1.0
-    with patch.dict(rc._METRICS, {"m": (G("pending"), G("oldest"), G("unclaimed"), G("taken")), "skew": (G("skew"), G("skewed"))}, clear=True):
+    with captured_events("connector.boot_resume.measured") as events:
         async def go():
             rc.publish_status_metrics()
 
         run_virtual(go)
-    assert gauges["pending"][("waiting_for_store",)] == 4.0 and gauges["pending"][("resuming",)] == 0.0
-    assert gauges["unclaimed"][()] == 1.0
-    assert gauges["skew"][()] == 0.0 and gauges["skewed"][()] == 0.0
+    (measured,) = facts(events, "connector.boot_resume.measured")
+    assert measured["waiting_for_store"] == 4.0 and measured["resuming"] == 0.0
+    assert measured["unclaimed"] is True
+    assert measured["clock_skew_seconds"] == 0.0 and measured["clock_skewed"] is False
     rc.STATUS.reset()
 
 

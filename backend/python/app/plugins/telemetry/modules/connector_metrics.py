@@ -76,3 +76,38 @@ def forget_records() -> None:
     with _records_lock:
         _records.clear()
         RECORDS.clear()
+
+
+# The boot resume of connectors after a restart (app/connectors/core/sync/resume_claim.py).
+BOOT_RESUME_PENDING = METRICS_BACKEND.gauge(
+    "pipeshub_connector_boot_resume_pending", "Connectors the boot resume has not finished, by state", ["state"]
+)
+BOOT_RESUME_OLDEST = METRICS_BACKEND.gauge(
+    "pipeshub_connector_boot_resume_oldest_pending_seconds", "Age of the oldest connector the boot resume has not finished", []
+)
+BOOT_RESUME_UNCLAIMED = METRICS_BACKEND.gauge(
+    "pipeshub_connector_boot_resume_unclaimed", "1 when CONNECTOR_RESUME_WITHOUT_CLAIM is in force", []
+)
+BOOT_RESUME_TAKEN_OVER = METRICS_BACKEND.counter(
+    "pipeshub_connector_boot_resume_taken_over_total", "Resumes taken over from a holder that stalled or died", []
+)
+BOOT_RESUME_CLOCK_SKEW = METRICS_BACKEND.gauge(
+    "pipeshub_connector_boot_resume_clock_skew_seconds", "This pod's clock minus the claim store's, absolute, as last measured", []
+)
+BOOT_RESUME_CLOCK_SKEWED = METRICS_BACKEND.gauge(
+    "pipeshub_connector_boot_resume_clock_skewed",
+    "1 when the pod's clock is further from the claim store's than the resume tolerates",
+    [],
+)
+
+
+def set_boot_resume(
+    resuming: float, waiting_for_store: float, oldest_seconds: float, *, unclaimed: bool, clock_skew_seconds: float, clock_skewed: bool
+) -> None:
+    BOOT_RESUME_PENDING.clear()
+    BOOT_RESUME_PENDING.set("resuming", value=resuming)
+    BOOT_RESUME_PENDING.set("waiting_for_store", value=waiting_for_store)
+    BOOT_RESUME_OLDEST.set(value=oldest_seconds)
+    BOOT_RESUME_UNCLAIMED.set(value=1.0 if unclaimed else 0.0)
+    BOOT_RESUME_CLOCK_SKEW.set(value=clock_skew_seconds)
+    BOOT_RESUME_CLOCK_SKEWED.set(value=1.0 if clock_skewed else 0.0)

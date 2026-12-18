@@ -89,7 +89,7 @@ def test_no_handler_raises_on_its_events_own_fields() -> None:
     samples = {
         "active_by_level": {"org": 1}, "active_by_type": {"slack": 2}, "edges_by_relation": {"CALLS": 1},
         "entities_by_kind": {"person": 1}, "records_by_connector_status": {("slack", "COMPLETED"): 1}, "complete": True, "mentions_by_grounding": {"exact": 1}, "connectors": ["slack"],
-        "ok": True, "open": True, "unsafe": False, "streaming": True, "has_tools": False, "demo_sources": False, "stopped": False, "insufficient": False,
+        "ok": True, "open": True, "unsafe": False, "unclaimed": False, "clock_skewed": False, "streaming": True, "has_tools": False, "demo_sources": False, "stopped": False, "insufficient": False,
         "write_insufficient": False,
     }
     before = dict(platform_events.listener_errors())
@@ -115,6 +115,7 @@ def catalog_numbers() -> set[str]:
         "turns", "tool_calls", "tokens_in", "tokens_out", "external_references", "unresolved_references",
         "ambiguous_references", "files_without_facts",
         "limit", "in_use", "needed_bytes", "index_bytes", "points", "available_bytes", "write_needed_bytes",
+        "resuming", "waiting_for_store", "oldest_seconds",
     }
 
 
