@@ -1,4 +1,4 @@
-"""SharePoint Online when its sync filters change, over the fake tenant of ``test_sharepoint_online_sync_behaviour``
+"""SharePoint Online when its sync filters change, over the fake SharePoint of ``test_sharepoint_online_sync_behaviour``
 (Eng with i1, i2, i-old and pages pg1, pg2, pg-old; Ops with o1).
 
 The records db models the trash: a delete keeps the record, deleted by the connector, and only a full write restores
