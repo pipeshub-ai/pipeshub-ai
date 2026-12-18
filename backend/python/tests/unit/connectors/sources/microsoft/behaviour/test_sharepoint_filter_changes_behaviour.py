@@ -6,11 +6,12 @@ it, as the processor does.
 
 - What a filter removed comes back when the filter is widened or cleared.
 - A page the date filter leaves out is removed, as a file is.
-- A restore waits for a run that reads the grants the record inherits.
+- A restore waits for a run that reads the grants the record inherits, from every folder above it.
 - A Site In entry that names no site holds the filter: it removes nothing and the admin is told once, again when
   the entries not found change. The sites it leaves out that were synced keep syncing, so their access follows
   SharePoint's; a site a filter removed stays removed.
-- A site the listing leaves out that Graph still has keeps syncing, so its access follows SharePoint's.
+- A site the listing leaves out that Graph still has keeps syncing, so its access follows SharePoint's. Named under
+  In, it is found: the filter applies.
 """
 
 from __future__ import annotations
@@ -22,15 +23,22 @@ import pytest
 from ms_graph_fakes import graph_error, page
 from sharepoint_behaviour_fakes import (
     DRIVE_ID,
+    LIBRARY_REST,
+    ROOT_ITEM_ID,
     SITE_ID,
     SP_HOST,
+    delta_path,
     delta_url,
     drive_path,
     drive_payload,
+    file_item,
+    guid_etag,
     ready_connector,
+    rest_results,
     role_assignment,
     root_item,
     route_sharepoint_http,
+    serve_item,
     serve_library_permissions,
     serve_site_pages_permissions,
     sp_group,
@@ -48,6 +56,7 @@ from test_sharepoint_online_sync_behaviour import (
     run_full_sync,
     serve_eng_and_ops,
     site_page,
+    stored_link,
 )
 
 from app.config.constants.arangodb import DeleteSource
@@ -55,6 +64,9 @@ from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     FILTERED_SITES_SYNC_POINT_KEY,
+)
+from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
+    SharePointSyncIncomplete,
 )
 
 OPS_RECORDS = {f"{OPS_DRIVE}:root:{OPS_ROOT}", "o1"}
@@ -122,6 +134,31 @@ def site_notices(connector: Any) -> list[dict[str, Any]]:  # noqa: ANN401
 
 def readers(api: Any, rest: str, *users: dict[str, Any]) -> None:  # noqa: ANN401
     api.on("GET", f"{rest}/roleassignments", rest_users(*(role_assignment(u, "Read") for u in users)))
+
+
+FOLDER_UNIQUE_ID = "5c1e2a3b-0d4f-4e6a-9b8c-7d6e5f4a3b2c"
+
+
+def folder_item(item_id: str, parent_id: str = ROOT_ITEM_ID, *, etag: str = "fe1") -> dict[str, Any]:
+    path = "/drive/root:" if parent_id == ROOT_ITEM_ID else f"/drive/root:/{parent_id}"
+    return {"id": item_id, "name": item_id, "eTag": etag, "folder": {"childCount": 1},
+            "createdDateTime": "2024-01-01T00:00:00Z", "lastModifiedDateTime": "2024-01-01T00:00:00Z",
+            "parentReference": {"driveId": DRIVE_ID, "id": parent_id, "path": path}}
+
+
+def finance_folder(api: Any, *, readable: bool) -> dict[str, Any]:  # noqa: ANN401
+    """Folder f-fin with its own permissions (list item 7), read or refused."""
+    serve_library_permissions(api, unique_items=((7, FOLDER_UNIQUE_ID),))
+    api.on("GET", f"{LIBRARY_REST}/items(7)/roleassignments",
+           rest_results() if readable else graph_error(403, "accessDenied"))
+    serve_item(api, "f-fin", [])
+    return folder_item("f-fin", etag=guid_etag(FOLDER_UNIQUE_ID))
+
+
+def in_connector_trash(db: Any, external_id: str) -> None:  # noqa: ANN401
+    db.trash[external_id] = db.records.pop(external_id).model_copy(
+        update={"is_deleted": True, "delete_source": DeleteSource.CONNECTOR}
+    )
 
 
 def site_readable_by(db: Any, site_id: str, email: str) -> bool:  # noqa: ANN401
@@ -232,6 +269,48 @@ class TestWhatAFilterRemovedComesBack:
         readers(api, SITE_REST, sp_user(11, "ana@contoso.com"))
         await run_full_sync(synced, db, checkpoints)
         assert {"pg1", "pg2"} <= set(db.records)
+
+    async def test_a_file_restore_waits_for_its_folder_listed_after_it(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        folder = finance_folder(api, readable=True)
+        filed = file_item("i-fin", "q3.pdf", parent_id="f-fin", path="/drive/root:/f-fin")
+        serve_item(api, "i-fin", [])
+        delta_pages(api, {None: page([root_item(), folder, filed], delta_link=delta_url("d1"))})
+        await run_full_sync(synced, db, checkpoints)
+        in_connector_trash(db, "i-fin")
+        finance_folder(api, readable=False)
+        # Delta lists a folder after what is in it.
+        delta_pages(api, {None: page([root_item(), filed, folder], delta_link=delta_url("d1"))})
+
+        await run_full_sync(synced, db, checkpoints)
+        assert "i-fin" in db.trash and "i-fin" not in db.records
+
+        finance_folder(api, readable=True)
+        await run_full_sync(synced, db, checkpoints)
+        assert "i-fin" in db.records
+
+    async def test_a_file_restore_waits_for_a_folder_two_levels_up(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        grandparent = finance_folder(api, readable=True)
+        parent = folder_item("f-sub", "f-fin")
+        filed = file_item("i-sub", "q4.pdf", parent_id="f-sub", path="/drive/root:/f-fin/f-sub")
+        serve_item(api, "f-sub", [])
+        serve_item(api, "i-sub", [])
+        delta_pages(api, {None: page([root_item(), grandparent, parent, filed], delta_link=delta_url("d1"))})
+        await run_full_sync(synced, db, checkpoints)
+        in_connector_trash(db, "i-sub")
+        finance_folder(api, readable=False)
+        # An incremental run: the grandparent changed, the parent did not.
+        delta_pages(api, {"d1": page([grandparent, {**filed, "eTag": "e2"}], delta_link=delta_url("d2"))})
+        api.on("GET", delta_path(OPS_DRIVE), page([], delta_link=delta_url("o2", OPS_DRIVE)))
+
+        with pytest.raises(SharePointSyncIncomplete, match="permissions in library"):
+            await synced.run_sync()
+
+        assert "i-sub" in db.trash and "i-sub" not in db.records
+        assert stored_link(checkpoints)["deltaLink"] == delta_url("d1"), "the next run reads the file again"
 
     async def test_a_record_a_user_deleted_stays_in_the_trash(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
         record = db.records.pop("i2")
@@ -431,3 +510,16 @@ class TestASiteTheListingLeavesOutThatGraphStillHas:
 
         assert OPS_RECORDS <= set(db.records)
         assert site_readable_by(db, OPS_ID, "ana@contoso.com") and not site_readable_by(db, OPS_ID, "bo@contoso.com")
+
+    async def test_an_in_entry_it_names_is_found_and_the_filter_applies(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        # Ops is left out of the listing, and Graph still reads it; Eng, the root site, is listed.
+        api.on("GET", "/v1.0/sites", page([]))
+        set_filters(synced, site_ids=sites("in", OPS_ID))
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_RECORDS <= set(db.records)
+        assert not {"i1", "i2", "pg1", "pg2"} & set(db.records)
+        assert site_notices(synced) == []
