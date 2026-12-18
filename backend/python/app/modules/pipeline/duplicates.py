@@ -91,8 +91,14 @@ async def release_queued_copies(
     )
     if promoted < 0:
         raise QueuedCopiesNotReleasedError(record_id)
-    # Before the reconcile: a retry promotes nothing, so these copies are told now or never.
-    if indexing_status == ProgressStatus.COMPLETED.value:
+    if promoted > 0 and indexing_status == ProgressStatus.COMPLETED.value:
+        await notify_record_indexed(
+            connector_name=record.get("connectorName"),
+            connector_id=record.get("connectorId"),
+            external_record_group_id=record.get("externalGroupId"),
+            org_id=record.get("orgId"),
+        )
+        # Before the reconcile: a retry promotes nothing, so these copies are told now or never.
         for copy_id in promoted_ids:
             await run_record_indexed_hook(graph, record.get("orgId"), copy_id, virtual_record_id)
     if promoted > 0 or had_pending:
@@ -102,13 +108,6 @@ async def release_queued_copies(
         await steps.reconcile(record_id, virtual_record_id)
     if promoted > 0 and steps.after_promotion is not None:
         await steps.after_promotion(record_id, virtual_record_id)
-    if promoted > 0 and indexing_status == ProgressStatus.COMPLETED.value:
-        await notify_record_indexed(
-            connector_name=record.get("connectorName"),
-            connector_id=record.get("connectorId"),
-            external_record_group_id=record.get("externalGroupId"),
-            org_id=record.get("orgId"),
-        )
     return promoted
 
 

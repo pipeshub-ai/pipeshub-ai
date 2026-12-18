@@ -1562,9 +1562,6 @@ class SinkOrchestrator(Transformer):
             await self._save_reconciliation_metadata(ctx)
             if ctx.indexed_at_ms is not None:
                 await note_record_completed(record_id, ctx.indexed_at_ms, self.logger)
-                if not ctx.record_indexed_told:
-                    record = ctx.record
-                    await run_record_indexed_hook(self.graph_provider, record.org_id, record_id, record.virtual_record_id)
 
         try:
             await _landed(owed(), bounded=True)
@@ -1572,6 +1569,14 @@ class SinkOrchestrator(Transformer):
             self.logger.warning(
                 "Reconciliation metadata of record %s not saved after a cancel: %s", record_id, type(exc).__name__,
             )
+        if ctx.indexed_at_ms is not None and not ctx.record_indexed_told:
+            # A deadline of its own, longer than the hook's budget: the runner's timeout is what ends it.
+            record = ctx.record
+            with contextlib.suppress(Exception):
+                await _landed(
+                    run_record_indexed_hook(self.graph_provider, record.org_id, record_id, record.virtual_record_id),
+                    bounded=True,
+                )
 
     async def _save_reconciliation_metadata(self, ctx: TransformContext) -> None:
         if ctx.reconciliation_context and ctx.reconciliation_context.new_metadata:

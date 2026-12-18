@@ -79,6 +79,30 @@ async def test_a_cancel_after_the_completed_write_calls_the_hook_only_if_it_had_
 
 
 @pytest.mark.asyncio
+async def test_after_a_slow_metadata_save_the_cancel_path_hook_still_ends_on_its_own_timeout() -> None:
+    orch = _orchestrator(lands=True)
+    ctx = SimpleNamespace(**vars(_ctx()), indexed_at_ms=1, record_indexed_told=False, reconciliation_context=None)
+
+    async def slow(*_: Any) -> None:  # noqa: ANN401
+        await asyncio.sleep(0.15)
+
+    async def hook(*_: Any) -> None:  # noqa: ANN401
+        await asyncio.sleep(5)
+
+    log = MagicMock()
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(so, "_LANDED_DEADLINE_S", 0.2))
+        stack.enter_context(patch.object(ri, "RECORD_INDEXED_BUDGET_SECONDS", 0.1))
+        stack.enter_context(patch.object(ri, "log_failure", log))
+        stack.enter_context(patch.object(orch, "_save_reconciliation_metadata", slow))
+        stack.enter_context(patch.object(so, "note_record_completed", AsyncMock()))
+        stack.enter_context(patch.object(edition_services, "record_indexed", hook))
+        await orch._finish_completed_on_cancel(ctx, "rec-1")
+    assert log.call_args.args[1] == "record_indexed.hook_failed"
+    assert isinstance(log.call_args.args[2], TimeoutError)
+
+
+@pytest.mark.asyncio
 async def test_search_is_notified_before_the_hook_runs() -> None:
     orch, order = _orchestrator(lands=True), []
     with ExitStack() as stack:
