@@ -71,7 +71,7 @@ from .git_destination import REFUSED, GitDestination, GitDestinationRefused, cli
 from .walk_state import read_walk
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 
     from app.connectors.core.base.content_cache.access import Lease
     from app.connectors.sources.gitlab.repos import ReposSync
@@ -356,8 +356,16 @@ async def resolve_names(
                 gl_path[e.path] = None
             continue
         if _valid(parent):
-            invalid = [e for e in group if not _valid(e.path.rpartition(b"/")[2])]
-            names: dict[bytes, str | None] = {e.path: e.path.rpartition(b"/")[2].decode() for e in group if e not in invalid}
+            names: dict[bytes, str | None] = {}
+            kept: list[tuple[git_cli.TreeEntry, str]] = []
+            invalid: list[git_cli.TreeEntry] = []
+            for e in group:
+                leaf = e.path.rpartition(b"/")[2]
+                if _valid(leaf):
+                    names[e.path] = leaf.decode()
+                    kept.append((e, leaf.decode()))
+                else:
+                    invalid.append(e)
             if invalid:
                 if (base, False) not in spelled:
                     spelled[(base, False)] = await lister(base, False)
@@ -365,12 +373,9 @@ async def resolve_names(
                 if listing is None:
                     names.update({e.path: None for e in invalid})
                 else:
-                    pool = list(listing)
-                    for e in group:
-                        if e not in invalid:
-                            taken = (names[e.path], _type(e), e.sha.decode())
-                            if GlEntry(*taken) in pool:
-                                pool.remove(GlEntry(*taken))  # one entry per kept child: a twin spelled alike stays for the odd name
+                    pool = _Pool(listing)
+                    for e, name in kept:
+                        pool.take(_type(e), e.sha.decode(), name)  # one entry per kept child: a twin spelled alike stays for the odd name
                     for e in sorted(invalid, key=lambda x: x.path):
                         chosen = _match(e, pool)
                         names[e.path] = None if chosen is None else chosen.name
@@ -385,7 +390,7 @@ async def resolve_names(
         if (anc, True) not in spelled:
             spelled[(anc, True)] = await lister(anc, True)
         whole = spelled[(anc, True)]
-        pool = [g for g in (whole or []) if _reads_as(g.name.rpartition("/")[0], parent)]
+        pool = _Pool(g for g in (whole or []) if _reads_as(g.name.rpartition("/")[0], parent))
         for e in sorted(group, key=lambda x: x.path):
             chosen = _match(e, pool) if whole is not None else None
             gl_path[e.path] = None if chosen is None else chosen.name
@@ -420,20 +425,44 @@ def _reads_as(spelled_folder: str, raw_folder: bytes) -> bool:
     return len(shown) == len(raw) and all(s in _expected_spellings(r, "tree") if not _valid(r) else s == r.decode() for s, r in zip(shown, raw, strict=True))
 
 
-def _match(entry: git_cli.TreeEntry, pool: list[GlEntry]) -> GlEntry | None:
+class _Pool:
+    """The entries of one GitLab listing still free to match, by (type, id) and then by name, so a folder with many odd names is not
+    scanned once per name. Entries alike in name, type and id are equal, so which copy is taken does not matter."""
+
+    def __init__(self, entries: Iterable[GlEntry]) -> None:
+        self._by_id: dict[tuple[str, str], dict[str, list[GlEntry]]] = {}
+        self._by_last: dict[tuple[str, str, str], set[str]] = {}
+        for g in entries:
+            self._by_id.setdefault((g.type, g.sha), {}).setdefault(g.name, []).append(g)
+            self._by_last.setdefault((g.type, g.sha, g.name.rpartition("/")[2]), set()).add(g.name)
+
+    def names(self, kind: str, sha: str) -> Collection[str]:
+        return self._by_id.get((kind, sha), {}).keys()
+
+    def names_ending(self, kind: str, sha: str, lasts: Iterable[str]) -> set[str]:
+        return set().union(*(self._by_last.get((kind, sha, last), ()) for last in lasts))
+
+    def take(self, kind: str, sha: str, name: str) -> GlEntry | None:
+        by_name = self._by_id.get((kind, sha))
+        same = by_name.get(name) if by_name else None
+        if not same:
+            return None
+        taken = same.pop()
+        if not same:
+            del by_name[name]
+            self._by_last[(kind, sha, name.rpartition("/")[2])].discard(name)
+        return taken
+
+
+def _match(entry: git_cli.TreeEntry, pool: _Pool) -> GlEntry | None:
     raw = entry.path.rpartition(b"/")[2]
     kind, sha = _type(entry), entry.sha.decode()
-    found = [g for g in pool if g.type == kind and g.sha == sha]
-    if len(found) > 1:
-        narrowed = [g for g in found if g.name.rpartition("/")[2] in _expected_spellings(raw, kind) | {raw.decode("utf-8", "ignore")}]
-        found = narrowed or found
-    if not found:
-        return None
-    if len({g.name for g in found}) > 1:
-        return None  # two GitLab names fit and nothing tells them apart: never guessed
-    chosen = found[0]
-    pool.remove(chosen)
-    return chosen
+    names = pool.names(kind, sha)
+    if len(names) > 1:
+        names = pool.names_ending(kind, sha, _expected_spellings(raw, kind) | {raw.decode("utf-8", "ignore")}) or names
+    if len(names) != 1:
+        return None  # none, or two GitLab names fit and nothing tells them apart: never guessed
+    return pool.take(kind, sha, next(iter(names)))
 
 
 KEEP_SPELLINGS_CAP: Final = 256

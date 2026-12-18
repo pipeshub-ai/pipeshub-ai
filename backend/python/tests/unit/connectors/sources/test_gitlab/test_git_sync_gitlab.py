@@ -273,6 +273,36 @@ class TestNamesRound2:
         assert gs.unresolved_keep_ids("g/p", [b"\xff/" * 12 + b"x"]) is None, "too many spellings to list: the caller keeps everything"
 
 
+class TestManyOddNames:
+    async def test_a_folder_of_many_odd_names_is_matched_without_scanning_its_listing_per_name(self) -> None:
+        """Twenty thousand odd names in one folder would be hundreds of millions of comparisons on the event loop."""
+        reads = [0]
+
+        class Listed(gs.GlEntry):
+            __slots__ = ()
+
+            @property
+            def type(self) -> str:
+                reads[0] += 1
+                return tuple.__getitem__(self, 1)
+
+        n = 200
+        shared = "e" * 40  # odd names may share a blob (empty files do): each is told apart by its spelling
+        entries = [_te(b"\xff%04d.py" % i, b"blob", f"{i:040d}") for i in range(n)]
+        entries += [_te(b"\xfe%04d.py" % i, b"blob", shared) for i in range(n)]
+        entries += [_te(b"ok%04d.py" % i, b"blob", f"{n + i:040d}") for i in range(n)]
+        listing = [Listed(f"\u00ff{i:04d}.py", "blob", f"{i:040d}") for i in range(n)]
+        listing += [Listed(f"\u00fe{i:04d}.py", "blob", shared) for i in range(n)]
+        listing += [Listed(f"ok{i:04d}.py", "blob", f"{n + i:040d}") for i in range(n)]
+
+        async def lister(_: str, __: bool = False) -> list[gs.GlEntry] | None:
+            return listing
+
+        out = await gs.resolve_names(entries, lister)
+        assert not out.unresolved and len(out.items) == 3 * n
+        assert reads[0] <= 4 * len(listing), reads[0]
+
+
 class TestRecordedSpelling:
     async def test_children_are_matched_by_id_when_the_folder_part_of_their_paths_differs_from_the_folder_entry(self) -> None:
         """Recorded on gitlab.com: the folder ``wn\\351`` is listed as ``wné``, but the paths of what is inside it say ``wn/s`` and
