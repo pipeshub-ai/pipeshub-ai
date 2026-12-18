@@ -488,8 +488,11 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if lease_pool is not None and lease is not None and deadline is None:
             renew = functools.partial(lease_pool.renew, lease, LEASE_TTL_WITHOUT_TIMEOUT_S)
         hold = functools.partial(lease_pool.renew, lease) if lease_pool is not None and lease is not None else None
+        # Only a streamed answer the server accepted earns its writing time; an error or a whole body keeps the deadline.
+        streamed = body.get("stream", ollama) is True and response.is_success
         response.stream = _CallStream(
-            response.stream, done, deadline, renew, answer_s=_answer_time(body), hold=hold, idle_s=timeout,
+            response.stream, done, deadline, renew, answer_s=_answer_time(body) if streamed else None, hold=hold,
+            idle_s=timeout,
         )
         return response
 

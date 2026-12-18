@@ -1308,6 +1308,37 @@ async def test_an_answer_that_never_starts_still_ends_at_the_time_limit(monkeypa
     assert lease_for("http://llm.internal:8080", 1).held() == 0
 
 
+@pytest.mark.parametrize(("status", "stream"), [(500, True), (200, False)], ids=["error-body", "not-streamed"])
+async def test_only_a_streamed_answer_the_server_accepted_gets_its_writing_time(
+    monkeypatch: pytest.MonkeyPatch, status: int, stream: bool,
+) -> None:
+    from app.ai_mode.slots import lease_for
+
+    now = [0.0]
+    _answer_world(monkeypatch, now)
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    more = asyncio.Event()
+
+    class Slow(httpx.AsyncByteStream):
+        async def __aiter__(self):  # noqa: ANN204
+            yield b'{"error": "partial'
+            await more.wait()
+            yield b'"}'
+
+    client._transport._inner = httpx.MockTransport(lambda request: httpx.Response(status, stream=Slow()))
+    body = {"model": "gemma", "messages": [STATIC, {"role": "user", "content": "q"}], "stream": stream}
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(httpx.ReadTimeout):
+        async with client.stream("POST", f"{ENDPOINT}/chat/completions", json=body) as response:
+            chunks = response.aiter_raw()
+            now[0] = 9.0
+            await anext(chunks)
+            now[0] = 11.0  # past the 10 s limit: no writing time was granted
+            more.set()
+            await anext(chunks)
+    assert lease_for("http://llm.internal:8080", 1).held() == 0
+
+
 @pytest.mark.parametrize(("body", "seconds"), [
     ({"max_tokens": 500}, 125.0),
     ({"max_completion_tokens": 300, "max_tokens": 500}, 75.0),
