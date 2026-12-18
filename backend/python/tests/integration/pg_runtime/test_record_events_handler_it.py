@@ -7,18 +7,29 @@ from __future__ import annotations
 import asyncio
 import random
 import threading
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
-from tests.integration.pg_runtime.fair_record_world import DELETE, NEW, REINDEX, UPDATE, World, until
+from tests.integration.pg_runtime.fair_record_world import (
+    DELETE,
+    NEW,
+    REINDEX,
+    UPDATE,
+    World,
+    until,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 C = ProgressStatus.COMPLETED.value
 F = ProgressStatus.FAILED.value
 
 
 @pytest.fixture
-def w():
+def w() -> Iterator[World]:
     world = World()
     with world.installed():
         yield world
@@ -166,7 +177,7 @@ async def test_4c_window_between_read_and_write(w: World) -> None:
     L = 0.05
     outcomes = {"refused": 0, "overwritten": 0}
     rng = random.Random(7)
-    for trial in range(40):
+    for _trial in range(40):
         world = World()
         with world.installed():
             world.graph_latency = L
@@ -175,11 +186,11 @@ async def test_4c_window_between_read_and_write(w: World) -> None:
             world.holds["u1"] = threading.Event()
             world.fails["u1"] = RuntimeError("late failure")
             t1 = asyncio.create_task(world.call(UPDATE, world.payload(rid, "u1", forceReindex=True), final=True))
-            await until(lambda: world.started["u1"].is_set())
+            await until(lambda world=world: world.started["u1"].is_set())
             world.put(rid, "B")
             world.holds["u2"] = threading.Event()
             t2 = asyncio.create_task(world.call(UPDATE, world.payload(rid, "u2")))
-            await until(lambda: world.started["u2"].is_set())
+            await until(lambda world=world: world.started["u2"].is_set())
             # run 1 fails now; run 2 completes at a random offset around it
             offset = rng.uniform(-0.12, 0.12)
             if offset < 0:

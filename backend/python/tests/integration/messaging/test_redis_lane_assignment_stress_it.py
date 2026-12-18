@@ -33,7 +33,6 @@ from app.services.messaging.lanes.assignment import (
     read_lane_map,
     write_lane_count,
 )
-from app.services.messaging.lanes.assignment_policy import LaneRequestReason
 from app.services.messaging.lanes.backlog import redis_lanes_for_key
 from app.services.messaging.lanes.hash_router import RedisLaneRouter, stable_lane
 from app.services.messaging.lanes.interface import DEFAULT_LANE_KEY, LaneHint
@@ -109,9 +108,8 @@ def violations(
                 want[("large" if e.connector_class == LARGE else "small", e.lane)] += 1
         for field_name, value in meta.items():
             kind, _, num = field_name.partition(":")
-            if kind in ("large", "small") and num.isdigit():
-                if int(value) < 0:
-                    out.append(f"{field_name} is negative: {value}")
+            if kind in ("large", "small") and num.isdigit() and int(value) < 0:
+                out.append(f"{field_name} is negative: {value}")
         for lane in range(lane_count):
             for kind in ("large", "small"):
                 have = int(meta.get(f"{kind}:{lane}", "0"))
@@ -228,7 +226,7 @@ async def test_200_connectors_20_orgs_8_processes(
     redis_available: tuple[str, int], topic: str, limit: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("INDEXING_MAX_LANES_PER_ORG", str(limit))  # for the in-process re-placement below
-    sizes = list(range(2, 17)) + [6, 6, 6, 7]  # 19 orgs, 160 connectors, from below to above both limits
+    sizes = [*range(2, 17), 6, 6, 6, 7]  # 19 orgs, 160 connectors, from below to above both limits
     tasks, org_of = workload(sizes)  # + an org with 40 team connectors = 200 connectors, 20 orgs
     assert len(tasks) == 200
     await write_lane_count(_provider(*redis_available).get_client(), topic, 8)
@@ -264,7 +262,7 @@ async def test_200_connectors_20_orgs_8_processes(
             assert len(used) == len(ids), f"{org} stacked connectors on a free lane: {sorted(used.items())}"
         else:
             assert len(owned) == limit, f"{org} owns {len(owned)} lanes, expected exactly {limit}"
-            large = Counter({lane: 0 for lane in owned})
+            large = Counter(dict.fromkeys(owned, 0))
             large.update(rows[c].lane for c in ids if rows[c].connector_class == LARGE)
             assert max(large.values()) - min(large.values()) <= 1, f"{org} large spread {dict(large)}"
     big = by_org["lanestress-big"]
@@ -622,7 +620,7 @@ async def test_org_named_dash_does_not_share_lanes_with_ownerless_events(
 
 
 # ----------------------------------------------------------------------------------------------- 7. upgrade
-def _legacy_state(topic: str, rows: dict[str, tuple[int, str]], lane_count: int = 8, *, settling: dict[str, int] | None = None):
+def _legacy_state(topic: str, rows: dict[str, tuple[int, str]], lane_count: int = 8, *, settling: dict[str, int] | None = None) -> tuple[dict, dict]:
     """Map rows and meta as the code before lane owners wrote them: no ``org:N`` fields."""
     settling = settling or {}
     now = int(time.time() * 1000)
@@ -763,7 +761,7 @@ def own_redis():  # noqa: ANN201
     try:
         _docker("rm", "-f", OUTAGE_NAME, check=False)
         _docker("run", "-d", "--name", OUTAGE_NAME, "-p", f"127.0.0.1:{OUTAGE_PORT}:6379", "redis:7", "redis-server", "--save", "", "--appendonly", "no")
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         pytest.skip(f"cannot start {OUTAGE_NAME}: {e}")
     host = ("127.0.0.1", OUTAGE_PORT)
     deadline = time.time() + 20

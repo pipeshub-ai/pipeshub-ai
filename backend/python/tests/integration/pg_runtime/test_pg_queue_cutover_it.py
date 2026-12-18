@@ -23,7 +23,7 @@ async def _old_publish(q: PgQueue, topic: str, group: str, key: str, i: int) -> 
 
 
 @pytest.mark.parametrize("ordered", [False, True])
-async def test_null_lane_rows_and_laned_rows_drain_exactly_once_in_key_order(runtime, ordered):
+async def test_null_lane_rows_and_laned_rows_drain_exactly_once_in_key_order(runtime, ordered) -> None:
     q = PgQueue(runtime)
     topic, group = f"cutover-{uuid.uuid4().hex[:8]}", "cutover-idx"
     try:

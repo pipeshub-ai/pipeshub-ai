@@ -5,19 +5,24 @@ scanning that database for the names these tests made. Postgres and Kafka names 
 """
 from __future__ import annotations
 
-import asyncio
+import contextlib
 import importlib
-import json
 import logging
 import os
-import time
-import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.services.messaging.cleanup_lane import CLEANUP_EVENT_TYPES
-from app.services.messaging.config import MessageBrokerType, RedisConfig, RedisStreamsConfig
+from app.services.messaging.config import (
+    MessageBrokerType,
+    RedisConfig,
+    RedisStreamsConfig,
+)
 from app.services.messaging.scheduling.interface import FairSchedulerConfig
-from tests.integration.pg_runtime.fair_record_world import World, envelope, now_ms
+
+if TYPE_CHECKING:
+    import pytest
+
+    from tests.integration.pg_runtime.fair_record_world import World
 
 LOG = logging.getLogger("recev-rig")
 RDB = 13
@@ -91,7 +96,7 @@ class PgRig(Rig):
         finally:
             await con.close()
 
-    def __init__(self, runtime: Any, sfx: str, monkeypatch: Any) -> None:
+    def __init__(self, runtime: object, sfx: str, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.services.messaging.postgres.queue import PgQueue
 
         self.runtime, self.sfx = runtime, sfx
@@ -157,20 +162,16 @@ class PgRig(Rig):
         for c in self.consumers:
             try:
                 await c.stop()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 LOG.exception("stop")
         for t in (self.topic, self.priority_topic):
-            try:
+            with contextlib.suppress(Exception):
                 await self.queue.drop_group(t, self.group)
-            except Exception:  # noqa: BLE001
-                pass
         db = await self.runtime.db()
         async with db.runtime_uow(write=True) as tx:  # only this test's own topics
             await tx.execute("/* pipeshub:test.record_events.clean */ DELETE FROM platform.queue_deliveries WHERE topic = ANY($1::text[])", [self.topic, self.priority_topic])
-        try:
+        with contextlib.suppress(Exception):
             await self.queue.sweep()
-        except Exception:  # noqa: BLE001
-            pass
 
 
 class _RedisLeaseStealer:
@@ -193,7 +194,7 @@ class _RedisLeaseStealer:
 class RedisRig(_RedisLeaseStealer, Rig):
     kind = "redis"
 
-    def __init__(self, sfx: str, monkeypatch: Any) -> None:
+    def __init__(self, sfx: str, monkeypatch: pytest.MonkeyPatch) -> None:
         url = os.environ["REDIS_RUNTIME_TEST_URL"]
         self.host, port = url.rsplit(":", 1)
         self.port = int(port)
@@ -217,9 +218,16 @@ class RedisRig(_RedisLeaseStealer, Rig):
     async def start(self, world: World, replicas: int = 1, *, priority: bool = True) -> None:
         from redis.asyncio import Redis
 
-        from app.services.messaging.distributed_concurrency import DistributedConcurrencyManager
-        from app.services.messaging.messaging_factory import MessagingFactory, lane_topics_for
-        from app.services.messaging.redis_streams.indexing_consumer import IndexingRedisStreamsConsumer
+        from app.services.messaging.distributed_concurrency import (
+            DistributedConcurrencyManager,
+        )
+        from app.services.messaging.messaging_factory import (
+            MessagingFactory,
+            lane_topics_for,
+        )
+        from app.services.messaging.redis_streams.indexing_consumer import (
+            IndexingRedisStreamsConsumer,
+        )
         from app.services.messaging.retry_manager import RetryManager
 
         self.world = world
@@ -251,7 +259,9 @@ class RedisRig(_RedisLeaseStealer, Rig):
             await c.start(self.world.message_handler())
         if self._priority:
             from app.services.messaging.consumer_concurrency import PriorityLane
-            from tests.unit.services.messaging.governor_test_helpers import make_test_governor
+            from tests.unit.services.messaging.governor_test_helpers import (
+                make_test_governor,
+            )
 
             mgr = self._mgr_cls(LOG, RedisConfig(host=self.host, port=self.port), key_prefix=self.prefix)
             await mgr.initialize()
@@ -269,11 +279,7 @@ class RedisRig(_RedisLeaseStealer, Rig):
         await self.producer.send_event(self.priority_topic if priority else self.topic, event_type, payload, key=payload.get("recordId"))
 
     async def streams(self) -> list[str]:
-        out = []
-        async for k in self.client.scan_iter("record-events*"):
-            if await self.client.type(k) == "stream":
-                out.append(k)
-        return out
+        return [k async for k in self.client.scan_iter("record-events*") if await self.client.type(k) == "stream"]
 
     async def drained(self) -> bool:
         for s in await self.streams():
@@ -282,10 +288,9 @@ class RedisRig(_RedisLeaseStealer, Rig):
                     continue
                 if int(g["pending"]) or g["last-delivered-id"] != (await self.client.xinfo_stream(s))["last-generated-id"]:
                     return False
-            else:
-                info = await self.client.xinfo_stream(s)
-                if not [g for g in await self.client.xinfo_groups(s) if g["name"] == self.group] and info["length"]:
-                    return False
+            info = await self.client.xinfo_stream(s)
+            if not [g for g in await self.client.xinfo_groups(s) if g["name"] == self.group] and info["length"]:
+                return False
         return True
 
     drained_or_dead = drained
@@ -294,17 +299,13 @@ class RedisRig(_RedisLeaseStealer, Rig):
         for c in self.consumers:
             try:
                 await c.stop()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 LOG.exception("stop")
         for m in self.managers:
-            try:
+            with contextlib.suppress(Exception):
                 await m.cleanup()
-            except Exception:  # noqa: BLE001
-                pass
-        try:
+        with contextlib.suppress(Exception):
             await self.producer.cleanup()
-        except Exception:  # noqa: BLE001
-            pass
         # database 13 belongs to these tests: remove the keys they made, one by one (never FLUSHDB)
         keys = [k async for k in self.client.scan_iter("*")]
         for k in keys:
@@ -331,10 +332,19 @@ class KafkaRig(_RedisLeaseStealer, Rig):
         self.managers: list[Any] = []
 
     async def start(self, world: World, replicas: int = 1, *, priority: bool = True) -> None:
-        from app.services.messaging.distributed_concurrency import DistributedConcurrencyManager
-        from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig, KafkaProducerConfig
-        from app.services.messaging.kafka.consumer.indexing_consumer import IndexingKafkaConsumer
-        from app.services.messaging.kafka.producer.producer import KafkaMessagingProducer
+        from app.services.messaging.distributed_concurrency import (
+            DistributedConcurrencyManager,
+        )
+        from app.services.messaging.kafka.config.kafka_config import (
+            KafkaConsumerConfig,
+            KafkaProducerConfig,
+        )
+        from app.services.messaging.kafka.consumer.indexing_consumer import (
+            IndexingKafkaConsumer,
+        )
+        from app.services.messaging.kafka.producer.producer import (
+            KafkaMessagingProducer,
+        )
         from app.services.messaging.lanes.hash_router import KafkaLaneRouter
         from app.services.messaging.lanes.interface import LaneConfig
         from app.services.messaging.lanes.producer import LaneAwareProducer
@@ -375,7 +385,9 @@ class KafkaRig(_RedisLeaseStealer, Rig):
             await c.start(world.message_handler())
         if priority:
             from app.services.messaging.consumer_concurrency import PriorityLane
-            from tests.unit.services.messaging.governor_test_helpers import make_test_governor
+            from tests.unit.services.messaging.governor_test_helpers import (
+                make_test_governor,
+            )
 
             mgr = DistributedConcurrencyManager(LOG, RedisConfig(host=host, port=int(port)), key_prefix=f"recev:{self.sfx}")
             await mgr.initialize()
@@ -418,26 +430,20 @@ class KafkaRig(_RedisLeaseStealer, Rig):
         from tests.integration.messaging.conftest import delete_kafka_topic
 
         if getattr(self, "_probe", None) is not None:
-            try:
+            with contextlib.suppress(BaseException):
                 await self._probe.stop()
-            except BaseException:  # noqa: BLE001
-                pass
         for c in self.consumers:
             try:
                 await c.stop()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 LOG.exception("stop")
         for m in self.managers:
-            try:
+            with contextlib.suppress(Exception):
                 await m.cleanup()
-            except Exception:  # noqa: BLE001
-                pass
         for p in (getattr(self, "producer", None), getattr(self, "plain", None)):
             if p is not None:
-                try:
+                with contextlib.suppress(Exception):
                     await p.cleanup()
-                except Exception:  # noqa: BLE001
-                    pass
         from redis.asyncio import Redis
 
         url = os.environ["REDIS_RUNTIME_TEST_URL"]
