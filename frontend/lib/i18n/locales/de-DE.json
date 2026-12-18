@@ -5287,6 +5287,8 @@
         "apiToken": "API-Token",
         "credentialsHeading": "Anmeldedaten (optional)",
         "credentialsHint": "Fügen Sie sie jetzt hinzu oder melden Sie sich später auf der Seite des Servers an.",
+        "credentialsHeadingRequired": "Anmeldedaten",
+        "credentialsHintRequired": "Ohne sie lässt sich der Server nicht speichern.",
         "multiEnvIncomplete": "Füllen Sie jede erforderliche Umgebungsvariable aus, oder lassen Sie alle leer, um später zu verbinden.",
         "oauthPairRequired": "Geben Sie sowohl die Client-ID als auch das Client-Secret ein, oder lassen Sie beide leer.",
         "timeoutsHeading": "Zeitlimits",

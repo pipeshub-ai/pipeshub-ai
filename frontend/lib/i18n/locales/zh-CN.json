@@ -5358,6 +5358,8 @@
         "apiToken": "API 令牌",
         "credentialsHeading": "凭证（可选）",
         "credentialsHint": "现在添加，或稍后在服务器页面登录。",
+        "credentialsHeadingRequired": "凭证",
+        "credentialsHintRequired": "保存此服务器前必须填写。",
         "multiEnvIncomplete": "请填写所有必需的环境变量，或全部留空以便稍后连接。",
         "oauthPairRequired": "请同时输入客户端 ID 和客户端密钥，或两者都留空。",
         "timeoutsHeading": "超时",
