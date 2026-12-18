@@ -116,51 +116,70 @@ def _refs_by_type(refs: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]
     return out
 
 
-# The first $6 candidate records of a person in whatever order the index gives them (``any_order``): it starts at the
-# person's edges and stops at the limit, so it reads no more than it returns however many records the person has. The
-# filters are the newest-first person scan's. A record linked twice comes back once per link, which only shortens
-# the window. $1 org, $2 org id, $3 connectors, $4 record types, $5 within, $6 limit, $7 user ids, $8 out types,
-# $9 in types, $10 person ids.
-_PERSON_ANY_ORDER_SQL = """/* pipeshub:graph.get_entity_candidate_records_person_any */ SELECT r.id, r.doc FROM (
-                  SELECT e.from_id AS id FROM graph.edges e JOIN graph.nodes p ON p.org_id = e.org_id AND p.coll = e.to_coll AND p.id = e.to_id
-                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = 'records'
-                      AND ((e.to_coll = 'users' AND e.to_id = ANY($7::text[])) OR (e.to_coll = 'person' AND e.to_id = ANY($10::text[])))
-                      AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($8::text[])
-                  UNION ALL SELECT e.to_id FROM graph.edges e JOIN graph.nodes p ON p.org_id = e.org_id AND p.coll = e.from_coll AND p.id = e.from_id
-                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_coll = 'records'
-                      AND ((e.from_coll = 'users' AND e.from_id = ANY($7::text[])) OR (e.from_coll = 'person' AND e.from_id = ANY($10::text[])))
-                      AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($9::text[])) l
-                JOIN graph.nodes r ON r.org_id = $1 AND r.coll = 'records' AND r.id = l.id
-                WHERE r.doc->>'orgId' = $2 AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
+# A person's candidate records, read from the person's edges. ``any_order`` (the first $6 in whatever order the index gives them) starts at the
+# person's edges and stops at the limit, so it reads no more than it returns however many records the person has; ``by_key`` (id order, byte
+# order, after the cursor $11, the first $6) applies the cursor and the order to the edges' ids, before any record is read, so the plan sorts the
+# ids and reads records only until the limit. A record linked twice comes back once per link, which only shortens the window. The filters are the
+# newest-first person scan's. $1 org, $2 org id, $3 connectors, $4 record types, $5 within, $6 limit, $7 user ids, $8 out types, $9 in types,
+# $10 person ids, ($11 cursor).
+#
+# Estimates for an org that has just been bulk loaded are far too low (no statistics, or those of other orgs' rows), and the planner then drove the
+# join from the records and re-read the person's edges once per record (4.6 million buffers for 2,000 records), or read the person's node and each
+# record through an index on the org alone. So the shape leaves it no such choice, as far as SQL can: the edges are read by the person's id (a
+# condition on one column, which the edge indexes (org, id, type) seek on, not an OR of two (collection, id) pairs); the person's node is read once,
+# in a MATERIALIZED CTE, not per edge; each record is a LATERAL subquery that ``OFFSET 0`` keeps from being pulled up into the join, with the
+# collection taken from the edge's column (the partial indexes of the records collection are not implied, so the primary key serves it), ``ORDER BY``
+# the key ... ``LIMIT 1``. The by-key read sorts and cuts the person's edge ids first (a subquery that ``OFFSET 0`` keeps from being flattened), so the
+# limit stops the record reads once $6 records PASS the filters. The bound is the person's edges (one id each, sorted), plus one record read per
+# edge until $6 pass: a person whose records mostly fail the filters (another connector, not yet indexed) costs one primary-key read per such
+# record (about 0.25 s and 360,000 buffers for 60,000 of them), because a filter on the record's document cannot be applied before it is read. ``test_person_any_order_plan`` reads the plan of every variant with no statistics, with other orgs' and with its own.
+_RECORD_FILTER = """r.doc->>'orgId' = $2 AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
                   AND (r.doc->>'indexingStatus' = 'COMPLETED' OR coalesce((r.doc->>'hasIndexedCopy')::boolean, false))
                   AND r.doc->>'connectorId' = ANY($3::text[]) AND ($4::text[] IS NULL OR r.doc->>'recordType' = ANY($4::text[]))
                   AND ($5::jsonb IS NULL OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements($5::jsonb) s WHERE NOT coalesce(
                     r.doc->>'connectorId' IN (SELECT jsonb_array_elements_text(s->'apps')) OR r.id IN (SELECT jsonb_array_elements_text(s->'records'))
                     OR EXISTS (SELECT 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.from_id = r.id AND b.to_coll = 'recordGroups'
-                                 AND b.to_id IN (SELECT jsonb_array_elements_text(s->'groups'))), false)))
+                                 AND b.to_id IN (SELECT jsonb_array_elements_text(s->'groups'))), false)))"""
+
+
+def _person_edges(*, record_side: str, person_side: str, person_coll: str, ids: str, types: str, after: bool) -> str:
+    """The edges of a person (``person_coll`` is a literal) to records, with the record on ``record_side`` ("from" or "to"): the edges of
+    the person ids by the edge index, kept when the person is one of ``persons`` (read once, below), after the cursor with ``after``."""
+    cursor = (f"\n                      AND ($11::text IS NULL OR e.{record_side}_id COLLATE \"C\" > $11::text COLLATE \"C\")") if after else ""
+    return f"""SELECT e.{record_side}_id AS id, e.{record_side}_coll AS coll FROM graph.edges e
+                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.{record_side}_coll = 'records' AND e.{person_side}_coll = '{person_coll}'
+                      AND e.{person_side}_id = ANY({ids}::text[]) AND e.{person_side}_id IN (SELECT id FROM persons WHERE coll = '{person_coll}')
+                      AND e.doc->>'edgeType' = ANY({types}::text[]){cursor}"""
+
+
+def _person_sql(tag: str, *, by_key: bool) -> str:
+    edges = "\n                  UNION ALL ".join((
+        _person_edges(record_side="from", person_side="to", person_coll="users", ids="$7", types="$8", after=by_key),
+        _person_edges(record_side="from", person_side="to", person_coll="person", ids="$10", types="$8", after=by_key),
+        _person_edges(record_side="to", person_side="from", person_coll="users", ids="$7", types="$9", after=by_key),
+        _person_edges(record_side="to", person_side="from", person_coll="person", ids="$10", types="$9", after=by_key),
+    ))
+    persons = """persons AS MATERIALIZED (
+                  SELECT p.coll, p.id FROM graph.nodes p
+                    WHERE p.org_id = $1 AND p.coll = ANY(ARRAY['users', 'person']) AND p.id = ANY($7::text[] || $10::text[]) AND p.doc->>'orgId' = $2)"""
+    record = f"""CROSS JOIN LATERAL (SELECT r.id, r.doc FROM graph.nodes r
+                WHERE r.org_id = $1 AND r.coll = l.coll AND r.id = l.id AND {_RECORD_FILTER}
+                ORDER BY r.org_id, r.coll, r.id LIMIT 1) r"""
+    if by_key:
+        # The edges' ids are read first and once (MATERIALIZED), cut by the cursor, then each record by its key in id order.
+        return f"""/* pipeshub:graph.get_entity_candidate_records_{tag} */ WITH {persons},
+                l AS MATERIALIZED ({edges})
+                SELECT r.id, r.doc FROM (SELECT l.id, l.coll FROM l ORDER BY l.id COLLATE "C" OFFSET 0) l {record}
+                ORDER BY l.id COLLATE "C" LIMIT $6"""
+    return f"""/* pipeshub:graph.get_entity_candidate_records_{tag} */ WITH {persons}
+                SELECT r.id, r.doc FROM ({edges}) l {record}
                 LIMIT $6"""
 
 
-# ``by_key``: a person's candidate records in id order (byte order) after the cursor $11, the first $6 of them. The
-# cursor and the order apply to the edges' ids, before any record is read, so the plan can sort the ids and read
-# records only until the limit: no candidate count bounds the walk. A record linked twice comes back once per link,
-# which only shortens the window. The filters and the other parameters are ``_PERSON_ANY_ORDER_SQL``'s.
-_PERSON_BY_KEY_SQL = (
-    _PERSON_ANY_ORDER_SQL
-    .replace("get_entity_candidate_records_person_any */", "get_entity_candidate_records_person_by_key */")
-    .replace("AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($8::text[])\n",
-             "AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($8::text[])\n"
-             "                      AND ($11::text IS NULL OR e.from_id COLLATE \"C\" > $11::text COLLATE \"C\")\n")
-    .replace("AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($9::text[])) l",
-             "AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($9::text[])\n"
-             "                      AND ($11::text IS NULL OR e.to_id COLLATE \"C\" > $11::text COLLATE \"C\")) l")
-    .replace("                LIMIT $6", "                ORDER BY l.id COLLATE \"C\" LIMIT $6")
-    # The edges' ids are read first and once (MATERIALIZED), then each record by its key: without statistics the
-    # planner would join the two as a nested loop over every record of the org.
-    .replace("*/ SELECT r.id, r.doc FROM (", "*/ WITH l AS MATERIALIZED (")
-    .replace(") l\n                JOIN graph.nodes r", ")\n                SELECT r.id, r.doc FROM l JOIN graph.nodes r")
-)
-assert _PERSON_BY_KEY_SQL.count("$11") == 4 and "WITH l AS MATERIALIZED (" in _PERSON_BY_KEY_SQL and "FROM l JOIN graph.nodes r" in _PERSON_BY_KEY_SQL and _PERSON_BY_KEY_SQL.count("ORDER BY l.id") == 1
+_PERSON_ANY_ORDER_SQL = _person_sql("person_any", by_key=False)
+_PERSON_BY_KEY_SQL = _person_sql("person_by_key", by_key=True)
+assert _PERSON_ANY_ORDER_SQL.count("$11") == 0 and _PERSON_BY_KEY_SQL.count("$11") == 8 and _PERSON_BY_KEY_SQL.count("CROSS JOIN LATERAL") == 1
+assert _PERSON_ANY_ORDER_SQL.count("UNION ALL SELECT e.") == 3 and "l AS MATERIALIZED" in _PERSON_BY_KEY_SQL
 
 
 # ``listed``: the same read over the records the Knowledge listing shows, indexed or not (no placeholder, no internal

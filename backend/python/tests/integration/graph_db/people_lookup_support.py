@@ -814,13 +814,33 @@ async def _load_in_chunks(store: Store, world: World) -> None:
             records={k: world.records[k] for k in part}, edges=[e for e in world.edges if e.src in part],
             grants=[g for g in world.grants if g.get("record") in part],
         ))
+    # The planner's statistics, once the whole world is in (a store with a planner to inform names ``analyze``).
+    if (analyze := getattr(store, "analyze", None)) is not None:
+        await analyze()
 
 
-async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds: int = 10) -> list[dict]:
+def _linked_only(answer: object) -> object:
+    """The people a record links to: the answer without the org's other members the picker lists after them (``linked`` false, #7854). A 503
+    stays a 503."""
+    if isinstance(answer, list):
+        return [p for p in answer if not isinstance(p, dict) or p.get("linked", True)]
+    return answer
+
+
+async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds: int = 10, hidden_decides: bool = False) -> list[dict]:
     """Bench on a real store: at each size, the broad prefix "person" (every one of the 200 people), a rare
     name, the hidden-only person and no match, through the route; each answer checked, then the median and worst of
-    ``rounds`` calls. The broad prefix must answer (never the 503) and lists the first 20 people by name. Hidden Heavy's
-    unreadable records sit in an app the reader reaches, so past the scan cap the lookup may only fail closed (503)."""
+    ``rounds`` calls. The broad prefix must answer (never the 503) and lists the first 20 people by name.
+    ``hidden_decides``: Hidden Heavy's unreadable records sit in an app the reader reaches, and the lookup must decide that person as nobody,
+    every round, inside the deadline, at the sizes of the bench. ``probe_any_readable`` walks a ref with no candidate count or scan cap
+    (PostgreSQL's person any-order and by-key scans return ``capped=False``), so a 503 there is only the deadline, which is the slow statement this
+    bench exists to catch. The cost of deciding is the person's edges (the by-key read sorts their ids, one each) plus one record read per edge whose record fails the
+    filters (each a primary-key read, so not bounded by the window): about 0.4 s at 20,000 records,
+    0.9 s at 50,000, and 1.7 s at 100,000, where it nears the deadline. Without the flag (the other stores, whose cost for that is not yet bounded)
+    the person may fail closed (503) or answer nobody.
+    """
+    from app.modules.retrieval.people_lookup import DEADLINE_SECONDS
+
     out = []
     for size in sizes:
         world = scale_world(size)
@@ -831,9 +851,10 @@ async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds:
         try:
             for label, q, want in (("broad prefix", "person", 20), ("rare name", "person 7", 1),
                                    ("hidden-only", "hidden heavy", 0), ("no match", "zebedee", 0)):
-                got = await lookup(store, world, ORG_A, ARJUN, q, AUTHOR)
-                if label == "hidden-only" and got == 503:
-                    # Past the store's scan cap of a person's unreadable records the probe cannot decide them: the
+                got = _linked_only(await lookup(store, world, ORG_A, ARJUN, q, AUTHOR))
+                decided = label != "hidden-only" or hidden_decides
+                if not decided and got == 503:
+                    # A store that does not decide hidden-only (``hidden_decides`` off) may fail closed on a person's unreadable records: the
                     # lookup fails closed (the generic 503), never "no one" from a part. Recorded, not a pass.
                     row["hidden-only answer"] = 503
                 else:
@@ -841,9 +862,16 @@ async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds:
                 times = []
                 for _ in range(rounds):
                     t = time.monotonic()
-                    await lookup(store, world, ORG_A, ARJUN, q, AUTHOR)
+                    again = _linked_only(await lookup(store, world, ORG_A, ARJUN, q, AUTHOR))
                     times.append((time.monotonic() - t) * 1000)
+                    # Every round answers as the first did. Where the answer is not required to be decided, hidden-only may answer 503
+                    # (past the scan cap, or a deadline) or nobody, whichever round.
+                    ok = again == got if decided else again in ([], 503)
+                    assert ok, (size, q, "a later round answered differently", again)
                 row[label] = {"p50_ms": round(statistics.median(times), 1), "max_ms": round(max(times), 1)}
+                if decided:
+                    assert statistics.median(times) < 0.5 * DEADLINE_SECONDS * 1000 and max(times) < DEADLINE_SECONDS * 1000, (
+                        size, q, f"rounds took {row[label]} against a {DEADLINE_SECONDS} s deadline")
         finally:
             await store.clear(world)
         print(f"people lookup scale {row}")
