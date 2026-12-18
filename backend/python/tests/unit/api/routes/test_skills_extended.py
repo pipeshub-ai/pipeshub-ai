@@ -844,7 +844,8 @@ class TestListVersions:
         req = _mock_request()
         manager, ctx = _mock_manager_and_ctx()
         manager.list_versions = AsyncMock(return_value=[_mock_version_entry()])
-        manager.get_skill = AsyncMock(side_effect=RegistryError("not visible"))
+        # Found when the route checks the caller may see it; gone by the time it reads the current version.
+        manager.get_skill = AsyncMock(side_effect=[_mock_skill(), RegistryError("not visible")])
 
         with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)):
             from app.api.routes.skills import list_versions
