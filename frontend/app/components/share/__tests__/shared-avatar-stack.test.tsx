@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
-vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: ({ name }: { name: string }) => <i>{name}</i> }));
 
 import { SharedAvatarStack } from '../shared-avatar-stack';
 
@@ -17,5 +17,14 @@ describe('SharedAvatarStack', () => {
       </Theme>,
     );
     await waitFor(() => expect(container.textContent).toBe('DGSCVA'));
+  });
+
+  it('shows a person, not "?", for a member with no name (still loading, or deleted)', async () => {
+    const { container } = render(
+      <Theme>
+        <SharedAvatarStack members={[{ id: 'gone', name: '', type: 'user' }]} />
+      </Theme>,
+    );
+    await waitFor(() => expect(container.textContent).toBe('person'));
   });
 });

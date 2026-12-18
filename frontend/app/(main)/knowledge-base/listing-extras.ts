@@ -15,7 +15,7 @@ export const MAX_EXTRA_VALUE_LENGTH = 1000;
 export const BUILT_IN_LISTING_PARAMS: ReadonlySet<string> = new Set([
   // URL
   'view', 'nodeType', 'nodeId', 'kbId', 'folderId', 'page', 'search', 'sortField', 'sortOrder',
-  'recordTypes', 'indexingStatus', 'sizeRanges', 'connectorIds', 'authorIds', 'origins',
+  'recordTypes', 'indexingStatus', 'sizeRanges', 'connectorIds', 'authorIds', 'modifierIds', 'origins',
   'createdAfter', 'createdBefore', 'createdDateType', 'updatedAfter', 'updatedBefore', 'updatedDateType',
   // request
   'cursor', 'limit', 'include', 'q', 'nodeTypes', 'size', 'createdAt', 'updatedAt', 'sortBy', 'flattened',

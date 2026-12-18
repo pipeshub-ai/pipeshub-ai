@@ -23,6 +23,7 @@ export function hasKnowledgeHubFlatteningFilters(
     | 'recordTypes'
     | 'indexingStatus'
     | 'authorIds'
+    | 'modifierIds'
     | 'sizeRange'
     | 'createdAfter'
     | 'createdBefore'
@@ -36,6 +37,7 @@ export function hasKnowledgeHubFlatteningFilters(
   if (filter.recordTypes?.length) return true;
   if (filter.indexingStatus?.length) return true;
   if (filter.authorIds?.length) return true;
+  if (filter.modifierIds?.length) return true;
   if (filter.sizeRange) return true;
   if (filter.createdAfter || filter.createdBefore) return true;
   if (filter.updatedAfter || filter.updatedBefore) return true;
@@ -321,6 +323,10 @@ export function buildAllRecordsFilterParams(
 
   if (filter.authorIds?.length) {
     params.authorIds = filter.authorIds.join(',');
+  }
+
+  if (filter.modifierIds?.length) {
+    params.modifierIds = filter.modifierIds.join(',');
   }
 
   // Size range
