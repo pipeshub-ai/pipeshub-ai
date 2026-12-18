@@ -99,6 +99,10 @@ async def test_prefix_returns_only_readable_people(store: Store) -> None:
     await cases.check_prefix_returns_only_readable_people(store)
 
 
+async def test_members_listed_after_linked_people(store: Store) -> None:
+    await cases.check_members_listed_after_linked_people(store)
+
+
 async def test_outsider_only_for_readers_of_p2(store: Store) -> None:
     await cases.check_outsider_only_for_readers_of_p2(store)
 

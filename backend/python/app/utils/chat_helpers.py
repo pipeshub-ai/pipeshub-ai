@@ -48,6 +48,7 @@ from app.models.entities import (
     Record,
     RecordType,
     TicketRecord,
+    clean_edition_fields,
     edition_fields_of,
 )
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
@@ -1072,6 +1073,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
                 connector_id=connector_id,
                 **_record_date_args(record_dict),
                 semantic_metadata=SemanticMetadata(**(record_dict.get("semantic_metadata") or {})),
+                edition_fields=clean_edition_fields(record_dict.get("edition_fields")) or None,
                 parent_external_record_id=record_dict.get("parent_external_record_id"),
             )
         except Exception as e:
@@ -1097,6 +1099,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
             "weburl": record_dict.get("weburl", ""),
             "hide_weburl": bool(record_dict.get("hide_weburl")),
             "semantic_metadata": SemanticMetadata(**(record_dict.get("semantic_metadata") or {})),
+            "edition_fields": clean_edition_fields(record_dict.get("edition_fields")) or None,
             "parent_external_record_id": record_dict.get("parent_external_record_id"),
         }
 
@@ -1317,6 +1320,8 @@ def _merge_graph_into_blob_record(
     # record's copy does not hide this one's.
     stored_hides = not copy_of_another and merged.get("hide_weburl")
     merged["hide_weburl"] = bool(stored_hides or base_doc.get("hideWeburl"))
+    # The source's fields are this record's own in the graph; a stored copy's are never used.
+    merged["edition_fields"] = edition_fields_of(base_doc)
     return merged
 
 def as_blob_record(record: dict[str, Any]) -> dict[str, Any]:
@@ -1362,6 +1367,7 @@ def _build_record_dict_from_graph_base(base_doc: dict[str, Any]) -> dict[str, An
     record_dict["hide_weburl"] = bool(base_doc.get("hideWeburl"))
     record_dict["location"] = base_doc.get("location") or ""
     record_dict["parent_external_record_id"] = base_doc.get("externalParentId")
+    record_dict["edition_fields"] = edition_fields_of(base_doc)
     sem: dict[str, Any] = {}
     if base_doc.get("summary"):
         sem["summary"] = base_doc["summary"]
@@ -4236,6 +4242,9 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
         if record:
             mark_fetched(record)
+            # A stored copy's source fields are never this record's: the content is one copy for every record with the
+            # same bytes. They come from the record's own graph document below, or the record holds none.
+            record.pop("edition_fields", None)
             graphDb_record = (virtual_to_record_map or {}).get(virtual_record_id)
             if graphDb_record:
                 record_type = graphDb_record.get("recordType")
