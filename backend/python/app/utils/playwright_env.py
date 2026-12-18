@@ -17,7 +17,11 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Mapping
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from types import ModuleType
 
 # Flags that load code into the Node process before its entry point.
 _PRELOAD_FLAGS = frozenset(
@@ -25,7 +29,7 @@ _PRELOAD_FLAGS = frozenset(
 )
 # One option token: runs of anything but an ASCII space (Node splits on spaces only; a tab belongs to the
 # token), with "double quoted" parts kept whole.
-_TOKEN = re.compile(r'(?:"(?:[^"\\]|\\.)*"|[^ ])+')
+_TOKEN = re.compile(r'(?:"(?:[^"\\]|\\.)*"|[^ ])+', re.DOTALL)  # DOTALL: a backslash may escape a newline
 
 _lock = threading.Lock()
 _ENGINES = ("playwright", "patchright")
@@ -100,7 +104,7 @@ def install_clean_driver_env(engine: str = "playwright") -> None:
         _wrap(importlib.import_module(f"{engine}._impl._transport"))
 
 
-def _wrap(transport) -> None:
+def _wrap(transport: ModuleType) -> None:
     original = transport.get_driver_env
     if getattr(original, "_cleans_node_options", False):
         return

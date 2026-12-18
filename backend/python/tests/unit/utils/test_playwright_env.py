@@ -26,6 +26,7 @@ OTEL = "--require /otel-auto-instrumentation-nodejs/autoinstrumentation.js"
         ('--require "" /tmp/hook.js --no-warnings', "--no-warnings"),
         ('--title=sample\ttitle --no-warnings', '--title=sample\ttitle --no-warnings'),
         ('--require /h.js --title=a\tb', '--title=a\tb'),
+        ('--require "/tmp/a b\\\nc.js" --no-warnings', "--no-warnings"),
         ('"--require" /tmp/hook.js --no-warnings', "--no-warnings"),
         ('"--require=/tmp/hook.js" --no-warnings', "--no-warnings"),
         ('"-r" "/dir with space/hook.js" --stack-size=900', "--stack-size=900"),
@@ -129,15 +130,14 @@ _DRIVER_PROBE = textwrap.dedent(
 
 def _run_group(argv: list[str], env: dict, timeout: float) -> subprocess.CompletedProcess:
     """Run in its own session and, on timeout, kill the whole group: a blocked Node driver is a grandchild."""
+    import contextlib
     import os
     import signal
 
     def kill_group() -> None:
         # Once the group has no live member, macOS answers EPERM where Linux answers ESRCH.
-        try:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
 
     proc = subprocess.Popen(
         argv, env=env, cwd=BACKEND, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
@@ -213,18 +213,18 @@ def test_sandbox_installs_before_starting_the_driver(monkeypatch: pytest.MonkeyP
     class _Page: ...
 
     class _Browser:
-        async def new_page(self):
+        async def new_page(self) -> _Page:
             return _Page()
 
     class _Pw:
         chromium = type("C", (), {"launch": staticmethod(lambda **k: _launch())})()
 
-    async def _launch():
+    async def _launch() -> _Browser:
         order.append("launch")
         return _Browser()
 
     class _Ctx:
-        async def start(self):
+        async def start(self) -> _Pw:
             order.append("start")
             return _Pw()
 
