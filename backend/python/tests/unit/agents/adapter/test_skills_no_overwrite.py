@@ -27,7 +27,7 @@ from app.agent_loop_lib.modules.providers.skills.base import (
     SkillStatus,
 )
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SharedSkillRights
-from tests.support.skill_stores import skill_store
+from tests.support.skill_stores import delete_keeping_history, skill_store
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 
 _SEED = "system:builtin-seeder"
@@ -415,7 +415,7 @@ class TestANameCreatedAgainStartsANewHistory:
         clock.now += 5
         await old.update_skill(_NAME, _OWNER_MD.replace("Push it.", "Old private text."))
         clock.now += 5
-        assert await old.delete_skill(_NAME) is True
+        assert await delete_keeping_history(old, _NAME) is True  # history left as by deletes before they took it
         archived = copy.deepcopy(graph._col("agentSkillVersions"))
         assert archived
 
@@ -754,8 +754,8 @@ class TestPinnedContentFollowsOneCreation:
         old = skill_store(graph, "org-1", "user-a")
         await old.create_skill(_NAME, _OWNER_MD.replace("Push it.", "Old private text."))
         await old.update_skill(_NAME, _OWNER_MD)
-        await old.delete_skill(_NAME)
-        # Deleted: what a running pin holds still resolves.
+        await delete_keeping_history(old, _NAME)
+        # Deleted as before deletes took the history along: its versions are still there.
         assert set(await old.content_versions(_NAME)) == {"1.0.0", "1.0.1"}
         await skill_store(graph, "org-1", "user-b").create_skill(_NAME, _OTHER_MD)
         reader = skill_store(graph, "org-1", "reader")
@@ -965,7 +965,7 @@ class TestAFailedArchiveCommitsNothing:
         with pytest.raises(RuntimeError, match="archive write failed"):
             await owner.delete_skill(_NAME)
         assert _KEY in graph._col("agentSkills")
-        assert await owner.delete_skill(_NAME)
+        assert await delete_keeping_history(owner, _NAME)
         assert "entirely" in (await owner.content_files(_NAME, "1.0.0"))["SKILL.md"]
 
 

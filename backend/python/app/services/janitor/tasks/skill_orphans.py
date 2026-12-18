@@ -3,7 +3,7 @@
 A version belongs to the live skill of its name. It is an orphan when the org has no skill of that name, or when it
 is older than that skill (left by an earlier skill of the same name, deleted before deletes took the versions with
 them). Orphans older than ``orphanGraphNodeMinAgeDays`` go, with the stored files only they name, as do candidates
-older than ``skillCandidateMaxAgeDays``. Ships in dry run.
+older than ``skillCandidateMaxAgeDays``. Runs for real by default: it is the safety net behind a skill delete.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ class SkillOrphansTask:
     interval_seconds = 86400.0
     leased = True
     default_enabled = True
-    default_dry_run = True
+    default_dry_run = False
     setting_keys: tuple[str, ...] = ("orphanGraphNodeMinAgeDays", "skillCandidateMaxAgeDays")
 
     async def run_batch(self, ctx: JanitorContext) -> BatchResult:

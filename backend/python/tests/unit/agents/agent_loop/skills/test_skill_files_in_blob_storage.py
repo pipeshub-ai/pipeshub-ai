@@ -22,6 +22,7 @@ from app.agents.agent_loop.skills.graph_store import (
 from app.migrations.skill_resources_blob_migration import (
     run_skill_resources_blob_migration,
 )
+from tests.support.skill_stores import delete_keeping_history
 from tests.unit.agents.adapter.test_skills_graph_store import (
     _SKILL_MD,
     FakeGraphProvider,
@@ -613,7 +614,7 @@ class TestMisalignedBlobColumns:
 
 
 class TestWritesOnDocumentsFromBeforeBlobStorage:
-    async def test_delete_keeps_an_inline_document_as_it_is_without_blob_storage(self) -> None:
+    async def test_delete_of_an_inline_document_needs_no_blob_storage(self) -> None:
         from app.agents.agent_loop.skills.resource_blobs import (
             configure_skill_resource_blobs,
         )
@@ -625,9 +626,7 @@ class TestWritesOnDocumentsFromBeforeBlobStorage:
         configure_skill_resource_blobs(None)  # storage is not reachable from here
 
         assert await store.delete_skill("deploy-service") is True
-        (version,) = graph._col(_VERSIONS).values()
-        assert (version["resourcePaths"], version["resourceContents"]) == (["scripts/run.py"], ["run"])
-        assert version.get("createdBy") == "user-1"
+        assert graph._col(_SKILLS) == {} and graph._col(_VERSIONS) == {}
 
     async def test_rollback_stores_none_of_the_archived_files_the_skill_already_holds(
         self, skill_blobs: InMemorySkillResourceBlobs,
@@ -681,7 +680,7 @@ class TestErasureOfDeletedSkills:
         store = _store(graph)
         await store.create_skill("deploy-service", _SKILL_MD, resources={"notes.md": "n"})
         graph._col(_SKILLS)[_KEY]["sourceSessionIds"] = ["conv-1"]
-        await store.delete_skill("deploy-service")
+        await delete_keeping_history(store, "deploy-service")
         assert graph._col(_VERSIONS) and skill_blobs.documents
 
         assert await erase_session_learned_skills(graph, "org-1", "conv-2") == (0, False)
@@ -700,10 +699,10 @@ class TestErasureOfDeletedSkills:
         graph = FakeGraphProvider()
         store = GraphSkillStore(graph, "org-1", "user-1", rights=SharedSkillRights(org_admin=True))
         await store.create_skill("deploy-service", _SKILL_MD, resources={"notes.md": "n"})
-        await store.delete_skill("deploy-service")
+        await delete_keeping_history(store, "deploy-service")
         await store.create_skill("shared-one", _SKILL_MD.replace("deploy-service", "shared-one"))
         graph._col(_SKILLS)["org-1_shared-one"]["scope"] = "org"
-        await store.delete_skill("shared-one")
+        await delete_keeping_history(store, "shared-one")
 
         assert await erase_skill_author(graph, "org-1", ["user-1"]) == (0, 0)  # a deleted skill's history is not counted
         (left,) = graph._col(_VERSIONS).values()

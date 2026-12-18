@@ -1703,13 +1703,18 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if not self._sees(doc):
             return False
         self._check_writable(name, doc, moderation=True)
-        # Revision history in `agentSkillVersions` stays after a hard-delete, so runs pinned to its last content
-        # still resolve (P7.1); the skill-orphans janitor task removes it once it is older than its window. Its files
-        # stay in blob storage with it. A document from before blob storage is kept as it is.
-        await self._snapshot_revision(doc, get_epoch_timestamp_in_ms())  # before the delete, as in `update_skill`
+        # Archived first, so the current files are named by a version: if the erase below fails part way, the
+        # skill-orphans janitor task finds the versions left and purges their files.
+        await self._snapshot_revision(doc, get_epoch_timestamp_in_ms())
         # The node goes with every edge touching it, agent assignments included.
         if not await self._graph.delete_node_if_match(self._key(name), _SKILLS, self._bound_to(doc)):
             raise await self._missed(name, doc)
+        # Its versions and stored files go now. A run that pinned its content is refused at its next read.
+        try:
+            live = await self._get_unscoped_org_doc(name, raise_on_error=True)  # one created again keeps its own
+            await _erase_skill(self._graph, self._org_id, name, None, live=live)
+        except Exception:
+            logger.warning("skill %s deleted; its versions or files are left for the orphan cleanup", self._key(name), exc_info=True)
         return True
 
     async def get_referential_usage(self, name: str) -> SkillReferentialUsage:
