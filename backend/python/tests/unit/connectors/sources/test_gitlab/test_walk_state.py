@@ -82,6 +82,34 @@ def test_the_fingerprint_follows_every_rule_that_decides_what_is_kept() -> None:
     assert plain != ws.policy_fingerprint(PathPolicy(linguist=linguist), 1), ".gitattributes"
 
 
+def test_a_walk_saved_while_gitattributes_was_unreadable_is_not_continued_once_it_reads() -> None:
+    """Unknown rules keep every folder, and an absent file keeps only what the folder rules keep: not the same decisions."""
+    absent = ws.policy_fingerprint(PathPolicy(), 1)
+    unknown = ws.policy_fingerprint(PathPolicy(), 1, rules_known=False)
+    assert unknown != absent
+    assert absent == ws.policy_fingerprint(PathPolicy(), 1, rules_known=True), "known rules keep the digest they had"
+    assert not may(state(policy=unknown), policy=absent)
+
+
+async def test_the_walk_fingerprint_says_whether_the_rules_were_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.gitlab import repos as repos_module
+
+    from .conftest import make_mock_connector
+
+    seen: list[bool] = []
+
+    def fingerprint(_policy: object, _meaning: object, *, rules_known: bool = True) -> str:
+        seen.append(rules_known)
+        raise LookupError("stop here")
+
+    monkeypatch.setattr(repos_module, "policy_fingerprint", fingerprint)
+    repos = repos_module.ReposSync(make_mock_connector())
+    repos._policy, repos._rules_known = PathPolicy(), False
+    with pytest.raises(LookupError):
+        await repos._walk_with_resume(7, "g/p", "main", "a" * 40, None)
+    assert seen == [False]
+
+
 def test_an_include_edit_changes_the_fingerprint_so_a_saved_walk_restarts() -> None:
     # A walk resumed under a wider Include would never write the newly selected paths before its cursor.
     plain = ws.policy_fingerprint(PathPolicy(), 1)

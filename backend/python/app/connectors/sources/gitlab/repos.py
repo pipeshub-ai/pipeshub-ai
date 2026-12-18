@@ -881,7 +881,7 @@ class ReposSync:
         c = self.c
         limits = WalkLimits.from_env()
         source = SOURCE_GIT if session is not None else SOURCE_API
-        fingerprint = policy_fingerprint(self._policy, EXCLUDE_MEANING_VERSION)
+        fingerprint = policy_fingerprint(self._policy, EXCLUDE_MEANING_VERSION, rules_known=self._rules_known)
         try:
             state = await read_walk(c.record_sync_point, project_id)
         except Exception as e:

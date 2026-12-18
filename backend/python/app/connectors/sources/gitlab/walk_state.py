@@ -96,10 +96,13 @@ class WalkState:
     moving_to: str = ""   # a git walk is bringing the part it passed from ``sha`` to this commit (see ``repos``); written first
 
 
-def policy_fingerprint(policy: Any, exclude_meaning: object) -> str:  # noqa: ANN401
+def policy_fingerprint(policy: Any, exclude_meaning: object, *, rules_known: bool = True) -> str:  # noqa: ANN401
     """A digest of everything that decides which entries a walk keeps: the Include and Exclude entries, the project's linguist
-    rules and the built-in rules version (via the policy object's own description). Equal digests mean equal decisions."""
+    rules, whether they could be read (unknown rules keep every folder), and the built-in rules version (via the policy object's
+    own description). Equal digests mean equal decisions."""
     parts: list[str] = [repr(exclude_meaning)]
+    if not rules_known:
+        parts.append("r:unknown")  # only then: known rules keep the digest they always had
     parts.extend(f"x:{pattern}" for pattern in sorted(getattr(policy, "exclude_globs", None) or ()))
     parts.extend(f"i:{spec}" for spec in sorted(getattr(policy, "include_specs", None) or ()))
     linguist = getattr(policy, "linguist", None)
