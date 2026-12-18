@@ -11,7 +11,7 @@ import base64
 import json
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -25,6 +25,8 @@ MANAGE_AS_APP_ROLE = "Exchange.ManageAsApp"
 _ANCHOR = "APP:SystemMailbox{{bb558c35-97f1-4cb9-8ff7-d53741dc928c}}@{tenant_id}"
 _PAGE_SIZE = 1000
 _TIMEOUT_S = 120.0
+# The connector's policy retries nothing itself (the Graph SDK retries Graph calls); these calls bypass that SDK.
+_MAX_RETRIES = 3
 _SYSTEM_PRINCIPALS = ("NT AUTHORITY\\", "S-1-")  # SELF, SYSTEM, and unresolved SIDs of deleted accounts
 _GROUP_TYPES = frozenset({
     "MailUniversalSecurityGroup", "MailUniversalDistributionGroup", "MailNonUniversalGroup",
@@ -152,12 +154,25 @@ def _error_reason(response: httpx.Response) -> str:
     return f"HTTP {response.status_code} {code}".strip()
 
 
+class _WithRetries:
+    """``policy`` with its own retry count: its rate limit, backoff gate and shared budget are the same objects."""
+
+    def __init__(self, policy: ResiliencePolicy, max_retries: int) -> None:
+        self._policy = policy
+        self.max_retries = max_retries
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._policy, name)
+
+
 class ExchangeAdminClient:
     """Read-only Exchange Online cmdlets over REST, signed in with the connector's own Microsoft credential."""
 
     def __init__(self, credential: Any, tenant_id: str, resilience: ResiliencePolicy | None = None) -> None:  # noqa: ANN401
         self._credential = credential  # an azure-identity async credential
         self._tenant_id = tenant_id
+        if resilience is not None and resilience.max_retries < _MAX_RETRIES:
+            resilience = cast(ResiliencePolicy, _WithRetries(resilience, _MAX_RETRIES))
         self._resilience = resilience
         self._http: httpx.AsyncClient | None = None
         self._connection_id = str(uuid.uuid4())

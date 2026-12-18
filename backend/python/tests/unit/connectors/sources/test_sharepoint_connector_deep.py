@@ -754,6 +754,43 @@ class TestRunIncrementalSync:
         assert versions == [{"version": 0}]
 
     @pytest.mark.asyncio
+    async def test_runs_that_withhold_grants_keep_their_delta_links_until_deleted_users_are_read(self) -> None:
+        c, *_ = _make_connector()
+        _stub_run_sync_parts(c)
+        store = {PERMISSION_MODEL_SYNC_POINT_KEY: {"version": 2}}
+        c.drive_delta_sync_point.read_sync_point = AsyncMock(side_effect=lambda key: store.get(key))
+
+        async def update(key, sync_point_data) -> None:
+            store[key] = {**store.get(key, {}), **sync_point_data}
+
+        c.drive_delta_sync_point.update_sync_point = AsyncMock(side_effect=update)
+        c._reinitialize_credential_if_needed = AsyncMock()
+        marker = {"seeded": True, "deletedChecked": False}
+        c.source_accounts.config_service.get_config = AsyncMock(side_effect=lambda *_a, **_k: dict(marker))
+        c._get_all_sites = AsyncMock(return_value=[_make_sync_site("site-1", "Site 1", "site1")])
+        listed_in_full: list[bool] = []
+
+        async def site(_group) -> None:
+            listed_in_full.append(c._rewrite_all_items)
+
+        c._sync_site_content = AsyncMock(side_effect=site)
+        with patch(
+            "app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
+            new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection()),
+        ):
+            for _ in range(3):
+                await c.run_incremental_sync()
+            assert listed_in_full == [False, False, False]
+            assert store[PERMISSION_MODEL_SYNC_POINT_KEY] == {"version": 0}
+
+            marker["deletedChecked"] = True
+            c.source_accounts.deleted_pending = False
+            await c.run_incremental_sync()
+            await c.run_incremental_sync()
+        assert listed_in_full[3:] == [True, False]
+        assert store[PERMISSION_MODEL_SYNC_POINT_KEY] == {"version": 2}
+
+    @pytest.mark.asyncio
     async def test_critical_error_raises(self):
         c, *_ = _make_connector()
         c._reinitialize_credential_if_needed = AsyncMock(side_effect=Exception("critical"))

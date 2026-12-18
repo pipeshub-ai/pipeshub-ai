@@ -129,7 +129,6 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     mail_thread_ref,
     notify_sync_outcome,
     open_graph_stream,
-    pace_graph_calls,
     prefer_immutable_ids,
     raise_for_graph_stream,
     read_child_folders,
@@ -417,8 +416,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 logger=self.logger,
                 resilience=self.resilience,
             )
+            # resilience paces every attempt by the shared vendor budget; pace_graph_calls on top would take two slots a call.
             self.external_client = prefer_immutable_ids(ExternalMSGraphClient(delegated_client, mode=GraphMode.DELEGATED))
-            pace_graph_calls(self.external_client, self.resilience)
 
             # Create Outlook data source client
             self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
@@ -568,7 +567,6 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             await close_graph_client(getattr(self, "_retired_graph_client", None), self.logger)
             self._retired_graph_client = self.external_client
             self.external_client = prefer_immutable_ids(ExternalMSGraphClient(delegated_client, mode=GraphMode.DELEGATED))
-            pace_graph_calls(self.external_client, self.resilience)
             self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
 
         return self.external_outlook_client
