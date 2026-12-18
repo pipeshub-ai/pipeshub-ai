@@ -62,6 +62,9 @@ page approvals -- a page slot that renders not found here (config-pages.ts); no 
 page memories -- a person's own memories, with their own switch to turn memory off
 page schedules -- a person's own schedules
 
+# Pages the desktop app adds
+page desktop -- a person's own desktop app: whether PipesHub runs on this computer and which local folders it indexes; listed only in the app's local mode
+
 # Pages the licence check adds
 page license -- setup, not a control: where an admin starts a trial, buys a licence or enters the licence key that turns on the paid features, and sees when it ends
 
