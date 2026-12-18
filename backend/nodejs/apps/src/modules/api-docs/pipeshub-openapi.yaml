@@ -83906,7 +83906,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Versions retrieved, the live version first, then the archived ones newest first. The list is empty for a name that matches no skill visible to the caller (there is no 404).
+          description: Versions retrieved, the live version first, then the archived ones newest first.
           content:
             application/json:
               schema:
@@ -83940,6 +83940,12 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
+        '404':
+          description: No skill of that name is visible to the caller (another user's skill not shared with them, or a deleted one)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
         '500':
           description: |
             Internal server error.
@@ -84172,7 +84178,8 @@ paths:
       summary: Transfer every skill of one user to another (admin)
       description: |
         For an organization admin: moves every skill `fromUserId` owns (a removed or deactivated member's, or
-        anyone's) to `toUserId`, who then owns them with their shares as they were. Builtins are not moved. The
+        anyone's) to `toUserId`, who then owns them with their shares as they were. Builtins are not moved. Each
+        moved skill's audit trail records a `transferred` entry (the admin, the previous and the new owner). The
         role is checked on every request; any other caller gets `403`.
       operationId: transferSkills
       security:
