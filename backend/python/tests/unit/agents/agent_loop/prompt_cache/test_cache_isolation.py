@@ -17,8 +17,10 @@ from typing import Any
 import pytest
 from fastapi.responses import StreamingResponse
 from langchain_anthropic import ChatAnthropic
+from langchain_aws import ChatBedrockConverse
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 
 from app.agent_loop_lib.core.messages import UserMessage
@@ -63,11 +65,14 @@ class _Recording:
     """Records the request body the LangChain client would send, then answers without a tool call."""
 
     def _answer(self, messages: Any, stop: Any, kwargs: dict[str, Any]) -> AIMessage:  # noqa: ANN401
+        self.payloads.append(json.loads(json.dumps(self._payload(messages, stop, kwargs), default=str)))
+        return AIMessage(content="The regional controller signed them off.")
+
+    def _payload(self, messages: Any, stop: Any, kwargs: dict[str, Any]) -> dict[str, Any]:  # noqa: ANN401
         payload = self._get_request_payload(messages, stop=stop, **kwargs)
         payload.pop("stream", None)
         payload.pop("stream_options", None)
-        self.payloads.append(json.loads(json.dumps(payload, default=str)))
-        return AIMessage(content="The regional controller signed them off.")
+        return payload
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         return ChatResult(generations=[ChatGeneration(message=self._answer(messages, stop, kwargs))])
@@ -91,19 +96,48 @@ class _RecordingOpenAI(_Recording, ChatOpenAI):
     payloads: list[dict[str, Any]] = []
 
 
+class _RecordingBedrock(_Recording, ChatBedrockConverse):
+    payloads: list[dict[str, Any]] = []
+
+    def _payload(self, messages: Any, stop: Any, kwargs: dict[str, Any]) -> dict[str, Any]:  # noqa: ANN401
+        from langchain_aws.chat_models.bedrock_converse import _messages_to_bedrock
+
+        converse_messages, system = _messages_to_bedrock(messages)
+        return {"tools": kwargs.get("tools"), "system": system, "messages": converse_messages}
+
+
+class _RecordingGemini(_Recording, ChatGoogleGenerativeAI):
+    """Gemini takes no cache parameter and caches prefixes on its own: compared at the message level."""
+
+    payloads: list[dict[str, Any]] = []
+
+    def _payload(self, messages: Any, stop: Any, kwargs: dict[str, Any]) -> dict[str, Any]:  # noqa: ANN401
+        return {"tools": kwargs.get("tools"), "messages": [{"type": m.type, "content": m.content} for m in messages]}
+
+
+# Providers that cache a repeated prefix with no marker in the request.
+IMPLICIT_PREFIX = frozenset({"openai", "openai-breakpoints", "gemini"})
+
+
 def _model(provider: str) -> Any:  # noqa: ANN401
     if provider == "anthropic":
         # No base URL: Anthropic's own API, which takes the top-level marker that covers the whole request.
         model: Any = _RecordingAnthropic(model="claude-sonnet-4-5", api_key="offline", max_retries=0)
     elif provider == "openai-breakpoints":
         model = _RecordingOpenAI(model="gpt-5.6", api_key="offline", max_retries=0, use_responses_api=False)
+    elif provider == "bedrock":
+        model = _RecordingBedrock(model="anthropic.claude-sonnet-4-5-20250929-v1:0", region_name="us-east-1")
+    elif provider == "gemini":
+        model = _RecordingGemini(model="gemini-2.5-pro", google_api_key="offline")
     else:
         model = _RecordingOpenAI(model="gpt-5.5", api_key="offline", max_retries=0, use_responses_api=False)
     type(model).payloads = []
     return model
 
 
-async def _first_request(provider: str, user: str, *, relayed_for: str | None = None) -> dict[str, Any]:
+async def _first_request(
+    provider: str, user: str, *, relayed_for: str | None = None, org: str = "org-1",
+) -> dict[str, Any]:
     """The first model request of a chat turn. ``relayed_for``: the turn comes from a service caller (a chat bot
     signed in as a service account) that names the person it relays, as the agent route hands an assistant turn to
     the chat stream (``agent.assistant_as_quick_search``)."""
@@ -118,7 +152,7 @@ async def _first_request(provider: str, user: str, *, relayed_for: str | None = 
     if relayed_for is not None:
         body["callerEmail"] = relayed_for
     await run_turn(
-        model, DOCS, body, user=user, email=f"{user}@corp.example", query_string=b"sendUserInfo=false",
+        model, DOCS, body, org=org, user=user, email=f"{user}@corp.example", query_string=b"sendUserInfo=false",
         handler=_as_service_caller if relayed_for is not None else None,
     )
     assert model.payloads, "the turn made no model call"
@@ -156,9 +190,10 @@ def _wire_text(payload: dict[str, Any]) -> str:
     return "\x1e".join(parts)
 
 
-def isolation_findings(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
+def isolation_findings(a: dict[str, Any], b: dict[str, Any], *, implicit: bool = False) -> list[str]:
     """What lets one twin's request read the other's cache entry: the same cache key, or a cacheable prefix (a marker,
-    or a provider that caches prefixes on its own) that the twins share past the first question, record or history byte."""
+    or a provider that caches prefixes on its own: ``implicit``) that the twins share past the first question, record or
+    history byte."""
     findings: list[str] = []
     key_a, key_b = a.get("prompt_cache_key"), b.get("prompt_cache_key")
     if key_a is not None and key_a == key_b:
@@ -172,7 +207,7 @@ def isolation_findings(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
     found = [text_a.find(s) for s in (json.dumps(s, ensure_ascii=False)[1:-1] for s in SENSITIVE)]
     first = min((i for i in found if i >= 0), default=-1)
     assert first >= 0, "the request holds none of the question, records or history: the scenario is broken"
-    cacheable = _has_marker(a) or key_a is not None
+    cacheable = implicit or _has_marker(a) or key_a is not None
     if cacheable and common > first:
         findings.append(
             f"the twins share {common} bytes; the first question/record/history byte is at {first}: "
@@ -182,12 +217,20 @@ def isolation_findings(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
 
 
 @pytest.mark.timeout(120)
-@pytest.mark.parametrize("provider", ["anthropic", "openai", "openai-breakpoints"])
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "openai-breakpoints", "bedrock", "gemini"])
 async def test_twins_in_one_org_never_share_a_cache_entry(provider: str) -> None:
     a, b = [await _first_request(provider, user) for user in TWINS]
-    assert isolation_findings(a, b) == []
+    assert isolation_findings(a, b, implicit=provider in IMPLICIT_PREFIX) == []
     if provider == "openai":
         assert a["prompt_cache_key"] != b["prompt_cache_key"]
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+async def test_two_orgs_never_share_a_cache_entry(provider: str) -> None:
+    """Orgs on one provider key (a shared deployment of a model): the same person id in two orgs is two principals."""
+    a, b = [await _first_request(provider, TWINS[0], org=org) for org in ("org-1", "org-2")]
+    assert isolation_findings(a, b, implicit=provider in IMPLICIT_PREFIX) == []
 
 
 @pytest.mark.timeout(120)
@@ -212,12 +255,12 @@ async def test_mutant_scope_without_the_person_is_caught(monkeypatch: pytest.Mon
 
 
 @pytest.mark.timeout(120)
-@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "bedrock", "gemini"])
 async def test_mutant_without_the_salt_is_caught(provider: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Negative control: a different key alone does not pass. With no salt in the prompt the bytes are shared."""
     monkeypatch.setattr("app.agents.agent_loop.prompt_cache.registry.scope_salt", lambda _scope: "")
     a, b = [await _first_request(provider, user) for user in TWINS]
-    assert any("share" in f for f in isolation_findings(a, b))
+    assert any("share" in f for f in isolation_findings(a, b, implicit=provider in IMPLICIT_PREFIX))
 
 
 BOT = "bot-service-account"
@@ -268,6 +311,106 @@ def test_no_strategy_caches_without_the_deployment_secret(monkeypatch: pytest.Mo
     cache_params.reset_for_tests()
 
 
+def test_no_strategy_caches_with_an_unusable_deployment_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A key ring that refuses its secret (too weak for a hardened install) is no salt either: no cache parameter,
+    and the model call is not failed by it."""
+    from app.ai_mode import cache_params
+    from harness_core.security.derived_keys import SecretKeyRingError
+
+    def refuse() -> None:
+        raise SecretKeyRingError("SECRET_KEY is too weak")
+
+    cache_params.reset_for_tests()
+    monkeypatch.setattr("app.utils.encryption.secret_key_ring.deployment_ring", refuse)
+    try:
+        for llm in (ChatAnthropic(model="claude-sonnet-4-5", api_key="offline"),
+                    ChatGoogleGenerativeAI(model="gemini-2.5-pro", google_api_key="offline")):
+            strategy = cache_strategy_for(llm, settings=PromptCacheSettings(), scope=SCOPE_A)
+            assert strategy.name == "none" and _system_text(strategy).startswith("STABLE")
+        direct = build_direct_transport(
+            ChatAnthropic(model="claude-sonnet-4-5", api_key="x"), model_name="claude-sonnet-4-5",
+            cache_settings=PromptCacheSettings(), cache_scope=SCOPE_A,
+        )
+        assert direct._breakpoint is None and direct._cache_salt == ""
+    finally:
+        cache_params.reset_for_tests()
+
+
+SCOPE_A = CacheScope("org-1", "conv", principal_id="user:a")
+
+
+def _system_text(strategy: Any) -> str:  # noqa: ANN401
+    content = strategy.system("STABLE", "VOLATILE")[0].content
+    return content if isinstance(content, str) else content[0]["text"]
+
+
+def test_a_provider_sent_no_cache_parameter_still_gets_the_salt() -> None:
+    """Gemini and OpenAI-compatible hosts that take no cache parameter cache prefixes on their own."""
+    for llm in (
+        ChatGoogleGenerativeAI(model="gemini-2.5-pro", google_api_key="offline"),
+        ChatOpenAI(model="deepseek-chat", api_key="offline", base_url="https://api.deepseek.com/v1"),
+        # An OpenAI-format host the cache policy has no plan for, and a Bedrock model without cache points.
+        ChatOpenAI(model="served-model", api_key="offline", base_url="https://llm.corp.example/v1"),
+        ChatBedrockConverse(model="meta.llama3-1-70b-instruct-v1:0", region_name="us-east-1"),
+    ):
+        strategy = cache_strategy_for(llm, settings=PromptCacheSettings(), scope=SCOPE_A)
+        assert strategy.name == "none" and not strategy.sent_params
+        assert _system_text(strategy).startswith(scope_salt(SCOPE_A))
+    # With cache parameters switched off the provider still caches what it caches on its own.
+    off = cache_strategy_for(
+        ChatAnthropic(model="claude-sonnet-4-5", api_key="offline"), settings=PromptCacheSettings(enabled=False),
+        scope=SCOPE_A,
+    )
+    assert _system_text(off).startswith(scope_salt(SCOPE_A))
+
+
+def test_a_refused_key_keeps_the_salt() -> None:
+    """Azure refusing ``prompt_cache_key`` leaves no cache parameter, and Azure still caches prefixes on its own."""
+    from langchain_openai import AzureChatOpenAI
+
+    from app.agent_loop_lib.transport.prompt_cache import REJECTED_CACHE_PARAMS
+    from app.agents.agent_loop.prompt_cache import forget_cache_params
+
+    llm = AzureChatOpenAI(azure_endpoint="https://corp.openai.azure.com", azure_deployment="gpt-4.1",
+                          model="gpt-4.1", api_key="offline", api_version="2024-06-01")
+    REJECTED_CACHE_PARAMS.clear()
+    try:
+        before = cache_strategy_for(llm, model_name="gpt-4.1", settings=PromptCacheSettings(), scope=SCOPE_A)
+        assert before.name == "openai" and _system_text(before).startswith(scope_salt(SCOPE_A))
+        forget_cache_params(llm, "gpt-4.1", params=frozenset({"prompt_cache_key"}))
+        after = cache_strategy_for(llm, model_name="gpt-4.1", settings=PromptCacheSettings(), scope=SCOPE_A)
+        assert not after.sent_params and _system_text(after).startswith(scope_salt(SCOPE_A))
+        # The same refusal met in the middle of a run (``LangChainTransport`` narrows its strategy).
+        assert _system_text(before.without(frozenset({"prompt_cache_key"}))).startswith(scope_salt(SCOPE_A))
+        assert _system_text(before.without(frozenset({"*"}))).startswith(scope_salt(SCOPE_A))
+    finally:
+        REJECTED_CACHE_PARAMS.clear()
+    plan = openai_cache_plan(model="gpt-5.5", base_url=None, settings=PromptCacheSettings(), scope=SCOPE_A,
+                             salt=scope_salt(SCOPE_A))
+    assert plan is not None and plan.without(frozenset({"*"})).salt == scope_salt(SCOPE_A)
+
+
+@pytest.mark.parametrize("refused", ["cache_control", "cachepoint", "*"])
+def test_a_refused_marker_keeps_the_salt(refused: str) -> None:
+    """Anthropic and Bedrock drop every marker together once one is refused; the salt is not a marker and stays."""
+    for llm in (
+        ChatAnthropic(model="claude-sonnet-4-5", api_key="offline"),
+        ChatBedrockConverse(model="anthropic.claude-sonnet-4-5-20250929-v1:0", region_name="us-east-1"),
+    ):
+        strategy = cache_strategy_for(llm, settings=PromptCacheSettings(), scope=SCOPE_A)
+        narrowed = strategy.without(frozenset({refused}))
+        assert _system_text(narrowed).startswith(scope_salt(SCOPE_A)), (type(llm).__name__, refused)
+
+
+def test_a_local_model_server_keeps_its_own_salts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Private mode's local server is salted per conversation and org on its own wire (``ai_mode.cache_params``):
+    no second salt there, so the stable block the org declared stays shared between its conversations."""
+    llm = ChatOpenAI(model="local", api_key="offline", base_url="http://127.0.0.1:8080/v1")
+    monkeypatch.setattr("app.ai_mode.local_wire.local_runtime_async_client", lambda _model: object())
+    strategy = cache_strategy_for(llm, settings=PromptCacheSettings(), scope=SCOPE_A)
+    assert _system_text(strategy).startswith("STABLE")
+
+
 class TestDirectTransports:
     """The direct SDK arm (``PIPESHUB_AGENT_TRANSPORT=direct``) carries the same salt as the LangChain arm."""
 
@@ -311,3 +454,44 @@ class TestDirectTransports:
         system = endpoint.last["messages"][0]
         text = system["content"] if isinstance(system["content"], str) else system["content"][0]["text"]
         assert text.startswith(scope_salt(scope))
+
+    def test_without_the_secret_the_direct_arm_sends_no_cache_parameter(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.ai_mode import cache_params
+
+        cache_params.reset_for_tests()
+        monkeypatch.setattr("app.utils.encryption.secret_key_ring.deployment_ring", lambda: None)
+        try:
+            anthropic = build_direct_transport(
+                ChatAnthropic(model="claude-sonnet-4-5", api_key="x"), model_name="claude-sonnet-4-5",
+                cache_settings=PromptCacheSettings(), cache_scope=SCOPE_A,
+            )
+            assert anthropic._breakpoint is None and anthropic._cache_salt == ""
+            openai = build_direct_transport(
+                ChatOpenAI(model="gpt-5.6", api_key="x"), model_name="gpt-5.6",
+                cache_settings=PromptCacheSettings(), cache_scope=SCOPE_A,
+            )
+            assert not openai._cache_plan.kwargs and not openai._cache_plan.breakpoint
+        finally:
+            cache_params.reset_for_tests()
+
+    @pytest.mark.parametrize("blocks", [["Stable.", "Volatile."], None])
+    def test_the_salt_opens_an_unmarked_openai_system_prompt(self, blocks: list[str] | None) -> None:
+        from harness_core.models.transports.openai import _system_parts
+
+        salt = scope_salt(SCOPE_A)
+        system = "Stable.\n\nVolatile." if blocks is None else None
+        parts = _system_parts(system, blocks, mark_stable=False, salt=salt)
+        assert parts and parts[0][0].startswith(salt), parts
+
+    def test_a_host_sent_no_cache_parameter_gets_the_salt(self) -> None:
+        deepseek = build_direct_transport(
+            ChatOpenAI(model="deepseek-chat", api_key="x", base_url="https://api.deepseek.com/v1"),
+            model_name="deepseek-chat", cache_settings=PromptCacheSettings(), cache_scope=SCOPE_A,
+        )
+        assert deepseek._cache_plan.salt == scope_salt(SCOPE_A) and not deepseek._cache_plan.sent_params
+        gemini = build_direct_transport(
+            ChatGoogleGenerativeAI(model="gemini-2.5-pro", google_api_key="x"), model_name="gemini-2.5-pro",
+            cache_settings=PromptCacheSettings(), cache_scope=SCOPE_A,
+        )
+        config = gemini._build_config(None, None, ["Stable.", RECORD_TEXT])
+        assert config.system_instruction.startswith(scope_salt(SCOPE_A))

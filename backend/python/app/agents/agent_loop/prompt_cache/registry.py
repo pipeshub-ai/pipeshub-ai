@@ -27,6 +27,7 @@ from app.agents.agent_loop.prompt_cache.strategies import (
     OpenAICacheStrategy,
 )
 from app.ai_mode.cache_params import SaltSecretMissing, cache_scope_line
+from harness_core.security.derived_keys import SecretKeyRingError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -89,18 +90,23 @@ def cache_strategy_for(
     tail: bool = True,
 ) -> CacheStrategy:
     """``tail``: the request's last block ends in a breakpoint, for prompts a
-    later call extends (a conversation, an agent run)."""
+    later call extends (a conversation, an agent run).
+
+    Every strategy, ``NoCacheStrategy`` included, opens the system prompt with
+    the scope's salt: a provider sent no cache parameter may still cache
+    prefixes on its own."""
     target = cache_target(chat_model, model_name)
-    if not settings.enabled or not cache_params_allowed(target.model, target.base_url):
+    try:
+        salt = model_scope_salt(chat_model, scope)
+    except (SaltSecretMissing, SecretKeyRingError):
+        # No salt can be derived (the deployment secret is missing or unusable). Never an unsalted cache parameter:
+        # without the salt one person's cached prefix would be another's.
         return NoCacheStrategy()
+    if not settings.enabled or not cache_params_allowed(target.model, target.base_url):
+        return NoCacheStrategy(salt)
     build = _BUILDERS.get(target.family)
     if build is None:
-        return NoCacheStrategy()
-    try:
-        salt = scope_salt(scope)
-    except SaltSecretMissing:
-        # Never an unsalted cache: without the salt one person's cached prefix would be another's.
-        return NoCacheStrategy()
+        return NoCacheStrategy(salt)
     refused = REJECTED_CACHE_PARAMS.refused(target.model, target.base_url)
     return build(target, settings, scope, tail=tail, salt=salt).without(refused)
 
@@ -113,6 +119,21 @@ def scope_salt(scope: CacheScope) -> str:
     if not (scope.principal_id or scope.family):
         return ""
     return cache_scope_line(scope.org_id, scope.principal_id)
+
+
+def model_scope_salt(
+    chat_model: Any,  # noqa: ANN401 - any LangChain chat model
+    scope: CacheScope,
+) -> str:
+    """``scope_salt`` for a request to ``chat_model``. None for a local model
+    server in a Private mode: its requests carry the conversation salt and the
+    org's (``app.ai_mode.cache_params``), which already keep conversations apart
+    there while letting them share the stable block the org declared."""
+    from app.ai_mode.local_wire import local_runtime_async_client
+
+    if local_runtime_async_client(chat_model) is not None:
+        return ""
+    return scope_salt(scope)
 
 
 def family_cache_strategy(
@@ -165,14 +186,14 @@ def _bedrock(
         return BedrockCacheStrategy(cache_tools=True, tail=tail, salt=salt)
     if _BEDROCK_NOVA.search(target.model):
         return BedrockCacheStrategy(cache_tools=False, tail=tail, salt=salt)
-    return NoCacheStrategy()
+    return NoCacheStrategy(salt)
 
 
 def _openai(
     target: CacheTarget, settings: PromptCacheSettings, scope: CacheScope, *, tail: bool, salt: str,
 ) -> CacheStrategy:
     plan = openai_cache_plan(model=target.model, base_url=target.base_url, settings=settings, scope=scope, salt=salt)
-    return OpenAICacheStrategy(plan, tail=tail) if plan else NoCacheStrategy()
+    return OpenAICacheStrategy(plan, tail=tail) if plan else NoCacheStrategy(salt)
 
 
 _BUILDERS: dict[str, Callable[..., CacheStrategy]] = {

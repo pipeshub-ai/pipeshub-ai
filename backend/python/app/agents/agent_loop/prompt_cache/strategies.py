@@ -15,7 +15,9 @@ Two choices are the caller's, made when the strategy is built (``registry``):
 
 - ``salt``: a line keyed to whose cache this is (``app.ai_mode.cache_params.cache_scope_line``), put first in the
   system prompt. Only the tool definitions precede it, so every cached prefix that holds a request's own content
-  (the question, records, history) starts with bytes no other person's request has.
+  (the question, records, history) starts with bytes no other person's request has. Every strategy carries it,
+  ``NoCacheStrategy`` too: a provider that is sent no cache parameter (Gemini and the other providers that cache
+  prefixes on their own, or one that refused the parameters) may still serve one request's prefix to another.
 - ``tail``: whether the request's last block ends in a breakpoint. Each turn of a conversation or agent run reads
   the previous one's from there; a prompt sent once (classifying a document) would only write its content to the
   cache, so it gets none.
@@ -50,14 +52,16 @@ _BLOCK_MARKERS = (ANTHROPIC_PARAM, OPENAI_BREAKPOINT_PARAM)
 
 
 class CacheStrategy:
-    """No caching: the system prompt joined as before, nothing added."""
+    """No cache parameter: the system prompt joined as before, opened by the salt when there is one."""
 
     name = "none"
     sent_params: frozenset[str] = frozenset()
+    _salt = ""
 
     def system(self, stable: str, volatile: str) -> list[SystemMessage]:
         from app.ai_mode.cache_params import declare_shared_prefix
 
+        stable = self._salt + stable
         # A local model server may share only this block between conversations (the request's own text follows it).
         declare_shared_prefix(stable)
         text = "\n\n".join(block for block in (stable, volatile) if block)
@@ -71,13 +75,16 @@ class CacheStrategy:
 
     def without(self, params: frozenset[str]) -> CacheStrategy:
         """This strategy once the provider refused ``params``: providers whose
-        markers stand or fall together drop to no caching."""
-        return NoCacheStrategy() if params & (self.sent_params | {"*"}) else self
+        markers stand or fall together drop to no cache parameter, keeping the salt."""
+        return NoCacheStrategy(self._salt) if params & (self.sent_params | {"*"}) else self
 
 
 class NoCacheStrategy(CacheStrategy):
     """Providers that cache implicitly (Gemini, ...) or not at all; also the
     strategy a transport falls back to once a provider rejects cache parameters."""
+
+    def __init__(self, salt: str = "") -> None:
+        self._salt = salt
 
 
 class AnthropicCacheStrategy(CacheStrategy):
@@ -166,15 +173,15 @@ class OpenAICacheStrategy(CacheStrategy):
 
     def __init__(self, plan: OpenAICachePlan, *, tail: bool = True) -> None:
         self._plan = plan
+        self._salt = plan.salt
         self._tail = tail
         self.sent_params = plan.sent_params
 
     def system(self, stable: str, volatile: str) -> list[SystemMessage]:
-        stable = self._plan.salt + stable
         if not self._plan.breakpoint or not stable:
             return super().system(stable, volatile)
         marked = SystemMessage(content=[
-            {"type": "text", "text": stable, OPENAI_BREAKPOINT_PARAM: dict(OPENAI_BREAKPOINT)},
+            {"type": "text", "text": self._salt + stable, OPENAI_BREAKPOINT_PARAM: dict(OPENAI_BREAKPOINT)},
         ])
         return [marked, SystemMessage(content=volatile)] if volatile else [marked]
 
@@ -187,7 +194,7 @@ class OpenAICacheStrategy(CacheStrategy):
         if not params & (self.sent_params | {"*"}):
             return self
         plan = self._plan.without(params)
-        return NoCacheStrategy() if plan.empty else OpenAICacheStrategy(plan, tail=self._tail)
+        return NoCacheStrategy(self._salt) if plan.empty else OpenAICacheStrategy(plan, tail=self._tail)
 
 
 def without_cache_markers(

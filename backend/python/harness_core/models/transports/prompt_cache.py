@@ -178,7 +178,8 @@ class OpenAICachePlan:
     def without(self, refused: frozenset[str]) -> OpenAICachePlan:
         """This plan less what a provider refused (``"*"``: everything)."""
         if "*" in refused:
-            return OpenAICachePlan()
+            # The endpoint may still cache prefixes on its own: the salt is not a parameter, so it stays.
+            return OpenAICachePlan(salt=self.salt)
         marked = OPENAI_BREAKPOINT_PARAM not in refused
         kwargs = {name: value for name, value in self.kwargs.items() if name not in refused}
         return OpenAICachePlan(kwargs, self.breakpoint and marked, self.last_message and marked, self.salt)

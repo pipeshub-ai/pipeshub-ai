@@ -9,6 +9,7 @@ from app.agents.agent_loop.prompt_cache.registry import (
     cache_target,
     family_cache_strategy,
     forget_cache_params,
+    model_scope_salt,
     scope_salt,
 )
 from app.agents.agent_loop.prompt_cache.strategies import (
@@ -31,6 +32,7 @@ __all__ = [
     "cache_target",
     "family_cache_strategy",
     "forget_cache_params",
+    "model_scope_salt",
     "scope_salt",
     "without_cache_markers",
 ]
