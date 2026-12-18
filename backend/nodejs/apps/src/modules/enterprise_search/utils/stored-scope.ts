@@ -2,6 +2,10 @@ import type {
   IAppliedFilterNode,
   IAppliedFilters,
 } from '../types/conversation.interfaces';
+import {
+  TURN_DATE_KEYS,
+  turnDatesOf,
+} from '../../../libs/validators/turn-dates';
 
 const SCOPE_KEYS = [
   'apps',
@@ -51,15 +55,36 @@ export const chosenFiltersOf = (
 export const storedScopeOf = (body: {
   appliedFilters?: IAppliedFilters;
   filters?: unknown;
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }): IAppliedFilters | undefined => {
-  if (body.appliedFilters) return body.appliedFilters;
+  // The date bounds stored are the ones the turn ran with (its own fields), whatever the chips said: a replay
+  // must not show a bound the search never held to, nor lose one it did.
+  const dates = turnDatesOf(body);
+  const hasDates = Object.keys(dates).length > 0;
+  const sent = body.appliedFilters;
+  if (sent) {
+    if (!hasDates && !TURN_DATE_KEYS.some((key) => sent[key] !== undefined)) {
+      return sent;
+    }
+    const {
+      createdAfter: _createdAfter,
+      createdBefore: _createdBefore,
+      modifiedAfter: _modifiedAfter,
+      modifiedBefore: _modifiedBefore,
+      ...rest
+    } = sent;
+    return { ...rest, ...dates };
+  }
   const filters = body.filters;
   if (
     filters === null ||
     typeof filters !== 'object' ||
     Array.isArray(filters)
   ) {
-    return undefined;
+    return hasDates ? { ...dates } : undefined;
   }
   const chosen = scopeFiltersView(filters as Record<string, unknown>);
   const scope: IAppliedFilters = {};
@@ -73,17 +98,26 @@ export const storedScopeOf = (body: {
       .filter((id): id is string => typeof id === 'string' && id !== '')
       .map((id): IAppliedFilterNode => ({ id }));
   }
-  return narrowed ? scope : undefined;
+  Object.assign(scope, dates);
+  return narrowed || hasDates ? scope : undefined;
 };
 
 /** `{ appliedFilters }` for a durable run's question, or nothing when it ran without a scope (see `storedScopeOf`). */
 export const appliedScopeOf = (input: {
   appliedFilters?: Record<string, unknown>;
   filters?: unknown;
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }): { appliedFilters?: Record<string, unknown> } => {
   const scope = storedScopeOf({
     appliedFilters: input.appliedFilters,
     filters: input.filters,
+    createdAfter: input.createdAfter,
+    createdBefore: input.createdBefore,
+    modifiedAfter: input.modifiedAfter,
+    modifiedBefore: input.modifiedBefore,
   });
   return scope === undefined
     ? {}
