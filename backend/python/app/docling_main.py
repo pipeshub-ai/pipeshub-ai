@@ -19,6 +19,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.containers.docling import DoclingAppContainer, initialize_container
 from app.edition import check_runtime_settings
 from app.modules.parsers.pdf.docling_processor import (
+    models_state,
     shutdown_docling_pool,
     set_resource_governor as set_docling_processor_governor,
 )
@@ -236,6 +237,7 @@ async def health_check() -> JSONResponse:
             content: dict = {
                 "status": "healthy",
                 "service": "docling",
+                **models_state(),
                 "timestamp": get_epoch_timestamp_in_ms(),
             }
             governor: ResourceGovernor | None = getattr(app.state, "governor", None)
