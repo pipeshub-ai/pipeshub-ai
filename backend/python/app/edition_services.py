@@ -78,6 +78,18 @@ async def row_ancestors(
     return {}
 
 
+async def record_indexed(
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    record_id: str,
+    virtual_record_id: str | None,
+) -> None:
+    """Called once a record is searchable: its indexing wrote COMPLETED, or it became a copy of an indexed twin. A
+    build that derives data from a record can bring it up to date here. Must not raise: the record is already
+    indexed. Best effort: a failure, a timeout (a few seconds) or a shutdown can skip a call, so a build that must
+    see every record also needs its own repair. Nothing here."""
+
+
 async def knowledge_hub_listing(
     params: "Mapping[str, str]",
     user_id: str,
