@@ -810,14 +810,19 @@ class TestAnErrorInTheCheckFailsClosed(TestCacheAccess):
 
         git, key = self._git(tmp_path, "42")
         busy = frozenset({layout.repo_dir(tmp_path, key).name})
-        real_check = CacheAccess.check
+        real_check, real_owns = CacheAccess.check, CacheAccess.owns
+        checked: list[bool] = []
 
         def check(self, org, connector, stamp):
             real_check(self, org, connector, stamp)  # the state is written as the shared module does
+            checked.append(True)
             return AccessCheck(False, busy)  # ... and a live process is said to use project 7
 
+        def owns(self, org, connector, stamp):  # the question before the check says no, so every lease takes the check
+            return bool(checked) and checked.pop() and real_owns(self, org, connector, stamp)
+
         monkeypatch.setattr(CacheAccess, "check", check)
-        monkeypatch.setattr(CacheAccess, "owns", lambda self, org, connector, stamp: False)
+        monkeypatch.setattr(CacheAccess, "owns", owns)
         assert not await _allowed(git, key)
         assert await _allowed(git, git.key_of(8)), "another repository is free"
         git._enabled = True
@@ -1138,7 +1143,8 @@ class TestTheLeaseIsHeldWhileGitIsUsed(TestCacheAccess):
         real_owns = cache_access.CacheAccess.owns
 
         def owns(self, org, connector, stamp):
-            seen.append(_other_account_checks(tmp_path))  # another account asks while this one is between claiming and asking
+            if not seen:  # another account asks while this one is between its first claim and question
+                seen.append(_other_account_checks(tmp_path))
             return real_owns(self, org, connector, stamp)
 
         monkeypatch.setattr(cache_access.CacheAccess, "owns", owns)

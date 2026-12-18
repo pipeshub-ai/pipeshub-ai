@@ -287,3 +287,46 @@ class TestRecordedSpelling:
 
         out = await gs.resolve_names([_te(b"wd\xe9", b"tree", top), _te(b"wd\xe9/g.py", b"blob", leaf)], lister)
         assert sorted(i.path for i in out.items) == ["wd/g.py", "wdé"]
+
+
+class TestLeaseAfterARace:
+    async def test_a_state_another_check_left_unsettled_grants_no_lease(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Between this account's clean check and its claim, another account settles the cache, claims the repository and fills
+        it, and a second check of this account finds that repository busy (so its state stays unsettled). The claim must not be
+        granted next to the other account's copy: only a settled state is this account's."""
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from app.connectors.core.base.content_cache.access import CacheAccess, access_stamp
+        from app.connectors.core.base.content_cache.types import RepoKey
+
+        from .conftest import make_mock_connector
+
+        c = make_mock_connector()
+        c._gitlab_base_url, c._token_account_id = "https://gitlab.com", "42"
+        c.data_entities_processor.org_id, c.connector_id = "org-1", "conn"
+        git = gs.GitLabGit(SimpleNamespace(c=c), cache_root=tmp_path)  # type: ignore[arg-type]
+        git._auth_type_recent = AsyncMock(return_value="API_TOKEN")  # type: ignore[method-assign]
+        key = RepoKey("org-1", "conn", "7")
+        other = access_stamp("another-account", "API_TOKEN")
+        real = CacheAccess.check
+        held = []
+
+        def check(self: CacheAccess, org: str, connector: str, stamp: str):  # noqa: ANN202
+            result = real(self, org, connector, stamp)
+            if not held:
+                assert real(self, org, connector, other).settled
+                held.append(self.claim(key))
+                (self.cache / "filled-by-the-other-account").touch()
+                assert not real(self, org, connector, stamp).settled, "this account's second check finds the repository busy"
+            return result
+
+        monkeypatch.setattr(CacheAccess, "check", check)
+        try:
+            granted = await git.lease(key)
+            if granted is not None:
+                granted.release()
+            assert granted is None
+        finally:
+            for lease in held:
+                lease.release()

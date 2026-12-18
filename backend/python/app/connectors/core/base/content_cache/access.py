@@ -285,12 +285,12 @@ class CacheAccess:
         return None
 
     def claim(self, key: RepoKey) -> Lease:
-        """Marks the repository in use by this process (see ``Lease``). Claim first, then ask ``owns`` or ``current``."""
+        """Marks the repository in use by this process (see ``Lease``). Claim first, then ask ``owns``."""
         return Lease.claim(layout.repo_dir(self.cache, key))
 
     def current(self, org_id: str, connector_id: str, stamp: str) -> bool:
-        """The stored stamp is this one, settled or not. For a caller that has just run ``check`` and holds a lease: what is
-        not this account's was dropped, and nothing of another account can be written while the lease is held."""
+        """The stored stamp is this one, settled or not. Never enough to grant a lease: a check of this account that found
+        another account's repository in use leaves the stamp unsettled next to that copy (ask ``owns``)."""
         stored, _settled = self._read_state(org_id, connector_id)
         return stored == stamp
 

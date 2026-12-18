@@ -729,7 +729,8 @@ class GitLabGit:
           nothing dropped.
         - Claim first, then ask: settled for this account (``owns``) means go.
         - Otherwise the claim is given back and ``check`` runs (it drops every copy nobody uses). A repository still in use is not
-          used; otherwise it is claimed again and must still be this account's state, or another account took over in between.
+          used; otherwise it is claimed again and must still be this account's settled state (``owns``), or another account took
+          over in between.
         - The auth configuration cannot be read, or anything raises: no git, one warning per run, nothing dropped."""
         if self._run_without_git or self._closed:
             return None
@@ -776,7 +777,8 @@ class GitLabGit:
             if result.contended or layout.repo_dir(self.cache_root, key).name in result.busy:
                 return None  # another check of this connector is running, or a process uses this repository: no git this time
             lease = access.claim(key)
-            if access.current(org, connector, stamp):  # what is not this account's was just dropped; the claim holds others off
+            # Settled, not only stamped: a check of this account that found another account's copy in use leaves the state unsettled.
+            if access.owns(org, connector, stamp):
                 held, lease = lease, None
                 return held
             return None
