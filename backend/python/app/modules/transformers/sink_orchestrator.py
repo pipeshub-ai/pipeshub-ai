@@ -533,6 +533,8 @@ class SinkOrchestrator(Transformer):
                 with stage("swap.finish"):
                     # Not in a task of its own: its end_swap must reach this run's context.
                     await self.swap.finish(ctx, swap_run)
+                if ctx.indexed_at_ms is not None and not ctx.record_indexed_told:
+                    await self._tell_record_indexed(ctx)
             with stage("blob.metadata"):
                 await _landed(self._save_reconciliation_metadata(ctx))
             # Every write of the run is done, so the delivery may be remembered, with the lastIndexTimestamp
@@ -1252,9 +1254,14 @@ class SinkOrchestrator(Transformer):
             external_record_group_id=record.external_record_group_id,
             org_id=record.org_id,
         )
+        if swap is None:  # a swap is finished first: the hook runs after `swap.finish` then
+            await self._tell_record_indexed(ctx)
+        return True
+
+    async def _tell_record_indexed(self, ctx: TransformContext) -> None:
+        record = ctx.record
         await run_record_indexed_hook(self.graph_provider, record.org_id, record.id, record.virtual_record_id)
         ctx.record_indexed_told = True
-        return True
 
     # ------------------------------------------------------------------
     # Phase 2: ENRICH — run by the classify pipeline stage once the record is

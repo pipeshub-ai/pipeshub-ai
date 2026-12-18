@@ -2894,6 +2894,13 @@ class EventProcessor:
         if twin.get("indexingStatus") == ProgressStatus.COMPLETED.value:
             # The attach is committed: the hook gets its own time, as the settle below does.
             extend_dedup_deadline(RECORD_INDEXED_BUDGET_SECONDS + 1.0)
+            # Searchable now: a slow hook must not hold that back (the skip path notifies again, harmlessly).
+            await notify_record_indexed(
+                connector_name=doc.get("connectorName"),
+                connector_id=doc.get("connectorId"),
+                external_record_group_id=doc.get("externalGroupId"),
+                org_id=doc.get("orgId"),
+            )
             await run_record_indexed_hook(self.graph_provider, doc.get("orgId"), target_key, vrid)
         await self._settle_owed_inline(doc)
 

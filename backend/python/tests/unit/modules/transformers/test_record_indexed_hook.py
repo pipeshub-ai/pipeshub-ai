@@ -56,6 +56,22 @@ async def test_the_completed_write_calls_the_hook_once_it_has_landed(lands: bool
 
 
 @pytest.mark.asyncio
+async def test_while_a_copy_swap_is_open_the_completed_write_leaves_the_hook_for_after_the_swap_finishes() -> None:
+    orch, hook = _orchestrator(lands=True), AsyncMock(return_value=None)
+    orch.swap = MagicMock(commit=AsyncMock(return_value=True))
+    ctx = _ctx()
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(so.keep_old_copy, "current_swap", return_value=object()))
+        stack.enter_context(patch.object(so, "notify_record_indexed", AsyncMock()))
+        stack.enter_context(patch.object(edition_services, "record_indexed", hook))
+        if hasattr(so, "parser_identity"):
+            stack.enter_context(patch.object(so.parser_identity, "indexed_parser_fields", return_value={}))
+        assert await orch._update_indexing_status(ctx) is True
+    hook.assert_not_awaited()
+    assert not getattr(ctx, "record_indexed_told", False)
+
+
+@pytest.mark.asyncio
 async def test_a_failing_hook_does_not_undo_the_completed_write_or_skip_the_notification() -> None:
     orch = _orchestrator(lands=True)
     with ExitStack() as stack:
