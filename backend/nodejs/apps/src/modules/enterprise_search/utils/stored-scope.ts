@@ -31,6 +31,11 @@ export const registerScopeFiltersView = (
   return previous;
 };
 
+/** `filters` as its caller chose them: without the ids a build added for its own search (see `registerScopeFiltersView`). */
+export const chosenFiltersOf = (
+  filters: Record<string, unknown>,
+): Record<string, unknown> => scopeFiltersView(filters);
+
 /**
  * The scope a `user_query` is stored with, which is what the chat UI restores when the chat is reopened.
  *

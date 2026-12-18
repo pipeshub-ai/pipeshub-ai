@@ -15,6 +15,7 @@ import { ProjectService } from '../../projects/services/project.service';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
 import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
+import { chosenFiltersOf } from './stored-scope';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 
@@ -221,9 +222,11 @@ export function applyProjectScope(
     records: context.knowledgeScope?.records ?? [],
   };
   // A selection below app level is the whole scope of the turn: an empty
-  // apps/kb list then means none of them, not the whole project.
+  // apps/kb list then means none of them, not the whole project. Ids
+  // added for a build's own search narrow the turn; they select nothing.
+  const chosen = chosenFiltersOf(requestedFilters);
   const hasSelection = SELECTION_FILTER_KEYS.some(
-    (key) => (readIdArray(requestedFilters[key])?.length ?? 0) > 0,
+    (key) => (readIdArray(chosen[key])?.length ?? 0) > 0,
   );
   const narrow = (
     requested: string[] | undefined,
