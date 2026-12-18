@@ -691,3 +691,26 @@ class TestEveryConnectorIsDecorated:
             if not getattr(connector, "_connector_metadata", None)
         )
         assert undecorated == []
+
+
+class TestResumeClaimHelpers:
+    @pytest.mark.asyncio
+    async def test_a_failed_strategy_read_is_unknown_so_the_connector_is_treated_as_a_webhook_one(self) -> None:
+        """The config store answers None on a failed read unless asked to raise; that must not read as "not a webhook"."""
+        calls = []
+
+        async def get_config(key, *args, raise_on_error=False, **kwargs):  # noqa: ANN202
+            calls.append(raise_on_error)
+            if raise_on_error:
+                raise RuntimeError("store down")
+            # otherwise it answers None, as a swallowed failure does
+
+        config_service = MagicMock()
+        config_service.get_config = get_config
+        assert await ConnectorFactory.is_webhook_sync_strategy(config_service, "c1") is True
+        assert calls == [True]
+
+    def test_the_run_clears_the_resync_flag_not_the_factory(self) -> None:
+        import inspect
+
+        assert "clear_pending_resync" not in inspect.signature(ConnectorFactory.start_sync_with_outcome).parameters

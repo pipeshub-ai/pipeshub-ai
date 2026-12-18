@@ -111,7 +111,7 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
     expect(missingFor(v2(needs), currentWorker())).to.deep.equal([]);
   });
 
-  it('RU-2c: a run admitted before T4 needs every known run shape at this fold, never a deployment add-on (sign-in, model fallback) or a worker fact (region_aware, trace_content)', () => {
+  it('RU-2c: a run admitted before T4 needs every known run shape at this fold, never a deployment add-on (sign-in, model fallback) or a worker fact (region_aware, trace_content, resolved_notes)', () => {
     expect(requirementsOf({})).to.deep.equal({
       foldVersion: RUN_SPEC_FOLD_VERSION,
       features: KNOWN_WORKER_FEATURES.filter(
@@ -126,6 +126,7 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
             'pinned_history',
             'region_aware',
             'trace_content',
+            'resolved_notes',
           ].includes(feature),
       ),
     });
@@ -296,7 +297,12 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
   it('RU-1a: only a release before the runtime was built takes back its attempt', () => {
     expect(unattemptedRelease('drain')).to.equal(true);
     for (const reason of ['drain_timeout', 'fold_incompatible', 'journal_unavailable', 'assembly_failed']) {
-      expect(unattemptedRelease(reason), reason).to.equal(false);
+      expect(unattemptedRelease(reason, ['chat', 'resolved_notes']), reason).to.equal(false);
     }
+    // MEM-V2 V1.5: a worker without resolved_notes bouncing off a fold it cannot read did not attempt the run.
+    for (const reason of ['fold_incompatible', 'spec_fold_version']) {
+      expect(unattemptedRelease(reason, ['chat']), reason).to.equal(true);
+    }
+    expect(unattemptedRelease('journal_unavailable', ['chat'])).to.equal(false);
   });
 });
