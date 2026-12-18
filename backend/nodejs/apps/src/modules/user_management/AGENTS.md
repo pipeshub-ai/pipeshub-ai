@@ -53,6 +53,9 @@ Any write that can make or unmake an admin goes through `user-admin.service.ts`:
 **One audit line per change, written right after the write, with ids only.**
 Use the helpers in `utils/user-audit.ts`. A success is `auditUserChange(event, userId, reason?)`; group and team membership lines are `auditMemberships` and `auditTeamMembers`, one per user and group or team. A refusal is tagged where it is thrown with `userRefusal(error, reason)`, and the handler that ends the request calls `auditUserRefusal(event, error, ...)` once; it writes a line only when the reason is in that event's `USER_AUDIT_REASONS` list. The tag is never in the answer. `audit()` (`libs/services/audit.ts`) prints a target that is not an id as `reason=invalid_id`, so never pass an email or a name. Pinned by `tests/modules/user_management/user-audit.http.test.ts`, `org-team-sa-audit.http.test.ts` and `utils/user-audit.test.ts`.
 
+**A starting password on create is judged, hashed and stored in one place.**
+`prepareStartingPassword` and `saveStartingCredential` (`services/starting-password.service.ts`) apply the demo-address rule, the complexity check and `createWithPassword`. Every create route calls them before it saves the account and takes the account back if the credential fails; a route that spreads `req.body` into `users.create` without them answers 201 for an account that cannot sign in. Pinned by `tests/modules/user_management/services/starting-password.service.test.ts`.
+
 **Messages to the client never name the email.**
 Refusals say "A user with this email already exists", not the address. A 4xx message reaches the reader as written, so the same goes for any new one.
 
