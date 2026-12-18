@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from docling_core.types.doc.document import DoclingDocument
@@ -195,13 +196,16 @@ class ParsingClient(BaseServiceClient):
         the service's stop). The read fails: ``RecordHandBack`` (the delivery is handed back; no drain, no immediate re-parse).
         """
         guard = current_guard()
+        # Names this record's request for the service's memory guard, so a 429 and the retry of it are one request (and a
+        # copy of the same file from another caller is not): the record's id, else a fresh one for this call.
+        request_key = (guard.record_id if guard is not None else None) or uuid.uuid4().hex
         earlier_delivered = False
         while True:
             try:
                 return await self._parse_once(
                     file_content, record_name, mime_type, extension, org_id, provider,
                     skip_table_enrichment=skip_table_enrichment, file_path=file_path,
-                    extra_fields=guard.request_fields() if guard is not None else {},
+                    extra_fields={**(guard.request_fields() if guard is not None else {}), "request_key": request_key},
                     earlier_delivered=earlier_delivered,
                 )
             except ParsingClientError as exc:

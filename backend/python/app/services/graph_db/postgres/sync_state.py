@@ -65,7 +65,7 @@ class SyncStateMixin(PgBase):
             r = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.get_user_sync_state */ SELECT e.doc, e.from_id, e.to_id FROM graph.edges e
                 JOIN graph.nodes u ON u.org_id = e.org_id AND u.coll = 'users' AND u.id = e.from_id AND u.doc->>'email' = $2
                 JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'apps' AND a.id = e.to_id AND a.doc->>'name' = $3
-                WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.to_coll = 'apps' ORDER BY e.from_id, e.to_id LIMIT 1""",
+                WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.to_coll = 'apps' AND e.ekey = '' ORDER BY e.from_id, e.to_id LIMIT 1""",
                                                       org, user_email, service_type), transaction)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_sync_state")
@@ -82,7 +82,7 @@ class SyncStateMixin(PgBase):
         _VALIDATOR.validate_edge_update(CollectionNames.USER_APP_RELATION.value, change)
         try:
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.update_user_sync_state */ UPDATE graph.edges e SET doc = e.doc || $4::jsonb FROM graph.nodes u, graph.nodes a
-                WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.to_coll = 'apps'
+                WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.to_coll = 'apps' AND e.ekey = ''
                   AND u.org_id = e.org_id AND u.coll = 'users' AND u.id = e.from_id AND u.doc->>'email' = $2
                   AND a.org_id = e.org_id AND a.coll = 'apps' AND a.id = e.to_id AND a.doc->>'name' = $3
                 RETURNING e.doc, e.from_id, e.to_id""",

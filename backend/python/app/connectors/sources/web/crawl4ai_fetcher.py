@@ -31,6 +31,7 @@ from app.core.org_context import spawn_detached
 from app.services.resource_governor.models import ResourceSnapshot
 from app.services.resource_governor.probe import ResourceProbe, build_probe
 from app.utils.env_config import env_int
+from app.utils.playwright_env import install_clean_driver_env
 
 T = TypeVar("T")
 
@@ -483,6 +484,8 @@ for (const p of __panels) {
         else:
             strategy = AsyncPlaywrightCrawlerStrategy(browser_config=config)
         strategy.set_hook("on_page_context_created", _route_page)
+        # The browser-like identity runs on patchright, the standard one on playwright.
+        install_clean_driver_env("patchright" if browser_like else "playwright")
         crawler = AsyncWebCrawler(crawler_strategy=strategy)
         await crawler.start()
         return crawler
