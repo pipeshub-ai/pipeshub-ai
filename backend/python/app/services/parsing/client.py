@@ -47,7 +47,7 @@ from app.services.parsing.interface import (
     ParseResult,
     ParserProvider,
 )
-from app.services.parsing.remote_concurrency import remote_parse_concurrency
+from app.services.parsing.remote_concurrency import note_parsing_service_throttle, remote_parse_concurrency
 from app.services.parsing.wait_reason import note_parsing_capacity_wait
 from app.utils.converters.caption_map import apply_caption_map
 from app.utils.llm import LLMUnavailableError
@@ -156,7 +156,12 @@ class ParsingClient(BaseServiceClient):
             read_timeout=read_timeout,
             max_retries=max_retries,
             retry_delay=retry_delay,
-            backpressure_coordinator=backpressure_coordinator or get_default_backpressure_coordinator(),
+            # With remote places the service's 429 sizes them; the coordinator would also narrow the index pools and
+            # pause every read, which takes capacity from records that never call the service.
+            backpressure_coordinator=(
+                None if remote_parse_concurrency() is not None
+                else backpressure_coordinator or get_default_backpressure_coordinator()
+            ),
             config_service=config_service,
             service_scope=TokenScopes.DOCUMENT_PARSE,
             # One connection per parse the indexing side may have in flight; the default pool
@@ -167,7 +172,11 @@ class ParsingClient(BaseServiceClient):
         # service stateless; this client completes that phase locally on demand.
         self._docling_processor: DoclingProcessor | None = None
         # A wait on the service's 429 shows on the record being parsed (a no-op where no record is bound).
-        self.on_backpressure = lambda _wait: note_parsing_capacity_wait()
+        self.on_backpressure = self._on_service_backpressure
+
+    def _on_service_backpressure(self, _wait: float) -> None:
+        note_parsing_service_throttle()
+        note_parsing_capacity_wait()
 
     def _get_docling_processor(self) -> DoclingProcessor:
         if self._docling_processor is None:

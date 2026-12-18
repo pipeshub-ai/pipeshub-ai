@@ -27,10 +27,10 @@ from functools import lru_cache
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
 
-from fastapi import Request
+from fastapi import Request  # noqa: TC002
 from neo4j.exceptions import ClientError, Neo4jError, TransientError
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import ConfigurationService  # noqa: TC001
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     HIERARCHY_RELATION_TYPES,
@@ -61,7 +61,10 @@ from app.services.graph_db.common.inheritance_walk import (
     WalkBounds,
     walk_inheritance,
 )
-from app.services.graph_db.common.query_shape import clamp_hops
+from app.services.graph_db.common.query_shape import (
+    check_max_generation_text_inputs,
+    clamp_hops,
+)
 from app.services.graph_db.common.record_people_summary import (
     check_people_summary_args,
     pick_people_summary,
@@ -1085,6 +1088,7 @@ _PURGE_LOCK = "purgeLock"
 _MOVE_LOCK = "moveLock"
 # Written and removed before a conditional write reads its expectation, to take the node's write lock.
 _MATCH_LOCK = "matchLock"
+_CREATE_TOKEN = "createToken"
 _PLAIN_PROPERTY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Set by a create-if-absent statement on the node it created, and removed again in the same statement.
 _CREATED_MARK = "createdMark"
@@ -1103,6 +1107,7 @@ _CONTAINMENT_RELATIONS = ("PARENT_CHILD", "ATTACHMENT")
 # The CASE fixes the order, so a file organizer's list drops a deleted folder's
 # files on their batch mate before reading their parent or type.
 _TRASH_LIST_INDEXES = "record_connector_deleted_at and record_delete_batch"
+_CODE_LINK_GROUP_HINT = "USING INDEX SEEK rel:RECORD_LINK(recordGroupId)"
 _TRASH_ROOTS_HINT = "USING INDEX SEEK r:Record(connectorId, deletedAtTimestamp)"
 _TRASH_BATCH_HINT = "USING INDEX SEEK x:Record(deleteBatchId)"
 
@@ -1809,7 +1814,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     # ==================== Transaction Management ====================
 
     async def begin_transaction(
-        self, read: list[str], write: list[str], explicit: bool | None = None,
+        self, read: list[str], write: list[str], explicit: bool | None = None,  # noqa: FBT001
     ) -> str:
         """
         Begin a Neo4j transaction.
@@ -2540,6 +2545,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         indexes.append(_KH_CHILDREN_ORDER_DDL)
         # the flagged (external-collaborator) app memberships: the reaper and the memberships a write without a transaction makes again
         indexes.append("CREATE INDEX user_app_external IF NOT EXISTS FOR ()-[r:USER_APP_RELATION]-() ON (r.isExternalUser)")
+        # The code graph's build counter restarts above the highest generation of a repo's edges (``max_edge_generation``):
+        # a seek on the repo's group, not a scan of every link of every organisation.
+        indexes.append("CREATE INDEX code_link_group IF NOT EXISTS FOR ()-[r:RECORD_LINK]-() ON (r.recordGroupId)")
         return indexes
 
     def _generate_replacement_indexes(self) -> list[str]:
@@ -3690,7 +3698,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         collection: str,
         node: dict,
         match_field: str,
-        match_value: Any,
+        match_value: Any,  # noqa: ANN401
         transaction: str | None = None,
         *,
         expected: dict[str, Any] | None = None,
@@ -5476,6 +5484,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         filters: dict[str, Any] | None = None,
         transaction: str | None = None,
         exclude: dict[str, Any] | None = None,
+        older_than: dict[str, int] | None = None,
     ) -> int:
         if not source_keys:
             return 0
@@ -5483,16 +5492,35 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             relationship = edge_collection_to_relationship(edge_collection)
             source_ids = sorted({key.split("/", 1)[-1] for key in source_keys})
             conditions, parameters = self._filter_conditions(filters, var="rel")
+            if len(older_than or {}) > 1:
+                raise ValueError("older_than takes one property")      # as on every store
+            checks: list[str] = []      # read again once the relationship's write lock is held, see below
+            for field in (*(exclude or {}), *(older_than or {})):
+                if _PAGED_NAME.fullmatch(field) is None:      # a property name is written into the text: only a plain name may be
+                    raise ValueError(f"not a property name: {field!r}")
             for field, value in (exclude or {}).items():
                 # `<>` on a missing property is null, which would keep the edge.
-                conditions.append(f"(rel.{field} IS NULL OR rel.{field} <> $exclude_{field})")
+                checks.append(f"(rel.{field} IS NULL OR rel.{field} <> $exclude_{field})")
                 parameters[f"exclude_{field}"] = value
+            for field, value in (older_than or {}).items():
+                checks.append(f"(rel.{field} IS NULL OR rel.{field} < $older_{field})")
+                parameters[f"older_{field}"] = value
             parameters["source_ids"] = source_ids
             where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+            # Neo4j reads without locking: a MATCH that saw an old generation can reach its DELETE after a newer build committed a higher
+            # one on the same relationship, and the DELETE then removes the newer edge. With checks, take the relationship's write lock
+            # first (written and removed in this statement) and test them after it, so they read what committed while this waited.
+            locked = ""
+            if checks:
+                locked = (f"SET rel.{_MATCH_LOCK} = true\n            REMOVE rel.{_MATCH_LOCK}\n            WITH rel\n"
+                          f"            WHERE {' AND '.join(checks  # vocabulary: closed (the only caller, edge_builder._delete_previous_edges, passes the literal keys buildId (exclude) and buildGeneration (older_than), so the text takes one of four forms, with or without each check; a name that is not _PAGED_NAME is refused above, and every value is a parameter)
+                          )}")
             query = f"""
             {self._endpoint_lookup(source_keys, "source", "source_ids")}
             MATCH (source)-[rel:{relationship}]->()
             {where_clause}
+            {locked  # vocabulary: closed (locked is empty or the lock statement with the checks above: at most four texts, from the literal keys buildId and buildGeneration of the one caller, edge_builder._delete_previous_edges; values are parameters)
+            }
             DELETE rel
             RETURN count(rel) AS deleted
             """
@@ -5502,6 +5530,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return int(rows[0].get("deleted", 0)) if rows else 0
         except Exception:
             raise
+
+    async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
+        # The relationship type and the filter keys are written into the statement's text, so both are checked here, not trusted to the
+        # caller: an unmapped collection name would be upper-cased into the text, and a key is a property name only if it is on the list.
+        check_max_generation_text_inputs(edge_collection, filters, (*EDGE_COLLECTION_TO_RELATIONSHIP, CollectionNames.RECORD_LINKS.value))
+        relationship = edge_collection_to_relationship(edge_collection)
+        conditions, parameters = self._filter_conditions(filters, var="rel")
+        # vocabulary: closed (checked above: the filter keys must be in MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        # Seek the repo's group (index ``code_link_group``): left to itself the planner may scan the whole relationship index and filter it.
+        # The hint is refused where the index is still building (``_execute_hinted``); the unhinted statement is then run.
+        # vocabulary: closed (checked above: the filter keys must be in MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
+        plain = f"MATCH ()-[rel:{relationship}]->() {where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation"
+        # vocabulary: closed (checked above: the filter keys must be in MAX_GENERATION_FILTER_KEYS and the edge collection in the mapping, else ValueError before any text is built; values travel as parameters, the hint is a module constant)
+        hinted = f"MATCH ()-[rel:{relationship}]->() {_CODE_LINK_GROUP_HINT} {where_clause} RETURN max(coalesce(rel.buildGeneration, 0)) AS generation"
+        if relationship == "RECORD_LINK" and "recordGroupId" in filters:
+            rows = await self._execute_hinted(hinted, plain, parameters, transaction, index="code_link_group")
+        else:
+            rows = await self.client.execute_query(plain, parameters=parameters, txn_id=transaction)
+        return int((rows[0].get("generation") if rows else 0) or 0)
 
     async def count_nodes_by_filters(
         self,
@@ -6295,7 +6343,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             // Walk step by step — each hop filtered BEFORE expanding next level
 
             """.strip()
-            step_count = len(path) 
+            step_count = len(path)
             step_blocks:list[str] = []
             for i in range(1,step_count):
                 prev_node = f"n{i-1}"
@@ -6339,7 +6387,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         offset: int = 0,
         transaction: str | None = None,
         record_group_id: str | None = None,
-        is_placeholder: bool | None = None,
+        is_placeholder: bool | None = None,  # noqa: FBT001
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
         visibility: RecordVisibility = RecordVisibility.LIVE,
@@ -7816,7 +7864,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             RETURN reduce(s = "", name IN clean_path | 
                 CASE WHEN s = "" THEN name ELSE s + '/' + name END
             ) AS file_path
-            """
+            """  # noqa: W291
             results = await self.client.execute_query(
                 query,
                 parameters={"record_id": record_id},
@@ -9459,7 +9507,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return False
 
     @staticmethod
-    def _extract_legacy_record_group_ids(raw_filters) -> list[str] | None:
+    def _extract_legacy_record_group_ids(raw_filters) -> list[str] | None:  # noqa: ANN001
         """Parse a legacy KB knowledge entry's `filters` (stringified JSON or
         dict) and return its `recordGroups` id list, or None if absent/empty
         (meaning "no restriction — search every KB", the pre-migration
@@ -11877,6 +11925,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: Optional[str] = None,
         *,
         count_created: bool = False,
+        keep_newer: bool = False,
     ) -> bool | int:
         """
         Batch upsert record relation edges.
@@ -11965,12 +12014,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     MATCH (to:Record {id: edge.to_key})
                     """, group)]
                 for endpoints, rows in batches:
+                    if keep_newer:
+                        # The generation is compared once the relationship's write lock is held (taken and released in this statement): a
+                        # CASE evaluated before the lock reads a generation a newer build can commit while this one waits, and the
+                        # older build's properties then replace the newer one's.
+                        on_match = (f"ON MATCH SET r.{_MATCH_LOCK} = true\n                    REMOVE r.{_MATCH_LOCK}\n"
+                                    "                    SET r += CASE WHEN coalesce(r.buildGeneration, 0) > coalesce(edge.props.buildGeneration, 0)\n"
+                                    "                        THEN {} ELSE edge.updateProps END")
+                    else:
+                        on_match = "ON MATCH SET r += edge.updateProps"
                     query = f"""
                     UNWIND $edges AS edge
                     {endpoints}
                     MERGE (from)-[r:{rel_type} {{relationshipType: edge.relationshipType, constraintName: edge.constraintName}}]->(to)
                     ON CREATE SET r += edge.props{f", r.{_EDGE_NEW} = true" if report else ""}
-                    ON MATCH SET r += edge.updateProps
+                    {on_match}
                     {f"WITH edge, from, to, r, coalesce(r.{_EDGE_NEW}, false) AS isNew" if report else ""}
                     {f"REMOVE r.{_EDGE_NEW}" if report else ""}
                     {("WITH edge, from, to, r, isNew" if report else "WITH from, to, r") if refresh else ""}
@@ -12034,7 +12092,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             output = []
             for record in results:
-                output.append({
+                output.append({  # noqa: PERF401
                     "record_id": record["record_id"],
                     "childTable": record.get("childTable", ""),
                     "sourceColumn": record.get("sourceColumn", ""),
@@ -12123,7 +12181,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             output = []
             for record in results:
-                output.append({
+                output.append({  # noqa: PERF401
                     "record_id": record["record_id"],
                     "parentTable": record.get("parentTable", ""),
                     "sourceColumn": record.get("sourceColumn", ""),
@@ -12773,6 +12831,35 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         results = await self.client.execute_query(query, parameters)
         return bool(results and results[0].get("updated"))
+
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict, collection: str) -> bool:
+        """Create a sync point only when none exists; see the interface."""
+        label = collection_to_label(collection)
+        # MERGE is atomic only on a uniqueness constraint (``ensure_schema`` skips it while another connector's sync points share a key).
+        found = await self.client.execute_query(
+            "SHOW CONSTRAINTS YIELD labelsOrTypes, properties, type "
+            "WHERE $label IN labelsOrTypes AND properties = ['syncPointKey'] AND type CONTAINS 'UNIQUENESS' RETURN count(*) AS found",
+            {"label": label},
+        )
+        if not found or not found[0]["found"]:
+            raise NotImplementedError(f"the unique constraint on {label}.syncPointKey is missing: create-if-absent would not be atomic")
+        now = get_epoch_timestamp_in_ms()
+        data = {k: v for k, v in sync_point_data.items() if v is not None}
+        data.update(syncPointKey=sync_point_key, updatedAtTimestamp=now, createdAtTimestamp=now)
+        token = uuid.uuid4().hex
+        # One MERGE on the syncPointKey uniqueness constraint: a second creator waits for the first, then matches it. Only the creator
+        # wrote the token, and it is removed in the same statement, so no reader sees it.
+        rows = await self.client.execute_query(
+            f"""
+            MERGE (sp:{label} {{syncPointKey: $key}})
+            ON CREATE SET sp += $data, sp.{_CREATE_TOKEN} = $token
+            WITH sp, sp.{_CREATE_TOKEN} = $token AS created
+            REMOVE sp.{_CREATE_TOKEN}
+            RETURN created
+            """,
+            {"key": sync_point_key, "data": data, "token": token},
+        )
+        return bool(rows and rows[0].get("created"))
 
     async def remove_sync_point(
         self,
@@ -16030,7 +16117,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def get_account_type(
         self,
         org_id: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None
     ) -> str | None:
         """
@@ -16486,7 +16573,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def organization_exists(
         self,
         organization_name: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
     ) -> bool:
         """Check if an organization exists"""
         try:
@@ -17436,7 +17523,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         record_ids: list[str],
         connector_id: str,
         transaction: str | None = None,
-        cascade_children: bool = True,
+        cascade_children: bool = True,  # noqa: FBT001, FBT002
         within_folder_id: str | None = None,
         *,
         include_trashed_roots: bool = False,
@@ -17461,7 +17548,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "total_requested": 0, "successfully_deleted": 0, "failed_count": 0,
                     "eventData": None,
                 }
-            node_collections = [
+            node_collections = [  # noqa: RUF005
                 CollectionNames.RECORDS.value,
                 # blocks is not an isOfType target, so it is absent from the type
                 # mapping, but a code record's blocks are deleted with it.
@@ -17471,7 +17558,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if transaction is None:
                 txn_id = await self.begin_transaction(
                     read=[],
-                    write=node_collections + [
+                    write=node_collections + [  # noqa: RUF005
                         CollectionNames.NODE_RELATIONS.value,
                         CollectionNames.IS_OF_TYPE.value,
                         CollectionNames.BELONGS_TO.value,
@@ -18407,7 +18494,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "total_requested": 0, "successfully_deleted": 0, "failed_count": 0,
                     "eventData": None,
                 }
-            node_collections = [
+            node_collections = [  # noqa: RUF005
                 CollectionNames.RECORDS.value,
                 # blocks is not an isOfType target, so it is absent from the type
                 # mapping, but a code record's blocks are deleted with it.
@@ -18417,7 +18504,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if transaction is None:
                 txn_id = await self.begin_transaction(
                     read=[],
-                    write=node_collections + [
+                    write=node_collections + [  # noqa: RUF005
                         CollectionNames.NODE_RELATIONS.value,
                         CollectionNames.IS_OF_TYPE.value,
                         CollectionNames.BELONGS_TO.value,
@@ -25119,17 +25206,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         rows = await self._kh_query(query, parameters=parameters, txn_id=transaction, **limit)
         return admitted + ((rows or [{}])[0].get("items") or [])
 
+    # How many frontier nodes one statement of the ancestor walk (`_kh_v3_reaching_app`) carries.
+    _KH_REACH_CHUNK = 2000
+
     async def _kh_v3_app_seeds(
         self, app_id: str, granted_ids: list[str], declared_scope: list[str], *, state: bool, transaction: str | None,
         cross: list[str] | None = None,
     ) -> list[str]:
         """The seeds below which a browse reads a child by the seed hop, read once per request: the granted OPEN nodes of the App that no other arm of the
         check admits, as `below_seed` of the check leaves out a seed the walk from the App reaches and one the declared scope holds
-        (``declared_scope``: the groups of a declaration, and the records that belong to one). Not asked where the grants are tested from the node."""
+        (``declared_scope``: the groups of a declaration, and the records that belong to one). Not asked where the grants are tested from the node.
+
+        Two steps. The granted nodes that no cheap test admits are read by a statement of their own; which of them the walk from the App reaches is then
+        decided by `_kh_v3_reaching_app`, one statement per level of the hierarchy above them, each ancestor read once for all of them. Asked of each node by
+        its own ``EXISTS`` walk, the planner could start every walk at the App and expand all that lies below it (154 million db hits, 35 s, for 6,213 ids),
+        and no plan a statement kept (`replan=skip`) was safe: a statement whose every start is a node it is handed has no direction to choose."""
         if not granted_ids:
             return []
-        hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
-        hop = self._kh_v3_granted_hop("kh_oc", "kh_op", state=state, navigation=False, opens=_CYPHER_APP_OPENS)
         query = f"""
         MATCH (app:App {{id: $app_id}})
         CALL (app) {{
@@ -25139,14 +25232,81 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE s.connectorId = app.id AND NOT {self._kh_deleted("s", state=state)} AND coalesce(s.accessRule, 'OPEN') = 'OPEN'
               AND NOT s.id IN $seedScope
               AND NOT (s:Record AND EXISTS {{ (s)-[:BELONGS_TO]->(kh_sg:RecordGroup) WHERE kh_sg.id IN $seedScope }})
-              AND NOT {self._kh_v3_row_from_app("s", hop=hop, hierarchy=hierarchy)}
-            RETURN collect(DISTINCT s.id) AS ids
+            RETURN collect(DISTINCT [s.id, elementId(s)]) AS found
         }}
-        RETURN ids
+        RETURN found
             """
         rows = await self._kh_query(
             query, parameters={"app_id": app_id, "grantedIds": granted_ids, "seedScope": declared_scope, "kh_cross": cross}, txn_id=transaction)
-        return list(rows[0].get("ids") or []) if rows else []
+        found = [(f[0], f[1]) for f in (rows[0].get("found") or [])] if rows else []
+        reached = await self._kh_v3_reaching_app(app_id, [eid for _, eid in found], state=state, transaction=transaction, cross=cross, granted_ids=granted_ids)
+        return [i for i, eid in found if eid not in reached]
+
+    async def _kh_v3_reaching_app(
+        self, app_id: str, starts: list[str], *, state: bool, transaction: str | None, cross: list[str] | None, granted_ids: list[str],
+    ) -> set[str]:
+        """Which of the nodes ``starts`` (element ids) the walk from the App reaches: the hierarchy route up from the node to the App that the browse's hop
+        (`_kh_v3_reach_pattern`, ``hop`` over ``kh_oc`` child and ``kh_op`` parent) allows at each step and that crosses no declared group of the App, of at
+        most 50 steps.
+
+        Read a level at a time: one statement per level hands the nodes of the level to the store and gets back, for each parent, the nodes of the level it is an
+        allowed step above (one row a parent, not one a step), each ancestor entering the next level once however many of the nodes lie below it, so the work
+        follows the edges above the nodes and not the routes to the App, nor the nodes times their ancestors. Which nodes reach the App is then decided here, over
+        those steps, by the length of each node's own shortest route: a node is reached when that is at most 50 steps, as for the per-node walk, whatever else is
+        asked about. Every edge of such a route is read: a node ``i`` steps above a start is met by the walk at its ``i + 1``-th level at the latest, and 50 levels
+        are read. A node reached through another start's ancestors only (a route longer than 50 steps) is not reached, however near that start is."""
+        if not starts:
+            return set()
+        hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
+        hop = self._kh_v3_granted_hop("kh_oc", "kh_op", state=state, navigation=False, opens=_CYPHER_APP_OPENS)
+        query = f"""
+        MATCH (app:App {{id: $app_id}})
+        UNWIND $frontier AS kh_fid
+        CALL (kh_fid) {{ MATCH (kh_oc) WHERE elementId(kh_oc) = kh_fid RETURN kh_oc }}
+        MATCH (kh_oc)<-[kh_ou:NODE_RELATION]-(kh_op)
+        WHERE kh_ou.relationshipType {hierarchy} AND {hop}
+          AND NOT (kh_op:RecordGroup AND coalesce(kh_op.permissionModel, '') = 'RECORD_GROUP_LEVEL' AND coalesce(kh_op.connectorId, '') = app.id)
+        RETURN elementId(kh_op) AS parent, kh_op = app AS top, collect(DISTINCT kh_fid) AS children
+            """
+        parents: dict[str, list[str]] = {}
+        top: set[str] = set()
+        seen = set(starts)
+        frontier = list(dict.fromkeys(starts))
+        for _ in range(50):
+            if not frontier:
+                break
+            above: list[str] = []
+            for i in range(0, len(frontier), self._KH_REACH_CHUNK):
+                rows = await self._kh_query(
+                    query, parameters={"app_id": app_id, "frontier": frontier[i:i + self._KH_REACH_CHUNK], "grantedIds": granted_ids, "kh_cross": cross},
+                    txn_id=transaction)
+                for r in rows or []:
+                    if r["top"]:
+                        top.update(r["children"])
+                        continue
+                    for child in r["children"]:
+                        parents.setdefault(child, []).append(r["parent"])
+                    if r["parent"] not in seen:
+                        seen.add(r["parent"])
+                        above.append(r["parent"])
+            frontier = above
+        below: dict[str, list[str]] = {}
+        for child, ups in parents.items():
+            for parent in ups:
+                below.setdefault(parent, []).append(child)
+        steps_to_app = dict.fromkeys(top, 1)      # a node the App holds is one step from it
+        level = list(top)
+        for steps in range(2, 51):
+            if not level:
+                break
+            nxt = []
+            for parent in level:
+                for child in below.get(parent, ()):
+                    if child not in steps_to_app:
+                        steps_to_app[child] = steps
+                        nxt.append(child)
+            level = nxt
+        return set(steps_to_app)
 
     async def _kh_v3_app_declared_scope(
         self, app_id: str, granted_ids: list[str], *, state: bool, transaction: str | None,
@@ -32576,7 +32736,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         search: str | None = None,
         sort_by: str | None = None,
         sort_order: str | None = None,
-        is_deleted: bool = False,
+        is_deleted: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
@@ -32689,7 +32849,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             sort_field = sort_by or "updatedAtTimestamp"
             is_asc = (sort_order or "desc").lower() == "asc"
 
-            def sort_key(doc: dict) -> Any:
+            def sort_key(doc: dict) -> Any:  # noqa: ANN401
                 primary = doc.get(sort_field)
                 if primary is None and sort_field != "updatedAtTimestamp":
                     primary = doc.get("updatedAtTimestamp")
@@ -32697,7 +32857,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     primary = doc.get("createdAtTimestamp")
                 return (primary,)
 
-            try:
+            try:  # noqa: SIM105
                 agents.sort(key=sort_key, reverse=not is_asc)
             except Exception:
                 pass

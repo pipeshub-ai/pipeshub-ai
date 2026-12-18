@@ -2,13 +2,13 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4607,
- "claimedTests": 50457,
+ "claimedTestFiles": 4609,
+ "claimedTests": 50477,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
   "contract": 152,
-  "deployment": 86,
+  "deployment": 87,
   "e2e-browser": 105,
   "e2e-client": 1,
   "fault": 23,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3828
+  "unit": 3829
  },
  "components": [
   {
@@ -2888,7 +2888,7 @@
    "name": "Journal, execution store, outbox and sweepers",
    "status": "built",
    "files": 157,
-   "tests": 1064,
+   "tests": 1070,
    "filesByLevel": {
     "cohesion": 3,
     "component": 2,
@@ -2902,7 +2902,7 @@
     "component": 26,
     "contract": 181,
     "fault": 1,
-    "integration": 209,
+    "integration": 215,
     "unit": 637
    },
    "markers": {
@@ -3718,7 +3718,7 @@
      "markers": [
       "integration"
      ],
-     "tests": 4
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/connectors/core/test_sync_point_rekey.py",
@@ -13856,7 +13856,7 @@
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
    "files": 363,
-   "tests": 2596,
+   "tests": 2599,
    "filesByLevel": {
     "component": 2,
     "contract": 6,
@@ -13873,7 +13873,7 @@
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2273
+    "unit": 2276
    },
    "markers": {
     "docker": 63,
@@ -14127,7 +14127,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_answer.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_binary_cache_docker.py",
@@ -18076,15 +18076,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 978,
-   "tests": 20879,
+   "files": 979,
+   "tests": 20890,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 959
+    "unit": 960
    },
    "testsByLevel": {
     "contract": 93,
@@ -18092,7 +18092,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20698
+    "unit": 20709
    },
    "markers": {
     "ai_agents": 6,
@@ -19570,6 +19570,12 @@
      "level": "unit",
      "markers": [],
      "tests": 4
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/code_graph/test_graph_status_outcomes.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
     },
     {
      "path": "backend/python/tests/unit/agents/actions/code_graph/test_history.py",
@@ -22001,7 +22007,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_evidence.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 19
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_evidence_trim.py",
@@ -23239,7 +23245,7 @@
      "path": "backend/python/tests/unit/api/routes/test_local_repos.py",
      "level": "unit",
      "markers": [],
-     "tests": 86
+     "tests": 88
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_ma1_agent_role_models.py",
@@ -31248,11 +31254,11 @@
    "id": "DEP",
    "name": "Deployment, migrations and upgrade",
    "status": "built",
-   "files": 155,
+   "files": 156,
    "tests": 584,
    "filesByLevel": {
     "cohesion": 17,
-    "deployment": 86,
+    "deployment": 87,
     "e2e-browser": 5,
     "fault": 13,
     "gate-slow": 1,
@@ -31939,6 +31945,12 @@
     },
     {
      "path": "deployment/helm/tests/test_check_values_refs.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_code_graph_scratch.py",
      "level": "deployment",
      "markers": [],
      "tests": 0
