@@ -149,3 +149,10 @@ def extra_reason_writers() -> tuple[tuple[str, str, str, int], ...]:
     """Writers of a record's ``reason`` that this build has besides the shared ones listed in
     ``tests/unit/test_wait_reason_writers.py``: (file under ``app/``, form, value written, how many). None here."""
     return ()
+
+
+def extra_platform_flag_defaults() -> dict[str, bool]:
+    """Release defaults of the platform feature flags this build reads beyond the shared tables in
+    ``app.services.featureflag.platform_settings`` (flag name in upper case -> default), read by ``platform_flag_default``
+    for a flag those tables do not list. Here there are none."""
+    return {}

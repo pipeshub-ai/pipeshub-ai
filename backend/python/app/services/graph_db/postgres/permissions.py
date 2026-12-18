@@ -45,7 +45,7 @@ from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
 
     from app.core.db import Tx
 
@@ -82,7 +82,8 @@ WHERE n.cid IS NOT NULL AND (h.only_cid IS NULL OR n.cid = h.only_cid)"""
 # ``grantee``: the user and the groups, roles and teams it holds a USER permission on and its organizations, each one a node of the graph;
 # ``link``: the source accounts (a User or a SourceAccount, not withdrawn) the user authenticated as that are nodes of the graph, with their connector;
 # ``gated``: the apps of this org the grantees hold a connector permission or a user-app link on (a collection's permission only with a role it recognises, $4: a
-#   retired role reads as READER, a team's grant without a role takes the member's role in the team), and the source accounts' own connectors;
+#   retired role reads as READER, a team's grant without a role takes the member's role in the team; a user-app row whose key is in $6,
+#   ``_gate_closed_edge_keys``, opens nothing), and the source accounts' own connectors;
 # ``linked_group``: per source account of a gated connector, the groups, roles and teams it holds a USER permission on (``n`` the account's link row).
 _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SELECT e.coll, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e WHERE e.org_id = $1
         AND e.coll IN ('permission', 'belongsTo') AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll IN ('groups', 'roles', 'teams', 'organizations')
@@ -97,10 +98,10 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
         AND u.id = e.to_id AND coalesce(u.doc->>'state', '') <> 'withdrawn')
         AND __USER_OF_ORG__),
     ap AS MATERIALIZED (SELECT e.to_id FROM (SELECT DISTINCT id FROM gr) g CROSS JOIN unnest($3::text[]) fc(c) CROSS JOIN (VALUES ('permission'), ('userAppRelation')) k(coll)
-        CROSS JOIN LATERAL (SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.doc FROM graph.edges e
+        CROSS JOIN LATERAL (SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.ekey, e.doc FROM graph.edges e
           WHERE e.org_id = $1 AND e.coll = k.coll AND e.from_id = g.id AND e.from_coll = fc.c AND e.to_coll = 'apps' AND e.from_id >= '' ORDER BY e.ekey, e.to_id OFFSET 0) e
         CROSS JOIN LATERAL (SELECT a.doc FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = e.to_id OFFSET 0) a
-        WHERE (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
+        WHERE (e.coll <> 'userAppRelation' OR e.ekey <> ALL($6::text[])) AND (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
             SELECT ut.doc->>'role' FROM graph.edges ut WHERE ut.org_id = $1 AND ut.coll = 'permission' AND ut.from_coll = 'users' AND ut.from_id = $2
               AND ut.to_coll = 'teams' AND ut.to_id = e.from_id AND ut.doc->>'type' = 'USER' LIMIT 1) END) = ANY($4::text[]))
         UNION SELECT nullif(cid, '') FROM lk WHERE nullif(cid, '') IS NOT NULL),
@@ -235,6 +236,12 @@ class PermissionsMixin(PgBase):
         roles = [r["role"] for r in rows if r["role"] in _ROLE_RANK]
         return max(roles, key=_ROLE_RANK.__getitem__) if roles else None
 
+    @staticmethod
+    def _gate_closed_edge_keys() -> Sequence[str]:
+        """The keys (``base._ekey``) of the ``userAppRelation`` rows that do not open the connector gate (``_GATE_SQL``'s $6), read on every gate
+        read. None here: every user-app row opens it."""
+        return ()
+
     async def _gate(self, tx: Tx, org: str, user_key: str) -> tuple[list[str], list[str], list[Any]] | None:
         """Who the user is (``grantees``), the apps they pass the connector gate for, and the source accounts they authenticated as; None when the
         user is no node of the graph. The part of ``get_knowledge_hub_access_v3`` that does not read the grants."""
@@ -246,7 +253,8 @@ class PermissionsMixin(PgBase):
         accounts (in edge order) and, per gated connector, the (collection, id) of those accounts and of their groups, roles and teams (``linked``, as
         :meth:`_check_gate` hands the check): a node sharing another's id holds nothing."""
         async with seeks(tx):
-            rows = await tx.fetch(_GATE_SQL, org, user_key, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)], list(access_sql.SOURCE_ACCOUNT_COLLS))
+            rows = await tx.fetch(_GATE_SQL, org, user_key, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)], list(access_sql.SOURCE_ACCOUNT_COLLS),
+                                  list(self._gate_closed_edge_keys()))
         by: dict[str, dict[str, list[str]]] = {}
         links: list[dict[str, Any]] = []
         badges: dict[int, list[tuple[str, str]]] = {}
