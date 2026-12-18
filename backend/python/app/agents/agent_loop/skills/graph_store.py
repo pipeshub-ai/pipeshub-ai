@@ -2611,10 +2611,12 @@ async def erase_skill_author(
 async def move_skills(
     graph: IGraphDBProvider, org_id: str, author_ids: Iterable[str | None], heir_key: str,
     record: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
+    actor: str | None = None,
 ) -> int:
     """Every skill ``author_ids`` own moves to ``heir_key`` with its OWNER edge, its shares unchanged (an admin's
     transfer, or a deleted user's work passing to an heir). Idempotent. Returns how many moved. ``record`` gets them
-    before any moves, as ``transfer_user_ownership``'s does."""
+    before any moves, as ``transfer_user_ownership``'s does. ``actor``: who moved them (an admin's transfer), kept in
+    each skill's audit trail as ``transferred`` with the previous and the new owner."""
     ids = {i for i in author_ids if i}
     if not ids:
         return 0
@@ -2647,6 +2649,7 @@ async def move_skills(
         await graph.update_node(key, _SKILLS, {
             "createdBy": heir_key,
             **({"updatedBy": heir_key} if doc.get("updatedBy") in ids else {}),
+            **(audit_columns(doc, "transferred", actor, f"from:{doc.get('createdBy')},to:{heir_key}") if actor else {}),
         })
         moved += 1
     return moved
