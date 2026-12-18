@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import logging
 import os
 import statistics
 import time
@@ -95,14 +96,19 @@ class Store(Protocol):
     async def load_more(self, world: World) -> None: ...
 
 
+_LOG = logging.getLogger("people-lookup-it")
+
+
 async def lookup(
     store: Store, world: World, org: str, user: str, q: str, roles: tuple[str, ...], *,
     agent_knowledge: list[dict] | None = None, filters: dict | None = None, connector_ids: list[str] | None = None,
+    members: bool = False,
 ) -> list[dict] | int:
     """The body ``GET /search/people`` answers ``user`` of ``org``, or the status of its refusal. ``agent_knowledge``:
     the same call with ``agentKey`` for an agent the caller may use, whose knowledge is that. ``filters``: the turn's
     filters (for example ``apps``, in that order). ``connector_ids``: the ``connectorIds`` the Knowledge listing's
-    Author filter sends."""
+    Author filter sends. ``members``: the route's flag, passed explicitly because a direct call would otherwise get the
+    ``Query`` default object (truthy) and list the org's members."""
     from app.api.routes import agent as agent_routes
     from app.api.routes import entity_tools as et
     from app.core.org_context import OrgContext, bind
@@ -110,7 +116,7 @@ async def lookup(
     org_id, user_id = store.org(org), token(user)
     request = MagicMock()
     request.state.user = {"orgId": org_id, "userId": user_id}
-    request.app.container.logger.return_value = MagicMock()
+    request.app.container.logger.return_value = _LOG
     request.app.container.config_service.return_value = MagicMock()
     role = "editor" if roles == EDITOR else "author"
     with contextlib.ExitStack() as stack:
@@ -125,9 +131,12 @@ async def lookup(
         try:
             got = await et.search_people(
                 request, q=q, agentKey="ag-it" if agent_knowledge is not None else None, role=role, limit=20,
-                connectorIds=None if connector_ids is None else ",".join(connector_ids), graph_provider=store.provider,
+                connectorIds=None if connector_ids is None else ",".join(connector_ids), members=members,
+                graph_provider=store.provider,
             )
         except HTTPException as exc:
+            # The route logs the error class only; log the cause too, so a 503 in CI says why.
+            _LOG.warning("people lookup refused: status=%s q=%r", exc.status_code, q, exc_info=exc.__cause__)
             return exc.status_code
     return [p.model_dump() for p in got]
 
@@ -215,7 +224,7 @@ async def check_prefix_returns_only_readable_people(store: Store) -> None:
     world = lookup_world()
     await _load(store, world)
     got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR)
-    assert got == [{"id": PRIYA, "name": "Priya Shah", "isCurrentUser": False}], got
+    assert got == [{"id": PRIYA, "name": "Priya Shah", "isCurrentUser": False, "linked": True}], got
     got = await lookup(store, world, ORG_A, ARJUN, "priyanka", AUTHOR)
     assert got == [], got
     got = await lookup(store, world, ORG_A, ARJUN, "pritam", AUTHOR)
@@ -224,7 +233,20 @@ async def check_prefix_returns_only_readable_people(store: Store) -> None:
     got = await lookup(store, world, ORG_A, ARJUN, "arjun", AUTHOR)
     assert got == [], got
     got = await lookup(store, world, ORG_A, ARJUN, "arjun", EDITOR)
-    assert got == [{"id": ARJUN, "name": "Arjun Mehta", "isCurrentUser": True}], got
+    assert got == [{"id": ARJUN, "name": "Arjun Mehta", "isCurrentUser": True, "linked": True}], got
+
+
+async def check_members_listed_after_linked_people(store: Store) -> None:
+    """``members=true`` (the people picker): the org's other members are listed after the people linked to a readable
+    record, marked ``linked`` false; the same call without it lists none. Priyanka is a member with no linked record."""
+    world = lookup_world()
+    await _load(store, world)
+    got = await lookup(store, world, ORG_A, ARJUN, "priyanka", AUTHOR)
+    assert got == [], got
+    got = await lookup(store, world, ORG_A, ARJUN, "priyanka", AUTHOR, members=True)
+    assert got == [{"id": PRIYANKA, "name": "Priyanka Das", "isCurrentUser": False, "linked": False}], got
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False), (PRIYANKA, False)], got
 
 
 async def check_outsider_only_for_readers_of_p2(store: Store) -> None:
@@ -232,7 +254,7 @@ async def check_outsider_only_for_readers_of_p2(store: Store) -> None:
     world = lookup_world()
     await _load(store, world)
     got = await lookup(store, world, ORG_A, ARJUN, "lena", AUTHOR)
-    assert got == [{"id": LENA, "name": "Lena Berg", "isCurrentUser": False}], got
+    assert got == [{"id": LENA, "name": "Lena Berg", "isCurrentUser": False, "linked": True}], got
     got = await lookup(store, world, ORG_A, MEI, "lena", AUTHOR)
     assert got == [], got
     got = await lookup(store, world, ORG_A, PRIYA, "lena berg", AUTHOR)
@@ -262,7 +284,7 @@ async def check_unreadable_only_person_listed_nowhere(store: Store) -> None:
     got = await lookup(store, world, ORG_A, ARJUN, "hidra", AUTHOR)
     assert got == [], got
     got = await lookup(store, world, ORG_A, MEI, "hid", AUTHOR)
-    assert got == [{"id": HIDRA, "name": "Hidra Unseen", "isCurrentUser": False}], got
+    assert got == [{"id": HIDRA, "name": "Hidra Unseen", "isCurrentUser": False, "linked": True}], got
 
 
 async def check_removed_member(store: Store) -> None:
@@ -272,16 +294,16 @@ async def check_removed_member(store: Store) -> None:
     await _load(store, world)
     await store.deactivate(world, LEFT)
     got = await lookup(store, world, ORG_A, ARJUN, "leif", AUTHOR)
-    assert got == [{"id": LEFT, "name": "Leif Former", "isCurrentUser": False}], got
+    assert got == [{"id": LEFT, "name": "Leif Former", "isCurrentUser": False, "linked": True}], got
     got = await lookup(store, world, ORG_A, MEI, "leif", AUTHOR)
-    assert got == [{"id": LEFT, "name": "Leif Former", "isCurrentUser": False}], got
+    assert got == [{"id": LEFT, "name": "Leif Former", "isCurrentUser": False, "linked": True}], got
 
 
 async def check_injection_chars_in_q_are_literal(store: Store) -> None:
     """Quote, percent, underscore, backslash and query syntax in ``q`` match only themselves, and never fail."""
     world = lookup_world()
     await _load(store, world)
-    ada = [{"id": ADA, "name": "Ada O'Brien-%_\\", "isCurrentUser": False}]
+    ada = [{"id": ADA, "name": "Ada O'Brien-%_\\", "isCurrentUser": False, "linked": True}]
     got = await lookup(store, world, ORG_A, ARJUN, "o'brien-%_\\", AUTHOR)
     assert got == ada, got
     got = await lookup(store, world, ORG_A, ARJUN, "o'br", AUTHOR)
@@ -359,7 +381,7 @@ async def check_unindexed_record_author_offered(store: Store) -> None:
     placeholder) and Ivo (an internal record) are offered to no one, though everyone reads their record."""
     world = unindexed_world()
     await _load(store, world)
-    una = [{"id": UNA, "name": "Una Indexless", "isCurrentUser": False}]
+    una = [{"id": UNA, "name": "Una Indexless", "isCurrentUser": False, "linked": True}]
     assert await lookup(store, world, ORG_A, ARJUN, "una", AUTHOR) == una
     assert await lookup(store, world, ORG_A, ARJUN, "una@outside.test", AUTHOR) == una
     assert await lookup(store, world, ORG_A, MEI, "una", AUTHOR) == []
@@ -409,7 +431,8 @@ async def check_matching_parity(store: Store) -> None:
         mine = {("users", user)}
         before = [e for g in people_lookup._people(nodes) if (e := people_lookup._entry(g, mine)) is not None]
         before.sort(key=lambda p: (not p["isCurrentUser"], p["name"].casefold(), p["id"]))
-        assert got == before[:20], (user, q, got, before)
+        # The route marks each listed person ``linked`` (true: members are not added here); the old lookup had no such mark.
+        assert got == [{**p, "linked": True} for p in before[:20]], (user, q, got, before)
 
 
 SENDERS, EXACT, CODENAME = 220, "p-priya-exact", "p-priya-codename"
@@ -447,7 +470,7 @@ async def check_no_cap_exact_hit_or_namesake_decides(store: Store) -> None:
         await store.clear(w)
     assert answers[0] == answers[1], list(zip(queries, *answers, strict=True))
     shown = dict(zip(queries, answers[0], strict=True))
-    assert shown["priya"] == shown["pri"] == [{"id": PRIYA, "name": "Priya Shah", "isCurrentUser": False}], shown
+    assert shown["priya"] == shown["pri"] == [{"id": PRIYA, "name": "Priya Shah", "isCurrentUser": False, "linked": True}], shown
     assert all(CODENAME not in repr(a) and "Codename" not in repr(a) and EXACT not in repr(a) for a in answers[0])
 
 

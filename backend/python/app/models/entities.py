@@ -555,6 +555,15 @@ class Record(StampedOnce):
             if weburl:
                 lines.append(f"Web URL: {weburl}")
 
+        if self.edition_fields:
+            # Imported here: that module imports this one.
+            from app.connectors.core.base.source_metadata import source_metadata
+
+            # Each on one line here too: the values are the source's words, and a line break in one would start a header line.
+            # NEL as well, which ``str.splitlines`` breaks a line on.
+            reader_lines = source_metadata().context_lines(self.edition_fields)
+            lines.extend(one_line(line).replace("\x85", "\\x85") for line in reader_lines)
+
         if self.semantic_metadata:
             if include_full_semantic:
                 lines.extend(self.semantic_metadata.to_llm_context())

@@ -752,6 +752,8 @@ services:
       - "8529:8529"
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:-your_password}
+      # ArangoDB sizes itself from the host's RAM, not the container's; tell it the limit set below (the same literal).
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=4G
     volumes:
       - arango_data:/var/lib/arangodb3
     healthcheck:
