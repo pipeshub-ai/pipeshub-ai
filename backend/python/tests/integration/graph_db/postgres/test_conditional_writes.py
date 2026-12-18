@@ -28,6 +28,11 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.integration
 
+APPS = "apps"
+
+
+def _app_doc(key: str) -> dict:
+    return {"id": key, "name": "S3", "type": "S3", "appGroup": "Storage", "scope": "personal", "isActive": True, "createdAtTimestamp": 1, "status": "IDLE"}
 MAPPING = "virtualRecordToDocIdMapping"
 SKILLS = "agentSkills"
 RELATION = "agentSkillRelation"
@@ -296,3 +301,21 @@ async def test_update_if_match_reason_fenced_on_the_attempt(pg_provider, org, or
         assert not await pg_provider.update_node_fields_if_match(key, MAPPING, *write(first))
         assert (await pg_provider.get_document(key, MAPPING)).get("reason") is None
         assert await pg_provider.update_node_fields_if_match(key, MAPPING, *write(second))
+
+
+async def test_begin_licence_lets_one_delivery_of_a_resume_licence_in(pg_provider, org, org_ctx) -> None:
+    """The boot resume's fence at the first status write: N deliveries of one licence race on the app's row, one begins the run, the
+    row carries the token, and a delivery after it (or a later licence) behaves."""
+    from app.connectors.core.sync.resume_claim import begin_licence
+
+    with org_ctx(org):
+        for trial in range(TRIALS):
+            key = f"cw-licence-{trial}"
+            assert await pg_provider.create_node_if_absent(key, APPS, _app_doc(key))
+            results = await asyncio.gather(*(begin_licence(pg_provider, key, "tok-1", "SYNCING") for _ in range(WRITERS)))
+            assert sorted(results, key=bool) == [False] * (WRITERS - 1) + [True], (trial, results)
+            stored = await pg_provider.get_document(key, APPS)
+            assert stored["bootResumeToken"] == "tok-1" and stored["status"] == "SYNCING" and stored["lastSyncStartedAtTimestamp"] > 0
+            assert await begin_licence(pg_provider, key, "tok-1", "SYNCING") is False
+            assert await begin_licence(pg_provider, key, "tok-2", "FULL_SYNCING") is True
+            assert (await pg_provider.get_document(key, APPS))["status"] == "FULL_SYNCING"

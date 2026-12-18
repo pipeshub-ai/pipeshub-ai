@@ -77,6 +77,8 @@ class Kit:
     # A bound on the rows groups hiding their children hide, set below the world's hidden rows: PostgreSQL's former ``HIDDEN_MAX``,
     # patched where it exists, so a run on a tree that still has it shows the refusal and a run on one without it shows none.
     hidden_cap: Callable[[], AbstractContextManager[object]] = contextlib.nullcontext
+    # The store's bound on a view too wide, set to ``n`` rows (PostgreSQL's ``SCOPE_MAX``); None where the store has none (the case then runs without it).
+    scope_cap: Callable[[int], AbstractContextManager[object]] | None = None
     run: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     # Ids written beyond the fixed world (cleared with it), and the people of org A that exist: the ids an echo keeps.
     extra_ids: list[str] = field(default_factory=list)
@@ -90,7 +92,7 @@ class Kit:
 
     def twin(self) -> Kit:
         """An empty world on the same store, for the unreadable-records comparison."""
-        return Kit(self.provider, self.scope, self.after_load, self.low_caps, self.hidden_cap)
+        return Kit(self.provider, self.scope, self.after_load, self.low_caps, self.hidden_cap, self.scope_cap)
 
     def id(self, name: str) -> str:
         if name in UUID_NAMES:      # the route asks a parent's id to be a UUID
