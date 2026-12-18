@@ -91,10 +91,27 @@ def _timeout_ms(timeout: float | None) -> int | None:
     return max(1, int(timeout * 1000)) if timeout is not None else None
 
 
-# Edge fields that make an edge a row of its own beside the pair's plain edge, by edge collection: an edge that sets one (not null or false)
-# is keyed by the first such field, so a write of the pair's plain edge (a sync rewriting a user's link to an app) never replaces it. None
-# here; a provider subclass that keeps such edges names its fields.
-PARALLEL_EDGE_FIELDS: dict[str, tuple[str, ...]] = {}
+class _ParallelEdgeFields(dict[str, tuple[str, ...]]):
+    """Edge collection -> the fields that make an edge a row of its own beside the pair's plain edge: an edge that sets one (not null or
+    false) is keyed by the first such field (``_ekey``), so a write of the pair's plain edge (a sync rewriting a user's link to an app) never
+    replaces it, and the pair's single-row readers read the plain row (``ekey = ''``). A collection whose edges already have keys of their
+    own (a hierarchy edge is the pair's ``ekey = ''`` row) is refused here, when it is named."""
+
+    def __setitem__(self, coll: str, fields: tuple[str, ...]) -> None:
+        if coll in _KEYED_COLLECTIONS:
+            raise ValueError(f"{coll} edges have keys of their own; no field can key a parallel edge there")
+        super().__setitem__(coll, tuple(fields))
+
+    def update(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        for coll, fields in dict(*args, **kwargs).items():
+            self[coll] = fields
+
+
+_KEYED_COLLECTIONS = frozenset({"permission", CollectionNames.AUTHENTICATED_AS.value, CollectionNames.ENTITY_RELATIONS.value,
+                                CollectionNames.NODE_RELATIONS.value})
+# Module-level, one for the process: none here. A module that keeps such edges names its collection's fields when it is imported
+# (``PARALLEL_EDGE_FIELDS[coll] = (...)``), before its provider writes one.
+PARALLEL_EDGE_FIELDS = _ParallelEdgeFields()
 
 
 def _ekey(coll: str, props: dict) -> str:

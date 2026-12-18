@@ -588,7 +588,7 @@ class IdentityMixin(PgBase):
             rows = await self._id_rows("""/* pipeshub:graph.get_app_users */ SELECT u.doc, r.doc->>'sourceUserId' AS sid, a.doc->>'type' AS app
                 FROM graph.edges r JOIN graph.nodes u ON u.org_id = r.org_id AND u.coll = 'users' AND u.id = r.from_id
                 JOIN graph.nodes a ON a.org_id = r.org_id AND a.coll = 'apps' AND a.id = r.to_id
-                WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_id = $2
+                WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_id = $2 AND r.ekey = ''
                   AND EXISTS (SELECT 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'users' AND b.from_id = u.id
                               AND b.to_coll = 'organizations' AND b.to_id = $1 AND b.doc->>'entityType' = 'ORGANIZATION')""", [current_org_id(), connector_id], None)
             return [{**_arango(_doc(r["doc"]), "users"), "sourceUserId": r["sid"], "appName": (r["app"] or "").upper()} for r in rows]
@@ -606,7 +606,7 @@ class IdentityMixin(PgBase):
             return []
         rows = await self._id_rows("""/* pipeshub:graph.get_app_user_links */ SELECT r.from_id AS id, r.doc->>'sourceUserId' AS sid, u.doc->>'email' AS email
             FROM graph.edges r JOIN graph.nodes u ON u.org_id = r.org_id AND u.coll = 'users' AND u.id = r.from_id
-            WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_id = $2
+            WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_id = $2 AND r.ekey = ''
               AND r.doc->>'sourceUserId' IS NOT NULL""", [current_org_id(), connector_id], transaction)
         return [{"id": r["id"], "sourceUserId": r["sid"], "email": r["email"]} for r in rows]
 
@@ -1256,8 +1256,8 @@ class IdentityMixin(PgBase):
     async def get_app_user_by_email(self, email: str, connector_id: str, transaction: str | None = None) -> AppUser | None:
         rows = await self._id_rows("""/* pipeshub:graph.get_app_user_by_email */ SELECT u.doc, r.doc->>'sourceUserId' AS sid FROM graph.edges r
             JOIN graph.nodes u ON u.org_id = r.org_id AND u.coll = 'users' AND u.id = r.from_id
-            WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_coll = 'apps' AND r.to_id = $2 AND lower(u.doc->>'email') = lower($3)
-            ORDER BY u.id LIMIT 1""", [current_org_id(), connector_id, email], transaction)
+            WHERE r.org_id = $1 AND r.coll = 'userAppRelation' AND r.from_coll = 'users' AND r.to_coll = 'apps' AND r.to_id = $2 AND r.ekey = ''
+              AND lower(u.doc->>'email') = lower($3) ORDER BY u.id LIMIT 1""", [current_org_id(), connector_id, email], transaction)
         return AppUser.from_arango_user({**_arango(_doc(rows[0]["doc"]), "users"), "sourceUserId": rows[0]["sid"]}) if rows else None
 
     @_soft(None, flag=True)

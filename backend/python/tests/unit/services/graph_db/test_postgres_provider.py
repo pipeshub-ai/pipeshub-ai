@@ -384,9 +384,9 @@ def test_an_edge_field_named_for_its_collection_keys_an_edge_of_its_own(monkeypa
     from app.services.graph_db.postgres import base
     from app.services.graph_db.postgres.base import _ekey
 
-    monkeypatch.setattr(base, "PARALLEL_EDGE_FIELDS", {})
+    monkeypatch.delitem(base.PARALLEL_EDGE_FIELDS, "userAppRelation", raising=False)
     assert _ekey("userAppRelation", {"syncState": "COMPLETED", "pinned": True}) == ""      # none named: one edge per pair
-    monkeypatch.setattr(base, "PARALLEL_EDGE_FIELDS", {"userAppRelation": ("pinned", "starred")})
+    monkeypatch.setitem(base.PARALLEL_EDGE_FIELDS, "userAppRelation", ("pinned", "starred"))
     assert _ekey("userAppRelation", {"syncState": "COMPLETED"}) == ""
     assert _ekey("userAppRelation", {"pinned": None, "starred": False}) == ""             # unset is the plain edge
     assert _ekey("userAppRelation", {"pinned": "yes"}) == "pinned"
