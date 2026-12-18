@@ -335,6 +335,35 @@ describe('Knowledge Base Controller', () => {
       }
     })
 
+    it('modifierIds forwarded beside authorIds, 21 ids refused', async () => {
+      const handler = getKnowledgeHubNodes(createMockAppConfig())
+      const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { items: [] },
+      })
+      const ids = Array.from({ length: 20 }, (_, i) => `person-${i}`)
+
+      await handler(
+        createMockRequest({ query: { modifierIds: ids.join(','), authorIds: 'person-0' } }),
+        createMockResponse(),
+        createMockNext(),
+      )
+
+      const forwarded = new URL(execStub.firstCall.args[0]).searchParams
+      expect(forwarded.get('modifier_ids')).to.equal(ids.join(','))
+      expect(forwarded.get('author_ids')).to.equal('person-0')
+      const parse = (modifierIds: string) => knowledgeHubNodesSchema.safeParse({ query: { modifierIds, view: 'all' } })
+      expect(parse(ids.join(',')).success).to.be.true
+      expect(parse([...ids, 'person-20'].join(',')).success).to.be.false
+      expect(parse([...ids, ids[0]].join(',')).success).to.be.true // duplicates count once, as on the Python route
+      for (const bad of ['priya@example.com', 'a b', '../x', 'x/y', '-lead']) {
+        const refused = parse(`ok-1,${bad}`)
+        expect(refused.success, bad).to.be.false
+        expect(JSON.stringify(refused.error?.issues)).not.to.include(bad)
+        expect(JSON.stringify(refused.error?.issues)).to.include('modifierIds')
+      }
+    })
+
     describe('with a read service', () => {
       const READ = 'http://localhost:8089'
       const refused = (): Error =>

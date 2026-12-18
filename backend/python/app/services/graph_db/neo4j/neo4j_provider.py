@@ -75,8 +75,10 @@ from app.services.graph_db.common.uncalled_scan import (
 from app.services.graph_db.common.utils import (
     file_extension_key,
     kh_author_edges,
+    kh_modifier_edges,
     record_status_field,
 )
+from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
 from app.utils.db_query_log import expecting
 
 if TYPE_CHECKING:
@@ -1470,12 +1472,15 @@ _EXISTING_KEYS_CHUNK = 20000
 # Whether ``node`` has an Author-facet edge (``$kh_author_edges``) to one of ``$kh_author_ids``, a user or a person node of
 # ``$org_id``: what the Knowledge listing's Author filter reads (`_kh_v2_filters_cypher`).
 # Every Author read keeps to the same records: no placeholder, no internal record (as the options and the limited root's people probe).
-_KH_AUTHOR_CYPHER = (
+_KH_PEOPLE_CYPHER = (
     "NOT coalesce(node.isPlaceholder = true, false) AND NOT coalesce(node.isInternal = true, false) AND "
     f"EXISTS {{ MATCH (node)-[kh_ae:{edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)}]->(kh_ap) "
-    f"WHERE kh_ae.edgeType IN $kh_author_edges AND kh_ap.id IN $kh_author_ids AND kh_ap.orgId = $org_id "
+    "WHERE kh_ae.edgeType IN $kh_<facet>_edges AND kh_ap.id IN $kh_<facet>_ids AND kh_ap.orgId = $org_id "
     f"AND (kh_ap:User OR kh_ap:{collection_to_label(CollectionNames.PEOPLE.value)}) }}"
 )
+_KH_AUTHOR_CYPHER = _KH_PEOPLE_CYPHER.replace("<facet>", "author")
+# The same read for the Last modified by facet: its own edges and ids, so a record must match each facet sent.
+_KH_MODIFIER_CYPHER = _KH_PEOPLE_CYPHER.replace("<facet>", "modifier")
 
 # The ids a split browse decided to list (`Neo4jProvider._kh_split_listed`), read by id in place of the walk. They were decided by
 # earlier statements, so a node deleted or moved to another App since then is dropped here, as the walk would drop it.
@@ -1519,13 +1524,9 @@ _BYTE_UNITS = {"": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**
 
 def _virtual_id_map(rows: list[dict[str, Any]]) -> dict[str, str]:
     """virtualRecordId -> recordId from a ``collect([vid, rid]) AS pairs`` row,
-    first seen winning. One row, not one per record: the driver builds and
-    converts a record object per row, which dominated these maps' cost."""
-    out: dict[str, str] = {}
-    for vid, rid in (rows[0].get("pairs") or []) if rows else ():
-        if vid and rid and vid not in out:
-            out[vid] = rid
-    return out
+    the smallest record id winning, so that readers who reach one content through different grants cite the same record.
+    One row, not one per record: the driver builds and converts a record object per row, which dominated these maps' cost."""
+    return smallest_per_virtual_id((rows[0].get("pairs") or []) if rows else ())
 
 
 class _TransientContainers(Exception):
@@ -9837,6 +9838,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         reason: str | None = None,
         *,
         entities_owed: bool = False,
+        promoted_ids: list[str] | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -9847,6 +9849,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             new_indexing_status (str): The new indexing status to set
             virtual_record_id (Optional[str]): Optional virtual record ID to set
             transaction (Optional[str]): Optional transaction ID
+            promoted_ids (Optional[list[str]]): When given, the ids of the duplicates updated are appended to it
 
         Returns:
             int: Number of records updated
@@ -9995,7 +9998,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 if not bookkeeping_ok:
                     return -1
 
-            promoted = await self._promote_queued_copies(updated_records, transaction)
+            promoted = await self._promote_queued_copies(updated_records, transaction, promoted_ids)
             self.logger.debug(
                 f"✅ Updated {promoted} of {len(queued_records)} QUEUED duplicate record(s) to status {new_indexing_status}"
             )
@@ -10009,9 +10012,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="update_queued_duplicates_status")
             return -1
 
-    async def _promote_queued_copies(self, updates: list[dict], transaction: str | None) -> int:
+    async def _promote_queued_copies(
+        self, updates: list[dict], transaction: str | None, promoted_ids: list[str] | None = None
+    ) -> int:
         """Write each copy's new status only while it is still QUEUED and holds no Force reindex request, in the statement that
-        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written."""
+        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written;
+        ``promoted_ids``, when given, gets their ids."""
         if not updates:
             return 0
         collection = CollectionNames.RECORDS.value
@@ -10031,7 +10037,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             parameters={"nodes": _in_lock_order(nodes, _by_id)},
             txn_id=transaction,
         )
-        return len(rows or [])
+        written = rows or []
+        if promoted_ids is not None:
+            promoted_ids.extend(row["id"] for row in written)
+        return len(written)
 
     async def copy_document_relationships(
         self,
@@ -10581,11 +10590,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 rows = [DatedRow(*payload) for payload in dict.fromkeys(tuple(p) for p in found)]
                 return rows if limit is None else rows[:limit]
 
-            # Build virtualRecordId -> recordId map (first seen wins for dedup)
-            virtual_id_to_record_id: dict[str, str] = {}
-            for payload in found:
-                if payload[0] and payload[1]:
-                    virtual_id_to_record_id.setdefault(payload[0], payload[1])
+            # Build virtualRecordId -> recordId map (the smallest record id wins for dedup)
+            virtual_id_to_record_id = smallest_per_virtual_id((payload[0], payload[1]) for payload in found)
 
             elapsed_time = time.time() - start_time
             self.logger.debug(
@@ -10711,7 +10717,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return _dated_rows(await self.client.execute_query(query, parameters=parameters))
             results = await self.client.execute_query(query, parameters=parameters, plain=True)
 
-            # Build virtualRecordId -> recordId map (first seen wins for dedup)
+            # Build virtualRecordId -> recordId map (the smallest record id wins for dedup)
             virtual_id_to_record_id = _virtual_id_map(results)
 
             elapsed_time = time.time() - start_time
@@ -11103,15 +11109,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return_exceptions=True,
             )
 
-            # Iterated in `targets` order so the merge stays first-seen-wins,
-            # matching what the single uncached query returns.
+            # The smallest record id wins for a virtualRecordId held by several Collections, as in the single uncached query.
             merged: dict[str, str] = {}
             for result in maps:
                 if isinstance(result, Exception):
                     raise result
-                for vid, rid in result.items():
-                    if vid not in merged:
-                        merged[vid] = rid
+                merge_smallest(merged, result)
             return merged
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
@@ -11614,8 +11617,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 tasks.extend(connector_task(cid) for cid in connector_app_ids_set)
                 tasks.append(kb_task(None))
             else:
-                # Scope order, so a virtualRecordId shared by two scoped apps
-                # resolves to the one named first.
                 connectors_to_query = [cid for cid in scope if cid in connector_app_ids_set]
                 tasks.extend(connector_task(cid) for cid in connectors_to_query)
                 # Every other id may be a Collection. The KB query matches only
@@ -11659,16 +11660,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if copies:
                 return copies_of([r for r in results if not isinstance(r, Exception)])
 
-            # Step 6: Merge all virtualRecordId -> recordId dicts (first seen wins)
+            # Step 6: Merge all virtualRecordId -> recordId dicts. The smallest record id wins, whichever task answered first (task order follows a set).
             virtual_id_to_record_id: dict[str, str] = {}
             for i, result in enumerate(results):
                 if isinstance(result, Exception):
                     self.logger.error(f"Task {i} failed: {str(result)}")
                     continue
                 if result:
-                    for vid, rid in result.items():
-                        if vid not in virtual_id_to_record_id:
-                            virtual_id_to_record_id[vid] = rid
+                    merge_smallest(virtual_id_to_record_id, result)
 
             total_time = time.time() - start_time
 
@@ -22974,6 +22973,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         record_group_ids: list[str] | None = None,
         placeholders_prefiltered: bool = False,
         author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> tuple[list[str], dict[str, Any]]:
         """Filter conditions and their bind parameters, as ``(conditions, params)``.
 
@@ -23072,6 +23072,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             params["kh_author_ids"] = list(author_ids)
             params["kh_author_edges"] = kh_author_edges()
             conditions.append("(node.nodeType = 'record' AND node.khAuthor = true)")
+
+        if modifier_ids:
+            # Read as `khAuthor` is (`_KH_MODIFIER_CYPHER`); both conditions must hold when both facets are sent.
+            params["kh_modifier_ids"] = list(modifier_ids)
+            params["kh_modifier_edges"] = kh_modifier_edges()
+            conditions.append("(node.nodeType = 'record' AND node.khModifier = true)")
 
         return conditions, params
 
@@ -23179,6 +23185,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
         names_only: bool = False,
         author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """The root listing (Apps), in the v2 partitioned shape.
 
@@ -23200,7 +23207,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         conditions, params = self._kh_v2_filters_cypher(
             search_query, node_types, record_types, indexing_status,
             created_at, updated_at, size, origins, connector_ids,
-            only_containers=only_containers, author_ids=author_ids,
+            only_containers=only_containers, author_ids=author_ids, modifier_ids=modifier_ids,
         )
         # An App stores none of origin/connector/webUrl/sharingStatus: each is
         # computed here.
@@ -25885,6 +25892,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             only_containers=bool(filters.get("only_containers")),
             record_group_ids=filters.get("record_group_ids"),
             author_ids=filters.get("author_ids"),
+            modifier_ids=filters.get("modifier_ids"),
             # Both listings below decide placeholders on the node itself, before
             # the sort map is built; repeating it on the map re-reads the flag.
             placeholders_prefiltered=True,
@@ -26404,6 +26412,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "hasChildren": "node.id IN $kh_arrows" if split and sidebar else "(khHas OR node.id IN $kh_kept OR khProbe)" if sidebar else "false",
             # Read only when the Author filter asks for it (`needed`): the edge is probed from the node, before the map replaces it.
             "khAuthor": f"({_KH_AUTHOR_CYPHER})",
+            "khModifier": f"({_KH_MODIFIER_CYPHER})",
         }
         needed = {"id"}
         # nodeType costs two string reads per node and only the per-type counts
@@ -26509,6 +26518,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             """
         else:
             # Without a total only the page is read: a row of it the check refuses is dropped and the page read again (the caller's loop).
+            # The sorted rows are collected and cut as a list, as the counted page does, never ended by `LIMIT`: the planner turns ORDER BY + LIMIT
+            # into a Top operator, which on a connector of tens of thousands of rows runs past the per-query memory cap (a sort holds a small fraction of it).
             sort = self._kh_v2_sort_cypher(
                 sort_field, sort_dir, carry=probe_carry, where=keyset, reverse=direction == "prev",
                 lowered=state,
@@ -26516,8 +26527,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             tail = f"""
         {filter_clause}
         {sort}
-        LIMIT $kh_limit
-        WITH collect({{id: node.id, sortKey: sortKey, nullRank: nullRank{probe_field}}}) AS page
+        WITH collect({{id: node.id, sortKey: sortKey, nullRank: nullRank{probe_field}}}) AS rows
+        WITH rows[0..$kh_limit] AS page
         WITH page, null AS total, null AS nRecord, null AS nFolder, null AS nGroup, {probes_of.format("page")} AS khProbes
             """
         enrich = f"""

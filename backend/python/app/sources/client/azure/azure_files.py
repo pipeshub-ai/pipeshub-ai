@@ -26,6 +26,7 @@ except ImportError:
     )
 
 from app.config.configuration_service import ConfigurationService
+from app.sources.client.azure.guarded_transport import guarded_transport
 from app.sources.client.http.address_guard import check_url_allowed
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import parse_retry_after
@@ -123,11 +124,11 @@ class AzureFilesConnectionStringConfig:
                 {"connection_string_length": len(self.connectionString)},
             ) from e
 
-    async def create_async_share_service_client(self) -> AsyncShareServiceClient:
+    async def create_async_share_service_client(self, **sdk_kwargs: object) -> AsyncShareServiceClient:
         """Create AsyncShareServiceClient using connection string"""
         try:
             return AsyncShareServiceClient.from_connection_string(
-                conn_str=self.connectionString, retry_policy=RetryAfterExponentialRetry()
+                conn_str=self.connectionString, retry_policy=RetryAfterExponentialRetry(), **sdk_kwargs
             )
         except (ValueError, AzureError) as e:
             raise AzureFilesConfigurationError(
@@ -220,12 +221,15 @@ class AzureFilesAccountKeyConfig:
                 },
             )
 
-    async def create_async_share_service_client(self) -> AsyncShareServiceClient:
+    async def create_async_share_service_client(self, **sdk_kwargs: object) -> AsyncShareServiceClient:
         """Create AsyncShareServiceClient using account name and key"""
         try:
             account_url = f"{self.endpointProtocol}://{self.accountName}.file.{self.endpointSuffix}"
             return AsyncShareServiceClient(
-                account_url=account_url, credential=self.accountKey, retry_policy=RetryAfterExponentialRetry()
+                account_url=account_url,
+                credential=self.accountKey,
+                retry_policy=RetryAfterExponentialRetry(),
+                **sdk_kwargs,
             )
         except Exception as e:
             raise AzureFilesConfigurationError(
@@ -301,7 +305,7 @@ class AzureFilesEntraIdConfig:
             token_intent="backup",
         )
 
-    async def create_async_share_service_client(self) -> AsyncShareServiceClient:
+    async def create_async_share_service_client(self, **sdk_kwargs: object) -> AsyncShareServiceClient:
         from azure.identity.aio import ClientSecretCredential  # type: ignore
 
         return AsyncShareServiceClient(
@@ -309,6 +313,7 @@ class AzureFilesEntraIdConfig:
             credential=ClientSecretCredential(self.tenantId, self.clientId, self.clientSecret),
             token_intent="backup",
             retry_policy=RetryAfterExponentialRetry(),
+            **sdk_kwargs,
         )
 
     def get_account_name(self) -> str | None:
@@ -331,9 +336,18 @@ class AzureFilesRESTClient:
     def __init__(
         self,
         config: AzureFilesConnectionStringConfig | AzureFilesAccountKeyConfig | AzureFilesEntraIdConfig,
+        *,
+        public_only: bool = True,
     ) -> None:
-        """Initialize with configuration"""
+        """Initialize with configuration.
+
+        ``public_only``: send requests to public addresses only, pinned to the address that
+        was checked. The default is strict; a caller that builds a client for a team connector
+        passes ``public_only_for_scope(scope)`` (see ``app.connectors.core.address_policy``),
+        which leaves a team connector under the deployment rule.
+        """
         self.config = config
+        self.public_only = public_only
         self._share_service_client: Optional[ShareServiceClient] = None
         self._async_share_service_client: Optional[AsyncShareServiceClient] = None
 
@@ -353,9 +367,22 @@ class AzureFilesRESTClient:
         """Get or create the AsyncShareServiceClient"""
         if self._async_share_service_client is None:
             try:
-                client = await self.config.create_async_share_service_client()
                 # Only the async client sends requests; the sync one only names endpoints.
-                await asyncio.to_thread(check_url_allowed, client.url)
+                transport = guarded_transport(public_only=self.public_only)
+                try:
+                    client = await self.config.create_async_share_service_client(transport=transport)
+                    try:
+                        await asyncio.to_thread(
+                            check_url_allowed, client.url, allow_private=False if self.public_only else None
+                        )
+                    except BaseException:
+                        await client.close()
+                        raise
+                except BaseException:
+                    # The SDK client may not exist yet (a malformed URL or connection string):
+                    # the transport's session is released either way.
+                    await transport.close()
+                    raise
                 self._async_share_service_client = client
             except Exception as e:
                 raise AzureFilesConfigurationError(
@@ -468,11 +495,11 @@ class AzureFilesClient(IClient):
 
     @classmethod
     def build_with_connection_string_config(
-        cls, config: AzureFilesConnectionStringConfig
+        cls, config: AzureFilesConnectionStringConfig, *, public_only: bool = True
     ) -> "AzureFilesClient":
         """Build AzureFilesClient with connection string configuration"""
         try:
-            rest_client = AzureFilesRESTClient(config)
+            rest_client = AzureFilesRESTClient(config, public_only=public_only)
             return cls(rest_client)
         except Exception as e:
             if isinstance(e, (AzureFilesConfigurationError, AzureFilesShareError)):
@@ -483,11 +510,11 @@ class AzureFilesClient(IClient):
 
     @classmethod
     def build_with_account_key_config(
-        cls, config: AzureFilesAccountKeyConfig
+        cls, config: AzureFilesAccountKeyConfig, *, public_only: bool = True
     ) -> "AzureFilesClient":
         """Build AzureFilesClient with account key configuration"""
         try:
-            rest_client = AzureFilesRESTClient(config)
+            rest_client = AzureFilesRESTClient(config, public_only=public_only)
             return cls(rest_client)
         except Exception as e:
             if isinstance(e, (AzureFilesConfigurationError, AzureFilesShareError)):
@@ -498,13 +525,13 @@ class AzureFilesClient(IClient):
 
     @classmethod
     def build_with_connection_string(
-        cls, connectionString: str, shareName: Optional[str] = None
+        cls, connectionString: str, shareName: Optional[str] = None, *, public_only: bool = True
     ) -> "AzureFilesClient":
         """Build AzureFilesClient with connection string directly"""
         config = AzureFilesConnectionStringConfig(
             connectionString=connectionString, shareName=shareName
         )
-        return cls.build_with_connection_string_config(config)
+        return cls.build_with_connection_string_config(config, public_only=public_only)
 
     @classmethod
     def build_with_account_key(
@@ -514,6 +541,8 @@ class AzureFilesClient(IClient):
         shareName: Optional[str] = None,
         endpointProtocol: str = "https",
         endpointSuffix: str = "core.windows.net",
+        *,
+        public_only: bool = True,
     ) -> "AzureFilesClient":
         """Build AzureFilesClient with account name and key directly"""
         config = AzureFilesAccountKeyConfig(
@@ -523,7 +552,7 @@ class AzureFilesClient(IClient):
             endpointProtocol=endpointProtocol,
             endpointSuffix=endpointSuffix,
         )
-        return cls.build_with_account_key_config(config)
+        return cls.build_with_account_key_config(config, public_only=public_only)
 
     @classmethod
     async def build_from_services(
@@ -531,8 +560,14 @@ class AzureFilesClient(IClient):
         logger,
         config_service: ConfigurationService,
         connector_instance_id: Optional[str] = None,
+        *,
+        public_only: bool = True,
     ) -> "AzureFilesClient":
-        """Build AzureFilesClient using configuration service"""
+        """Build AzureFilesClient using configuration service
+
+        ``public_only`` is strict by default; a team connector passes
+        ``public_only_for_scope(scope)`` (``app.connectors.core.address_policy``).
+        """
         try:
             # Get Azure Files configuration from config service
             config_data = await cls._get_connector_config(
@@ -551,7 +586,7 @@ class AzureFilesClient(IClient):
                     clientId=auth_config.get("clientId", ""),
                     clientSecret=auth_config.get("clientSecret", ""),
                     shareName=share_name,
-                )))
+                ), public_only=public_only))
 
             if auth_type == "CONNECTION_STRING":
                 connection_string = auth_config.get("connectionString")
@@ -563,7 +598,7 @@ class AzureFilesClient(IClient):
                 config = AzureFilesConnectionStringConfig(
                     connectionString=connection_string, shareName=share_name
                 )
-                return cls.build_with_connection_string_config(config)
+                return cls.build_with_connection_string_config(config, public_only=public_only)
 
             elif auth_type == "ACCOUNT_KEY":
                 account_name = auth_config.get("accountName")
@@ -583,7 +618,7 @@ class AzureFilesClient(IClient):
                     endpointProtocol=endpoint_protocol,
                     endpointSuffix=endpoint_suffix,
                 )
-                return cls.build_with_account_key_config(config)
+                return cls.build_with_account_key_config(config, public_only=public_only)
 
             else:
                 raise AzureFilesConfigurationError(f"Unsupported authType: {auth_type}")

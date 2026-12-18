@@ -11,6 +11,9 @@
  "context.compacted": [
   "worker"
  ],
+ "context.noted": [
+  "worker"
+ ],
  "egress.allowed": [
   "node"
  ],
