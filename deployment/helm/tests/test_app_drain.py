@@ -57,5 +57,15 @@ class AppDrain(unittest.TestCase):
         self.assertEqual(deployment["spec"]["replicas"], 2)
 
 
+PROCESS_MONITOR = CHART.parents[1] / "process_monitor.sh"
+
+
+class StopOrder(unittest.TestCase):
+    def test_the_monitor_stops_the_query_service_before_node(self) -> None:
+        """Why the app needs the sleep: the query service (search) is stopped at SIGTERM while Node still accepts."""
+        cleanup = PROCESS_MONITOR.read_text().split("cleanup() {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(cleanup.index('stop_and_wait "$AGENT_HARNESS_WORKER_PID" "$QUERY_PID"'), cleanup.index('kill "$NODEJS_PID"'))
+
+
 if __name__ == "__main__":
     unittest.main()
