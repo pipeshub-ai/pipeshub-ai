@@ -459,11 +459,18 @@ class ReposSync:
         # checkpoint describe one commit, and walked records are pinned to it like incremental ones.
         walk_ref = current_sha
 
-        last_sha, last_path, last_branch = await self._get_code_repo_checkpoint(project_id)
+        try:
+            last_sha, last_path, last_branch = await self._get_code_repo_checkpoint(project_id, strict=True)
+            stored_point = await self._get_code_sync_point(project_id, strict=True) if last_sha is not None else {}
+        except Exception as e:
+            # Read as absent, it would hide an interrupted difference sync (``applying``) or the Include entries it was synced under.
+            self.logger.warning("Code of project %s not synced, existing records kept: its checkpoint could not be read: %s", project_id, e)
+            c.note_sync_problem(f"code of project {project_path}: the code checkpoint could not be read; existing records kept")
+            await self._keep_stored_code(project_id, project_path)
+            return
         # A checkpoint from before branch selection was taken on the default branch.
         last_branch = last_branch or default_branch
         branch_changed = last_sha is not None and last_branch != branch
-        stored_point = await self._get_code_sync_point(project_id) if last_sha is not None else {}
         if last_sha is not None and stored_point.get("included") and not include:
             # Normally saving the filters deleted the checkpoint; reaching here means the include entries vanished some other way.
             # Widening to the whole project would be a surprise.
@@ -752,7 +759,7 @@ class ReposSync:
         if self.git.mode == "api":
             return GitApi("disabled")
         try:
-            checkpoint = await self._get_code_sync_point(project_id)
+            checkpoint = await self._get_code_sync_point(project_id, strict=True)
             scheme = await read_code_scheme(self.c.record_sync_point, project_id)
         except Exception as e:
             self.logger.warning("Could not read the stamp of project %s: %s", project_id, e)
@@ -1318,8 +1325,9 @@ class ReposSync:
         when its code was never synced -- then it has no code-file records to link to."""
         return (await self._get_code_repo_checkpoint(project_id))[1]
 
-    async def _get_code_repo_checkpoint(self, project_id: int) -> tuple[str | None, str | None, str | None]:
-        """Return the last synced head commit SHA, and the project path and branch it was synced under."""
+    async def _get_code_repo_checkpoint(self, project_id: int, *, strict: bool = False) -> tuple[str | None, str | None, str | None]:
+        """Return the last synced head commit SHA, and the project path and branch it was synced under. ``strict``: a read that fails
+        raises instead of answering "never synced"."""
         from app.config.constants.arangodb import Connectors
         from app.connectors.core.base.sync_point.sync_point import (
             generate_record_sync_point_key,
@@ -1333,6 +1341,8 @@ class ReposSync:
             sha = data.get(GitlabLiterals.LAST_COMMIT_SHA.value)
             return (str(sha) if sha else None), data.get("project_path"), data.get("branch")
         except Exception:
+            if strict:
+                raise
             return None, None, None
 
     async def _get_exclude_meaning(self, project_id: int) -> object:
@@ -1488,11 +1498,13 @@ class ReposSync:
             return None
         return pending, live
 
-    async def _get_code_sync_point(self, project_id: int) -> dict[str, Any]:
-        """The project's code sync point as stored; empty when it is missing or cannot be read."""
+    async def _get_code_sync_point(self, project_id: int, *, strict: bool = False) -> dict[str, Any]:
+        """The project's code sync point as stored; empty when it is missing or cannot be read (``strict``: a failed read raises)."""
         try:
             return await self.c.record_sync_point.read_sync_point(_code_sync_point_key(project_id)) or {}
         except Exception as e:
+            if strict:
+                raise
             self.logger.warning("Could not read the code sync point of project %s: %s", project_id, e)
             return {}
 

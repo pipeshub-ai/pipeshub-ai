@@ -861,6 +861,58 @@ class TestSyncRepoMainRouting:
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
         repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "new-sha", _PROJECT_PATH, "main", stamp=True)
 
+    async def test_an_unreadable_applying_marker_is_not_read_as_a_clean_checkpoint(self) -> None:
+        """The commit read once and the marker read failing: a clean checkpoint would let the unchanged-commit path rewrite it
+        with ``applying`` off and the records of the interrupted sync never reconciled."""
+        from app.connectors.sources.gitlab.repos import _code_sync_point_key
+
+        c, repos = _make_incremental_connector()
+        del repos._get_code_repo_checkpoint  # the real reads
+        c.runtime.ds_call = AsyncMock(return_value=branch_res("sha-a"))
+        stored = {"last_commit_sha": "sha-a", "project_path": _PROJECT_PATH, "branch": "old", "applying": True}
+        reads: list[str] = []
+
+        async def read_sync_point(key: str) -> dict | None:
+            if key != _code_sync_point_key(_PROJECT_ID):
+                return None
+            reads.append(key)
+            if len(reads) > 1:
+                raise RuntimeError("store down")
+            return dict(stored)
+
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=read_sync_point)
+        repos._keep_stored_code = AsyncMock()
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._update_code_repo_checkpoint.assert_not_called()
+        repos._sync_repo_full.assert_not_called()
+        repos._keep_stored_code.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH)
+        assert any("checkpoint could not be read" in str(call.args[0]) for call in c.note_sync_problem.call_args_list)
+
+    async def test_an_unreadable_checkpoint_does_not_let_git_list_on_the_keep_point_stamp(self) -> None:
+        """The stamp is valid with no checkpoint; a checkpoint that could not be read is not "no checkpoint"."""
+        from app.connectors.sources.gitlab.code_scheme import code_scheme_key
+        from app.connectors.sources.gitlab.git_sync import STAMP_VERSION, GitApi
+
+        c, repos = _make_incremental_connector()
+        scheme = {"stampV": STAMP_VERSION, "stampNonce": "n1", "stampSha": "sha-a"}
+
+        async def read_sync_point(key: str) -> dict | None:
+            if key == code_scheme_key(_PROJECT_ID):
+                return scheme
+            raise RuntimeError("store down")
+
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=read_sync_point)
+        repos.git.mode = "git"
+        repos.git.open = AsyncMock(return_value=GitApi("unused"))
+        repos._stored_code_has_encoded_ids = AsyncMock(return_value=True)
+
+        opened = await repos._open_git(_PROJECT_ID, _PROJECT_PATH, "sha-b")
+
+        assert opened == GitApi("state_unreadable")
+        repos.git.open.assert_not_awaited()
+
 
 # ===========================================================================
 # 7. TestModifyFiresReindex — on_new_records event for modify operations
