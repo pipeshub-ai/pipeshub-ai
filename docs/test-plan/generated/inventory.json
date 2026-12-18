@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2158,
  "claimedTestFiles": 4596,
- "claimedTests": 50311,
+ "claimedTests": 50313,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -24624,14 +24624,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 688,
-   "tests": 6634,
+   "tests": 6636,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 607
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6279
+    "unit": 6281
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -26555,7 +26555,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/message-pairs.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 17
+     "tests": 19
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/narration-glide.test.tsx",

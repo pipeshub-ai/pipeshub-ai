@@ -289,7 +289,9 @@ describe('SearchResultsView narrowing', () => {
         searchResults: [hit(200), jiraNoAuthor],
         unindexedMatches: [
           { recordId: 'n-1', recordName: 'Jira name match', connector: 'JIRA' },
-          { recordId: 'n-2', recordName: 'SharePoint name match', connector: 'SHAREPOINT ONLINE' },
+          // Named by the app's own name: matched by its id.
+          { recordId: 'n-3', recordName: 'Team Jira name match', connector: 'Team Jira', connectorId: 'jira-1' },
+          { recordId: 'n-2', recordName: 'SharePoint name match', connector: 'SHAREPOINT ONLINE', connectorId: 'sp-1' },
         ],
       },
     });
@@ -304,6 +306,7 @@ describe('SearchResultsView narrowing', () => {
     expect(cards().map((c) => c.textContent)).toEqual(['Doc 201']);
     // The name-only matches are narrowed by source too.
     expect(screen.getByText('Jira name match')).toBeTruthy();
+    expect(screen.getByText('Team Jira name match')).toBeTruthy();
     expect(screen.queryByText('SharePoint name match')).toBeNull();
   });
 

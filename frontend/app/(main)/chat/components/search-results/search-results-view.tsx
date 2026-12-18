@@ -35,6 +35,7 @@ import {
   narrowingCount,
   narrowingToSearchFields,
   sameNarrowing,
+  sourceKeyOf,
   type ResultNarrowing,
 } from './narrowing';
 
@@ -162,10 +163,22 @@ export function SearchResultsView() {
   const responseNow = (widenedNow ? widenedNow.response : searchResponseMeta?.searchResponse) as
     | { unindexedMatches?: UnindexedMatch[]; accessNotices?: unknown; searchDegraded?: boolean }
     | undefined;
-  // A Source filter the page applies itself applies to the name-only matches too.
-  const unindexedMatches = (responseNow?.unindexedMatches ?? []).filter(
-    (m) => !widenedNow?.sourcesInBrowser || !narrowing.sources.length || narrowing.sources.includes(m.connector ?? ''),
-  );
+  // A Source filter the page applies itself applies to the name-only matches too, by the apps of the results that
+  // showed it: a name-only match names its app by the app's own name, not by its type.
+  const allUnindexed = responseNow?.unindexedMatches ?? [];
+  const pickedApps =
+    widenedNow?.sourcesInBrowser && narrowing.sources.length
+      ? new Set(
+          [...searchResults, ...widenedNow.results]
+            .filter((r) => narrowing.sources.includes(sourceKeyOf(r.metadata)))
+            .map((r) => r.metadata.connectorId),
+        )
+      : null;
+  const unindexedMatches = pickedApps
+    ? allUnindexed.filter(
+        (m) => (m.connectorId && pickedApps.has(m.connectorId)) || narrowing.sources.includes(m.connector ?? ''),
+      )
+    : allUnindexed;
   const accessNotices = readAccessNotices(responseNow?.accessNotices);
   // "Nothing to search yet" is only true of a connector that has never finished a sync; a resync gets the banner and the usual no-match text.
   const syncing = accessNotices.find((n) => n.code === 'connector_syncing' && n.firstSync === true);
