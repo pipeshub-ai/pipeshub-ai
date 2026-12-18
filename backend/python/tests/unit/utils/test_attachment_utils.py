@@ -923,6 +923,19 @@ class TestKeepAccessibleAttachments:
         )
 
     @pytest.mark.asyncio
+    async def test_a_reader_with_no_grant_gets_the_smallest_copy_they_may_read_whatever_order_the_rows_come_in(self) -> None:
+        graph = self._graph(set())
+        copies = [{"id": rid, "virtualRecordId": "shared", "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"}
+                  for rid in ("up-c", "up-a", "up-b")]
+        access = MagicMock(graph_grants_chat_content=False)
+        access.can_read_chat_content = AsyncMock(side_effect=lambda graph, *, record, **kw: record != "up-a")  # the smallest is not theirs
+        for rows in (copies, list(reversed(copies))):
+            graph.get_nodes_by_field_in = AsyncMock(return_value=rows)
+            with patch("app.utils.attachment_utils.get_chat_content_access", return_value=access):
+                kept, _ = await self._keep(graph, [{"virtualRecordId": "shared", "recordId": "forged"}], [], conversation_id="conv-1", acl_version=3)
+            assert kept == [{"virtualRecordId": "shared", "recordId": "up-b"}]
+
+    @pytest.mark.asyncio
     async def test_a_service_account_keeps_only_this_orgs_chat_attachments(self) -> None:
         graph = self._graph(set())
         graph.get_nodes_by_field_in = AsyncMock(return_value=[
@@ -938,3 +951,15 @@ class TestKeepAccessibleAttachments:
         kept_turn, _ = await self._keep(graph, turn, [], service_account=True)
         assert kept_turn == [{"virtualRecordId": "svc-upload", "recordId": "up-1"}]
         graph.check_access.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_service_account_names_the_smallest_copy_whatever_order_the_rows_come_in(self) -> None:
+        graph = self._graph(set())
+        copies = [
+            {"id": "up-b", "virtualRecordId": "svc-upload", "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"},
+            {"id": "up-a", "virtualRecordId": "svc-upload", "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"},
+        ]
+        for rows in (copies, list(reversed(copies))):
+            graph.get_nodes_by_field_in = AsyncMock(return_value=rows)
+            kept_turn, _ = await self._keep(graph, [{"virtualRecordId": "svc-upload", "recordId": "forged"}], [], service_account=True)
+            assert kept_turn == [{"virtualRecordId": "svc-upload", "recordId": "up-a"}]
