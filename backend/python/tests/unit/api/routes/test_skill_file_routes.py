@@ -638,6 +638,19 @@ class TestReasonsAndWarnings:
         skill = json.loads((await routes.get_skill(asha, "deck")).body)
         assert skill["fileWarnings"] == {"assets/deck.warn": "contains macros"}
 
+    async def test_an_upload_is_checked_once_and_stored_with_that_verdict(
+        self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        await _personal_skill(graph)
+        policy = MagicMock(wraps=_Verdicts())
+        with patch(_POLICY_AT, return_value=policy):
+            await upload_resource(_req(graph, "asha"), "deck", path="assets/deck.warn", file=_file(_BINARY))
+        assert policy.admits.call_count == 1
+        doc = _doc(graph, "deck")
+        assert dict(zip(doc["resourcePaths"], doc["resourceWarnings"], strict=True)) == {
+            "assets/deck.warn": "contains macros",
+        }
+
     async def test_a_document_from_before_warnings_lists_none(
         self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:

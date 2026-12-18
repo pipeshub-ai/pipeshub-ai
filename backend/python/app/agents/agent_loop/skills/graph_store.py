@@ -1445,7 +1445,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
                 if ref is not None and verify and ref.document_id not in stored and not await self._still_holds(ref):
                     ref = None
                 if ref is None:
-                    # The policy admitted the file before it got here; asked again for the warning it is stored with.
+                    # The route's verdict rides on admitted bytes (`AdmittedBytes`); other bytes are checked here.
                     warning = await asyncio.to_thread(file_warning, path, data) if isinstance(content, bytes) else ""
                     document_id = await skill_resource_blobs().put(self._org_id, self._key(name), path, data, ctype)
                     stored.add(document_id)
