@@ -3380,7 +3380,11 @@ async function regenerateAnswersInternal(
           existingConversation.projectId,
           ownerProjectOptions(req, deps, existingConversation._id),
         );
-    applyProjectScope(aiPayload, regenProject, req.body.noSources === true);
+    applyProjectScope(
+      aiPayload,
+      regenProject,
+      (req.body as { noSources?: unknown }).noSources === true,
+    );
     if (existingConversation.projectId) {
       void ProjectService.touchActivity(
         existingConversation.projectId.toString(),
