@@ -221,13 +221,17 @@ _BARE_REF_RE: Final = re.compile(r"(?<![\w/.=(\[-])(ref\d+)(?![\w/-])")
 _REF_TARGET_RE: Final = re.compile(r"ref\d+|https?://ref\d+\.xyz/?")
 
 
+# What may wrap a citation id, or follow it as sentence punctuation, on either side.
+_AROUND_ID: Final = " \t\"'`<>[]().,;:!?"
+
+
 def _ids_in(target: str) -> int:
     """How many citation ids a removed link target or bare URL names: ``ref8``, ``https://ref8.xyz``, each of a grouped
-    ``ref8,ref9``, and one wrapped in brackets or quotes (``[ref8]``, ``"ref8"``); sentence punctuation after it is not
-    part of it."""
-    return sum(
-        bool(_REF_TARGET_RE.fullmatch(part.strip().strip("[]\"'").rstrip(".,;:!?)"))) for part in target.split(",")
-    )
+    ``ref8,ref9``, and one inside the wrappers and sentence punctuation `normalize_malformed_citations` reads past
+    (``[ref8]``, ``"ref8"``, `` `ref8` ``, ``(ref8)``, ``<ref8>.``, ``https://ref8.xyz.``). A longer host
+    (``https://ref8.xyz.example``) is not one."""
+    return sum(bool(_REF_TARGET_RE.fullmatch(part.strip(_AROUND_ID))) for part in target.split(","))
+
 # Anything a markdown renderer (GFM autolinks included) could turn into a link: any scheme, `www.` and `mailto:`,
 # in any case, with the parentheses or angle brackets around it.
 _BARE_URL_RE: Final = re.compile(
