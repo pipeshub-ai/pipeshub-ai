@@ -8,20 +8,20 @@ other answer is raised so the erasure is retried.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import docker.errors
 import pytest
 import requests
 
-from app.harness.sandbox.docker_broker import (
-    DockerSandboxBroker,
-)
 from tests.unit.harness.sandbox_broker.test_docker_broker import (
     _broker_on,  # pyright: ignore[reportPrivateUsage]
     _FakeApi,  # pyright: ignore[reportPrivateUsage]
     _FakeProvider,  # pyright: ignore[reportPrivateUsage]
 )
+
+if TYPE_CHECKING:
+    from app.harness.sandbox.docker_broker import DockerSandboxBroker
 
 IMAGE = "registry.example/pipeshub-sandbox:0.8.0"
 VOLUME = "pxh-data"
