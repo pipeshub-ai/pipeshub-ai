@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2158,
- "claimedTestFiles": 4602,
- "claimedTests": 50420,
+ "harnessTestFiles": 2160,
+ "claimedTestFiles": 4607,
+ "claimedTests": 50457,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3823
+  "unit": 3828
  },
  "components": [
   {
@@ -4598,8 +4598,8 @@
    "id": "WRK",
    "name": "Worker, claimer and loop kernel",
    "status": "built",
-   "files": 281,
-   "tests": 1874,
+   "files": 282,
+   "tests": 1876,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4608,7 +4608,7 @@
     "gate-slow": 1,
     "integration": 2,
     "replay": 17,
-    "unit": 222
+    "unit": 223
    },
    "testsByLevel": {
     "cohesion": 8,
@@ -4618,7 +4618,7 @@
     "gate-slow": 9,
     "integration": 21,
     "replay": 75,
-    "unit": 1392
+    "unit": 1394
    },
    "markers": {
     "fault": 11,
@@ -4948,6 +4948,12 @@
      "level": "unit",
      "markers": [],
      "tests": 3
+    },
+    {
+     "path": "backend/python/tests/unit/harness/assembly/test_cache_principal.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_chat.py",
@@ -6813,8 +6819,8 @@
    "id": "MGW",
    "name": "Model gateway and transports",
    "status": "built",
-   "files": 84,
-   "tests": 660,
+   "files": 85,
+   "tests": 670,
    "filesByLevel": {
     "cohesion": 1,
     "component": 1,
@@ -6822,7 +6828,7 @@
     "integration": 3,
     "integration-docker": 1,
     "replay": 1,
-    "unit": 75
+    "unit": 76
    },
    "testsByLevel": {
     "cohesion": 5,
@@ -6831,7 +6837,7 @@
     "integration": 4,
     "integration-docker": 2,
     "replay": 1,
-    "unit": 595
+    "unit": 605
    },
    "markers": {
     "docker": 1,
@@ -7263,6 +7269,12 @@
      "tests": 9
     },
     {
+     "path": "backend/python/tests/unit/harness_core/models/test_call_cache_salt.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/models/test_families.py",
      "level": "unit",
      "markers": [],
@@ -7314,7 +7326,7 @@
      "path": "backend/python/tests/unit/harness_core/models/test_prompt_cache_retention_setting.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "backend/python/tests/unit/harness_core/models/test_prompts.py",
@@ -18064,15 +18076,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 975,
-   "tests": 20854,
+   "files": 978,
+   "tests": 20879,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 956
+    "unit": 959
    },
    "testsByLevel": {
     "contract": 93,
@@ -18080,7 +18092,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20673
+    "unit": 20698
    },
    "markers": {
     "ai_agents": 6,
@@ -21468,6 +21480,18 @@
      "tests": 6
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_cache_isolation.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 20
+    },
+    {
+     "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_cache_principal.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_g52_date_line_cache.py",
      "level": "unit",
      "markers": [],
@@ -22590,6 +22614,12 @@
      "level": "unit",
      "markers": [],
      "tests": 8
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_agent_cache_principal.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_capabilities_gate.py",
