@@ -84,7 +84,6 @@ class TestNeedsWholeDocument:
         "fulll rundown of the K5 product specification pls",       # a summary word it lacked, a doubled letter
         "Give me the highlights of the board pack.",
         "whats on the bridging order? whole thing please",          # "the whole thing" is the document
-        "What's happening with parking? Give me the full notice.",  # a kind of document
         "give me an overveiw of the Confluence Cloud connector",    # two letters swapped
         "can you summarsie the handbook",
         "Can I get the gist of the charter?",
@@ -119,21 +118,20 @@ class TestNeedsWholeDocument:
         "Did they pay the full invoice in cash?", "What is the full notice for the period?",
         "What is the full statement for the period?", "book the whole charter for Saturday",
         "the full statement at the bottom", "the line items sums up to 40", "the numbers summed up to 12",
-        "the sum up front",
+        "the sum up front", "Please pay the sum up-front",
+        "Give me the full notice.",  # a kind after a scope word: left out, as a field of one reads the same
+        "What is the full invoice's total?", "What is the full statement's balance?", "the full invoices' totals",
+        "What is the full notice-period?", "the entire notice-period length", "When is the full invoice from Acme due?",
+        "Did they pay the full invoice from Acme in cash?",
     ])
     def test_a_pinpoint_question_with_those_words_stays_ordinary(self, text: str) -> None:
         assert needs_whole_document(None, text) is False
 
-    def test_a_kind_of_document_or_a_misspelt_scope_counts_beside_an_exhaustive_scope(self) -> None:
-        assert needs_whole_document(None, "read the whole invoice") is True
-        assert needs_whole_document(None, "Give me the full notice.") is True
-        assert needs_whole_document(None, "send me the whole signed letter") is True
-        assert needs_whole_document(None, "Can I see the full letter from Lindqvist about the readings?") is True
+    def test_the_whole_thing_and_a_misspelt_scope_beside_a_document(self) -> None:
         assert needs_whole_document(None, "what's on the bridging order? whole thing please") is True
-        assert needs_whole_document(None, "Send me the full invoice (INV-123).") is True
-        assert needs_whole_document(None, "Give me the full notice\u2014please.") is True
-        assert needs_whole_document(None, "the full notice about parking under the office") is True
+        assert needs_whole_document(None, "read the whole invoice") is True  # a weak operation and a scope, as on main
         assert needs_whole_document(None, "sum it up for me") is True
+        assert needs_whole_document(None, "Can you sum it up to one sentence?") is True  # a length, not arithmetic
         assert needs_whole_document(None, "go through the comprehensiv report") is True
 
     def test_spaces_inside_a_summary_word_cost_linear_time(self) -> None:

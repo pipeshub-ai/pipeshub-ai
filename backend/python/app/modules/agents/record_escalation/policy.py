@@ -50,7 +50,7 @@ _AGGREGATIVE_OPERATION = r"""
     | critique | compar (?: e | ison ) | contrast
     | due \s+ diligence | deep \s+ dive
     | run -? downs? | low -? downs? | round -? ups? | gist | pr[eé]cis
-    | sum (?: s | med | ming )? \s+ (?: it \s+ | this \s+ | that \s+ )? up (?! \s+ (?: to | front ) \b )
+    | sum (?: s | med | ming )? \s+ (?: (?: it | this | that ) \s+ up | up (?! [\s-]+ (?: to | front ) \b ) )
 """
 
 # Things that can only be reported by having seen the whole document: naming
@@ -90,19 +90,10 @@ _DOCUMENT_NOUN = r"""
     | text | content | it | this | that
 """
 
-# A kind of document asked for whole: "the" (or "this", "my"…) and a scope word before it, at most one other word
-# between ("the full notice", "the whole signed invoice"), and nothing after it but the end, punctuation, "please",
-# "from" or "about" ("the full letter from Lindqvist"). A kind followed by another noun, or by a preposition that leads
-# to one, is a field or another thing ("the full invoice number", "the full invoice to date", "the full notice for the
-# period", "the whole charter for Saturday"), and one without a determiner is an idiom ("give full notice", "in full
-# receipt of"). "The whole thing" is the whole of whatever was named.
-_WHOLE_KIND = r"""
-      (?: whole | entire ) \s+ thing
-    | (?: the | this | that | my | our | your | their ) \s+ (?: whole | entire | full | complete ) \s+
-      (?: (?! (?: the | a | an | this | that ) \b ) [a-z'-]+ \s+ )?
-      (?: notice | letter | handbook | guide | runbook | playbook | charter | certificate
-        | invoice | receipt | statement | proposal | postmortem | addendum ) s?
-      (?= \s* (?: $ | [.,;:!?()\[\]"'’—–-] | (?: from | about | please | pls ) \b ) )
+# "The whole thing": the whole of whatever the request named. A kind of document after a scope word ("the full notice")
+# is left out: a pattern cannot tell it from a field of one ("the full notice period", "the full invoice's total").
+_WHOLE_THING = r"""
+    (?: whole | entire ) \s+ thing
 """
 
 
@@ -149,7 +140,7 @@ _AGGREGATIVE_OBJECT_RE = _alt(_AGGREGATIVE_OBJECT)
 _WEAK_OPERATION_RE = _alt(_WEAK_OPERATION)
 _EXHAUSTIVE_SCOPE_RE = _alt(_EXHAUSTIVE_SCOPE)
 _DOCUMENT_NOUN_RE = _alt(_DOCUMENT_NOUN)
-_WHOLE_KIND_RE = _alt(_WHOLE_KIND)
+_WHOLE_THING_RE = _alt(_WHOLE_THING)
 
 
 def needs_whole_document(marker: str | None, *texts: str) -> bool:
@@ -183,7 +174,7 @@ def needs_whole_document(marker: str | None, *texts: str) -> bool:
 
     document_scoped = bool(_DOCUMENT_NOUN_RE.search(combined))
     exhaustive = bool(_EXHAUSTIVE_SCOPE_RE.search(combined)) or _misspelt(combined, _TYPO_TOLERANT_SCOPES)
-    if (exhaustive and document_scoped) or _WHOLE_KIND_RE.search(combined):
+    if (exhaustive and document_scoped) or _WHOLE_THING_RE.search(combined):
         return True
     return bool(_WEAK_OPERATION_RE.search(combined)) and (document_scoped or exhaustive)
 
