@@ -89,6 +89,8 @@ export { ConnectorOverviewExtras } from '@/app/(main)/workspace/connectors/compo
 export { ConnectorConfigureExtras } from '@/app/(main)/workspace/connectors/components/configure-tab/connector-configure-extras';
 // How the access check words a connector's results (OSS: the dialog's own wording for every connector)
 export { useAccessCheckKeys } from '@/app/(main)/workspace/connectors/components/instance-panel/access-check-keys';
+// Whether a connector's overview lists the people who connected their accounts (OSS: for an admin, on every team connector)
+export { useShowConnectedUsers } from '@/app/(main)/workspace/connectors/components/instance-panel/use-show-connected-users';
 // Team connectors to warn about before setup: their data is searchable by the whole organization (OSS: no source permissions applied)
 export { TEAM_CONNECTOR_VISIBILITY_WARNINGS } from '@/app/(main)/workspace/connectors/utils/team-visibility-warning';
 // A toolset's "Tool approvals" (OSS: what its tools do by default; organization rules aren't set here)

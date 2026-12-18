@@ -31,6 +31,7 @@ from app.services.graph_db.arango.record_schema_guard import (
     generation_of_schema,
     is_record_schema_error,
 )
+from tests.support.edition_defaults import extra_app_schema_pins
 
 # Change the rule -> this hash changes -> bump RECORD_SCHEMA_GENERATION, then update the pair below.
 PINNED = {
@@ -79,7 +80,15 @@ APPS_PINNED = {
     8: "416aa83ffdeec758e5f44f469d735453043fc77e2632bfa8a2412c3c91042ae6",  # + bootResumeToken
     9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore (round 14's rule: a database a round-14 build raised to 9 must be widened by 10)
     10: "70bf61d6e62d196528d7a8dc2c66d00d72f96faea9b53b269e3d336617581b00",  # + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt
+    # This change's own builds stamped 7, then 8, for their rule (f0f5912ff2fe5e812fd418f99cd5e0f21697c9f8e32d05767bcb45f121840237
+    # and 18608a56d3e0530838d25f7d8bc2c76d73596ce7f6f08ae2207cae9f04cb26d3: the sync progress fields on main's 6, then 7), which
+    # collide with main's own; 11 is above them all.
+    11: "69c5efaddb33fed512d86a8f15a65914e56979e40fca8aac21fd2be662ddd461",  # 10 + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
 }
+
+# The shared pins, before a build adds its own: only these go in schema_pins.ledger.
+SHARED_APPS_PINNED = dict(APPS_PINNED)
+APPS_PINNED.update(extra_app_schema_pins())
 
 
 def _hash(schema: dict) -> str:
@@ -240,7 +249,8 @@ _SYNTHETIC_TABLES = {"records": {1: _H1, 2: _H2}, "apps": {1: _H3}}
 
 
 def test_the_pins_only_ever_append_to_the_ledger() -> None:
-    assert _pin_problems(_read_ledger(LEDGER.read_text()), _TABLES) == []
+    # A build's own pins live in its edition_defaults; the hash test above still checks the one it runs on.
+    assert _pin_problems(_read_ledger(LEDGER.read_text()), {**_TABLES, "apps": SHARED_APPS_PINNED}) == []
 
 
 def test_a_synthetic_ledger_agrees_with_its_pins() -> None:

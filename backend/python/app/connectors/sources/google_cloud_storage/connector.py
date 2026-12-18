@@ -708,6 +708,7 @@ class GCSConnector(BaseConnector):
             await self._create_record_groups_for_buckets(buckets_to_sync, bucket_ts_map)
 
             # Sync each bucket
+            self.progress.set_units("bucket", 0, sum(1 for b in buckets_to_sync if b))
             for bucket_name in buckets_to_sync:
                 if not bucket_name:
                     continue
@@ -723,6 +724,8 @@ class GCSConnector(BaseConnector):
                     self._sync_incomplete = True
                     self._bucket_problems.setdefault(bucket_name, ("sync_failed", type(e).__name__))
                     continue
+                finally:
+                    self.progress.advance_units("bucket")
 
             await self._report_bucket_problems([b for b in buckets_to_sync if b])
             self.logger.info("GCS full sync completed.")
@@ -1170,13 +1173,17 @@ class GCSConnector(BaseConnector):
                             is_folder = key.endswith("/")
 
                             if not (scope.includes_folder(key) if is_folder else scope.includes_file(key)):
+                                if not is_folder:
+                                    self.progress.note_filtered("folder")
                                 continue
 
                             if not is_folder and not extension_passes_filter(sync_filters, get_file_extension(key)):
                                 self.logger.debug(f"Skipping {key}: excluded by the file extensions filter")
+                                self.progress.note_filtered("extension")
                                 continue
 
                             if not self._pass_date_filters(obj, *user_date_filters):
+                                self.progress.note_filtered("date")
                                 continue
 
                             # Kept before processing: an object that fails to process still exists.
@@ -2055,6 +2062,7 @@ class GCSConnector(BaseConnector):
                 self.logger.warning("No buckets to sync")
                 return
 
+            self.progress.set_units("bucket", 0, sum(1 for b in buckets_to_sync if b))
             for bucket_name in buckets_to_sync:
                 if not bucket_name:
                     continue
@@ -2068,6 +2076,8 @@ class GCSConnector(BaseConnector):
                     )
                     self._bucket_problems.setdefault(bucket_name, ("sync_failed", type(e).__name__))
                     continue
+                finally:
+                    self.progress.advance_units("bucket")
 
             await self._report_bucket_problems([b for b in buckets_to_sync if b])
             self.logger.info("GCS incremental sync completed.")
