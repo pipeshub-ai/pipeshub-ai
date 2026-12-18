@@ -32,6 +32,15 @@ export const registerScopeFiltersView = (
 };
 
 /**
+ * `filters` as its caller chose them: without the ids a build added for its own search (see `registerScopeFiltersView`).
+ * A view claims only ids its build's own search reads and removes before the retrieval scope is built: the ids stay in
+ * the outgoing filters, and a project chat then searches the whole project around them.
+ */
+export const chosenFiltersOf = (
+  filters: Record<string, unknown>,
+): Record<string, unknown> => scopeFiltersView(filters);
+
+/**
  * The scope a `user_query` is stored with, which is what the chat UI restores when the chat is reopened.
  *
  * The UI sends `appliedFilters` (ids with the names its pills show); that is stored as sent. An API
