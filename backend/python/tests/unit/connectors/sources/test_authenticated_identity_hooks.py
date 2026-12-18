@@ -24,6 +24,7 @@ from app.connectors.core.base.connector.source_user_listing import (
     Presence,
     SourceUserListing,
 )
+from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     ConfluenceConnector,
 )
@@ -1118,6 +1119,29 @@ class TestConfluenceDataCenter:
         conn._get_fresh_datasource.return_value.get_user_v1.assert_awaited_once_with(username="dev")
         assert _registered(conn) == ("dev@corp.com", "8a7f808a")
 
+    @pytest.mark.parametrize("detail_status", [500, 503, None], ids=["500", "503", "no_answer"])
+    async def test_a_profile_read_that_failed_registers_nothing(self, detail_status: int | None) -> None:
+        """/user/current names the account but not its email; the profile call that carries it did not answer.
+        The email is unknown, not hidden: no id is passed, so the link stays as it is."""
+        conn = self._conn(
+            _json_response(200, {"userKey": "8a7f808a", "username": "dev"}),
+            _json_response(detail_status, {}) if detail_status else None,
+        )
+
+        await ConfluenceDataCenterConnector._register_authenticated_identity(conn)
+
+        conn.register_authenticated_source_user.assert_not_awaited()
+
+    async def test_a_profile_that_shows_no_email_registers_the_account_without_one(self) -> None:
+        conn = self._conn(
+            _json_response(200, {"userKey": "8a7f808a", "username": "dev"}),
+            _json_response(200, {"name": "dev"}),
+        )
+
+        await ConfluenceDataCenterConnector._register_authenticated_identity(conn)
+
+        assert _registered(conn) == (None, "8a7f808a")
+
     @pytest.mark.parametrize("failure", ["refused", "raises"])
     async def test_a_failed_identity_read_still_removes_a_link_the_listing_rules_out(self, failure: str) -> None:
         conn = self._conn(_json_response(401, {}))
@@ -1259,10 +1283,11 @@ class TestJiraCloudSyncOrder:
             _deactivated_account_ids=set(), _shown_inactive_ids=set(), _user_listing=None,
             _user_read_unfinished=False, _listed_account_ids={"acc-1"},
         )
-        conn._expire_org_gate = step("gate")
+        conn.scope = ConnectorScope.TEAM.value
         conn.drop_authenticator_link_if_listed = step("drop")
         conn.data_entities_processor = MagicMock(
             get_all_active_users=step("active", active_users), on_new_app_users=step("write"),
+            withdraw_team_app_edge=step("gate"),
         )
         self.listing = _creator_listing("creator@corp.com")
 
@@ -1279,6 +1304,9 @@ class TestJiraCloudSyncOrder:
         conn._unlicensed_ids = MagicMock(return_value=set())
         conn._note_newly_listed = step("noted", set())
         conn._withdraw_ineligible_app_users = step("withdraw")
+        # The link step decides to link (its other outcomes are cases of their own): it registers the account with this sync's listing.
+        conn._link_authenticated_account = partial(JiraConnector._link_authenticated_account, conn)
+        conn._authenticated_link = MagicMock(return_value="link")
         conn.register_authenticated_source_user = step("register", error=_AtlassianStop())
         return conn
 
@@ -1300,7 +1328,7 @@ class TestJiraCloudSyncOrder:
     async def test_the_removal_pass_runs_before_the_org_gate_that_can_raise(self) -> None:
         order: list[str] = []
         conn = self._conn(order, active_users=[MagicMock()])
-        conn._expire_org_gate = AsyncMock(side_effect=RuntimeError("gate read failed"))
+        conn.data_entities_processor.withdraw_team_app_edge = AsyncMock(side_effect=RuntimeError("gate write failed"))
 
         with pytest.raises(RuntimeError):
             await self._run(conn)
@@ -2390,7 +2418,7 @@ class TestGitHubTeamsSyncOrder:
     async def test_the_removal_pass_runs_before_anything_that_can_raise(self) -> None:
         order: list[str] = []
         conn = _connector(GitHubTeamsConnector, record_sync_point=MagicMock(), repos=MagicMock(), runtime=MagicMock())
-        conn.data_entities_processor = MagicMock(org_id="org")
+        conn.data_entities_processor = MagicMock(org_id="org", withdraw_team_app_edge=AsyncMock())
         conn.drop_authenticator_link_if_listed = _steps(order)("drop")
         conn.repos.timestamps.cancel = AsyncMock(side_effect=RuntimeError("down"))
 
@@ -2520,7 +2548,7 @@ class TestUserSyncRaisesNoFullPass:
             GitHubTeamsConnector, record_sync_point=MagicMock(), repos=MagicMock(), runtime=MagicMock(),
             users=MagicMock(), projects=MagicMock(), config_service=MagicMock(),
         )
-        conn.data_entities_processor = MagicMock(org_id="org")
+        conn.data_entities_processor = MagicMock(org_id="org", withdraw_team_app_edge=AsyncMock())
         conn.repos.timestamps.cancel = AsyncMock()
         conn.runtime.refresh_token_if_needed = AsyncMock()
         conn.runtime.log_rate_budget = AsyncMock()

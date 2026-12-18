@@ -276,7 +276,7 @@ CLASSIFICATION: dict[str, str] = {
         "delete_connector_instance", "delete_record", "delete_records_and_relations", "delete_records_recursive", "delete_single_record", "delete_team_member_edges",
         "delete_record_entity_relations",
         "increment_node_field", "purge_trash_kept_record_groups", "purge_trashed_records", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_nodes_by_field",
-        "remove_user_access_to_connector", "remove_unlinked_user_access_to_connector", "remove_grants_on_records_owned_by",
+        "remove_user_access_to_connector", "remove_grants_on_records_owned_by",
         "remove_sync_point", "delete_sync_points_by_connector_id", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "sweep_deleted_connector_writes", "remove_orphan_owed_markers",
         "update_sync_point_if", "upsert_sync_point",
     ], "none"),
