@@ -167,6 +167,8 @@ export function describeCitationVerificationContract(
     let pending: (() => Promise<unknown>) | undefined = before;
     return {
       getVerifications: (o, ids) => store.getVerifications(o, ids),
+      listVerifications: (o, page) => store.listVerifications(o, page),
+      deleteVerifications: (o, ids) => store.deleteVerifications(o, ids),
       recordVerification: async (o, r, readRow) => {
         const run = pending;
         pending = undefined;
@@ -216,6 +218,35 @@ export function describeCitationVerificationContract(
     const writer = interleaved(async () => store.recordVerification(org, failedAttempt('c1'), (await read(org, 'c1'))!));
     expect(await recordVerificationResults(org, [failedAttempt('c1')], writer)).to.deep.equal({ written: 0, dropped: 1, failed: 0 });
     expect((await read(org, 'c1'))!.version).to.equal(2);
+  });
+
+  it('CIT-3b: listVerifications pages the org\'s rows in citation-id order, resumable from the last id; another org\'s never', async () => {
+    const ids = ['c-04', 'c-01', 'c-03', 'c-02', 'c-05'];
+    for (const id of ids) expect(await store.recordVerification(org, result(id), none(id))).to.equal(true);
+    const other = fx.newOrg();
+    expect(await store.recordVerification(other, result('c-00'), none('c-00'))).to.equal(true);
+    const seen: string[] = [];
+    let after: string | undefined;
+    for (let pages = 0; pages < 10; pages += 1) {
+      const page = await store.listVerifications(org, { limit: 2, ...(after !== undefined ? { after } : {}) });
+      if (page.length === 0) break;
+      expect(page.length).to.be.at.most(2);
+      seen.push(...page.map((row) => row.citationId));
+      after = page[page.length - 1]!.citationId;
+    }
+    expect(seen).to.deep.equal([...ids].sort());
+    expect((await store.listVerifications(org, { limit: 10 }))[0]).to.include({ citationId: 'c-01', status: 'verified', version: 1 });
+    expect(await store.listVerifications(org, { limit: 0 })).to.deep.equal([]);
+  });
+
+  it('CIT-3b: deleteVerifications deletes only the org\'s rows of those citations and counts them', async () => {
+    for (const id of ['d1', 'd2', 'd3']) expect(await store.recordVerification(org, result(id), none(id))).to.equal(true);
+    const other = fx.newOrg();
+    expect(await store.recordVerification(other, result('d1'), none('d1'))).to.equal(true);
+    expect(await store.deleteVerifications(org, ['d1', 'd3', 'never'])).to.equal(2);
+    expect(await store.deleteVerifications(org, [])).to.equal(0);
+    expect([...(await store.getVerifications(org, ['d1', 'd2', 'd3'])).keys()]).to.deep.equal(['d2']);
+    expect((await store.getVerifications(other, ['d1'])).size).to.equal(1);
   });
 
   it('an org reads and writes only its own rows', async () => {

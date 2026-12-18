@@ -1,5 +1,9 @@
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
 import {
+  checkOnView,
+  citationsOfMessages,
+} from '../services/citation-verification-triggers';
+import {
   CITED_RECORDS_MAX,
   READ_RECORD_ROWS_MAX,
   withServedAssistantMode,
@@ -1748,6 +1752,9 @@ export const getConversationById =
           filter: rowFilter,
         }),
       );
+
+      // MEM-V2-CIT-3b: the page's answer citations are checked after it is served; the page never waits for them.
+      void checkOnView(String(orgId), citationsOfMessages(messages));
 
       await conversationExtensions().content.viewed({
         appConfig,
@@ -7066,6 +7073,9 @@ export const getAgentConversationById =
           filter: rowFilter,
         }),
       );
+
+      // MEM-V2-CIT-3b: the page's answer citations are checked after it is served; the page never waits for them.
+      void checkOnView(String(orgId), citationsOfMessages(messages));
 
       // A recipient may be on the conversation only through a share, so what the owner
       // created since sharing is granted as they read.

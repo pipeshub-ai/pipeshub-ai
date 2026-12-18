@@ -54,6 +54,7 @@ from app.core import org_context
 from app.edition_services import get_data_entities_processor_cls, org_purge_extension
 from app.exceptions.non_retryable import NonRetryableError
 from app.harness.knowledge.service import KnowledgePublications
+from app.modules.citation_verifier.indexed_events import RECORD_INDEXED
 from app.modules.indexing.record_diagnostics import WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_republish import record_event
@@ -232,8 +233,9 @@ class EntityEventService(BaseEventService):
                 return await self._handle_app_enabled(payload)
             elif event_type == "appDisabled":
                 return await self._handle_app_disabled(payload)
-            elif event_type in DIRECTORY_EVENT_TYPES:
-                # Node's directory caches follow these (CPD-9); this service keeps nothing of them.
+            elif event_type in DIRECTORY_EVENT_TYPES or event_type == RECORD_INDEXED:
+                # Node's directory caches (CPD-9) and its citation checks (MEM-V2-CIT-3b) follow these; this service
+                # keeps nothing of them.
                 return True
             else:
                 raise NonRetryableError(f"unknown entity event type {event_type}")

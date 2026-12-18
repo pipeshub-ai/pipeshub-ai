@@ -278,10 +278,14 @@ class TestSaveReconciliationMetadata:
         bs._find_unmapped_record_document = AsyncMock(return_value=None)
         bs._create_metadata_document = AsyncMock(return_value="meta-new")
 
-        await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}, require_mapping=True)
+        bs._delete_replaced_document = AsyncMock()
+
+        assert await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}, require_mapping=True) is None
 
         graph_provider.create_node_if_absent.assert_not_awaited()
         graph_provider.batch_update_nodes.assert_not_awaited()
+        # QA-CIT3b-3: nothing names what it uploaded, so it is deleted now rather than stranded.
+        bs._delete_replaced_document.assert_awaited_once_with("org", "meta-new", "vr")
 
     @pytest.mark.asyncio
     async def test_a_required_mapping_that_exists_is_saved_as_before(self) -> None:
@@ -736,3 +740,92 @@ class TestSwitchMappingOrg:
 
         _, _, updates, expected = graph_provider.update_node_fields_if_match.await_args.args
         assert "orgId" not in updates and "orgId" not in expected
+
+
+class _OutageGraph:
+    """Mapping rows by vrid; the reads named in ``fail_reads`` fail as the providers do (None unless raise_on_error)."""
+
+    def __init__(self, row: dict | None, *, fail_reads: set[int] | None = None) -> None:
+        self.row, self.reads, self.fail_reads, self.writes = row, 0, fail_reads or set(), []
+
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
+        self.reads += 1
+        if self.reads in self.fail_reads:
+            if raise_on_error:
+                raise RuntimeError("graph down")
+            return None
+        return dict(self.row) if self.row is not None else None
+
+    async def update_node_fields_if_match(self, key, collection, updates, expected, **_: object) -> bool:
+        self.writes.append("cas")
+        if self.row is None or any(self.row.get(k) != v for k, v in expected.items()):
+            return False
+        self.row.update(updates)
+        return True
+
+    async def create_node_if_absent(self, key, collection, doc) -> bool:
+        self.writes.append("create")
+        if self.row is None:
+            self.row = dict(doc)
+            return True
+        return False
+
+    async def batch_update_nodes(self, nodes, collection) -> bool:
+        self.writes.append("batch")
+        if self.row is None:
+            return False
+        self.row.update({k: v for k, v in nodes[0].items() if k != "_key"})
+        return True
+
+
+class TestRequiredMappingOutages:
+    """QA-CIT3b-2/3 (probes P1, P2, P3): an outage is not an absence, and a delete racing the save strands nothing."""
+
+    @pytest.mark.asyncio
+    async def test_p1_an_outage_at_the_mapping_reread_fails_the_save(self) -> None:
+        g = _OutageGraph({"documentId": "rec-doc", "switchSeq": 3, "orgId": "org"}, fail_reads={2})
+        bs = _make_bs(graph_provider=g)
+        bs._find_unmapped_record_document = AsyncMock(return_value=None)
+        bs._create_metadata_document = AsyncMock(return_value="meta-new")
+        with pytest.raises(RuntimeError, match="graph down"):
+            await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}, require_mapping=True)
+        assert "record_metadata_doc_id" not in g.row
+
+    @pytest.mark.asyncio
+    async def test_p2_an_outage_on_a_replacement_never_deletes_the_document_the_mapping_names(self) -> None:
+        g = _OutageGraph(
+            {"documentId": "rec-doc", "switchSeq": 3, "orgId": "org", "record_metadata_doc_id": "meta-old"}, fail_reads={2},
+        )
+        bs = _make_bs(graph_provider=g)
+        bs._update_metadata_buffer = AsyncMock(side_effect=RuntimeError("storage 503"))
+        bs._create_metadata_document = AsyncMock(return_value="meta-new")
+        bs._delete_replaced_document = AsyncMock()
+        with patch("app.modules.transformers.blob_storage.asyncio.sleep", AsyncMock()), pytest.raises(RuntimeError):
+            await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}, require_mapping=True)
+        assert g.row["record_metadata_doc_id"] == "meta-old"
+        assert "meta-old" not in [c.args[1] for c in bs._delete_replaced_document.await_args_list]
+
+    @pytest.mark.asyncio
+    async def test_p3_a_delete_racing_the_upload_leaves_no_document_behind(self) -> None:
+        g = _OutageGraph({"documentId": "rec-doc", "switchSeq": 3, "orgId": "org"})
+        bs = _make_bs(graph_provider=g)
+        bs._find_unmapped_record_document = AsyncMock(return_value=None)
+        bs._delete_replaced_document = AsyncMock()
+
+        async def create(*_a: object, **_k: object) -> str:
+            g.row = None  # the delete's release purges storage and drops the mapping while the upload is in flight
+            return "meta-new"
+
+        bs._create_metadata_document = AsyncMock(side_effect=create)
+        assert await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}, require_mapping=True) is None
+        assert g.row is None and "create" not in g.writes
+        bs._delete_replaced_document.assert_awaited_once_with("org", "meta-new", "vr")
+
+    @pytest.mark.asyncio
+    async def test_p1b_without_require_mapping_the_save_still_names_its_document(self) -> None:
+        g = _OutageGraph({"documentId": "rec-doc", "switchSeq": 3, "orgId": "org"})
+        bs = _make_bs(graph_provider=g)
+        bs._find_unmapped_record_document = AsyncMock(return_value=None)
+        bs._create_metadata_document = AsyncMock(return_value="meta-new")
+        assert await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}) == "meta-new"
+        assert g.row["record_metadata_doc_id"] == "meta-new"

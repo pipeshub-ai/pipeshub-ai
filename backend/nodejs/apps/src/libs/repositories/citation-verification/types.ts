@@ -94,6 +94,16 @@ export interface CitationVerificationReader {
  * The verifier's write. Only the verifier holds one (a test keeps every other module from importing it).
  */
 export interface CitationVerificationWriter extends CitationVerificationReader {
+  /** The org's rows in citation-id order after `page.after`, at most `page.limit` (the sweep's resumable page). */
+  listVerifications(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationVerification[]>;
+  /** Deletes the org's rows of these citations: rows whose citation is gone (the sweep's orphans). Counts them. */
+  deleteVerifications(
+    orgId: string,
+    citationIds: readonly string[],
+  ): Promise<number>;
   /**
    * Stores `result` only while the row is as the verifier read it (`read`: the row, or `unverified(...)` when there was
    * none): the same `version` and `verifiedRevision`. The version is the store's, so a check that read the row before

@@ -7,6 +7,7 @@ import { createFileVersionsTask } from './file-versions.task';
 import { nodeHeartbeatTask } from './heartbeat';
 import { createChatJanitorTasks } from '../../../modules/enterprise_search/lifecycle';
 import { mailLogTask } from './mail-log.task';
+import { createCitationVerificationTask } from '../../../modules/enterprise_search/services/citation-verification-triggers';
 import { oauthAppsTask } from './oauth-apps.task';
 import { createUserActivitiesTask } from './user-activities.task';
 import { createUserPurgeTask } from '../../../modules/user_management/janitor/user-purge.task';
@@ -31,6 +32,7 @@ export function ossJanitorTasks(deps: JanitorDeps): JanitorTask[] {
     createUserPurgeTask(deps.kv),
     createGroupPurgeTask(),
     createOrgPurgeTask(),
+    createCitationVerificationTask(),
   ];
 }
 

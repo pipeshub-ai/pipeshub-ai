@@ -88,6 +88,40 @@ export class PgCitationVerificationStore
     );
   }
 
+  listVerifications(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationVerification[]> {
+    if (page.limit < 1) return Promise.resolve([]);
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: false }, async (k) => {
+        const { rows } = await k.query<StoredRow>(
+          `/* pipeshub:conversation.citation_verifications_page */ SELECT citation_id, status, last_verified_at, verified_revision,
+             checks, policy_mode, policy_max_age_ms, last_attempt_at, last_attempt_status, version
+           FROM conversation.citation_verifications WHERE org_id = $1 AND id > $2 ORDER BY id LIMIT $3`,
+          [k.orgId, rowId(orgId, page.after ?? ''), page.limit],
+        );
+        return rows.map(verificationOf);
+      }),
+    );
+  }
+
+  deleteVerifications(
+    orgId: string,
+    citationIds: readonly string[],
+  ): Promise<number> {
+    if (citationIds.length === 0) return Promise.resolve(0);
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: true }, async (k) => {
+        const { rowCount } = await k.query(
+          '/* pipeshub:conversation.citation_verifications_delete */ DELETE FROM conversation.citation_verifications WHERE org_id = $1 AND id = ANY($2::text[])',
+          [k.orgId, [...new Set(citationIds)].map((id) => rowId(orgId, id))],
+        );
+        return rowCount ?? 0;
+      }),
+    );
+  }
+
   recordVerification(
     orgId: string,
     result: CitationVerificationResult,

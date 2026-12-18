@@ -1,7 +1,7 @@
 import type { OperatorStops } from '../ports/operator-stops';
 import { AGENT_HARNESS_OPERATOR_CONTROLS } from './tokens';
 import { groupAccessOf } from './group-access';
-import { claimFloorEvery } from '../config';
+import { claimFloorEvery, recordCitedMemorySource } from '../config';
 import { HttpEngineAvailability } from '../adapters/http/http-engine-availability';
 import { createExecutionStore } from '../../../libs/repositories/agent-harness/execution';
 import type { ApproverNoticeOutbox } from '../ports/approval-links';
@@ -339,6 +339,11 @@ function bindMemories(
       ? { actors: dependencies.schedules.actors }
       : {}),
     logger,
+  });
+  // MEM-V2-CIT-3b: memory citations are re-checked on record events and in the sweep, only while the org's memory is on.
+  recordCitedMemorySource({
+    memories: container.get<MemoryStore>(AGENT_HARNESS_MEMORY_STORE),
+    memoryOn: async (orgId) => (await memories.policy(orgId)).mode !== 'off',
   });
   // A run's end settles the memories it proposed with its turn label (P7.3).
   executions.onRunLabelled((run, label) => {

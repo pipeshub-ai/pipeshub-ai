@@ -1,3 +1,4 @@
+import type { MemoryStore } from './ports/memory-store';
 import { envFlag } from '../../libs/utils/env-flags';
 import { hardenedProfile } from '../../libs/utils/security-profile';
 import { offeringFromEnv } from './application/model-access-service';
@@ -129,6 +130,26 @@ export async function orgHarnessLabsFlag(
 ): Promise<boolean | null> {
   return orgHarnessReader === null ? null : orgHarnessReader(orgId);
 }
+
+/**
+ * MEM-V2-CIT-3b: what the citation checks need of memory, recorded where memories bind: memory's citation reads and
+ * whether an org's memory is on. Null until then, and the checks run for no org.
+ */
+export interface CitedMemorySource {
+  memories: Pick<MemoryStore, 'citing' | 'citationsByIds'>;
+  memoryOn: (orgId: string) => Promise<boolean>;
+}
+
+let citedMemorySource: CitedMemorySource | null = null;
+
+export const recordCitedMemorySource = (
+  source: CitedMemorySource | null,
+): void => {
+  citedMemorySource = source;
+};
+
+export const citedMemorySourceOf = (): CitedMemorySource | null =>
+  citedMemorySource;
 
 /** Told when an org's harness turns on from a Labs save; recorded by the harness's background services. */
 export type OrgHarnessTurnedOn = (orgId: string) => void;

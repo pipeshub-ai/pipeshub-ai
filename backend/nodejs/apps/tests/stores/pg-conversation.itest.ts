@@ -33,7 +33,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
     describe('citation verification contract (CIT-03)', () => {
       describeCitationVerificationContract({
-        store: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0 }),
+        store: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
         newOrg: newId,
         countRows: (orgId) =>
           stack.admin(async (c) => {
@@ -52,7 +52,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         stripsNul: true,
         aclVersions: false,
         newId,
-        verifications: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0 }),
+        verifications: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
         storeRawAppliedFilters: (sessionId, appliedFilters) =>
           stack.admin(async (c) => {
             const { rowCount } = await c.query(
@@ -229,7 +229,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           stack.admin(async (c) => Number((await c.query('SELECT count(*)::int AS n FROM conversation.citations WHERE id = ANY($1::text[])', [ids])).rows[0].n)),
         setCreatedAt: (id, at) =>
           stack.admin(async (c) => { await c.query('UPDATE conversation.semantic_searches SET created_at = $2 WHERE id = $1', [id, at]) }),
-        verifications: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0 }),
+        verifications: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
+        transactional: true,
       });
     });
   });

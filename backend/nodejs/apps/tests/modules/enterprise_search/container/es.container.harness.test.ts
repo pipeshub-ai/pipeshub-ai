@@ -141,10 +141,10 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
 
     expect(await deps.sandboxBrokerEndpoint!()).to.equal('http://broker:9000');
     expect(deps.schedules!.connectorEvents!.consumer()).to.equal(consumer);
-    expect(createConsumer.firstCall.args.slice(2)).to.deep.equal([
-      'agent-harness-triggers',
-      'agent-harness-triggers',
-    ]);
+    const groups = createConsumer.getCalls().map((call) => call.args.slice(2));
+    expect(groups).to.deep.include(['agent-harness-triggers', 'agent-harness-triggers']);
+    // MEM-V2-CIT-3b: the recordIndexed subscriber reads in a work-queue group of its own.
+    expect(groups).to.deep.include(['citation-verify', 'citation-verify']);
   });
 
   it('fails startup when the configuration store cannot be reached', async () => {

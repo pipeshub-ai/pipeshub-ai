@@ -67,6 +67,34 @@ export class MongoCitationVerificationStore implements CitationVerificationWrite
     return new Map(docs.map((d) => [d.citationId, verificationOf(d)]));
   }
 
+  async listVerifications(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationVerification[]> {
+    if (page.limit < 1) return [];
+    // The `_id` is `<orgId>:<citationId>`: the org's rows are one range of the primary index, ';' being ':' + 1.
+    const docs = await CitationVerificationModel.find({
+      _id: { $gt: rowId(orgId, page.after ?? ''), $lt: `${orgId};` },
+      orgId,
+    })
+      .sort({ _id: 1 })
+      .limit(page.limit)
+      .lean();
+    return docs.map(verificationOf);
+  }
+
+  async deleteVerifications(
+    orgId: string,
+    citationIds: readonly string[],
+  ): Promise<number> {
+    if (citationIds.length === 0) return 0;
+    const deleted = await CitationVerificationModel.deleteMany({
+      _id: { $in: [...new Set(citationIds)].map((id) => rowId(orgId, id)) },
+      orgId,
+    });
+    return deleted.deletedCount;
+  }
+
   async recordVerification(
     orgId: string,
     result: CitationVerificationResult,

@@ -1,0 +1,90 @@
+"""``recordIndexed`` on ``entity-events`` (MEM-V2-CIT-3b): a record finished indexing, so Node re-checks the memory
+citations that cite it (design 3.14, "a record event → the citations of that record").
+
+Published by the indexer after the COMPLETED write, ids only, keyed by org, and only for an org with the agent harness
+on (memories exist only there). Never fails the run: the record is indexed either way, and Node's budgeted sweep is the
+backstop for an event that is lost.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any, Protocol
+
+from app.services.featureflag.platform_settings import is_agent_harness_on
+from app.utils import error_class
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+ENTITY_EVENTS_TOPIC = "entity-events"
+RECORD_INDEXED = "recordIndexed"
+
+logger = logging.getLogger(__name__)
+
+
+class MessageProducer(Protocol):
+    async def send_message(self, topic: str, message: dict[str, Any], key: str | None = None) -> bool: ...
+
+
+ProducerSource = Callable[[], Awaitable[MessageProducer | None]]
+
+# The process's producer source; None until the indexing service installs one (tests and other services: no events).
+_state: dict[str, ProducerSource | None] = {"producer": None}
+
+
+def install_record_indexed_events(producer: ProducerSource | None) -> None:
+    _state["producer"] = producer
+
+
+def record_indexed_message(org_id: str, record_id: str) -> dict[str, Any]:
+    return {"eventType": RECORD_INDEXED, "payload": {"orgId": org_id, "recordId": record_id}, "timestamp": get_epoch_timestamp_in_ms()}
+
+
+async def publish_record_indexed(org_id: str | None, record_id: str, config_service: Any) -> None:  # noqa: ANN401
+    """Call under the record's org (the harness flag is the org's)."""
+    source = _state["producer"]
+    if source is None or not org_id:
+        return
+    try:
+        if not await is_agent_harness_on(config_service):
+            return
+        producer = await source()
+        sent = producer is not None and await producer.send_message(
+            ENTITY_EVENTS_TOPIC, record_indexed_message(org_id, record_id), key=org_id,
+        )
+    except Exception as exc:
+        error_class.log_failure(
+            logger, "citation_verify.indexed_event_not_published", exc, level=logging.WARNING,
+            include_error_text=False, org_id=org_id, record_id=record_id,
+        )
+        return
+    if not sent:
+        logger.warning(
+            "citation_verify.indexed_event_not_published", extra={"org_id": org_id, "record_id": record_id, "reason": "not_sent"},
+        )
+
+
+def lazy_producer(config_service: Any, log: logging.Logger) -> ProducerSource:  # noqa: ANN401
+    """One broker producer for the process, made on the first event (a process that indexes nothing for a harness org
+    never connects one)."""
+    import asyncio
+
+    from app.services.messaging.config import get_message_broker_type
+    from app.services.messaging.messaging_factory import MessagingFactory
+    from app.services.messaging.utils import MessagingUtils
+
+    made: dict[str, MessageProducer] = {}
+    lock = asyncio.Lock()
+
+    async def source() -> MessageProducer | None:
+        if "producer" in made:
+            return made["producer"]
+        async with lock:
+            if "producer" not in made:
+                config = await MessagingUtils.create_producer_config_from_service(config_service, "record_indexed_events")
+                producer = MessagingFactory.create_producer(broker_type=get_message_broker_type(), logger=log, config=config)
+                await producer.initialize()
+                made["producer"] = producer
+        return made["producer"]
+
+    return source

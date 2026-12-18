@@ -13,6 +13,8 @@ export const TokenScopes = Object.freeze({
   AGENT_ERASE: 'agent:erase',
   // The usage report and budget notices asking the query service for one org's agent names (WP-51).
   AGENT_NAMES: 'agent:names',
+  // Citation checks asking the query service's verifier about one org's citations (MEM-V2-CIT-3b).
+  CITATION_VERIFY: 'citation:verify',
   VALIDATE_EMAIL: 'email:validate',
   ENTITY_USER_WRITE: 'entity:user:write',
   ORG_EMAIL_VERIFY: 'org:email:verify',

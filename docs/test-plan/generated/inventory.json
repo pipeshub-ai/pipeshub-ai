@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2156,
- "claimedTestFiles": 4593,
- "claimedTests": 50247,
+ "claimedTestFiles": 4594,
+ "claimedTests": 50253,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3814
+  "unit": 3815
  },
  "components": [
   {
@@ -9985,14 +9985,14 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "files": 24,
-   "tests": 243,
+   "tests": 244,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
     "unit": 21
    },
    "testsByLevel": {
-    "contract": 20,
+    "contract": 21,
     "integration": 9,
     "unit": 214
    },
@@ -10092,7 +10092,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 20
+     "tests": 21
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
@@ -18058,15 +18058,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 973,
-   "tests": 20815,
+   "files": 974,
+   "tests": 20820,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 954
+    "unit": 955
    },
    "testsByLevel": {
     "contract": 93,
@@ -18074,7 +18074,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20634
+    "unit": 20639
    },
    "markers": {
     "ai_agents": 6,
@@ -23000,6 +23000,12 @@
      "level": "unit",
      "markers": [],
      "tests": 13
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_citation_verification_route.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_cleanup_routes.py",

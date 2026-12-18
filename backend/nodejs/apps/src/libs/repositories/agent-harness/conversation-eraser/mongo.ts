@@ -23,6 +23,8 @@ import { unusedCitationIds } from '../../conversation/citations';
 import { dropVerificationsOf } from '../../citation-verification/mongo';
 
 const BATCH = 1_000;
+/** Verification rows one delete takes: `<org>:<citation>` ids, about 50 bytes each, far below the 16 MB command limit. */
+const VERIFICATION_ROW_BATCH = 10_000;
 const MAJORITY = { writeConcern: { w: 'majority' as const } };
 
 const chunks = <T>(items: readonly T[], size: number): T[][] =>
@@ -137,6 +139,7 @@ export class HarnessConversationEraser
       ),
     ];
     let citations = 0;
+    const erased: string[] = [];
     for (const batch of chunks(citationIds, BATCH)) {
       const gone = await unusedCitationIds(batch, (wanted) =>
         getConversationRepository().citationIdsInUse(orgId, wanted, {
@@ -152,8 +155,13 @@ export class HarnessConversationEraser
         },
         MAJORITY,
       );
-      await dropVerificationsOf(orgId, gone, MAJORITY);
+      erased.push(...gone);
       citations += deleted.deletedCount;
+    }
+    // Their verification rows, in batches of their own (QAFINAL-FU-VOL: a command per thousand citations was over the
+    // budget), before the messages go: a rerun after a crash finds the same citations unused and drops the rows then.
+    for (const batch of chunks(erased, VERIFICATION_ROW_BATCH)) {
+      await dropVerificationsOf(orgId, batch, MAJORITY);
     }
     // row-writer-exempt: an erased chat's rows go with it; nobody reads them again
     const removedMessages = await ChatSessionMessage.deleteMany(

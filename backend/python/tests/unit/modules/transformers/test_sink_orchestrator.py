@@ -1025,6 +1025,21 @@ class TestTheReplaySetIsWrittenAfterTheCompletedWrite:
         orch._save_reconciliation_metadata.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_cleanup_that_dropped_the_runs_points_saves_no_metadata(self) -> None:
+        """QA-CIT3b-4: the save comes after the epoch check. Metadata naming points a cleanup dropped would let the
+        redelivery skip re-embedding them."""
+        from app.modules.transformers.vectorstore import WRITTEN_UNDER
+
+        order: list[str] = []
+        orch = self._orchestrator(order)
+        orch.vector_store.require_epochs_current = AsyncMock(side_effect=RuntimeError("epoch moved"))
+        ctx = _make_ctx("rec-5")
+        ctx.settings = {WRITTEN_UNDER: {"c1": 3}}
+        with pytest.raises(RuntimeError, match="epoch moved"):
+            await orch.index(ctx)
+        assert order == ["identity"]
+
+    @pytest.mark.asyncio
     async def test_a_cancel_during_the_metadata_save_lets_it_land_and_writes_no_completed(self) -> None:
         """The save the store already received lands, and the cancel then goes on before COMPLETED: the record stays
         unfinished, so its redelivery indexes it again, and no COMPLETED stands beside the previous run's metadata."""

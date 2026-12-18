@@ -1629,8 +1629,9 @@ export class MongoConversationRepository implements ConversationRepository {
       (msg.citations ?? []).map((citation) => String(citation.citationId)),
     );
     if (citationIds.length > 0) {
+      // Citations carry their org only in metadata (a top-level `orgId` is stripped by strictQuery and pins nothing).
       await Citation.deleteMany(
-        { _id: { $in: citationIds }, orgId: actor.orgId },
+        { _id: { $in: citationIds }, 'metadata.orgId': actor.orgId },
         opts(tx),
       );
       await dropVerificationsOf(actor.orgId, citationIds, opts(tx));

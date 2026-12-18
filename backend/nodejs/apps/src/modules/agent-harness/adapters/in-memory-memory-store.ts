@@ -1,5 +1,10 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
-import { MemoryEntry, citingLimit, newestFirst } from '../domain/memory';
+import {
+  MemoryCitation,
+  MemoryEntry,
+  citingLimit,
+  newestFirst,
+} from '../domain/memory';
 import type { MemoryTombstone } from '../domain/memory-tombstones';
 import {
   CitingPage,
@@ -107,6 +112,22 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
       )
       .slice(0, citingLimit(page.limit))
       .map(copy);
+  }
+
+  async citationsByIds(
+    orgId: string,
+    citationIds: readonly string[],
+  ): Promise<MemoryCitation[]> {
+    const wanted = new Set(citationIds);
+    const found = new Map<string, MemoryCitation>();
+    for (const entry of this.entries.values()) {
+      if (entry.orgId !== orgId) continue;
+      for (const citation of entry.citations ?? []) {
+        if (wanted.has(citation.citationId) && !found.has(citation.citationId))
+          found.set(citation.citationId, structuredClone(citation));
+      }
+    }
+    return [...found.values()];
   }
 
   async list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]> {

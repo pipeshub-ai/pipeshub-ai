@@ -91,6 +91,7 @@ export const NODE_JANITOR_TASKS: readonly string[] = [
   'userPurge',
   'groupPurge',
   'orgPurge',
+  'citationChecks',
 ];
 
 const editionTaskNames = new Set<string>();

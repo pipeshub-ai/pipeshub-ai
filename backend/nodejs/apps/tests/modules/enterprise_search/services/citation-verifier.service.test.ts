@@ -28,6 +28,8 @@ describe('CIT-3: recording the verifier results', () => {
     let writes = 0;
     // Another check's failed read lands before each write: the version moves, the result it holds does not.
     const writer: CitationVerificationWriter = {
+      listVerifications: async () => [],
+      deleteVerifications: async () => 0,
       getVerifications: async () => new Map<string, CitationVerification>(),
       recordVerification: async () => {
         writes += 1;
@@ -45,6 +47,8 @@ describe('CIT-3: recording the verifier results', () => {
     try {
       const written: string[] = [];
       const writer: CitationVerificationWriter = {
+        listVerifications: async () => [],
+        deleteVerifications: async () => 0,
         getVerifications: async () => new Map<string, CitationVerification>(),
         recordVerification: async (_o, r) => {
           if (r.citationId === 'c2') throw new Error('driver said: host db-7 secret-value');

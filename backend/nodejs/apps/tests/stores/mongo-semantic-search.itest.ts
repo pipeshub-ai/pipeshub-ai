@@ -65,6 +65,7 @@ describe('MongoSemanticSearchRepository against a real MongoDB', function () {
       );
     },
     verifications: new MongoCitationVerificationStore(),
+    transactional: rsFlag === 'true',
   });
 
   describe('a record redaction while a search is saved (Mongo, no transaction)', () => {

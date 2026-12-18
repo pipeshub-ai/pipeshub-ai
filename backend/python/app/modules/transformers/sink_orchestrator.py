@@ -26,6 +26,7 @@ from app.models.record_metadata import RecordMetadata
 from app.modules.artifacts.models import WrittenRevision
 from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
+from app.modules.citation_verifier.indexed_events import publish_record_indexed
 from app.modules.indexing import keep_old_copy
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.entity_facets import has_item_type, item_types_of
@@ -1258,6 +1259,8 @@ class SinkOrchestrator(Transformer):
             external_record_group_id=record.external_record_group_id,
             org_id=record.org_id,
         )
+        # Node re-checks the memory citations of this record (MEM-V2-CIT-3b); best effort, harness orgs only.
+        await publish_record_indexed(record.org_id, record.id, self.config_service)
         return True
 
     # ------------------------------------------------------------------

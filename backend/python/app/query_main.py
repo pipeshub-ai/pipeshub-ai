@@ -48,6 +48,7 @@ from harness_core.logs import HarnessLog
 
 set_service_suffix("-qs")
 from app.agent_loop_lib import composition as agent_loop_composition  # noqa: E402 - after set_service_suffix(), like the imports around it
+from app.api.routes.citation_verification import router as citation_verification_router  # noqa: E402
 from app.api.routes.code_graph import router as code_graph_router  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router  # noqa: E402
 from app.api.routes.data_explorer import router as data_explorer_router  # noqa: E402
@@ -810,6 +811,7 @@ app.include_router(health_router, prefix="/api/v1", dependencies=[Depends(requir
 if env_flag(AGENT_HARNESS_WORKER_ENABLED):
     app.include_router(harness_router, prefix="/api/v1/harness")
 app.include_router(record_access_router, prefix="/api/v1")
+app.include_router(citation_verification_router, prefix="/api/v1")
 app.include_router(control_plane_drivers_router, prefix="/api/v1/control-plane/drivers")
 app.include_router(knowledge_publications_router, prefix="/api/v1")
 app.include_router(ai_models_registry_router, prefix="/api/v1")
