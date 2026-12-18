@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2154,
- "claimedTestFiles": 4592,
- "claimedTests": 50245,
+ "harnessTestFiles": 2158,
+ "claimedTestFiles": 4597,
+ "claimedTests": 50311,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3813
+  "unit": 3818
  },
  "components": [
   {
@@ -2888,7 +2888,7 @@
    "name": "Journal, execution store, outbox and sweepers",
    "status": "built",
    "files": 157,
-   "tests": 1063,
+   "tests": 1064,
    "filesByLevel": {
     "cohesion": 3,
     "component": 2,
@@ -2903,7 +2903,7 @@
     "contract": 181,
     "fault": 1,
     "integration": 209,
-    "unit": 636
+    "unit": 637
    },
    "markers": {
     "fault": 1,
@@ -3230,7 +3230,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/internal-controller.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 14
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/internal-listener.test.ts",
@@ -4598,8 +4598,8 @@
    "id": "WRK",
    "name": "Worker, claimer and loop kernel",
    "status": "built",
-   "files": 280,
-   "tests": 1868,
+   "files": 281,
+   "tests": 1874,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4608,17 +4608,17 @@
     "gate-slow": 1,
     "integration": 2,
     "replay": 17,
-    "unit": 221
+    "unit": 222
    },
    "testsByLevel": {
     "cohesion": 8,
     "component": 23,
-    "contract": 293,
+    "contract": 296,
     "fault": 50,
     "gate-slow": 9,
     "integration": 21,
     "replay": 75,
-    "unit": 1389
+    "unit": 1392
    },
    "markers": {
     "fault": 11,
@@ -5835,7 +5835,7 @@
      "path": "backend/python/tests/unit/harness_core/durable/test_durable_port_contracts.py",
      "level": "contract",
      "markers": [],
-     "tests": 97
+     "tests": 100
     },
     {
      "path": "backend/python/tests/unit/harness_core/durable/test_fg2_read_sinks.py",
@@ -6108,6 +6108,12 @@
      "level": "unit",
      "markers": [],
      "tests": 7
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/durable/test_tool_result_non_ascii.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness_core/durable/test_ux1_sink_tags.py",
@@ -6619,15 +6625,15 @@
    "id": "CTX",
    "name": "Context compiler",
    "status": "built, default off (HARNESS_CONTEXT_COMPILER)",
-   "files": 26,
-   "tests": 162,
+   "files": 28,
+   "tests": 182,
    "filesByLevel": {
     "contract": 3,
-    "unit": 23
+    "unit": 25
    },
    "testsByLevel": {
     "contract": 25,
-    "unit": 137
+    "unit": 157
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -6718,6 +6724,12 @@
      "tests": 1
     },
     {
+     "path": "backend/python/tests/unit/harness_core/context/test_fold8_request_goldens.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/context/test_fold_context.py",
      "level": "unit",
      "markers": [],
@@ -6770,6 +6782,12 @@
      "level": "unit",
      "markers": [],
      "tests": 5
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/context/test_resolved_notes.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 19
     },
     {
      "path": "backend/python/tests/unit/harness_core/context/test_result_footers.py",
@@ -8202,7 +8220,7 @@
    "name": "MCP hub and runners",
    "status": "built, flags off (MCP_HUB, MCP_STDIO_RUNNERS)",
    "files": 125,
-   "tests": 2124,
+   "tests": 2125,
    "filesByLevel": {
     "contract": 2,
     "integration-docker": 2,
@@ -8211,7 +8229,7 @@
    "testsByLevel": {
     "contract": 30,
     "integration-docker": 22,
-    "unit": 2072
+    "unit": 2073
    },
    "markers": {
     "docker": 2
@@ -8237,7 +8255,7 @@
      "path": "backend/nodejs/apps/tests/modules/mcp/controller/mcp.controller.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 93
+     "tests": 94
     },
     {
      "path": "backend/nodejs/apps/tests/modules/mcp/entity.tools.test.ts",
@@ -17456,7 +17474,7 @@
    "name": "Labs, flags and rollout",
    "status": "built",
    "files": 45,
-   "tests": 395,
+   "tests": 396,
    "filesByLevel": {
     "cohesion": 4,
     "e2e-browser": 1,
@@ -17467,7 +17485,7 @@
     "cohesion": 53,
     "e2e-browser": 3,
     "integration": 5,
-    "unit": 334
+    "unit": 335
    },
    "markers": {
     "mcp_hub_default": 2
@@ -17687,7 +17705,7 @@
      "path": "backend/python/tests/unit/services/featureflag/test_ux2_flag_defaults.py",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/components/__tests__/durable-default-notice.test.tsx",
@@ -18058,15 +18076,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 975,
-   "tests": 20834,
+   "files": 976,
+   "tests": 20864,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 956
+    "unit": 957
    },
    "testsByLevel": {
     "contract": 93,
@@ -18074,7 +18092,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20653
+    "unit": 20683
    },
    "markers": {
     "ai_agents": 6,
@@ -19767,7 +19785,7 @@
      "path": "backend/python/tests/unit/agents/actions/google/test_google_drive.py",
      "level": "unit",
      "markers": [],
-     "tests": 103
+     "tests": 108
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_catalog.py",
@@ -23416,6 +23434,12 @@
      "tests": 6
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_parsing_routes_pod_memory.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 25
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_parsing_routes_reader_tier.py",
      "level": "unit",
      "markers": [],
@@ -23975,19 +23999,19 @@
    "id": "CON",
    "name": "Cross-language contracts and codegen",
    "status": "built",
-   "files": 67,
-   "tests": 296,
+   "files": 68,
+   "tests": 303,
    "filesByLevel": {
     "cohesion": 12,
     "contract": 3,
     "integration": 2,
-    "unit": 50
+    "unit": 51
    },
    "testsByLevel": {
     "cohesion": 48,
     "contract": 11,
     "integration": 0,
-    "unit": 237
+    "unit": 244
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24094,6 +24118,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/mem-v2-resolved-notes-fleet.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/perfa-commit-limit.test.ts",
