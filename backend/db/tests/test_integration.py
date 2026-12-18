@@ -1217,6 +1217,12 @@ KV_MATRIX = [
     ("query", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", True, False),
     ("kv", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", False, False),
     ("indexing", "/services/janitor/conversationRecordRedaction/state", False, False),
+    # the memory index's projection watermarks (platform_0024): the projector (hosted by indexing) reads and writes them, the org purge
+    # (connectors) deletes an erased org's; query may read them as it reads every non-admin key; kv never; only that directory
+    *[(r, "/services/memory_index/watermark/o1/memory/person/u1", True, True) for r in ("indexing", "connectors")],
+    ("query", "/services/memory_index/watermark/o1/memory/person/u1", True, False),
+    ("kv", "/services/memory_index/watermark/o1/memory/person/u1", False, False),
+    ("indexing", "/services/memory_index/watermarkx", False, False), ("indexing", "/services/memory_index/other", False, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -1583,6 +1589,26 @@ def test_platform_0023_downgrades_to_the_matrix_of_platform_0022_and_upgrades_ag
     _set_mode(cluster, name, True)
     with _as(cluster, name, "indexing") as c:
         c.execute(UPSERT, (intent,))
+        c.rollback()
+
+
+def test_platform_0024_downgrades_to_the_matrix_of_platform_0023_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    mark = "/services/memory_index/watermark/o1/memory/person/u2"
+    assert run_migrate(url, "downgrade", "platform_0023", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "indexing") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (mark,))
+    with _as(cluster, name, "indexing") as c:                                    # platform_0023's grants are kept
+        c.execute(UPSERT, ("/services/janitor/conversationRecordRedaction/pending/o1/c1/k3",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "indexing") as c:
+        c.execute(UPSERT, (mark,))
         c.rollback()
 
 

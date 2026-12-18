@@ -41,6 +41,8 @@ class Topic(str, Enum):
     NOTIFICATION = "notification"
     AGENT_RUN_EVENTS = "agent-run-events"
     CONTROL_PLANE_EVENTS = "control-plane-events"
+    # Wake-ups of the memory projector: ``{"orgId", "partitionKey"}`` only; the projector reads what changed itself.
+    MEMORY_INDEX_EVENTS = "memory-index-events"
 
 
 REQUIRED_TOPICS: list[str] = [t.value for t in Topic]

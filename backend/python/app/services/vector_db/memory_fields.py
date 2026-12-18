@@ -1,0 +1,25 @@
+"""Payload fields of the memory collection (``CollectionType.MEMORY``, MEM-V2 V1.3).
+
+Kept apart from ``const.const``: every ``*_FIELD`` there is a reserved record property name (``record_metadata``), and
+these fields exist only on memory points.
+"""
+
+# The memory index's payload (MEM-V2 V1.3). Every call names the partition key (``person:<id>``, ``team:<id>``); the owner and
+# the item id are promoted to columns on pgvector; the scope is rewritten by filter when a conversation moves.
+MEMORY_PARTITION_KEY_FIELD = "metadata.partitionKey"
+MEMORY_OWNER_ID_FIELD = "metadata.ownerId"
+MEMORY_ITEM_ID_FIELD = "metadata.itemId"
+MEMORY_ITEM_KIND_FIELD = "metadata.itemKind"
+MEMORY_ITEM_VERSION_FIELD = "metadata.itemVersion"
+MEMORY_SCOPE_FIELD = "metadata.scope"
+MEMORY_STATUS_FIELD = "metadata.status"
+MEMORY_RECORD_ID_FIELD = "metadata.recordId"
+
+# The memory collection's indexes on top of the managed ones (Redis refuses a filter on a field its index lacks).
+MEMORY_PAYLOAD_INDEXES = tuple(
+    (name, {"type": "keyword"})
+    for name in (
+        MEMORY_PARTITION_KEY_FIELD, MEMORY_OWNER_ID_FIELD, MEMORY_ITEM_ID_FIELD, MEMORY_ITEM_KIND_FIELD,
+        MEMORY_ITEM_VERSION_FIELD, MEMORY_SCOPE_FIELD, MEMORY_STATUS_FIELD, MEMORY_RECORD_ID_FIELD,
+    )
+)
