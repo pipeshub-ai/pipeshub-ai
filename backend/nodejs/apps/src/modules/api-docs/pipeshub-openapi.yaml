@@ -13667,8 +13667,8 @@ components:
         them. A selected node that does not exist or that the caller cannot read contributes
         nothing; when nothing valid remains the turn searches nothing. `/search` answers 404
         for that; a chat turn is not failed, its search simply finds nothing.
-        At most 200 ids may be sent in one request, counted across all keys (the `ids` and
-        `emails` inside `people` count too), and every id in the lists above must be a valid UUID.
+        At most 200 ids may be sent in one request, counted across the id lists above (`people`
+        has its own limits and does not count), and every id in the lists above must be a valid UUID.
         A key this schema does not list is refused with 400; the message names the key and lists
         the allowed ones. A value of the wrong type is refused with 400 too.
 

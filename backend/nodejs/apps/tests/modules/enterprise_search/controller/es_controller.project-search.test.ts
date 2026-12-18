@@ -99,6 +99,12 @@ describe('POST /search inside a project', () => {
     })
   })
 
+  it('with every source turned off, searches only the project\'s own files', async () => {
+    await run({ projectId: ALPHA, filters: { apps: [], kb: [] }, noSources: true })
+
+    expect(sent[0].body.filters).to.deep.equal({ apps: [], kb: [ALPHA_FILES], strictScope: true })
+  })
+
   it('checks access as a chat in the project does, with the project id the request named', async () => {
     await run({ projectId: ALPHA })
 

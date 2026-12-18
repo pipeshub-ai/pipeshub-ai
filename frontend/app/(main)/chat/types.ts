@@ -1996,6 +1996,8 @@ export interface StreamChatRequest {
    * is ignored").
    */
   projectId?: string;
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
   /**
    * `durable`: the default chat's Agent mode asks for the harness (ASSIST1).
    * `legacy`: the "New agent harness" switch is off (CTL-7). The server
@@ -2424,6 +2426,8 @@ export interface SearchRequest {
   saveHistory?: boolean;
   /** A search inside a project: the server searches only the project's sources (`searchScopeOf`). */
   projectId?: string;
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
 }
 
 /** A person named on a result, worked out by the server for the reader. */

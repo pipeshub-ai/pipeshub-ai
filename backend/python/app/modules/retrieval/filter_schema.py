@@ -48,8 +48,8 @@ ALLOWED_REQUEST_FILTER_KEYS = (*PUBLIC_REQUEST_FILTER_KEYS, *TAXONOMY_FILTER_KEY
 # here (as id lists) and never listed to a client as keys it may use.
 SERVER_SET_REQUEST_FILTER_KEYS = (*ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY)
 
-# Most ids a caller may select in one request, counted across the id lists and the people clauses: the gateway's
-# cap (``MAX_FILTER_IDS`` in ``request-filters.ts``), applied before the server adds its own bound.
+# Most ids a caller may select in one request, counted across the id lists (the people clauses have their own
+# bounds): the gateway's cap (``MAX_FILTER_IDS`` in ``request-filters.ts``), applied before the server adds its own.
 MAX_FILTER_IDS = 200
 MAX_PEOPLE_CLAUSES = 5
 MAX_CLAUSE_ENTRIES = 20

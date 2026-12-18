@@ -1,5 +1,6 @@
 import { buildAssistantApiFilters, type ChatKnowledgeFilters } from '@/chat/types';
 import type { ProjectChatScope } from '@/chat/store';
+import { hasAnyFilter } from '@/chat/utils/tree-selection';
 
 /** The parts of the chat store a search reads its scope from. */
 export interface SearchScopeState {
@@ -17,6 +18,8 @@ export interface SearchScopeFields {
   filters: ChatKnowledgeFilters;
   /** Set inside a project: the server then searches only the project's sources. */
   projectId?: string;
+  /** Inside a project, every source turned off: unlike nothing picked, the server searches only the project's files. */
+  noSources?: true;
 }
 
 /**
@@ -25,8 +28,9 @@ export interface SearchScopeFields {
  * Inside a project (and not with an agent) the composer shows the project's sources, not the global filters,
  * so the search sends the project's id and only what the caller picked for this chat (`projectKnowledgeScope`).
  * Nothing picked (`null`) sends no source: the server expands that to the whole project, so the project's own
- * sources never count against the request's id limit. The narrowing is sent only with the project it was picked
- * in. The server checks the project and keeps the search inside it whatever is sent. Anywhere else the
+ * sources never count against the request's id limit. Every source turned off is not nothing picked: it sends
+ * `noSources`, so only the project's own files are searched. The narrowing is sent only with the project it was
+ * picked in. The server checks the project and keeps the search inside it whatever is sent. Anywhere else the
  * composer's filters are sent, as before.
  */
 export function searchScopeOf(state: SearchScopeState, agentId: string | null): SearchScopeFields {
@@ -36,5 +40,9 @@ export function searchScopeOf(state: SearchScopeState, agentId: string | null): 
   const projectId = slot?.projectId ?? projectScope?.projectId ?? state.activeProjectId ?? null;
   if (!projectId) return { filters: buildAssistantApiFilters(state.settings.filters) };
   const picked = projectScope?.projectId === projectId ? state.projectKnowledgeScope : null;
-  return { filters: buildAssistantApiFilters(picked ?? { apps: [], kb: [] }), projectId };
+  return {
+    filters: buildAssistantApiFilters(picked ?? { apps: [], kb: [] }),
+    projectId,
+    ...(picked && !hasAnyFilter(picked) ? { noSources: true as const } : {}),
+  };
 }

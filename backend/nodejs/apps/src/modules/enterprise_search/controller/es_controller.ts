@@ -5110,7 +5110,11 @@ export const search =
         );
         // Only an empty id resolves to no project, and the validator refuses one; never search unscoped.
         if (!project) throw new BadRequestError('Invalid project ID format');
-        filters = projectSearchFilters(filters, project);
+        filters = projectSearchFilters(
+          filters,
+          project,
+          body.noSources === true,
+        );
       }
 
       logger.debug('Attempting to search', {

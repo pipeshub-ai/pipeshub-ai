@@ -383,6 +383,13 @@ export function buildStreamChatRequestForSlot(
       : chatFilters;
   const turnFilters = resent ? (turnComposerScope(resent)?.filters ?? {}) : (composerApi?.filters ?? {});
   const resolvedFilters: ChatKnowledgeFilters = { ...placeFilters, ...turnFilters };
+  // A project's sources nobody narrowed are not sent: the server expands them, so they never count against the
+  // request's id limit with the composer's people. The question still shows them (`placeApplied`).
+  const projectUnnarrowed = !isAgent && unnarrowed && !resent && mentionIds.size === 0;
+  const sentFilters: ChatKnowledgeFilters = projectUnnarrowed ? { apps: [], kb: [], ...turnFilters } : resolvedFilters;
+  // Every project source turned off is not nothing picked: the server then searches only the project's own files.
+  const projectPick = !isAgent && projectScope && !isWebSearch ? currentState.projectKnowledgeScope : null;
+  const noSources = Boolean(projectPick && !hasAnyFilter(projectPick) && !resent && mentionIds.size === 0);
   const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
     ids
       .filter((id) => id.trim().length > 0)
@@ -434,7 +441,8 @@ export function buildStreamChatRequestForSlot(
       : buildStreamRequestModeFields(currentState.settings, isAgent)),
     timezone: getClientTimezone(),
     currentTime: getClientCurrentTime(),
-    filters: resolvedFilters,
+    filters: sentFilters,
+    ...(noSources ? { noSources: true } : {}),
     ...(appliedFilters ? { appliedFilters } : {}),
     conversationId: currentSlot.convId || undefined,
     // Only meaningful for a brand-new conversation — once `convId` exists the

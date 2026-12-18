@@ -547,6 +547,17 @@ describe('project-context', () => {
       })
     })
 
+    // Turning every source off is not resetting to the defaults: only the project's own files are searched.
+    it('a request with every source turned off searches only the project\'s own files', () => {
+      const people = [{ roles: ['author'], ids: ['u-1'] }]
+      expect(projectSearchFilters({ apps: [], kb: [], people }, scoped(), true)).to.deep.equal({
+        people,
+        apps: [],
+        kb: ['linked-kb'],
+        strictScope: true,
+      })
+    })
+
     it('a project with no sources and no files searches nothing', () => {
       expect(projectSearchFilters({ apps: ['org-wide-app'], kb: [] }, makeProject())).to.deep.equal({
         apps: [],

@@ -179,6 +179,14 @@ describe('narrowingToSearchFields', () => {
     expect(narrowingToSearchFields(base, EMPTY_NARROWING, results)?.sourcesInBrowser).toBe(false);
   });
 
+  // A project may reach an app only through some of its folders: a whole-app pick would lose those records.
+  it("inside a project a source is narrowed in the browser, and the project's scope is sent as it was", () => {
+    const inProject = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'], authorIds: ['u-priya'] }), results, true);
+    expect(inProject?.sourcesInBrowser).toBe(true);
+    expect(inProject?.fields.filters).not.toHaveProperty('apps');
+    expect(inProject?.fields.filters.people).toEqual([{ roles: ['author'], ids: ['u-priya'] }]);
+  });
+
   it('never widens the scope the search was asked with', () => {
     const sp1 = n({ sources: ['SHAREPOINT ONLINE'] });
     // Picked source inside the scope: only the intersection is sent.

@@ -191,6 +191,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     CONNECTION_BOUND_FILTER_KEYS,
     PROJECT_BOUND_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
+    STRICT_SCOPE_FILTER_KEY,
     IGraphDBProvider,
 )
 from app.services.model_identity.boundary import principal_from_request_user
@@ -898,6 +899,7 @@ async def _resolve_turn_filters(
     retrieval_user_id: str | None = None,
     searches_knowledge: bool = True,
     admit_project_collections: bool = True,
+    strict: bool = False,
 ) -> dict[str, Any]:
     """This turn's source filters, never wider than the agent's knowledge.
 
@@ -948,6 +950,10 @@ async def _resolve_turn_filters(
             "apps=%s kb=%s",
             agent_id, org_id, caller_user_id, list(scope.dropped_app_ids), dropped_kbs,
         )
+    if strict:
+        # Before the connected app's limit is applied: a project left with no source then reaches nothing, and the
+        # limit only bounds the pick, never stands in for it (``within_connection``).
+        filters[STRICT_SCOPE_FILTER_KEY] = True
     # A turn with internal search switched off never uses the selection, so
     # one that cannot be searched must not fail it. A saved agent is bound to
     # its sources even without a selection, and a connected app to its limit.
@@ -3724,6 +3730,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         retrieval_user_id=knowledge_user_id,
                         searches_knowledge=caps.internal_search,
                         admit_project_collections=collections_allowed,
+                        strict=chat_query.strictScope,
                     )
                 except (SelectionTooLargeError, SelectionNotReadyError) as exc:
                     code, message = selection_error(

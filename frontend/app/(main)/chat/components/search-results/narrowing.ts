@@ -128,12 +128,15 @@ export interface NarrowedSearch {
  * The search's own scope is never widened and an empty list is never sent. A Source becomes the apps of the
  * results that showed it only where that narrows the scope: inside an app scope it is the intersection, and
  * `null` (nothing can match, ask nothing) when that is empty. Where it cannot be sent (an upload, or a scope by
- * collection or record that apps would add to), the page narrows the answer by source itself.
+ * collection or record that apps would add to), the page narrows the answer by source itself. So it does inside a
+ * project (`inProject`): the project may reach an app only through some of its folders or records, which a whole
+ * app cannot stand for, and the server always adds the project's own files.
  */
 export function narrowingToSearchFields(
   base: ChatKnowledgeFilters,
   n: ResultNarrowing,
   results: SearchResultItem[],
+  inProject = false,
 ): NarrowedSearch | null {
   const filters: NarrowedSearchFields['filters'] = {};
   for (const key of SCOPE_KEYS) {
@@ -153,7 +156,7 @@ export function narrowingToSearchFields(
     const allHaveApps = picked.length > 0 && picked.every((r) => r.metadata.origin !== 'UPLOAD' && !!r.metadata.connectorId);
     const apps = [...new Set(picked.map((r) => r.metadata.connectorId as string))];
     const scopedOtherwise = Boolean(base.kb?.length || base.recordGroups?.length || base.records?.length || base.recordsExact?.length);
-    if (!allHaveApps || scopedOtherwise) {
+    if (!allHaveApps || scopedOtherwise || inProject) {
       sourcesInBrowser = true;
     } else if (base.apps?.length) {
       const inScope = apps.filter((a) => base.apps.includes(a));

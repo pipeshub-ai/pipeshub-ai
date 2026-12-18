@@ -212,7 +212,7 @@ export function SearchResultsView() {
     const state = useChatStore.getState();
     const activeSlot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
     const scope = searchScopeOf(state, activeSlot?.threadAgentId?.trim() || null);
-    const request = narrowingToSearchFields(scope.filters, asked, searchResults);
+    const request = narrowingToSearchFields(scope.filters, asked, searchResults, Boolean(scope.projectId));
     // The picked sources are all outside what this search may read: nothing can match, so nothing is asked.
     if (request === null) {
       widenAbort.current = null;
@@ -229,6 +229,7 @@ export function SearchResultsView() {
           limit: SEARCH_FETCH_LIMIT,
           ...request.fields,
           ...(scope.projectId ? { projectId: scope.projectId } : {}),
+          ...(scope.noSources ? { noSources: true } : {}),
           saveHistory: false,
         },
         controller.signal,

@@ -70,6 +70,12 @@ describe('searchScopeOf', () => {
     expect(out).toEqual({ projectId: 'p-url', filters: { apps: [], kb: [] } });
   });
 
+  it('every source turned off is not nothing picked: it says so, and the server searches only the project files', () => {
+    const out = searchScopeOf(state({ projectKnowledgeScope: { apps: [], kb: [] } }), null);
+    expect(out).toEqual({ projectId: 'p-alpha', filters: { apps: [], kb: [] }, noSources: true });
+    expect(searchScopeOf(state(), null)).not.toHaveProperty('noSources');
+  });
+
   it('with an agent sends no project, as a chat with an agent does', () => {
     expect(searchScopeOf(state(), 'agent-1')).toEqual({ filters: { apps: ['elsewhere'], kb: [] } });
   });

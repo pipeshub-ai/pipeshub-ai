@@ -240,6 +240,6 @@ export const buildAiChatRequest = (
       assignToolApprovalToPayload(payload, body);
     }
   }
-  applyProjectScope(payload, context.project);
+  applyProjectScope(payload, context.project, body.noSources === true);
   return { path, payload };
 };

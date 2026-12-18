@@ -1177,16 +1177,21 @@ describe('enterprise_search/validators/es_validators', () => {
         ).to.equal(true)
       })
 
-      it('nested people ids count toward the 200 cap', () => {
-        const apps = Array.from({ length: 190 }, (_, i) => nodeId(i))
-        const withPeople = (count: number) => ({
-          apps,
-          people: [{ roles: ['author'], ids: Array.from({ length: count }, (_, i) => `p${i}`) }],
+      // A person refines the sources picked: 200 sources and a people filter are not refused, in search or chat.
+      it('people ids do not count toward the 200 cap, sources still do', () => {
+        const withPeople = (sources: number) => ({
+          apps: Array.from({ length: sources }, (_, i) => nodeId(i)),
+          people: [
+            { roles: ['author'], ids: ['p1'] },
+            { roles: ['editor'], ids: ['p2'] },
+          ],
         })
-        const parse = (filters: unknown) =>
-          enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } }).success
-        expect(parse(withPeople(10))).to.equal(true)
-        expect(parse(withPeople(11))).to.equal(false)
+        const parse = (filters: unknown) => [
+          enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } }).success,
+          enterpriseSearchStreamCreateSchema.safeParse({ body: { query: 'q', filters } }).success,
+        ]
+        expect(parse(withPeople(200))).to.deep.equal([true, true])
+        expect(parse(withPeople(201))).to.deep.equal([false, false])
       })
 
       it('should send the same people through search and the chat schemas', () => {

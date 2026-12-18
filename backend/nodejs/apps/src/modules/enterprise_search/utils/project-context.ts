@@ -178,8 +178,10 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *  - `filters.apps`/`filters.kb` — `requested ∩ project.knowledgeScope`,
  *    falling back to the *whole* project set only when the request named no
  *    source at all; once it names one, an empty dimension stays empty (the
- *    caller deselected it). `filters.kb` additionally always includes the
- *    project's own hidden linked Collection id, once it exists.
+ *    caller deselected it). `noSources` (the caller turned every project
+ *    source off) names none and wants none. `filters.kb` additionally
+ *    always includes the project's own hidden linked Collection id, once it
+ *    exists.
  *  - `filters.recordGroups`/`filters.records` — what the request selected
  *    below app level, or, for a request that selected nothing at all, what
  *    the project itself lists there. Either way `allowedFilters` carries the
@@ -199,6 +201,7 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
 export function applyProjectScope(
   aiPayload: Record<string, unknown>,
   project: ProjectDto | undefined,
+  noSources = false,
 ): void {
   if (!project) return;
   const context = ProjectService.buildContext(project);
@@ -250,6 +253,7 @@ export function applyProjectScope(
   // deselected (only a Collection, or only a connector): it stays empty.
   // Only a request naming nothing at all is the whole project.
   const namesSources =
+    noSources ||
     hasSelection ||
     (requestedApps?.length ?? 0) > 0 ||
     (requestedKb?.length ?? 0) > 0;
@@ -277,8 +281,7 @@ export function applyProjectScope(
   }
   // A request that selected nothing is the whole project, including what the
   // project lists below app level.
-  const requestedNothing =
-    !hasSelection && !requestedApps?.length && !requestedKb?.length;
+  const requestedNothing = !namesSources;
   const belowApps = requestedNothing
     ? Object.fromEntries(
         // A list the request still carries (ids a build added) joins the project's, which is searched too.
@@ -343,6 +346,7 @@ export function applyProjectScope(
 export function projectSearchFilters(
   filters: unknown,
   project: ProjectDto,
+  noSources = false,
 ): Record<string, unknown> {
   const given =
     typeof filters === 'object' && filters !== null && !Array.isArray(filters)
@@ -361,7 +365,7 @@ export function projectSearchFilters(
     }),
   );
   const payload: Record<string, unknown> = { filters: requested };
-  applyProjectScope(payload, project);
+  applyProjectScope(payload, project, noSources);
   return {
     ...(payload.filters as Record<string, unknown>),
     strictScope: true,
