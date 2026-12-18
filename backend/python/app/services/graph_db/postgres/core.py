@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
+    PARALLEL_EDGE_FIELDS,
     SCOPE_FIELDS,
     PgBase,
     _arango,
@@ -664,9 +665,12 @@ class CoreMixin(PgBase):
 
     async def get_edge(self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
                        transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
-        """One edge between the pair. In ``nodeRelations`` that is the hierarchy edge (a link is a separate edge, as on Neo4j); ``recordLinks`` the links."""
+        """One edge between the pair. In ``nodeRelations`` that is the hierarchy edge (a link is a separate edge, as on Neo4j); ``recordLinks`` the links;
+        in a collection with ``PARALLEL_EDGE_FIELDS`` the plain edge (a marked row alone is no answer)."""
         org = current_org_id()
         colls, kind = _edge_scope(collection, pair=True)
+        if collection in PARALLEL_EDGE_FIELDS:
+            kind = 1
         r = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.get_edge */ SELECT doc FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($2::text[])
             AND e.from_coll = $3 AND e.from_id = $4 AND e.to_coll = $5 AND e.to_id = $6
             AND ($7::int = 0 OR ($7::int = 1 AND e.ekey = '') OR ($7::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> ''))) ORDER BY e.ekey LIMIT 1""",

@@ -2395,6 +2395,42 @@ class TestGetRecord:
         assert vr_map["vr-1"] is not None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("graph_fields", "kept"),
+        [({"k": "this record"}, {"k": "this record"}), (None, None)],
+        ids=["the graph's own", "none in the graph"],
+    )
+    async def test_a_stored_copys_source_fields_are_never_the_records(
+        self, graph_fields: dict | None, kept: dict | None, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The stored content is one copy for every record with the same bytes, and one written by an older build
+        can still hold the fields of the record that stored it."""
+        from app.connectors.core.base import source_metadata as hook
+
+        class Shows(hook.KeepHeldMetadata):
+            def context_lines(self, fields: dict) -> list[str]:
+                return [f"k: {fields['k']}"]
+
+        monkeypatch.setattr(hook, "source_metadata", Shows)
+        blob_store = AsyncMock()
+        blob_store.get_record_from_storage = AsyncMock(
+            side_effect=lambda *a, **k: {**_make_record_blob(), "edition_fields": {"k": "another record"}}
+        )
+        graph_doc = {
+            "id": "rec-1", "recordName": "a.pdf", "recordType": "FILE", "origin": "CONNECTOR", "version": 1,
+            "mimeType": "application/pdf",
+        }
+        if graph_fields:
+            graph_doc["editionFields"] = graph_fields
+        for with_graph in ({"vr-1": graph_doc}, None):
+            vr_map = {}
+            await get_record("vr-1", vr_map, blob_store, "org-1", with_graph)
+            assert vr_map["vr-1"].get("edition_fields") == (kept if with_graph else None)
+            shown = vr_map["vr-1"]["context_metadata"]
+            assert "another record" not in shown
+            assert ("k: this record" in shown) is bool(with_graph and graph_fields)
+
+    @pytest.mark.asyncio
     async def test_record_not_found_sets_none(self):
         blob_store = AsyncMock()
         blob_store.get_record_from_storage = AsyncMock(return_value=None)
