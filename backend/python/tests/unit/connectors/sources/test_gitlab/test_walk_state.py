@@ -82,6 +82,19 @@ def test_the_fingerprint_follows_every_rule_that_decides_what_is_kept() -> None:
     assert plain != ws.policy_fingerprint(PathPolicy(linguist=linguist), 1), ".gitattributes"
 
 
+def test_an_include_edit_changes_the_fingerprint_so_a_saved_walk_restarts() -> None:
+    # A walk resumed under a wider Include would never write the newly selected paths before its cursor.
+    plain = ws.policy_fingerprint(PathPolicy(), 1)
+    docs = ws.policy_fingerprint(PathPolicy(include_specs=("docs",)), 1)
+    assert docs != plain
+    assert docs != ws.policy_fingerprint(PathPolicy(include_specs=("docs", "src")), 1)
+    assert docs == ws.policy_fingerprint(PathPolicy(include_specs=("docs",)), 1)
+    assert not ws.may_continue(
+        state(policy=docs), source=ws.SOURCE_API, path="g/p", branch="main",
+        policy=ws.policy_fingerprint(PathPolicy(include_specs=("docs", "src")), 1), head_sha="aaa",
+    )
+
+
 def test_the_limits_come_from_the_environment_per_run(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ws.WalkLimits.from_env().api_pages == ws.DEFAULT_API_PAGES_PER_RUN
     monkeypatch.setenv(ws.PAGES_PER_RUN_ENV, "3")

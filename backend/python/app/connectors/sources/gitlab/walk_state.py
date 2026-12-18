@@ -19,7 +19,7 @@ What a continued walk may and may not do:
   commit it ran at to the new head, as any change is applied; then it moves its commit to the new head and goes on with the
   entries after the cursor, every write at the new head. It is finished at the head, so no catch-up from its first commit
   is needed, and a walk longer than one run still ends on a branch that moves between runs.
-* It never trusts state taken under other rules (path, branch, Exclude entries, ``.gitattributes``, built-in rules) or from
+* It never trusts state taken under other rules (path, branch, Include and Exclude entries, ``.gitattributes``, built-in rules) or from
   the other listing source (a GraphQL cursor means nothing to a git listing and the other way round): that restarts.
 * A walk that began with nothing stored (``walkVirgin``) cannot have stale records, so a continued API walk may skip the
   prune it could not do (it did not see the pages an earlier run wrote). A git listing is local, so a continued git walk
@@ -96,10 +96,11 @@ class WalkState:
 
 
 def policy_fingerprint(policy: Any, exclude_meaning: object) -> str:  # noqa: ANN401
-    """A digest of everything that decides which entries a walk keeps: the Exclude entries, the project's linguist rules and
-    the built-in rules version (via the policy object's own description). Equal digests mean equal decisions."""
+    """A digest of everything that decides which entries a walk keeps: the Include and Exclude entries, the project's linguist
+    rules and the built-in rules version (via the policy object's own description). Equal digests mean equal decisions."""
     parts: list[str] = [repr(exclude_meaning)]
     parts.extend(f"x:{pattern}" for pattern in sorted(getattr(policy, "exclude_globs", None) or ()))
+    parts.extend(f"i:{spec}" for spec in sorted(getattr(policy, "include_specs", None) or ()))
     linguist = getattr(policy, "linguist", None)
     for regex, attrs in getattr(linguist, "rules", ()) or ():
         parts.append(f"l:{getattr(regex, 'pattern', regex)}:{sorted(attrs)}")
