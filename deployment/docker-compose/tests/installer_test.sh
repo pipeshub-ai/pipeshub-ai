@@ -711,7 +711,9 @@ eval "$(extract_fn opt_in_profiles "$INNER_INSTALLER")"
 _saved_env_val() { :; }
 eval "$(extract_fn _unquote "$INNER_INSTALLER")"
 eval "$(extract_fn env_assignments "$INNER_INSTALLER")"
+eval "$(extract_fn env_copy_left "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+eval "$(extract_fn env_file_set "$INNER_INSTALLER")"
 
 # The sandbox profile pairs with SANDBOX_MODE (broker, or docker while it
 # migrates); the plan step sets it before this runs (sandbox_plane_test.sh).
@@ -758,6 +760,177 @@ echo "== In-tree installer: persist_env_var replaces in place =="
   check_exact "a quoted value that never closes stops the save" "$rc" "1"
   check "and says why" "$out" "a quoted value that never closes"
   check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$ENV_FILE.before" && echo same)" "same"
+  # A save writes in place (same inode) and leaves no copy of .env behind.
+  printf '%s\n' 'SECRET_KEY=s3cr3t' 'COMPOSE_PROFILES=x' >"$ENV_FILE"; chmod 644 "$ENV_FILE"; inode="$(stat -c %i "$ENV_FILE")"
+  persist_env_var COMPOSE_PROFILES y
+  check_exact "a save keeps the file's inode" "$(stat -c %i "$ENV_FILE")" "$inode"
+  check_exact "and leaves no copy beside it" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+  # A write cut short (a full disk, an interrupt) that is put back: .env is whole again, so no copy is kept, and the
+  # run stops saying so, never with a value.
+  cp -p "$ENV_FILE" "$TMP_ROOT/env_persist_before"
+  out="$(die() { echo "DIE $*"; exit 1; }
+    cat() { if [[ "${1:-}" == "$ENV_FILE.pipeshub-previous" ]]; then command cat "$@"; else printf 'PARTIAL'; return 1; fi; }
+    persist_env_var COMPOSE_PROFILES z)"; rc=$?
+  check_exact "a write cut short stops the save" "$rc" "1"
+  check "and says .env was left unchanged" "$out" "${ENV_FILE} was left unchanged"
+  check_exact "but no value" "$(grep -c 's3cr3t' <<<"$out")" "0"
+  check_exact "and .env is put back as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_persist_before" && echo same)" "same"
+  check_exact "and no copy is kept" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+  # The copy cannot be put back either: it is kept, private and whole, and the run stops naming it.
+  out="$(die() { echo "DIE $*"; exit 1; }; cat() { printf 'PARTIAL'; return 1; }; persist_env_var COMPOSE_PROFILES z)"; rc=$?
+  check_exact "a write that cannot be put back stops the save" "$rc" "1"
+  check "and names the copy" "$out" "$ENV_FILE.pipeshub-previous"
+  check_exact "which is whole" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_persist_before" && echo same)" "same"
+  check_exact "and private" "$(stat -c %a "$ENV_FILE.pipeshub-previous" 2>/dev/null)" "600"
+  check_exact "but no value" "$(grep -c 's3cr3t' <<<"$out")" "0"
+  command cp -p "$TMP_ROOT/env_persist_before" "$ENV_FILE"; rm -f "${ENV_FILE:?}.pipeshub-previous"
+  # The copy cannot be made (a full disk): the save stops before .env is touched, and no partial copy is left.
+  out="$(die() { echo "DIE $*"; exit 1; }; cp() { return 1; }; persist_env_var COMPOSE_PROFILES z)"; rc=$?
+  check_exact "a copy that cannot be made stops the save" "$rc" "1"
+  check_exact "before .env is touched" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_persist_before" && echo same)" "same"
+  check_exact "and no copy is left" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+)
+
+echo "== In-tree installer: a save put back after a failed write leaves the engines recovery working =="
+(
+  for fn in _unquote get_existing_val env_unquoted engines_set_env engines_recover_after_move; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
+  ENV_FILE="$TMP_ROOT/env_recover"; LOG="$TMP_ROOT/recover.log"; : >"$LOG"
+  printf '%s\n' 'SANDBOX_MODE=broker' 'HARNESS_ENGINE_RUNS=true' 'PIPESHUB_ENGINES=on' >"$ENV_FILE"
+  # The first write fails and is put back; the run dies and the EXIT trap restarts the app with engines off.
+  (
+    info() { :; }; warn() { :; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }
+    engines_compose() { echo "compose $*" >>"$LOG"; }
+    cat() { if [[ "${1:-}" != "$ENV_FILE.pipeshub-previous" && ! -e "$TMP_ROOT/recover.failed" ]]; then : >"$TMP_ROOT/recover.failed"; printf 'PARTIAL'; return 1; fi; command cat "$@"; }
+    trap engines_recover_after_move EXIT
+    persist_env_var SANDBOX_MODE broker
+  ) >/dev/null 2>&1
+  check "the app is restarted after the failed save" "$(cat "$LOG")" "compose up -d --no-deps pipeshub-ai"
+  check_exact "with engines off in .env" "$(grep -E '^(HARNESS_ENGINE_RUNS|PIPESHUB_ENGINES)=' "$ENV_FILE" | tr '\n' ' ')" "HARNESS_ENGINE_RUNS=false PIPESHUB_ENGINES=off "
+  check_exact "and no copy is left" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+  # The write and its put-back both fail: .env is partial and the copy is the only whole file. The recovery neither
+  # saves (which would copy the partial .env over it) nor restarts the app on the partial .env; it says what to do.
+  printf '%s\n' 'SANDBOX_MODE=broker' 'HARNESS_ENGINE_RUNS=true' 'SECRET_KEY=s3cr3t' >"$ENV_FILE"; chmod 644 "$ENV_FILE"
+  cp "$ENV_FILE" "$TMP_ROOT/env_recover_before"; : >"$LOG"
+  out="$(
+    info() { :; }; warn() { :; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }
+    engines_compose() { echo "compose $*" >>"$LOG"; }
+    cat() { printf 'PARTIAL'; return 1; }
+    trap engines_recover_after_move EXIT
+    persist_env_var SANDBOX_MODE broker
+  )"; rc=$?
+  check_exact "a put-back that fails ends the run non-zero" "$([[ "$rc" != 0 ]] && echo failed)" "failed"
+  check_exact "the copy keeps the whole .env" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
+  check_exact "and stays private" "$(stat -c %a "$ENV_FILE.pipeshub-previous" 2>/dev/null)" "600"
+  check_exact "the recovery writes nothing to .env" "$(command cat "$ENV_FILE")" "PARTIAL"
+  check_exact "and starts nothing" "$(command cat "$LOG")" ""
+  check "it says to compare the two files" "$out" "Compare the two files"
+  check "and how to go on" "$out" "--disable-engines"
+  check_exact "never with a value" "$(grep -c 's3cr3t' <<<"$out")" "0"
+  # A copy that cannot be made inside the recovery's save must not take the existing copy with it.
+  : >"$LOG"
+  (
+    info() { :; }; warn() { :; }; error() { :; }; die() { exit 1; }
+    engines_compose() { echo "compose $*" >>"$LOG"; }
+    cp() { return 1; }
+    trap engines_recover_after_move EXIT
+    exit 1
+  ) >/dev/null 2>&1
+  check_exact "a failing copy in the recovery keeps the existing copy" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
+  check_exact "and starts nothing" "$(command cat "$LOG")" ""
+  out="$(die() { echo "DIE $*"; exit 1; }; cp() { return 1; }; persist_env_var SANDBOX_MODE broker)"; rc=$?
+  check_exact "a save with a copy present stops" "$rc" "1"
+  check "before touching it, saying what to do" "$out" "Compare the two files"
+  check_exact "and the copy is kept" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
+)
+
+echo "== In-tree installer: a copy left by a save that could not be put back stops the run before .env is read =="
+(
+  work="$TMP_ROOT/leftover-copy"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  printf '%s\n' 'COMPOSE_PROJECT_NAME=testproj' 'SECRET_KEY=s3cr3t' >"$work/.env"
+  printf '%s\n' 'COMPOSE_PROJECT_NAME=testproj' 'SECRET_KEY=s3cr3t-whole' >"$work/.env.pipeshub-previous"
+  cp -p "$work/.env" "$work/env.before"; cp -p "$work/.env.pipeshub-previous" "$work/copy.before"
+  for args in "--reconfigure --yes --print-env-only" "--upgrade"; do
+    # shellcheck disable=SC2086
+    out="$(cd "$work" && bash ./install.sh $args </dev/null 2>&1)"; rc=$?
+    check_exact "$args with a leftover copy stops" "$([[ "$rc" != 0 ]] && echo stopped)" "stopped"
+    check "and says to compare the two files" "$out" "Compare the two files"
+    check "naming the copy" "$out" "$work/.env.pipeshub-previous"
+    check_exact "but no value" "$(grep -c 's3cr3t' <<<"$out")" "0"
+    check_exact "and .env is not changed" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" "same"
+    check_exact "nor the copy" "$(cmp -s "$work/.env.pipeshub-previous" "$work/copy.before" && echo same)" "same"
+  done
+)
+
+echo "== In-tree installer: env_file_set replaces only a real assignment =="
+(
+  ENV_FILE="$TMP_ROOT/env_pin"
+  printf '%s\n' 'A=1' 'export PIPESHUB_APP_PINNED=old' 'B=2' >"$ENV_FILE"; chmod 644 "$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "an exported pin is replaced, one line left" "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_APP_PINNED=' "$ENV_FILE")" "1"
+  check_exact "with the new value" "$(env -i bash -c 'set -a; . "$1"; printf %s "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE")" "new"
+  check_exact "the file stays private" "$(stat -c %a "$ENV_FILE")" "600"
+  check_exact "and the shell's copy follows" "$PIPESHUB_APP_PINNED" "new"
+  # Lines inside a quoted value are its text: the value stays whole and the real pin is written once.
+  printf '%s\n' 'NOTE="a' 'PIPESHUB_APP_PINNED=y' 'export PIPESHUB_APP_PINNED=x"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a quoted value holding pin-like lines is left intact" \
+    "$(env -i bash -c 'set -a; . "$1" || exit 1; printf "%s|%s" "$NOTE" "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE" 2>/dev/null)" \
+    "a"$'\nPIPESHUB_APP_PINNED=y\nexport PIPESHUB_APP_PINNED=x|new'
+  check_exact "and the real pin is written once" "$(grep -cx 'PIPESHUB_APP_PINNED=new' "$ENV_FILE")" "1"
+  # A pin whose quoted value runs over several lines is replaced whole.
+  printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED="x' 'y"' 'B=2' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a pin over several lines is replaced whole, in place" "$(cat "$ENV_FILE")" "$(printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=new' 'B=2')"
+  # A longer key that starts with the pin's name is another key; each plain duplicate of the pin gets the new value.
+  printf '%s\n' 'PIPESHUB_APP_PINNED_X=keep' 'PIPESHUB_APP_PINNED=old' 'PIPESHUB_APP_PINNED=older' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a longer key is untouched and every duplicate takes the new value" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' 'PIPESHUB_APP_PINNED_X=keep' 'PIPESHUB_APP_PINNED=new' 'PIPESHUB_APP_PINNED=new')"
+  # A CRLF line is still the pin's assignment: replaced, and the other CRLF lines are kept as they were.
+  printf 'A=1\r\nPIPESHUB_APP_PINNED=old\r\nB=2\r\n' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a CRLF pin line is replaced" "$(od -An -c "$ENV_FILE" | tr -s ' \n' ' ')" "$(printf 'A=1\r\nPIPESHUB_APP_PINNED=new\nB=2\r\n' | od -An -c | tr -s ' \n' ' ')"
+  # An indented assignment is one to `. .env` and Compose too: every copy takes the new pin, and none wins stale.
+  printf '%s\n' 'PIPESHUB_APP_PINNED=old' '  PIPESHUB_APP_PINNED=older' $'\texport PIPESHUB_APP_PINNED=oldest' >"$ENV_FILE"
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  check_exact "an indented assignment is read as \`. .env\` reads it, the last one winning" "$(get_existing_val PIPESHUB_APP_PINNED x)" "oldest"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "an indented older pin does not win when .env is sourced" \
+    "$(env -i bash -c 'set -a; . "$1"; printf %s "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE")" "new"
+  check_exact "and no copy keeps an old value" "$(grep -c 'old' "$ENV_FILE")" "0"
+  # An indented line that opens a quoted value: the lines inside it are its text, never the pin.
+  printf '%s\n' '  NOTE="a' 'PIPESHUB_APP_PINNED=inside"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a value opened on an indented line keeps its lines" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' '  NOTE="a' 'PIPESHUB_APP_PINNED=inside"' 'PIPESHUB_APP_PINNED=new')"
+  # Escaped quotes as `. .env` reads them: `\"` and `\\` inside double quotes do not end the value, a backslash in single
+  # quotes is plain text.
+  printf '%s\n' 'NOTE="a\"b' 'export PIPESHUB_APP_PINNED=inside' 'end"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "an escaped quote does not end the value, whose lines are kept" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' 'NOTE="a\"b' 'export PIPESHUB_APP_PINNED=inside' 'end"' 'PIPESHUB_APP_PINNED=new')"
+  check_exact "and .env sources to the new pin" "$(env -i bash -c 'set -a; . "$1" || exit 1; printf %s "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE" 2>/dev/null)" "new"
+  printf '%s\n' 'NOTE="a\\' 'PIPESHUB_APP_PINNED=inside"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "an escaped backslash does not end the value" "$(sed -n 2p "$ENV_FILE")" 'PIPESHUB_APP_PINNED=inside"'
+  printf '%s\n' "NOTE='a\\'" 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a backslash in single quotes escapes nothing" "$(cat "$ENV_FILE")" "$(printf '%s\n' "NOTE='a\\'" 'PIPESHUB_APP_PINNED=new')"
+  # A symlinked .env stays a symlink: the pin is written to its target, which is private.
+  printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=old' >"$TMP_ROOT/env_pin_target"; chmod 644 "$TMP_ROOT/env_pin_target"
+  ln -sfn "$TMP_ROOT/env_pin_target" "$TMP_ROOT/env_pin_link"
+  ENV_FILE="$TMP_ROOT/env_pin_link" env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a symlinked .env stays a symlink" "$([[ -L "$TMP_ROOT/env_pin_link" ]] && echo link)" "link"
+  check_exact "and its target holds the new pin" "$(cat "$TMP_ROOT/env_pin_target")" "$(printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=new')"
+  check_exact "and the target is private" "$(stat -c %a "$TMP_ROOT/env_pin_target")" "600"
+  # A quoted value that never closes: the run stops, names the file and key, and nothing is written.
+  printf '%s\n' 'A=1' 'NOTE="s3cr3t-value' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"; chmod 600 "$ENV_FILE"; cp -p "$ENV_FILE" "$TMP_ROOT/env_pin_before"
+  out="$(die() { echo "DIE $*"; exit 1; }; env_file_set PIPESHUB_APP_PINNED new)"; rc=$?
+  check_exact "a quoted value that never closes stops the pin" "$rc" "1"
+  check "and names the file and key" "$out" "${ENV_FILE} has a quoted value that never closes, so PIPESHUB_APP_PINNED"
+  check_exact "but not the value" "$(grep -c 's3cr3t-value' <<<"$out")" "0"
+  check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_pin_before" && echo same)" "same"
 )
 
 echo "== In-tree installer: the opt-in postgres profiles =="

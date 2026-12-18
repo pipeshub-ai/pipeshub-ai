@@ -868,6 +868,7 @@
     "emptyCollection": "Esta colección está vacía",
     "addFirstItem": "Agrega tu primer elemento para comenzar",
     "folderEmpty": "Esta carpeta está vacía",
+    "emptyPageMore": "No hay elementos en esta página. Puede haber más.",
     "itemStats": "Tienes {{collections}} colecciones, {{files}} archivos dentro de esta carpeta de colección",
     "searchPlaceholder": "ej: Documentos de ventas",
     "searchMinChars": "La búsqueda requiere al menos 2 caracteres",
@@ -877,6 +878,7 @@
     "noRecords": "No se han encontrado registros",
     "collectionsLoadFailed": "No se han podido cargar sus colecciones. Compruebe su conexión y, a continuación, seleccione «{{action}}».",
     "searchEmptyHint": "No se ha encontrado lo que busca. Pruebe a buscar otra cosa.",
+    "filtersUnread": "Aún no se han podido comprobar algunos filtros. Esta lista se carga en cuanto se puedan comprobar, o quita los filtros para verlo todo.",
     "adjustFiltersHint": "Seleccione otra fuente o ajuste los filtros",
     "addFromCollectionsHint": "Puede añadir los archivos o las carpetas de su empresa desde Colecciones",
     "addFilesHint": "Añada sus archivos o carpetas",
@@ -4158,6 +4160,7 @@
         "saveSuccessDescription": "Podrás cambiar el límite más adelante",
         "languageSaveSuccess": "Idioma de respuesta guardado",
         "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
+        "saveWarning": "Guardado, con una advertencia",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Cambios descartados",
         "discardSuccessDescription": "Se han revertido tus cambios"

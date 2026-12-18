@@ -766,6 +766,7 @@ def test_a_build_whose_repository_was_removed_while_it_ran_switches_nothing_and_
     status = world.request_commit()
     with pytest.raises(FileNotFoundError):
         world.wait_commit(status["epoch"], 60)
+    assert store._builds[str(world.dir)].done.wait(60)  # the wait above can end as the database goes, with the folder still being removed
     assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
 
 

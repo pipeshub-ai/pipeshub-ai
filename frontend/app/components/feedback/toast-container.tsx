@@ -7,6 +7,7 @@ import {
   useToastStore,
   selectToasts,
   type Toast as ToastType,
+  type ToastCloseReason,
   type ToastPlacement,
 } from '@/lib/store/toast-store';
 import { useThemeAppearance } from '@/app/components/theme-provider';
@@ -35,7 +36,7 @@ interface ToastRegionProps {
   stacked: CornerStack;
   pointerAt: PointerAt;
   onHoverChange: (hovered: boolean) => void;
-  onDismiss: (id: string) => void;
+  onDismiss: (id: string, reason?: ToastCloseReason) => void;
 }
 
 /**
@@ -104,7 +105,8 @@ function ToastRegion({ role, toast, placement, stacked, pointerAt, onHoverChange
           toast={toast}
           onDismiss={onDismiss}
           style={{
-            pointerEvents: 'auto',
+            // A card that is leaving takes no clicks: its action would run after the toast ended.
+            pointerEvents: toast.isExiting ? 'none' : 'auto',
             animation: toast.isExiting ? 'none' : 'toastSlideIn var(--motion-surface) var(--motion-ease)',
           }}
         />
@@ -164,7 +166,8 @@ export function ToastContainer() {
     stacked,
     pointerAt,
     onHoverChange: setHovered,
-    onDismiss: removeToast,
+    // The close button and a press on the card say `close`; the action button says `action`.
+    onDismiss: (id: string, reason: ToastCloseReason = 'close') => removeToast(id, reason),
   };
 
   // The portal sits outside the app's Theme, so it brings one: the same appearance; accent and gray come from the defaults.
