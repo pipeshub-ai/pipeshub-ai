@@ -91,10 +91,14 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/modules/graph_view",
         "tests/unit/modules/retrieval",
     ),
-    # google, and the connector tests outside sources/.
+    # google, the git-host connectors' suites (GitHub and GitLab, out of connectors-b, which outgrew the bound), and the
+    # connector tests outside sources/.
     "connectors-c": (
         "tests/unit/connectors",
         "tests/unit/connectors/sources/google",
+        "tests/unit/connectors/sources/test_github_teams",
+        "tests/unit/connectors/sources/test_gitlab",
+        "tests/unit/connectors/sources/gitlab_behaviour",
     ),
     # The record consumer's replay and sweep suites, the connector core, the deployment checks and the parsing service.
     "messaging": (
