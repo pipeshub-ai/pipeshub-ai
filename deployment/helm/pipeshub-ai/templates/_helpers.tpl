@@ -911,6 +911,14 @@ storeTlsCaPath in every pod that connects to a store; a store with TLS on verifi
 {{- if and .Values.mongodb.builtin.enabled ((.Values.mongodb.builtin.tls | default dict).enabled) }}true{{ end -}}
 {{- end -}}
 
+{{- define "pipeshub-ai.neo4jTls" -}}
+{{- if and .Values.neo4j.enabled ((.Values.neo4j.tls | default dict).enabled) }}true{{ end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.qdrantTls" -}}
+{{- if ((.Values.qdrant.tls | default dict).enabled) }}true{{ end -}}
+{{- end -}}
+
 {{/* Fails the render on a TLS setting that would start pods unable to connect, or connect without verifying. */}}
 {{- define "pipeshub-ai.validateStoreTls" -}}
 {{- $ca := (.Values.storeTls | default dict).ca | default dict -}}
@@ -928,6 +936,22 @@ storeTlsCaPath in every pod that connects to a store; a store with TLS on verifi
 {{- end }}
 {{- if not (include "pipeshub-ai.storeTlsCaSet" $) }}
 {{- fail (printf "%s.builtin.tls.enabled needs storeTls.ca (secretName or configMapName): the CA the clients verify the server against" $store) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $store := list "neo4j" "qdrant" }}
+{{- if eq $store "neo4j" | ternary (include "pipeshub-ai.neo4jTls" $) (include "pipeshub-ai.qdrantTls" $) }}
+{{- if not (index $.Values $store).tls.certSecretName }}
+{{- fail (printf "%s.tls.enabled needs %s.tls.certSecretName: a kubernetes.io/tls Secret (tls.crt, tls.key) for the server" $store $store) }}
+{{- end }}
+{{- if not (include "pipeshub-ai.storeTlsCaSet" $) }}
+{{- fail (printf "%s.tls.enabled needs storeTls.ca (secretName or configMapName): the CA the clients verify the server against" $store) }}
+{{- end }}
+{{- $prefix := printf "%s_TLS_" (upper $store) }}
+{{- range $.Values.extraEnv }}
+{{- if and (kindIs "map" .) (hasPrefix $prefix (toString (.name | default ""))) }}
+{{- fail (printf "extraEnv sets %s with %s.tls on: the chart sets the clients' TLS settings, and they always verify the chart's %s against storeTls.ca" .name $store (title $store)) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -2076,6 +2100,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   key: neo4j-password
             - name: NEO4J_DATABASE
               value: {{ .Values.neo4j.auth.database | quote }}
+            {{- if include "pipeshub-ai.neo4jTls" . }}
+            # bolt:// with these, not bolt+s://: a +s URI trusts only the system store, never storeTls.ca.
+            - name: NEO4J_TLS_ENABLED
+              value: "true"
+            - name: NEO4J_TLS_CA_PATH
+              value: {{ include "pipeshub-ai.storeTlsCaPath" . | quote }}
+            - name: NEO4J_TLS_REJECT_UNAUTHORIZED
+              value: "true"
+            {{- end }}
             {{- end }}
             
             # Message broker config
@@ -2171,6 +2204,12 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: "6334"
             - name: QDRANT_PORT
               value: "6333"
+            {{- if include "pipeshub-ai.qdrantTls" . }}
+            - name: QDRANT_TLS_ENABLED
+              value: "true"
+            - name: QDRANT_TLS_CA_PATH
+              value: {{ include "pipeshub-ai.storeTlsCaPath" . | quote }}
+            {{- end }}
             {{- with (((.Values.qdrant).resources).limits).memory }}
             # Qdrant cannot see its own memory limit; the app compares the search
             # index's size with it (docs/deployment/vector-db-sizing.md).
