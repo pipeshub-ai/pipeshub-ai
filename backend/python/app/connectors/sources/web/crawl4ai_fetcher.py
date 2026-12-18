@@ -484,7 +484,8 @@ for (const p of __panels) {
         else:
             strategy = AsyncPlaywrightCrawlerStrategy(browser_config=config)
         strategy.set_hook("on_page_context_created", _route_page)
-        install_clean_driver_env()
+        # The browser-like identity runs on patchright, the standard one on playwright.
+        install_clean_driver_env("patchright" if browser_like else "playwright")
         crawler = AsyncWebCrawler(crawler_strategy=strategy)
         await crawler.start()
         return crawler

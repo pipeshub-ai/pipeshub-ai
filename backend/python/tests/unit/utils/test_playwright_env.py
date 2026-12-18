@@ -23,6 +23,10 @@ OTEL = "--require /otel-auto-instrumentation-nodejs/autoinstrumentation.js"
         ("-r /hook.js --import /esm.mjs --loader=/l.mjs", ""),
         ("--experimental_loader=/h.mjs --experimental_loader /h2.mjs --no-warnings", "--no-warnings"),
         ("--max_old_space_size=300", "--max_old_space_size=300"),
+        ('"--require" /tmp/hook.js --no-warnings', "--no-warnings"),
+        ('"--require=/tmp/hook.js" --no-warnings', "--no-warnings"),
+        ('"-r" "/dir with space/hook.js" --stack-size=900', "--stack-size=900"),
+        ('--"import" /esm.mjs "--max-old-space-size=300"', '"--max-old-space-size=300"'),
         ('--experimental-loader "/dir with space/l.mjs" --trace-warnings', "--trace-warnings"),
         ('--require "/dir with space/hook.js" --stack-size=900', "--stack-size=900"),
         ("--max-old-space-size=2048", "--max-old-space-size=2048"),
@@ -41,16 +45,37 @@ def test_clean_driver_env_drops_empty_key_keeps_rest_and_input() -> None:
     assert clean_driver_env({"PATH": "/bin"}) == {"PATH": "/bin"}
 
 
-def test_installed_hook_cleans_what_playwright_would_pass(monkeypatch: pytest.MonkeyPatch) -> None:
-    pytest.importorskip("playwright")
-    monkeypatch.setattr(playwright_env, "_installed", False)
-    from playwright._impl import _transport
+@pytest.mark.parametrize("engine", ["playwright", "patchright"])
+def test_installed_hook_cleans_what_the_engine_would_pass(engine: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
 
-    monkeypatch.setattr(_transport, "get_driver_env", lambda: {"NODE_OPTIONS": OTEL, "K": "v"})
-    playwright_env.install_clean_driver_env()
-    assert _transport.get_driver_env() == {"K": "v"}
-    playwright_env.install_clean_driver_env()  # idempotent: no double wrap
-    assert _transport.get_driver_env() == {"K": "v"}
+    pytest.importorskip(engine)
+    transport = importlib.import_module(f"{engine}._impl._transport")
+    monkeypatch.setattr(transport, "get_driver_env", lambda: {"NODE_OPTIONS": OTEL, "K": "v"})  # restored on teardown
+    playwright_env.install_clean_driver_env(engine)
+    assert transport.get_driver_env() == {"K": "v"}
+    wrapper = transport.get_driver_env
+    playwright_env.install_clean_driver_env(engine)  # idempotent: no double wrap
+    assert transport.get_driver_env is wrapper
+
+
+def test_unknown_engine_is_refused() -> None:
+    with pytest.raises(ValueError):
+        playwright_env.install_clean_driver_env("selenium")
+
+
+def test_one_engine_with_a_broken_hook_does_not_stop_the_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("playwright")
+    pytest.importorskip("patchright")
+    from patchright._impl import _transport as broken
+    from playwright._impl import _transport as fine
+
+    monkeypatch.delattr(broken, "get_driver_env")  # a patchright release without the hook point
+    monkeypatch.setattr(fine, "get_driver_env", lambda: {"NODE_OPTIONS": OTEL})
+    playwright_env.install_clean_driver_env("playwright")  # a playwright-only caller still starts
+    assert fine.get_driver_env() == {}
+    with pytest.raises(AttributeError):  # and the broken engine fails loudly for its own callers
+        playwright_env.install_clean_driver_env("patchright")
 
 
 def _blocking_hook_file(tmp_path: Path) -> str:
@@ -89,7 +114,7 @@ _DRIVER_PROBE = textwrap.dedent(
     before = os.environ.get("NODE_OPTIONS")
     if mode == "fixed":
         from app.utils.playwright_env import install_clean_driver_env
-        install_clean_driver_env()
+        install_clean_driver_env(package)
     sync_playwright = importlib.import_module(f"{package}.sync_api").sync_playwright
     p = sync_playwright().start()   # starts the Node driver only
     print("DRIVER-STARTED", flush=True)
@@ -165,30 +190,6 @@ def test_driver_start_still_asks_the_hook_point_for_its_env(package: str, monkey
     assert seen, f"{package} no longer builds its driver env via _transport.get_driver_env; the NODE_OPTIONS fix is a no-op"
 
 
-def test_failed_install_does_not_stack_wrappers(monkeypatch: pytest.MonkeyPatch) -> None:
-    pytest.importorskip("playwright")
-    import importlib
-
-    from playwright._impl import _transport
-
-    monkeypatch.setattr(playwright_env, "_installed", False)
-    monkeypatch.setattr(_transport, "get_driver_env", lambda: {})
-    real_import = importlib.import_module
-
-    def failing(name: str, *a, **k):
-        if name.startswith("patchright"):
-            raise RuntimeError("broken patchright")
-        return real_import(name, *a, **k)
-
-    monkeypatch.setattr(importlib, "import_module", failing)
-    for _ in range(3):
-        with pytest.raises(RuntimeError):
-            playwright_env.install_clean_driver_env()
-    assert _transport.get_driver_env.__closure__ is not None
-    inner = _transport.get_driver_env.__closure__[0].cell_contents
-    assert not getattr(inner, "_cleans_node_options", False)  # one wrapper deep, over the original
-
-
 def test_run_group_survives_a_group_that_is_already_gone() -> None:
     done = _run_group([sys.executable, "-c", "print('x')"], {}, 20)
     assert done.returncode == 0 and done.stdout.strip() == "x"
@@ -225,12 +226,15 @@ def test_sandbox_installs_before_starting_the_driver(monkeypatch: pytest.MonkeyP
             return _Pw()
 
     monkeypatch.setattr(api, "async_playwright", lambda: _Ctx())
-    monkeypatch.setattr(playwright_env, "install_clean_driver_env", lambda: order.append("install"))
+    monkeypatch.setattr(playwright_env, "install_clean_driver_env", lambda engine: order.append(f"install:{engine}"))
     asyncio.run(PlaywrightBrowserSandbox()._ensure_page())
-    assert order == ["install", "start", "launch"]
+    assert order == ["install:playwright", "start", "launch"]
 
 
-def test_crawler_launch_installs_before_starting_the_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("browser_like", "engine"), [(False, "playwright"), (True, "patchright")])
+def test_crawler_launch_installs_before_starting_the_browser(
+    browser_like: bool, engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import MagicMock
@@ -247,10 +251,11 @@ def test_crawler_launch_installs_before_starting_the_browser(monkeypatch: pytest
 
     monkeypatch.setattr(mod, "AsyncPlaywrightCrawlerStrategy", MagicMock())
     monkeypatch.setattr(mod, "AsyncWebCrawler", _Crawler)
-    monkeypatch.setattr(mod, "install_clean_driver_env", lambda: order.append("install"))
-    fetcher = SimpleNamespace(_browser_configs={False: object()})
-    asyncio.run(mod.Crawl4AIFetcher._launch_crawler(fetcher, browser_like=False))
-    assert order == ["install", "start"]
+    monkeypatch.setattr(mod, "UndetectedAdapter", MagicMock())
+    monkeypatch.setattr(mod, "install_clean_driver_env", lambda engine: order.append(f"install:{engine}"))
+    fetcher = SimpleNamespace(_browser_configs={browser_like: object()})
+    asyncio.run(mod.Crawl4AIFetcher._launch_crawler(fetcher, browser_like=browser_like))
+    assert order == [f"install:{engine}", "start"]
 
 
 # --- real Chromium --------------------------------------------------------------------------------

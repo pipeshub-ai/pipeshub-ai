@@ -40,7 +40,7 @@ class PlaywrightBrowserSandbox:
             ) from e
         from app.utils.playwright_env import install_clean_driver_env
 
-        install_clean_driver_env()
+        install_clean_driver_env("playwright")
         self._playwright = await async_playwright().start()
         self._browser = await self._playwright.chromium.launch(headless=self._headless)
         self._page = await self._browser.new_page()

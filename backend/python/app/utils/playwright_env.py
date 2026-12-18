@@ -8,7 +8,7 @@ Node process; loaded into the driver it never finishes starting, so
 ``launch()`` hangs.
 
 ``install_clean_driver_env`` is the one way to start the driver: it wraps the
-function Playwright calls to build the driver's environment, so the strip
+function the chosen engine calls to build the driver's environment, so the strip
 covers every caller, including crawl4ai which starts Playwright itself. The
 host process's own ``os.environ`` is not changed.
 """
@@ -27,7 +27,25 @@ _PRELOAD_FLAGS = frozenset(
 _TOKEN = re.compile(r'(?:"(?:[^"\\]|\\.)*"|\S)+')
 
 _lock = threading.Lock()
-_installed = False
+_ENGINES = ("playwright", "patchright")
+
+
+def _decode(token: str) -> str:
+    """The option as Node reads it: double quotes removed, backslash escapes inside them resolved."""
+    out: list[str] = []
+    quoted = False
+    i = 0
+    while i < len(token):
+        ch = token[i]
+        if ch == "\\" and quoted and i + 1 < len(token):
+            i += 1
+            out.append(token[i])
+        elif ch == '"':
+            quoted = not quoted
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def strip_preloads(node_options: str) -> str:
@@ -41,10 +59,11 @@ def strip_preloads(node_options: str) -> str:
         if skip_value:
             skip_value = False
             continue
+        decoded = _decode(token)
         # Node reads "_" and "-" alike in option names (--experimental_loader).
-        flag = token.split("=", 1)[0].replace("_", "-")
+        flag = decoded.split("=", 1)[0].replace("_", "-")
         if flag in _PRELOAD_FLAGS:
-            skip_value = "=" not in token
+            skip_value = "=" not in decoded
             continue
         kept.append(token)
     return " ".join(kept)
@@ -62,34 +81,26 @@ def clean_driver_env(env: Mapping[str, str]) -> dict[str, str]:
     return cleaned
 
 
-def install_clean_driver_env() -> None:
-    """Make every Playwright driver this process starts use a cleaned env. Idempotent.
+def install_clean_driver_env(engine: str = "playwright") -> None:
+    """Make every driver ``engine`` starts in this process use a cleaned env. Idempotent per engine.
 
-    Raises if Playwright no longer has the hook point, so an upgrade fails
-    loudly instead of bringing the hang back.
+    ``engine`` is the library the caller is about to use: ``"playwright"``, or ``"patchright"``
+    (crawl4ai's browser-like identity). Only that engine is touched, so a mismatch in the other
+    never stops a caller that does not use it. Raises if the engine no longer has the hook point,
+    so an upgrade fails loudly instead of bringing the hang back.
     """
-    global _installed
-    with _lock:
-        if _installed:
-            return
-        import importlib
+    if engine not in _ENGINES:
+        raise ValueError(f"unknown browser engine {engine!r}; expected one of {_ENGINES}")
+    import importlib
 
-        # crawl4ai's browser-like identity runs on patchright, a Playwright fork with the same driver.
-        for package, required in (("playwright", True), ("patchright", False)):
-            try:
-                transport = importlib.import_module(f"{package}._impl._transport")
-            except ImportError:
-                if required:
-                    raise
-                continue
-            _wrap(transport)
-        _installed = True
+    with _lock:
+        _wrap(importlib.import_module(f"{engine}._impl._transport"))
 
 
 def _wrap(transport) -> None:
     original = transport.get_driver_env
     if getattr(original, "_cleans_node_options", False):
-        return  # a retry after a failed install must not stack wrappers
+        return
 
     def get_driver_env() -> dict:
         return clean_driver_env(original())
