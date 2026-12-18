@@ -19,6 +19,7 @@ import type {
 import { getConversationRepository } from '../../conversation';
 import { getNotificationRepository } from '../../notification';
 import { getOutboxRepository } from '../../outbox';
+import { CONVERSATION_CHANGES_TOPIC } from '../../conversation/changes';
 import { inBoundOrgUnit } from '../durable-transaction/bound-org';
 import { PgPolicyStore } from '../../../../modules/control-plane';
 import { runFromDocument } from '../execution/document';
@@ -292,6 +293,9 @@ export const PG_ORG_TABLE_COVERAGE: Readonly<
   memories: 'principals',
   // ADR-MEM-03 D4: erased with the person, the conversation and the org by the memory store's own hooks, as memories are.
   memory_tombstones: 'principals',
+  // MEM-V2 V1.1: the parts registry, erased with the org by its own principal eraser (`agentMemoryParts`).
+  memory_part_holders: 'principals',
+  memory_parts: 'principals',
   schedules: 'principals',
   engine_signins: 'principals',
   // ADR-INBOX-01: the inbox store's own user and org hooks erase them.
@@ -537,6 +541,16 @@ export class PgOrgData implements OrgDataStore<Tx> {
       for (;;) {
         const removed = await getOutboxRepository().eraseDeliveredForOrg(
           orgId,
+          ORG_BATCH,
+        );
+        if (removed === 0) break;
+        add('outbox', removed);
+      }
+      // The org's conversation change rows go too, delivered or not: they name only its own conversations.
+      for (;;) {
+        const removed = await getOutboxRepository().eraseTopicForOrg(
+          orgId,
+          CONVERSATION_CHANGES_TOPIC,
           ORG_BATCH,
         );
         if (removed === 0) break;

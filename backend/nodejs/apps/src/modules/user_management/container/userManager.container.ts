@@ -1,3 +1,5 @@
+import { createPartRegistry } from '../../../libs/repositories/agent-harness/memory-parts';
+import { withMemoryParts } from '../../agent-harness/application/memory-parts/part-erasure';
 import { createInboxStore } from '../../../libs/repositories/agent-harness/inbox';
 import {
   INBOX_ERASER,
@@ -181,7 +183,11 @@ export class UserManagerContainer {
         .bind<ScheduleEraser>(SCHEDULE_ERASER)
         .toConstantValue(schedules);
       // And their governed memories (P7.3): deleteMany on a missing collection is a no-op.
-      const memories = createMemoryStore();
+      // ...with the parts layer's rows of their words (MEM-V2 V1.1).
+      const memories = withMemoryParts(
+        createMemoryStore(),
+        createPartRegistry(),
+      );
       container.bind<MemoryEraser>(MEMORY_ERASER).toConstantValue(memories);
       // Stores this build does not know of, if a binding before this container's adds one; none here.
       const extension = container.isBound(DATA_ERASER_EXTENSION)

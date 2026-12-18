@@ -84,6 +84,8 @@ interface IMessageMetadata {
   modelVersion?: string;
   aiTransactionId?: string;
   reason?: string;
+  /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
+  partAuthorId?: string;
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
@@ -513,6 +515,9 @@ export interface IChatSession {
   isPinned?: boolean;
   /** Hidden from history. Default false; old rows without the field read as false. */
   isTemporary?: boolean;
+  memoryOn?: boolean;
+  /** Bumped by a copy of this conversation in its transaction (MongoDB); nothing reads it. */
+  copyFence?: number;
   expiresAt?: Date;
   activeRunId?: string;
   tags?: Types.ObjectId[];
@@ -624,6 +629,8 @@ export interface IChatSessionMessage extends IMessage {
   seq: number;
   /** The session `rev` the row was last written at; absent on rows older than stamping. */
   changeRev?: number;
+  /** Moves on every write of the row's text; absent on a row never rewritten. Not selected by default. */
+  contentRev?: number;
   /** Set on a removed row, which stays only as an emptied marker. */
   removedAt?: Date;
   removedBy?: Types.ObjectId;
