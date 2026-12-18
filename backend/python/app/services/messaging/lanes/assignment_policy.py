@@ -29,6 +29,7 @@ its rule without any change here.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
@@ -51,8 +52,32 @@ __all__ = [
     "admin_lane_move_allowed",
     "choose_connector_lane",
     "is_large_class",
+    "lane_org",
+    "lane_owner",
     "lane_pool_for_org",
+    "max_lanes_per_org",
 ]
+
+#: The owner recorded for a connector whose events carry no org.
+NO_ORG: Final = "-"
+
+
+def lane_org(org_id: str | None) -> str:
+    """The owner a connector's lane is recorded under."""
+    return org_id or NO_ORG
+
+
+def max_lanes_per_org() -> int:
+    """How many lanes one org's connectors may spread over (``INDEXING_MAX_LANES_PER_ORG``, default 16)."""
+    try:
+        return max(1, int(os.getenv("INDEXING_MAX_LANES_PER_ORG", "16")))
+    except ValueError:
+        return 16
+
+
+def lane_owner(snapshot: LaneSnapshot, lane: int) -> str | None:
+    """The org lane ``lane`` belongs to, or None while no org has claimed it."""
+    return snapshot.fields.get(f"org:{lane}") or None
 
 # A busy reading older than this is ignored, so a stopped indexer does not
 # freeze placement on whatever it last saw.
@@ -159,29 +184,40 @@ def _score(load: LaneLoad) -> tuple[int, int, int]:
     return (load.large, int(load.busy), load.small)
 
 
-def choose_connector_lane(request: LaneRequest, snapshot: LaneSnapshot) -> LaneChoice:
-    """The OSS rule: the least-loaded lane, keeping the hash lane when it ties.
+def choose_connector_lane(request: LaneRequest, snapshot: LaneSnapshot, *, max_lanes: int | None = None) -> LaneChoice:
+    """The OSS rule: a lane of the connector's own org, never one shared with another org.
 
-    Lanes are compared on the number of large connectors already on them,
-    then whether they are busy, then the number of small connectors, then
-    the lane number so the answer is deterministic. A connector being moved
-    keeps its current lane when that ties for best; otherwise, if its hash
-    lane ties for best on the first three, it takes that: an install whose
-    connectors never collided sees no lane change at all.
+    In order: the lane it is on, when its org owns it, or no org does and no other connector is on it (a lane from
+    before lanes had owners, claimed in place); else a lane its org owns that no connector is on (the least busy, its hash lane first);
+    else, while its org has fewer than ``max_lanes`` (default ``max_lanes_per_org``), an empty lane no org owns, or a new lane
+    (``snapshot.lane_count``); else its org's
+    least-loaded lane: fewest large connectors, then not busy, then fewest small ones, then the lowest number.
     """
-    if not snapshot.lanes:
-        return request.hash_lane
-    best = min(snapshot.lanes, key=lambda load: (*_score(load), load.lane))
+    org = lane_org(request.org_id)
     by_lane = {load.lane: load for load in snapshot.lanes}
-    # A connector being moved stays put unless some lane is strictly better:
-    # a move splits its order for a while, and a tie gains nothing.
     current = by_lane.get(request.current_lane) if request.current_lane is not None else None
-    if current is not None and _score(current) <= _score(best):
-        return current.lane
-    hashed = by_lane.get(request.hash_lane)
-    if hashed is not None and _score(hashed) == _score(best):
-        return hashed.lane
-    return best.lane
+    if current is not None:
+        owner = lane_owner(snapshot, current.lane)
+        if owner == org or (owner is None and current.large == 0 and current.small == 0):
+            return current.lane
+    owned = [load for load in snapshot.lanes if lane_owner(snapshot, load.lane) == org]
+    free = [load for load in owned if load.large == 0 and load.small == 0]
+    # The hash lane first among equals: a connector from before the map has its queued events there.
+    def first_free(lanes: list[LaneLoad]) -> int:
+        return min(lanes, key=lambda load: (int(load.busy), load.lane != request.hash_lane, load.lane)).lane
+
+    if free:
+        return first_free(free)
+    if len(owned) < (max_lanes or max_lanes_per_org()):
+        # A lane no org owns and no connector is on (the configured lanes of a new install) before a new one.
+        unowned = [
+            load for load in snapshot.lanes
+            if lane_owner(snapshot, load.lane) is None and load.large == 0 and load.small == 0
+        ]
+        if unowned:
+            return first_free(unowned)
+        return snapshot.lane_count
+    return min(owned, key=lambda load: (*_score(load), load.lane)).lane
 
 
 def admin_lane_move_allowed(org_id: str | None, connector_id: str) -> bool:

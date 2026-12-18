@@ -59,6 +59,7 @@ PINNED = {
     # fc10b3075e801b428070680689a08960ef3f11802e5f6ba9b144c4328aabf778), which collides with main's 16 above and is recorded
     # here only; 17 is above both.
     17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
+    18: "39144a9eaf9e40a7a75552f04e2e87b6e6c14b43d883a41f04d96c51c2103892",  # + indexedRevisionId
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {

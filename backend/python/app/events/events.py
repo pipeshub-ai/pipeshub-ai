@@ -49,6 +49,7 @@ from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
     SameBytesSkipPending,
     enrichment_cut_short,
+    indexed_revision_fields,
 )
 from app.modules.indexing.embed_resume import (
     DELIVERY_ID_KEY,
@@ -949,6 +950,8 @@ class EventProcessor:
                     )
                 if md5 and record.get("md5Checksum") != md5:
                     fields["md5Checksum"] = md5
+            # The bytes indexed are this revision's too, so its next duplicate update is skipped before a download.
+            fields.update({k: v for k, v in indexed_revision_fields(record_id).items() if record.get(k) != v})
             if not fields:
                 return
             match = {"contentRev": content_rev, "indexingStatus": ProgressStatus.COMPLETED.value}

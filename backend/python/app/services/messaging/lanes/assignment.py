@@ -13,7 +13,10 @@ a Redis hash on the broker's own Redis:
     ``prevLane`` is set while a moved connector may still have events on its
     old lane; ``fenceMs`` is written once no new event can reach that lane.
 ``{<topic>}:lane-meta``
-    ``laneCount`` (written by the indexing consumer, which owns the lanes),
+    ``laneCount`` (at least the configured count, which the indexing consumer
+    writes, and raised by one whenever an org is given a lane of its own),
+    ``org:N`` (the org lane N belongs to: an org's connectors share only its
+    own lanes, up to ``INDEXING_MAX_LANES_PER_ORG``),
     ``version`` (bumped by every write a placement depends on), per-lane
     ``large:N`` / ``small:N`` counts, and the per-lane ``busy:N`` / ``busyAt``
     reading the indexing service keeps.
@@ -36,6 +39,7 @@ consumer reads and the stranded-record sweep always counts.
 from __future__ import annotations
 
 import asyncio
+import random
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -54,6 +58,7 @@ from app.services.messaging.lanes.assignment_policy import (
     admin_lane_move_allowed,
     choose_connector_lane,
     is_large_class,
+    lane_org,
     lane_pool_for_org,
 )
 from app.services.messaging.lanes.hash_router import RedisLaneRouter, stable_lane
@@ -94,7 +99,8 @@ STATE_DELETED: Final = "deleted"
 # Placements are rare (once per connector, ever), so a commit that keeps
 # losing races is a sign of something wrong, not of load. Bounded so a
 # producer never spins: it falls back to the hash lane instead.
-_MAX_COMMIT_ATTEMPTS = 25
+_MAX_COMMIT_ATTEMPTS = 60
+_COMMIT_BACKOFF_S = 0.004
 # One warning per connector per this long when a lookup falls back.
 _FALLBACK_WARNING_INTERVAL_SECONDS = 60.0
 # After a lookup fails, connectors with nothing cached go straight to their
@@ -203,7 +209,8 @@ local entry = redis.call("HGET", KEYS[1], ARGV[1])
 local lane_count = tonumber(redis.call("HGET", KEYS[2], "laneCount")) or tonumber(ARGV[2])
 if entry and ARGV[3] ~= "1" then
     local lane = tonumber(string.match(entry, "^v1|(%d+)|"))
-    if lane and lane < lane_count then
+    -- A lane no org has claimed yet (one from before lanes had owners) is placed again: claimed, or left.
+    if lane and lane < lane_count and redis.call("HGET", KEYS[2], "org:" .. lane) then
         return {entry, lane_count}
     end
 end
@@ -215,7 +222,13 @@ return {entry or "", lane_count, now_ms, redis.call("HGETALL", KEYS[2])}
 # KEYS: map, meta.
 # ARGV: connector id, lane, class, expected meta version, mode ("assign" or
 # "move"), the lane its events may be on from before the map ("" if none),
-# fallback lane count, "1" if the class is known for sure.
+# fallback lane count, "1" if the class is known for sure, the connector's org
+# ("" when the caller does not place by org).
+#
+# With an org, the chosen lane must be unowned or the org's own, and becomes
+# the org's; the lane count itself is a valid choice, a new lane, and the count
+# grows by one. An entry on a lane no org owns yet is placed again: kept and
+# claimed, or moved like a "move".
 #
 # "assign" never touches a connector that already has a lane inside the lane
 # count; "move" does, unless a previous move is still settling. An entry
@@ -227,6 +240,9 @@ local map, meta = KEYS[1], KEYS[2]
 local id, lane, class = ARGV[1], tonumber(ARGV[2]), ARGV[3]
 local expected, mode, legacy = tonumber(ARGV[4]), ARGV[5], tonumber(ARGV[6])
 local lane_count = tonumber(redis.call("HGET", meta, "laneCount")) or tonumber(ARGV[7])
+local org = ARGV[9] or ""
+local function owner(l) return redis.call("HGET", meta, "org:" .. l) or "" end
+local function current_version() return tonumber(redis.call("HGET", meta, "version")) or 0 end
 
 local raw = redis.call("HGET", map, id)
 local old = nil
@@ -238,7 +254,17 @@ local old_lane = nil
 if old then old_lane = tonumber(old[2]) end
 
 if old_lane and old_lane < lane_count then
-    if mode ~= "move" or old_lane == lane then
+    local unclaimed = org ~= "" and owner(old_lane) == ""
+    if unclaimed and old_lane == lane then
+        -- Kept where it is: its lane becomes its org's, and the entry (with any move still settling) stays as it is.
+        if current_version() ~= expected then
+            return {"conflict", lane_count, now_ms(), redis.call("HGETALL", meta)}
+        end
+        redis.call("HSET", meta, "org:" .. lane, org)
+        redis.call("HINCRBY", meta, "version", 1)
+        return {"existing", raw}
+    end
+    if not unclaimed and (mode ~= "move" or old_lane == lane) then
         -- The caller knows the class for sure (creation): a first publish may
         -- have guessed it, so correct the entry and its count in place.
         if ARGV[8] == "1" and old[3] ~= class and old[4] == "live" then
@@ -263,12 +289,21 @@ end
 -- corrected since the caller's lookup must not be written back over.
 if old and ARGV[8] ~= "1" then class = old[3] end
 
-local version = tonumber(redis.call("HGET", meta, "version")) or 0
-if version ~= expected then
+if current_version() ~= expected then
     return {"conflict", lane_count, now_ms(), redis.call("HGETALL", meta)}
 end
-if not lane or lane < 0 or lane >= lane_count then
-    return redis.error_reply("lane " .. tostring(ARGV[2]) .. " is outside 0.." .. (lane_count - 1))
+local limit = lane_count
+if org ~= "" then limit = lane_count + 1 end
+if not lane or lane < 0 or lane >= limit then
+    return redis.error_reply("lane " .. tostring(ARGV[2]) .. " is outside 0.." .. (limit - 1))
+end
+if org ~= "" then
+    local o = owner(lane)
+    if o ~= "" and o ~= org then
+        return redis.error_reply("lane " .. tostring(lane) .. " belongs to another org")
+    end
+    if lane == lane_count then redis.call("HSET", meta, "laneCount", lane_count + 1) end
+    if o == "" then redis.call("HSET", meta, "org:" .. lane, org) end
 end
 
 local prev = ""
@@ -299,10 +334,11 @@ return {
 }
 """
 
-# KEYS: meta. ARGV: lane count. Bumps the version only when it changes, so a
+# KEYS: meta. ARGV: lane count. Only ever raises the count: lanes given to orgs
+# past the configured count stay. Bumps the version only when it changes, so a
 # restart does not invalidate snapshots for nothing.
 _SET_LANE_COUNT_SCRIPT = """
-if redis.call("HGET", KEYS[1], "laneCount") == ARGV[1] then
+if (tonumber(redis.call("HGET", KEYS[1], "laneCount")) or 0) >= tonumber(ARGV[1]) then
     return 0
 end
 redis.call("HSET", KEYS[1], "laneCount", ARGV[1])
@@ -413,6 +449,16 @@ for i = 1, #entries, 2 do
 end
 
 local fields = redis.call("HGETALL", meta)
+-- An older indexing service restarting writes its own, smaller lane count over ours: every lane an org owns must stay inside it.
+local owned_to = 0
+for i = 1, #fields, 2 do
+    local n = string.match(fields[i], "^org:(%d+)$")
+    if n and tonumber(n) + 1 > owned_to then owned_to = tonumber(n) + 1 end
+end
+if owned_to > lane_count then
+    lane_count, changed = owned_to, true
+    redis.call("HSET", meta, "laneCount", lane_count)
+end
 for i = 1, #fields, 2 do
     local name = fields[i]
     if string.match(name, "^large:%d+$") or string.match(name, "^small:%d+$") then
@@ -878,10 +924,14 @@ class LaneAssignments:
             request = LaneRequest(
                 connector_id=connector_id,
                 connector_class=connector_class,
-                hash_lane=stable_lane(connector_id, snapshot.lane_count),
+                # A connector from before the map has its queued events where the old code hashed it: with the
+                # configured count, not the count org lanes have grown it to.
+                hash_lane=stable_lane(connector_id, snapshot.lane_count if is_new else self._fallback_lane_count),
                 reason=reason,
                 org_id=hint.org_id,
                 connector_type=hint.connector_type,
+                # An entry on a lane no org has claimed: the rule keeps it there if it is alone on it.
+                current_lane=entry.lane if entry is not None and entry.lane < snapshot.lane_count else None,
                 pool=await self._lane_pool(hint.org_id),
             )
             legacy_lane = None if is_new else request.hash_lane
@@ -918,6 +968,11 @@ class LaneAssignments:
         on the entry's lane after an assignment.
         """
         for _attempt in range(_MAX_COMMIT_ATTEMPTS):
+            # An older indexing service restarting writes its own, smaller lane count over ours, below lanes orgs own:
+            # raise it again. The write bumps the version, so the commit below hands back a snapshot with the right count.
+            owned_to = max((int(k[4:]) + 1 for k in snapshot.fields if k.startswith("org:") and k[4:].isdigit()), default=0)
+            if owned_to > snapshot.lane_count:
+                await write_lane_count(self._client(), self.topic, owned_to)
             view = (
                 _without(snapshot, entry)
                 if entry is not None and request.current_lane is not None
@@ -931,10 +986,11 @@ class LaneAssignments:
                         "where it is, but it has no lane inside the lane count"
                     )
                 choice = request.current_lane
-            if not isinstance(choice, int) or not 0 <= choice < snapshot.lane_count:
+            # The lane count itself is a new lane, given to the connector's org.
+            if not isinstance(choice, int) or not 0 <= choice <= snapshot.lane_count:
                 raise ValueError(
                     f"The lane rule chose {choice!r} for connector "
-                    f"{request.connector_id}, outside 0..{snapshot.lane_count - 1}"
+                    f"{request.connector_id}, outside 0..{snapshot.lane_count}"
                 )
             reply = await self._eval(
                 _COMMIT_SCRIPT,
@@ -946,6 +1002,7 @@ class LaneAssignments:
                 "" if legacy_lane is None else legacy_lane,
                 self._fallback_lane_count,
                 "1" if class_is_known else "",
+                lane_org(request.org_id),
             )
             status = _text(reply[0])
             if status == "assigned":
@@ -954,9 +1011,11 @@ class LaneAssignments:
                 return status, reply[1], (0, 0)
             lane_count = self._note_lane_count(reply[1])
             snapshot = snapshot_from_meta(_pairs(reply[3]), lane_count, int(reply[2]))
-            request = replace(request, hash_lane=stable_lane(request.connector_id, lane_count))
-            if legacy_lane is not None:
-                legacy_lane = request.hash_lane
+            if legacy_lane is None:
+                request = replace(request, hash_lane=stable_lane(request.connector_id, lane_count))
+            # Another placement got in first: wait a random moment, so a burst of replicas spreads out instead of
+            # colliding again on every round.
+            await asyncio.sleep(random.uniform(0, _COMMIT_BACKOFF_S * min(_attempt + 1, 10)))
         raise RuntimeError(
             f"Could not record a lane for connector {request.connector_id}: "
             f"the lane map changed under {_MAX_COMMIT_ATTEMPTS} attempts in a row"

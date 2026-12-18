@@ -14,6 +14,16 @@ from app.utils.request_context import inject_envelope
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
+def lane_of(message: dict[str, JsonValue]) -> str | None:
+    """'<org>/<connector>' of an event, which the queue's claim takes in turn with the others; None without an org."""
+    payload = message.get("payload")
+    fields = payload if isinstance(payload, dict) else message
+    org = fields.get("orgId")
+    if not org:
+        return None
+    return f"{org}/{fields.get('connectorId') or ''}"
+
+
 class PgMessagingProducer(IMessagingProducer):
     def __init__(
         self,
@@ -51,7 +61,7 @@ class PgMessagingProducer(IMessagingProducer):
     ) -> bool:
         # Stamped here, in the caller's context, as the Redis producer does.
         signed = sign_message(topic, inject_envelope(message))
-        await self.queue.publish(topic, [(key, json.dumps(signed))])
+        await self.queue.publish(topic, [(key, json.dumps(signed))], [lane_of(message)])
         self.logger.debug("Message published to queue topic %s", topic)
         return True
 
@@ -66,7 +76,7 @@ class PgMessagingProducer(IMessagingProducer):
                 (key, json.dumps(sign_message(topic, inject_envelope(dict(m)))))
                 for key, m in messages
             ]
-            await self.queue.publish(topic, stamped)  # one transaction: all or none
+            await self.queue.publish(topic, stamped, [lane_of(m) for _, m in messages])  # one transaction: all or none
             return [True] * len(messages)
         except Exception as e:
             if joined():

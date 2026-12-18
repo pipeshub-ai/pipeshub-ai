@@ -1,6 +1,7 @@
 """Generic Event Service for handling connector-specific events"""
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
@@ -25,6 +26,7 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    priority_reindex,
     unless_synced_since,
 )
 from app.connectors.core.base.data_processor.storage_cleanup import (
@@ -1795,7 +1797,10 @@ class EventService:
                 try:
                     # A permission read the licence gate skipped is never written as read, even if the licence
                     # returns partway through the batch.
-                    with permission_skip_scope():
+                    # One record a user asked for (no folder below it) goes ahead of the backlog, on the priority topic.
+                    with permission_skip_scope(), (
+                        priority_reindex() if record_id is not None and depth == 0 else contextlib.nullcontext()
+                    ):
                         await connector.reindex_records(records)
                 except Exception:
                     if not stamp.tripped:

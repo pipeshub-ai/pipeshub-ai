@@ -3,7 +3,14 @@ import contextlib
 import contextvars
 import functools
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+)
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
@@ -301,6 +308,20 @@ class SyncStamp:
 USER_LINK_MARK_TTL_MS = 120_000
 
 _REINDEX_STAMP: contextvars.ContextVar[SyncStamp | None] = contextvars.ContextVar("reindex_sync_stamp", default=None)
+
+#: Most records a user's reindex may name and still go on the priority topic, ahead of the connectors' backlog.
+PRIORITY_REINDEX_MAX_RECORDS = 100
+_PRIORITY_REINDEX: contextvars.ContextVar[bool] = contextvars.ContextVar("priority_reindex", default=False)
+
+
+@contextlib.contextmanager
+def priority_reindex() -> Iterator[None]:
+    """Reindex events published inside go to the priority topic when a batch is small: a user asked for these records."""
+    token = _PRIORITY_REINDEX.set(True)
+    try:
+        yield
+    finally:
+        _PRIORITY_REINDEX.reset(token)
 
 
 @contextlib.asynccontextmanager
@@ -6008,8 +6029,9 @@ class DataSourceEntitiesProcessor:
             if not to_publish:
                 return []
 
+            priority = _PRIORITY_REINDEX.get() and len(to_publish) <= PRIORITY_REINDEX_MAX_RECORDS
             acked = await self.messaging_producer.send_messages(
-                "record-events",
+                Topic.RECORD_EVENTS_PRIORITY.value if priority else Topic.RECORD_EVENTS.value,
                 [
                     (
                         record.id,
