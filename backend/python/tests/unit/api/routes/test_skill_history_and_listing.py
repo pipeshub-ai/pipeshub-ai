@@ -33,6 +33,7 @@ def _shared_ctx(*, user_key: str = "viewer", rights: SharedSkillRights | None = 
     store.sharing = AsyncMock(return_value=SkillSharing(SkillScope.ORG, None, "author", author_former=False))
     store.get_provenance = AsyncMock(return_value=None)
     store.label = AsyncMock(return_value=None)
+    store.file_warnings = AsyncMock(return_value={})
     return {"store": store, "rights": rights or SharedSkillRights(), "userKey": user_key, "graph_provider": AsyncMock()}
 
 

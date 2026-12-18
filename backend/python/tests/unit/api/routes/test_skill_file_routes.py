@@ -40,7 +40,7 @@ from app.api.routes.skills import (
     upload_resource,
     write_resource,
 )
-from app.services.skills.binary_resources import admitted_content
+from app.services.skills.binary_resources import CheckedFile, FileVerdict, admitted_content, check_file
 from app.services.skills.package_importer import SkillPackageImporter
 from tests.support.bound_org import bind_test_org, bound_like_auth
 from tests.support.skill_blobs import InMemorySkillResourceBlobs
@@ -188,7 +188,9 @@ class TestUploadLimits:
         puts = skill_blobs.puts
         with pytest.raises(HTTPException) as refused:
             await upload_resource(asha, "deck", path="assets/other.txt", file=over)
-        assert (refused.value.status_code, refused.value.detail) == (413, "A skill file is at most 25 MB.")
+        assert (refused.value.status_code, refused.value.detail) == (
+            413, {"message": "assets/other.txt: too large (25.0 MB, limit 25 MB)", "path": "assets/other.txt"},
+        )
         over.read.assert_awaited_once_with(MAX_RESOURCE_FILE_BYTES + 1)  # never read whole
         assert skill_blobs.puts == puts
 
@@ -570,3 +572,121 @@ async def test_each_file_route_requires_its_scope(path: str, method: str, scope:
     with pytest.raises(AuthRejected) as refused:
         await check(_oauth_request(other))
     assert refused.value.status_code == 403
+
+
+# --- Every refusal says why; warnings are kept with the file; no half-imports (WP5) ----------------------------
+
+
+class _Verdicts:
+    """A policy answering a `FileVerdict` by extension: `.bad` refused, `.warn` admitted with a warning."""
+
+    def admits(self, path: str, data: bytes) -> FileVerdict:
+        if path.endswith(".bad"):
+            return FileVerdict(False, reason="an executable program")
+        if path.endswith(".warn"):
+            return FileVerdict(True, warning="contains macros")
+        return FileVerdict(True)
+
+
+_POLICY_AT = "app.services.skills.binary_resources.binary_resource_policy"
+_BINARY = b"\xff\xfe\x00binary"
+
+
+class TestReasonsAndWarnings:
+    def test_without_a_policy_a_binary_file_is_refused_naming_it(self) -> None:
+        with patch(_POLICY_AT, return_value=None):
+            checked = check_file("assets/a.bin", _BINARY)
+        assert checked.content is None
+        assert checked.refusal == "assets/a.bin: Only text files can be added to a skill."
+
+    def test_a_policy_answering_a_bool_still_works(self) -> None:
+        with patch(_POLICY_AT, return_value=_AdmitsAll()):
+            assert check_file("assets/a.bin", _BINARY) == CheckedFile(_BINARY)
+
+    async def test_an_upload_refusal_names_the_file_and_says_why(
+        self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        await _personal_skill(graph)
+        with patch(_POLICY_AT, return_value=_Verdicts()), pytest.raises(HTTPException) as refused:
+            await upload_resource(_req(graph, "asha"), "deck", path="assets/setup.bad", file=_file(_BINARY))
+        assert (refused.value.status_code, refused.value.detail) == (
+            415, {"message": "assets/setup.bad: an executable program", "path": "assets/setup.bad"},
+        )
+        assert skill_blobs.puts == 0
+
+    async def test_a_warning_is_stored_with_the_file_and_listed_with_the_skill(
+        self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        await _personal_skill(graph)
+        asha = _req(graph, "asha")
+        with patch(_POLICY_AT, return_value=_Verdicts()):
+            resp = await upload_resource(asha, "deck", path="assets/deck.warn", file=_file(_BINARY))
+            assert json.loads(resp.body) == {"status": "success", "warning": "contains macros"}
+            # Another file written later keeps the first one's warning.
+            await upload_resource(asha, "deck", path="assets/plain.bin", file=_file(_BINARY + b"2"))
+        doc = _doc(graph, "deck")
+        assert dict(zip(doc["resourcePaths"], doc["resourceWarnings"], strict=True)) == {
+            "assets/deck.warn": "contains macros", "assets/plain.bin": "",
+        }
+        skill = json.loads((await routes.get_skill(asha, "deck")).body)
+        assert skill["fileWarnings"] == {"assets/deck.warn": "contains macros"}
+
+    async def test_a_document_from_before_warnings_lists_none(
+        self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        await _personal_skill(graph)
+        asha = _req(graph, "asha")
+        with patch(_POLICY_AT, return_value=_Verdicts()):
+            await upload_resource(asha, "deck", path="assets/deck.warn", file=_file(_BINARY))
+        del _doc(graph, "deck")["resourceWarnings"]
+        assert json.loads((await routes.get_skill(asha, "deck")).body)["fileWarnings"] == {}
+        assert (await get_resource(asha, "deck", path="assets/deck.warn")).body == _BINARY
+
+
+@pytest.mark.usefixtures("live")
+class TestNoHalfImports:
+    def _data(self) -> bytes:
+        return _archive(**{"assets/setup.bad": _BINARY, "assets/deck.warn": _BINARY})
+
+    def test_the_preview_lists_refused_and_warned_files(
+        self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        with patch(_POLICY_AT, return_value=_Verdicts()):
+            resp = _client(graph).post(
+                "/api/v1/skills/import/upload/preview", files={"file": ("deck.zip", self._data(), "application/zip")},
+            )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["refused"] == [{"path": "assets/setup.bad", "reason": "assets/setup.bad: an executable program"}]
+        assert body["skippedBinaryResources"] == ["assets/setup.bad"]
+        warned = {f["path"]: f["warning"] for f in body["files"]}
+        assert warned == {"assets/deck.warn": "contains macros", "notes.md": None, "scripts/run.py": None}
+
+    def test_a_save_with_a_refused_file_stores_nothing_unless_confirmed(
+        self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        client, data = _client(graph), self._data()
+        with patch(_POLICY_AT, return_value=_Verdicts()):
+            digest = _preview_digest(data)
+            refused = _upload_save(client, data, digest=digest)
+            assert refused.status_code == 422, refused.text
+            assert refused.json()["detail"]["refused"] == [
+                {"path": "assets/setup.bad", "reason": "assets/setup.bad: an executable program"},
+            ]
+            assert "assets/setup.bad: an executable program" in refused.json()["detail"]["message"]
+            assert f"{ORG}_deck" not in graph._col(_SKILLS)
+            assert skill_blobs.puts == 0
+
+            saved = _upload_save(client, data, digest=digest, acceptRefusals="true")
+        assert saved.status_code == 201, saved.text
+        doc = _doc(graph, "deck")
+        assert sorted(doc["resourcePaths"]) == ["assets/deck.warn", "notes.md", "scripts/run.py"]
+        assert dict(zip(doc["resourcePaths"], doc["resourceWarnings"], strict=True))["assets/deck.warn"] == (
+            "contains macros"
+        )
+
+    def test_without_a_policy_a_binary_entry_is_refused_as_text_only(self) -> None:
+        with patch(_POLICY_AT, return_value=None):
+            preview = SkillPackageImporter().preview_upload("deck.zip", _archive(**{"assets/a.bin": _BINARY}))
+        assert preview.refused == {"assets/a.bin": "assets/a.bin: Only text files can be added to a skill."}
+        assert "assets/a.bin" not in preview.resources

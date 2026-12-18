@@ -79,6 +79,7 @@ def _caller_ctx(**extra: object) -> dict:
     store.sharing = AsyncMock(return_value=None)
     store.sharings = AsyncMock(return_value={})
     store.label = AsyncMock(return_value=None)
+    store.file_warnings = AsyncMock(return_value={})
     store.labels = AsyncMock(return_value={})
     store.get_provenance = AsyncMock(return_value=None)
     return {"store": store, "rights": SharedSkillRights(), "teams": {}, "userKey": "uk1", **extra}
@@ -1208,6 +1209,8 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "npm:pkg"
 
@@ -1262,6 +1265,8 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "url"
 
@@ -1292,6 +1297,8 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "catalog"
 
@@ -1322,6 +1329,8 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "url"
 
@@ -1360,6 +1369,8 @@ class TestImportRoutes:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "upload"
 
@@ -1539,6 +1550,8 @@ class TestFinalizeImport:
         mock_preview.resources = {}
         mock_preview.warnings = []
         mock_preview.skipped_binary_resources = []
+        mock_preview.refused = {}
+        mock_preview.file_warnings = {}
         mock_preview.digest = "sha256:" + "0" * 64
         mock_preview.source_label = "url"
         seeder = MagicMock(pack_versions={"pptx": "1.0.0"})

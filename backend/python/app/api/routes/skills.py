@@ -117,7 +117,7 @@ from app.core.org_context import bound_org_id, current_org_id, org_of
 from app.harness.supply_chain.skills import SkillTrust, with_imported_source
 from app.services.featureflag.platform_settings import is_skills_enabled
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
-from app.services.skills.binary_resources import admitted_content
+from app.services.skills.binary_resources import CheckedFile, check_file, too_large
 from app.services.skills.npm_command_parser import (
     CatalogSpec,
     NpmCommandParseError,
@@ -156,9 +156,6 @@ async def _require_skills_enabled(request: Request) -> None:
     if not await is_skills_enabled(config_service):
         raise HTTPException(status_code=403, detail="Skills are disabled for this organization.")
 
-
-# A file of a kind the edition does not let a skill hold.
-_NOT_ADMITTED = "This kind of file can't be added to a skill."
 
 # Shown when skill files can't be stored or read right now (storage unreachable or not configured).
 SKILL_FILES_UNAVAILABLE = "Skill files are unavailable right now. Try again shortly."
@@ -463,9 +460,15 @@ def _preview_to_dict(preview: ImportPreview) -> dict[str, Any]:
         # Text files, as `finalize` takes them back; `files` lists every file, binary ones too.
         "resources": {p: r for p, r in preview.resources.items() if isinstance(r, str)},
         "files": [
-            {"path": p, "size": len(resource_bytes(r)), "binary": isinstance(r, bytes)}
+            {
+                "path": p, "size": len(resource_bytes(r)), "binary": isinstance(r, bytes),
+                "warning": preview.file_warnings.get(p) or None,
+            }
             for p, r in sorted(preview.resources.items())
         ],
+        # Files the import leaves out, each with why: a save stores nothing while any is listed, unless
+        # `acceptRefusals` confirms the import without them.
+        "refused": [{"path": p, "reason": r} for p, r in preview.refused.items()],
         # Pass back to the `/import/{npm,url,upload}/save` route so the save stores this content and no other.
         "digest": preview.digest,
         "warnings": preview.warnings,
@@ -1020,6 +1023,8 @@ async def get_skill(request: Request, name: str) -> JSONResponse:
             **_sharing_to_dict(sharing, authors, teams, current_org_id()),
             "owner": _command_owner(skill.metadata, sharing),
             **_labels_to_dict(await ctx["store"].label(name)),
+            # `{path: warning}` of the files stored with one (a macro, an external link, ...).
+            "fileWarnings": await ctx["store"].file_warnings(name),
         },
     )
 
@@ -1207,6 +1212,11 @@ def _staged_paths(raw: str, count: int) -> list[str]:
     return paths
 
 
+def _upload_size(file: UploadFile, data: bytes) -> int:
+    """The size the upload declares, else what was read of it (only one byte past the cap is ever read)."""
+    return file.size if isinstance(file.size, int) else len(data)
+
+
 async def _read_staged_files(paths: list[str], files: list[UploadFile]) -> dict[str, str | bytes]:
     """Each part read bounded (one byte past the cap is enough to refuse) and admitted as `PUT /{name}/resource/file`
     admits one file. The first refusal ends the read; nothing has been stored."""
@@ -1214,11 +1224,8 @@ async def _read_staged_files(paths: list[str], files: list[UploadFile]) -> dict[
     for path, file in zip(paths, files, strict=True):
         data = await file.read(MAX_RESOURCE_FILE_BYTES + 1)
         if len(data) > MAX_RESOURCE_FILE_BYTES:
-            raise _file_refusal(413, f"A skill file is at most {MAX_RESOURCE_FILE_BYTES // (1 << 20)} MB.", path)
-        content = await asyncio.to_thread(admitted_content, path, data)
-        if content is None:
-            raise _file_refusal(415, _NOT_ADMITTED, path)
-        resources[path] = content
+            raise _file_refusal(413, too_large(path, _upload_size(file, data), MAX_RESOURCE_FILE_BYTES), path)
+        resources[path] = (await _admitted(path, data)).content
     return resources
 
 
@@ -1544,16 +1551,18 @@ async def write_resource(request: Request, name: str, payload: ResourceWriteRequ
     manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
     await _reject_if_builtin_skill(manager, name, ctx)
     # Text, but a file of a binary kind (a `.pdf` written as text) still goes past the binary policy.
-    await _write_resource(manager, name, payload.path, await _admitted(payload.path, payload.content.encode("utf-8")))
+    checked = await _admitted(payload.path, payload.content.encode("utf-8"))
+    await _write_resource(manager, name, payload.path, checked.content)
     return JSONResponse(status_code=200, content={"status": "success"})
 
 
-async def _admitted(path: str, data: bytes) -> str | bytes:
-    """`admitted_content`, or 415. The check may read the whole file (an Office file's parts): off the event loop."""
-    content = await asyncio.to_thread(admitted_content, path, data)
-    if content is None:
-        raise HTTPException(status_code=415, detail=_NOT_ADMITTED)
-    return content
+async def _admitted(path: str, data: bytes) -> CheckedFile:
+    """`check_file`, or a 415 that names the file and says why (``detail.path``). The check may read the whole file
+    (an Office file's parts): off the event loop."""
+    checked = await asyncio.to_thread(check_file, path, data)
+    if checked.content is None:
+        raise _file_refusal(415, checked.refusal, path)
+    return checked
 
 
 @router.put("/{name}/resource/file", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
@@ -1567,9 +1576,11 @@ async def upload_resource(
     # One byte past the cap is enough to refuse: an upload is never read whole before it is bounded.
     data = await file.read(MAX_RESOURCE_FILE_BYTES + 1)
     if len(data) > MAX_RESOURCE_FILE_BYTES:
-        raise HTTPException(status_code=413, detail=f"A skill file is at most {MAX_RESOURCE_FILE_BYTES // (1 << 20)} MB.")
-    await _write_resource(manager, name, path, await _admitted(path, data))
-    return JSONResponse(status_code=200, content={"status": "success"})
+        raise _file_refusal(413, too_large(path, _upload_size(file, data), MAX_RESOURCE_FILE_BYTES), path)
+    checked = await _admitted(path, data)
+    await _write_resource(manager, name, path, checked.content)
+    # The warning the file is stored with (a macro, an external link, ...), or null.
+    return JSONResponse(status_code=200, content={"status": "success", "warning": checked.warning or None})
 
 
 @router.delete("/{name}/resource", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
@@ -1700,6 +1711,9 @@ class ImportSaveParams(BaseModel):
     name: str | None = None
     category: str | None = None
     subcategory: str | None = None
+    # Import without the files the preview listed as refused. Without it, a source with any refused file is not
+    # imported at all (422): never half of a package the user did not agree to.
+    accept_refusals: bool = Field(False, alias="acceptRefusals")
 
 
 def _preview_response(preview: ImportPreview) -> JSONResponse:
@@ -1720,6 +1734,12 @@ async def _save_preview(request: Request, preview: ImportPreview, params: Import
         raise HTTPException(
             status_code=409, detail="The skill changed since it was previewed. Preview it again before saving.",
         )
+    if preview.refused and not params.accept_refusals:
+        raise HTTPException(status_code=422, detail={
+            "message": f"{len(preview.refused)} file(s) can't be imported, so nothing was imported: "
+            + "; ".join(preview.refused.values()),
+            "refused": [{"path": p, "reason": r} for p, r in preview.refused.items()],
+        })
     return await _persist_import(
         request, preview.content, preview.resources, params.name, params.category, params.subcategory, None,
     )
@@ -1843,7 +1863,7 @@ async def finalize_import(request: Request, payload: FinalizeImportRequest) -> J
     by design (DRY): the preview step already normalized npm/URL/upload
     into the same `content`/`resources` shape. Text files only; the `save`
     routes store binary files too."""
-    resources = {path: await _admitted(path, text.encode("utf-8")) for path, text in payload.resources.items()}
+    resources = {path: (await _admitted(path, text.encode("utf-8"))).content for path, text in payload.resources.items()}
     return await _persist_import(
         request, payload.content, resources, payload.name, payload.category, payload.subcategory,
         payload.attestation,

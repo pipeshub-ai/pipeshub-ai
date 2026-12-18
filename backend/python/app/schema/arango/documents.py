@@ -2062,6 +2062,8 @@ agent_skills_schema = {
             "resourceSizes": {"type": "array", "items": {"type": "number"}},
             "resourceSha256": {"type": "array", "items": {"type": "string"}},
             "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # A warning per file ("" for none), index-aligned with `resourcePaths`; absent on older documents.
+            "resourceWarnings": {"type": "array", "items": {"type": "string"}},
             # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             # Legacy nested {path: content} map from before the parallel-array
@@ -2160,6 +2162,8 @@ agent_skill_versions_schema = {
             "resourceSizes": {"type": "array", "items": {"type": "number"}},
             "resourceSha256": {"type": "array", "items": {"type": "string"}},
             "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # A warning per file ("" for none), index-aligned with `resourcePaths`; absent on older documents.
+            "resourceWarnings": {"type": "array", "items": {"type": "string"}},
             # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             "resources": {"type": "object"},
