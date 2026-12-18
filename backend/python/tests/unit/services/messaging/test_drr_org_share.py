@@ -47,3 +47,13 @@ def test_without_an_org_level_there_is_no_share() -> None:
         tier_level=False, org_share_floor=10,
     ))
     assert [s.enqueue(("drive",), i) for i in range(100)].count(EnqueueResult.ACCEPTED) == 100
+
+
+def test_a_planner_can_ask_ahead_what_enqueue_would_refuse() -> None:
+    """Kafka's fetch-back plans by ``over_org_share`` so it never reserves room for an org enqueue then refuses."""
+    s = _scheduler()
+    _fill(s, "a", "drive", 90)
+    assert s.over_org_share(("a", "drive"))
+    assert s.enqueue(("a", "drive"), "x") is EnqueueResult.ENTITY_FULL
+    assert not s.over_org_share(("b", "slack"))
+    assert s.enqueue(("b", "slack"), "y") is EnqueueResult.ACCEPTED

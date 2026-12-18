@@ -492,6 +492,21 @@ async def test_pg_the_claim_takes_orgs_in_turn_then_their_connectors(pg) -> None
         assert "none" in keys, keys
 
 
+async def test_pg_one_row_claims_reach_every_connector_of_every_org(pg) -> None:
+    """A worker with one free slot claims one row at a time: across orgs A and B with two connectors each, four claims in a row
+    take one message from each of the four connectors (the org and connector rotations must not move in step)."""
+    await pg.queue.ensure_group(pg.topic, "one", from_start=False)
+    prod = PgMessagingProducer(LOG, queue=pg.queue)
+    for org, conn in (("A", "1"), ("A", "2"), ("B", "1"), ("B", "2")):
+        await prod.send_messages(pg.topic, [(f"{org}{conn}-{i}", {"payload": {"orgId": org, "connectorId": conn, "i": f"{org}/{conn}"}})
+                                            for i in range(5)])
+    seen = []
+    for _ in range(4):
+        got = await pg.queue.claim("one", [pg.topic], "c", 1, 600.0)
+        seen += [json.loads(d.value)["payload"]["i"] for d in got]
+    assert sorted(seen) == ["A/1", "A/2", "B/1", "B/2"], seen
+
+
 async def test_pg_two_indexing_workers_share_one_cluster_wide_cap(
     pg, monkeypatch
 ) -> None:

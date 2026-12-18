@@ -1,6 +1,6 @@
 """Handler level: the END STATE of one record under interleavings of its events (real RecordEventHandler, fake world).
 
-Run: cd backend/python && .venv/bin/python -m pytest -q -p no:cacheprovider tests/integration/pg_runtime/test_record_events_handler_it.py
+Run from backend/python with the environment activated: python -m pytest -q tests/integration/pg_runtime/test_record_events_handler_it.py
 """
 from __future__ import annotations
 

@@ -152,6 +152,7 @@ from app.services.graph_db.common.record_visibility import (
     is_searchable_record,
 )
 from app.services.graph_db.common.utils import record_incarnation_write
+from app.services.graph_db.conditions import NULL_OR_LE, Cond
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,  # noqa: F401 - imported from here by the record handler's tests
 )
@@ -4300,12 +4301,22 @@ class RecordEventHandler(BaseEventService):
         if messaging_env.record_deferral_fields_write and record.get(RATE_LIMITED_SINCE_MS_FIELD) is not None:
             updates[RATE_LIMITED_SINCE_MS_FIELD] = None
 
-        # shortcut: checked on the read above, not in the write: a newer run completing in the milliseconds between the two
-        # is still overwritten; move it into the write (update_node_fields_if) if that window is ever seen.
-        done_at = record.get("lastIndexTimestamp")
-        if not_completed_since_ms is not None and isinstance(done_at, int) and done_at > not_completed_since_ms:
-            self.logger.info("Record %s was indexed by a newer run; its status is left as it is", record_id)
-            return None
+        if not_completed_since_ms is not None:
+            # In the write itself, not only on the read above: a newer run that completes between the two must not be overwritten.
+            done_at = record.get("lastIndexTimestamp")
+            if isinstance(done_at, int) and done_at > not_completed_since_ms:
+                self.logger.info("Record %s was indexed by a newer run; its status is left as it is", record_id)
+                return None
+            if not await self.event_processor.graph_provider.update_node_fields_if(
+                record_id,
+                CollectionNames.RECORDS.value,
+                shape_status_write(updates),
+                [Cond("lastIndexTimestamp", NULL_OR_LE, not_completed_since_ms)],
+            ):
+                self.logger.info("Record %s was indexed by a newer run (or is gone); its status is left as it is", record_id)
+                return None
+            self.logger.debug(f"Updated document status for record {record_id}")
+            return record
         success = await self.event_processor.graph_provider.update_node(
             record_id,
             CollectionNames.RECORDS.value,

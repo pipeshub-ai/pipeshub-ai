@@ -719,12 +719,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         """The lanes ``topic`` has: the lane map's count once read, the configured count before that."""
         return max(self._lane_counts.get(topic, 0), messaging_env.fair_scheduling_lane_count)
 
-    async def __read_new_lanes(self) -> None:
+    async def __read_new_lanes(self, *, now_or_never: bool = False) -> None:
         """Read the lanes producers have added since: a lane is given to an org on its connector's first event, past
         the configured count, and its stream is read from its first entry. Every replica reads it, whatever lanes it was
-        configured with (``INDEXING_CONSUME_LANES``); the consumer group splits the entries."""
+        configured with (``INDEXING_CONSUME_LANES``); the consumer group splits the entries. ``now_or_never``: look now,
+        whenever the last look was (the backlog read, which must not judge a lane it has not heard of as caught up)."""
         now = time.monotonic()
-        if self.redis is None or now - self._new_lanes_checked < _NEW_LANES_INTERVAL_SECONDS:
+        if self.redis is None or (not now_or_never and now - self._new_lanes_checked < _NEW_LANES_INTERVAL_SECONDS):
             return
         self._new_lanes_checked = now
         for topic in messaging_env.fair_scheduling_laned_topics:
@@ -1039,6 +1040,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
     async def _read_lane_backlog(self, topic: str) -> LaneBacklog:
         if self.redis is None:
             raise RuntimeError("Redis Streams consumer is not connected")
+        # The lanes producers have opened up to now: one not yet read here would hold an event this view takes as caught up.
+        await self.__read_new_lanes(now_or_never=True)
         streams = [
             stream
             for stream in self.config.topics
@@ -3553,7 +3556,6 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if self._backpressure_episode.cleared(time.monotonic()):
             self.logger.info("Backpressure cleared: %s", budget.describe())
 
-        await self.__read_new_lanes()
         await self.__reclaim_while_reading()
         if not self.__buffer_has_room():
             return
@@ -4209,6 +4211,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             await self._drain_pending()
             while self.running:
                 try:
+                    # Both loops, ahead of any wait: producers route to assigned lanes whether or not this consumer schedules
+                    # fairly, so a lane opened after start is read within the interval even while reads are held back.
+                    await self.__read_new_lanes()
                     await self._wait_out_backpressure()
 
                     if self._scheduler is not None:

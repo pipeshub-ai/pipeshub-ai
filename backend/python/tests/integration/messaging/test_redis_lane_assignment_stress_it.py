@@ -1,11 +1,10 @@
 """Adversarial tests of the Redis lane assignment against a real Redis.
 
-Run:
-  REDIS_IT_HOST=127.0.0.1 REDIS_IT_PORT=6379 .venv/bin/python -m pytest -q -p no:cacheprovider \
-      tests/integration/messaging/test_redis_lane_assignment_stress_it.py
+Run from backend/python with the environment activated:
+  REDIS_IT_HOST=127.0.0.1 REDIS_IT_PORT=6379 python -m pytest -q tests/integration/messaging/test_redis_lane_assignment_stress_it.py
 
 Every topic is ``lanestress-lanes-<random>``, so the keys are ``{lanestress-lanes-...}:lane-map`` / ``:lane-meta`` and are deleted by
-the fixture. The outage tests start their own throwaway container (``lane-it-outage-redis``, port 3195) and skip if
+the fixture. The outage tests start their own throwaway container (``lane-it-outage-redis``, port 3195; override with LANE_IT_OUTAGE_CONTAINER and LANE_IT_OUTAGE_PORT when another run shares the host) and skip if
 docker is not usable. Nothing here touches another key.
 """
 from __future__ import annotations
@@ -746,7 +745,7 @@ async def test_fence_clear_and_sweep_counts_both_lanes(redis_available: tuple[st
 
 
 # ------------------------------------------------------------------------- 8. outage and NOSCRIPT (own Redis)
-OUTAGE_PORT = 3195
+OUTAGE_PORT = int(os.environ.get("LANE_IT_OUTAGE_PORT", "3195"))
 OUTAGE_NAME = os.environ.get("LANE_IT_OUTAGE_CONTAINER", "lane-it-outage-redis")
 
 

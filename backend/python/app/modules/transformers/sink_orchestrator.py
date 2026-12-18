@@ -1200,7 +1200,10 @@ class SinkOrchestrator(Transformer):
         status.update(parser_identity.indexed_parser_fields(
             getattr(ctx, "parser_identity", None), getattr(ctx, "parser_identity_source", None), at=timestamp, vrid=record.virtual_record_id,
         ))
-        status.update(indexed_revision_fields(record.id))
+        if not ctx.settings.get("skip_blob"):
+            # Only a run that read the source stamps its revision: a vector-only rebuild re-embeds the stored blob, which may be older
+            # than the record's revision now, and stamping it would make the queued content update look already indexed.
+            status.update(indexed_revision_fields(record.id))
         if current_attempt() is not None:
             status.update(cleared_fields())
         # Whatever the run (parse-now, no embed attempt), the write that ends it takes the parsing-capacity wait text away.

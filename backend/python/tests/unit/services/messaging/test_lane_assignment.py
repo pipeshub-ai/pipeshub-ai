@@ -438,6 +438,44 @@ class TestKnownClassAndLaneCount:
         assert (await _meta(provider))["laneCount"] == "8"
 
 
+class TestRowsFromBeforeLaneOwners:
+    """Rows written before lanes had owners (no ``org:N`` in the meta)."""
+
+    @staticmethod
+    async def _seed(provider: FakeRedisConnectionProvider, rows: dict[str, LaneEntry]) -> None:
+        client = provider.get_client()
+        await client.hset(lane_map_key(TOPIC), mapping={cid: entry.encode() for cid, entry in rows.items()})
+        meta: dict[str, str] = {"laneCount": str(LANES), "version": "1"}
+        for entry in rows.values():
+            if entry.is_live:
+                size = "large" if entry.connector_class == ConnectorClass.TEAM.value else "small"
+                meta[f"{size}:{entry.lane}"] = str(int(meta.get(f"{size}:{entry.lane}", "0")) + 1)
+        await client.hset(lane_meta_key(TOPIC), mapping=meta)
+
+    async def test_claiming_its_lane_in_place_still_corrects_a_guessed_class(self, provider: FakeRedisConnectionProvider) -> None:
+        await self._seed(provider, {"c1": LaneEntry(3, ConnectorClass.PERSONAL.value)})
+        assignments = _assignments(provider)
+
+        assert await assignments.assign("c1", ConnectorClass.TEAM, org_id="o1") == 3
+
+        assert (await _map(provider))["c1"].connector_class == ConnectorClass.TEAM.value
+        meta = await _meta(provider)
+        assert meta["org:3"] == "o1"
+        assert (meta["large:3"], meta.get("small:3", "0")) == ("1", "0")
+
+    async def test_a_deleted_connector_keeps_its_lane_beside_a_live_neighbour(self, provider: FakeRedisConnectionProvider) -> None:
+        await self._seed(provider, {
+            "gone": LaneEntry(3, ConnectorClass.TEAM.value, state="deleted"),
+            "alive": LaneEntry(3, ConnectorClass.TEAM.value),
+        })
+        assignments = _assignments(provider)
+
+        assert await assignments.lane_for("gone", LaneHint(org_id="o1")) == 3
+
+        assert (await _map(provider))["gone"].lane == 3
+        assert "org:3" not in await _meta(provider)
+
+
 class TestConcurrentPlacement:
     async def test_a_commit_that_lost_a_race_asks_the_rule_again_on_what_won(
         self, provider: FakeRedisConnectionProvider

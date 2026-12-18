@@ -1,12 +1,14 @@
 """Broker level: the real producers and indexing consumers of Redis streams, the PostgreSQL queue and Kafka, running the real
 record handler over a stateful fake world. One record's events, interleaved; assert the end state and that nothing is lost or run twice at once.
 
-Run: cd backend/python && export REDIS_IT_HOST=127.0.0.1 REDIS_IT_PORT=6379 KAFKA_IT_BOOTSTRAP=127.0.0.1:9092 \
-  REDIS_RUNTIME_TEST_URL=127.0.0.1:6379 && .venv/bin/python -m pytest -q -s tests/integration/pg_runtime/test_record_events_brokers_it.py
+Run from backend/python with the environment activated: REDIS_RUNTIME_TEST_URL=127.0.0.1:6379 python -m pytest -q -s
+tests/integration/pg_runtime/test_record_events_brokers_it.py. The Kafka cases are collected only with KAFKA_IT_BOOTSTRAP
+set (a broker to run them against), so the PostgreSQL runtime job, which has no Kafka, runs the PostgreSQL and Redis cases.
 """
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import uuid
 from typing import TYPE_CHECKING
@@ -30,7 +32,7 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.timeout(600)  # the poison-event and lease tests wait out real retry back-offs
 
 C = ProgressStatus.COMPLETED.value
-BROKERS = ["postgres", "redis", "kafka"]
+BROKERS = ["postgres", "redis", *(["kafka"] if os.environ.get("KAFKA_IT_BOOTSTRAP") else [])]
 
 
 @pytest.fixture

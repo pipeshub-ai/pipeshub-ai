@@ -320,7 +320,7 @@ class DRRScheduler(Generic[T]):
             >= self._config.max_per_entity_messages
         ):
             return EnqueueResult.ENTITY_FULL
-        if self._over_org_share(key):
+        if self.over_org_share(key):
             return EnqueueResult.ENTITY_FULL
         if self._room is not None:
             left = self._room(key)
@@ -330,8 +330,9 @@ class DRRScheduler(Generic[T]):
         self._root.push(key, _Entry(item=item, not_before=not_before))
         return EnqueueResult.ACCEPTED
 
-    def _over_org_share(self, key: FairnessKey) -> bool:
-        """The key's org holds its share of the buffer already (``FairSchedulerConfig.org_share_floor``)."""
+    def over_org_share(self, key: FairnessKey) -> bool:
+        """The key's org holds its share of the buffer already (``FairSchedulerConfig.org_share_floor``): ``enqueue``
+        refuses its items, so a reader planning what to buffer (Kafka's fetch-back) leaves it out and plans another org."""
         floor = self._config.org_share_floor
         if floor <= 0 or self._entity_depth < 2:
             return False

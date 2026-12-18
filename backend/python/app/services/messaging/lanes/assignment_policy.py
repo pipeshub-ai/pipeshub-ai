@@ -196,11 +196,13 @@ def choose_connector_lane(request: LaneRequest, snapshot: LaneSnapshot, *, max_l
     org = lane_org(request.org_id)
     by_lane = {load.lane: load for load in snapshot.lanes}
     current = by_lane.get(request.current_lane) if request.current_lane is not None else None
+    owned = [load for load in snapshot.lanes if lane_owner(snapshot, load.lane) == org]
+    limit = max_lanes or max_lanes_per_org()
     if current is not None:
         owner = lane_owner(snapshot, current.lane)
-        if owner == org or (owner is None and current.large == 0 and current.small == 0):
+        # An owned lane stays its org's even past a lowered limit; claiming one in place is a new lane for the org, within it.
+        if owner == org or (owner is None and current.large == 0 and current.small == 0 and len(owned) < limit):
             return current.lane
-    owned = [load for load in snapshot.lanes if lane_owner(snapshot, load.lane) == org]
     free = [load for load in owned if load.large == 0 and load.small == 0]
     # The hash lane first among equals: a connector from before the map has its queued events there.
     def first_free(lanes: list[LaneLoad]) -> int:
@@ -208,7 +210,7 @@ def choose_connector_lane(request: LaneRequest, snapshot: LaneSnapshot, *, max_l
 
     if free:
         return first_free(free)
-    if len(owned) < (max_lanes or max_lanes_per_org()):
+    if len(owned) < limit:
         # A lane no org owns and no connector is on (the configured lanes of a new install) before a new one.
         unowned = [
             load for load in snapshot.lanes
