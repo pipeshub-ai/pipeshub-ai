@@ -676,7 +676,15 @@ config:
   governorIndexLightWorkingSetGb: ""  # (0.02) RAM assumed per in-flight light record
   governorHeavyParseWorkingSetGb: ""  # (1.5) RAM assumed per in-flight heavy parse
   governorBaselineMemoryMb: ""        # process baseline excluded from pressure
-  parsePoolWorkers: ""  # (derived from the CPU limit) worker processes for large text, code and CSV parses
+  # Worker processes for PDF page layout, Excel, text, code, markdown and CSV
+  # parses; a PDF worker needs ~1.25GiB plus the file size. Empty: half the
+  # heavy-parse ceiling, at most 4. PARSE_LANES=on sizes it from the lane plan
+  # instead. A set value, 0 included, is honored up to the ceiling. PARSE_ADMISSION=classes
+  # ignores this value only when PIPESHUB_CAPACITY_PROFILE=auto has built a capacity
+  # plan; the plan's width is used then. 0 starts no pool: plain text (.log, .cfg)
+  # is parsed inline, PDF layout, CSV, code and markdown in a thread, and each
+  # Excel load in its own process.
+  parsePoolWorkers: ""
   indexingSpoolDir: ""  # (a folder in the data directory) where a large download is written while it arrives; a local disk, not nfs/cifs/tmpfs
   indexingSpoolThresholdBytes: ""  # (16777216) bodies at or above this size are spooled to disk
   indexingSpoolBudgetBytes: ""  # (smaller of 25 % of free space and 8 GiB) most spool bytes held at once
