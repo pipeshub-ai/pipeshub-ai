@@ -53,8 +53,13 @@ ALLOWED = {
 }
 
 
-# (function, callee) that may receive `self._graph`: the callee only reads.
-PASSED = {("get_referential_usage", "collect_referential_usage")}
+# (function, callee) that may receive `self._graph`: the callee only reads, or writes only what is said here.
+PASSED = {
+    ("get_referential_usage", "collect_referential_usage"),
+    # Called with no skill doc: it deletes only revision docs (those the name's current creation did not archive)
+    # and their files, after the bound delete of the skill landed; never a skill doc.
+    ("delete_skill", "_erase_skill"),
+}
 
 
 def _is_self_graph(node: ast.AST) -> bool:

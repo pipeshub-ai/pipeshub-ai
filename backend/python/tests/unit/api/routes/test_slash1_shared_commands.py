@@ -41,6 +41,7 @@ from app.api.routes.skills import (
 from app.harness.contracts.state import RunCommand
 from app.schema.arango.documents import agent_skills_schema
 from tests.support.bound_org import another_request, bind_test_org
+from tests.support.skill_stores import delete_keeping_history
 from tests.unit.api.routes.test_skill_commands import TRIAGE
 from tests.unit.api.routes.test_skills_custom_lifecycle import (
     _as_role,
@@ -259,7 +260,7 @@ class TestAuthorLeaves:
         asha = GraphSkillStore(graph, ORG, "asha")
         await asha.create_skill("notes", md.format("asha v1"))
         await asha.update_skill("notes", md.format("asha v2"))
-        assert await asha.delete_skill("notes")
+        assert await delete_keeping_history(asha, "notes")  # history left as by deletes before they took it
         bo = GraphSkillStore(graph, ORG, "bo")
         await bo.create_skill("notes", md.format("bo v1"))
         await bo.update_skill("notes", md.format("bo v2"))

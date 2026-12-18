@@ -81950,7 +81950,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /skills/categories:
+  /skills/_categories:
     get:
       tags:
         - Skills
@@ -82079,7 +82079,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /skills/search:
+  /skills/_search:
     get:
       tags:
         - Skills

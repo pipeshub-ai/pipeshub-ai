@@ -175,8 +175,8 @@ const encParam = (value: string | undefined) => encodeURIComponent(String(value 
 // ---- Catalog / search --------------------------------------------------
 
 export const listSkills = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/`, 'List Skills');
-export const getSkillCategories = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/categories`, 'Get Skill Categories');
-export const searchSkills = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/search`, 'Search Skills');
+export const getSkillCategories = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/_categories`, 'Get Skill Categories');
+export const searchSkills = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/_search`, 'Search Skills');
 export const listOrgSkills = forwardJson(
   HttpMethod.GET,
   () => `${SKILLS_BASE}/admin/skills`,
