@@ -488,13 +488,16 @@ node group must be able to add a node. Without room the new pod stays Pending an
 serving. A pod count held by an autoscaler (`replicaRange`) is unaffected: the autoscaler adds pods to the Deployment, and the
 surge pod is on top of its count.
 
-With a ReadWriteOnce app volume (`persistence.enabled` without `ReadWriteMany` in `persistence.accessModes`) the values are used
-as given: a new pod on another node cannot attach the disk while the old pod holds it, so a forced surge would wait forever. To
+When the app pod mounts a disk of its own, the values are used as given: a ReadWriteOnce app volume (`persistence.enabled` without
+`ReadWriteMany` in `persistence.accessModes`), or `sandbox.dind.storage.existingClaim` while the DinD sidecar runs in the app pod
+(not broker mode; any claim counts, as the chart cannot read its access mode). A new pod on another node cannot attach the disk
+while the old pod holds it, so a forced surge would wait forever. To
 release the disk first, set `rollingUpdate.maxSurge: 0` and `rollingUpdate.maxUnavailable: 1`; the app is then down until the new
 pod is Ready. To roll without downtime, use a ReadWriteMany class or turn `persistence` off.
 
 On EKS behind the AWS Load Balancer Controller (`values-eks.yaml`, `ingress.albHealthCheck: true`), the load balancer checks every
-target group, the connector's 8088 included, on the pod's port 3001 at the app's readiness path: the one the kubelet uses for the
+target group, the connector's 8088 included, on the pod's port 3001 (with `target-type: ip`; instance targets keep the
+controller's port) at the app's readiness path: the one the kubelet uses for the
 image (`/api/v1/health/ready` when `image.capabilities` lists `ready-probes`, otherwise `/api/v1/health`). It marks a target
 healthy after two checks 10 seconds apart. An `alb.ingress.kubernetes.io/healthcheck-path` or `-port` in `ingress.annotations` wins.
 Label the namespace so a new pod is Ready only when the load balancer also finds it healthy, before the rollout, because the

@@ -8,11 +8,12 @@ metadata:
   {{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}
   {{- if .Values.ingress.albHealthCheck }}
   {{- /* One check for every target group, the connector's 8088 included: the app's readiness on the same pod's port 3001, at
-         the path the kubelet uses for this image, so an image without the ready route is never probed on it. */}}
+         the path the kubelet uses for this image, so an image without the ready route is never probed on it. The port is the
+         pod's only with target-type ip; with instance targets it would name a node port, so it is left to the controller. */}}
   {{- if not (hasKey $annotations "alb.ingress.kubernetes.io/healthcheck-path") }}
   {{- $_ := set $annotations "alb.ingress.kubernetes.io/healthcheck-path" (include "pipeshub-ai.appReadinessPath" .) }}
   {{- end }}
-  {{- if not (hasKey $annotations "alb.ingress.kubernetes.io/healthcheck-port") }}
+  {{- if and (eq (get $annotations "alb.ingress.kubernetes.io/target-type" | toString) "ip") (not (hasKey $annotations "alb.ingress.kubernetes.io/healthcheck-port")) }}
   {{- $_ := set $annotations "alb.ingress.kubernetes.io/healthcheck-port" "3001" }}
   {{- end }}
   {{- end }}

@@ -1425,19 +1425,22 @@ at least 1 (0, "0", "0%" and an empty value become 1). With maxSurge 0 and maxUn
 deleted first, and the site answers 503 until the new pod has started (about 3 minutes). The cost is room for one more app pod
 while a rollout runs. surgeRaised and unavailableZeroed say which value was replaced, so NOTES.txt names only that one.
 
-Except when the app mounts a ReadWriteOnce volume (persistence on, no ReadWriteMany): a surge pod on another node cannot attach
-the disk while the old pod holds it, so it would wait forever and the rollout would never finish. The values are then used as
-given (empty ones take the defaults 1 and 0); maxSurge 0 with maxUnavailable 1 is the way to release the disk first, at the
-cost of the app being down until the new pod is Ready.
+Except when the app pod mounts a disk of its own: a ReadWriteOnce data volume (persistence on, no ReadWriteMany), or the DinD
+sidecar's existingClaim when the sidecar runs in the app pod (not broker mode; the chart cannot read that claim's access mode,
+so any claim counts). A surge pod on another node cannot attach the disk while the old pod holds it, so it would wait forever
+and the rollout would never finish. The values are then used as given (empty ones take the defaults 1 and 0); maxSurge 0 with
+maxUnavailable 1 is the way to release the disk first, at the cost of the app being down until the new pod is Ready.
+A value is zero when it is a number or a percentage of only zeros (0, "0", "00%", empty).
 */}}
 {{- define "pipeshub-ai.appRollout" -}}
 {{- $given := .Values.rollingUpdate | default dict -}}
 {{- $surge := ternary $given.maxSurge 1 (hasKey $given "maxSurge") -}}
-{{- $surgeIsZero := or (kindIs "invalid" $surge) (eq (toString $surge) "0") (eq (toString $surge) "0%") (eq (toString $surge) "") -}}
+{{- $surgeIsZero := or (kindIs "invalid" $surge) (regexMatch "^0*%?$" (toString $surge)) -}}
 {{- $unavailable := ternary $given.maxUnavailable 0 (hasKey $given "maxUnavailable") -}}
 {{- $unavailableText := toString $unavailable -}}
-{{- $unavailableIsZero := or (eq $unavailableText "0") (eq $unavailableText "0%") (eq $unavailableText "<nil>") (eq $unavailableText "") -}}
-{{- $holdsADisk := and .Values.persistence.enabled (not (has "ReadWriteMany" (.Values.persistence.accessModes | default list))) -}}
+{{- $unavailableIsZero := or (eq $unavailableText "<nil>") (regexMatch "^0*%?$" $unavailableText) -}}
+{{- $appMountsDindClaim := and .Values.sandbox.dind.enabled (ne (include "pipeshub-ai.sandboxMode" .) "broker") .Values.sandbox.dind.storage.existingClaim -}}
+{{- $holdsADisk := or $appMountsDindClaim (and .Values.persistence.enabled (not (has "ReadWriteMany" (.Values.persistence.accessModes | default list)))) -}}
 {{- $out := dict "givenSurge" (ternary "empty" (toString $surge) (or (kindIs "invalid" $surge) (eq (toString $surge) ""))) "givenUnavailable" $unavailableText -}}
 {{- if $holdsADisk -}}
 {{- $_ := set $out "maxSurge" (ternary 1 $surge (or (kindIs "invalid" $surge) (eq (toString $surge) ""))) -}}

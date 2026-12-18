@@ -50,6 +50,22 @@ def assert_keeps_a_pod_ready(rolling: dict[str, Any]) -> None:
         raise AssertionError(f"maxUnavailable is {rolling['maxUnavailable']!r}: a pod may go before the new one is Ready: {rolling}")
 
 
+def notes(*args: str) -> str:
+    """NOTES.txt as an install prints it, rendered by helm template (as test_netpol.notes does, with this file's values):
+    `helm install --dry-run=client` still asks a cluster on Helm 3."""
+    with tempfile.TemporaryDirectory() as tmp:
+        chart = Path(tmp) / "chart"
+        shutil.copytree(CHART, chart)
+        text = (chart / "templates" / "NOTES.txt").read_text(encoding="utf-8")
+        (chart / "templates" / "NOTES.txt").unlink()
+        (chart / "templates" / "_zz_notes.tpl").write_text(
+            '{{- define "zz.notes" -}}\n' + text + "\n{{- end }}\n", encoding="utf-8")
+        (chart / "templates" / "zz-notes.yaml").write_text('notes: {{ include "zz.notes" . | toJson }}\n', encoding="utf-8")
+        out = subprocess.run(["helm", "template", "ci", str(chart), *SECRETS, *args, "--show-only", "templates/zz-notes.yaml"],
+                             check=True, capture_output=True, text=True).stdout
+    return str(yaml.safe_load(out)["notes"])
+
+
 def set_args(*pairs: str) -> list[str]:
     return [x for pair in pairs for x in ("--set", pair)]
 
@@ -120,6 +136,23 @@ class AppRollout(unittest.TestCase):
         self.assertEqual(parsing(*set_args("parsing.rollingUpdate.maxSurge=1", "parsing.rollingUpdate.maxUnavailable=0")),
                          {"maxSurge": 1, "maxUnavailable": 0})
 
+    def test_a_dind_claim_in_the_app_pod_keeps_the_values_as_given(self) -> None:
+        # The DinD sidecar's existingClaim is a disk the app pod holds when the sidecar runs there (not broker mode).
+        claim = ("sandbox.dind.enabled=true", "sandbox.dind.storage.existingClaim=docker-cache")
+        given = ("rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1")
+        self.assertEqual(strategy(CHART, *set_args(*NO_DISK, *claim, "config.sandboxMode=docker", *given)),
+                         {"maxSurge": 0, "maxUnavailable": 1})
+        # In broker mode the sidecar and its claim are in the broker pod: the app pod holds no disk and rolls surge-first.
+        self.assertEqual(strategy(CHART, *set_args(*NO_DISK, *claim, "config.sandboxMode=broker", *given)),
+                         {"maxSurge": 1, "maxUnavailable": 0})
+
+    def test_zero_with_leading_zeros_is_zero(self) -> None:
+        self.assertEqual(strategy(CHART, *set_args(*NO_DISK, "rollingUpdate.maxSurge=00%", "rollingUpdate.maxUnavailable=1")),
+                         {"maxSurge": 1, "maxUnavailable": 0})
+        self.assertEqual(strategy(CHART, *set_args(*NO_DISK, "rollingUpdate.maxSurge=25%", "rollingUpdate.maxUnavailable=00%")),
+                         {"maxSurge": "25%", "maxUnavailable": 0})
+        self.assertNotIn("maxUnavailable", notes(*set_args(*NO_DISK, "rollingUpdate.maxUnavailable=00%")))
+
     def test_a_readwriteonce_volume_keeps_the_values_as_given(self) -> None:
         # A surge pod on another node cannot attach the disk the old pod holds: forcing surge would stall the rollout.
         # The release-the-disk-first strategy stays available, and empty values take the defaults.
@@ -156,11 +189,6 @@ class AppRollout(unittest.TestCase):
                 assert_keeps_a_pod_ready(rolling)
 
     def test_notes_say_when_the_values_were_overridden_and_stay_quiet_otherwise(self) -> None:
-        def notes(*args: str) -> str:
-            return subprocess.run(
-                ["helm", "install", "ci", str(CHART), *SECRETS, "--dry-run=client", *args],
-                check=True, capture_output=True, text=True,
-            ).stdout.split("NOTES:", 1)[1]
         surge = "rollingUpdate.maxSurge (0) is replaced by 1"
         unavailable = "rollingUpdate.maxUnavailable (1) is replaced by 0"
         both = notes(*CASES["old eks override, 2 pods"])
@@ -216,6 +244,12 @@ class EksIngressHealth(unittest.TestCase):
         # The connector's 8088 target group has no route at the app's path; it is checked on the same pod's 3001,
         # or a readiness gate for it would never pass once the namespace is labelled.
         self.assertEqual(self.annotations()["alb.ingress.kubernetes.io/healthcheck-port"], "3001")
+
+    def test_instance_targets_keep_the_controllers_port(self) -> None:
+        # With instance targets the ALB checks a node port: 3001 would name a port no node serves.
+        a = self.annotations("--set-string", "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/target-type=instance")
+        self.assertNotIn("alb.ingress.kubernetes.io/healthcheck-port", a)
+        self.assertEqual(a["alb.ingress.kubernetes.io/healthcheck-path"], "/api/v1/health")
 
     def test_an_annotation_set_by_the_operator_wins(self) -> None:
         a = self.annotations(

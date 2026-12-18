@@ -16,9 +16,10 @@ replicaRange:
   max: ""
 # A rollout starts the new app pod first and removes the old one only when the new one is Ready, so it needs room for one more app
 # pod. maxUnavailable is always 0 and maxSurge at least 1 whatever is set here (templates pipeshub-ai.appRollout): a one-pod app
-# that could remove its only Ready pod first is down for about 3 minutes. Except with a ReadWriteOnce app volume (persistence
-# on, no ReadWriteMany): a new pod on another node cannot attach the disk the old pod holds, so these values are used as given,
-# and maxSurge 0 with maxUnavailable 1 releases the disk first (the app is down until the new pod is Ready).
+# that could remove its only Ready pod first is down for about 3 minutes. Except when the app pod mounts a disk of its own (a
+# ReadWriteOnce data volume: persistence on, no ReadWriteMany; or sandbox.dind.storage.existingClaim with the DinD sidecar in the
+# app pod, whatever its access mode): a new pod on another node cannot attach the disk the old pod holds, so these values are used
+# as given, and maxSurge 0 with maxUnavailable 1 releases the disk first (the app is down until the new pod is Ready).
 rollingUpdate:
   maxSurge: 1
   maxUnavailable: 0
@@ -247,8 +248,8 @@ ingress:
   className: "" # Fill
   annotations: {} # Fill
   # true (AWS Load Balancer Controller): add healthcheck-path (the app's readiness path for this image, as the kubelet uses)
-  # and healthcheck-port 3001 to the annotations, so every target group, the connector's 8088 too, is checked against the
-  # app's own readiness on the same pod. An annotation set above wins. Empty: the controller's defaults.
+  # and, with target-type ip, healthcheck-port 3001 to the annotations, so every target group, the connector's 8088 too, is
+  # checked against the app's own readiness on the same pod. An annotation set above wins. Empty: the controller's defaults.
   albHealthCheck: null
   # Each path supports `path`, `pathType`, and optionally `port` (defaults to
   # 3001) and `serviceName` (defaults to the chart's rendered fullname Service).
