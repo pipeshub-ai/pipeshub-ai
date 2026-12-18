@@ -69,7 +69,9 @@ export function failedErasureSteps(counts: ErasureCounts): ErasureStep[] {
 
 /** The status of a job whose last step is over: `completed` only when no step gave up. */
 export const finishedErasureStatus = (counts: ErasureCounts): ErasureStatus =>
-  failedErasureSteps(counts).length === 0 ? 'completed' : 'completed_with_failures';
+  failedErasureSteps(counts).length === 0
+    ? 'completed'
+    : 'completed_with_failures';
 
 export interface ErasureJob extends ErasureRequest {
   status: ErasureStatus;

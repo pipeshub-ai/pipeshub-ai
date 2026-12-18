@@ -19,7 +19,11 @@ const sessionErasureSchema = new Schema<SessionErasureDocument>(
       required: true,
     },
     by: { type: String, default: null },
-    status: { type: String, enum: ['pending', 'completed', 'completed_with_failures'], required: true },
+    status: {
+      type: String,
+      enum: ['pending', 'completed', 'completed_with_failures'],
+      required: true,
+    },
     step: { type: String, enum: [...ERASURE_STEPS, null], default: null },
     counts: { type: Schema.Types.Mixed, default: {} },
     attempt: { type: Number, required: true },
