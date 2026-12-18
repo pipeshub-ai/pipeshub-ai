@@ -3728,6 +3728,14 @@ components:
           description: |
             How long each knowledge search waits for its keyword matches, as the chat routes take it: `short` caps
             the wait, `full` (or leaving it out) waits for all of them. Kept while a live worker reads it.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
 
     ModelAccessView:
       type: object
@@ -13278,6 +13286,12 @@ components:
                   description: The author ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
                   items:
                     type: string
+                modifierIds:
+                  type: array
+                  nullable: true
+                  description: The last modified by ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
+                  items:
+                    type: string
                 indexingStatus:
                   type: array
                   nullable: true
@@ -14019,6 +14033,28 @@ components:
                 items:
                   type: string
                   maxLength: 200
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+    TurnDateBound:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: |
+        A date bound on the source's own date, held by the turn's knowledge search and exact record query (a request filter, not
+        something the model chooses). `YYYY-MM-DD` (a day in UTC: an `...After` bound starts it, a `...Before`
+        bound includes all of it), or an ISO 8601 datetime with a timezone offset such as `2025-01-15T08:00:00-07:00`
+        or `2025-01-15T00:00:00Z`. A datetime without an offset, any other text, year 0000, an `...After` bound later
+        than its `...Before` bound, and an `...After` bound in the future (more than 5 minutes after the server's
+        clock, so `createdAfter` of tomorrow in UTC) are refused with 400 and the message `<field> cannot be in the
+        future.` for the last. A `...Before` bound in the future is accepted. `createdAfter` / `createdBefore` bound when the source record was
+        created; `modifiedAfter` / `modifiedBefore` bound when it last changed. The same values `POST /search` takes.
+      example: '2025-03-31'
     ChatAttachmentRef:
       type: object
       additionalProperties: false
@@ -14308,6 +14344,14 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
@@ -14783,6 +14827,14 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
@@ -14875,6 +14927,10 @@ components:
           question, the answer is regenerated for it and the stored question is
           replaced once the new answer is saved; a failed run keeps the original
         - `filters` — optional `{ apps?, kb? }` filter object
+        - `createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore` — optional date bounds the
+          regenerated answer's searches stay inside, as the stream routes take them. Like `filters`, they are
+          taken as sent: a bound that is omitted is not reused from the original message, and the regenerated
+          answer's searches have no bound on that date
         - `chatMode` — optional; one of the assistant's modes, the same the stream routes take
         - `modelKey`, `modelName`, `modelFriendlyName` —
           optional non-empty model override fields
@@ -14888,6 +14944,14 @@ components:
         - `answers` — optional changed answers to the question card the reply
           followed; the turn is re-run with them and they replace the saved ones
       properties:
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         query:
           type: string
           minLength: 1
@@ -15201,6 +15265,14 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
@@ -15481,6 +15553,14 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
@@ -55060,6 +55140,19 @@ paths:
           schema:
             type: string
           example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
+        - name: modifierIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, in the same format as `authorIds`. Lists the records last
+            modified by any of them (OR). It combines with `authorIds` and the other filters as AND, turns on the
+            flattened search like the other content filters, and rides in the cursor. Apps, record groups and folders
+            have no last editor, so none is listed. An id of another organisation, or one that does not exist, lists
+            nothing. More ids, or an id in another format, is answered `400`. Find the people to pass with
+            `GET /search/people?role=editor`.
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -55623,6 +55716,19 @@ paths:
             groups and folders have no author, so none is listed. An id of another organisation, or one that does not
             exist, lists nothing. More ids, or an id in another format, is answered `400`. Find the people to pass
             with `GET /search/people` (`connectorIds` keeps it to the app or collection you list).
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
+        - name: modifierIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, in the same format as `authorIds`. Lists the records last
+            modified by any of them (OR). It combines with `authorIds` and the other filters as AND, turns on the
+            flattened search like the other content filters, and rides in the cursor. Apps, record groups and folders
+            have no last editor, so none is listed. An id of another organisation, or one that does not exist, lists
+            nothing. More ids, or an id in another format, is answered `400`. Find the people to pass with
+            `GET /search/people?role=editor`.
           schema:
             type: string
           example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b

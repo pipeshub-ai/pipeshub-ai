@@ -45,6 +45,11 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
 
 ARANGO_DB = "conditional_writes_it"
+APPS = "apps"
+
+
+def _app_doc(key: str) -> dict:
+    return {"id": key, "name": "S3", "type": "S3", "appGroup": "Storage", "scope": "personal", "isActive": True, "createdAtTimestamp": 1, "status": "IDLE"}
 MAPPING = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
 SKILLS = CollectionNames.AGENT_SKILLS.value
 RELATION = CollectionNames.AGENT_SKILL_RELATION.value
@@ -478,3 +483,26 @@ async def test_update_if_match_reason_fenced_on_the_attempt(graph) -> None:
     assert not await provider.update_node_fields_if_match(key, MAPPING, *write(first))  # the earlier delivery's late write
     assert (await _stored(provider, key)).get("reason") is None
     assert await provider.update_node_fields_if_match(key, MAPPING, *write(second))
+
+
+async def test_begin_licence_lets_one_delivery_of_a_resume_licence_in(graph) -> None:
+    """The boot resume's fence at the first status write: N deliveries of one licence race on the app's row, one begins the run, the
+    row carries the token, and a delivery after it (or a later licence) behaves."""
+    from app.connectors.core.sync.resume_claim import begin_licence
+
+    provider, run = graph
+    keys = []
+    try:
+        for trial in range(TRIALS):
+            key = f"{run}-licence-{trial}"
+            keys.append(key)
+            assert await provider.create_node_if_absent(key, APPS, _app_doc(key))
+            results = await asyncio.gather(*(begin_licence(provider, key, "tok-1", "SYNCING") for _ in range(WRITERS)))
+            assert sorted(results, key=bool) == [False] * (WRITERS - 1) + [True], (trial, results)
+            stored = await provider.get_document(key, APPS)
+            assert stored["bootResumeToken"] == "tok-1" and stored["status"] == "SYNCING" and stored["lastSyncStartedAtTimestamp"] > 0
+            assert await begin_licence(provider, key, "tok-1", "SYNCING") is False
+            assert await begin_licence(provider, key, "tok-2", "FULL_SYNCING") is True
+            assert (await provider.get_document(key, APPS))["status"] == "FULL_SYNCING"
+    finally:
+        await provider.delete_nodes_and_edges(keys, APPS)

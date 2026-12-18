@@ -75,6 +75,7 @@ from app.services.graph_db.common.uncalled_scan import (
 from app.services.graph_db.common.utils import (
     file_extension_key,
     kh_author_edges,
+    kh_modifier_edges,
     record_status_field,
 )
 from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
@@ -1471,12 +1472,15 @@ _EXISTING_KEYS_CHUNK = 20000
 # Whether ``node`` has an Author-facet edge (``$kh_author_edges``) to one of ``$kh_author_ids``, a user or a person node of
 # ``$org_id``: what the Knowledge listing's Author filter reads (`_kh_v2_filters_cypher`).
 # Every Author read keeps to the same records: no placeholder, no internal record (as the options and the limited root's people probe).
-_KH_AUTHOR_CYPHER = (
+_KH_PEOPLE_CYPHER = (
     "NOT coalesce(node.isPlaceholder = true, false) AND NOT coalesce(node.isInternal = true, false) AND "
     f"EXISTS {{ MATCH (node)-[kh_ae:{edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)}]->(kh_ap) "
-    f"WHERE kh_ae.edgeType IN $kh_author_edges AND kh_ap.id IN $kh_author_ids AND kh_ap.orgId = $org_id "
+    "WHERE kh_ae.edgeType IN $kh_<facet>_edges AND kh_ap.id IN $kh_<facet>_ids AND kh_ap.orgId = $org_id "
     f"AND (kh_ap:User OR kh_ap:{collection_to_label(CollectionNames.PEOPLE.value)}) }}"
 )
+_KH_AUTHOR_CYPHER = _KH_PEOPLE_CYPHER.replace("<facet>", "author")
+# The same read for the Last modified by facet: its own edges and ids, so a record must match each facet sent.
+_KH_MODIFIER_CYPHER = _KH_PEOPLE_CYPHER.replace("<facet>", "modifier")
 
 # The ids a split browse decided to list (`Neo4jProvider._kh_split_listed`), read by id in place of the walk. They were decided by
 # earlier statements, so a node deleted or moved to another App since then is dropped here, as the walk would drop it.
@@ -22969,6 +22973,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         record_group_ids: list[str] | None = None,
         placeholders_prefiltered: bool = False,
         author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> tuple[list[str], dict[str, Any]]:
         """Filter conditions and their bind parameters, as ``(conditions, params)``.
 
@@ -23067,6 +23072,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             params["kh_author_ids"] = list(author_ids)
             params["kh_author_edges"] = kh_author_edges()
             conditions.append("(node.nodeType = 'record' AND node.khAuthor = true)")
+
+        if modifier_ids:
+            # Read as `khAuthor` is (`_KH_MODIFIER_CYPHER`); both conditions must hold when both facets are sent.
+            params["kh_modifier_ids"] = list(modifier_ids)
+            params["kh_modifier_edges"] = kh_modifier_edges()
+            conditions.append("(node.nodeType = 'record' AND node.khModifier = true)")
 
         return conditions, params
 
@@ -23174,6 +23185,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
         names_only: bool = False,
         author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """The root listing (Apps), in the v2 partitioned shape.
 
@@ -23195,7 +23207,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         conditions, params = self._kh_v2_filters_cypher(
             search_query, node_types, record_types, indexing_status,
             created_at, updated_at, size, origins, connector_ids,
-            only_containers=only_containers, author_ids=author_ids,
+            only_containers=only_containers, author_ids=author_ids, modifier_ids=modifier_ids,
         )
         # An App stores none of origin/connector/webUrl/sharingStatus: each is
         # computed here.
@@ -25880,6 +25892,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             only_containers=bool(filters.get("only_containers")),
             record_group_ids=filters.get("record_group_ids"),
             author_ids=filters.get("author_ids"),
+            modifier_ids=filters.get("modifier_ids"),
             # Both listings below decide placeholders on the node itself, before
             # the sort map is built; repeating it on the map re-reads the flag.
             placeholders_prefiltered=True,
@@ -26399,6 +26412,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "hasChildren": "node.id IN $kh_arrows" if split and sidebar else "(khHas OR node.id IN $kh_kept OR khProbe)" if sidebar else "false",
             # Read only when the Author filter asks for it (`needed`): the edge is probed from the node, before the map replaces it.
             "khAuthor": f"({_KH_AUTHOR_CYPHER})",
+            "khModifier": f"({_KH_MODIFIER_CYPHER})",
         }
         needed = {"id"}
         # nodeType costs two string reads per node and only the per-type counts
