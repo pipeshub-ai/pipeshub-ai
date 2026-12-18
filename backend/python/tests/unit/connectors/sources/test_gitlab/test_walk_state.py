@@ -104,6 +104,16 @@ def test_the_limits_come_from_the_environment_per_run(monkeypatch: pytest.Monkey
     assert (limits.api_pages, limits.budget_s, limits.save_every) == (3, 0.0, ws.DEFAULT_SAVE_EVERY_PAGES)
 
 
+@pytest.mark.parametrize("value", ["inf", "1e999", "nan", "-inf"])
+def test_a_limit_that_is_not_a_finite_number_is_the_default(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    for name in (ws.PAGES_PER_RUN_ENV, ws.BUDGET_ENV, ws.SAVE_EVERY_ENV):
+        monkeypatch.setenv(name, value)
+    limits = ws.WalkLimits.from_env()
+    assert (limits.api_pages, limits.budget_s, limits.save_every) == (
+        ws.DEFAULT_API_PAGES_PER_RUN, ws.DEFAULT_BUDGET_S, ws.DEFAULT_SAVE_EVERY_PAGES,
+    )
+
+
 # ---------------------------------------------------------------------------------------------------- git cursor in tree order
 
 

@@ -30,6 +30,7 @@ What a continued walk may and may not do:
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
@@ -62,7 +63,7 @@ def _env_number(name: str, default: float) -> float:
         value = float(os.environ.get(name, "") or default)
     except ValueError:
         return default
-    return value if value >= 0 else default
+    return value if math.isfinite(value) and value >= 0 else default  # inf would overflow int() or never expire
 
 
 @dataclass(frozen=True)
