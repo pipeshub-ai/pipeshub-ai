@@ -37,6 +37,7 @@ from app.modules.indexing.parse_now_marker import (
 from app.modules.indexing.replay_set import note_record_completed
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.ai_mode import IMAGE_DESCRIPTION, indexing_allows
+from app.modules.pipeline.record_indexed import run_record_indexed_hook
 from app.modules.record_metadata.builtin import ticket_metadata
 from app.modules.record_metadata.projection import (
     DOWNLOADED_REV,
@@ -1242,10 +1243,7 @@ class SinkOrchestrator(Transformer):
             "indexingStatus=COMPLETED recorded for %s", record.id
         )
         ctx.indexed_at_ms = timestamp
-        # Here: app.edition_services imports most of the app.
-        from app.edition_services import record_indexed
-
-        await record_indexed(self.graph_provider, record.org_id, record.id, record.virtual_record_id)
+        await run_record_indexed_hook(self.graph_provider, record.org_id, record.id, record.virtual_record_id)
         # The record is only searchable now, so the accessible-record map that
         # gates search is stale. Connector records arrive in bursts, so their
         # deletes are coalesced (see `on_record_indexed`).
@@ -1563,6 +1561,8 @@ class SinkOrchestrator(Transformer):
             await self._save_reconciliation_metadata(ctx)
             if ctx.indexed_at_ms is not None:
                 await note_record_completed(record_id, ctx.indexed_at_ms, self.logger)
+                record = ctx.record
+                await run_record_indexed_hook(self.graph_provider, record.org_id, record_id, record.virtual_record_id)
 
         try:
             await _landed(owed(), bounded=True)

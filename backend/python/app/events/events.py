@@ -134,6 +134,10 @@ from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
 from app.modules.pipeline.connector_gate import connector_gone
 from app.modules.pipeline.fingerprint import content_revision, content_revision_of_file
 from app.modules.pipeline.ingress import StageIngress
+from app.modules.pipeline.record_indexed import (
+    RECORD_INDEXED_BUDGET_SECONDS,
+    run_record_indexed_hook,
+)
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.modules.transformers.transformer import ENRICHMENT_DEFERRED, ENRICHMENT_FOLLOWS
@@ -2888,10 +2892,9 @@ class EventProcessor:
             if not (committed and isinstance(exc, asyncio.CancelledError) and _cancelled_by_dedup_deadline()):
                 raise
         if twin.get("indexingStatus") == ProgressStatus.COMPLETED.value:
-            # Here: app.edition_services imports most of the app.
-            from app.edition_services import record_indexed
-
-            await record_indexed(self.graph_provider, doc.get("orgId"), target_key, vrid)
+            # The attach is committed: the hook gets its own time, as the settle below does.
+            extend_dedup_deadline(RECORD_INDEXED_BUDGET_SECONDS + 1.0)
+            await run_record_indexed_hook(self.graph_provider, doc.get("orgId"), target_key, vrid)
         await self._settle_owed_inline(doc)
 
     async def _settle_owed_inline(self, doc: dict[str, Any]) -> None:

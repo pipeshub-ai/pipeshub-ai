@@ -31,6 +31,7 @@ from app.modules.indexing.duplicate_reconcile import (
 )
 from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.pipeline.connector_gate import connector_gone
+from app.modules.pipeline.record_indexed import run_record_indexed_hook
 from app.services.cache.invalidation_hooks import notify_record_indexed
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.interface.graph_db_provider import (
@@ -84,8 +85,9 @@ async def release_queued_copies(
     virtual_record_id = record.get("virtualRecordId")
     # Read before the promotion, which arms the flag afresh.
     had_pending = bool(record.get(DUPLICATE_RECONCILE_PENDING_FIELD))
+    promoted_ids: list[str] = []
     promoted = await graph.update_queued_duplicates_status(
-        record_id, indexing_status, virtual_record_id, entities_owed=entities_owed
+        record_id, indexing_status, virtual_record_id, entities_owed=entities_owed, promoted_ids=promoted_ids
     )
     if promoted < 0:
         raise QueuedCopiesNotReleasedError(record_id)
@@ -103,6 +105,8 @@ async def release_queued_copies(
             external_record_group_id=record.get("externalGroupId"),
             org_id=record.get("orgId"),
         )
+        for copy_id in promoted_ids:
+            await run_record_indexed_hook(graph, record.get("orgId"), copy_id, virtual_record_id)
     return promoted
 
 
