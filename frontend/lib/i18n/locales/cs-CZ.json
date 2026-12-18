@@ -611,7 +611,11 @@
     "sortDescending": "Sestupně",
     "otherMembers": "Další členové",
     "otherMembersNote": "V nedávném obsahu, ke kterému máte přístup, od nich nic není.",
-    "authorsMore": "Zobrazuje se prvních {{count}} lidí. Další najdete zadáním jména."
+    "authorsMore": "Zobrazuje se prvních {{count}} lidí. Další najdete zadáním jména.",
+    "modifier": "Naposledy změnil(a)",
+    "modifiers": "Editoři",
+    "modifiersNone": "Žádná osoba, která záznam naposledy změnila, neodpovídá. Zadejte více z jména.",
+    "modifiersLimit": "Filtrovat můžete nejvýše podle {{max}} osob. Použije se jen prvních {{max}}."
   },
   "form": {
     "leaveBlankToKeep": "Ponechte prázdné, chcete-li zachovat stávající hodnotu.",
@@ -1002,7 +1006,9 @@
     "uploadExtrasNotice": "Indexovat tyto soubory jako první",
     "uploadExtrasNoticeEnterprise": "Výběr, které nahrané soubory se indexují jako první, je součástí edice Enterprise.",
     "replaceFileWrongType": "Vyberte soubor .{{extension}}, kterým tento soubor nahradíte.",
-    "authorFilterEmptyHint": "Nic od vybraných autorů neodpovídá těmto filtrům. Vyberte jiné autory nebo zrušte filtry."
+    "authorFilterEmptyHint": "Nic od vybraných autorů neodpovídá těmto filtrům. Vyberte jiné autory nebo zrušte filtry.",
+    "modifierFilterEmptyHint": "Nic, co naposledy změnily vybrané osoby, neodpovídá těmto filtrům. Vyberte jiné osoby nebo zrušte filtry.",
+    "peopleFilterEmptyHint": "Nic neodpovídá těmto autorům a editorům najednou. Změňte výběr nebo zrušte filtry."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2385,7 +2391,7 @@
       "buttonWithCount_few": "Filtry, {{count}} nastaveny",
       "buttonWithCount_many": "Filtry, {{count}} nastaveno",
       "buttonWithCount_other": "Filtry, {{count}} nastaveno",
-      "tooltip": "Filtry: odpovídat jen z autorů, které vyberete",
+      "tooltip": "Filtry: odpovídat jen z osob a dat, která vyberete",
       "title": "Odpovídat jen z",
       "helper": "Platí pro vaši další otázku a zůstane, dokud ho neodeberete.",
       "author": "Autor",
@@ -2402,18 +2408,15 @@
       "setCount_many": "{{count}} nastaveno",
       "setCount_other": "{{count}} nastaveno",
       "peopleMinChars": "Zadejte alespoň 2 písmena pro hledání lidí.",
-      "peopleNone": "Žádný autor neodpovídá",
-      "peopleError": "Lidi se nepodařilo načíst. Zkuste to znovu.",
+      "peopleNone": "Nikdo neodpovídá. Zadejte víc z jména.",
+      "peopleTypeMore": "Nikdo neodpovídá. Zadejte aspoň 3 písmena pro hledání části jména.",
+      "peopleError": "Osoby se nepodařilo načíst.",
       "unnamedPerson": "Osoba bez jména",
       "otherPeople": "Lidé",
-      "peopleLimit_one": "Můžete vybrat nejvýše {{count}} autorů.",
-      "peopleLimit_few": "Můžete vybrat nejvýše {{count}} autorů.",
-      "peopleLimit_many": "Můžete vybrat nejvýše {{count}} autorů.",
-      "peopleLimit_other": "Můžete vybrat nejvýše {{count}} autorů.",
       "searchPeople": "Hledat lidi",
       "groupPeople": "Lidé",
       "cleared": "Filtry vymazány",
-      "clearedDescription": "Vaše další otázka už není omezena autorem.",
+      "clearedDescription": "Vaše další otázka už není omezena osobou ani datem.",
       "removeChip": "Odebrat {{name}}",
       "selectedCount_one": "{{count}} vybrán",
       "selectedCount_few": "{{count}} vybráni",
@@ -2421,7 +2424,34 @@
       "selectedCount_other": "{{count}} vybraných",
       "groupOtherMembers": "Další členové",
       "otherMembersNote": "V nedávném obsahu, ke kterému máte přístup, od nich nic není.",
-      "peopleMore": "Zobrazuje se prvních {{count}} lidí. Další najdete zadáním jména."
+      "peopleMore": "Zobrazuje se prvních {{count}} lidí. Další najdete zadáním jména.",
+      "dateCreated": "Datum vytvoření",
+      "dateModified": "Poslední aktualizace",
+      "dateRange": "{{from}} až {{to}}",
+      "noEditorNote": "Zdroje, které neuvádějí, kdo je naposledy změnil, se vynechají, dokud je nastaveno Naposledy upravil.",
+      "peopleLimit_one": "Můžete vybrat nejvýše {{count}} osobu.",
+      "peopleLimit_few": "Můžete vybrat nejvýše {{count}} osoby.",
+      "peopleLimit_many": "Můžete vybrat nejvýše {{count}} osoby.",
+      "peopleLimit_other": "Můžete vybrat nejvýše {{count}} osob.",
+      "anyone": "Kdokoli",
+      "anyDate": "Kdykoli",
+      "anyValue": "Cokoli",
+      "valueAndMore_one": "{{first}} a {{count}} další",
+      "valueAndMore_few": "{{first}} a {{count}} další",
+      "valueAndMore_many": "{{first}} a {{count}} dalšího",
+      "valueAndMore_other": "{{first}} a {{count}} dalších",
+      "backToFilters": "Zpět na filtry",
+      "showAll": "Zobrazit vše: {{kind}}",
+      "clearDate": "Vymazat datum",
+      "searchIn": "Hledat: {{kind}}",
+      "tryAgain": "Zkusit znovu",
+      "rowLabel": "{{kind}}: {{value}}",
+      "dateGroup": "Datum",
+      "dateOp_on": "dne",
+      "dateOp_before": "před",
+      "dateOp_after": "po",
+      "dateRefused": "Tento filtr data nelze použít. Změňte ho nebo ho zrušte a odešlete znovu.",
+      "dateRefusedFuture": "Datum nemůže začínat v budoucnosti. Vyberte dnešek nebo dřívější den a odešlete znovu."
     },
     "quickFilters": {
       "tab": "Rychlé filtry",
@@ -4776,6 +4806,9 @@
             "retrying": "Nový pokus",
             "failed": "Selhalo",
             "too_large": "Příliš velký",
+            "partial": "Částečně sestaveno",
+            "waiting_on_memory": "Čeká na paměť",
+            "deferred_disk": "Čeká na místo na disku",
             "unknown": "Neznámý"
           }
         },
@@ -8450,6 +8483,12 @@
       "mismatch": "Hesla se neshodují."
     }
   },
+  "dateRangePicker": {
+    "on": "Dne",
+    "before": "Před",
+    "after": "Po",
+    "between": "Mezi"
+  },
   "filterDropdown": {
     "selectedCount": "Vybráno: {{count}}",
     "is": "je",
@@ -8635,6 +8674,9 @@
       "building": "Graf se vytváří, takže zobrazený obsah může být neúplný.",
       "retrying": "Při vytváření grafu došlo k potížím, zkouší se to znovu.",
       "failed": "Poslední vytvoření grafu selhalo, takže toto zobrazení může být zastaralé.",
+      "partial": "Část grafu se ještě sestavuje; některé odkazy mohou chybět.",
+      "waiting_on_memory": "Graf čeká na paměť na hostiteli, takže to, co vidíte, může být neúplné.",
+      "deferred_disk": "Graf čeká na místo na disku na hostiteli, takže to, co vidíte, může být neúplné.",
       "unknown": "Stav tohoto grafu se nepodařilo načíst."
     },
     "empty": {

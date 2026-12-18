@@ -77,6 +77,8 @@ class Kit:
     # A bound on the rows groups hiding their children hide, set below the world's hidden rows: PostgreSQL's former ``HIDDEN_MAX``,
     # patched where it exists, so a run on a tree that still has it shows the refusal and a run on one without it shows none.
     hidden_cap: Callable[[], AbstractContextManager[object]] = contextlib.nullcontext
+    # The store's bound on a view too wide, set to ``n`` rows (PostgreSQL's ``SCOPE_MAX``); None where the store has none (the case then runs without it).
+    scope_cap: Callable[[int], AbstractContextManager[object]] | None = None
     run: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     # Ids written beyond the fixed world (cleared with it), and the people of org A that exist: the ids an echo keeps.
     extra_ids: list[str] = field(default_factory=list)
@@ -90,7 +92,7 @@ class Kit:
 
     def twin(self) -> Kit:
         """An empty world on the same store, for the unreadable-records comparison."""
-        return Kit(self.provider, self.scope, self.after_load, self.low_caps, self.hidden_cap)
+        return Kit(self.provider, self.scope, self.after_load, self.low_caps, self.hidden_cap, self.scope_cap)
 
     def id(self, name: str) -> str:
         if name in UUID_NAMES:      # the route asks a parent's id to be a UUID
@@ -319,6 +321,22 @@ OPTION_QUERIES = ("priya", "arjun", "mei", "sam", "lena", "example")
 
 async def options(kit: Kit, viewer: str, *, parent: str | None = None, parent_type: str = "app",
                   knowledge_limit: dict[str, list[str]] | None = None) -> list[tuple[str, bool]]:
+    """The Author options the filter offers from records (``linked`` true), in a request as the filter sends it
+    (``members=true``); ``directory`` answers the same request's other members."""
+    return [(name, mine) for name, mine, linked in await _option_rows(
+        kit, viewer, parent=parent, parent_type=parent_type, knowledge_limit=knowledge_limit) if linked]
+
+
+async def directory(kit: Kit, viewer: str, *, parent: str | None = None, parent_type: str = "app",
+                    knowledge_limit: dict[str, list[str]] | None = None) -> list[tuple[str, bool]]:
+    """The "Other members" the Author filter lists after those options (``linked`` false): org-wide, so ``parent`` and
+    ``knowledge_limit`` narrow the people found on records and not this list."""
+    return [(name, mine) for name, mine, linked in await _option_rows(
+        kit, viewer, parent=parent, parent_type=parent_type, knowledge_limit=knowledge_limit) if not linked]
+
+
+async def _option_rows(kit: Kit, viewer: str, *, parent: str | None = None, parent_type: str = "app",
+                       knowledge_limit: dict[str, list[str]] | None = None) -> list[tuple[str, bool, bool]]:
     """The Author options the Knowledge listing's filter offers: ``GET /search/people`` (the route itself) asked for
     each name in ``OPTION_QUERIES``, inside the open app (``connectorIds``) when ``parent`` is an app; the union, the
     caller first, then by name. With ``knowledge_limit`` asked by a connected app holding that limit (names in the
@@ -338,7 +356,7 @@ async def options(kit: Kit, viewer: str, *, parent: str | None = None, parent_ty
     request.state.user = user
     request.app.container.logger.return_value = MagicMock()
     within = kit.id(parent) if parent and parent_type == "app" else None
-    found: dict[str, tuple[str, bool]] = {}
+    found: dict[str, tuple[str, bool, bool]] = {}
     # As the route runs: the token's org bound for the request (PostgreSQL also binds it in ``kit.scope``).
     with kit.scope(org_id), bind(OrgContext(org_id, user_id, "user", "jwt", "req-kh-options")):
         filters = await _turn_scope(kit.provider, user_id, org_id, {}, connection_limit(user))
@@ -346,11 +364,12 @@ async def options(kit: Kit, viewer: str, *, parent: str | None = None, parent_ty
         with patch.object(et, "_entity_state", AsyncMock(side_effect=lambda *_: dict(state))):
             for q in OPTION_QUERIES:
                 for person in await et.search_people(
-                    request, q=q, agentKey=None, role="author", limit=20, connectorIds=within, graph_provider=kit.provider,
+                    request, q=q, agentKey=None, role="author", limit=20, connectorIds=within, members=True,
+                    graph_provider=kit.provider,
                 ):
-                    found[person.id] = (person.name, person.isCurrentUser)
+                    found[person.id] = (person.name, person.isCurrentUser, person.linked)
     ordered = sorted(found.items(), key=lambda kv: (not kv[1][1], kv[1][0].casefold(), kv[0]))
-    return [(kit.name_of(pid), mine) for pid, (_, mine) in ordered]
+    return [(kit.name_of(pid), mine, linked) for pid, (_, mine, linked) in ordered]
 
 
 # ---- the cases ----------------------------------------------------------------------------------------------------
@@ -453,6 +472,10 @@ async def check_options_only_from_listable_records(kit: Kit) -> None:
     await load(kit)
     assert await options(kit, "arjun") == [("LENA", False), ("PRIYA", False)]
     assert await options(kit, "mei") == [("MEI", True), ("LENA", False), ("PRIYA", False)]
+    # The filter also asks for the org's other members, listed apart ("Other members", ``linked`` false): the caller
+    # (no record of theirs is readable by them) and Mei, though no record Arjun can read links her. Org B's people
+    # are never members here.
+    assert await directory(kit, "arjun") == [("ARJUN", True), ("MEI", False)], await directory(kit, "arjun")
 
 
 async def check_options_caller_first(kit: Kit) -> None:
@@ -525,10 +548,17 @@ async def check_options_keep_to_whole_apps_of_a_limit(kit: Kit) -> None:
     assert ("ZED", False) in await options(kit, "arjun")
     assert ("ZED", False) in await options(kit, "arjun", parent="jira")
     assert ("ZED", False) not in await options(kit, "arjun", parent="app")
+    # The members list is the org's, not the open app's: inside the Drive Zed is no option from a record (above) but is
+    # still listed under "Other members", as are Arjun and Mei; inside the second app Zed is an option and not a member row.
+    in_drive = [("ARJUN", True), ("MEI", False), ("ZED", False)]
+    assert await directory(kit, "arjun", parent="app") == in_drive, await directory(kit, "arjun", parent="app")
+    assert ("ZED", False) not in await directory(kit, "arjun", parent="jira")
     to_drive = {"apps": ["app"], "recordGroups": [], "records": []}
     for parent in ("app", None):
         got = await options(kit, "arjun", parent=parent, knowledge_limit=to_drive)
         assert got == await options(bare, "arjun", parent=parent) == [("LENA", False), ("PRIYA", False)], parent
+        # An app's token without the user scope is given no members list.
+        assert await directory(kit, "arjun", parent=parent, knowledge_limit=to_drive) == [], parent
 
 
 async def check_hidden_and_internal_records_alike(kit: Kit) -> None:

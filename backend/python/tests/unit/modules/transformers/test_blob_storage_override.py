@@ -256,6 +256,8 @@ class TestApplyUsesOverride:
         bs.update_record_buffer.assert_not_awaited()
         call_kwargs = bs.save_record_to_storage.call_args
         assert call_kwargs.kwargs.get("document_path") == expected_path
+        # The stored content is shared by every record with the same bytes; one record's source fields stay out of it.
+        assert ctx.record.model_dump.call_args.kwargs["exclude"] == {"edition_fields"}
 
     @pytest.mark.asyncio
     async def test_no_upload_next_version_called(self):

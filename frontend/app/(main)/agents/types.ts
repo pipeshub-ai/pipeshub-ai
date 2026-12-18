@@ -570,6 +570,11 @@ export interface AgentRunAdmissionInput {
   recordIds?: string[];
   filters?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
+  /** The turn's date bounds, as on a chat request. */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
   attachments?: Array<{
     recordId: string;
     recordName?: string;
