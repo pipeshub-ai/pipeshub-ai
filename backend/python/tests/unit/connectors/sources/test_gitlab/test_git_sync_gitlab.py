@@ -565,6 +565,84 @@ class TestARefusedCopyWithNothingWritable:
             held.release()
 
 
+class TestSettingARefusedCopyAside:
+    """The fallback that moves a refused copy off its key when no marker could be written and the removal failed."""
+
+    def _world(self, tmp_path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN202
+        from types import SimpleNamespace
+
+        from app.connectors.core.base.content_cache import layout
+        from app.connectors.core.base.content_cache.access import CacheAccess
+        from app.connectors.core.base.content_cache.types import RepoKey
+
+        from .conftest import make_mock_connector
+
+        def refuse(*_: object, **__: object) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(gs, "_touch", refuse)
+        removals = iter([PermissionError("the trash cannot be made")])
+
+        def drop_repo(self: CacheAccess, k: RepoKey) -> bool:
+            failure = next(removals, None)
+            if failure is not None:
+                raise failure
+            return not layout.repo_dir(self.cache, k).exists()
+
+        monkeypatch.setattr(CacheAccess, "drop_repo", drop_repo)
+        c = make_mock_connector()
+        c._gitlab_base_url = "https://gitlab.com"
+        git = gs.GitLabGit(SimpleNamespace(c=c), cache_root=tmp_path)  # type: ignore[arg-type]
+        key = RepoKey("org-1", "conn", "7")
+        repo = layout.repo_dir(tmp_path, key)
+        (repo / "content.git").mkdir(parents=True)
+        return git, key, repo
+
+    async def test_a_claim_that_comes_while_it_is_checked_waits_for_the_move(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The check and the rename hold the claim lock: a claim from elsewhere waits, then lands in a fresh directory."""
+        import threading
+
+        from app.connectors.core.base.content_cache.access import CacheAccess, Lease
+
+        git, key, repo = self._world(tmp_path, monkeypatch)
+        claimed: list[Lease] = []
+        claimer: list[threading.Thread] = []
+        real_in_use = CacheAccess._in_use
+
+        def in_use(self: CacheAccess, r):  # noqa: ANN202
+            thread = threading.Thread(target=lambda: claimed.append(Lease.claim(r)))
+            thread.start()
+            claimer.append(thread)
+            thread.join(timeout=0.3)
+            assert thread.is_alive(), "a claim landed between the check and the rename"
+            return real_in_use(self, r)
+
+        monkeypatch.setattr(CacheAccess, "_in_use", in_use)
+        await git.drop_if_refused(key, git_cli.GitFailure("auth", "403"))
+        claimer[0].join(timeout=5)
+        try:
+            assert claimed, "the waiting claim never landed"
+            assert not (repo / "content.git").exists(), "the claim found the refused copy instead of a fresh directory"
+        finally:
+            for lease in claimed:
+                lease.release()
+
+    async def test_without_the_lock_the_copy_stays_and_stays_refused(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        import contextlib
+
+        git, key, repo = self._world(tmp_path, monkeypatch)
+
+        @contextlib.contextmanager
+        def no_lock(_repo):  # noqa: ANN202
+            raise OSError(28, "No space left on device")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(gs, "repo_lock", no_lock)
+        await git.drop_if_refused(key, git_cli.GitFailure("auth", "403"))
+        assert (repo / "content.git").exists(), "a copy was moved without the claim lock"
+        assert git._refused(key)
+
+
 class TestEmptyProofOffTheLoop:
     async def test_a_stalled_proof_neither_blocks_the_loop_nor_proves_emptiness(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The empty-tree check runs git: a stalled one must not hold the event loop, and its timeout is no proof of an empty branch."""

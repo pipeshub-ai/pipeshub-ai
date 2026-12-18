@@ -34,7 +34,11 @@ from urllib.parse import quote
 
 from app.connectors.core.base.content_cache import layout, lifecycle
 from app.connectors.core.base.content_cache import owner as owner_mod
-from app.connectors.core.base.content_cache.access import CacheAccess, access_stamp
+from app.connectors.core.base.content_cache.access import (
+    CacheAccess,
+    access_stamp,
+    repo_lock,
+)
 from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
 from app.connectors.core.base.content_cache.git_host import (
     AUTH_FORBIDDEN,
@@ -884,23 +888,28 @@ class GitLabGit:
         _REFUSED_IN_PROCESS.add((str(self.cache_root), key))
         # On disk too: a restarted service, or another instance, must not lease the copy before it is gone.
         marker = self._refused_marker(key)
+        marked = True
         try:
             await asyncio.to_thread(_touch, marker)
         except OSError as e:
+            marked = False
             error_class.log_failure(logger, "gitlab.git_sync.cache_refusal_unmarked", e, level=logging.WARNING, include_error_text=False)
-            # No marker for a later instance: move the copy off its key instead (a rename needs no free space), so no lease finds it.
-            await asyncio.to_thread(self._set_aside, key)
+        if await self._drop(key) or marked:
+            return
+        # No marker for a later instance and the removal failed: move the copy off its key (a rename beside it needs no new space,
+        # unlike the removal's move into the trash), then remove what is left.
+        await asyncio.to_thread(self._set_aside, key)
         await self._drop(key)
 
     def _set_aside(self, key: RepoKey) -> None:
         repo = layout.repo_dir(self.cache_root, key)
         aside = repo.with_name(f"refused-{repo.name}-{uuid.uuid4().hex[:8]}")
         try:
-            # Reached when the removal could not take the repository lock, so no new claim can be written either: only an operation
-            # that already holds the copy can be using it, and that one keeps it (the removal is retried before any later lease).
-            if CacheAccess(self.cache_root, _HEARTBEATS)._in_use(repo):
-                return
-            repo.rename(aside)
+            # Under the claim lock, as the removal does: no claim lands between the check and the rename. No lock, no move.
+            with repo_lock(repo):
+                if CacheAccess(self.cache_root, _HEARTBEATS)._in_use(repo):
+                    return
+                repo.rename(aside)
         except FileNotFoundError:
             return
         except OSError as e:
