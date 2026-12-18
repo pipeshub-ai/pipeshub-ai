@@ -17,7 +17,12 @@ replicaRange:
 rollingUpdate:
   maxSurge: 1
   maxUnavailable: 0
-terminationGracePeriodSeconds: 300
+# Time for the app's own drain (about 280 s: shutdownTaskTimeout 240 + the stop sequence) plus preStopSleepSeconds, which runs first
+# and counts in this period. Keep it at least 280 + preStopSleepSeconds.
+terminationGracePeriodSeconds: 330
+# Seconds the app pod keeps serving after it is told to stop, before SIGTERM, so the Service and the load balancer stop sending
+# to it first (a pod removed by a node drain or an eviction would otherwise refuse the requests still routed to it). 0 turns it off.
+preStopSleepSeconds: 20
 
 # The security profile (ADR-OPS-07; PIPESHUB_HARDENED in the app). false (the default) keeps what a release of the
 # chart before the security programme rendered, so `helm upgrade` of an existing release changes no network policy,

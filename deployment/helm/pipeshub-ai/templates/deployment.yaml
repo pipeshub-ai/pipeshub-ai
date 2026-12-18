@@ -292,6 +292,14 @@ spec:
             - name: harness-metrics-credential
               mountPath: /run/pxh-monitoring
             {{- end }}
+          {{- if gt (int .Values.preStopSleepSeconds) 0 }}
+          # Keep serving while the Service and the load balancer take this pod out: Node stops accepting at SIGTERM, so a
+          # request still routed here in that window would be refused. The sleep runs before SIGTERM and counts in the grace period.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ int .Values.preStopSleepSeconds | quote }}]
+          {{- end }}
           {{- if .Values.healthCheck.startupProbe.enabled }}
           # Stays on /api/v1/health, which answers once Node does. Waiting here for the Python services would restart a
           # pod whose first start (imports on a slow node, a model download) outlasts the probe's window; readiness

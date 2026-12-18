@@ -1,0 +1,61 @@
+"""Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_app_drain.py'
+
+An app pod removed by a node drain or an eviction must not refuse requests. The Service and the load balancer keep
+routing to it for a few seconds after it is told to stop, and Node stops accepting at SIGTERM, so those requests failed
+with a 503 while the other pod was healthy. The chart therefore sleeps in a preStop hook (the pod keeps serving) before
+SIGTERM, holds that sleep and the app's own drain (about 280 s) in the grace period, and keeps a disruption budget that
+lets one of two pods leave at a time.
+"""
+
+import shutil
+import subprocess
+import unittest
+
+import yaml
+
+from test_node_logging import APP, CHART, SECRETS, app_container, render
+
+# The app's own drain on stop: shutdownTaskTimeout 240 plus the process monitor's stop sequence.
+APP_DRAIN_SECONDS = 280
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class AppDrain(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        subprocess.run(["helm", "dependency", "build", str(CHART)], check=True, capture_output=True)
+
+    def test_app_keeps_serving_before_sigterm_so_endpoints_drain_first(self) -> None:
+        command = app_container(render())["lifecycle"]["preStop"]["exec"]["command"]
+        self.assertEqual(command[0], "sleep")
+        self.assertGreaterEqual(int(command[1]), 15)
+
+    def test_grace_period_holds_the_sleep_and_the_apps_drain(self) -> None:
+        deployment = render()
+        sleep = int(app_container(deployment)["lifecycle"]["preStop"]["exec"]["command"][1])
+        grace = deployment["spec"]["template"]["spec"]["terminationGracePeriodSeconds"]
+        self.assertGreaterEqual(grace, sleep + APP_DRAIN_SECONDS)
+
+    def test_sleep_can_be_turned_off(self) -> None:
+        self.assertNotIn("lifecycle", app_container(render("--set", "preStopSleepSeconds=0")))
+
+    def test_two_app_pods_have_a_budget_that_lets_one_leave(self) -> None:
+        out = subprocess.run(
+            ["helm", "template", "ci", str(CHART), *SECRETS, "--set", "replicaCount=2"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        docs = [d for d in yaml.safe_load_all(out) if d]
+        budgets = [
+            d for d in docs
+            if d["kind"] == "PodDisruptionBudget"
+            and d["spec"]["selector"]["matchLabels"].get("app.kubernetes.io/component") == "main"
+        ]
+        self.assertEqual(len(budgets), 1)
+        self.assertEqual(budgets[0]["spec"]["maxUnavailable"], 1)
+        self.assertNotIn("minAvailable", budgets[0]["spec"])
+        deployment = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == APP)
+        self.assertEqual(deployment["spec"]["replicas"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
