@@ -390,7 +390,8 @@ def _files_to_preview(
         except SkillFormatError as e:
             logger.warning("Skipping resource with an invalid path in archive: %s", e)
             # Escaped: a path refused for control or bidi characters must not reorder the text it is shown in.
-            refused[rel] = f"{ascii(rel)}: a skill can't hold a file at this path ({e})"
+            why = f"{rel}: a skill can't hold a file at this path ({e})"
+            refused[rel] = why.encode("ascii", "backslashreplace").decode("ascii")
             continue
         # A file of a binary kind goes to the policy even when its bytes are UTF-8 (`check_file`).
         checked = check_file(rel, data)

@@ -352,7 +352,8 @@ class TestImport:
 
         preview = SkillPackageImporter().preview_upload("deck.zip", self._archive())
         request = MagicMock()
-        request.query_params = {"digest": preview.digest, "name": "deck-copy"}
+        # The template is refused here (no edition policy): saved only without it, as the user confirmed.
+        request.query_params = {"digest": preview.digest, "name": "deck-copy", "acceptRefusals": "true"}
         persist = AsyncMock(return_value=MagicMock(status_code=201))
         with patch("app.api.routes.skills._persist_import", persist):
             await _save_preview(request, preview)
