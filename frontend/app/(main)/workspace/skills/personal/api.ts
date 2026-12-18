@@ -21,6 +21,8 @@ const BASE_URL = '/api/v1/skills';
 export interface ImportSave {
   digest: string;
   name: string;
+  /** Import without the files the preview refused; without it, a source with a refused file is not imported. */
+  acceptRefusals?: boolean;
 }
 
 /** A save fetches its source again and stores every file (up to 50 MB), so it may take longer than other calls. */
@@ -44,7 +46,7 @@ async function saveImport(
   save: ImportSave,
   config?: AxiosRequestConfig,
 ): Promise<ImportSaveResult> {
-  const params = { digest: save.digest, name: save.name };
+  const params = { digest: save.digest, name: save.name, ...(save.acceptRefusals ? { acceptRefusals: true } : {}) };
   const { data } = await apiClient.post(`${BASE_URL}/import/${source}/save`, body, {
     ...config,
     params,
@@ -377,14 +379,17 @@ export const SkillsApi = {
     await apiClient.put(`${BASE_URL}/${encodeURIComponent(name)}/resource`, { path, content });
   },
 
-  /** Adds or replaces one file of a skill from an upload; the server decides which binary files it admits. */
-  async uploadResourceFile(name: string, path: string, file: File): Promise<void> {
-    await apiClient.put(`${BASE_URL}/${encodeURIComponent(name)}/resource/file`, uploadForm(file), {
+  /** Adds or replaces one file of a skill from an upload; the server decides which binary files it admits. Answers
+   * the warning the file is stored with (macros, external links, encrypted, ...), or null. */
+  async uploadResourceFile(name: string, path: string, file: File): Promise<string | null> {
+    const response = await apiClient.put(`${BASE_URL}/${encodeURIComponent(name)}/resource/file`, uploadForm(file), {
       ...MULTIPART,
       params: { path },
       timeout: IMPORT_SAVE_TIMEOUT_MS,
       suppressErrorToast: true, // the upload button says why it failed
     });
+    const warning = (response?.data as { warning?: unknown } | undefined)?.warning;
+    return typeof warning === 'string' && warning ? warning : null;
   },
 
   async removeResource(name: string, path: string): Promise<void> {

@@ -6468,7 +6468,9 @@
         "previewCut": "Showing the first 200 KB. Download the file to see all of it.",
         "previewError": "Couldn't open the file",
         "removeTitle": "Delete {{path}}?",
-        "removeBody": "This removes {{path}} from the skill. Earlier versions in the skill's history keep it."
+        "removeBody": "This removes {{path}} from the skill. Earlier versions in the skill's history keep it.",
+        "downloadWarnTitle": "Download {{path}}?",
+        "downloadAnyway": "Download"
       },
       "versions": {
         "empty": "No version history yet.",
@@ -6496,15 +6498,16 @@
         "preview": "Preview",
         "previewError": "Failed to preview this skill",
         "confirmImport": "Import skill",
+        "confirmWithoutRefused": "Import without these files",
         "source": "Source: {{source}}",
         "nameHint": "Lowercase kebab-case. Change this if the original name is already a built-in skill (for example pptx).",
         "nameInvalid": "Name must be lowercase letters, numbers, and single hyphens.",
         "originalName": "Original name: {{name}}",
         "resourceCount_one": "{{count}} resource",
         "resourceCount_other": "{{count}} resources",
-        "skippedBinary_one": "{{count}} file wasn't imported. See the warnings.",
-        "skippedBinary_other": "{{count}} files weren't imported. See the warnings.",
-        "filesLabel": "Files in the package"
+        "filesLabel": "Files in the package",
+        "refusedTitle": "Files that can't be imported",
+        "refusedNote": "Nothing is imported unless you import the skill without these files."
       },
       "candidates": {
         "title": "Pending skill candidates",

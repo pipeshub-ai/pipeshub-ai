@@ -409,9 +409,10 @@ export function SkillEditorPanel() {
       const refusal = isEditMode ? null : stagedFileRefusal(error);
       if (refusal && staged.some((f) => f.path === refusal.path)) {
         // Nothing was created: the file is marked where it is listed, and the form stays as it is.
+        // A 415 says why in the server's words (it names the file); the generic line only when it says nothing.
         const why =
           refusal.status === 415
-            ? t('workspace.skills.resources.refused')
+            ? refusal.message || t('workspace.skills.resources.refused')
             : refusal.status === 413
               ? t('workspace.skills.resources.fileTooLarge', { path: refusal.path })
               : refusal.message || t('workspace.skills.resources.refused');
@@ -582,6 +583,7 @@ export function SkillEditorPanel() {
                 <ResourcesTab
                   skillName={editingSkillName!}
                   resources={skill.resources}
+                  fileWarnings={skill.fileWarnings}
                   readOnly={isReadOnly}
                   onRefresh={async () => {
                     // A file change saves a version, which moves the save token on. With no unsaved edits the
@@ -1120,12 +1122,15 @@ function TextViewer({
 export function ResourcesTab({
   skillName,
   resources,
+  fileWarnings,
   readOnly,
   onRefresh,
   nestedHost = null,
 }: {
   skillName: string;
   resources: Record<string, string[]>;
+  /** The warning stored with each file that has one, by path: shown in the list and asked about before a download. */
+  fileWarnings?: Record<string, string>;
   readOnly: boolean;
   onRefresh: () => Promise<void>;
   nestedHost?: HTMLElement | null;
@@ -1139,7 +1144,13 @@ export function ResourcesTab({
   // A file to remove once confirmed, and a text file shown read-only (text null while it loads).
   const [removing, setRemoving] = useState<string | null>(null);
   const [viewing, setViewing] = useState<{ path: string; text: string | null } | null>(null);
+  // A file with a warning, downloaded only once the warning was read and confirmed.
+  const [warnedDownload, setWarnedDownload] = useState<string | null>(null);
   const allPaths = Object.values(asRecord(resources)).flat();
+  const warningOf = (path: string): string | null => {
+    const warning = asRecord(fileWarnings)[path];
+    return typeof warning === 'string' && warning ? warning : null;
+  };
 
   const write = useCallback(async (path: string) => {
     const replaced = allPaths.includes(path);
@@ -1213,7 +1224,7 @@ export function ResourcesTab({
         <Flex direction="column" gap="1">
           {allPaths.map((path) => (
             <Flex key={path} align="center" justify="between" style={{ padding: '6px 10px', border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)' }}>
-              <Flex align="center" gap="2" style={{ minWidth: 0 }}>
+              <Flex align="center" gap="2" style={{ minWidth: 0 }} wrap="wrap">
                 <MaterialIcon name="description" size={14} color="var(--gray-11)" />
                 {isBinaryResource(path) ? (
                   <Text size="1" style={{ color: 'var(--slate-12)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{path}</Text>
@@ -1229,9 +1240,19 @@ export function ResourcesTab({
                     {path}
                   </Button>
                 )}
+                {warningOf(path) && (
+                  <Text size="1" style={{ color: 'var(--amber-a11)', overflowWrap: 'anywhere' }}>⚠ {warningOf(path)}</Text>
+                )}
               </Flex>
               <Flex align="center" gap="1">
-                <Button aria-label={t('workspace.skills.resources.download', { path })} variant="ghost" color="gray" size="1" onClick={() => handleDownload(path)} style={{ cursor: 'pointer' }}>
+                <Button
+                  aria-label={t('workspace.skills.resources.download', { path })}
+                  variant="ghost"
+                  color="gray"
+                  size="1"
+                  onClick={() => (warningOf(path) ? setWarnedDownload(path) : handleDownload(path))}
+                  style={{ cursor: 'pointer' }}
+                >
                   <MaterialIcon name="download" size={14} color="var(--gray-11)" />
                 </Button>
                 {!readOnly && (
@@ -1282,6 +1303,20 @@ export function ResourcesTab({
         confirmVariant="danger"
         isLoading={busy}
         onConfirm={() => (removing ? handleRemove(removing) : undefined)}
+        container={nestedHost}
+      />
+
+      <ConfirmationDialog
+        open={warnedDownload !== null}
+        onOpenChange={(open) => !open && setWarnedDownload(null)}
+        title={t('workspace.skills.resources.downloadWarnTitle', { path: warnedDownload })}
+        message={warnedDownload ? warningOf(warnedDownload) : ''}
+        confirmLabel={t('workspace.skills.resources.downloadAnyway')}
+        onConfirm={() => {
+          const path = warnedDownload;
+          setWarnedDownload(null);
+          if (path) void handleDownload(path);
+        }}
         container={nestedHost}
       />
 

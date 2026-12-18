@@ -6546,7 +6546,9 @@
         "previewCut": "Se muestran los primeros 200 KB. Descarga el archivo para verlo entero.",
         "previewError": "No se ha podido abrir el archivo",
         "removeTitle": "¿Eliminar {{path}}?",
-        "removeBody": "Esto quita {{path}} de la habilidad. Las versiones anteriores del historial de la habilidad lo conservan."
+        "removeBody": "Esto quita {{path}} de la habilidad. Las versiones anteriores del historial de la habilidad lo conservan.",
+        "downloadWarnTitle": "¿Descargar {{path}}?",
+        "downloadAnyway": "Descargar"
       },
       "versions": {
         "empty": "Todavía no hay historial de versiones.",
@@ -6574,6 +6576,7 @@
         "preview": "Vista previa",
         "previewError": "No se ha podido previsualizar esta skill",
         "confirmImport": "Importar Skill",
+        "confirmWithoutRefused": "Importar sin estos archivos",
         "source": "Origen: {{source}}",
         "nameHint": "En minúsculas y con guiones. Cámbielo si el nombre original ya corresponde a una skill integrada (por ejemplo, pptx).",
         "nameInvalid": "El nombre solo puede contener letras minúsculas, números y guiones simples.",
@@ -6581,10 +6584,9 @@
         "resourceCount_one": "{{count}} recurso",
         "resourceCount_other": "{{count}} recursos",
         "resourceCount_many": "{{count}} de recursos",
-        "skippedBinary_one": "No se ha importado {{count}} archivo. Consulta las advertencias.",
-        "skippedBinary_many": "No se han importado {{count}} de archivos. Consulta las advertencias.",
-        "skippedBinary_other": "No se han importado {{count}} archivos. Consulta las advertencias.",
-        "filesLabel": "Archivos del paquete"
+        "filesLabel": "Archivos del paquete",
+        "refusedTitle": "Archivos que no se pueden importar",
+        "refusedNote": "No se importa nada a menos que importes la habilidad sin estos archivos."
       },
       "candidates": {
         "title": "Skills candidatas pendientes",
