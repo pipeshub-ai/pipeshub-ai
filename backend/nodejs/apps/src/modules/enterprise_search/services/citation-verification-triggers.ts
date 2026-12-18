@@ -20,6 +20,7 @@ import {
   citedMemorySourceOf,
   orgHarnessOn,
 } from '../../agent-harness/config';
+import { namesGraphRecord } from '../../../libs/repositories/conversation/record-redaction';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getOrgMetricsJobRepository } from '../../../libs/repositories/org-metrics-job';
 import { docStore } from '../../../libs/repositories/store-select';
@@ -37,6 +38,13 @@ import type {
   IMessageConsumer,
   StreamMessage,
 } from '../../../libs/types/messaging.types';
+import type { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import {
+  CITATION_VERIFY_CONSUMER_GROUP,
+  getMessageBrokerType,
+} from '../../../libs/services/message-broker.factory';
+import { PgQueueAdminService } from '../../../libs/services/pg-queue.service';
+import { MessageBrokerType } from '../../../libs/types/messaging.types';
 import { recordVerificationResults } from './citation-verifier.service';
 
 const logger = Logger.getInstance({ service: 'Citation Verifier' });
@@ -56,14 +64,24 @@ export const SWEEP_CHECKS_PER_ORG = 100;
 /** A memory citation's row is stale this long after its last check, unless its policy says otherwise. */
 export const SWEEP_MAX_AGE_MS = 7 * 24 * 3600_000;
 export const CITATION_SWEEP_TASK = 'citationChecks';
+/** Parked records the sweep checks again per org per pass. */
+export const PARKED_PER_PASS = 20;
 
 type CitedMemories = Pick<MemoryStore, 'citing' | 'citationsByIds'>;
 type OrgPredicate = (orgId: string) => Promise<boolean>;
+
+/** Records whose `recordIndexed` check kept failing, kept for the sweep to check again (never lost). */
+export interface ParkedRecords {
+  park(orgId: string, recordId: string): Promise<void>;
+  parked(orgId: string, limit: number): Promise<string[]>;
+  unpark(orgId: string, recordId: string): Promise<void>;
+}
 
 export interface CitationTriggerDeps {
   verifier: CitationVerifierPort | null;
   writer: () => CitationVerificationWriter;
   memories: CitedMemories | null;
+  parking: ParkedRecords | null;
   harnessOn: OrgPredicate;
   memoryOn: OrgPredicate;
   now: () => number;
@@ -73,6 +91,7 @@ const defaults = (): CitationTriggerDeps => ({
   verifier: null,
   writer: getCitationVerificationWriter,
   memories: null,
+  parking: null,
   harnessOn: (orgId) => orgHarnessOn(orgId),
   // Fail closed until the memory module records its policy.
   memoryOn: (orgId) =>
@@ -80,27 +99,39 @@ const defaults = (): CitationTriggerDeps => ({
   now: Date.now,
 });
 
-/** Memory's citation reads: configured, else what the memory module recorded. */
-const citedMemories = (): CitedMemories | null =>
-  deps.memories ?? citedMemorySourceOf()?.memories ?? null;
+/**
+ * The trigger service: its dependencies and its own view checks in flight. Each configuration is a new service, so no
+ * process, and no test, inherits another's slots (QA-CIT3b2-1).
+ */
+export class CitationTriggerService {
+  viewsInFlight = 0;
 
-let deps: CitationTriggerDeps = defaults();
-let viewsInFlight = 0;
+  constructor(readonly deps: CitationTriggerDeps) {}
+
+  /** Memory's citation reads: configured, else what the memory module recorded. */
+  citedMemories(): CitedMemories | null {
+    return this.deps.memories ?? citedMemorySourceOf()?.memories ?? null;
+  }
+}
+
+let service = new CitationTriggerService(defaults());
 
 /** Recorded at composition: the query-service client (es container), the memory store and policy (harness binders). */
 export const configureCitationTriggers = (
   part: Partial<CitationTriggerDeps>,
 ): void => {
-  deps = { ...deps, ...part };
+  service = new CitationTriggerService({ ...service.deps, ...part });
 };
 
 export const resetCitationTriggers = (): void => {
-  deps = defaults();
-  viewsInFlight = 0;
+  service = new CitationTriggerService(defaults());
 };
 
 /** Whether the org's citations may be checked at all: the harness and memory on, and a verifier to ask. */
-export async function citationChecksOn(orgId: string): Promise<boolean> {
+export async function citationChecksOn(
+  orgId: string,
+  deps: CitationTriggerDeps = service.deps,
+): Promise<boolean> {
   if (deps.verifier === null || !orgId) return false;
   try {
     return (await deps.harnessOn(orgId)) && (await deps.memoryOn(orgId));
@@ -113,6 +144,7 @@ export async function citationChecksOn(orgId: string): Promise<boolean> {
 async function checkAndRecord(
   orgId: string,
   citations: readonly VerifierCitation[],
+  deps: CitationTriggerDeps = service.deps,
 ): Promise<number> {
   if (citations.length === 0 || deps.verifier === null) return 0;
   const results = await deps.verifier.verify(orgId, citations);
@@ -175,41 +207,62 @@ export function citationsOfMessages(
 }
 
 /**
- * On view (design 3.14: "answer citations are verified on view"). Asynchronous: it returns at once and the page never
- * waits; the check runs after, bounded by `VIEW_BUDGET` citations, `VIEW_CONCURRENCY` checks per process and the
- * verifier client's timeout. Citations checked within `VIEW_MAX_AGE_MS` are skipped. Returns the background work for a
- * test to await; callers do not.
+ * Whether the verifier gives this citation a result at all: an indexed record or an attachment, never a web page, live
+ * item, chat or generated file. The shared vectors' `verifierChecks` (`contracts/harness/vectors/citation-graph-record.json`)
+ * hold Node to Python's `source_kind(...) in CHECKED_KINDS`: a blank kind reads as indexed, a `chat:` id as a chat.
  */
-export function checkOnView(
+export function verifierChecks(citation: VerifierCitation): boolean {
+  const kind =
+    typeof citation.sourceKind === 'string'
+      ? citation.sourceKind.trim().toLowerCase()
+      : '';
+  return (
+    namesGraphRecord(citation.citationType, citation) &&
+    !(
+      typeof citation.recordId === 'string' &&
+      citation.recordId.startsWith('chat:')
+    ) &&
+    (kind === '' || kind === 'indexed' || kind === 'attachment')
+  );
+}
+
+/**
+ * On view (design 3.14: "answer citations are verified on view"). Asynchronous: the caller does not await it and the
+ * page never waits; the check runs after, bounded by `VIEW_BUDGET` citations (of the kinds the verifier answers),
+ * `VIEW_CONCURRENCY` checks per process and the verifier client's timeout. Citations checked within `VIEW_MAX_AGE_MS`
+ * are skipped. The gate is read before a slot is taken, so an org that gets no checks never holds one (QA-CIT3b2-9).
+ * Returns the background work for a test to await.
+ */
+export async function checkOnView(
   orgId: string,
   citations: readonly VerifierCitation[],
 ): Promise<number> {
-  if (citations.length === 0 || viewsInFlight >= VIEW_CONCURRENCY)
-    return Promise.resolve(0);
-  viewsInFlight += 1;
-  const work = (async () => {
-    if (!(await citationChecksOn(orgId))) return 0;
+  const current = service;
+  const { deps } = current;
+  const checkable = citations.filter(verifierChecks);
+  if (checkable.length === 0 || !(await citationChecksOn(orgId, deps)))
+    return 0;
+  if (current.viewsInFlight >= VIEW_CONCURRENCY) return 0;
+  current.viewsInFlight += 1;
+  try {
     const rows = await deps.writer().getVerifications(
       orgId,
-      citations.map((c) => c.citationId),
+      checkable.map((c) => c.citationId),
     );
     const now = deps.now();
-    const due = citations
+    const due = checkable
       .filter((c) => now - lastCheck(rows.get(c.citationId)) >= VIEW_MAX_AGE_MS)
       .slice(0, VIEW_BUDGET);
-    return checkAndRecord(orgId, due);
-  })()
-    .catch((error: unknown) => {
-      logger.warn('citation_verify.view_check_failed', {
-        org_id: orgId,
-        error_class: classifyError(error),
-      });
-      return 0;
-    })
-    .finally(() => {
-      viewsInFlight -= 1;
+    return await checkAndRecord(orgId, due, deps);
+  } catch (error) {
+    logger.warn('citation_verify.view_check_failed', {
+      org_id: orgId,
+      error_class: classifyError(error),
     });
-  return work;
+    return 0;
+  } finally {
+    current.viewsInFlight -= 1;
+  }
 }
 
 /**
@@ -221,8 +274,9 @@ export async function checkRecordIndexed(
   orgId: string,
   recordId: string,
 ): Promise<number> {
-  const memories = citedMemories();
-  if (memories === null || !(await citationChecksOn(orgId))) return 0;
+  const { deps } = service;
+  const memories = service.citedMemories();
+  if (memories === null || !(await citationChecksOn(orgId, deps))) return 0;
   return forOrg(orgId, 'citation-verify:record-indexed', async () => {
     const cited = new Map<string, VerifierCitation>();
     let after: string | undefined;
@@ -240,7 +294,7 @@ export async function checkRecordIndexed(
       if (page.length < EVENT_PAGE) break;
       after = page.at(-1)?.memoryId;
     }
-    return checkAndRecord(orgId, [...cited.values()]);
+    return checkAndRecord(orgId, [...cited.values()], deps);
   });
 }
 
@@ -316,14 +370,33 @@ export function createCitationVerificationTask(
         more: true,
         cursor: { orgIds, orgIndex: orgIndex + 1 },
       });
-      const memories = citedMemories();
-      if (memories === null || !(await citationChecksOn(orgId)))
+      const { deps } = service;
+      const memories = service.citedMemories();
+      if (memories === null || !(await citationChecksOn(orgId, deps)))
         return nextOrg();
       const after =
         typeof ctx.cursor.after === 'string' ? ctx.cursor.after : undefined;
       const checked = Number(ctx.cursor.checked ?? 0);
       const job = `janitor:${CITATION_SWEEP_TASK}`;
       return forOrg(orgId, job, async () => {
+        // An org's pass starts with the records whose `recordIndexed` check was parked; one kept failing stays parked.
+        if (after === undefined && deps.parking !== null && !ctx.task.dryRun) {
+          for (const recordId of await deps.parking.parked(
+            orgId,
+            PARKED_PER_PASS,
+          )) {
+            try {
+              await checkRecordIndexed(orgId, recordId);
+              await deps.parking.unpark(orgId, recordId);
+            } catch (error) {
+              result.failed += 1;
+              ctx.logger.warn('citation_verify.parked_check_failed', {
+                org_id: orgId,
+                error_class: classifyError(error),
+              });
+            }
+          }
+        }
         const writer = deps.writer();
         const rows = await writer.listVerifications(orgId, {
           limit: SWEEP_PAGE,
@@ -359,6 +432,7 @@ export function createCitationVerificationTask(
             await checkAndRecord(
               orgId,
               due.map((row) => held.get(row.citationId) as VerifierCitation),
+              deps,
             );
           } catch (error) {
             result.failed += due.length;
@@ -423,14 +497,59 @@ export function recordIndexedOf(
     : null;
 }
 
+/** Retries of a failed `recordIndexed` check before it is parked, and how long each attempt may take. */
+export const EVENT_RETRY_DELAYS_MS = [1_000, 5_000];
+/** Three attempts of 30 s and the delays stay inside the consumer's 120 s liveness (`createCitationVerifyMessageConsumer`). */
+export const EVENT_ATTEMPT_DEADLINE_MS = 30_000;
+/** How long a failed start waits before the next, the last one repeating. */
+export const START_RETRY_DELAYS_MS = [1_000, 5_000, 30_000, 120_000];
+
+export interface RecordIndexedTiming {
+  retryDelaysMs: readonly number[];
+  attemptDeadlineMs: number;
+  startRetryDelaysMs: readonly number[];
+  sleep: (ms: number) => Promise<void>;
+}
+
+const realTiming: RecordIndexedTiming = {
+  retryDelaysMs: EVENT_RETRY_DELAYS_MS,
+  attemptDeadlineMs: EVENT_ATTEMPT_DEADLINE_MS,
+  startRetryDelaysMs: START_RETRY_DELAYS_MS,
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/** `work`, or a rejection once `ms` pass; the work itself is not stopped. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('the check outlasted its deadline')),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Follows `recordIndexed` on `entity-events` in a work-queue group of its own (one Node process handles each event).
- * An event is a hint: a failed check is logged and the event acknowledged, and the sweep covers what it missed.
+ * A failed check is tried again with backoff, each attempt within a deadline; still failing, the record is parked for
+ * the sweep, and only then is the message acknowledged. A park that fails (the store is out) throws, so every broker
+ * delivers the message again: an outage never acknowledges it as done (QA-CIT3b2-4).
  */
 export class RecordIndexedSubscriber {
   private consumer: IMessageConsumer | null = null;
+  private stopped = false;
 
-  constructor(private readonly createConsumer: () => IMessageConsumer) {}
+  constructor(
+    private readonly createConsumer: () => IMessageConsumer,
+    private readonly timing: RecordIndexedTiming = realTiming,
+  ) {}
 
   async start(): Promise<void> {
     if (this.consumer !== null) return;
@@ -441,7 +560,26 @@ export class RecordIndexedSubscriber {
     this.consumer = consumer;
   }
 
+  /** Starts, and while that fails tries again with backoff until it starts or is stopped. */
+  async startWithRetry(): Promise<void> {
+    const delays = this.timing.startRetryDelaysMs;
+    for (let attempt = 0; !this.stopped; attempt += 1) {
+      try {
+        await this.start();
+        return;
+      } catch (error) {
+        logger.warn('citation_verify.indexed_events_not_started', {
+          error_class: classifyError(error),
+        });
+        await this.timing.sleep(
+          delays[Math.min(attempt, delays.length - 1)] ?? 0,
+        );
+      }
+    }
+  }
+
   async stop(): Promise<void> {
+    this.stopped = true;
     const consumer = this.consumer;
     this.consumer = null;
     if (consumer?.isConnected() === true) await consumer.disconnect();
@@ -450,13 +588,72 @@ export class RecordIndexedSubscriber {
   async handle(message: StreamMessage<unknown>): Promise<void> {
     const event = recordIndexedOf(message.value);
     if (event === null) return;
-    try {
-      await checkRecordIndexed(event.orgId, event.recordId);
-    } catch (error) {
-      logger.warn('citation_verify.indexed_check_failed', {
-        org_id: event.orgId,
-        error_class: classifyError(error),
-      });
+    const { retryDelaysMs, attemptDeadlineMs, sleep } = this.timing;
+    let failure: unknown;
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+      try {
+        await within(
+          checkRecordIndexed(event.orgId, event.recordId),
+          attemptDeadlineMs,
+        );
+        return;
+      } catch (error) {
+        failure = error;
+        const delay = retryDelaysMs[attempt];
+        if (delay !== undefined) await sleep(delay);
+      }
     }
+    const parking = service.deps.parking;
+    if (parking === null) throw failure;
+    await parking.park(event.orgId, event.recordId);
+    logger.warn('citation_verify.indexed_check_parked', {
+      org_id: event.orgId,
+      error_class: classifyError(failure),
+    });
   }
+}
+
+const PARKED_DIRECTORY = '/services/citationVerify/parked';
+
+/** The parked records in the key-value store, one key per org and record, holding when it was parked. */
+export class KeyValueParkedRecords implements ParkedRecords {
+  constructor(
+    private readonly kv: Pick<
+      KeyValueStoreService,
+      'set' | 'delete' | 'listKeysInDirectory'
+    >,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  async park(orgId: string, recordId: string): Promise<void> {
+    await this.kv.set(`${PARKED_DIRECTORY}/${orgId}/${recordId}`, {
+      parkedAt: this.now(),
+    });
+  }
+
+  async parked(orgId: string, limit: number): Promise<string[]> {
+    const prefix = `${PARKED_DIRECTORY}/${orgId}/`;
+    return (await this.kv.listKeysInDirectory(prefix))
+      .map((key) => (key.startsWith(prefix) ? key.slice(prefix.length) : key))
+      .filter((recordId) => ID.test(recordId))
+      .sort()
+      .slice(0, limit);
+  }
+
+  async unpark(orgId: string, recordId: string): Promise<void> {
+    await this.kv.delete(`${PARKED_DIRECTORY}/${orgId}/${recordId}`);
+  }
+}
+
+/**
+ * With the harness switched off nothing reads the `citation-verify` group. On PostgreSQL a durable group keeps a delivery
+ * row for every event on its topic, so it is dropped; Kafka and Redis keep only an offset or a pending list for a group.
+ */
+export async function dropCitationVerifyGroup(
+  brokerType: MessageBrokerType = getMessageBrokerType(),
+  admin: () => Pick<PgQueueAdminService, 'dropGroup'> = () =>
+    new PgQueueAdminService(),
+): Promise<void> {
+  if (brokerType !== MessageBrokerType.POSTGRES) return;
+  await admin().dropGroup(CITATION_VERIFY_CONSUMER_GROUP, ENTITY_EVENTS_TOPIC);
 }

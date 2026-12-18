@@ -810,8 +810,9 @@ app.include_router(health_router, prefix="/api/v1", dependencies=[Depends(requir
 # The in-process claimer of durable runs exists only with the agent harness switched on (ADR-OPS-06).
 if env_flag(AGENT_HARNESS_WORKER_ENABLED):
     app.include_router(harness_router, prefix="/api/v1/harness")
+    # Node's citation checks (MEM-V2-CIT-3b) run only for harness orgs: switched off, the route does not exist.
+    app.include_router(citation_verification_router, prefix="/api/v1")
 app.include_router(record_access_router, prefix="/api/v1")
-app.include_router(citation_verification_router, prefix="/api/v1")
 app.include_router(control_plane_drivers_router, prefix="/api/v1/control-plane/drivers")
 app.include_router(knowledge_publications_router, prefix="/api/v1")
 app.include_router(ai_models_registry_router, prefix="/api/v1")

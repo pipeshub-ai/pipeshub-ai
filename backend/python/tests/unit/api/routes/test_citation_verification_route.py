@@ -92,3 +92,35 @@ def test_a_request_holds_at_most_the_bound() -> None:
     VerifyRequest(citations=[CITATION] * MAX_CITATIONS_PER_REQUEST)
     with pytest.raises(ValidationError):
         VerifyRequest(citations=[CITATION] * (MAX_CITATIONS_PER_REQUEST + 1))
+
+
+async def test_a_malformed_entry_costs_only_its_own_result() -> None:
+    entries = ["not a citation", 5, None, {"citationId": "bad", "recordId": 7}, CITATION]
+    answer = await _call(entries, _Graph({"r1": _node("org-1")}), {"orgId": "org-1"})
+    assert [(r["citationId"], r["status"]) for r in answer["results"]] == [("bad", "unverifiable"), ("c1", "verified")]
+
+
+def test_the_bound_is_the_one_the_node_client_batches_by() -> None:
+    """Node splits a set into requests of `CITATIONS_PER_REQUEST`; a larger batch would be refused whole."""
+    import re
+    from pathlib import Path
+
+    client = Path(__file__).resolve().parents[5] / "nodejs/apps/src/modules/enterprise_search/adapters/query-citation-verifier.ts"
+    node_bound = re.search(r"export const CITATIONS_PER_REQUEST = (\d+);", client.read_text(encoding="utf-8"))
+    assert node_bound is not None
+    assert int(node_bound.group(1)) == MAX_CITATIONS_PER_REQUEST
+
+
+def test_the_route_is_mounted_only_with_the_harness_switched_on() -> None:
+    """ADR-OPS-06: switched off, no harness route exists. The include sits under the switch's `if` in query_main."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse((Path(__file__).resolve().parents[4] / "app/query_main.py").read_text(encoding="utf-8"))
+    guarded: list[bool] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and "AGENT_HARNESS_WORKER_ENABLED" in ast.unparse(node.test):
+            guarded += ["citation_verification_router" in ast.unparse(stmt) for stmt in node.body]
+    mounts = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and "citation_verification_router" in ast.unparse(n)
+              and ast.unparse(n.func).endswith("include_router")]
+    assert len(mounts) == 1 and any(guarded)

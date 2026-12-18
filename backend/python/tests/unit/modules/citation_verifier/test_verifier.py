@@ -445,6 +445,8 @@ class TestWhatNamesARecord:
     def test_the_shared_vectors(self, case: dict) -> None:
         citation = {**case["metadata"], **({"citationType": case["citationType"]} if "citationType" in case else {})}
         assert v.names_graph_record(citation) is case["namesGraphRecord"]
+        # MEM-V2-CIT-3b: Node's on-view budget counts only the citations this verifier gives a result.
+        assert (v.source_kind(citation) in v.CHECKED_KINDS) is case["verifierChecks"]
 
     @pytest.mark.parametrize("citation", [
         {"citationType": "web|search", "origin": "WEB_SEARCH"},

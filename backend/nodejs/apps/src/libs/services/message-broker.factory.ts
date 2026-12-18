@@ -244,6 +244,8 @@ const NOTIFICATION_CONSUMER_LIVENESS_MS = 120_000;
 export interface DedicatedConsumerTuning {
   kafka?: Partial<KafkaConfig>;
   redis?: Partial<RedisBrokerConfig>;
+  /** The PostgreSQL group, when not the notification group every other dedicated consumer still shares there. */
+  pg?: Partial<PgQueueConsumerConfig>;
 }
 
 /** A consumer in its own consumer group (Kafka) / stream group (Redis), so it sees every message. */
@@ -264,6 +266,7 @@ export function createDedicatedMessageConsumer(
       {
         clientId: NOTIFICATION_CLIENT_ID,
         groupId: NOTIFICATION_CONSUMER_GROUP,
+        ...tuning.pg,
       },
     );
   }
@@ -313,6 +316,41 @@ export function createNotificationMessageConsumer(
         claimMinIdleMs: NOTIFICATION_CONSUMER_LIVENESS_MS,
         // As for mail: a batch would idle later entries into a reclaim while one is retried.
         readCount: 1,
+      },
+    },
+  );
+}
+
+export const CITATION_VERIFY_CONSUMER_GROUP = 'citation-verify';
+
+/**
+ * The citation checks' `recordIndexed` consumer (MEM-V2-CIT-3b), a work queue in a group of its own on every broker.
+ * A failed handler must come back, never be committed as done: Kafka commits by hand, and the liveness is the
+ * notification consumer's, above the handler's bounded attempts.
+ */
+export function createCitationVerifyMessageConsumer(
+  appConfig: AppConfig,
+  logger: Logger,
+): IMessageConsumer {
+  return createDedicatedMessageConsumer(
+    appConfig,
+    logger,
+    CITATION_VERIFY_CONSUMER_GROUP,
+    CITATION_VERIFY_CONSUMER_GROUP,
+    {
+      kafka: {
+        manualCommit: true,
+        sessionTimeout: NOTIFICATION_CONSUMER_LIVENESS_MS,
+        rebalanceTimeout: NOTIFICATION_CONSUMER_LIVENESS_MS,
+      },
+      redis: {
+        claimMinIdleMs: NOTIFICATION_CONSUMER_LIVENESS_MS,
+        readCount: 1,
+      },
+      pg: {
+        clientId: CITATION_VERIFY_CONSUMER_GROUP,
+        groupId: CITATION_VERIFY_CONSUMER_GROUP,
+        claimMinIdleMs: NOTIFICATION_CONSUMER_LIVENESS_MS,
       },
     },
   );

@@ -8,16 +8,20 @@ backstop for an event that is lost.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
+from app.core.org_context import spawn_in_request
 from app.services.featureflag.platform_settings import is_agent_harness_on
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 ENTITY_EVENTS_TOPIC = "entity-events"
 RECORD_INDEXED = "recordIndexed"
+#: How long a publish may take, off the record's path. Past it the event is given up: the sweep covers the record.
+PUBLISH_TIMEOUT_S = 10.0
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +44,32 @@ def record_indexed_message(org_id: str, record_id: str) -> dict[str, Any]:
     return {"eventType": RECORD_INDEXED, "payload": {"orgId": org_id, "recordId": record_id}, "timestamp": get_epoch_timestamp_in_ms()}
 
 
+# Publishes in flight: the event loop keeps only weak references to tasks.
+_in_flight: set[asyncio.Task] = set()
+
+
+def publish_record_indexed_later(org_id: str | None, record_id: str, config_service: Any) -> None:  # noqa: ANN401
+    """Starts the publish and returns at once: the record's index never waits for the broker. Bounded by
+    ``PUBLISH_TIMEOUT_S``. Runs in a copy of the caller's context, so the harness flag read is the record's org's."""
+    if _state["producer"] is None or not org_id:
+        return
+
+    async def bounded() -> None:
+        try:
+            await asyncio.wait_for(publish_record_indexed(org_id, record_id, config_service), PUBLISH_TIMEOUT_S)
+        except TimeoutError:
+            logger.warning(
+                "citation_verify.indexed_event_not_published",
+                extra={"org_id": org_id, "record_id": record_id, "reason": "timeout"},
+            )
+
+    task = spawn_in_request(bounded(), name="record-indexed-event")
+    _in_flight.add(task)
+    task.add_done_callback(_in_flight.discard)
+
+
 async def publish_record_indexed(org_id: str | None, record_id: str, config_service: Any) -> None:  # noqa: ANN401
-    """Call under the record's org (the harness flag is the org's)."""
+    """Call under the record's org (the harness flag is the org's). Never raises."""
     source = _state["producer"]
     if source is None or not org_id:
         return

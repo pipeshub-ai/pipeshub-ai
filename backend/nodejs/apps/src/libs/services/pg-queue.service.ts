@@ -728,6 +728,17 @@ export class PgQueueAdminService implements IMessageAdmin {
   }
 
   /**
+   * Removes a durable group and its deliveries from a topic: a group whose consumer no longer runs (its feature switched
+   * off) would otherwise collect a delivery for every message on the topic.
+   */
+  async dropGroup(groupId: string, topic: string): Promise<void> {
+    await unit(true, async (tx) => {
+      await tx.query(SQL.dropDeliveries, [groupId, topic]);
+      await tx.query(SQL.dropGroup, [groupId, topic]);
+    });
+  }
+
+  /**
    * The queue removes a process's own group itself: an ephemeral group whose consumer has not polled for ten minutes
    * goes with its deliveries in the consumers' sweep (`sweepGroups`), so there is nothing left here to remove.
    */

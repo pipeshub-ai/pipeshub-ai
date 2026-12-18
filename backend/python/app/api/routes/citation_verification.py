@@ -29,8 +29,9 @@ logger = logging.getLogger(__name__)
 
 
 class VerifyRequest(BaseModel):
-    # Each citation's shape is the verifier's own check (`malformed`): one bad citation costs only its own result.
-    citations: list[dict[str, Any]] = Field(max_length=MAX_CITATIONS_PER_REQUEST)
+    # Each entry's shape is the verifier's own check (`malformed`): one bad entry, even one that is not an object, costs
+    # only its own result, never the request's.
+    citations: list[Any] = Field(max_length=MAX_CITATIONS_PER_REQUEST)
 
 
 @router.post("/citations/internal/verify")
@@ -50,4 +51,3 @@ async def verify(
         error_class.log_failure(logger, "citation_verify.request_failed", exc, include_error_text=False, org_id=org_id)
         raise HTTPException(status_code=503, detail="The citations could not be checked") from exc
     return {"results": [r.as_result() for r in results]}
-

@@ -76,7 +76,10 @@ import { ConnectorRepositoryToolsets } from '../../agent-harness/adapters/connec
 import { ConnectorToolRuleWriter } from '../../agent-harness/adapters/connector-tool-rule-writer';
 import { QueryPublicationAuthority } from '../../agent-harness/adapters/query-publication-authority';
 import { recordEventStreams } from '../../agent-harness/adapters/messaging/broker-trigger-source';
-import { createDedicatedMessageConsumer } from '../../../libs/services/message-broker.factory';
+import {
+  createCitationVerifyMessageConsumer,
+  createDedicatedMessageConsumer,
+} from '../../../libs/services/message-broker.factory';
 import { isRedisBroker, laneCount } from '../../../libs/utils/lane.utils';
 import {
   createGatewayTokenStores,
@@ -109,6 +112,8 @@ import { classifyError } from '../../../libs/utils/error-class';
 import { QueryCitationVerifier } from '../adapters/query-citation-verifier';
 import {
   configureCitationTriggers,
+  dropCitationVerifyGroup,
+  KeyValueParkedRecords,
   RecordIndexedSubscriber,
 } from '../services/citation-verification-triggers';
 import { sandboxBrokerEndpoint } from '../../agent-harness/adapters/configuration/sandbox-broker-endpoint';
@@ -288,19 +293,21 @@ export class EnterpriseSearchAgentContainer {
           jwtSecret: appConfig.jwtSecret,
           scopedJwtSecret: appConfig.scopedJwtSecret,
         })),
+        parking: new KeyValueParkedRecords(keyValueStoreService),
       });
       if (agentHarnessSwitchedOn()) {
         const citationEvents = new RecordIndexedSubscriber(() =>
-          createDedicatedMessageConsumer(
+          createCitationVerifyMessageConsumer(
             appConfig,
             container.get<Logger>('Logger'),
-            'citation-verify',
-            'citation-verify',
           ),
         );
         this.citationEvents = citationEvents;
-        citationEvents.start().catch((error: unknown) => {
-          this.logger.warn('citation_verify.indexed_events_not_started', {
+        void citationEvents.startWithRetry();
+      } else {
+        // Switched off, no consumer reads the group: on PostgreSQL its durable rows would keep collecting a delivery per event.
+        void dropCitationVerifyGroup().catch((error: unknown) => {
+          this.logger.warn('citation_verify.group_not_dropped', {
             error_class: classifyError(error),
           });
         });

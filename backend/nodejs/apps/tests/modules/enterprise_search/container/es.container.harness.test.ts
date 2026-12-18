@@ -12,6 +12,7 @@ import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStor
 import * as composition from '../../../../src/modules/agent-harness/composition';
 import * as redisProviders from '../../../../src/libs/services/redis/connectionProviderFactory';
 import * as messageBroker from '../../../../src/libs/services/message-broker.factory';
+import * as citationTriggers from '../../../../src/modules/enterprise_search/services/citation-verification-triggers';
 import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum';
 import jwt from 'jsonwebtoken';
 
@@ -106,6 +107,9 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     const createConsumer = sinon
       .stub(messageBroker, 'createDedicatedMessageConsumer')
       .returns(consumer as never);
+    const citationConsumer = sinon
+      .stub(messageBroker, 'createCitationVerifyMessageConsumer')
+      .returns({ connect: () => new Promise(() => undefined) } as never);
     const bind = sinon.spy(composition, 'bindAgentHarness');
 
     await EnterpriseSearchAgentContainer.initialize(cmConfig, config as never);
@@ -141,10 +145,22 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
 
     expect(await deps.sandboxBrokerEndpoint!()).to.equal('http://broker:9000');
     expect(deps.schedules!.connectorEvents!.consumer()).to.equal(consumer);
-    const groups = createConsumer.getCalls().map((call) => call.args.slice(2));
-    expect(groups).to.deep.include(['agent-harness-triggers', 'agent-harness-triggers']);
-    // MEM-V2-CIT-3b: the recordIndexed subscriber reads in a work-queue group of its own.
-    expect(groups).to.deep.include(['citation-verify', 'citation-verify']);
+    expect(createConsumer.firstCall.args.slice(2)).to.deep.equal(['agent-harness-triggers', 'agent-harness-triggers']);
+    // MEM-V2-CIT-3b: the recordIndexed subscriber reads in a work-queue group of its own, started with the switch on.
+    expect(citationConsumer.calledOnce).to.equal(true);
+  });
+
+  it('MEM-V2-CIT-3b: switched off, no recordIndexed consumer starts and its group is dropped', async () => {
+    (process.env as Record<string, string>)['AGENT_HARNESS_WORKER_ENABLED'] = 'false';
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    const citationConsumer = sinon.stub(messageBroker, 'createCitationVerifyMessageConsumer');
+    const drop = sinon.stub(citationTriggers, 'dropCitationVerifyGroup').resolves();
+
+    await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+
+    expect(citationConsumer.called).to.equal(false);
+    expect(drop.calledOnce).to.equal(true);
   });
 
   it('fails startup when the configuration store cannot be reached', async () => {

@@ -91,9 +91,13 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
   ): Promise<MemoryCitation[]> {
     const wanted = new Set(citationIds);
     if (wanted.size === 0) return [];
-    // Index `org_cited_citation` (migration `memory-citation-ids`).
+    // Index `org_cited_citation` (migration `memory-citation-ids`): partial on `citations`, so the filter names it too.
     const stored = await AgentMemoryModel.find(
-      { orgId, 'citations.citationId': { $in: [...wanted] } },
+      {
+        orgId,
+        citations: { $exists: true },
+        'citations.citationId': { $in: [...wanted] },
+      },
       { citations: 1 },
     ).lean();
     const found = new Map<string, MemoryCitation>();
