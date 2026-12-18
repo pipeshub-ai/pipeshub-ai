@@ -10,6 +10,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -84,6 +85,8 @@ def _connector() -> JiraConnector:
     c.indexing_filters = None
     c._handle_attachment_deletions_from_changelog = AsyncMock(return_value=[])
     c._fetch_issue_attachments = AsyncMock(return_value=[])
+    dep.get_app_user_links = AsyncMock(side_effect=lambda _cid: [
+        SimpleNamespace(id=u.id, source_user_id=u.source_user_id, email=u.email) for u in c._stored_app_users])
     return c
 
 

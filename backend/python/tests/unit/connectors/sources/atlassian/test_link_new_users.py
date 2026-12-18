@@ -1,4 +1,5 @@
 """link_new_users runs each connector's own user steps and leaves a sync's bookkeeping alone."""
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -105,6 +106,8 @@ def _jira(cls: type) -> MagicMock:
     c._app_roles_unread = True
     c._projects_naming_unread_roles = {"P"}
     c._dc_name_to_source_id = {"x": "y"}
+    c.data_entities_processor.get_app_user_links = AsyncMock(side_effect=lambda _cid: [
+        SimpleNamespace(id=u.id, source_user_id=u.source_user_id, email=u.email) for u in c._stored_app_users])
 
     async def fetch() -> list:
         c._kept_unread_access = c._user_read_unfinished = False  # what a fetch does to the flags
@@ -126,6 +129,7 @@ def _jira(cls: type) -> MagicMock:
     c._sync_project_roles = AsyncMock()
     c._sync_project_lead_roles = AsyncMock()
     c.data_entities_processor.on_new_app_users = AsyncMock()
+    c._link_app_users = lambda users: c.data_entities_processor.on_new_app_users(users)
     c._note_newly_listed = AsyncMock(return_value=[])
     c._read_server_version = AsyncMock()
     return c
@@ -144,6 +148,71 @@ async def test_jira_cloud_pass_writes_users_groups_roles_and_keeps_the_sync_stat
     assert c._kept_after_refusal == [("projects", "")]
     assert c._projects_naming_unread_roles == {"P"}
     assert c._app_roles_mapping is None  # the pass leaves the full sync's mapping as it found it
+
+
+@pytest.mark.asyncio
+async def test_jira_cloud_pass_takes_the_old_accounts_grants_before_linking_a_new_account_with_its_address() -> None:
+    """A link pass between syncs is the first to see a deleted account's address on a new account: it, not the next
+    sync (which finds the new account already linked), removes what the old account was granted."""
+    from functools import partial
+
+    from app.config.constants.arangodb import Connectors
+    from app.models.entities import AppUser
+
+    old = AppUser(id="n", app_name=Connectors.JIRA, connector_id="c", source_user_id="old", email="d@x.com", full_name="d")
+    new = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="new", email="d@x.com", full_name="d")
+    c = _jira(JiraConnector)
+    c.connector_id = "c"
+    c._stored_app_users = [old]
+    c._fetch_users = AsyncMock(return_value=[new])
+    c._keep_licensed_users = AsyncMock(side_effect=lambda users, _mapping: users)
+    order = MagicMock()
+    order.attach_mock(AsyncMock(), "remove")
+    order.attach_mock(AsyncMock(), "link")
+    c.data_entities_processor.remove_user_node_access_to_connector = order.remove
+    c.data_entities_processor.on_new_app_users = order.link
+    c._link_app_users = partial(JiraConnector._link_app_users, c)
+
+    await JiraConnector._link_users_groups_and_roles(c)
+
+    assert [m[0] for m in order.mock_calls] == ["remove", "link"]
+    order.remove.assert_awaited_once_with("c", "n")
+
+
+@pytest.mark.asyncio
+async def test_jira_cloud_pass_queues_a_new_holder_already_linked_elsewhere_for_the_next_syncs_reread() -> None:
+    """The link pass between syncs moves an address to an account linked at another address: that account is saved
+    for the next sync's reread before the old holder's grants go."""
+    import json
+    from functools import partial
+
+    from app.config.constants.arangodb import Connectors
+    from app.models.entities import AppUser
+
+    a = AppUser(id="nx", app_name=Connectors.JIRA, connector_id="c", source_user_id="A", email="x@x.com", full_name="a")
+    b_before = AppUser(id="ny", app_name=Connectors.JIRA, connector_id="c", source_user_id="B", email="y@x.com", full_name="b")
+    b_now = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="B", email="x@x.com", full_name="b")
+    c = _jira(JiraConnector)
+    c.connector_id = "c"
+    c._stored_app_users = [a, b_before]
+    c._fetch_users = AsyncMock(return_value=[b_now])
+    c._keep_licensed_users = AsyncMock(side_effect=lambda users, _mapping: users)
+    order = MagicMock()
+    order.attach_mock(AsyncMock(return_value={}), "read")
+    order.attach_mock(AsyncMock(), "save")
+    order.attach_mock(AsyncMock(), "remove")
+    order.attach_mock(AsyncMock(), "link")
+    c.issues_sync_point.read_sync_point = order.read
+    c.issues_sync_point.update_sync_point = order.save
+    c.data_entities_processor.remove_user_node_access_to_connector = order.remove
+    c.data_entities_processor.on_new_app_users = order.link
+    c._note_people_to_reread = partial(JiraConnector._note_people_to_reread, c)
+    c._link_app_users = partial(JiraConnector._link_app_users, c)
+
+    await JiraConnector._link_users_groups_and_roles(c)
+
+    assert [m[0] for m in order.mock_calls if m[0] != "read"] == ["save", "remove", "link"]
+    order.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B"]), "generation": 1, "base": 0})
 
 
 @pytest.mark.asyncio
