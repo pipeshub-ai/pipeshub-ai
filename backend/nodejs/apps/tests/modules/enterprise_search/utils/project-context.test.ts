@@ -257,12 +257,27 @@ describe('project-context', () => {
         registerScopeFiltersView((filters) => {
           const exact = filters.recordsExact
           if (!Array.isArray(exact) || !(filters.apps as unknown[] | undefined)?.includes('app-1')) return filters
+          ;(filters.recordsExact as unknown[]).length = 0
           delete filters.recordsExact
           return filters
         })
         const payload: Record<string, unknown> = { filters: { apps: ['app-1'], recordsExact: [ADDED] } }
         applyProjectScope(payload, makeProject({ knowledgeScope: { apps: ['app-1'] } }))
         expect(payload.filters).to.deep.equal({ recordsExact: [ADDED], apps: ['app-1'], kb: [] })
+      })
+
+      it('under a key the project also lists are kept, not replaced by the project list', () => {
+        registerScopeFiltersView((filters) => {
+          const records = filters.records
+          if (!Array.isArray(records) || !records.includes(ADDED)) return filters
+          const chosen = { ...filters }
+          delete chosen.records
+          return chosen
+        })
+        const payload: Record<string, unknown> = { filters: { records: [ADDED] } }
+        applyProjectScope(payload, makeProject({ knowledgeScope: { apps: ['app-1'], recordGroups: ['group-1'], records: ['folder-1'] } }))
+        expect(payload.filters).to.deep.equal({ records: [ADDED], recordGroups: ['group-1'], apps: ['app-1'], kb: [] })
+        expect(payload.allowedFilters).to.deep.equal({ apps: ['app-1'], recordGroups: ['group-1'], records: ['folder-1'] })
       })
 
       it('leave a selection the caller made beside them a selection', () => {

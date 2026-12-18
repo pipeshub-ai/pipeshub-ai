@@ -225,9 +225,16 @@ export function applyProjectScope(
   // apps/kb list then means none of them, not the whole project. Ids
   // added for a build's own search narrow the turn; they select nothing.
   // Read as the stored scope reads it (the whole filters), on a copy the view cannot change.
-  const chosen = chosenFiltersOf({
-    ...((aiPayload.filters as Record<string, unknown> | undefined) ?? {}),
-  });
+  const chosen = chosenFiltersOf(
+    Object.fromEntries(
+      Object.entries(
+        (aiPayload.filters as Record<string, unknown> | undefined) ?? {},
+      ).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? (value as unknown[]).slice() : value,
+      ]),
+    ),
+  );
   const hasSelection = SELECTION_FILTER_KEYS.some(
     (key) => (readIdArray(chosen[key])?.length ?? 0) > 0,
   );
@@ -266,7 +273,11 @@ export function applyProjectScope(
     !hasSelection && !requestedApps?.length && !requestedKb?.length;
   const belowApps = requestedNothing
     ? Object.fromEntries(
-        Object.entries(projectBelowApps).filter(([, ids]) => ids.length > 0),
+        // A list the request still carries (ids a build added) is kept, not replaced by the project's.
+        Object.entries(projectBelowApps).filter(
+          ([key, ids]) =>
+            ids.length > 0 && !readIdArray(requestedFilters[key])?.length,
+        ),
       )
     : {};
   if (forwardsBelowApps || Object.keys(belowApps).length > 0) {
