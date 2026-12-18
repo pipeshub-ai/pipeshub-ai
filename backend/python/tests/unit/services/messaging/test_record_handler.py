@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, PropertyMock, patch
 
 import aiohttp
 import pytest
@@ -2596,7 +2596,7 @@ class TestAlreadyIndexed:
 
         handler.event_processor.on_event.assert_called_once()
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False
+            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False, promoted_ids=ANY
         )
 
 
@@ -4673,7 +4673,7 @@ class TestProcessEventErrors:
             events = await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False
+            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False, promoted_ids=ANY
         )
 
     @pytest.mark.asyncio
@@ -4715,7 +4715,7 @@ class TestProcessEventErrors:
             await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.EMPTY.value, "vr1", entities_owed=False
+            "r1", ProgressStatus.EMPTY.value, "vr1", entities_owed=False, promoted_ids=ANY
         )
 
     @pytest.mark.asyncio

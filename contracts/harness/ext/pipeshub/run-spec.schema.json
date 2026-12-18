@@ -606,6 +606,7 @@
         "region_aware",
         "release_pin",
         "resolved_config",
+        "resolved_notes",
         "run_gates",
         "run_surface",
         "sandbox_command",
