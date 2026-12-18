@@ -42,6 +42,11 @@ import {
   type RunCommand,
 } from '../domain/commands';
 import { responseSink, writeSseHead } from './sse';
+import {
+  checkTurnDates,
+  TURN_DATE_KEYS,
+  turnDatesOf,
+} from '../../../libs/validators/turn-dates';
 import { formatSseFrame } from '../projection/frames';
 import { SURFACE_HEADER } from './surface-header';
 import { turnKeptOnClassicLoop } from './classic-turn-mark';
@@ -76,6 +81,7 @@ const RUN_INPUT_FIELDS = [
   'currentTime',
   'includeRetrievalContext',
   'keywordSearchBudget',
+  ...TURN_DATE_KEYS,
 ] as const;
 
 const ATTACHMENT_FIELDS = [
@@ -334,7 +340,9 @@ export function chatTurnInput(
   picked['chatMode'] ??= kind === 'chat' ? 'quick' : 'auto';
   const parsed = (
     turn === 'regenerate' ? regenerateInputSchema : runInputSchema
-  ).safeParse(picked);
+  )
+    .superRefine(checkTurnDates)
+    .safeParse(picked);
   if (!parsed.success) return null;
   const input = parsed.data;
   return {
@@ -377,6 +385,7 @@ export function chatTurnInput(
     ...(input.keywordSearchBudget !== undefined
       ? { keywordSearchBudget: input.keywordSearchBudget }
       : {}),
+    ...turnDatesOf(input),
   };
 }
 

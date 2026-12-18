@@ -584,7 +584,11 @@
     "sortDescending": "Descendente",
     "otherMembers": "Otros miembros",
     "otherMembersNote": "No hay nada reciente suyo en lo que puedes ver aquí.",
-    "authorsMore": "Se muestran las primeras {{count}} personas. Escribe un nombre para encontrar a otras."
+    "authorsMore": "Se muestran las primeras {{count}} personas. Escribe un nombre para encontrar a otras.",
+    "modifier": "Modificado por última vez por",
+    "modifiers": "Editores",
+    "modifiersNone": "Ninguna persona que modificó por última vez coincide. Escribe más del nombre.",
+    "modifiersLimit": "Puedes filtrar por hasta {{max}} personas. Solo se usan las primeras {{max}}."
   },
   "form": {
     "leaveBlankToKeep": "Déjalo vacío para conservar el valor existente.",
@@ -868,6 +872,7 @@
     "emptyCollection": "Esta colección está vacía",
     "addFirstItem": "Agrega tu primer elemento para comenzar",
     "folderEmpty": "Esta carpeta está vacía",
+    "emptyPageMore": "No hay elementos en esta página. Puede haber más.",
     "itemStats": "Tienes {{collections}} colecciones, {{files}} archivos dentro de esta carpeta de colección",
     "searchPlaceholder": "ej: Documentos de ventas",
     "searchMinChars": "La búsqueda requiere al menos 2 caracteres",
@@ -877,6 +882,7 @@
     "noRecords": "No se han encontrado registros",
     "collectionsLoadFailed": "No se han podido cargar sus colecciones. Compruebe su conexión y, a continuación, seleccione «{{action}}».",
     "searchEmptyHint": "No se ha encontrado lo que busca. Pruebe a buscar otra cosa.",
+    "filtersUnread": "Aún no se han podido comprobar algunos filtros. Esta lista se carga en cuanto se puedan comprobar, o quita los filtros para verlo todo.",
     "adjustFiltersHint": "Seleccione otra fuente o ajuste los filtros",
     "addFromCollectionsHint": "Puede añadir los archivos o las carpetas de su empresa desde Colecciones",
     "addFilesHint": "Añada sus archivos o carpetas",
@@ -961,7 +967,9 @@
     "uploadExtrasNotice": "Indexar estos archivos primero",
     "uploadExtrasNoticeEnterprise": "Elegir qué cargas se indexan primero forma parte de la Enterprise Edition.",
     "replaceFileWrongType": "Elige un archivo .{{extension}} para reemplazar este.",
-    "authorFilterEmptyHint": "Nada de los autores elegidos coincide con estos filtros. Elige otros autores o quita los filtros."
+    "authorFilterEmptyHint": "Nada de los autores elegidos coincide con estos filtros. Elige otros autores o quita los filtros.",
+    "modifierFilterEmptyHint": "Nada modificado por última vez por las personas elegidas coincide con estos filtros. Elige otras personas o quita los filtros.",
+    "peopleFilterEmptyHint": "Nada coincide con estos autores y editores a la vez. Cambia la selección o quita los filtros."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2319,7 +2327,7 @@
       "buttonWithCount_one": "Filtros, {{count}} aplicado",
       "buttonWithCount_many": "Filtros, {{count}} aplicados",
       "buttonWithCount_other": "Filtros, {{count}} aplicados",
-      "tooltip": "Filtros: responder solo con los autores que elijas",
+      "tooltip": "Filtros: responder solo con las personas y fechas que elijas",
       "title": "Responder solo con",
       "helper": "Se aplica a tu próxima pregunta y se mantiene hasta que lo quites.",
       "author": "Autor",
@@ -2334,24 +2342,47 @@
       "setCount_many": "{{count}} aplicados",
       "setCount_other": "{{count}} aplicados",
       "peopleMinChars": "Escribe al menos 2 letras para buscar personas.",
-      "peopleNone": "Ningún autor coincide",
-      "peopleError": "No se pudieron cargar las personas. Inténtalo de nuevo.",
+      "peopleNone": "Ninguna persona coincide. Escribe más del nombre.",
+      "peopleTypeMore": "Ninguna persona coincide. Escribe al menos 3 letras para buscar parte de un nombre.",
+      "peopleError": "No se pudieron cargar las personas.",
       "unnamedPerson": "Persona sin nombre",
       "otherPeople": "Personas",
-      "peopleLimit_one": "Puedes elegir hasta {{count}} autores.",
-      "peopleLimit_many": "Puedes elegir hasta {{count}} autores.",
-      "peopleLimit_other": "Puedes elegir hasta {{count}} autores.",
       "searchPeople": "Buscar personas",
       "groupPeople": "Personas",
       "cleared": "Filtros borrados",
-      "clearedDescription": "La siguiente pregunta ya no está limitada por autor.",
+      "clearedDescription": "La siguiente pregunta ya no está limitada por persona ni fecha.",
       "removeChip": "Quitar {{name}}",
       "selectedCount_one": "{{count}} seleccionado",
       "selectedCount_many": "{{count}} seleccionados",
       "selectedCount_other": "{{count}} seleccionados",
       "groupOtherMembers": "Otros miembros",
       "otherMembersNote": "No hay nada reciente suyo en lo que puedes ver aquí.",
-      "peopleMore": "Se muestran las primeras {{count}} personas. Escribe un nombre para encontrar a otras."
+      "peopleMore": "Se muestran las primeras {{count}} personas. Escribe un nombre para encontrar a otras.",
+      "dateCreated": "Fecha de creación",
+      "dateModified": "Última actualización",
+      "dateRange": "{{from}} a {{to}}",
+      "noEditorNote": "Las fuentes que no registran quién las modificó por última vez se omiten mientras Última modificación por esté aplicado.",
+      "peopleLimit_one": "Puedes elegir hasta {{count}} personas.",
+      "peopleLimit_other": "Puedes elegir hasta {{count}} personas.",
+      "anyone": "Cualquiera",
+      "anyDate": "Cualquier fecha",
+      "anyValue": "Cualquiera",
+      "valueAndMore_one": "{{first}} y {{count}} más",
+      "valueAndMore_other": "{{first}} y {{count}} más",
+      "backToFilters": "Volver a los filtros",
+      "showAll": "Ver todo en {{kind}}",
+      "clearDate": "Quitar fecha",
+      "searchIn": "Buscar en {{kind}}",
+      "tryAgain": "Reintentar",
+      "rowLabel": "{{kind}}: {{value}}",
+      "dateGroup": "Fecha",
+      "dateOp_on": "el",
+      "dateOp_before": "antes del",
+      "dateOp_after": "después del",
+      "dateRefused": "Ese filtro de fecha no se puede usar. Cámbialo o quítalo y vuelve a enviar.",
+      "dateRefusedFuture": "Una fecha no puede empezar en el futuro. Elige hoy o un día anterior y vuelve a enviar.",
+      "peopleLimit_many": "Puedes elegir hasta {{count}} personas.",
+      "valueAndMore_many": "{{first}} y {{count}} más"
     },
     "quickFilters": {
       "tab": "Filtros rápidos",
@@ -4158,6 +4189,7 @@
         "saveSuccessDescription": "Podrás cambiar el límite más adelante",
         "languageSaveSuccess": "Idioma de respuesta guardado",
         "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
+        "saveWarning": "Guardado, con una advertencia",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Cambios descartados",
         "discardSuccessDescription": "Se han revertido tus cambios"
@@ -4582,6 +4614,9 @@
             "retrying": "Reintentando",
             "failed": "Error",
             "too_large": "Demasiado grande",
+            "partial": "Parcialmente creado",
+            "waiting_on_memory": "Esperando memoria",
+            "deferred_disk": "Esperando espacio en disco",
             "unknown": "Desconocido"
           }
         },
@@ -8351,6 +8386,12 @@
       "mismatch": "Las contraseñas no coinciden."
     }
   },
+  "dateRangePicker": {
+    "on": "El",
+    "before": "Antes",
+    "after": "Después",
+    "between": "Entre"
+  },
   "filterDropdown": {
     "selectedCount": "{{count}} seleccionados",
     "is": "es",
@@ -8534,6 +8575,9 @@
       "building": "El grafo se está generando, así que lo que ves puede estar incompleto.",
       "retrying": "La generación del grafo tuvo un problema y se está reintentando.",
       "failed": "La última generación del grafo falló, por lo que esta vista puede estar desactualizada.",
+      "partial": "Una parte del grafo aún se está creando; pueden faltar algunos vínculos.",
+      "waiting_on_memory": "El grafo espera memoria en el host, por lo que lo que ves puede estar incompleto.",
+      "deferred_disk": "El grafo espera espacio en disco en el host, por lo que lo que ves puede estar incompleto.",
       "unknown": "No se pudo leer el estado de este grafo."
     },
     "empty": {

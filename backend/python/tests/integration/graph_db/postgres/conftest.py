@@ -123,6 +123,15 @@ def pg_provider(pg_db) -> PostgresGraphProvider:
 
 
 @pytest.fixture
+def pg_service_provider(pg_db) -> PostgresGraphProvider:
+    """The provider class the services build (``app.edition_services``), for a test of a service end to end; ``pg_provider`` is the
+    provider these tests' mechanics are written for."""
+    from app.edition_services import PostgresGraphProvider as ServiceProvider
+
+    return ServiceProvider(logging.getLogger("pg-graph"), pg_db)
+
+
+@pytest.fixture
 def org_ctx() -> Callable[[str], AbstractContextManager]:
     """``with org_ctx("org-1"):`` binds the ambient org for the block."""
     def make(org: str) -> AbstractContextManager:

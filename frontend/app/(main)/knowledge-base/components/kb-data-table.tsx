@@ -64,6 +64,8 @@ interface KbDataTableProps {
   hasActiveFilters?: boolean;
   /** An Author filter is set: the empty state says nothing you can access is by them. */
   hasAuthorFilter?: boolean;
+  /** A Last modified by filter is set: the empty state says nothing you can access was last changed by them. */
+  hasModifierFilter?: boolean;
   hasSearchQuery?: boolean;
   /** Clears the search; shown as a button on the no-results state. */
   onClearSearch?: () => void;
@@ -106,6 +108,7 @@ export function KbDataTable({
   showCheckbox = true,
   hasActiveFilters = false,
   hasAuthorFilter = false,
+  hasModifierFilter = false,
   hasSearchQuery = false,
   onClearSearch,
   hasCollections = false,
@@ -348,6 +351,8 @@ export function KbDataTable({
     );
   }
 
+  // A page can be empty while the listing says more follows (the server stopped looking for the moment): that page is not "no results".
+  const emptyPageMore = items.length === 0 && !showSkeleton && pagination?.hasNext === true;
   return (
     <Flex direction="column" style={{ flex: 1, overflow: 'hidden', background: 'linear-gradient(to bottom, var(--olive-2), var(--olive-1))' }}>
       {/* Conditional view rendering based on viewMode */}
@@ -364,10 +369,12 @@ export function KbDataTable({
           >
             {/* Dynamic heading based on mode, filters, and current node name */}
             <Flex direction="column" align="center" gap="1">
-              {!hasSearchQuery && !hasActiveFilters && <EmptyIcon size={56} color="var(--slate-12)" />}
-              {(hasSearchQuery || hasActiveFilters) && <NotFoundIcon size={56} color="var(--slate-12)" />}
+              {!emptyPageMore && !hasSearchQuery && !hasActiveFilters && <EmptyIcon size={56} color="var(--slate-12)" />}
+              {!emptyPageMore && (hasSearchQuery || hasActiveFilters) && <NotFoundIcon size={56} color="var(--slate-12)" />}
               <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                {hasActiveFilters || hasSearchQuery
+                {emptyPageMore
+                  ? t('kb.emptyPageMore')
+                  : hasActiveFilters || hasSearchQuery
                   ? t('message.noResults')
                   : pageViewMode === 'all-records'
                     ? allRecordsSidebarSelection?.type === 'collection'
@@ -378,11 +385,14 @@ export function KbDataTable({
                       : t('kb.folderEmpty')
                 }
               </Text>
+              {!emptyPageMore && (
               <Text size="2" style={{ color: 'var(--slate-11)', textAlign: 'center', maxWidth: 420, padding: `0 ${PAGE_PADDING_X}` }}>
                 {hasSearchQuery
                   ? t('kb.searchEmptyHint')
-                  : hasActiveFilters && hasAuthorFilter
-                    ? t('kb.authorFilterEmptyHint')
+                  : hasActiveFilters && (hasAuthorFilter || hasModifierFilter)
+                    ? t(hasAuthorFilter && hasModifierFilter
+                        ? 'kb.peopleFilterEmptyHint'
+                        : hasModifierFilter ? 'kb.modifierFilterEmptyHint' : 'kb.authorFilterEmptyHint')
                   : hasActiveFilters
                     ? t('kb.adjustFiltersHint')
                     : pageViewMode === 'all-records'
@@ -392,6 +402,7 @@ export function KbDataTable({
                       : permissions?.canCreateFolders ? t('kb.addFilesHint') : ''
                 }
               </Text>
+              )}
             </Flex>
 
             {hasSearchQuery && onClearSearch && (
@@ -402,7 +413,7 @@ export function KbDataTable({
             )}
 
             {/* Action buttons - only show in collections mode when not filtered */}
-            {pageViewMode === 'collections' && hasBreadcrumbs && !hasActiveFilters && !hasSearchQuery && (
+            {!emptyPageMore && pageViewMode === 'collections' && hasBreadcrumbs && !hasActiveFilters && !hasSearchQuery && (
               <Flex gap="2" align="center">
                 {/* Show Create Folder if callback is provided and not explicitly denied */}
                 {onCreateFolder && (permissions?.canCreateFolders !== false) && (
@@ -435,7 +446,8 @@ export function KbDataTable({
             )}
 
             {/* All Records collection empty state button */}
-            {pageViewMode === 'all-records' &&
+            {!emptyPageMore &&
+             pageViewMode === 'all-records' &&
              !hasActiveFilters &&
              !hasSearchQuery &&
              allRecordsSidebarSelection?.type === 'collection' &&

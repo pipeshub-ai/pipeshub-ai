@@ -590,7 +590,11 @@
     "sortDescending": "降冪",
     "otherMembers": "其他成員",
     "otherMembersNote": "你在此可存取的近期內容中沒有他們的內容。",
-    "authorsMore": "顯示前 {{count}} 人。輸入姓名以尋找其他人。"
+    "authorsMore": "顯示前 {{count}} 人。輸入姓名以尋找其他人。",
+    "modifier": "最後修改者",
+    "modifiers": "修改者",
+    "modifiersNone": "沒有符合的最後修改者。請輸入更多姓名。",
+    "modifiersLimit": "最多可依 {{max}} 人篩選，僅使用前 {{max}} 人。"
   },
   "form": {
     "leaveBlankToKeep": "留白即保留現有的值。",
@@ -875,6 +879,7 @@
     "emptyCollection": "此集合是空的",
     "addFirstItem": "新增您的第一個項目以開始使用",
     "folderEmpty": "此資料夾是空的",
+    "emptyPageMore": "此頁沒有項目，後面可能還有。",
     "itemStats": "此集合資料夾內共有 {{collections}} 個集合、{{files}} 個檔案",
     "searchPlaceholder": "例如：銷售文件",
     "searchMinChars": "搜尋至少需要 2 個字元",
@@ -884,6 +889,7 @@
     "noRecords": "找不到記錄",
     "collectionsLoadFailed": "無法載入您的集合。請檢查網路連線，然後選取「{{action}}」。",
     "searchEmptyHint": "找不到您要尋找的內容。請嘗試搜尋其他項目。",
+    "filtersUnread": "部分篩選條件暫時無法檢查。可檢查後此清單會立即載入，也可以清除篩選條件查看全部內容。",
     "adjustFiltersHint": "請選擇其他來源或調整篩選條件",
     "addFromCollectionsHint": "您可以從集合中新增公司的檔案或資料夾",
     "addFilesHint": "新增您的檔案或資料夾",
@@ -962,7 +968,9 @@
     "uploadExtrasNotice": "優先索引這些檔案",
     "uploadExtrasNoticeEnterprise": "選擇先為哪些上傳檔案建立索引屬於企業版。",
     "replaceFileWrongType": "請選擇一個 .{{extension}} 檔案來取代此檔案。",
-    "authorFilterEmptyHint": "所選作者的內容中沒有符合這些篩選條件的。請選擇其他作者或清除篩選條件。"
+    "authorFilterEmptyHint": "所選作者的內容中沒有符合這些篩選條件的。請選擇其他作者或清除篩選條件。",
+    "modifierFilterEmptyHint": "所選人員最後修改的內容中沒有符合這些篩選條件的。請選擇其他人員或清除篩選條件。",
+    "peopleFilterEmptyHint": "沒有同時符合所選作者和最後修改者的內容。請變更選擇或清除篩選條件。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2282,7 +2290,7 @@
     "composerFilters": {
       "button": "篩選",
       "buttonWithCount_other": "篩選，已設定 {{count}} 項",
-      "tooltip": "篩選：僅根據你選擇的作者回答",
+      "tooltip": "篩選：僅根據您選擇的人員和日期回答",
       "title": "僅根據以下內容回答",
       "helper": "套用於你的下一個問題，在你移除前持續有效。",
       "author": "作者",
@@ -2293,20 +2301,43 @@
       "people_other": "{{count}} 人",
       "setCount_other": "已設定 {{count}} 項",
       "peopleMinChars": "至少輸入 2 個字元來尋找人員。",
-      "peopleNone": "沒有符合的作者",
-      "peopleError": "無法載入人員。請再試一次。",
+      "peopleNone": "沒有相符的人員。請輸入更多姓名。",
+      "peopleTypeMore": "沒有相符的人員。輸入至少 3 個字元可搜尋姓名的一部分。",
+      "peopleError": "無法載入人員。",
       "unnamedPerson": "未命名人員",
       "otherPeople": "人員",
-      "peopleLimit_other": "最多可以選擇 {{count}} 位作者。",
       "searchPeople": "搜尋人員",
       "groupPeople": "人員",
       "cleared": "篩選已清除",
-      "clearedDescription": "您的下一個問題不再受作者限制。",
+      "clearedDescription": "您的下一個問題不再受人員或日期限制。",
       "removeChip": "移除 {{name}}",
       "selectedCount_other": "已選取 {{count}} 項",
       "groupOtherMembers": "其他成員",
       "otherMembersNote": "你在此可存取的近期內容中沒有他們的內容。",
-      "peopleMore": "顯示前 {{count}} 人。輸入姓名以尋找其他人。"
+      "peopleMore": "顯示前 {{count}} 人。輸入姓名以尋找其他人。",
+      "dateCreated": "建立日期",
+      "dateModified": "上次更新",
+      "dateRange": "{{from}} 至 {{to}}",
+      "noEditorNote": "設定「最後修改者」後，未記錄最後修改者的來源將被排除。",
+      "peopleLimit_one": "最多可選擇 {{count}} 人。",
+      "peopleLimit_other": "最多可選擇 {{count}} 人。",
+      "anyone": "任何人",
+      "anyDate": "任何時間",
+      "anyValue": "任意",
+      "valueAndMore_one": "{{first}} 及另外 {{count}} 項",
+      "valueAndMore_other": "{{first}} 及另外 {{count}} 項",
+      "backToFilters": "返回篩選",
+      "showAll": "顯示 {{kind}} 中的全部",
+      "clearDate": "清除日期",
+      "searchIn": "在{{kind}}中搜尋",
+      "tryAgain": "重試",
+      "rowLabel": "{{kind}}：{{value}}",
+      "dateGroup": "日期",
+      "dateOp_on": "等於",
+      "dateOp_before": "早於",
+      "dateOp_after": "晚於",
+      "dateRefused": "無法使用該日期篩選。請修改或清除後重新傳送。",
+      "dateRefusedFuture": "日期不能從未來開始。請選擇今天或更早的日期後重新傳送。"
     },
     "quickFilters": {
       "tab": "快速篩選",
@@ -4184,6 +4215,7 @@
         "saveSuccessDescription": "您日後仍可變更此限制",
         "languageSaveSuccess": "回覆語言已儲存",
         "languageSaveSuccessDescription": "從下一則訊息起，新的回答將使用該語言",
+        "saveWarning": "已儲存，但有一則警告",
         "saveError": "更新實驗室設定失敗",
         "discardSuccess": "已捨棄編輯",
         "discardSuccessDescription": "您的變更已還原"
@@ -4605,6 +4637,9 @@
             "retrying": "重試中",
             "failed": "失敗",
             "too_large": "過大",
+            "partial": "部分已建立",
+            "waiting_on_memory": "等待記憶體",
+            "deferred_disk": "等待磁碟空間",
             "unknown": "未知"
           }
         },
@@ -8197,6 +8232,12 @@
       "mismatch": "兩次輸入的密碼不一致。"
     }
   },
+  "dateRangePicker": {
+    "on": "當天",
+    "before": "之前",
+    "after": "之後",
+    "between": "之間"
+  },
   "filterDropdown": {
     "selectedCount": "已選取 {{count}} 項",
     "is": "等於",
@@ -8376,6 +8417,9 @@
       "building": "圖譜正在建置，目前顯示的內容可能不完整。",
       "retrying": "圖譜建置發生問題，正在重試。",
       "failed": "上一次圖譜建置失敗，此檢視可能已過時。",
+      "partial": "圖的一部分仍在建立中，部分連結可能遺失。",
+      "waiting_on_memory": "圖正在等待主機記憶體，因此所見內容可能不完整。",
+      "deferred_disk": "圖正在等待主機磁碟空間，因此所見內容可能不完整。",
       "unknown": "無法讀取此圖譜的狀態。"
     },
     "empty": {

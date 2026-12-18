@@ -66,7 +66,7 @@ BASE_ARGS: dict[str, Any] = {
 }
 
 
-class StubListing:
+class StubListing(KnowledgeHubListing):
     """A listing hook that records what the request does with it."""
 
     def __init__(self, *, ext: str | None = "k=1", active: bool = True, deadline: float | None = 50.0) -> None:
@@ -406,7 +406,7 @@ class TestExtInTheServiceCursor:
         assert issued.filters["ext"] == "e1"
         assert set(issued.filters) <= {
             "search_query", "node_types", "record_types", "indexing_status", "created_at", "updated_at", "size", "origins",
-            "connector_ids", "author_ids", "record_group_ids", "only_containers", "ext",
+            "connector_ids", "author_ids", "modifier_ids", "record_group_ids", "only_containers", "ext",
         }
         call = service.graph_provider.get_knowledge_hub_connector_page_v3.await_args.kwargs
         assert call["flatten"] is True

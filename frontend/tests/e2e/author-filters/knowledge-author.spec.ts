@@ -8,9 +8,8 @@
  * KA_SHOTS when that is set.
  */
 import { expect, test, type Page, type Route } from '@playwright/test';
-import { createRequire } from 'node:module';
+import { injectAxe } from './support/axe';
 
-const AXE_PATH = createRequire(__filename).resolve('axe-core/axe.min.js');
 
 const THEME = (process.env.KA_THEME ?? 'light') as 'light' | 'dark';
 const WIDTH = Number(process.env.KA_WIDTH ?? 1440);
@@ -244,7 +243,7 @@ test.describe('Knowledge Author filter', () => {
     await mockApp(page);
     await page.goto(`/knowledge-base/?view=all-records&authorIds=${PRIYA.id}`);
     await expect(page.getByRole('row', { name: P1.name })).toBeVisible();
-    await page.addScriptTag({ path: AXE_PATH });
+    await injectAxe(page);
     const serious = await page.evaluate(async () => {
       const axe = (window as unknown as { axe: { run: (ctx: unknown) => Promise<{ violations: { id: string; impact: string; nodes: { target: string[]; html: string; failureSummary?: string }[] }[] }> } }).axe;
       const { violations } = await axe.run(document.querySelector('[data-testid="kb-filter-chips"]')?.closest('main') ?? document.body);

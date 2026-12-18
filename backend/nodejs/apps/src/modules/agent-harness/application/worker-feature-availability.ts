@@ -113,6 +113,24 @@ export class WorkerFeatureAvailability {
   }
 
   /**
+   * Whether `feature` was sighted within the window, read from the store now: no
+   * cached answer, so a sighting written a moment ago counts. `null`: the store
+   * could not be read. For a decision that must fail closed on a recent sighting
+   * (the `resolved_notes` gate), where a cached absence would fail open.
+   */
+  async seenNow(feature: WorkerFeature): Promise<boolean | null> {
+    try {
+      const sighting = await this.sightings.sighting(feature);
+      return (
+        sighting.seenAt !== null &&
+        sighting.now - sighting.seenAt <= this.windowMs
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * A worker advertised `feature` within the window. A store that cannot be read
    * answers `false`: requiring a feature nobody is known to serve strands runs.
    */
