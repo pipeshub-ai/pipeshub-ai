@@ -520,7 +520,10 @@ def kh_author_edges() -> list[str]:
 
 def kh_modifier_edges() -> list[str]:
     """The edge types behind the Knowledge listing's Last modified by facet, from the role registry."""
-    from app.modules.retrieval.person_roles import LAST_MODIFIED_FACET_ROLES, edge_types_for
+    from app.modules.retrieval.person_roles import (
+        LAST_MODIFIED_FACET_ROLES,
+        edge_types_for,
+    )
     return edge_types_for(LAST_MODIFIED_FACET_ROLES)
 
 

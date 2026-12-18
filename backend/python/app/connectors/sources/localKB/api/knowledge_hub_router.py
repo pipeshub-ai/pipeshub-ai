@@ -69,7 +69,11 @@ from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingTooLarge
 from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import names_below_apps
-from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS, author_people, modifier_people
+from app.services.graph_db.common.utils import (
+    RECORDS_MATCHING_MAX_IDS,
+    author_people,
+    modifier_people,
+)
 from app.utils import error_class
 from app.utils.request_deadline import deadline_after, knowledge_hub_deadline_seconds
 from app.utils.user_lookup import raise_if_unavailable

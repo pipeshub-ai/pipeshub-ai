@@ -9,10 +9,21 @@ turn's dates and never replace them.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+
+
+class _DatedBody(Protocol):
+    createdAfter: str | None
+    createdBefore: str | None
+    modifiedAfter: str | None
+    modifiedBefore: str | None
+
+
+_Body = TypeVar("_Body", bound=_DatedBody)
 
 TURN_TIME_RANGE_KEY = "timeRange"
 TURN_TIME_RANGE_STATE_KEY = "turn_time_range"
@@ -46,7 +57,7 @@ def turn_time_range(
     return time_range
 
 
-def validate_turn_dates(query: Any) -> Any:
+def validate_turn_dates(query: _Body) -> _Body:
     """For a chat body's ``model_validator(mode="after")``: a date bound no search can hold is refused, in the
     request's field names and without the rejected value, as ``/search`` refuses it."""
     from app.agents.actions.knowledge_graph.ops.time_range import date_bounds_error
@@ -59,7 +70,7 @@ def validate_turn_dates(query: Any) -> Any:
     return query
 
 
-def request_turn_time_range(query: Any) -> dict[str, int] | None:
+def request_turn_time_range(query: _DatedBody) -> dict[str, int] | None:
     """The chat body's four date fields as the turn's ``time_range`` (None without any). ``validate_turn_dates``
     already refused a body whose dates cannot be read."""
     return turn_time_range(query.createdAfter, query.createdBefore, query.modifiedAfter, query.modifiedBefore)

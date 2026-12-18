@@ -4,7 +4,16 @@ from __future__ import annotations
 import pytest
 
 from tests.unit.modules.retrieval.people_world import (
-    ARJUN, G1, ORG_A, ORG_B, P1, PRIYA_B_PERSON, SAM, SAM_B_PERSON, Edge, build_spec_world,
+    ARJUN,
+    G1,
+    ORG_A,
+    ORG_B,
+    P1,
+    PRIYA_B_PERSON,
+    SAM,
+    SAM_B_PERSON,
+    Edge,
+    build_spec_world,
 )
 from tests.unit.modules.retrieval.test_people_filter import expect, readable, scope
 

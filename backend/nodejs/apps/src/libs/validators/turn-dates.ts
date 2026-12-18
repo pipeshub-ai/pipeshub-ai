@@ -20,8 +20,8 @@ export type TurnDateKey = (typeof TURN_DATE_KEYS)[number];
 export const searchDateSchema = z
   .string()
   .trim()
-  .min(1, { message: 'A date filter cannot be empty' })
-  .max(64, { message: 'A date filter must be at most 64 characters' })
+  .min(1, 'A date filter cannot be empty')
+  .max(64, 'A date filter must be at most 64 characters')
   .optional();
 
 export const turnDateFieldsSchema = {
@@ -42,7 +42,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export function turnDateMs(value: string, upper: boolean): number | null {
   const day = DATE_ONLY.exec(value);
   if (day) {
-    const [year, month, date] = [Number(day[1]), Number(day[2]), Number(day[3])];
+    const [year, month, date] = [
+      Number(day[1]),
+      Number(day[2]),
+      Number(day[3]),
+    ];
     if (year < 1 || month < 1 || month > 12 || date < 1 || date > 31) {
       return null;
     }
@@ -124,7 +128,8 @@ export function turnDatesOf(
   const out: Partial<Record<TurnDateKey, string>> = {};
   for (const key of TURN_DATE_KEYS) {
     const value = body?.[key];
-    if (typeof value === 'string' && value.trim() !== '') out[key] = value.trim();
+    if (typeof value === 'string' && value.trim() !== '')
+      out[key] = value.trim();
   }
   return out;
 }

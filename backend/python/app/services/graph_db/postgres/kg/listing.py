@@ -12,7 +12,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.services.graph_db.common.name_match import _REPLACEMENTS, name_query_key
-from app.services.graph_db.common.utils import kh_author_edges, kh_author_ids, kh_modifier_edges, kh_modifier_ids
+from app.services.graph_db.common.utils import (
+    kh_author_edges,
+    kh_author_ids,
+    kh_modifier_edges,
+    kh_modifier_ids,
+)
 
 # sort field -> (column, whether it is text compared as bytes: the order of the code points)
 SORTS: dict[str, tuple[str, str]] = {"name": ("name_key", "name_sort"), "updatedAt": ("updated_ms", "updated_ms"), "createdAt": ("created_ms", "created_ms"), "sizeInBytes": ("size_bytes", "size_bytes")}

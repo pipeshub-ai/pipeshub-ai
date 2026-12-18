@@ -30,7 +30,12 @@ from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingTooLarge,
 )
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
-from app.services.graph_db.common.utils import kh_author_edges, kh_author_ids, kh_modifier_edges, kh_modifier_ids
+from app.services.graph_db.common.utils import (
+    kh_author_edges,
+    kh_author_ids,
+    kh_modifier_edges,
+    kh_modifier_ids,
+)
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import PgBase, _doc
 from app.services.graph_db.postgres.kg import counts as kg_counts

@@ -156,11 +156,6 @@ from app.modules.agents.qna.router import (
     build_prior_routing_messages as _build_prior_routing_messages,  # noqa: F401
 )
 from app.modules.retrieval.filter_schema import validate_request_filters
-from app.modules.retrieval.turn_filters import (
-    TURN_TIME_RANGE_KEY,
-    request_turn_time_range,
-    validate_turn_dates,
-)
 from app.modules.retrieval.selection_scope import (
     CONNECTION_LIMIT_TOO_LARGE_MESSAGE,
     SelectionNotReadyError,
@@ -170,6 +165,11 @@ from app.modules.retrieval.selection_scope import (
     prepare_turn_scope,
     selection_error,
     within_connection,
+)
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_KEY,
+    request_turn_time_range,
+    validate_turn_dates,
 )
 from app.modules.transformers.blob_storage import (
     BlobStorage,  # noqa: F401 - re-exported, see above

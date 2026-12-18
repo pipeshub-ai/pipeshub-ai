@@ -698,8 +698,7 @@ const addMessageBodyFields = z.object({
   ...keywordSearchFieldsSchema,
 });
 
-const addMessageBodySchema =
-  addMessageBodyFields.superRefine(checkTurnBody);
+const addMessageBodySchema = addMessageBodyFields.superRefine(checkTurnBody);
 
 export const addMessageParamsSchema = z.object({
   params: z.object(conversationIdParam),

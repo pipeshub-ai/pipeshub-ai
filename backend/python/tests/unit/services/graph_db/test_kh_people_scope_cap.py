@@ -5,8 +5,6 @@ The read is faked here (it returns what the statement it is given would for this
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingTooLarge
@@ -18,13 +16,13 @@ class Tx:
     def __init__(self, rows: dict[str, list[dict]], seen: list) -> None:
         self.rows, self.seen = rows, seen
 
-    async def fetch(self, sql: str, *args):  # noqa: ANN002, ANN202
+    async def fetch(self, sql: str, *args: object) -> list[dict]:
         self.seen.append((sql, args))
         return self.rows["and" if sql is kgl.AUTHOR_ROWS_AND else "one"]
 
 
-def scope_of(rows: dict[str, list[dict]], seen: list):  # noqa: ANN202
-    async def kq(fn, _transaction):  # noqa: ANN001, ANN202
+def scope_of(rows: dict[str, list[dict]], seen: list) -> kh_listing.KhListingMixin:
+    async def kq(fn, _transaction) -> object:
         return await fn(Tx(rows, seen))
     mixin = object.__new__(kh_listing.KhListingMixin)
     mixin._kq = kq

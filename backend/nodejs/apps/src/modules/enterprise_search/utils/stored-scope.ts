@@ -2,7 +2,10 @@ import type {
   IAppliedFilterNode,
   IAppliedFilters,
 } from '../types/conversation.interfaces';
-import { TURN_DATE_KEYS, turnDatesOf } from '../../../libs/validators/turn-dates';
+import {
+  TURN_DATE_KEYS,
+  turnDatesOf,
+} from '../../../libs/validators/turn-dates';
 
 const SCOPE_KEYS = [
   'apps',
@@ -66,9 +69,14 @@ export const storedScopeOf = (body: {
     if (!hasDates && !TURN_DATE_KEYS.some((key) => sent[key] !== undefined)) {
       return sent;
     }
-    const rest: Record<string, unknown> = { ...sent };
-    for (const key of TURN_DATE_KEYS) delete rest[key];
-    return { ...rest, ...dates } as IAppliedFilters;
+    const {
+      createdAfter: _createdAfter,
+      createdBefore: _createdBefore,
+      modifiedAfter: _modifiedAfter,
+      modifiedBefore: _modifiedBefore,
+      ...rest
+    } = sent;
+    return { ...rest, ...dates };
   }
   const filters = body.filters;
   if (
