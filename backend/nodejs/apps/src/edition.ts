@@ -182,9 +182,10 @@ export const COLLECTION_NEEDS_CONSENT: boolean = false;
 
 /**
  * Runs on each request's MCP server after its tools are registered and before the ones an admin turned off are removed:
- * a build may add arguments or tools of its own there, and hooks to the HTTP client those tools call the API with. Typed
- * `unknown` so this file stays import-free; the MCP controller passes the server, the client and the request. This build
- * adds none.
+ * a build may change those tools there (add arguments, wrap a handler), and add hooks to the HTTP client they call the API
+ * with. It cannot add a tool: the controller removes any tool that was not served before the hook ran, since the write
+ * switch, the scope step-up and the admin's tool list know only the catalog's tools. Typed `unknown` so this file stays
+ * import-free; the MCP controller passes the server, the client and the request. This build changes nothing.
  */
 export function extendMcpServer(
   _server: unknown,
