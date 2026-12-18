@@ -117,7 +117,7 @@ def _ekey(coll: str, props: dict) -> str:
     rt = props.get("relationshipType")
     if coll == CollectionNames.NODE_RELATIONS.value and rt not in (None, *_HIER):
         return f"{rt}\x1f{props['constraintName']}" if props.get("constraintName") else rt     # two foreign keys of one type between one pair are two edges
-    return next((f for f in PARALLEL_EDGE_FIELDS.get(coll, ()) if props.get(f) not in (None, False)), "")
+    return next((f for f in PARALLEL_EDGE_FIELDS.get(coll, ()) if props.get(f) is not None and props.get(f) is not False), "")    # 0 is a value
 
 
 class TransactionClosed(RuntimeError):

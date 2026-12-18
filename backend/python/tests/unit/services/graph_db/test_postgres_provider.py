@@ -389,6 +389,7 @@ def test_an_edge_field_named_for_its_collection_keys_an_edge_of_its_own(monkeypa
     monkeypatch.setitem(base.PARALLEL_EDGE_FIELDS, "userAppRelation", ("pinned", "starred"))
     assert _ekey("userAppRelation", {"syncState": "COMPLETED"}) == ""
     assert _ekey("userAppRelation", {"pinned": None, "starred": False}) == ""             # unset is the plain edge
+    assert _ekey("userAppRelation", {"pinned": 0}) == "pinned" and _ekey("userAppRelation", {"starred": 0.0}) == "starred"   # zero is a value
     assert _ekey("userAppRelation", {"pinned": "yes"}) == "pinned"
     assert _ekey("userAppRelation", {"starred": True}) == "starred"
     assert _ekey("userAppRelation", {"pinned": "yes", "starred": True}) == "pinned"        # the first one named
