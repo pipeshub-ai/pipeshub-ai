@@ -462,7 +462,14 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import action_failed, folder_in_trash
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+    from collections.abc import (
+        Awaitable,
+        Callable,
+        Collection,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
 
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.graph_db.common.record_filter_spec import PeopleSpec
@@ -30084,10 +30091,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         raise_on_error: bool = False,
         with_dates: bool = False,
         limit: int | None = None,
+        virtual_record_ids: list[str] | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector covering all permission paths.
         With ``with_dates`` and ``limit``, at most ``limit`` dated rows (``record_filter_readable``).
+        With ``virtual_record_ids``, only the records of those ids, each kept when a seed is among its inheritance
+        ancestors within the walk's depth: the records the walk down from the seeds reaches, read from the records up.
 
         The records that inherit, at any depth, from a record or record group granted
         to the user, or from the App when the user passes its gate. A prefilter:
@@ -30202,6 +30212,37 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 f' OR IS_SAME_COLLECTION("{CollectionNames.RECORD_GROUPS.value}", granted))'
                 " AND granted.connectorId == @connectorId"
             )
+            kept = f"""FILTER record.connectorId == @connectorId
+                        FILTER {aql_searchable_record("record")}
+                        FILTER {live_record}
+                        {metadata_filter_clause}
+                        {row_limit_clause}
+                        RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}"""
+            seeds = "UNION_DISTINCT(directGrants, groupGrants, groupGrantsPermissionEdge, orgGrants, appGrant)"
+            if virtual_record_ids is None:
+                walk = f"""LET allPairs = (
+                FOR seed IN {seeds}
+                    FOR record IN 0..{ACCESS_WALK_MAX_DEPTH} INBOUND seed {CollectionNames.INHERIT_PERMISSIONS.value}
+                        OPTIONS {{uniqueVertices: "global", order: "bfs"}}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", record)
+                        {kept}
+            )"""
+            else:
+                bind_vars["vrids"] = virtual_record_ids
+                walk = f"""LET seedIds = {seeds}
+            LET allPairs = (
+                FOR v IN @vrids
+                    FOR record IN {CollectionNames.RECORDS.value}
+                        FILTER record.virtualRecordId == v
+                        FILTER LENGTH(
+                            FOR ancestor IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
+                                OPTIONS {{uniqueVertices: "global", order: "bfs"}}
+                                FILTER ancestor._id IN seedIds
+                                LIMIT 1
+                                RETURN 1
+                        ) > 0
+                        {kept}
+            )"""
             query = f"""
             LET userDoc = FIRST(
                 FOR user IN @@users
@@ -30265,18 +30306,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             LET appGrant = @connectorId IN kh_gated_apps ? [CONCAT("{CollectionNames.APPS.value}/", @connectorId)] : []
 
             // Domain, "anyone" and link shares grant no access, so no path reads them.
-            LET allPairs = (
-                FOR seed IN UNION_DISTINCT(directGrants, groupGrants, groupGrantsPermissionEdge, orgGrants, appGrant)
-                    FOR record IN 0..{ACCESS_WALK_MAX_DEPTH} INBOUND seed {CollectionNames.INHERIT_PERMISSIONS.value}
-                        OPTIONS {{uniqueVertices: "global", order: "bfs"}}
-                        FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", record)
-                        FILTER record.connectorId == @connectorId
-                        FILTER {aql_searchable_record("record")}
-                        FILTER {live_record}
-                        {metadata_filter_clause}
-                        {row_limit_clause}
-                        RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}
-            )
+            {walk}
             FOR pair IN allPairs
                 FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
                 {_AQL_DATED_RETURN if with_dates else _AQL_DEDUPED_RETURN}
@@ -30313,11 +30343,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         with_dates: bool = False,
         limit: int | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        virtual_record_ids: list[str] | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
         With ``with_dates`` and ``limit``, at most ``limit`` dated rows from each of the direct and team paths.
         A KB in ``exclude_app_ids`` is left out, even when named in ``kb_ids``.
+        With ``virtual_record_ids``, only the records of those ids, read by id and kept when they belong to one of the
+        collections either path reaches.
 
         Args:
             user_id: The userId field value
@@ -30439,31 +30472,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             live_record = aql_live_record("record")
             row_limit_clause = _aql_row_limit(bind_vars, limit if with_dates else None)
-            query = f"""
-            LET userDoc = FIRST(
-                FOR user IN @@users
-                {self._user_anchor_filter("user", bind_vars, org_id)}
-                RETURN user
-            )
-
-            LET directKbRecords = (
-                FOR kb, kbp IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
+            direct_kbs = f"""FOR kb, kbp IN 1..1 ANY userDoc._id {CollectionNames.PERMISSION.value}
                     FILTER IS_SAME_COLLECTION("apps", kb)
                     FILTER kb.type == @kb_type
                     FILTER {_aql_kb_edge_role_ok("kbp")}
-                    {kb_filter_clause}
-                FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
-                    FILTER IS_SAME_COLLECTION("records", record)
-                    FILTER record.origin == "UPLOAD"
-                    FILTER {aql_searchable_record("record")}
-                    FILTER {live_record}
-                    {metadata_filter_clause}
-                    {row_limit_clause}
-                    RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}
-            )
-
-            LET teamKbRecords = (
-                FOR team, userTeamEdge IN 1..1 OUTBOUND userDoc._id {CollectionNames.PERMISSION.value}
+                    {kb_filter_clause}"""
+            team_kbs = f"""FOR team, userTeamEdge IN 1..1 OUTBOUND userDoc._id {CollectionNames.PERMISSION.value}
                     FILTER IS_SAME_COLLECTION("teams", team)
                     FILTER userTeamEdge.type == "USER"
                 FOR kb, teamKbEdge IN 1..1 OUTBOUND team._id {CollectionNames.PERMISSION.value}
@@ -30472,18 +30486,52 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER teamKbEdge.type == "TEAM"
                     // Only a team and a collection of the request's organization count
                     FILTER {aql_team_of_org("team", "@kbOrgId")}
-                    {kb_filter_clause}
-                FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
-                    FILTER IS_SAME_COLLECTION("records", record)
-                    FILTER record.origin == "UPLOAD"
+                    {kb_filter_clause}"""
+            kept = f"""FILTER record.origin == "UPLOAD"
                     FILTER {aql_searchable_record("record")}
                     FILTER {live_record}
                     {metadata_filter_clause}
                     {row_limit_clause}
-                    RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}
+                    RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}"""
+            if virtual_record_ids is None:
+                kb_reads = f"""LET directKbRecords = (
+                {direct_kbs}
+                FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
+                    FILTER IS_SAME_COLLECTION("records", record)
+                    {kept}
             )
 
-            LET allKbPairs = UNION(directKbRecords, teamKbRecords)
+            LET teamKbRecords = (
+                {team_kbs}
+                FOR record IN 1..1 ANY kb._id {CollectionNames.BELONGS_TO.value}
+                    FILTER IS_SAME_COLLECTION("records", record)
+                    {kept}
+            )
+
+            LET allKbPairs = UNION(directKbRecords, teamKbRecords)"""
+            else:
+                bind_vars["vrids"] = virtual_record_ids
+                kb_reads = f"""LET kbIds = UNION_DISTINCT(({direct_kbs} RETURN kb._id), ({team_kbs} RETURN kb._id))
+            LET allKbPairs = (
+                FOR v IN @vrids
+                FOR record IN {CollectionNames.RECORDS.value}
+                    FILTER record.virtualRecordId == v
+                    FILTER LENGTH(
+                        FOR kb IN 1..1 ANY record {CollectionNames.BELONGS_TO.value}
+                            FILTER kb._id IN kbIds
+                            LIMIT 1
+                            RETURN 1
+                    ) > 0
+                    {kept}
+            )"""
+            query = f"""
+            LET userDoc = FIRST(
+                FOR user IN @@users
+                {self._user_anchor_filter("user", bind_vars, org_id)}
+                RETURN user
+            )
+
+            {kb_reads}
             FOR pair IN allKbPairs
                 FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
                 {_AQL_DATED_RETURN if with_dates else _AQL_DEDUPED_RETURN}
@@ -30682,11 +30730,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        virtual_record_ids: Iterable[str] | None = None,
     ) -> dict[str, str]:
         """See ``_accessible_virtual_ids``."""
+        pinned = None if virtual_record_ids is None else sorted({v for v in virtual_record_ids if v})
+        if pinned is not None and not pinned:
+            return {}
         return await self._accessible_virtual_ids(
             user_id, org_id, filters, time_range, raise_on_error=raise_on_error,
-            exclude_app_ids=exclude_app_ids,
+            exclude_app_ids=exclude_app_ids, pinned=pinned,
         )
 
     async def get_accessible_virtual_record_copies(
@@ -30786,6 +30838,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         exclude_app_ids: frozenset[str] = frozenset(),
         copies: bool = False,
         row_limit: int | None = None,
+        pinned: list[str] | None = None,
     ) -> Any:  # noqa: ANN401
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -30793,6 +30846,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Each virtualRecordId maps to the specific recordId (the _key of the record document)
         that the user has permission to access. This prevents cross-connector leakage where
         multiple connectors share the same virtualRecordId but only one is accessible.
+        With ``pinned``, only those virtual record ids, read from their records up.
 
         Args:
             user_id (str): The userId field value in users collection
@@ -30885,7 +30939,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             # A dated read inside a timeline takes its records from one walk
             # over the timeline's span, shared by all its searches (dated_scope).
-            shared = scope_for(time_range)
+            shared = scope_for(time_range) if pinned is None else None
 
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
                 if copies and row_limit is not None:
@@ -30902,6 +30956,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             raise_on_error=True, with_dates=True,
                         ),
                         time_range,
+                    )
+                if pinned is not None:
+                    return self._get_virtual_ids_for_connector(
+                        user_id, org_id, connector_id, metadata_filters, time_range=time_range,
+                        raise_on_error=raise_on_error, virtual_record_ids=pinned,
                     )
                 if shared is not None:
                     return read_within(
@@ -30934,6 +30993,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             raise_on_error=True, with_dates=True,
                         ),
                         time_range,
+                    )
+                if pinned is not None:
+                    return kb_read(
+                        user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
+                        raise_on_error=raise_on_error, virtual_record_ids=pinned,
                     )
                 if shared is not None:
                     return read_within(

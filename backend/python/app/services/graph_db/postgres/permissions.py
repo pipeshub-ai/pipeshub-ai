@@ -45,7 +45,7 @@ from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
 
     from app.core.db import Tx
 
@@ -159,6 +159,18 @@ _DATE_FILTER = """AND ($5::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sou
 
 # The search reads a record that has an indexed copy and a virtual record id.
 _SEARCHABLE_GATE = "r.doc->>'virtualRecordId' IS NOT NULL AND (r.doc->>'indexingStatus' = 'COMPLETED' OR r.doc->>'hasIndexedCopy' = 'true')"
+# The records of the given virtual record ids ($12) in the search's apps: every record of an app-level connector ($2), the uploads of a
+# collection ($3) and any record of a record-level connector ($11), under the scope filters of the app-wide read ($4-$10).
+_PINNED_CANDIDATES = f"""/* pipeshub:graph.accessible_candidates_pinned */ SELECT r.id, {_CANDIDATE_COLUMNS} FROM graph.nodes r
+    WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'virtualRecordId' = ANY($12::text[]) AND r.doc->>'orgId' = $1
+      AND (r.doc->>'connectorId' = ANY($2::text[]) OR r.doc->>'connectorId' = ANY($11::text[])
+           OR (r.doc->>'connectorId' = ANY($3::text[]) AND r.doc->>'origin' = 'UPLOAD'))
+      AND {_SEARCHABLE_GATE} AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
+      AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) f(edge text, coll text, field text, vals jsonb) WHERE NOT EXISTS (
+          SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
+          WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
+      {{dates}}
+    ORDER BY r.id""".replace("{dates}", _DATE_FILTER)
 
 
 def _date_params(time_range: dict[str, Any] | None) -> tuple[Any, Any, Any, Any, bool, bool]:
@@ -938,15 +950,21 @@ class PermissionsMixin(PgBase):
                 "permissions": [{"id": record["id"], "name": record.get("recordName"), "type": rt, "relationship": role, "accessType": source}]}
 
     async def get_accessible_virtual_record_ids(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None = None, time_range: dict[str, int] | None = None, *,
-                                                raise_on_error: bool = False, exclude_app_ids: frozenset[str] = frozenset()) -> dict[str, str]:
+                                                raise_on_error: bool = False, exclude_app_ids: frozenset[str] = frozenset(),
+                                                virtual_record_ids: Iterable[str] | None = None) -> dict[str, str]:
         """``{virtualRecordId: recordId}`` of the indexed, live records the user may open, inside the apps they pass the gate for (or the ones the filters
         name), narrowed by the metadata filters and the source time range. The batch access check decides each record, so this agrees with it.
         The candidates are what the user can reach: every record of a collection or an app-level connector (the user may open them all), and for a
         record-level connector what a walk down from the app, from the records and groups granted to the user and from the groups that declare a scope
-        reaches (``access.reachable_records``). Records the user cannot reach are never read. The grants are read once."""
+        reaches (``access.reachable_records``). Records the user cannot reach are never read. The grants are read once.
+        With ``virtual_record_ids``, the candidates are the records of those ids in the same apps, under the same filters, each decided by the
+        access check: what the walk reaches is a superset of what the check admits, so the answer is the whole map cut to those ids."""
+        pinned = None if virtual_record_ids is None else sorted({v for v in virtual_record_ids if v})
+        if pinned is not None and not pinned:
+            return {}
         try:
             return await self._accessible_records(user_id, org_id, filters, time_range, raise_on_error=raise_on_error,
-                                                  exclude_app_ids=exclude_app_ids)
+                                                  exclude_app_ids=exclude_app_ids, pinned=pinned)
         except Exception as e:
             if raise_on_error:
                 raise
@@ -963,7 +981,8 @@ class PermissionsMixin(PgBase):
 
     async def _accessible_records(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None, time_range: dict[str, int] | None, *,
                                   raise_on_error: bool, exclude_app_ids: frozenset[str],
-                                  copies: bool = False, cap: int | None = None, result_cap: int | None = None) -> dict[str, Any]:
+                                  copies: bool = False, cap: int | None = None, result_cap: int | None = None,
+                                  pinned: list[str] | None = None) -> dict[str, Any]:
         """``{virtualRecordId: recordId}`` of what the user may open; with ``copies``, ``{virtualRecordId: (recordId, ...)}`` of every such record.
         With ``cap`` (``record_filter_readable``'s read budget), every read before the access check that could grow past it is cut a row past it
         and raises ``access.ReachOverflow`` when it reaches that row; a result of more than ``result_cap`` (default ``cap``) virtual record ids
@@ -1006,6 +1025,8 @@ class PermissionsMixin(PgBase):
         async def candidates(tx: Tx) -> list[Any]:
             """The scope filters are applied where the records are read: every record of a collection or app-level connector in one statement, and the
             records the walk reached, by key, in another."""
+            if pinned is not None:
+                return list(await tx.fetch(_PINNED_CANDIDATES, org, wide, kbs, *scope, sorted(level), pinned)), {}, set()
             rows = list(await tx.fetch("""/* pipeshub:graph.accessible_candidates_app_wide */ SELECT r.id, {cols} FROM graph.nodes r
                 WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $1
                   AND ((r.doc->>'connectorId' = ANY($2::text[])) OR (r.doc->>'connectorId' = ANY($3::text[]) AND r.doc->>'origin' = 'UPLOAD'))
