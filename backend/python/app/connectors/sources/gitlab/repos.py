@@ -18,6 +18,7 @@ import asyncio
 import base64
 import bisect
 import contextlib
+import itertools
 import json
 import math
 import mimetypes
@@ -226,6 +227,9 @@ def _git_resume_offset(listing: GitListing, resume: WalkState, *, moved: bool) -
     files); ``None`` starts the walk again."""
     keys = [_entry_key(i) for i in listing.items]
     if moved:
+        # git orders by bytes and the keys are text: a name that is not valid UTF-8 can sort elsewhere, and a search would skip files.
+        if any(a > b for a, b in itertools.pairwise(keys)):
+            return None
         return bisect.bisect_right(keys, resume.cursor)
     try:
         start = keys.index(resume.cursor) + 1

@@ -138,6 +138,13 @@ def test_a_moved_walk_goes_on_after_the_cursor_even_when_that_path_is_gone() -> 
     assert _git_resume_offset(listing, _walk_at("zzz"), moved=True) == 4
 
 
+def test_a_moved_walk_whose_names_do_not_sort_in_listing_order_starts_again() -> None:
+    """git lists by bytes; a name that is not valid UTF-8 (``\\udcff`` for byte 0xFF) sorts before ``\\ue000`` as text, after it as bytes."""
+    from app.connectors.sources.gitlab.repos import _git_resume_offset
+    listing = _Listing(("a", "blob"), ("", "blob"), ("\udcff", "blob"), ("z", "blob"))
+    assert _git_resume_offset(listing, _walk_at("\ue000"), moved=True) is None, "a search of these keys would skip the last two files"
+
+
 def test_an_unmoved_walk_needs_its_cursor_in_the_listing_and_a_page_count_that_fits() -> None:
     from app.connectors.sources.gitlab.repos import PAGE_SIZE, _git_resume_offset
     entries = [(f"f{i:05d}", "blob") for i in range(PAGE_SIZE + 10)]
