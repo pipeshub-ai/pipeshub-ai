@@ -2774,6 +2774,7 @@ class EventProcessor:
         membership alone, without the virtual record's guard, so one may have
         landed between the VRID write and the sync.
         """
+        org_id = doc.get("orgId")
         target_key = _record_key(doc)
         vrid = twin.get("virtualRecordId")
         prior_identity = {
@@ -2818,7 +2819,7 @@ class EventProcessor:
                 # have written some of the points.
                 sync_attempted = True
                 await self.sync_vector_membership(vrid)
-                if verify_points_in and not await self._vrid_has_points_in(doc.get("orgId") or "", vrid, verify_points_in):
+                if verify_points_in and not await self._vrid_has_points_in(org_id or "", vrid, verify_points_in):
                     raise AttachAborted(
                         f"virtual record {vrid} has no points left after the attach",
                         details={"record_id": target_key, "virtual_record_id": vrid},
@@ -2899,9 +2900,9 @@ class EventProcessor:
                 connector_name=doc.get("connectorName"),
                 connector_id=doc.get("connectorId"),
                 external_record_group_id=doc.get("externalGroupId"),
-                org_id=doc.get("orgId"),
+                org_id=org_id,
             )
-            await run_record_indexed_hook(self.graph_provider, doc.get("orgId"), target_key, vrid)
+            await run_record_indexed_hook(self.graph_provider, org_id, target_key, vrid)
         await self._settle_owed_inline(doc)
 
     async def _settle_owed_inline(self, doc: dict[str, Any]) -> None:
