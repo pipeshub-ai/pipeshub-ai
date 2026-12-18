@@ -229,6 +229,11 @@ dependencies = [
     # Free web search when no provider key is set: one query spread over several engines.
     "ddgs==9.16.0",
     "crawl4ai==0.9.5",
+    # crawl4ai asks for >=1.49 with no ceiling. Playwright 1.66 renamed _impl/_transport.py (app/utils/playwright_env.py
+    # hooks it), so a new upstream release must not reach an image unreviewed. Bump after running
+    # tests/unit/utils/test_playwright_env.py and the offline smoke on the new version.
+    "playwright>=1.64.1,<1.67",
+    "patchright>=1.64.2,<1.66",
     "curl-cffi==0.16.3",
     # "databricks-sdk>=0.85.0",
     "dependency-injector==4.49.1",

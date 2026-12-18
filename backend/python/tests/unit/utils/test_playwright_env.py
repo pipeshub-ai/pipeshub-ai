@@ -54,7 +54,7 @@ def test_installed_hook_cleans_what_the_engine_would_pass(engine: str, monkeypat
     import importlib
 
     pytest.importorskip(engine)
-    transport = importlib.import_module(f"{engine}._impl._transport")
+    transport = playwright_env.driver_transport_module(engine)
     monkeypatch.setattr(transport, "get_driver_env", lambda: {"NODE_OPTIONS": OTEL, "K": "v"})  # restored on teardown
     playwright_env.install_clean_driver_env(engine)
     assert transport.get_driver_env() == {"K": "v"}
@@ -71,8 +71,8 @@ def test_unknown_engine_is_refused() -> None:
 def test_one_engine_with_a_broken_hook_does_not_stop_the_other(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("playwright")
     pytest.importorskip("patchright")
-    from patchright._impl import _transport as broken
-    from playwright._impl import _transport as fine
+    broken = playwright_env.driver_transport_module("patchright")
+    fine = playwright_env.driver_transport_module("playwright")
 
     monkeypatch.delattr(broken, "get_driver_env")  # a patchright release without the hook point
     monkeypatch.setattr(fine, "get_driver_env", lambda: {"NODE_OPTIONS": OTEL})
@@ -192,7 +192,7 @@ def test_driver_start_still_asks_the_hook_point_for_its_env(package: str, monkey
     pytest.importorskip(package)
     import importlib
 
-    transport = importlib.import_module(f"{package}._impl._transport")
+    transport = playwright_env.driver_transport_module(package)
     seen: list[int] = []
     real = transport.get_driver_env
 
@@ -204,7 +204,47 @@ def test_driver_start_still_asks_the_hook_point_for_its_env(package: str, monkey
     monkeypatch.delenv("NODE_OPTIONS", raising=False)  # this driver start runs in-process; a blocking preload would hang it
     with importlib.import_module(f"{package}.sync_api").sync_playwright():
         pass
-    assert seen, f"{package} no longer builds its driver env via _transport.get_driver_env; the NODE_OPTIONS fix is a no-op"
+    assert seen, f"{package} no longer builds its driver env via {transport.__name__}.get_driver_env; the NODE_OPTIONS fix is a no-op"
+
+
+@pytest.mark.parametrize("layout", ["transport", "_transport"])
+def test_install_wraps_the_module_that_exists_in_either_layout(layout: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Playwright >=1.66 has _impl/transport.py, older releases _impl/_transport.py; both must be hooked."""
+    name = f"fakeengine_{layout.strip('_')}_{'u' if layout.startswith('_') else 'p'}"
+    pkg = tmp_path / name
+    (pkg / "_impl").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "_impl" / "__init__.py").write_text("")
+    (pkg / "_impl" / f"{layout}.py").write_text("def get_driver_env():\n    return {'NODE_OPTIONS': '--require /x.js --no-warnings'}\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(playwright_env, "_ENGINES", (name,))
+    playwright_env.install_clean_driver_env(name)
+    mod = __import__(f"{name}._impl.{layout}", fromlist=["x"])
+    assert mod.get_driver_env() == {"NODE_OPTIONS": "--no-warnings"}
+    playwright_env.install_clean_driver_env(name)  # idempotent
+    assert mod.get_driver_env() == {"NODE_OPTIONS": "--no-warnings"}
+
+
+def test_install_fails_loudly_when_no_transport_module_or_no_hook(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pkg = tmp_path / "fakeengine2"
+    (pkg / "_impl").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "_impl" / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(playwright_env, "_ENGINES", ("fakeengine2",))
+    with pytest.raises(ImportError, match="none of"):
+        playwright_env.install_clean_driver_env("fakeengine2")
+    (pkg / "_impl" / "transport.py").write_text("x = 1\n")
+    with pytest.raises(AttributeError):
+        playwright_env.install_clean_driver_env("fakeengine2")
+
+
+@pytest.mark.parametrize("package", ["playwright", "patchright"])
+def test_real_installed_engine_is_hooked(package: str) -> None:
+    pytest.importorskip(package)
+    transport = playwright_env.driver_transport_module(package)
+    assert transport.__name__.rsplit(".", 1)[1] in ("transport", "_transport")
+    assert callable(transport.get_driver_env)
 
 
 def test_run_group_survives_a_group_that_is_already_gone() -> None:
