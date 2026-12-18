@@ -27,8 +27,6 @@ import { useSkillsStore } from '../store';
 import { SkillsApi, isSkillConflictError, skillInUseOf, stagedFileRefusal, type StagedSkillFile } from '../api';
 import { MAX_SKILL_NAME_LENGTH, SKILL_NAME_RE } from '../types';
 import type {
-  CommandShare,
-  CommandShareTargets,
   EditorTab,
   Skill,
   SkillStatus,
@@ -74,21 +72,12 @@ const EMPTY_SKILL: Skill = {
 const commandSnapshot = (skill: Skill): string =>
   JSON.stringify([skill.body, skill.invocation, skill.arguments]);
 
-const PERSONAL_SHARE: CommandShare = { scope: 'personal', teamId: null };
-
-const shareOf = (skill: Skill): CommandShare =>
-  skill.scope === 'team' || skill.scope === 'org'
-    ? { scope: skill.scope, teamId: skill.scope === 'team' ? (skill.teamId ?? null) : null }
-    : PERSONAL_SHARE;
-
-const shareValueKey = (share: CommandShare): string => `${share.scope}:${share.teamId ?? ''}`;
-
 /** What the author can change in the form and must save: compared with what was loaded to tell an unsaved edit. */
-const formSnapshot = (skill: Skill, name: string, share: CommandShare): string =>
+const formSnapshot = (skill: Skill, name: string): string =>
   JSON.stringify([
     name, skill.description, skill.body, skill.category, skill.subcategory, skill.tags, skill.license,
     skill.compatibility, skill.allowedTools, skill.related, skill.requires, skill.concepts, skill.invocation,
-    skill.arguments, shareValueKey(share),
+    skill.arguments,
   ]);
 
 const toTagItems = (values: string[]): TagItem[] => values.map((v) => ({ id: v, value: v }));
@@ -179,9 +168,6 @@ export function SkillEditorPanel() {
   const [skill, setSkill] = useState<Skill>(EMPTY_SKILL);
   const [name, setName] = useState('');
   const [savedCommand, setSavedCommand] = useState<string | null>(null);
-  const [share, setShare] = useState<CommandShare>(PERSONAL_SHARE);
-  const [savedShare, setSavedShare] = useState<CommandShare>(PERSONAL_SHARE);
-  const [shareTargets, setShareTargets] = useState<CommandShareTargets | null>(null);
   // Files added while the skill is being created, sent with Create.
   const [staged, setStaged] = useState<StagedFile[]>([]);
   // A required field says it is empty only once the author has left it.
@@ -221,10 +207,7 @@ export function SkillEditorPanel() {
     setSkill(loaded);
     setName(data.name);
     setSavedCommand(commandSnapshot(loaded));
-    const loadedShare = shareOf(loaded);
-    setShare(loadedShare);
-    setSavedShare(loadedShare);
-    setBaseline(formSnapshot(loaded, data.name, loadedShare));
+    setBaseline(formSnapshot(loaded, data.name));
   }, []);
 
   const refreshCatalog = useCallback(async () => {
@@ -238,20 +221,6 @@ export function SkillEditorPanel() {
 
   useEffect(() => {
     if (!editorOpen) return;
-    let live = true;
-    SkillsApi.getCommandShareTargets()
-      .then((targets) => live && setShareTargets(targets))
-      // Sharing is then not offered; the command still saves as the caller's own.
-      .catch(() => live && setShareTargets(null));
-    return () => {
-      live = false;
-    };
-  }, [editorOpen]);
-
-  useEffect(() => {
-    if (!editorOpen) return;
-    setShare(PERSONAL_SHARE);
-    setSavedShare(PERSONAL_SHARE);
     setStaged([]);
     setTouched({});
     setConfirmDiscard(false);
@@ -271,7 +240,7 @@ export function SkillEditorPanel() {
       const initialName = editorPrefill?.prefillName ?? '';
       setSkill(initial);
       setName(initialName);
-      setBaseline(formSnapshot(initial, initialName, PERSONAL_SHARE));
+      setBaseline(formSnapshot(initial, initialName));
       return;
     }
     setLoading(true);
@@ -281,7 +250,11 @@ export function SkillEditorPanel() {
       .finally(() => setLoading(false));
   }, [editorOpen, isEditMode, editingSkillName, editorPrefill, applyLoaded, t]);
 
-  const isReadOnly = skill.source === 'builtin';
+  // A viewer reads and uses a skill shared with them; an editor changes its content and files; only its owner
+  // shares, disables or deletes it.
+  const isViewer = skill.role === 'viewer';
+  const isShared = isViewer || skill.role === 'editor';
+  const isReadOnly = skill.source === 'builtin' || isViewer;
   const isAdmin = useUserStore(selectIsAdmin) === true;
   const showAvailability = isEditMode && canToggleSkillAvailability(skill, isAdmin);
   const skills = useSkillsStore((s) => s.skills);
@@ -302,12 +275,12 @@ export function SkillEditorPanel() {
   const dirty =
     !isReadOnly &&
     baseline !== null &&
-    (baseline !== formSnapshot(skill, name, share) || (!isEditMode && staged.length > 0));
+    (baseline !== formSnapshot(skill, name) || (!isEditMode && staged.length > 0));
   // The form and its baseline as last committed, for a callback that awaits: edits made meanwhile count.
   const formNow = useRef({ form: '', baseline: null as string | null });
   useLayoutEffect(() => {
-    formNow.current = { form: formSnapshot(skill, name, share), baseline };
-  }, [skill, name, share, baseline]);
+    formNow.current = { form: formSnapshot(skill, name), baseline };
+  }, [skill, name, baseline]);
   const requestClose = () => {
     if (saving) return;
     if (dirty) setConfirmDiscard(true);
@@ -371,11 +344,6 @@ export function SkillEditorPanel() {
           await SkillsApi.approveCandidate(editorPrefill.candidateId).catch(() => {});
         }
       }
-      if (skill.invocation.user && shareValueKey(share) !== shareValueKey(savedShare)) {
-        await SkillsApi.publishCommand(name.trim(), share).catch((error) => {
-          toastApiFailure(error, t('workspace.skills.command.shareError'));
-        });
-      }
       await refreshCatalog();
       useCommandCatalog.getState().invalidate();
       if (stillHere()) closeEditor();
@@ -427,7 +395,7 @@ export function SkillEditorPanel() {
       setSaving(false);
       setUploadProgress(null);
     }
-  }, [isValid, saving, isReadOnly, isEditMode, name, skill, staged, editingSkillName, editorPrefill, share, savedShare, refreshCatalog, closeEditor, setEditorTab, applyLoaded, t]);
+  }, [isValid, saving, isReadOnly, isEditMode, name, skill, staged, editingSkillName, editorPrefill, refreshCatalog, closeEditor, setEditorTab, applyLoaded, t]);
 
   const headerIcon = <MaterialIcon name="psychology" size={20} color="var(--slate-12)" />;
 
@@ -472,7 +440,19 @@ export function SkillEditorPanel() {
           {isReadOnly && (
             <Flex align="center" gap="2" style={{ padding: 'var(--space-2)', background: 'var(--gray-a2)', borderRadius: 'var(--radius-2)' }}>
               <MaterialIcon name="info" size={16} color="var(--gray-11)" />
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.builtinReadOnly')}</Text>
+              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                {t(isViewer ? 'workspace.skills.sharing.viewerReadOnly' : 'workspace.skills.builtinReadOnly', {
+                  author: skill.author || t('workspace.skills.sharing.formerMember'),
+                })}
+              </Text>
+            </Flex>
+          )}
+          {skill.role === 'editor' && (
+            <Flex align="center" gap="2" data-testid="skill-editor-shared-notice" style={{ padding: 'var(--space-2)', background: 'var(--gray-a2)', borderRadius: 'var(--radius-2)' }}>
+              <MaterialIcon name="group" size={16} color="var(--gray-11)" />
+              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                {t('workspace.skills.sharing.editorNotice', { author: skill.author || t('workspace.skills.sharing.formerMember') })}
+              </Text>
             </Flex>
           )}
 
@@ -550,9 +530,6 @@ export function SkillEditorPanel() {
                 isCreate={!isEditMode}
                 saved={isEditMode && skill.invocation.user && savedCommand === commandSnapshot(skill)}
                 onTry={closeEditor}
-                share={share}
-                onShareChange={setShare}
-                shareTargets={shareTargets}
               />
             </Tabs.Content>
 
@@ -572,7 +549,7 @@ export function SkillEditorPanel() {
                   }
                 />
               )}
-              {isEditMode && !isReadOnly && (
+              {isEditMode && !isReadOnly && !isShared && (
                 <DangerZone skillName={editingSkillName!} onDone={async () => { await refreshCatalog(); closeEditor(); }} nestedHost={nestedHost} />
               )}
             </Tabs.Content>
@@ -594,15 +571,12 @@ export function SkillEditorPanel() {
                     // it follows finished: its answer applies only in the session it was made in, still open.
                     const { editorOpen: openNow, editingSkillName: showing } = useSkillsStore.getState();
                     if (editorSession.current !== renderedSession || !openNow || showing !== requested) return;
-                    const freshShare = shareOf(fresh);
-                    const freshForm = formSnapshot(fresh, fresh.name, freshShare);
+                    const freshForm = formSnapshot(fresh, fresh.name);
                     // Read after the await: the author may have typed while the skill was fetched.
                     const { form: formAfter, baseline: baselineAfter } = formNow.current;
                     if (formAfter === baselineAfter) {
                       setSkill(fresh);
                       setSavedCommand(commandSnapshot(fresh));
-                      setShare(freshShare);
-                      setSavedShare(freshShare);
                       setBaseline(freshForm);
                       return;
                     }
@@ -632,6 +606,7 @@ export function SkillEditorPanel() {
               {isEditMode && (
                 <VersionsTab
                   skillName={editingSkillName!}
+                  readOnly={isViewer}
                   onRolledBack={async () => {
                     const requested = editingSkillName!;
                     const fresh = { ...EMPTY_SKILL, ...(await SkillsApi.getSkill(requested)) };
@@ -640,7 +615,7 @@ export function SkillEditorPanel() {
                     const { editorOpen: openNow, editingSkillName: showing } = useSkillsStore.getState();
                     if (editorSession.current !== renderedSession || !openNow || showing !== requested) return;
                     setSkill(fresh);
-                    setBaseline(formSnapshot(fresh, name, share));
+                    setBaseline(formSnapshot(fresh, name));
                     await refreshCatalog();
                   }}
                   nestedHost={nestedHost}
@@ -1471,8 +1446,11 @@ function VersionsTab({
   skillName,
   onRolledBack,
   nestedHost,
+  readOnly = false,
 }: {
   skillName: string;
+  /** A viewer sees the history but cannot roll back. */
+  readOnly?: boolean;
   onRolledBack: () => Promise<void>;
   nestedHost: HTMLElement | null;
 }) {
@@ -1561,7 +1539,7 @@ function VersionsTab({
                 {t('workspace.skills.versions.view')}
               </Button>
             )}
-            {!(v.current ?? idx === 0) && (
+            {!readOnly && !(v.current ?? idx === 0) && (
               <Button variant="outline" color="gray" size="1" onClick={() => setRollbackTarget(v.version)} style={{ cursor: 'pointer' }}>
                 {t('workspace.skills.versions.rollback')}
               </Button>

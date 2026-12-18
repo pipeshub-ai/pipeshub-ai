@@ -17,10 +17,8 @@ const mocks = vi.hoisted(() => ({
     createSkillWithFiles: vi.fn(),
     getSkill: vi.fn(),
     listSkills: vi.fn(),
-    getCommandShareTargets: vi.fn(),
     listVersions: vi.fn(),
     approveCandidate: vi.fn(),
-    publishCommand: vi.fn(),
   },
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
   upload: { files: [] as File[], props: null as SkillFileUploadProps | null },
@@ -91,7 +89,6 @@ beforeEach(() => {
   for (const fn of Object.values(mocks.api)) fn.mockReset();
   for (const fn of Object.values(mocks.toast)) fn.mockReset();
   mocks.api.listSkills.mockResolvedValue([]);
-  mocks.api.getCommandShareTargets.mockResolvedValue(null);
   mocks.api.listVersions.mockResolvedValue([]);
   mocks.api.getSkill.mockResolvedValue(SKILL);
   mocks.api.createSkill.mockResolvedValue({ name: 'deck' });
