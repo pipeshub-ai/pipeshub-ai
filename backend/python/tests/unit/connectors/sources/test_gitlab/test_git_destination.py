@@ -147,3 +147,28 @@ async def test_dates_from_a_refused_host_take_the_per_file_path(dns: dict[str, l
 
     assert (outcome.action, outcome.reason) == ("api", gd.REFUSED)
     history.commit_dates.assert_not_awaited()
+
+
+async def test_pins_cleared_after_the_check_leave_the_listing_to_the_api(tmp_path: Path, dns: dict[str, list[str]]) -> None:
+    dns[HOST] = ["93.184.216.34"]
+    git = _git(tmp_path)
+    git._scheme = AsyncMock(return_value={})  # type: ignore[method-assign]
+
+    async def walk_commits(_project_id: int) -> list[str]:
+        git.destination._checked = None  # another request started checking the host again
+        return []
+
+    git._walk_commits = walk_commits  # type: ignore[method-assign]
+
+    assert await git._open(7, "g/p", "a" * 40, KEY) == GitApi(gd.UNCHECKED, lasting=False)
+
+
+async def test_content_with_no_checked_address_is_unavailable_not_an_error(tmp_path: Path) -> None:
+    from app.connectors.sources.gitlab import git_content as gc
+
+    git = _git(tmp_path)  # nothing checked: no pins to hold a fetch to
+    req = gc.ContentRequest(KEY, "g/p", "a" * 40, frozenset({"b" * 40}), 1000)
+
+    fetched = await gc.GitContent(git)._fetch(req, None)
+
+    assert fetched.failure is not None and fetched.failure.kind == "other"

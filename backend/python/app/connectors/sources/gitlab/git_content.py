@@ -45,6 +45,7 @@ from harness_core.contracts.canonical_json import canonical_digest
 from harness_core.repos import git_cli
 
 from . import git_sync
+from .git_destination import GitDestinationRefused
 from .git_sync import EMPTY_BLOB, _Beat, _Stop, verdict_for
 
 if TYPE_CHECKING:
@@ -379,6 +380,9 @@ class GitContent:
             return out
         except git_sync.ListingError as e:
             out.failure = e.failure
+            return out
+        except GitDestinationRefused as e:  # no checked address now: no git content, and never an unpinned fetch
+            out.failure = git_cli.GitFailure("other", e.cause)
             return out
         finally:
             await asyncio.to_thread(shutil.rmtree, stage, True)

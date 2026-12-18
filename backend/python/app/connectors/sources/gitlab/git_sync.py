@@ -981,6 +981,9 @@ class GitLabGit:
         while True:
             try:
                 session = await self._refresh(key, project_path, head_sha, await self._walk_commits(project_id))
+            except GitDestinationRefused as refused:  # the pins went while the walk state was read (another request re-checks the host)
+                logger.warning("gitlab.git_sync.destination_refused project=%s cause=%s", project_id, refused.cause)
+                return GitApi(refused.cause, lasting=refused.cause == REFUSED)
             except ListingError as err:
                 failure = err.failure
             except OSError as e:
