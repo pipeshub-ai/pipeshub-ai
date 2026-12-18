@@ -43204,8 +43204,9 @@ paths:
                       - $ref: '#/components/schemas/KnowledgeLimit'
                     nullable: true
                     description: |
-                      Sent only for a personal access token: its limit as stored now (null when it has none),
-                      which the services enforce in place of the one the token was signed with.
+                      Sent for a token whose knowledge limit is stored with it and can change after issue, such as
+                      a personal access token: the limit as stored now (null when it has none), which the services
+                      enforce in place of the one the token was signed with.
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':

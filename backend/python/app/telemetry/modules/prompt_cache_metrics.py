@@ -207,16 +207,17 @@ class ConversationGaps:
         return None if previous is None or now < previous else now - previous
 
 
-# Each tool's canonical digest, by the tool's own JSON: a tool list is mostly the same tools from request to request, and
-# the canonical form costs about 0.15 ms of CPU a tool, under the GIL. Bounded; the oldest goes first.
-_TOOL_DIGESTS: OrderedDict[str, str] = OrderedDict()
+# Each tool's canonical digest, by a SHA-256 of the tool's own JSON: a tool list is mostly the same tools from request
+# to request, and the canonical form costs about 0.15 ms of CPU a tool, under the GIL. Keys and values have a fixed
+# size (32 bytes and 64 characters), so the bound below holds the memo under 1 MB whatever the schemas weigh.
+_TOOL_DIGESTS: OrderedDict[bytes, str] = OrderedDict()
 _TOOL_DIGESTS_MAX = 4_096
 _TOOL_DIGESTS_LOCK = threading.Lock()
 
 
 def _tool_digest(tool: ToolSchema) -> str:
     # The key is only a lookup: the same content in another key order is a miss, which digests to the same value.
-    key = tool.model_dump_json()
+    key = hashlib.sha256(tool.model_dump_json().encode()).digest()
     with _TOOL_DIGESTS_LOCK:
         found = _TOOL_DIGESTS.get(key)
         if found is not None:
@@ -315,17 +316,27 @@ class ToolList:
 
 class ToolLists:
     """One request's tool lists, shared by every transport of the request, so each list's digest is computed once.
-    Within one request a name stands for one schema (the session's list is fixed when it starts), so the names
-    identify the list. Bounded: a mode change or a lazily grown list adds one, and the oldest goes past ``max_lists``."""
+    Bounded: a mode change or a lazily grown list adds one, and the oldest goes past ``max_lists``."""
 
     def __init__(self, max_lists: int = 16) -> None:
         self._max_lists = max_lists
-        self._lists: OrderedDict[tuple[str, ...], ToolList] = OrderedDict()
+        self._lists: OrderedDict[tuple[object, ...], ToolList] = OrderedDict()
+
+    @staticmethod
+    def _key(tools: Sequence[ToolSchema]) -> tuple[object, ...]:
+        """Each tool's name and description, and the identity of each part of its schema. Every turn builds its
+        schemas afresh from the same tools, whose parts are the same objects, and a list kept here holds them, so an id
+        cannot be reused while its entry lives. Same names with another schema are another list; the same content
+        from other objects is a miss, whose digest the per-tool memo makes cheap. Serialising the schemas here would
+        cost the call milliseconds."""
+        return tuple(
+            (tool.name, tool.description, tuple(map(id, tool.input_schema.values()))) for tool in tools
+        )
 
     def of(self, tools: Sequence[ToolSchema] | None) -> ToolList | None:
         if not tools:
             return None
-        names = tuple(tool.name for tool in tools)
+        names = self._key(tools)
         found = self._lists.get(names)
         if found is None:
             found = self._lists[names] = ToolList(tools)

@@ -677,6 +677,32 @@ def test_a_tool_seen_before_is_not_digested_again(monkeypatch: pytest.MonkeyPatc
     assert len(canonical) == 5 + 1 + 1 + 1 + 1
 
 
+def test_a_request_keeps_one_list_per_tool_set_not_per_name() -> None:
+    """Two agents of one request may send tools with the same names and other schemas: each is a list of its own.
+    The same tools sent again, in a list built afresh from the same schemas (as every turn builds it), are the same
+    list."""
+    lists = pcm.ToolLists()
+    shared_schema = {"type": "object", "properties": {"q": {"type": "string"}}}
+    first = [ToolSchema(name="search", description="find", input_schema=shared_schema)]
+    other = [ToolSchema(name="search", description="find", input_schema={"type": "object", "properties": {}})]
+    worded = [ToolSchema(name="search", description="find records", input_schema=shared_schema)]
+    again = [ToolSchema(name="search", description="find", input_schema=shared_schema)]
+    assert lists.of(first) is lists.of(again)
+    assert lists.of(other) is not lists.of(first)
+    assert lists.of(worded) is not lists.of(first)
+    assert pcm.tools_digest(other) != pcm.tools_digest(first)
+
+
+def test_the_tool_memo_holds_fixed_size_keys_whatever_the_schema_size() -> None:
+    """Keyed by a digest of each tool's JSON, so a large schema costs the memo no more than a small one."""
+    small = ToolSchema(name="a", description="d", input_schema={})
+    large = _large_mcp_tools(1)[0].model_copy(update={"description": "x" * 50_000})
+    pcm.tools_digest([small, large])
+    keys = list(pcm._TOOL_DIGESTS)  # pyright: ignore[reportPrivateUsage]
+    assert len(keys) == 2
+    assert {len(key) for key in keys} == {32}
+
+
 def _counted_digests(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """The thread each tool-list digest ran on, in order."""
     threads: list[int] = []

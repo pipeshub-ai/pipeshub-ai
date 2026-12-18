@@ -134,18 +134,23 @@ describe('measurement frames: admins and service accounts only', () => {
   describe("reading a run's stream", () => {
     // The frames were journaled when an admin's run was admitted; each reader is checked when the stream is read.
     const RUN = 'run-measured';
-    const event = (seq: number, type: string, data: Record<string, unknown>, writer = 'node'): JournalEvent =>
+    const CHILD = 'run-measured-child';
+    const event = (seq: number, type: string, data: Record<string, unknown>, writer = 'node', runId = RUN): JournalEvent =>
       ({
-        orgId: ORG, sessionId: 'ses-1', streamId: 'ses-1', seq, runId: RUN, type, schemaVersion: 1,
+        orgId: ORG, sessionId: 'ses-1', streamId: 'ses-1', seq, runId, type, schemaVersion: 1,
         critical: writer === 'node', ts: '2026-12-18T09:00:00.000Z', writer, visibility: 'owner', data,
       }) as JournalEvent;
     const usage = { schemaVersion: 1, llmCalls: 1, inputTokens: 10, outputTokens: 2, calls: [[10, 2, 0]], turns: 0, completionGateNudges: 0 };
 
-    const measured = async (audience: Audience, viewerId: string): Promise<unknown[]> => {
+    const measured = async (
+      audience: Audience,
+      viewerId: string,
+      telemetryOf: string = RUN,
+    ): Promise<unknown[]> => {
       const visible = [
         event(1, 'run.admitted', { runKind: 'interactive', principalRef: 'p_user' }),
         event(2, 'run.claimed', { attempt: 1, fence: 1, leaseMs: 60000 }),
-        event(3, 'x.pipeshub.telemetry.recorded', { name: 'run_usage', value: usage }, 'worker'),
+        event(3, 'x.pipeshub.telemetry.recorded', { name: 'run_usage', value: usage }, 'worker', telemetryOf),
         event(4, 'run.failed', { errorType: 'engine_tools_unreachable' }),
       ];
       const journal = {
@@ -194,6 +199,12 @@ describe('measurement frames: admins and service accounts only', () => {
     it("a member reading an admin's run in a shared conversation does not", async () => {
       storedRole('member');
       expect(await measured('shared', new Types.ObjectId().toString())).to.deep.equal([]);
+    });
+
+    it("sends none before the reader is decided: a child run's frames in the read decide nothing and show nothing", async () => {
+      const lookup = storedRole('admin');
+      expect(await measured('owner', USER, CHILD)).to.deep.equal([]);
+      expect(lookup.called, 'no frame of this run, so no question asked').to.equal(false);
     });
 
     it('a reader whose record cannot be read does not, and the stream still ends', async () => {
