@@ -18,7 +18,11 @@ from tests.integration.gitlab_simulated.glsim.git_host import (
     GitLabMirror,
 )
 from tests.integration.gitlab_simulated.glsim.model import REPORTER, World
-from tests.integration.gitlab_simulated.helpers import GIT_HOST_NAME, allow_the_git_host, git_host_url
+from tests.integration.gitlab_simulated.helpers import (
+    GIT_HOST_NAME,
+    allow_the_git_host,
+    git_host_url,
+)
 from tests.support.git_host import https_pki
 
 if TYPE_CHECKING:

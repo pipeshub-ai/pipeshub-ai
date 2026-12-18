@@ -3,8 +3,8 @@ unresolvable one leaves the project to the API path, and every fetch is held to 
 from __future__ import annotations
 
 import socket
-from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -17,6 +17,9 @@ from app.connectors.sources.gitlab.repos import ReposSync
 from app.utils import url_fetcher
 
 from .conftest import make_mock_connector
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 HOST = "gitlab.example.test"
 URL = f"https://{HOST}"
@@ -52,16 +55,16 @@ def test_an_address_the_rest_client_refuses_is_refused_to_git(
     if addresses:
         dns[HOST] = addresses
     with pytest.raises(gd.GitDestinationRefused) as refused:
-        gd.resolve_entries(URL, allow_private)
+        gd.resolve_entries(URL, allow_private=allow_private)
     assert refused.value.cause == cause
 
 
 def test_every_checked_address_is_pinned_and_a_literal_needs_no_pin(dns: dict[str, list[str]]) -> None:
     dns[HOST] = ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"]
-    assert gd.resolve_entries(f"{URL}:8443/", False) == (f"{HOST}:8443:93.184.216.34,[2606:2800:220:1:248:1893:25c8:1946]",)
+    assert gd.resolve_entries(f"{URL}:8443/", allow_private=False) == (f"{HOST}:8443:93.184.216.34,[2606:2800:220:1:248:1893:25c8:1946]",)
     dns[HOST] = ["10.0.0.5"]
-    assert gd.resolve_entries(URL, True) == (f"{HOST}:443:10.0.0.5",), "a team connector on a deployment that allows private addresses"
-    assert gd.resolve_entries("https://93.184.216.34", False) == ()
+    assert gd.resolve_entries(URL, allow_private=True) == (f"{HOST}:443:10.0.0.5",), "a team connector on a deployment that allows private addresses"
+    assert gd.resolve_entries("https://93.184.216.34", allow_private=False) == ()
 
 
 def test_the_rule_is_the_rest_clients() -> None:

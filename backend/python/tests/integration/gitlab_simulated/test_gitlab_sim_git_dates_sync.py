@@ -17,7 +17,11 @@ from tests.integration.gitlab_simulated.glsim.git_host import (
     GitLabGitHost,
     GitLabMirror,
 )
-from tests.integration.gitlab_simulated.helpers import GIT_HOST_NAME, allow_the_git_host, git_host_url
+from tests.integration.gitlab_simulated.helpers import (
+    GIT_HOST_NAME,
+    allow_the_git_host,
+    git_host_url,
+)
 from tests.integration.gitlab_simulated.world import acme
 from tests.support.git_host import https_pki
 from tests.support.setpriv import needs_setpriv

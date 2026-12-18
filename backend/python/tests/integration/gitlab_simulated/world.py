@@ -461,7 +461,6 @@ class World:
             from pathlib import Path
 
             from app.connectors.sources.gitlab.git_dates import GitLabDates
-
             from tests.integration.gitlab_simulated.helpers import git_host_url
 
             git_url = git_host_url(self.git_host.port)

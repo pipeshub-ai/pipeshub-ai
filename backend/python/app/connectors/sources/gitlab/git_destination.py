@@ -48,7 +48,7 @@ def client_rule(connector: Any) -> bool | None:  # noqa: ANN401
     return None
 
 
-def resolve_entries(url: str, allow_private: bool | None) -> tuple[str, ...]:
+def resolve_entries(url: str, *, allow_private: bool | None) -> tuple[str, ...]:
     """The ``http.curloptResolve`` entries that pin ``url``'s host to its checked addresses. Blocking: it looks the name up."""
     allow = not private_addresses_blocked() if allow_private is None else allow_private
     try:
@@ -81,7 +81,7 @@ class GitDestination:
         if kept is not None and kept[0] == base and time.monotonic() - kept[1] < _RESOLVE_TTL_SECONDS:
             return kept[2]
         self._checked = None
-        entries = await asyncio.to_thread(resolve_entries, base, self._allow_private())
+        entries = await asyncio.to_thread(resolve_entries, base, allow_private=self._allow_private())
         self._checked = (base, time.monotonic(), entries)
         return entries
 

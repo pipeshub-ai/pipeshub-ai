@@ -343,7 +343,10 @@ class TestLeaseAfterARace:
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
 
-        from app.connectors.core.base.content_cache.access import CacheAccess, access_stamp
+        from app.connectors.core.base.content_cache.access import (
+            CacheAccess,
+            access_stamp,
+        )
         from app.connectors.core.base.content_cache.types import RepoKey
 
         from .conftest import make_mock_connector
@@ -433,7 +436,7 @@ class TestEmptyProofOffTheLoop:
         loop_thread = threading.get_ident()
         on_loop: list[bool] = []
 
-        def run(argv, **kwargs):  # noqa: ANN001, ANN202
+        def run(argv, **kwargs):  # noqa: ANN202
             on_loop.append(threading.get_ident() == loop_thread)
             release.wait(5)
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
