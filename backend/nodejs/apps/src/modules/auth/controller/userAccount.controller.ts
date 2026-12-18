@@ -1329,8 +1329,8 @@ export class UserAccountController {
             String(req.user?.email ?? ''),
             AUTH_PASSWORD_CHANGED,
             {
-              orgId: String(req.user?.orgId),
-              userId: String(req.user?.userId),
+              orgId: String(sessionBefore?.orgId),
+              userId: String(sessionBefore?.userId),
             },
           ),
         // Looked at again once the new password is hashed (the slow part), so a sign-out that lands meanwhile still stops the save.
