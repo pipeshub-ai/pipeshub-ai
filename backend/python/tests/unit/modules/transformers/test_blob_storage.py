@@ -591,7 +591,7 @@ class TestBlobStorageApplyDeep:
 
         result = await bs.apply(ctx)
 
-        record.model_dump.assert_called_once_with(mode='json', exclude_none=True)
+        record.model_dump.assert_called_once_with(mode='json', exclude_none=True, exclude={"edition_fields"})
         # save_record_to_storage should receive cleaned dict
         call_args = bs.save_record_to_storage.call_args
         assert call_args[0][0] == "org-1"

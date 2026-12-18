@@ -56,6 +56,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', 'DOCLING_UNAVAILABLE_REASON'): 1,
     ('api/routes/parsing.py', 'dict', 'AI_SETTINGS_UNAVAILABLE_REASON'): 1,  # a key of a 424 answer's details, not a record's reason
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
+    ('api/routes/parsing.py', 'dict', "'pod_memory'"): 1,  # the 429's error detail (the pod has no memory for it now); retried like the pool's
     ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'missing_parameters'"): 1,

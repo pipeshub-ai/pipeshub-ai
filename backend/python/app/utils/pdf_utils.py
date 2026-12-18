@@ -8,6 +8,8 @@ import os
 
 import pypdfium2 as pdfium
 
+from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
+
 DEFAULT_PAGE_BATCH_SIZE = 10
 
 
@@ -25,9 +27,11 @@ PAGE_BATCH_SIZE = _get_page_batch_size()
 
 
 def get_pdf_page_count(content: bytes) -> int:
-    """Return the number of pages in a PDF binary using pypdfium2."""
-    pdf = pdfium.PdfDocument(content)
-    try:
-        return len(pdf)
-    finally:
-        pdf.close()
+    """Return the number of pages in a PDF binary using pypdfium2, under the process's one pdfium lock: callers count on
+    executor threads, and two threads inside pdfium at once can crash the interpreter."""
+    with PDFIUM_LOCK:
+        pdf = pdfium.PdfDocument(content)
+        try:
+            return len(pdf)
+        finally:
+            pdf.close()
