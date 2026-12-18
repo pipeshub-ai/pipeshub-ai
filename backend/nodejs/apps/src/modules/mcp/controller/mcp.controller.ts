@@ -462,7 +462,9 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
       const mounted = registeredTools(mcpServer);
       // The hook may change the tools served, never add one: an added tool is in no catalog, so the write switch,
       // the scope step-up and the admin's tool list would all miss it.
-      for (const name of Object.keys(mounted)) if (!served.has(name)) mounted[name]?.remove();
+      for (const name of Object.keys(mounted)) {
+        if (!served.has(name)) mounted[name]?.remove();
+      }
       for (const name of policy.disabledTools) mounted[name]?.remove();
 
       // A client that hangs up cancels the call: closing aborts the running handlers' signals.
