@@ -40,7 +40,12 @@ from app.api.routes.skills import (
     upload_resource,
     write_resource,
 )
-from app.services.skills.binary_resources import CheckedFile, FileVerdict, admitted_content, check_file
+from app.services.skills.binary_resources import (
+    CheckedFile,
+    FileVerdict,
+    admitted_content,
+    check_file,
+)
 from app.services.skills.package_importer import SkillPackageImporter
 from tests.support.bound_org import bind_test_org, bound_like_auth
 from tests.support.skill_blobs import InMemorySkillResourceBlobs

@@ -65,7 +65,7 @@ def binary_resource_policy() -> SkillBinaryResourcePolicy | None:
     return edition_services.skill_binary_resource_policy()
 
 
-def _verdict(answer: FileVerdict | bool) -> FileVerdict:
+def _verdict(answer: FileVerdict | bool) -> FileVerdict:  # noqa: FBT001 - a policy may still answer a bool
     return answer if isinstance(answer, FileVerdict) else FileVerdict(bool(answer))
 
 
