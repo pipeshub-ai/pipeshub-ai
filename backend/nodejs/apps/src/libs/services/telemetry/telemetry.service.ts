@@ -178,8 +178,12 @@ export class TelemetryService implements ITelemetryService {
     ];
     let changed = false;
     for (const [key, makeDefault] of defaults) {
-      const stored = config[key];
-      if (stored == null || stored.trim() === '') {
+      // An older config may hold a boolean or a number here, not a string.
+      const stored: unknown = config[key];
+      if (
+        stored == null ||
+        (typeof stored === 'string' && stored.trim() === '')
+      ) {
         config[key] = makeDefault();
         changed = true;
       }

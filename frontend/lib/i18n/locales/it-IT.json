@@ -4112,7 +4112,8 @@
         "title": "Piano",
         "description": "Open source e self-hosted. Business aggiunge sincronizzazione delle autorizzazioni e accesso SAML; Enterprise Edition aggiunge multi-tenancy, provisioning SCIM, log di audit e altro.",
         "descriptionPro": "Business include sincronizzazione delle autorizzazioni e accesso SAML; la pagina {{license}} mostra cosa copre la chiave di questa installazione. Enterprise Edition aggiunge multi-tenancy, provisioning SCIM, log di audit e altro."
-      }
+      },
+      "dataCollectionActive": "I dati di utilizzo vengono raccolti e inviati al server delle metriche configurato. Disattiva questa opzione per interromperla."
     },
     "mcpAccess": {
       "title": "Accesso MCP",

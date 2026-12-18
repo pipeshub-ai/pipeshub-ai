@@ -42,6 +42,7 @@ import {
   storageTypes,
 } from '../constants/constants';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
+import { parseBoolean } from '../../storage/utils/utils';
 import {
   embeddingServerKey,
   secretKeyConfigured,
@@ -49,6 +50,7 @@ import {
 } from '../../../libs/encryptor/secret-key-ring';
 import {
   COLLECTION_NEEDS_CONSENT,
+  METRICS_CONSENT_DEFAULT,
   RENAMED_SIGN_IN_METHODS,
 } from '../../../edition';
 import {
@@ -3087,15 +3089,25 @@ export const getMetricsCollection =
       const metricsCollection = await getMetricsCollectionConfig(
         keyValueStoreService,
       );
-      if (!COLLECTION_NEEDS_CONSENT) {
-        res.status(200).json(metricsCollection).end();
-        return;
-      }
       // The page shows Data Collection only while telemetry can run, so whatever
-      // is collected can always be seen and switched off.
+      // is collected can always be seen and switched off. The stored value is not changed.
       const telemetryEnabled = isTelemetryEnabled();
       if (!telemetryEnabled) {
         metricsCollection.enableMetricCollection = 'false';
+      } else {
+        // Read as the telemetry service reads it (unset or empty takes the default; a boolean or any-case
+        // string counts), so the page shows what takes effect.
+        const stored: unknown = metricsCollection.enableMetricCollection;
+        // Any other stored type reads as off, as parseBoolean reads it.
+        const readable =
+          typeof stored === 'boolean' || typeof stored === 'string'
+            ? stored
+            : null;
+        metricsCollection.enableMetricCollection = String(
+          stored == null || stored === ''
+            ? METRICS_CONSENT_DEFAULT
+            : parseBoolean(readable),
+        );
       }
       res
         .status(200)
