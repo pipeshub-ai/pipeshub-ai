@@ -1004,6 +1004,50 @@ class TestMetaOfANamedPage:
         assert result.filters.applied is not None
 
 
+class TestPeopleFacetsOnANamedPage:
+    """A named page reads both people facets through ``_authored`` alone (the stores' matcher is the only filter there): each facet sent is a clause a record must meet.
+    The matcher is faked with the stores' rule: one clause is an edge of its type to one of its people, and the clauses are ANDed."""
+
+    AUTHORED = {"n001": ["ann"], "n002": ["ann"], "n003": ["bob"]}
+    MODIFIED = {"n001": ["bob"], "n002": ["ann"], "n003": ["ann"]}
+
+    def _graph(self) -> MagicMock:
+        from app.services.graph_db.common.utils import kh_author_edges
+
+        async def matching(record_ids: list[str], org_id: str, *, people: list[dict], **_: object) -> frozenset[str]:
+            assert org_id == "org-1"
+            found = set(record_ids)
+            for clause in people:
+                wanted = set(clause["userIds"]) | set(clause["personIds"])
+                by_record = self.AUTHORED if clause["outTypes"] == kh_author_edges() else self.MODIFIED
+                found = {i for i in found if set(by_record.get(i, ())) & wanted}
+            return frozenset(found)
+
+        graph = MagicMock()
+        graph.get_record_ids_matching = AsyncMock(side_effect=matching)
+        return graph
+
+    async def _ids(self, **people: str) -> list[str]:
+        request = _request()
+        request.app.state.graph_provider = self._graph()
+        with _with_listing(Listing(NamedSet(NODES))):
+            result = await _call(Service(), request=request, **people)
+        return [i.id for i in result.items]
+
+    async def test_author_alone(self) -> None:
+        assert await self._ids(author_ids="ann") == ["n001", "n002"]
+
+    async def test_modifier_alone_lists_what_the_person_edited(self) -> None:
+        assert await self._ids(modifier_ids="ann") == ["n002", "n003"]
+
+    async def test_both_facets_keep_only_the_records_that_meet_both(self) -> None:
+        assert await self._ids(author_ids="ann", modifier_ids="ann") == ["n002"]
+        assert await self._ids(author_ids="ann", modifier_ids="bob") == ["n001"]
+
+    async def test_a_person_with_no_edge_is_the_same_answer_as_no_match(self) -> None:
+        assert await self._ids(modifier_ids="nobody") == [] == await self._ids(modifier_ids="person-of-another-org")
+
+
 class TestAListingFromBeforeTheHooks:
     async def test_one_with_neither_named_nodes_nor_app_ids_is_read_as_it_always_was(self) -> None:
         class Old:
