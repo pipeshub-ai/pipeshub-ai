@@ -86,3 +86,24 @@ def test_citations_a_caller_dropped_before_are_folded_into_the_one_warning(caplo
     line = logged_line(caplog.records, logging.WARNING, "citations.unresolved_refs")
     assert (line.cited, line.unresolved, line.dropped_before) == (3, 2, 2)
 
+
+def test_an_answer_whose_every_text_part_was_removed_still_reports(caplog: pytest.LogCaptureFixture) -> None:
+    # A Private answer that was only `[source](ref8)`: filtering emptied its one text part before normalizing.
+    from app.agents.agent_loop.respond import AnswerFinalizer
+
+    with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
+        result = AnswerFinalizer._normalize_all_parts_citations(
+            None, [{"type": "text", "content": ""}], [], [], {"ref1": URL}, {}, [], dropped_before=1,
+        )
+    assert result == ("", [])
+    line = logged_line(caplog.records, logging.WARNING, "citations.unresolved_refs")
+    assert (line.unresolved, line.dropped_before) == (1, 1)
+
+
+def test_an_empty_answer_with_nothing_removed_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    from app.agents.agent_loop.respond import AnswerFinalizer
+
+    with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
+        AnswerFinalizer._normalize_all_parts_citations(None, [], [], [], {"ref1": URL}, {}, [])
+    assert "citations.unresolved_refs" not in caplog.text
+

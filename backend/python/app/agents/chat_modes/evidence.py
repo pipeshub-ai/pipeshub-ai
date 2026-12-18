@@ -265,7 +265,7 @@ def accepted_turn_citations(
             kept += 1
             return space + keep(f"{bang}[{words}]({target})")
         removed += 1
-        removed_refs += bool(_REF_TARGET_RE.fullmatch(target))
+        removed_refs += sum(bool(_REF_TARGET_RE.fullmatch(part)) for part in target.split(","))  # "ref8,ref9" too
         dropped = words.strip().lower() in _LABELS or _NUMBER_ONLY_RE.fullmatch(words)
         return "" if dropped else space + words
 

@@ -297,6 +297,11 @@ class AnswerFinalizer:
                 text_entries.append((i, part["content"]))
 
         if not text_entries:
+            if dropped_before:  # every text part was a citation the turn removed: still one warning for the answer
+                normalize_citations_and_chunks(
+                    "", final_results, records, ref_to_url=ref_to_url, report_unresolved=True,
+                    dropped_before=dropped_before,
+                )
             return "", []
 
         if len(text_entries) == 1:

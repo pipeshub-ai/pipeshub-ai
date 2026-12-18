@@ -39,12 +39,12 @@ def cited_by_ref(output: str, context: Any, read: Callable[[], Sequence[str]]) -
 
 
 def _cited_by_ref(output: str, context: Any, read: Callable[[], Sequence[str]]) -> tuple[str, int]:  # noqa: ANN401
-    """`cited_by_ref`, and how many citations it dropped (for `citations.unresolved_refs`)."""
+    """`cited_by_ref`, and how many citation ids it dropped (for `citations.unresolved_refs`)."""
     from app.agents.agent_loop.hooks.citations import CitationCollector
 
     ref_to_url = _ref_to_url(CitationCollector(context))
     rewrite = rewrite_engine_citations(output, records_read(read(), ref_to_url), known=frozenset(ref_to_url))
-    return rewrite.text, rewrite.dropped
+    return rewrite.text, rewrite.dropped_refs
 
 
 class EngineAnswer:

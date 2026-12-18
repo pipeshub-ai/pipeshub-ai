@@ -140,6 +140,11 @@ class TestCitationsInAnAnswer:
         _, kept, removed, removed_refs = accepted_turn_citations(written, mapper)
         assert (kept, removed, removed_refs) == (0, 8, 5)
 
+    def test_every_id_of_a_grouped_link_counts(self) -> None:
+        mapper, _ = self._mapper()
+        text, _, removed, removed_refs = accepted_turn_citations("A [source](ref8,ref9).", mapper)
+        assert (removed, removed_refs) == (1, 2)
+
 
 # A link the model writes from injected document text: none may keep a target outside this turn's evidence.
 _OUTSIDE_FORMS = [

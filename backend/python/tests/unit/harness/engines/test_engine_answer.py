@@ -45,6 +45,16 @@ async def test_an_invented_ref_the_engine_drops_is_counted_once(caplog: pytest.L
     assert (line.cited, line.unresolved, line.dropped_before) == (2, 1, 1)
 
 
+async def test_a_footnote_matching_no_record_is_not_counted_as_an_unresolved_ref(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Dropped from the saved citations, but not a citation id: `dropped_before` counts ids only, as the agent path does.
+    context, read = await _searched()
+    with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
+        EngineAnswer(context, lambda: read)("Revenue grew 11% [1].\n\nSources:\n[1] A title no run read")
+    assert "citations.unresolved_refs" not in caplog.text
+
+
 async def test_f3_a_footnote_naming_a_record_the_run_read_is_cited() -> None:
     context, read = await _searched()
     text, citations = EngineAnswer(context, lambda: read)("Revenue grew 11% [1].\n\nSources:\n[1] Q3 report")
