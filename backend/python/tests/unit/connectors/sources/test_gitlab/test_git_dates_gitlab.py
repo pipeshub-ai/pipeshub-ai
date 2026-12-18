@@ -306,16 +306,23 @@ def _node(rid: str, path: str, created: int | None = None, updated: int | None =
     }
 
 
-def _backfill_repos(nodes: list[dict[str, Any]], outcome: Any) -> tuple[ReposSync, MagicMock]:  # noqa: ANN401
+def _backfill_repos(
+    nodes: list[dict[str, Any]], outcome: Any, files: list[dict[str, Any]] | None = None,  # noqa: ANN401
+) -> tuple[ReposSync, MagicMock]:
     from contextlib import asynccontextmanager
 
     c = make_mock_connector()
 
-    async def get_nodes_by_filters(*, return_fields: list[str] | None = None, **_: object) -> list[dict[str, Any]]:
+    async def get_nodes_by_filters(
+        *, collection: str = "", return_fields: list[str] | None = None, **_: object,
+    ) -> list[dict[str, Any]]:
         # like the store: a node carries only the fields asked for (and a read that names none gets everything)
-        return [{f: n[f] for f in return_fields if f in n} if return_fields else dict(n) for n in nodes]
+        found = (files or []) if collection == "codeFiles" else nodes
+        return [{f: n[f] for f in return_fields if f in n} if return_fields else dict(n) for n in found]
 
-    tx = MagicMock(get_nodes_by_filters=get_nodes_by_filters)
+    tx = MagicMock(
+        get_nodes_by_filters=get_nodes_by_filters, get_record_group_by_external_id=AsyncMock(return_value=SimpleNamespace(id="g1")),
+    )
 
     @asynccontextmanager
     async def transaction(*_: object, **__: object):  # noqa: ANN202
@@ -646,3 +653,14 @@ async def test_a_sync_that_stores_records_at_the_walked_head_has_them_dated() ->
     await repos._run_code_file_timestamp_backfill(7)
     repos._dates.dates_for.assert_awaited_once()
     assert sorted(p["id"] for batch in repos._written for p in batch) == ["r1", "r2"]  # type: ignore[attr-defined]
+
+
+async def test_the_history_is_asked_for_the_stored_path_not_one_read_from_an_encoded_id() -> None:
+    """A legacy id ``a%20b/x.py`` ends in the file's name, but the file is ``x.py`` in the folder ``a b``: the stored path is used."""
+    from app.connectors.sources.gitlab.git_dates import DateOutcome
+
+    node = {**_node("r1", "a%20b/x.py"), "webUrl": None}
+    repos, _c = _backfill_repos([node], DateOutcome("git", {"a b/x.py": (1, 2)}), files=[{"_key": "r1", "filePath": "a b/x.py"}])
+    await repos._run_code_file_timestamp_backfill(7)
+    assert repos._dates.dates_for.await_args.args[3] == ["a b/x.py"]
+    assert [p["id"] for batch in repos._written for p in batch] == ["r1"]  # type: ignore[attr-defined]

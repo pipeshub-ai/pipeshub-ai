@@ -1353,7 +1353,8 @@ async def _backfill_paths(nodes: list[dict]) -> set[str]:
     from contextlib import asynccontextmanager
 
     c = make_mock_connector()
-    tx = MagicMock(get_nodes_by_filters=AsyncMock(return_value=nodes))
+    # no stored paths (records of an older build): the path is read from the id or the link
+    tx = MagicMock(get_nodes_by_filters=AsyncMock(return_value=nodes), get_record_group_by_external_id=AsyncMock(return_value=None))
 
     @asynccontextmanager
     async def transaction(*_: object, **__: object) -> AsyncIterator[MagicMock]:

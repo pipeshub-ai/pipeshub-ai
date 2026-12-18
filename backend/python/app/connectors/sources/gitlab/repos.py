@@ -3174,11 +3174,18 @@ class ReposSync:
                 return  # this head's dates are written; what the walk could not date stays undated, with no call per file
             external_group_id = f"{project_id}-code-repository"
             async with c.data_store_provider.transaction() as tx_store:
+                group = await tx_store.get_record_group_by_external_id(c.connector_id, external_group_id)
+                files = [] if group is None else await tx_store.get_nodes_by_filters(
+                    collection=CollectionNames.CODE_FILES.value,
+                    filters={"connectorId": c.connector_id, "recordGroupId": group.id},
+                    return_fields=["_key", "filePath"],
+                )
                 nodes = await tx_store.get_nodes_by_filters(
                     collection=CollectionNames.RECORDS.value,
                     filters={"connectorId": c.connector_id, "recordType": RecordType.CODE_FILE.value, "externalGroupId": external_group_id},
                     return_fields=_DATE_FIELDS,
                 )
+            stored_paths = {str(n.get("id") or n.get("_key")): n.get("filePath") for n in files or []}
 
             path_to_record_ids: dict[str, list[str]] = {}
             stored: dict[str, tuple[int | None, int | None]] = {}  # record id -> its stored (created, updated)
@@ -3190,11 +3197,13 @@ class ReposSync:
                 external_id = node.get("externalRecordId") or ""
                 if not record_id:
                     continue
-                # A raw id ends in the file's name and is read as it is; an encoded one (stored by an
-                # older build until its walk moves it) does not, and GitLab's own webUrl is decoded instead.
-                file_path = _repo_path_from_blob_web_url(external_id, decode=False)
-                if not file_path or file_path.rsplit("/", 1)[-1] != node.get("recordName"):
-                    file_path = _repo_path_from_blob_web_url(node.get("webUrl"))
+                # The stored path is the raw one. Without it: a raw id ends in the file's name and is read as it is; an encoded one
+                # (stored by an older build until its walk moves it) does not, and GitLab's own webUrl is decoded instead.
+                file_path = stored_paths.get(str(record_id))
+                if not file_path:
+                    file_path = _repo_path_from_blob_web_url(external_id, decode=False)
+                    if not file_path or file_path.rsplit("/", 1)[-1] != node.get("recordName"):
+                        file_path = _repo_path_from_blob_web_url(node.get("webUrl"))
                 if not file_path:
                     continue
                 path_to_record_ids.setdefault(file_path, []).append(record_id)
