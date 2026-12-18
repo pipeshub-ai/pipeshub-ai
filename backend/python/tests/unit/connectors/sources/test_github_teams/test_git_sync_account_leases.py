@@ -203,8 +203,9 @@ async def test_another_account_checking_after_the_gate_finds_the_repository_in_u
     seen: list = []
     _rita_check_during(maya, "_start", lambda: rita_stamp(rita), seen)
     assert await maya.full_sync(s1.repo(), head) is True
-    (result,) = seen
-    assert not result and result.busy == frozenset({layout.repo_dir(maya.cache_root, maya.key_of(1)).name}), "maya's lease was not seen"
+    assert seen, "rita's check did not run"
+    for result in seen:  # a stalled listing is retried, so the use can start more than once: every check must see the lease
+        assert not result and result.busy == frozenset({layout.repo_dir(maya.cache_root, maya.key_of(1)).name}), "maya's lease was not seen"
     assert old.exists(), "rita's check dropped the repository maya was using"
     assert _state(maya, maya.c).split()[1] == "unsettled", "rita settled with a repository maya was using"
 
@@ -223,8 +224,7 @@ async def test_another_account_checking_after_the_gate_finds_the_repository_in_u
     seen: list = []
     _rita_check_during(maya, "_start", lambda: rita_stamp(rita), seen)
     await maya.history.commit_dates(repo, s1.head(), ["d/f1.py"])
-    (result,) = seen
-    assert not result and old.exists(), "rita's check ran over the repository maya's history walk was using"
+    assert seen and all(not result for result in seen) and old.exists(), "rita's check ran over the repository maya's history walk was using"
 
 
 @pytest.mark.parametrize("host", HOSTS)
@@ -307,8 +307,7 @@ async def test_another_account_checking_after_the_gate_finds_the_repository_in_u
         await maya.delta_content(repo, {"d/new.py": new_blob}, new)
     else:
         await maya.read_blob(1, blob)
-    (result,) = seen
-    assert not result and old.exists(), f"rita's check ran over the repository maya's {entry} was using"
+    assert seen and all(not result for result in seen) and old.exists(), f"rita's check ran over the repository maya's {entry} was using"
 
 
 @pytest.mark.parametrize("host", HOSTS)
