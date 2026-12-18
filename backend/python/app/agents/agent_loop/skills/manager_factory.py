@@ -60,8 +60,8 @@ from app.agents.agent_loop.skills.builtin_seeder import (
     builtin_pack_roots,
 )
 from app.agents.agent_loop.skills.graph_store import (
-    SharedSkillRights,
     SkillVisibility,
+    member_teams,
 )
 from app.agents.agent_loop.skills.graph_tracker import GraphUsageTracker
 from app.agents.agent_loop.skills.offer import skill_viewers
@@ -313,7 +313,6 @@ async def _build_manager(
     retrieval_service: Any,
     extractor_transport: "TransportRegistry | None",
     visibility: SkillVisibility,
-    rights: SharedSkillRights | None = None,
     provenance: Callable[[], SkillProvenance] | None = None,
     origins: "SkillOrigins | None" = None,
     own_skills: bool = True,
@@ -323,7 +322,7 @@ async def _build_manager(
     from app.edition_services import skill_store
 
     store = skill_store(
-        graph_provider, org_id, user_id, visibility=visibility, rights=rights, provenance=provenance,
+        graph_provider, org_id, user_id, visibility=visibility, provenance=provenance,
         also_visible=visibility.shared, origins=origins, own_skills=own_skills,
         is_admin=is_admin, reserved_names=_reserved_skill_names,
         **store_options,
@@ -437,9 +436,12 @@ async def build_runtime_skill_manager(
         context.graph_provider, context.org_id, owner_key or "", config,
         retrieval_service=context.retrieval_service,
         extractor_transport=transport_registry,
-        # Never the raw account id unvetted, and never the org-wide view: a skill reaches another
-        # person's run only through the agent's assignment.
-        visibility=SkillVisibility.of([owner_key, *aliases], shared=getattr(context, "agent_skills", None) or ()),
+        # Never the raw account id unvetted, and never the org-wide view: another person's skill reaches the run
+        # only through the agent's assignment, or a share that names the person, their team or the org.
+        visibility=SkillVisibility.of(
+            [owner_key, *aliases], shared=getattr(context, "agent_skills", None) or (),
+            teams=await member_teams(context.graph_provider, context.org_id, [owner_key]),
+        ),
         provenance=provenance,
         origins=origins,
         own_skills=own_skills,
@@ -456,20 +458,18 @@ async def build_management_skill_manager(
     retrieval_service: Any,
     *,
     visibility: SkillVisibility | None = None,
-    rights: SharedSkillRights | None = None,
     is_admin: bool = False,
     **store_options: object,
 ) -> SkillManager:
-    """Management profile for the REST API: creator-scoped reads (see
-    `SkillVisibility`; the routes widen them to the caller's team and org
-    commands), no learning-loop extractor, no
+    """Management profile for the REST API: the caller's own skills and those
+    shared with them (see `SkillVisibility`), no learning-loop extractor, no
     builtin-pack seeding side effect. Never returns `None` — routes call
     this only once `graph_provider` is already known to exist (same
     `get_services()` guard every other agent route uses).
 
     `is_admin` is passed only by a route that has checked the caller's live
-    organization role. An admin's manager sees every skill in the org, so it
-    can change the availability of, or delete, one a member created.
+    organization role. It lets the manager change a builtin's availability;
+    it gives no access to a member's skill.
 
     `store_options` are what the edition's store takes beyond these
     (`app.edition_services.skill_store`)."""
@@ -479,7 +479,6 @@ async def build_management_skill_manager(
         retrieval_service=retrieval_service,
         extractor_transport=None,
         visibility=visibility or SkillVisibility.of([user_id]),
-        rights=rights,
         is_admin=is_admin,
         **store_options,
     )

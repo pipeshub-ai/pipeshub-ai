@@ -54,7 +54,7 @@ ALLOWED = {
 
 
 # (function, callee) that may receive `self._graph`: the callee only reads.
-PASSED = {("get_referential_usage", "collect_referential_usage")}
+PASSED = {("get_referential_usage", "collect_referential_usage"), ("in_force", "member_teams")}
 
 
 def _is_self_graph(node: ast.AST) -> bool:

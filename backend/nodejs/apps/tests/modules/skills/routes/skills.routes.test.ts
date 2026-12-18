@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import axios from 'axios'
-import { createSkillsRouter } from '../../../../src/modules/skills/routes/skills.routes'
+import { createSkillsRouter, skillTransferSchema } from '../../../../src/modules/skills/routes/skills.routes'
 
 // ---------------------------------------------------------------------------
 // Shared helpers (mirrors mcp_servers.routes.test.ts's pattern for this
@@ -49,7 +49,6 @@ const READ_ROUTES: Array<[string, string]> = [
   ['get', '/'],
   ['get', '/categories'],
   ['get', '/search'],
-  ['get', '/admin/skills'],
   ['get', '/candidates/pending'],
   ['get', '/:name'],
   ['get', '/:name/export'],
@@ -71,6 +70,7 @@ const WRITE_ROUTES: Array<[string, string]> = [
   ['post', '/import/upload/save'],
   ['post', '/'],
   ['post', '/with-files'],
+  ['post', '/_transfer'],
   ['put', '/:name'],
   ['patch', '/:name/body'],
   ['post', '/:name/rename'],
@@ -103,6 +103,21 @@ describe('skills/routes/skills.routes', () => {
       const router = createSkillsRouter(container)
       expect(findRoute(router, '/reviews/pending', 'get')).to.equal(undefined)
       expect(findRoute(router, '/:name/review', 'post')).to.equal(undefined)
+    })
+
+    it('serves no admin listing of members\' skills: a skill is reached only through a share', () => {
+      const { container } = makeContainer()
+      const router = createSkillsRouter(container)
+      expect(findRoute(router, '/admin/skills', 'get')).to.equal(undefined)
+      expect(findRoute(router, '/commands/share-targets', 'get')).to.equal(undefined)
+    })
+
+    it('checks a skill transfer body: two user ids and nothing else', () => {
+      const parse = (body: unknown) => skillTransferSchema.safeParse({ body }).success
+      expect(parse({ fromUserId: 'u1', toUserId: 'u2' })).to.equal(true)
+      expect(parse({ fromUserId: 'u1' })).to.equal(false)
+      expect(parse({ fromUserId: '', toUserId: 'u2' })).to.equal(false)
+      expect(parse({ fromUserId: 'u1', toUserId: 'u2', scope: 'org' })).to.equal(false)
     })
 
     it('every route should have authenticate + scope-check + handler middleware', () => {

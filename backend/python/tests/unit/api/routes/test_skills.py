@@ -26,13 +26,11 @@ async def _check_usage(name: str, org_id: str, graph_provider) -> dict:
 
 
 def _caller_ctx(**extra: object) -> dict:
-    """What `_build_manager` adds for SLASH1 S4: a store that sees no shared skill, and no shared-skill rights."""
-    from app.agents.agent_loop.skills.graph_store import SharedSkillRights
-
+    """What `_build_manager` adds: a store that sees no shared skill, and the caller's ids and teams."""
     store = MagicMock()
     store.sharing = AsyncMock(return_value=None)
     store.sharings = AsyncMock(return_value={})
-    return {"store": store, "rights": SharedSkillRights(), "teams": {}, "userKey": "uk1", **extra}
+    return {"store": store, "teams": {}, "userKey": "uk1", "userId": "u1", **extra}
 
 
 def _metadata(**overrides: object) -> SkillMetadata:

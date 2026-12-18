@@ -36,6 +36,17 @@ async def test_a_co_workers_skill_is_not_linked() -> None:
     assert await _linked(docs, "user-a-key", ["theirs"]) == []
 
 
+async def test_a_skill_shared_with_the_caller_their_team_or_the_org_is_linked_and_another_teams_is_not() -> None:
+    docs = {
+        "org-1_to-me": {**_doc("to-me", created_by="user-b-key"), "shares": ["user:user-a-key:viewer"]},
+        "org-1_to-team": {**_doc("to-team", created_by="user-b-key"), "shares": ["team:team-1:viewer"]},
+        "org-1_to-org": {**_doc("to-org", created_by="user-b-key"), "shares": ["org::viewer"]},
+        "org-1_other-team": {**_doc("other-team", created_by="user-b-key"), "shares": ["team:team-2:editor"]},
+    }
+    names = ["to-me", "to-team", "to-org", "other-team"]
+    assert await _linked(docs, "user-a-key", names) == ["to-me", "to-team", "to-org"]
+
+
 async def test_a_builtin_the_seeder_wrote_is_linked_for_everyone() -> None:
     docs = {"org-1_pack": _doc("pack", source="builtin", created_by=SEED_IDENTITY)}
     assert await _linked(docs, "user-a-key", ["pack"]) == ["pack"]
@@ -171,7 +182,7 @@ def test_the_route_links_with_the_skill_stores_scoped_read() -> None:
     from app.api.routes import agent
 
     source = inspect.getsource(agent._create_skill_edges)
-    assert "skill_store(graph_provider, org_id, user_key)" in source
+    assert "skill_store(graph_provider, org_id, user_key, visibility=SkillVisibility.of(" in source
     assert "org_id = current_org_id()" in source
     assert "await store.get_status(name, transaction=transaction)" in source
     assert "get_document" not in source

@@ -29,7 +29,6 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
 from app.agents.agent_loop.skills.builtin_seeder import SEED_IDENTITY
 from app.agents.agent_loop.skills.graph_store import (
     GraphSkillStore,
-    SharedSkillRights,
     SkillVisibility,
     erase_session_learned_skills,
     erase_skill_author,
@@ -68,7 +67,7 @@ def _md(name: str) -> str:
     return _SKILL_MD.replace("deploy-service", name)
 
 
-def _store(graph: FakeGraphProvider, user: str = "user-1", **kw: bool | SharedSkillRights) -> GraphSkillStore:
+def _store(graph: FakeGraphProvider, user: str = "user-1", **kw: bool) -> GraphSkillStore:
     return GraphSkillStore(graph, "org-1", user, **kw)
 
 
@@ -967,7 +966,7 @@ class TestErasure:
         self, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
         graph = FakeGraphProvider()
-        store = _store(graph, rights=SharedSkillRights(org_admin=True))
+        store = _store(graph)
         await store.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "personal"})
         await store.update_skill(_NAME, _EDITED, resources={"notes.md": "personal 2"})
         await store.create_skill("shared-one", _md("shared-one"), resources={"notes.md": "shared"})

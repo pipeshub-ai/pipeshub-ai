@@ -283,7 +283,7 @@ class TestBuildRuntimeSkillManager:
     @pytest.mark.asyncio
     async def test_runtime_reads_the_users_own_and_the_agents_shared_skills(self) -> None:
         """CPS SK-1/SK-2: the running user by their graph key and their vetted account id, plus what the agent
-        assigns (A-7)."""
+        assigns (A-7), and their teams, whose shares apply to them."""
         from types import SimpleNamespace
 
         from app.agents.agent_loop.skills.manager_factory import (
@@ -292,6 +292,7 @@ class TestBuildRuntimeSkillManager:
 
         graph = MagicMock()
         graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: _USERS.get(key))
+        graph.get_user_team_roles = AsyncMock(return_value=[{"teamId": "ops", "role": "MEMBER"}])
         context = SimpleNamespace(
             graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             agent_skills=["team-playbook"],
@@ -304,7 +305,8 @@ class TestBuildRuntimeSkillManager:
         # Stamped by the graph user key, the kind a skill's `createdBy` holds; the account id only matches a
         # skill an earlier run stamped with it, and only once no user holds it as a key.
         assert args[2] == "key-u"
-        assert kwargs["visibility"] == SkillVisibility.of(["key-u", "u"], shared=["team-playbook"])
+        assert kwargs["visibility"] == SkillVisibility.of(["key-u", "u"], shared=["team-playbook"], teams=["ops"])
+        graph.get_user_team_roles.assert_awaited_once_with("key-u", "o")
         assert kwargs["account_id"] == "u"
 
     @pytest.mark.asyncio
@@ -350,7 +352,7 @@ class TestBuildRuntimeSkillManager:
             await build_runtime_skill_manager(context, MagicMock())
         args, kwargs = build.call_args
         assert args[2] == "key-u"
-        assert kwargs["visibility"] == SkillVisibility.of(["key-u"])
+        assert kwargs["visibility"] == SkillVisibility.of(["key-u"], teams=[])
         assert kwargs["account_id"] is None
 
     @pytest.mark.asyncio
@@ -374,7 +376,7 @@ class TestBuildRuntimeSkillManager:
             await build_runtime_skill_manager(context, MagicMock())
         args, kwargs = build.call_args
         assert args[2] == ""
-        assert kwargs["visibility"] == SkillVisibility.of([])
+        assert kwargs["visibility"] == SkillVisibility.of([], teams=[])
         assert kwargs["account_id"] is None
 
 
@@ -491,7 +493,7 @@ class TestBuildManagerInternal:
         args, kwargs = mock_store.call_args
         assert args == (gp, "org", "user")
         assert kwargs == {
-            "visibility": SkillVisibility.of(["creator-scope"]), "rights": None, "provenance": None,
+            "visibility": SkillVisibility.of(["creator-scope"]), "provenance": None,
             "also_visible": frozenset(), "origins": None, "own_skills": True,
             "is_admin": False, "reserved_names": _reserved_skill_names,
         }
