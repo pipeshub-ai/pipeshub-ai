@@ -3179,11 +3179,14 @@ class ReposSync:
                     collection=CollectionNames.CODE_FILES.value,
                     filters={"connectorId": c.connector_id, "recordGroupId": group.id},
                     return_fields=["_key", "filePath"],
+                    # A failed read is not "no stored paths": the fallback would ask the history for encoded paths.
+                    raise_on_error=True,
                 )
                 nodes = await tx_store.get_nodes_by_filters(
                     collection=CollectionNames.RECORDS.value,
                     filters={"connectorId": c.connector_id, "recordType": RecordType.CODE_FILE.value, "externalGroupId": external_group_id},
                     return_fields=_DATE_FIELDS,
+                    raise_on_error=True,
                 )
             stored_paths = {str(n.get("id") or n.get("_key")): n.get("filePath") for n in files or []}
 

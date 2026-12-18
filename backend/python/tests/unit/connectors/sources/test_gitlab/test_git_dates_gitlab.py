@@ -308,14 +308,20 @@ def _node(rid: str, path: str, created: int | None = None, updated: int | None =
 
 def _backfill_repos(
     nodes: list[dict[str, Any]], outcome: Any, files: list[dict[str, Any]] | None = None,  # noqa: ANN401
+    *, files_fail: bool = False,
 ) -> tuple[ReposSync, MagicMock]:
     from contextlib import asynccontextmanager
 
     c = make_mock_connector()
 
     async def get_nodes_by_filters(
-        *, collection: str = "", return_fields: list[str] | None = None, **_: object,
+        *, collection: str = "", return_fields: list[str] | None = None, raise_on_error: bool = False, **_: object,
     ) -> list[dict[str, Any]]:
+        if files_fail and collection == "codeFiles":
+            # like the store: a failed read raises only when asked to, and is otherwise an empty answer
+            if raise_on_error:
+                raise ConnectionError("graph unavailable")
+            return []
         # like the store: a node carries only the fields asked for (and a read that names none gets everything)
         found = (files or []) if collection == "codeFiles" else nodes
         return [{f: n[f] for f in return_fields if f in n} if return_fields else dict(n) for n in found]
@@ -653,6 +659,18 @@ async def test_a_sync_that_stores_records_at_the_walked_head_has_them_dated() ->
     await repos._run_code_file_timestamp_backfill(7)
     repos._dates.dates_for.assert_awaited_once()
     assert sorted(p["id"] for batch in repos._written for p in batch) == ["r1", "r2"]  # type: ignore[attr-defined]
+
+
+async def test_a_failed_stored_path_read_dates_nothing_and_leaves_the_head_to_retry() -> None:
+    """The stored-path read failed: the encoded id is not sent to the history in its place, and the head is not marked walked."""
+    from app.connectors.sources.gitlab.git_dates import DateOutcome
+
+    node = {**_node("r1", "a%20b/x.py"), "webUrl": None}
+    repos, _c = _backfill_repos([node], DateOutcome("git", {"a%20b/x.py": (1, 2)}), files_fail=True)
+    await repos._run_code_file_timestamp_backfill(7)
+    repos._dates.dates_for.assert_not_awaited()  # type: ignore[attr-defined]
+    repos._dates.mark_walked.assert_not_called()  # type: ignore[attr-defined]
+    assert not repos._written  # type: ignore[attr-defined]
 
 
 async def test_the_history_is_asked_for_the_stored_path_not_one_read_from_an_encoded_id() -> None:
