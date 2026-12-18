@@ -42,6 +42,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
+    DeleteSource,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
@@ -2070,16 +2071,60 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             read_drive is None or match_key(read_drive) == match_key(drive_id)
         )
 
+    async def _site_filter_held(self) -> bool:
+        """Whether the site filter holds this run: under In, an entry names no site the discovery found. A held filter
+        removes nothing, as a folder filter with an entry not found does (``_folder_filter_held``): a mistyped or
+        deleted site would otherwise remove every other site. The admin is told once which entries were not found,
+        after a complete discovery; an incomplete one holds without telling, as the run reports what it missed."""
+        site_filter = self.sync_filters.get(SyncFilterKey.SITE_IDS)
+        not_found: list[tuple[int, str]] = []
+        if site_filter is not None and not site_filter.is_empty() and isinstance(site_filter.value, list):
+            operator = site_filter.get_operator()
+            if (operator.value if hasattr(operator, 'value') else str(operator)) == FilterOperator.IN:
+                not_found = [(position, str(value)) for position, value in enumerate(site_filter.value, start=1)
+                             if value not in self._discovered_site_ids]
+        complete = getattr(self, '_discovery_complete', False)
+        if complete:
+            await self._tell_sites_not_found(not_found)
+        if not_found:
+            log_event(self.logger, "sharepoint.site_filter.held", level=logging.WARNING,
+                      connector_id=self.connector_id, not_found=len(not_found), discovery_complete=complete)
+        return bool(not_found)
+
+    async def _tell_sites_not_found(self, not_found: list[tuple[int, str]]) -> None:
+        """Tell the admin once which site filter entries were not found; again only when that set changes."""
+        entries = ", ".join(f"entry {position} ({value})" for position, value in not_found)
+        await self._tell_not_found_once(
+            "site_filter", f"/services/connectors/{self.connector_id}/sharepoint/site_filter_not_found", not_found,
+            "SharePoint: sites in the site filter were not found",
+            f"In the site filter of {self.display_name}, {entries} is not a site SharePoint has. Until every entry is "
+            "found the filter removes nothing: sites outside the ones found are not synced, and content already "
+            "synced from them stays. Fix or remove the entry to apply the filter.",
+        )
+
     def _folders_not_found_path(self) -> str:
         return f"/services/connectors/{self.connector_id}/sharepoint/folder_filter_not_found"
 
     async def _tell_folders_not_found(self, not_found: list[tuple[int, str]]) -> None:
         """Tell the admin once which folder filter entries were not found; again only when that set changes."""
-        path = self._folders_not_found_path()
+        entries = ", ".join(f"entry {position} ({value})" for position, value in not_found)
+        await self._tell_not_found_once(
+            "folder_filter", self._folders_not_found_path(), not_found,
+            "SharePoint: folders in the folder filter were not found",
+            f"In the folder filter of {self.display_name}, {entries} is not a folder SharePoint has. Until "
+            "every entry is found the filter removes nothing: new content in the folders found is still "
+            "left out, and content already synced there stays readable as SharePoint allows. Fix or remove "
+            "the entry to apply the filter.",
+        )
+
+    async def _tell_not_found_once(
+        self, filter_name: str, path: str, not_found: list[tuple[int, str]], title: str, message: str,
+    ) -> None:
+        """Send one warning for the filter entries not found, kept at ``path``; again only when that set changes."""
         try:
             state = await self.config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
         except Exception as e:  # the notice waits for a run that can read what was told
-            error_class.log_failure(self.logger, "sharepoint.folder_filter.notice_unread", e, level=logging.WARNING,
+            error_class.log_failure(self.logger, f"sharepoint.{filter_name}.notice_unread", e, level=logging.WARNING,
                                     include_error_text=False, connector_id=self.connector_id)
             return
         state = state if isinstance(state, dict) else {}
@@ -2088,17 +2133,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         if (told or []) == now:
             return
         if not_found:
-            entries = ", ".join(f"entry {position} ({value})" for position, value in not_found)
             outcome = await self.notify_and_wait(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
-                title="SharePoint: folders in the folder filter were not found",
-                message=(
-                    f"In the folder filter of {self.display_name}, {entries} is not a folder SharePoint has. Until "
-                    "every entry is found the filter removes nothing: new content in the folders found is still "
-                    "left out, and content already synced there stays readable as SharePoint allows. Fix or remove "
-                    "the entry to apply the filter."
-                ),
+                title=title,
+                message=message,
             )
             if outcome is not NotificationOutcome.SENT:
                 return
@@ -2832,11 +2871,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                                     content_changed=False, permissions_changed=False)
             return None
 
-        is_new = existing_record is None
+        # One the connector put in the trash (a filter left it out, say) is written again as new, so the save restores
+        # it: an unchanged eTag would otherwise only rewrite its grants, and it would stay in the trash.
+        restoring = self._in_connector_trash(existing_record)
+        is_new = existing_record is None or restoring
         is_updated = False
         metadata_changed = False
         content_changed = False
-        if existing_record:
+        if existing_record and not restoring:
             # A parent that moved without the item changing: records written before the library's root
             # folder was recognised in delta hang under a placeholder of the root's bare id.
             if existing_record.external_revision_id != getattr(item, 'e_tag', None) or (
@@ -3463,6 +3505,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             elif source_page is None or self._page_in_scope(source_page):
                 self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
 
+    @staticmethod
+    def _in_connector_trash(record: Record | None) -> bool:
+        """Whether a stored record is in the trash because the connector put it there (a filter left it out, or the
+        source deleted it): writing it again restores it. One a user deleted stays in the trash."""
+        return record is not None and record.is_deleted and record.delete_source == DeleteSource.CONNECTOR
+
     def _page_in_scope(self, page: SitePage) -> bool:
         return self._pass_page_date_filters(page) and not self._is_system_page(page)
 
@@ -3489,12 +3537,23 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if not page_id:
                 continue
             listed.add(page_id)
+            existing_record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, page_id)
             if not self._page_in_scope(page):
+                if existing_record is not None and not existing_record.is_deleted:
+                    # Synced before, and the date filters leave it out now: it leaves PipesHub as a file does.
+                    yield (None, [], RecordUpdate(
+                        record=None, external_record_id=page_id, is_new=False, is_updated=False, is_deleted=True,
+                        metadata_changed=False, content_changed=False, permissions_changed=False,
+                    ))
                 continue
 
-            existing_record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, page_id)
-            is_new = existing_record is None
-            is_updated = bool(existing_record) and existing_record.external_revision_id != getattr(page, 'e_tag', None)
+            # One the connector put in the trash comes back as new (``_process_drive_item``).
+            restoring = self._in_connector_trash(existing_record)
+            is_new = existing_record is None or restoring
+            is_updated = (
+                bool(existing_record) and not restoring
+                and existing_record.external_revision_id != getattr(page, 'e_tag', None)
+            )
 
             page_access = await self._get_page_access(site_id, page_id, pages_scope)
             if page_access is None:
@@ -4212,7 +4271,15 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             else:
                 await self._sync_user_groups(sites)
             await self._remove_deleted_sites()
-            await self._remove_filtered_out(FILTERED_SITES_SYNC_POINT_KEY, self._filtered_out_site_ids, self._forget_site)
+            if await self._site_filter_held():
+                # A site that does not exist must not decide what is removed: the sites the filter leaves out are not
+                # synced, but what was synced from them stays.
+                for site_id in sorted(self._filtered_out_site_ids):
+                    await self._keep_stored_site(site_id)
+            else:
+                await self._remove_filtered_out(
+                    FILTERED_SITES_SYNC_POINT_KEY, self._filtered_out_site_ids, self._forget_site
+                )
 
             site_record_groups_with_permissions = []
             for site in sites:

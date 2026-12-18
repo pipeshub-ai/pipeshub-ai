@@ -1,0 +1,191 @@
+"""SharePoint Online when its sync filters change, over the fake tenant of ``test_sharepoint_online_sync_behaviour``
+(Eng with i1, i2, i-old and pages pg1, pg2, pg-old; Ops with o1).
+
+The records db models the trash: a delete keeps the record, deleted by the connector, and only a full write restores
+it, as the processor does.
+
+- What a filter removed comes back when the filter is widened or cleared.
+- A page the date filter leaves out is removed, as a file is.
+- A Site In entry that names no site holds the filter: it removes nothing and the admin is told once.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+import pytest
+from app.config.constants.arangodb import DeleteSource
+from app.connectors.core.sync import sync_runner
+from ms_graph_fakes import page
+from sharepoint_behaviour_fakes import (
+    DRIVE_ID,
+    SITE_ID,
+    SP_HOST,
+    drive_path,
+    drive_payload,
+    ready_connector,
+    root_item,
+    route_sharepoint_http,
+    serve_library_permissions,
+    serve_site_pages_permissions,
+)
+from test_sharepoint_online_sync_behaviour import (
+    OPS_DRIVE,
+    OPS_ID,
+    OPS_ROOT,
+    PAGES,
+    run_full_sync,
+    serve_eng_and_ops,
+    site_page,
+)
+
+OPS_RECORDS = {f"{OPS_DRIVE}:root:{OPS_ROOT}", "o1"}
+NO_SUCH_SITE = f"{SP_HOST},{'0' * 32},{'0' * 32}"
+JUNE_2024 = int(datetime(2024, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+@pytest.fixture(autouse=True)
+def no_retry_owed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An incomplete full sync leaves the connector id in this module-level set for the rest of the process.
+    monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+
+
+@pytest.fixture
+def api(cloud: Any, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+    route_sharepoint_http(monkeypatch, cloud)
+    cloud.on("GET", drive_path(), page([drive_payload()]))
+    cloud.on("GET", f"/v1.0/drives/{DRIVE_ID}/root", root_item())
+    serve_library_permissions(cloud)
+    serve_site_pages_permissions(cloud)
+    return cloud
+
+
+@pytest.fixture
+async def connector(api: Any, db: Any, checkpoints: Any) -> Any:  # noqa: ANN401
+    return await ready_connector(api, db, checkpoints)
+
+
+@pytest.fixture
+async def synced(connector: Any, api: Any, db: Any) -> Any:  # noqa: ANN401
+    serve_eng_and_ops(api)
+    db.keep_trash()
+    await connector.run_sync()
+    assert OPS_RECORDS | {"i1", "i2", "pg1", "pg2"} <= set(db.records)
+    return connector
+
+
+def set_filters(connector: Any, **values: dict[str, Any]) -> None:  # noqa: ANN401
+    connector.config_service.config["filters"] = {"sync": {"values": values}}
+
+
+def ops_library(connector: Any) -> dict[str, Any]:  # noqa: ANN401
+    """The library filter's Not in, with the Ops library."""
+    url = connector._normalize_document_library_url(drive_payload(OPS_DRIVE, "Ops Docs")["webUrl"])
+    return {"operator": "not_in", "value": [url], "type": "multiselect"}
+
+
+def sites(operator: str, *site_ids: str) -> dict[str, Any]:
+    return {"operator": operator, "value": list(site_ids), "type": "multiselect"}
+
+
+def modified_after(epoch_ms: int) -> dict[str, Any]:
+    return {"operator": "is_after", "type": "datetime", "value": {"start": epoch_ms, "end": None}}
+
+
+def site_notices(connector: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    return [n for n in connector._notification_service.sent if "site filter" in str(n.get("title"))]
+
+
+class TestWhatAFilterRemovedComesBack:
+    async def test_a_library_excluded_then_included_again_is_restored(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, drive_ids=ops_library(synced))
+        await run_full_sync(synced, db, checkpoints)
+        assert not OPS_RECORDS & set(db.records)
+        assert OPS_RECORDS <= set(db.trash)
+
+        set_filters(synced)
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_RECORDS <= set(db.records)
+        assert not OPS_RECORDS & set(db.trash)
+
+    async def test_pages_left_out_by_a_date_filter_are_removed_and_restored_when_it_is_cleared(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, modified=modified_after(JUNE_2024))
+        await run_full_sync(synced, db, checkpoints)
+        assert not {"pg1", "pg2"} & set(db.records)
+
+        set_filters(synced)
+        await run_full_sync(synced, db, checkpoints)
+
+        assert {"pg1", "pg2"} <= set(db.records)
+
+    async def test_a_page_the_date_filter_still_includes_stays(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        recent = {**site_page("pg1", "Home"), "lastModifiedDateTime": "2024-07-01T10:00:00Z"}
+        api.on("GET", PAGES, page([recent, site_page("pg2", "News"), site_page("pg-old", "Old")]))
+        set_filters(synced, modified=modified_after(JUNE_2024))
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert "pg1" in db.records
+        assert not {"pg2", "pg-old"} & set(db.records)
+
+    async def test_a_record_a_user_deleted_stays_in_the_trash(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
+        record = db.records.pop("i2")
+        db.trash["i2"] = record.model_copy(update={"is_deleted": True, "delete_source": DeleteSource.USER})
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert "i2" not in db.records and "i2" in db.trash
+
+
+class TestASiteFilterEntryThatNamesNoSite:
+    async def test_it_removes_nothing_and_tells_the_admin_once(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
+        before = set(db.records)
+        set_filters(synced, site_ids=sites("in", NO_SUCH_SITE))
+
+        unlinked = await run_full_sync(synced, db, checkpoints)
+        await run_full_sync(synced, db, checkpoints)
+
+        assert set(db.records) == before
+        assert unlinked == set()
+        [notice] = site_notices(synced)
+        assert f"entry 1 ({NO_SUCH_SITE}) is not a site SharePoint has" in notice["message"]
+
+    async def test_with_one_entry_not_found_the_sites_found_are_not_applied_either(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_RECORDS <= set(db.records)
+        [notice] = site_notices(synced)
+        assert "entry 2" in notice["message"]
+
+    async def test_once_fixed_the_filter_applies(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
+        set_filters(synced, site_ids=sites("in", NO_SUCH_SITE))
+        await run_full_sync(synced, db, checkpoints)
+
+        set_filters(synced, site_ids=sites("in", SITE_ID))
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_ID not in db.record_groups
+        assert {"i1", "i2"} <= set(db.records)
+
+    async def test_an_excluded_site_that_does_not_exist_removes_nothing_and_is_not_told(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        before = set(db.records)
+        set_filters(synced, site_ids=sites("not_in", NO_SUCH_SITE))
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert set(db.records) == before
+        assert site_notices(synced) == []
