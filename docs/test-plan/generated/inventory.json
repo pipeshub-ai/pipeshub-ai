@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2155,
  "claimedTestFiles": 4592,
- "claimedTests": 50250,
+ "claimedTests": 50251,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -8208,7 +8208,7 @@
    "name": "MCP hub and runners",
    "status": "built, flags off (MCP_HUB, MCP_STDIO_RUNNERS)",
    "files": 125,
-   "tests": 2124,
+   "tests": 2125,
    "filesByLevel": {
     "contract": 2,
     "integration-docker": 2,
@@ -8217,7 +8217,7 @@
    "testsByLevel": {
     "contract": 30,
     "integration-docker": 22,
-    "unit": 2072
+    "unit": 2073
    },
    "markers": {
     "docker": 2
@@ -8243,7 +8243,7 @@
      "path": "backend/nodejs/apps/tests/modules/mcp/controller/mcp.controller.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 93
+     "tests": 94
     },
     {
      "path": "backend/nodejs/apps/tests/modules/mcp/entity.tools.test.ts",
