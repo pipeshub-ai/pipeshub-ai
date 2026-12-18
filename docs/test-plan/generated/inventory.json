@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2158,
- "claimedTestFiles": 4595,
- "claimedTests": 50288,
+ "claimedTestFiles": 4596,
+ "claimedTests": 50291,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3816
+  "unit": 3817
  },
  "components": [
   {
@@ -24623,15 +24623,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 687,
-   "tests": 6617,
+   "files": 688,
+   "tests": 6620,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 606
+    "unit": 607
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6262
+    "unit": 6265
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -27024,6 +27024,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/search-results/__tests__/search-results-layering.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/search-results-view.test.tsx",
