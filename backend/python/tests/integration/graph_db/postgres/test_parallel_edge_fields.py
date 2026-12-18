@@ -104,6 +104,11 @@ async def test_the_pairs_single_row_readers_and_writers_see_the_plain_row_only(p
         assert [u["sourceUserId"] for u in await pg_provider.get_app_users(org, "a1", raise_on_error=True)] == ["s-plain"]
         assert [u["sourceUserId"] for u in await pg_provider.get_app_user_links(org, "a1")] == ["s-plain"]
         assert (await pg_provider.get_app_user_by_email("u1@example.com", "a1")).source_user_id == "s-plain"
+        assert await pg_provider.get_user_by_source_id("s-marked", "a1") is None
+        assert (await pg_provider.get_user_by_source_id("s-plain", "a1", raise_on_error=True)).id == "u1"
+        await pg_provider.delete_edges_to("a1", "apps", _UAR)
+        await pg_provider.batch_create_edges([{**_PAIR, "syncState": "PAUSED", "lastSyncUpdate": 1, "pinned": True}], _UAR)
+        assert await pg_provider.get_edge("u1", "users", "a1", "apps", _UAR) is None          # a marked row alone is not the pair's edge
 
 
 async def test_a_user_app_row_whose_key_the_provider_closes_opens_no_gate(pg_provider, org, org_ctx, monkeypatch, pinned) -> None:
