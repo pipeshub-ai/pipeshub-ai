@@ -93,6 +93,8 @@ async def test_dur1_p3_the_runs_transport_is_capped_and_traced_as_the_factory_bu
         chat_mode="quick",
         org_id="org-1",
         session_id="conv-1",
+        actor_id="user-1",
+        previous_conversations=(),
     )
     resolved = await unpinned.resolve_model(run, SimpleNamespace(config_service=lambda: None))  # type: ignore[arg-type]
     assert isinstance(resolved.transport, OpikTracingTransport), "the run's own model call is traced, as legacy's"

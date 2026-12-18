@@ -104,7 +104,8 @@ class TestEnd:
         assert fields == {
             "run_id": "run-1", "model": "gpt-4", "mode": "quick", "turns": 0, "tool_calls": 1,
             "tool_errors": 0, "llm_calls": 2, "tokens_in": 105, "tokens_out": 11,
-            "cache_read_tokens": 60, "end_event": "agent_complete", "stop_reason": "done",
+            "cache_read_tokens": 60, "cache_write_tokens": 0, "cache_write_1h_tokens": 0,
+            "end_event": "agent_complete", "stop_reason": "done",
         }
 
     def test_a_failed_result_carries_its_class_and_the_clients_code(self, caplog: pytest.LogCaptureFixture) -> None:

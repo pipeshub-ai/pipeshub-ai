@@ -38,9 +38,12 @@ class BudgetManager(ABC):
         cache_read_tokens: int = 0,
         cache_write_tokens: int = 0,
         model: str | None = None,
+        *,
+        cache_write_1h_tokens: int = 0,
     ) -> None:
         """``model``: the model that ran the turn, when it is not the one the budget was opened for
-        (a sub-agent on its own model shares its parent's budget)."""
+        (a sub-agent on its own model shares its parent's budget). ``cache_write_1h_tokens``: the part of
+        ``cache_write_tokens`` kept for an hour, priced at its own rate."""
         ...
 
     @abstractmethod

@@ -20,6 +20,7 @@ from app.agent_loop_lib.core.exceptions import TransportError
 from app.agent_loop_lib.core.streaming import StreamCompleteEvent
 from app.agent_loop_lib.core.usage_source import current_llm_usage_source
 from app.agent_loop_lib.transport.base import LLMTransport, llm_error_class
+from app.telemetry.modules import prompt_cache_metrics
 from app.utils.logging_fields import log_event
 from harness_core.models.output_bound import output_limit
 
@@ -27,7 +28,11 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
     from app.agent_loop_lib.core.messages import Message
-    from app.agent_loop_lib.core.responses import ModelResponse, StructuredResponse, TokenUsage
+    from app.agent_loop_lib.core.responses import (
+        ModelResponse,
+        StructuredResponse,
+        TokenUsage,
+    )
     from app.agent_loop_lib.core.streaming import StreamEvent
     from app.agent_loop_lib.core.tool_schema import ToolChoice, ToolSchema
 
@@ -44,9 +49,17 @@ class UsageReportingTransport(LLMTransport):
     failed, since the retry hook's `llm_call.retry` or the agent's `llm_call.failed`
     is the line that reports it."""
 
-    def __init__(self, inner: LLMTransport, sink: Callable[[str, TokenUsage], None]) -> None:
+    def __init__(
+        self, inner: LLMTransport, sink: Callable[[str, TokenUsage], None], *,
+        conversation_id: str | None = None, principal: str | None = None, new_conversation: bool = False,
+    ) -> None:
+        """``conversation_id``, ``principal`` and ``new_conversation`` feed the prompt-cache metrics only (gaps
+        between calls, tool lists another person sent); none of them is logged or exported."""
         self._inner = inner
         self._sink = sink
+        self._conversation_id = conversation_id
+        self._principal = principal
+        self._new_conversation = new_conversation
 
     @property
     def provider(self) -> str:
@@ -61,7 +74,7 @@ class UsageReportingTransport(LLMTransport):
         # Always wrapped now, so a wrapper that hid the capability would send every call unbounded.
         return self._inner.accepts_output_limit
 
-    def _report(self, usage: TokenUsage | None) -> None:
+    def _report(self, usage: TokenUsage | None, tools: list[ToolSchema] | None = None) -> None:
         if usage is None:
             return
         try:
@@ -69,6 +82,14 @@ class UsageReportingTransport(LLMTransport):
         except Exception:
             # Accounting must never cost the call it accounts for.
             logger.warning("usage report failed", exc_info=True)
+        try:
+            prompt_cache_metrics.record_call(
+                source=current_llm_usage_source(), provider=self.provider, model=self.model_name, usage=usage,
+                conversation_id=self._conversation_id, principal=self._principal,
+                new_conversation=self._new_conversation, tools=tools,
+            )
+        except Exception:
+            logger.debug("prompt-cache metrics not recorded", exc_info=True)
 
     def _log_end(
         self, started: float, tools: list[ToolSchema] | None, *,
@@ -84,10 +105,14 @@ class UsageReportingTransport(LLMTransport):
                 usage = response.usage
                 # TokenUsage defaults to 0: a provider that reported nothing is not a real 0.
                 if usage is not None and (usage.input_tokens or usage.output_tokens):
-                    fields |= {
-                        "tokens_in": usage.input_tokens, "tokens_out": usage.output_tokens,
-                        "cache_read_tokens": usage.cache_read_tokens or None,
-                    }
+                    fields |= {"tokens_in": usage.input_tokens, "tokens_out": usage.output_tokens}
+                    if usage.cache_known:  # unknown stays out of the line: a 0 would read as a miss
+                        fields |= {
+                            "cache_read_tokens": usage.cache_read_tokens,
+                            "cache_write_tokens": usage.cache_write_tokens,
+                            "cache_write_1h_tokens": usage.cache_write_1h_tokens,
+                            "tokens_uncached": usage.uncached_input_tokens,
+                        }
                 stop_reason = getattr(response, "stop_reason", None)
                 message = getattr(response, "message", None)
                 fields |= {
@@ -130,7 +155,7 @@ class UsageReportingTransport(LLMTransport):
         except (Exception, asyncio.CancelledError) as exc:
             self._log_end(started, tools, exc=exc)
             raise
-        self._report(response.usage)
+        self._report(response.usage, tools)
         self._log_end(started, tools, response=response)
         return response
 
@@ -176,7 +201,7 @@ class UsageReportingTransport(LLMTransport):
                 **({"tool_choice": tool_choice} if tool_choice else {}),
             ):
                 if isinstance(event, StreamCompleteEvent):
-                    self._report(event.response.usage)
+                    self._report(event.response.usage, tools)
                     self._log_end(started, tools, response=event.response)
                     logged = True
                 yield event
@@ -194,9 +219,15 @@ class UsageReportingTransport(LLMTransport):
 def with_usage_reporting(
     factory: Callable[[], LLMTransport],
     sink: Callable[[str, TokenUsage], None],
+    *,
+    conversation_id: str | None = None,
+    principal: str | None = None,
+    new_conversation: bool = False,
 ) -> Callable[[], LLMTransport]:
     """The registry factory `factory`, its transport wrapped to report usage to `sink`."""
-    return lambda: UsageReportingTransport(factory(), sink)
+    return lambda: UsageReportingTransport(
+        factory(), sink, conversation_id=conversation_id, principal=principal, new_conversation=new_conversation,
+    )
 
 
 __all__ = ["UsageReportingTransport", "with_usage_reporting"]

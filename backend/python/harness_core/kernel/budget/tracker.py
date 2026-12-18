@@ -49,9 +49,12 @@ class BudgetTracker(BudgetManager):
         cache_read_tokens: int = 0,
         cache_write_tokens: int = 0,
         model: str | None = None,
+        *,
+        cache_write_1h_tokens: int = 0,
     ) -> None:
         turn = get_pricing(model or self._model, prompt_tokens=input_tokens).cost_usd(
-            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+            cache_write_1h_tokens=cache_write_1h_tokens,
         )
         self._cost += turn
         self._input_tokens += input_tokens

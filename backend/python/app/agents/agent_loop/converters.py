@@ -462,7 +462,8 @@ def token_usage_from_ai_message(ai_message: AIMessage, *, input_excludes_cached:
 
     details = usage.get("input_token_details") or {}
     cache_read = _detail(details, "cache_read")
-    by_ttl = _int(details.get("ephemeral_5m_input_tokens")) + _int(details.get("ephemeral_1h_input_tokens"))
+    write_1h = _int(details.get("ephemeral_1h_input_tokens"))
+    by_ttl = _int(details.get("ephemeral_5m_input_tokens")) + write_1h
     cache_write = by_ttl or _detail(details, "cache_creation")
     input_tokens = _int(usage.get("input_tokens"))
     if input_excludes_cached:
@@ -472,7 +473,15 @@ def token_usage_from_ai_message(ai_message: AIMessage, *, input_excludes_cached:
         output_tokens=_int(usage.get("output_tokens")),
         cache_read_tokens=cache_read,
         cache_write_tokens=cache_write,
+        cache_write_1h_tokens=write_1h,
         reasoning_tokens=_int((usage.get("output_token_details") or {}).get("reasoning")),
+        # The integrations leave a key out when the provider sent no count (an OpenAI-compatible server without
+        # prompt_tokens_details), so a present key, 0 included, is a reported count.
+        cache_reported=any(
+            isinstance(details.get(f"{prefix}{name}"), int)
+            for prefix in _TIER_PREFIXES
+            for name in ("cache_read", "cache_creation", "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+        ),
     )
 
 

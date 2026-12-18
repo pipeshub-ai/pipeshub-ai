@@ -260,6 +260,8 @@ class BedrockConverseTransport(LLMTransport):
             output_tokens=count("outputTokens"),
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
+            # Converse leaves both keys out of a call that used no cache point.
+            cache_reported="cacheReadInputTokens" in raw or "cacheWriteInputTokens" in raw,
         )
 
     def _stop(self, reason: str | None, context: str) -> StopReason:

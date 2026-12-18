@@ -426,6 +426,9 @@ class AnthropicTransport(LLMTransport):
         output_tokens = _int_field(usage, "output_tokens")
         cache_read = _int_field(usage, "cache_read_input_tokens")
         cache_write = _int_field(usage, "cache_creation_input_tokens")
+        cache_write_1h = _int_field(getattr(usage, "cache_creation", None), "ephemeral_1h_input_tokens")
+        # An Anthropic-compatible server that omits both fields says nothing about its cache.
+        reported = any(isinstance(getattr(usage, name, None), int) for name in ("cache_read_input_tokens", "cache_creation_input_tokens"))
         # Anthropic's input_tokens counts only what came after the last cache
         # breakpoint; TokenUsage.input_tokens includes cached tokens.
         input_tokens = _int_field(usage, "input_tokens") + cache_read + cache_write
@@ -441,6 +444,8 @@ class AnthropicTransport(LLMTransport):
             output_tokens=output_tokens,
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
+            cache_write_1h_tokens=min(cache_write_1h, cache_write),
+            cache_reported=reported,
         )
 
     def _check_output(

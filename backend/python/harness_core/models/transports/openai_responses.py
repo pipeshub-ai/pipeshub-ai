@@ -326,8 +326,8 @@ def _reasoning_item(item: Any) -> dict[str, Any]:
     return out
 
 
-def responses_usage_fields(response: Any) -> tuple[int, int, int, int]:
-    """(input, output, cache_read, cache_write) from a `Response`.
+def responses_usage_fields(response: Any) -> tuple[int, int, int | None, int]:
+    """(input, output, cache_read, cache_write) from a `Response`; cache_read is None when the server sent none.
 
     Every field is named differently from Chat Completions -- `input_tokens`
     rather than `prompt_tokens`, and cached tokens hang off
@@ -344,7 +344,7 @@ def responses_usage_fields(response: Any) -> tuple[int, int, int, int]:
     return (
         _int(usage, "input_tokens"),
         _int(usage, "output_tokens"),
-        _int(details, "cached_tokens"),
+        _int(details, "cached_tokens") if isinstance(getattr(details, "cached_tokens", None), int) else None,
         _int(details, "cache_write_tokens"),
     )
 
