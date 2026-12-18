@@ -32731,7 +32731,8 @@ components:
       description: >-
         The upload is past one of this route's limits (`HTTP_PAYLOAD_TOO_LARGE`): a file over the size
         limit, more files than allowed, too many form fields or parts, or the whole request over its byte
-        cap. Refused while the body is read, before the handler runs (see Uploads in the introduction).
+        cap. Refused while the body is read, before the handler runs (see Uploads in the introduction). On the
+        skills upload routes a file over the size limit is named: "<file name>: too large (limit N MB)".
       content:
         application/json:
           schema:
@@ -81988,9 +81989,9 @@ paths:
                 $ref: '#/components/schemas/SkillsServiceError'
         '413':
           description: |
-            A file is over 25 MiB, more than 500 files or an unexpected field were sent, or the request is over
-            66 MiB (the standard envelope, from the gateway), or the skills service refused a file over 25 MiB
-            (named in `detail.path`).
+            A file is over 25 MiB ("<file name>: too large (limit 25 MB)"), more than 500 files or an unexpected
+            field were sent, or the request is over 66 MiB (the standard envelope, from the gateway), or the skills
+            service refused a file over 25 MiB (named in `detail.path`).
           content:
             application/json:
               schema:
