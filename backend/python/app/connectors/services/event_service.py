@@ -1795,13 +1795,13 @@ class EventService:
                     continue
             await EventService._clear_status_before_publish(self, records, intent_id)
 
+            # A small selection a user asked for (a record, a folder or a record group whose whole selection came in
+            # one fetch) goes ahead of the backlog, on the priority topic; a connector-wide reindex never does.
+            small_selection = (record_id is not None or record_group_id is not None) and fetches == 1 and fetched_count < batch_size
             async with unless_synced_since(self.graph_provider, connector_id) as stamp:
                 try:
                     # A permission read the licence gate skipped is never written as read, even if the licence
                     # returns partway through the batch.
-                    # A small selection a user asked for (a record, a folder or a record group whose whole selection came in
-                    # one fetch) goes ahead of the backlog, on the priority topic; a connector-wide reindex never does.
-                    small_selection = (record_id is not None or record_group_id is not None) and fetches == 1 and fetched_count < batch_size
                     with permission_skip_scope(), (priority_reindex() if small_selection else contextlib.nullcontext()):
                         await connector.reindex_records(records)
                 except Exception:
@@ -1814,7 +1814,8 @@ class EventService:
                 stored = await self.graph_provider.get_typed_records_batch([r.id for r in records], raise_on_error=True)
                 left = [r for r in stored.values() if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value]
                 if left:
-                    await connector.data_entities_processor.reindex_existing_records(left)
+                    with priority_reindex() if small_selection else contextlib.nullcontext():
+                        await connector.data_entities_processor.reindex_existing_records(left)
 
             total_processed += len(records)
 

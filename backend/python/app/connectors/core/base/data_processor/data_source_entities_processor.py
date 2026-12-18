@@ -4557,7 +4557,7 @@ class DataSourceEntitiesProcessor:
                 should_publish = content_changed or _requests_index_event(processed_record)
             # moved files first (see _write_records_slice)
             published = should_publish and not pending_moves and await self._publish_with_commit(
-                tx_store, [(record.id, self._record_event(processed_record, "updateRecord"))])
+                tx_store, [(record.id, self._record_event(processed_record, "updateRecord"))], _record_events_topic(1))
 
         await self._publish_record_titles(title_changes.values())
         await self._publish_membership_sync(moved_virtual_record_ids)
@@ -4566,7 +4566,7 @@ class DataSourceEntitiesProcessor:
         if should_publish:
             if not published:
                 await self.messaging_producer.send_message(
-                    "record-events", self._record_event(processed_record, "updateRecord"), key=record.id,
+                    _record_events_topic(1), self._record_event(processed_record, "updateRecord"), key=record.id,
                 )
             await self._mark_queued_after_publish([record.id])
 

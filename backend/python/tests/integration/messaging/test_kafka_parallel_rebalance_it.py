@@ -1,4 +1,4 @@
-"""QA-D: Kafka consumer A stops (rebalance) while one record is still running; consumer B takes over.
+"""Kafka consumer A stops (rebalance) while one record is still running; consumer B takes over.
 Asserts no record is lost and reports how many were run twice, with parallel dispatch on and off.
 Needs KAFKA_IT_BOOTSTRAP. Topic/group are unique and the topic is deleted afterwards."""
 import asyncio

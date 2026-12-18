@@ -507,6 +507,23 @@ async def test_pg_one_row_claims_reach_every_connector_of_every_org(pg) -> None:
     assert sorted(seen) == ["A/1", "A/2", "B/1", "B/2"], seen
 
 
+async def test_pg_one_row_claims_over_two_topics_reach_every_org_in_each(pg) -> None:
+    """Two backlogged topics claimed one row at a time: the topic rotation alternates them, and each topic's own org
+    rotation still reaches both orgs (a rotation shared by the topics would serve one org per topic)."""
+    other = f"{pg.topic}-b"
+    prod = PgMessagingProducer(LOG, queue=pg.queue)
+    for topic in (pg.topic, other):
+        await pg.queue.ensure_group(topic, "one", from_start=False)
+        for org in ("A", "B"):
+            await prod.send_messages(topic, [(f"{org}-{i}", {"payload": {"orgId": org, "connectorId": "1", "i": f"{topic}/{org}"}})
+                                             for i in range(5)])
+    seen = []
+    for _ in range(4):
+        got = await pg.queue.claim("one", [pg.topic, other], "c", 1, 600.0)
+        seen += [json.loads(d.value)["payload"]["i"] for d in got]
+    assert sorted(seen) == sorted(f"{topic}/{org}" for topic in (pg.topic, other) for org in ("A", "B")), seen
+
+
 async def test_pg_two_indexing_workers_share_one_cluster_wide_cap(
     pg, monkeypatch
 ) -> None:

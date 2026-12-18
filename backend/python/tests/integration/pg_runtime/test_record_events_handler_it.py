@@ -172,8 +172,8 @@ async def test_4b_opposite_order_failed_then_completed(w: World) -> None:
 
 
 async def test_4c_window_between_read_and_write(w: World) -> None:
-    """The documented shortcut: run 2's COMPLETED write lands between FAILED's read and FAILED's write. Quantified with a graph latency L:
-    FAILED is wrongly written when run 2 completes within L after the failing run's status read. Reported, not asserted as a bug."""
+    """Run 2's COMPLETED write may land between FAILED's read and FAILED's write (graph latency L). The FAILED write is
+    conditional on the record not having completed since the failing run began, so it never overwrites COMPLETED."""
     L = 0.05
     outcomes = {"refused": 0, "overwritten": 0}
     rng = random.Random(7)
@@ -204,7 +204,7 @@ async def test_4c_window_between_read_and_write(w: World) -> None:
             await asyncio.gather(t1, t2)
             outcomes["refused" if world.status(rid) == C else "overwritten"] += 1
     print("case 4c window", L, outcomes)
-    assert outcomes["refused"] > 0
+    assert outcomes == {"refused": 40, "overwritten": 0}, outcomes
 
 
 async def test_5_held_events_and_delete_events_while_connector_deleting(w: World) -> None:

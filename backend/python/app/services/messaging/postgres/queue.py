@@ -306,7 +306,10 @@ class PgQueue:
         *,
         ordered: bool,
     ) -> list[Delivery]:
-        self._rr_lane = getattr(self, "_rr_lane", -1) + 1
+        # One rotation per group and topic: a counter shared across topics would give each backlogged topic a fixed
+        # parity, and one-row claims would then always start at the same org there.
+        turns: dict[tuple[str, str], int] = self.__dict__.setdefault("_rr_lanes", {})
+        turn = turns[group_id, topic] = turns.get((group_id, topic), -1) + 1
         async with await self._write() as tx:
             if ordered:
                 await tx.fetchval(_LOCK_ORDERED, group_id, topic)
@@ -317,7 +320,7 @@ class PgQueue:
                 limit,
                 visibility_s,
                 consumer,
-                self._rr_lane,
+                turn,
             )
         return [
             Delivery(
