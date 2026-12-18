@@ -31,7 +31,11 @@ export const registerScopeFiltersView = (
   return previous;
 };
 
-/** `filters` as its caller chose them: without the ids a build added for its own search (see `registerScopeFiltersView`). */
+/**
+ * `filters` as its caller chose them: without the ids a build added for its own search (see `registerScopeFiltersView`).
+ * A view claims only ids its build's own search reads and removes before the retrieval scope is built: the ids stay in
+ * the outgoing filters, and a project chat then searches the whole project around them.
+ */
 export const chosenFiltersOf = (
   filters: Record<string, unknown>,
 ): Record<string, unknown> => scopeFiltersView(filters);

@@ -273,11 +273,18 @@ export function applyProjectScope(
     !hasSelection && !requestedApps?.length && !requestedKb?.length;
   const belowApps = requestedNothing
     ? Object.fromEntries(
-        // A list the request still carries (ids a build added) is kept, not replaced by the project's.
-        Object.entries(projectBelowApps).filter(
-          ([key, ids]) =>
-            ids.length > 0 && !readIdArray(requestedFilters[key])?.length,
-        ),
+        // A list the request still carries (ids a build added) joins the project's, which is searched too.
+        Object.entries(projectBelowApps)
+          .filter(([, ids]) => ids.length > 0)
+          .map(([key, ids]) => [
+            key,
+            [
+              ...new Set([
+                ...(readIdArray(requestedFilters[key]) ?? []),
+                ...ids,
+              ]),
+            ],
+          ]),
       )
     : {};
   if (forwardsBelowApps || Object.keys(belowApps).length > 0) {

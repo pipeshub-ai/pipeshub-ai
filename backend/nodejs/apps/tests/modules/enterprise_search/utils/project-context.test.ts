@@ -266,7 +266,7 @@ describe('project-context', () => {
         expect(payload.filters).to.deep.equal({ recordsExact: [ADDED], apps: ['app-1'], kb: [] })
       })
 
-      it('under a key the project also lists are kept, not replaced by the project list', () => {
+      it('under a key the project also lists join the project list, which is still searched', () => {
         registerScopeFiltersView((filters) => {
           const records = filters.records
           if (!Array.isArray(records) || !records.includes(ADDED)) return filters
@@ -276,7 +276,7 @@ describe('project-context', () => {
         })
         const payload: Record<string, unknown> = { filters: { records: [ADDED] } }
         applyProjectScope(payload, makeProject({ knowledgeScope: { apps: ['app-1'], recordGroups: ['group-1'], records: ['folder-1'] } }))
-        expect(payload.filters).to.deep.equal({ records: [ADDED], recordGroups: ['group-1'], apps: ['app-1'], kb: [] })
+        expect(payload.filters).to.deep.equal({ records: [ADDED, 'folder-1'], recordGroups: ['group-1'], apps: ['app-1'], kb: [] })
         expect(payload.allowedFilters).to.deep.equal({ apps: ['app-1'], recordGroups: ['group-1'], records: ['folder-1'] })
       })
 
