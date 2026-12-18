@@ -1518,3 +1518,29 @@ async def test_index_reads_keep_a_bounded_number_of_git_processes(tmp_path) -> N
         cache._servers[key] = object()  # type: ignore[assignment]
     await cache.trim_servers(8, keep=keys[0])
     assert stopped == keys[1:5] and len(cache._servers) == 8 and keys[0] in cache._servers
+
+
+class _DiffSession:
+    """A git session at ``head_sha`` whose difference between any two commits is one added file with blob ``B``."""
+
+    def __init__(self, head_sha: str) -> None:
+        self.head_sha = head_sha
+
+    def has_commit(self, sha: str) -> bool:
+        return True
+
+    async def diff(self, from_sha: str, to_sha: str):
+        from app.connectors.sources.github_teams.git_source import DiffEntry
+
+        yield DiffEntry(b"A", 0, 0o100644, "0" * 40, B, b"new.py")
+
+
+@pytest.mark.parametrize(("to_sha", "sized"), [(C, True), (D, False)])
+async def test_a_move_to_an_older_commit_than_the_head_sizes_nothing(to_sha: str, sized: bool) -> None:
+    """The content step fetches the head: a replayed move to an older commit would read its own blobs as over the limit."""
+    repos = _repos()
+    repos._content_step = AsyncMock()  # type: ignore[method-assign]
+    repos._upsert_code_files_by_paths = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    assert await repos._sync_repo_incremental_git(_DiffSession(C), 7, "g/p", A, to_sha, within=lambda p: True)  # type: ignore[arg-type]
+    assert repos._content_step.await_count == (1 if sized else 0)
+    repos._upsert_code_files_by_paths.assert_awaited_once()

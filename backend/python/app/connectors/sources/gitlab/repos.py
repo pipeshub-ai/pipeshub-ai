@@ -1065,10 +1065,13 @@ class ReposSync:
             "Incremental git sync for project %s: %s deletes, %s adds, %s modifies, %s renames",
             project_id, len(deletes), len(adds), len(modifies), len(renames),
         )
-        # The sizes of what is about to be written (a moved file keeps its blob, so its size too): before any record is.
-        await self._content_step(
-            session, project_id, project_path, {*adds.values(), *modifies.values(), *moved_new.values()}, total=None,
-        )
+        # The sizes of what is about to be written (a moved file keeps its blob, so its size too): before any record is. The step fetches
+        # the head, so a move to an older commit (a replayed one) sizes nothing: a blob only that commit has would read as over the limit,
+        # and an unknown size leaves the raw read to decide.
+        if to_sha == session.head_sha:
+            await self._content_step(
+                session, project_id, project_path, {*adds.values(), *modifies.values(), *moved_new.values()}, total=None,
+            )
 
         all_ok = True
         if deletes:
