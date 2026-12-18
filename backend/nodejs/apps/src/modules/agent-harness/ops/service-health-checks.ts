@@ -9,6 +9,8 @@ export interface ServiceHealthView {
   since?: string | null;
   /** Plain words while degraded. */
   detail?: string;
+  /** A short machine-readable code for why it is degraded, for a page to word in the reader's language. */
+  reason?: string;
 }
 
 export interface ServiceHealthCheck {
