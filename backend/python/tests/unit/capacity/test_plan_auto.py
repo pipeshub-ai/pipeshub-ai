@@ -106,6 +106,9 @@ def test_llm_member_cap_is_per_llm_calling_service() -> None:
     assert _plan(128, 256, {"USE_PARSING_SERVICE": "true"}).widths.llm_permits == 12
     assert _plan(128, 256, {"MAX_CONCURRENT_INDEXING_LLM_CALLS": "10", "USE_PARSING_SERVICE": "true"}).widths.llm_permits == 30
     assert _plan(128, 256, {"INDEXING_LLM_MAX_CONCURRENCY": "3", "MAX_CONCURRENT_INDEXING_LLM_CALLS": "10"}).widths.llm_permits == 3
+    # 0 is read as the runtime reads it (app.utils.concurrency): clamped to 1, not taken as unset.
+    assert _plan(128, 256, {"INDEXING_LLM_MAX_CONCURRENCY": "0", "MAX_CONCURRENT_INDEXING_LLM_CALLS": "10"}).widths.llm_permits == 1
+    assert _plan(128, 256, {"MAX_CONCURRENT_INDEXING_LLM_CALLS": "0"}).widths.llm_permits == 1
     assert _plan(1, 4, {"INDEXING_UVICORN_WORKERS": "8"}).widths.llm_permits == 4  # cells never multiply it
 
 
