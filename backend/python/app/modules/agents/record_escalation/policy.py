@@ -90,15 +90,19 @@ _DOCUMENT_NOUN = r"""
     | text | content | it | this | that
 """
 
-# A kind of document asked for whole: a scope word right before it, at most one other word between ("the full
-# notice", "the whole signed invoice", "the whole thing"). Not a field of one ("the full notice period", "the full
-# invoice number"), and not "each" or "all" ("each letter of the acronym", "the all-hands notice").
+# A kind of document asked for whole: "the" (or "this", "my"…) and a scope word before it, at most one other word
+# between ("the full notice", "the whole signed invoice"), and nothing after it but the end, punctuation or a small
+# function word ("the full letter from Lindqvist"). A kind followed by another noun is a field or another thing ("the
+# full invoice number", "the full notice period", "the entire charter school"), and one without a determiner is an
+# idiom ("give full notice", "in full receipt of"). "The whole thing" is the whole of whatever was named.
 _WHOLE_KIND = r"""
-    (?: whole | entire | full | complete ) \s+ (?: (?! (?: the | a | an | this | that ) \b ) [a-z'-]+ \s+ )?
-    (?: thing | notice | letter | handbook | guide | runbook | playbook | charter | certificate
-      | invoice | receipt | statement | proposal | postmortem | addendum ) s?
-    (?! [ \t]+ (?: period | number | date | id | total | amount | name | address | value | line | fee | price
-               | status | type | template | grade | size ) \b )
+      (?: whole | entire ) \s+ thing
+    | (?: the | this | that | my | our | your | their ) \s+ (?: whole | entire | full | complete ) \s+
+      (?: (?! (?: the | a | an | this | that ) \b ) [a-z'-]+ \s+ )?
+      (?: notice | letter | handbook | guide | runbook | playbook | charter | certificate
+        | invoice | receipt | statement | proposal | postmortem | addendum ) s?
+      (?= \s* (?: $ | [.,;:!?)] | (?: from | about | for | on | to | with | in | at | we | you | they | i | it | that
+                                   | which | please | pls | and | or | so | again ) \b ) )
 """
 
 
