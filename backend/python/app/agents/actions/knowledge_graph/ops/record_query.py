@@ -252,16 +252,17 @@ async def execute_find_records(
             result = await run_record_query(state["graph_provider"], context, query, apps=apps or None,
                                             correlation_id=qid, user_id=state.get("user_id") or "",
                                             people_and_companies=policy.people_and_companies)
+            caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
+                                             people_and_companies=policy.people_and_companies)
+            attribute_lines = await describe_attributes(
+                state.get("config_service"), context.org_id, context.app_ids, query.attribute_lookups,
+                context.app_names, correlation_id=qid,
+            )
         except BaseException:
             if recall_task is not None:
+                # Also marks a search that already failed as read, so the loop never logs it as never retrieved.
                 recall_task.cancel()
             raise
-        caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
-                                         people_and_companies=policy.people_and_companies)
-        attribute_lines = await describe_attributes(
-            state.get("config_service"), context.org_id, context.app_ids, query.attribute_lookups,
-            context.app_names, correlation_id=qid,
-        )
     except QueryNotRunnable as exc:
         return False, str(exc)
     except EntityAccessError:

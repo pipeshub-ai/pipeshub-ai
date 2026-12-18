@@ -58,6 +58,7 @@ export interface KnowledgeBaseFilter {
   connectorIds?: string[];        // Collections too: a collection is an App, and
                                   // connectorIds matches an App or anything under it
   authorIds?: string[];           // People with an Author edge to the record (max 20)
+  extra?: Record<string, string>; // Extra listing parameters an edition registers (see ./listing-extras)
   sizeRange?: SizeRange;         // Single size range (radio select)
   createdAfter?: string;         // Keep as-is
   createdBefore?: string;        // Keep as-is
@@ -518,6 +519,9 @@ export interface AllRecordsFilter {
 
   // People with an Author edge to the record (max 20)
   authorIds?: string[];
+
+  // Extra listing parameters an edition registers (see ./listing-extras)
+  extra?: Record<string, string>;
 
   // Size filter
   sizeRange?: SizeRange;

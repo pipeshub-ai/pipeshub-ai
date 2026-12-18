@@ -135,6 +135,7 @@ celerybeat.pid
 deployment/docker-compose/.env
 # --reconfigure's copies of it (they hold the same secrets)
 deployment/docker-compose/.env.bak.*
+deployment/docker-compose/.env.pipeshub-previous
 deployment/docker-compose/backups/
 deployment/docker-compose/.engines-src/
 deployment/docker-compose/pgbackrest.env

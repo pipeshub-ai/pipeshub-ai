@@ -222,6 +222,8 @@ dependencies = [
     "cloudscraper==1.2.71",
     # Outlook .msg bodies kept as compressed RTF (MIT).
     "compressed-rtf==1.0.7",
+    # Reads the file inside a signed envelope (.p7m): cryptography signs and decrypts CMS but does not hand back signed content (MIT).
+    "asn1crypto==1.5.1",
     "cryptography==50.0.2",
     "dateparser>=1.2.0",
     # Free web search when no provider key is set: one query spread over several engines.

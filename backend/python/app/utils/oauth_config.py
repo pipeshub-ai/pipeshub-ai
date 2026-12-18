@@ -934,7 +934,29 @@ async def oauth_app_public_only(
         config_service=config_service,
         logger=logger,
     )
-    return app is None or oauth_app_owner(app) is not None
+    if app is None or oauth_app_owner(app) is not None:
+        return True
+    # The org app vouches only for its own server: a typed instance URL elsewhere is the person's.
+    typed = str(auth_config.get("instanceUrl") or "").strip()
+    app_url = str((app.get("config") or {}).get("instanceUrl") or "").strip()
+    return bool(typed) and (_url_origin(typed) is None or _url_origin(typed) != _url_origin(app_url))
+
+
+def _url_origin(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of ``url``; None for one that parsers may read differently
+    (a backslash, user info, whitespace) or that has no host or a bad port."""
+    if "\\" in url or any(c.isspace() or ord(c) < 0x20 for c in url):
+        return None
+    parts = urlparse(url)
+    if parts.username is not None or parts.password is not None or not parts.hostname:
+        return None
+    try:
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme.lower())
+    except ValueError:
+        return None
+    if port is None:
+        return None
+    return parts.scheme.lower(), parts.hostname.lower().removesuffix("."), port
 
 
 async def remove_personal_oauth_apps(config_service: ConfigurationService, org_id: str, user_id: str) -> int:

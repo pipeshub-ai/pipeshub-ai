@@ -236,10 +236,22 @@ _STORED_AS_WRITTEN = frozenset({
 })
 
 
-def unsupported_file_type(extension: str | None) -> str:
+def unsupported_file_type(extension: str | None, *, envelope: str | None = None) -> str:
     ext = (extension or "").strip().lstrip(".").lower()
+    if envelope and ext == envelope:
+        return (
+            f"PipesHub reads a signed file (.{envelope}) when its name says what it holds, like contract.pdf.{envelope}. "
+            "Rename the file that way to make it searchable."
+        )
     what = f".{ext} files" if ext and ext not in {"unknown", "none"} else "this type of file"
     return f"PipesHub can't read {what} yet. Convert the file to PDF, DOCX or TXT to make it searchable."
+
+
+def signed_file_without_content() -> str:
+    return (
+        "This signed file (.p7m) holds no document PipesHub can read: the signature is kept apart from the file it "
+        "signs, or the file is encrypted. Add the original document to make it searchable."
+    )
 
 
 def _size_label(size: int) -> str:

@@ -61,7 +61,7 @@ D1_FUNCTIONS=(sandbox_plan sync_docker_proxy_app_token service_health wait_servi
   refuse_gvisor_engines engines_env_get harden_gvisor
   gvisor_choice gvisor_privilege gvisor_upgrades_in_place preflight_gvisor_engines
   ensure_gvisor engines_wanted sandbox_isolation_label prepare_sandbox_plane)
-for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles persist_env_var env_assignments get_existing_val _unquote env_unquoted gen_secret; do
+for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles env_copy_left persist_env_var env_assignments get_existing_val _unquote env_unquoted gen_secret; do
   body="$(extract_fn "$fn" "$INSTALLER")"
   if [[ -z "$body" ]]; then fail "install.sh defines $fn"; continue; fi
   eval "$body"

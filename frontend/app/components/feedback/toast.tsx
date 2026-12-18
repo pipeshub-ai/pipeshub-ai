@@ -14,8 +14,8 @@ import {
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
-import type { Toast as ToastType, ToastVariant } from '@/lib/store/toast-store';
-import { getToastRenderDescription } from '@/lib/store/toast-store';
+import type { Toast as ToastType, ToastCloseReason, ToastVariant } from '@/lib/store/toast-store';
+import { getToastRenderDescription, isToastActive, runToastAction } from '@/lib/store/toast-store';
 import { Link } from '@/lib/navigation';
 
 // ========================================
@@ -45,7 +45,8 @@ export const TOAST_WIDTH = 'calc(var(--space-9) * 5 + var(--space-7))';
 
 interface ToastProps {
   toast: ToastType;
-  onDismiss: (id: string) => void;
+  /** `reason` is `action` when the toast's action button closed it; left out, the close button did. */
+  onDismiss: (id: string, reason?: ToastCloseReason) => void;
   style?: React.CSSProperties;
 }
 
@@ -194,8 +195,12 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
                 // The action is the toast's last word: run it, then close the toast, so a toast
                 // waiting behind it comes up at once. Closing is a no-op when onClick already did.
                 onClick={() => {
-                  toast.action?.onClick?.();
-                  onDismiss(toast.id);
+                  // A card that is already leaving has ended: what it stood for is done, so its action has nothing left to do.
+                  if (toast.isExiting) return;
+                  // A handler that dismisses its own toast still ends it as the action's.
+                  runToastAction(toast.id, () => toast.action?.onClick?.());
+                  // Only this card is ended: if the action handed its id on to another toast (an outcome shown under it), that one is not the reader's to close.
+                  if (isToastActive(toast.id)) onDismiss(toast.id, 'action');
                 }}
               >
                 {toast.action.icon && <MaterialIcon name={toast.action.icon} size={14} />}
