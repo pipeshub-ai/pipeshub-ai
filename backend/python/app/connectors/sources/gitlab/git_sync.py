@@ -103,6 +103,11 @@ _BLOB_MODE_TYPES: Final = (0o10, 0o12)  # regular file, symlink
 _GITLINK_TYPE: Final = 0o16
 
 
+def _touch(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+
+
 async def _sleep(seconds: float) -> None:
     """The one place this module waits (tests replace it)."""
     await asyncio.sleep(seconds)
@@ -770,14 +775,14 @@ class GitLabGit:
         - The auth configuration cannot be read, or anything raises: no git, one warning per run, nothing dropped."""
         if self._run_without_git or self._closed:
             return None
-        if key in self._drop_pending and not await self._drop(key):
+        if self._refused(key) and not await self._drop(key):
             return None
         held: Lease | None = None
         try:
             held = await self._lease(key)
             if self._closed:  # close() ran while the gate checked: nothing starts after it
                 return None
-            if key in self._drop_pending:  # a refusal landed while the gate checked: the copy is not read again
+            if self._refused(key):  # a refusal landed while the gate checked: the copy is not read again
                 return None
             lease, held = held, None
             return lease
@@ -872,7 +877,26 @@ class GitLabGit:
         logger.warning("gitlab.git_sync.cache_dropped kind=%s", failure.kind)
         self.release_held(key)  # the copy is dropped only when nothing, this run included, uses it
         self._drop_pending.add(key)
+        # On disk too: a restarted service, or another instance, must not lease the copy before it is gone.
+        marker = self._refused_marker(key)
+        try:
+            await asyncio.to_thread(_touch, marker)
+        except OSError as e:
+            error_class.log_failure(logger, "gitlab.git_sync.cache_refusal_unmarked", e, level=logging.WARNING, include_error_text=False)
         await self._drop(key)
+
+    def _refused_marker(self, key: RepoKey) -> Path:
+        repo = layout.repo_dir(self.cache_root, key)
+        return repo.with_name(f".refused.{repo.name}")
+
+    def _refused(self, key: RepoKey) -> bool:
+        """A refused copy not removed yet, by this instance or by one before it (the marker on disk)."""
+        if key in self._drop_pending:
+            return True
+        try:
+            return self._refused_marker(key).exists()
+        except OSError:
+            return True
 
     async def _drop(self, key: RepoKey) -> bool:
         """One attempt to remove a refused copy. True (and no longer pending) once it is gone."""
@@ -883,6 +907,11 @@ class GitLabGit:
             return False
         if not gone:
             logger.warning("gitlab.git_sync.cache_drop_pending: the refused copy is in use or cannot be removed; it is not used")
+            return False
+        try:
+            await asyncio.to_thread(self._refused_marker(key).unlink, missing_ok=True)
+        except OSError as e:
+            error_class.log_failure(logger, "gitlab.git_sync.cache_refusal_unmark_failed", e, level=logging.WARNING, include_error_text=False)
             return False
         self._drop_pending.discard(key)
         return True

@@ -421,6 +421,44 @@ class TestARefusedCopyThatCannotBeRemoved:
         removable = True
         assert await git.lease(key) is granted
 
+    async def test_a_restarted_service_does_not_lease_a_refused_copy_that_could_not_be_removed(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The pending removal outlives the instance that saw the refusal: a new one (a restart) finds it on disk."""
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.connectors.core.base.content_cache.access import CacheAccess
+        from app.connectors.core.base.content_cache.types import RepoKey
+
+        from .conftest import make_mock_connector
+
+        removable = False
+
+        def drop_repo(self: CacheAccess, k: RepoKey) -> bool:
+            if not removable:
+                raise PermissionError("the claim lock cannot be opened")
+            return True
+
+        monkeypatch.setattr(CacheAccess, "drop_repo", drop_repo)
+        key = RepoKey("org-1", "conn", "7")
+
+        def instance() -> gs.GitLabGit:
+            c = make_mock_connector()
+            c._gitlab_base_url = "https://gitlab.com"
+            return gs.GitLabGit(SimpleNamespace(c=c), cache_root=tmp_path)  # type: ignore[arg-type]
+
+        await instance().drop_if_refused(key, git_cli.GitFailure("auth", "403"))
+
+        restarted = instance()
+        granted = MagicMock()
+        restarted._lease = AsyncMock(return_value=granted)  # type: ignore[method-assign]
+        assert await restarted.lease(key) is None, "a restart leased a refused copy that is still on disk"
+        restarted._lease.assert_not_awaited()
+        removable = True
+        assert await restarted.lease(key) is granted
+        assert not any(p.name.startswith(".refused.") for p in tmp_path.rglob(".refused.*"))
+
 
 class TestEmptyProofOffTheLoop:
     async def test_a_stalled_proof_neither_blocks_the_loop_nor_proves_emptiness(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
