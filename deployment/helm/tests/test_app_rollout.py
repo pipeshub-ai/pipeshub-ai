@@ -152,6 +152,10 @@ class AppRollout(unittest.TestCase):
         self.assertEqual(strategy(CHART, *set_args(*NO_DISK, "rollingUpdate.maxSurge=25%", "rollingUpdate.maxUnavailable=00%")),
                          {"maxSurge": "25%", "maxUnavailable": 0})
         self.assertNotIn("maxUnavailable", notes(*set_args(*NO_DISK, "rollingUpdate.maxUnavailable=00%")))
+        with tempfile.TemporaryDirectory() as tmp:
+            decimal = Path(tmp) / "decimal.yaml"
+            decimal.write_text("rollingUpdate:\n  maxSurge: 0.0\n  maxUnavailable: 1\n")
+            self.assertEqual(strategy(CHART, *set_args(*NO_DISK), "-f", str(decimal)), {"maxSurge": 1, "maxUnavailable": 0})
 
     def test_a_readwriteonce_volume_keeps_the_values_as_given(self) -> None:
         # A surge pod on another node cannot attach the disk the old pod holds: forcing surge would stall the rollout.

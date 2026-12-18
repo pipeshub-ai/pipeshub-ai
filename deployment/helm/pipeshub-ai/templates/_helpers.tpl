@@ -1430,15 +1430,15 @@ sidecar's existingClaim when the sidecar runs in the app pod (not broker mode; t
 so any claim counts). A surge pod on another node cannot attach the disk while the old pod holds it, so it would wait forever
 and the rollout would never finish. The values are then used as given (empty ones take the defaults 1 and 0); maxSurge 0 with
 maxUnavailable 1 is the way to release the disk first, at the cost of the app being down until the new pod is Ready.
-A value is zero when it is a number or a percentage of only zeros (0, "0", "00%", empty).
+A value is zero when it is a number or a percentage of only zeros (0, 0.0, "0", "00%", empty): Helm can load 0.0 as the text "0.0".
 */}}
 {{- define "pipeshub-ai.appRollout" -}}
 {{- $given := .Values.rollingUpdate | default dict -}}
 {{- $surge := ternary $given.maxSurge 1 (hasKey $given "maxSurge") -}}
-{{- $surgeIsZero := or (kindIs "invalid" $surge) (regexMatch "^0*%?$" (toString $surge)) -}}
+{{- $surgeIsZero := or (kindIs "invalid" $surge) (regexMatch "^0*(\\.0*)?%?$" (toString $surge)) -}}
 {{- $unavailable := ternary $given.maxUnavailable 0 (hasKey $given "maxUnavailable") -}}
 {{- $unavailableText := toString $unavailable -}}
-{{- $unavailableIsZero := or (eq $unavailableText "<nil>") (regexMatch "^0*%?$" $unavailableText) -}}
+{{- $unavailableIsZero := or (eq $unavailableText "<nil>") (regexMatch "^0*(\\.0*)?%?$" $unavailableText) -}}
 {{- $appMountsDindClaim := and .Values.sandbox.dind.enabled (ne (include "pipeshub-ai.sandboxMode" .) "broker") .Values.sandbox.dind.storage.existingClaim -}}
 {{- $holdsADisk := or $appMountsDindClaim (and .Values.persistence.enabled (not (has "ReadWriteMany" (.Values.persistence.accessModes | default list)))) -}}
 {{- $out := dict "givenSurge" (ternary "empty" (toString $surge) (or (kindIs "invalid" $surge) (eq (toString $surge) ""))) "givenUnavailable" $unavailableText -}}
