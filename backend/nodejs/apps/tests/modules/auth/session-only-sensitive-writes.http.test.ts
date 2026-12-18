@@ -57,6 +57,12 @@ const ROWS: SessionOnlyRow[] = [
     body: { storageType: 'local' },
     control: 'passes-guard',
   },
+  // A read, but it names the bucket, account and container: session only, like the save.
+  {
+    method: 'GET',
+    path: '/configurationManager/storageConfig',
+    control: 'passes-guard',
+  },
   {
     method: 'POST',
     path: '/configurationManager/slack-bot',

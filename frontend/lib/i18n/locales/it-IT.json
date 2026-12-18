@@ -347,7 +347,7 @@
       "accessKeyPlaceholder": "Inserisci la chiave di accesso",
       "secretKeyLabel": "Chiave segreta (facoltativa)",
       "secretKeyPlaceholder": "Inserisci la chiave segreta",
-      "credentialsHint": "Lascia vuote entrambe le chiavi per autenticarti con il ruolo IAM dell'istanza EC2/ECS.",
+      "credentialsHint": "Lascia vuote entrambe le chiavi per usare il ruolo IAM del pod o dell'istanza su cui gira PipesHub (EKS, ECS o EC2).",
       "credentialsPartialError": "Inserisci sia la chiave di accesso sia la chiave segreta, oppure lasciale vuote entrambe per usare il ruolo IAM dell'istanza.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Inserisci il bucket",
@@ -364,7 +364,17 @@
       "baseUrlLabel": "URL di base (facoltativo)",
       "baseUrlPlaceholder": "es.: http://localhost:3000/files",
       "saveSuccessFallback": "Configurazione di archiviazione salvata.",
-      "saveErrorFallback": "Impossibile salvare la configurazione di archiviazione."
+      "saveErrorFallback": "Impossibile salvare la configurazione di archiviazione.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Salvata. Lascia vuoto per mantenerla",
+      "credentialsLabel": "Credenziali",
+      "credentialsKeepStored": "Mantieni la coppia di chiavi di accesso salvata",
+      "credentialsEnterNew": "Inserisci una nuova coppia di chiavi di accesso",
+      "credentialsUseIamRole": "Usa il ruolo IAM del pod o dell'istanza su cui gira PipesHub (EKS, ECS o EC2)",
+      "credentialsNewPairPartialError": "Inserisci l'ID della chiave di accesso e la chiave di accesso segreta, oppure scegli il ruolo IAM qui sopra.",
+      "credentialsKeptOnlyForSameBucket": "La coppia di chiavi salvata resta valida solo per il bucket e la regione con cui è stata salvata. Inserisci di nuovo le chiavi o scegli il ruolo IAM.",
+      "regionPlaceholder": "ad es. us-east-1",
+      "reloadFailed": "Non è stato possibile leggere le impostazioni salvate dopo il salvataggio. Ricarica la pagina prima di salvare di nuovo."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3806,7 +3816,8 @@
         "memories": "Memorie",
         "aiSettings": "Impostazioni AI",
         "agentActivity": "Attività degli agenti",
-        "license": "Licenza"
+        "license": "Licenza",
+        "storage": "Archiviazione"
       }
     },
     "actions": {
@@ -7107,6 +7118,39 @@
           "no_subscription": "Qui non è installata alcuna chiave acquistata.",
           "generic": "Si è verificato un errore. Riprova."
         }
+      }
+    },
+    "storage": {
+      "title": "Archiviazione",
+      "subtitle": "Dove PipesHub conserva i file caricati e le loro versioni.",
+      "loading": "Caricamento delle impostazioni di archiviazione",
+      "loadFailed": "Impossibile caricare le impostazioni di archiviazione.",
+      "retry": "Riprova",
+      "currentTitle": "Archiviazione attuale",
+      "noneSaved": "Nessuna archiviazione salvata. I file vanno nell'archiviazione locale finché non ne salvi una.",
+      "notSet": "Non impostato",
+      "editTitle": "Cambia archiviazione",
+      "editDescription": "Le impostazioni di Amazon S3 vengono verificate sul bucket prima di essere salvate. Le chiavi segrete non vengono mai mostrate; lascia vuoto un segreto per mantenere quello salvato.",
+      "save": "Salva",
+      "saving": "Salvataggio…",
+      "saved": "Impostazioni di archiviazione salvate",
+      "summary": {
+        "provider": "Provider",
+        "bucket": "Bucket",
+        "region": "Regione",
+        "credentials": "Credenziali",
+        "iamRole": "Ruolo IAM del pod o dell'istanza",
+        "account": "Account",
+        "connectionString": "Stringa di connessione (salvata)",
+        "container": "Container",
+        "mountName": "Nome del mount",
+        "baseUrl": "URL di base",
+        "accessKeyPair": "Coppia di chiavi di accesso (salvata)"
+      },
+      "switchDialog": {
+        "title": "Cambiare dove vengono archiviati i file?",
+        "message": "I file già caricati restano dove sono: non vengono spostati né copiati. I nuovi file vanno nella nuova archiviazione, e i file nell'archiviazione attuale non si possono aprire né scaricare da PipesHub finché non torni a essa.",
+        "confirm": "Cambia archiviazione"
       }
     }
   },

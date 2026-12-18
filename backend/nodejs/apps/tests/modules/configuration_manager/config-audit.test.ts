@@ -23,6 +23,7 @@ import * as userAdminService from '../../../src/modules/user_management/services
 import * as orgUtils from '../../../src/modules/user_management/utils/org.utils'
 import * as smtpTransport from '../../../src/modules/mail/utils/smtp-transport'
 import * as s3HealthCheck from '../../../src/modules/storage/utils/s3-health-check.util'
+import * as azureHealthCheck from '../../../src/modules/storage/utils/azure-health-check.util'
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config'
 import { registerUpstreams } from '../../../src/libs/http/upstream-call'
 import { captureLogRecords, inRequestContext, newRequestId, recordsOf, type LogRecord } from '../../helpers/log-capture'
@@ -459,6 +460,7 @@ describe('Configuration audit events', function () {
       for (const [name, body] of STORAGE_SAVES) {
         it(`${name} save is one storage audit line and no controller INFO line`, async () => {
           sinon.stub(s3HealthCheck, 'validateS3Capabilities').resolves({ success: true, checks: [] })
+          sinon.stub(azureHealthCheck, 'checkAzureBlobAccess').resolves('accepted')
           const r = await send('POST', '/storageConfig', body)
           expect(r.status, r.text).to.be.oneOf([200, 201])
           expect(audits(r.lines).map((x) => x.message)).to.deep.equal([update('storage')])

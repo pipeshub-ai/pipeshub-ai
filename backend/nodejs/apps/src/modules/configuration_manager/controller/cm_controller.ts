@@ -8,6 +8,18 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import { Logger } from '../../../libs/services/logger.service';
 import { readJanitorStatus } from '../../../libs/services/janitor/status';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
+import {
+  azureSettingsForService,
+  decodeStoredStorageSettings,
+  restoreStorageSecretPlaceholders,
+  storageSettingsForAdmin,
+  swapStoredStorageSettings,
+} from '../utils/storageSettings';
+import {
+  AZURE_CHECK_FAILED_MESSAGE,
+  AZURE_CHECK_UNAVAILABLE_MESSAGE,
+  checkAzureBlobAccess,
+} from '../../storage/utils/azure-health-check.util';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
@@ -310,10 +322,29 @@ export const createStorageConfig =
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const storageType = req.body.storageType;
-      let config: Record<string, any> = {};
-      // config coming from file
-      config = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
+      const encryption = EncryptionService.getInstance(
+        configManagerConfig.algorithm,
+        configManagerConfig.secretKey,
+      );
+      // A credential sent back as the placeholder the read gave keeps the stored one.
+      const restore = await restoreStorageSecretPlaceholders(
+        req.body as Record<string, unknown>,
+        async () => {
+          const raw: string | null =
+            (await keyValueStoreService.get<string>(
+              configPaths.storageService,
+            )) ?? null;
+          return {
+            raw,
+            settings: decodeStoredStorageSettings(
+              parseKvObject(raw ?? '{}') as Record<string, unknown>,
+              (cipherText) => encryption.decrypt(cipherText),
+            ),
+          };
+        },
+      );
+      const config: Record<string, any> = restore.config;
       // Process configuration based on storage type
       switch (storageType.toLowerCase()) {
         case storageTypes.S3.toLowerCase(): {
@@ -363,7 +394,16 @@ export const createStorageConfig =
             res.status(400).json({
               error: {
                 code: 'HTTP_BAD_REQUEST',
-                message: buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
+                // With a kept key pair the vendor's text would name the principal the read
+                // masks, so only the failed capabilities are said.
+                message: buildS3HealthCheckErrorMessage(
+                  restore.keptStoredCredential
+                    ? s3HealthCheck.checks.map(({ capability, passed }) => ({
+                        capability,
+                        passed,
+                      }))
+                    : s3HealthCheck.checks,
+                ),
                 requestId: req.context?.requestId,
               },
             });
@@ -374,6 +414,20 @@ export const createStorageConfig =
             configManagerConfig.algorithm,
             configManagerConfig.secretKey,
           ).encrypt(JSON.stringify(s3Config));
+
+          // A kept credential was read before the check above: swap only that
+          // value (409 otherwise).
+          if (restore.keptStoredCredential) {
+            await swapStoredStorageSettings(
+              keyValueStoreService,
+              restore.storedRaw,
+              {
+                storageType: storageTypes.S3,
+                s3: encryptedS3Config,
+              },
+            );
+            break;
+          }
 
           await keyValueStoreService.set<string>(
             configPaths.storageService,
@@ -386,12 +440,61 @@ export const createStorageConfig =
         }
 
         case storageTypes.AZURE_BLOB.toLowerCase(): {
+          // Checked before anything is stored: a key Azure refuses never replaces one that works.
+          const azureCheck = await checkAzureBlobAccess(
+            config.azureBlobConnectionString
+              ? {
+                  azureBlobConnectionString: config.azureBlobConnectionString,
+                  containerName: config.containerName,
+                }
+              : {
+                  endpointProtocol: config.endpointProtocol || 'https',
+                  accountName: config.accountName,
+                  accountKey: config.accountKey,
+                  endpointSuffix: config.endpointSuffix || 'core.windows.net',
+                  containerName: config.containerName,
+                },
+          );
+          if (azureCheck !== 'accepted') {
+            // Answered here, as the S3 check's refusal is: the check's WARN line is the
+            // failure's record, so the error middleware does not log it a second time.
+            const refused = azureCheck === 'refused';
+            markRequestError(res, refused ? 'bad_request' : 'unavailable');
+            res.status(refused ? 400 : 503).json({
+              error: {
+                code: refused ? 'HTTP_BAD_REQUEST' : 'HTTP_SERVICE_UNAVAILABLE',
+                message: refused
+                  ? AZURE_CHECK_FAILED_MESSAGE
+                  : AZURE_CHECK_UNAVAILABLE_MESSAGE,
+                requestId: req.context?.requestId,
+              },
+            });
+            return;
+          }
           if (config.azureBlobConnectionString) {
             const encryptedAzureBlobConnectionString =
               EncryptionService.getInstance(
                 configManagerConfig.algorithm,
                 configManagerConfig.secretKey,
-              ).encrypt(config.azureBlobConnectionString);
+              ).encrypt(
+                // The container is stored with it: the adapter needs both.
+                JSON.stringify({
+                  azureBlobConnectionString: config.azureBlobConnectionString,
+                  containerName: config.containerName,
+                }),
+              );
+
+            if (restore.keptStoredCredential) {
+              await swapStoredStorageSettings(
+                keyValueStoreService,
+                restore.storedRaw,
+                {
+                  storageType: storageTypes.AZURE_BLOB,
+                  azureBlob: encryptedAzureBlobConnectionString,
+                },
+              );
+              break;
+            }
 
             await keyValueStoreService.set<string>(
               configPaths.storageService,
@@ -412,6 +515,18 @@ export const createStorageConfig =
               configManagerConfig.algorithm,
               configManagerConfig.secretKey,
             ).encrypt(JSON.stringify(azureBlobConfig));
+
+            if (restore.keptStoredCredential) {
+              await swapStoredStorageSettings(
+                keyValueStoreService,
+                restore.storedRaw,
+                {
+                  storageType: storageTypes.AZURE_BLOB,
+                  azureBlob: encryptedAzureBlobConfig,
+                },
+              );
+              break;
+            }
 
             await keyValueStoreService.set<string>(
               configPaths.storageService,
@@ -478,14 +593,32 @@ export const getStorageConfig =
 
       const configManagerConfig = loadConfigurationManagerConfig();
 
+      const knownType = [
+        storageTypes.S3,
+        storageTypes.AZURE_BLOB,
+        storageTypes.LOCAL,
+      ].includes(String(storageType));
+      if (userId && knownType) {
+        // An admin gets every setting but no secret: each stored one is the placeholder.
+        const stored = decodeStoredStorageSettings(
+          parsedConfig as Record<string, unknown>,
+          (cipherText) =>
+            EncryptionService.getInstance(
+              configManagerConfig.algorithm,
+              configManagerConfig.secretKey,
+            ).decrypt(cipherText),
+        );
+        if (!stored) {
+          throw new BadRequestError('Storage config not found');
+        }
+        res.status(200).json(storageSettingsForAdmin(stored)).end();
+        return;
+      }
+
       if (storageType === storageTypes.S3) {
         const encryptedS3Config = parsedConfig.s3;
 
         if (encryptedS3Config) {
-          if (userId) {
-            res.status(200).json({}).end();
-            return;
-          }
           const s3Config = EncryptionService.getInstance(
             configManagerConfig.algorithm,
             configManagerConfig.secretKey,
@@ -515,35 +648,18 @@ export const getStorageConfig =
       if (storageType === storageTypes.AZURE_BLOB) {
         const encryptedAzureBlobConfig = parsedConfig.azureBlob;
         if (encryptedAzureBlobConfig) {
-          if (userId) {
-            res.status(200).json({}).end();
-            return;
-          }
-          const azureBlobConfig = JSON.parse(
-            EncryptionService.getInstance(
-              configManagerConfig.algorithm,
-              configManagerConfig.secretKey,
-            ).decrypt(encryptedAzureBlobConfig),
+          const stored = decodeStoredStorageSettings(
+            parsedConfig as Record<string, unknown>,
+            (cipherText) =>
+              EncryptionService.getInstance(
+                configManagerConfig.algorithm,
+                configManagerConfig.secretKey,
+              ).decrypt(cipherText),
           );
-
-          const {
-            endpointProtocol,
-            accountName,
-            accountKey,
-            endpointSuffix,
-            containerName,
-          } = azureBlobConfig;
-          res
-            .status(200)
-            .json({
-              storageType,
-              endpointProtocol,
-              accountName,
-              accountKey,
-              endpointSuffix,
-              containerName,
-            })
-            .end();
+          if (stored?.storageType !== 'azureBlob') {
+            throw new BadRequestError('Storage config not found');
+          }
+          res.status(200).json(azureSettingsForService(stored.azureBlob)).end();
           return;
         } else {
           throw new BadRequestError('Storage config not found');
@@ -551,10 +667,6 @@ export const getStorageConfig =
       }
 
       if (storageType === storageTypes.LOCAL) {
-        if (userId) {
-          res.status(200).json({}).end();
-          return;
-        }
         const localConfig = parsedConfig.local;
         res
           .status(200)
