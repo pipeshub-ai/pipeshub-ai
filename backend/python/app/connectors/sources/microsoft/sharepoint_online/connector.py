@@ -2077,12 +2077,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         deleted site would otherwise remove every other site. The admin is told once which entries were not found,
         after a complete discovery; an incomplete one holds without telling, as the run reports what it missed."""
         site_filter = self.sync_filters.get(SyncFilterKey.SITE_IDS)
-        not_found: list[tuple[int, str]] = []
-        if site_filter is not None and not site_filter.is_empty() and isinstance(site_filter.value, list):
-            operator = site_filter.get_operator()
-            if (operator.value if hasattr(operator, 'value') else str(operator)) == FilterOperator.IN:
-                not_found = [(position, str(value)) for position, value in enumerate(site_filter.value, start=1)
-                             if value not in self._discovered_site_ids]
+        if site_filter is None or site_filter.is_empty() or not isinstance(site_filter.value, list):
+            return False
+        operator = site_filter.get_operator()
+        if (operator.value if hasattr(operator, 'value') else str(operator)) != FilterOperator.IN:
+            return False
+        not_found = [(position, str(value)) for position, value in enumerate(site_filter.value, start=1)
+                     if value not in self._discovered_site_ids]
         complete = getattr(self, '_discovery_complete', False)
         if complete:
             await self._tell_sites_not_found(not_found)

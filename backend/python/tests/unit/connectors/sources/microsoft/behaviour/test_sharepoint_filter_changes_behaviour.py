@@ -15,8 +15,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 import pytest
-from app.config.constants.arangodb import DeleteSource
-from app.connectors.core.sync import sync_runner
 from ms_graph_fakes import page
 from sharepoint_behaviour_fakes import (
     DRIVE_ID,
@@ -39,6 +37,9 @@ from test_sharepoint_online_sync_behaviour import (
     serve_eng_and_ops,
     site_page,
 )
+
+from app.config.constants.arangodb import DeleteSource
+from app.connectors.core.sync import sync_runner
 
 OPS_RECORDS = {f"{OPS_DRIVE}:root:{OPS_ROOT}", "o1"}
 NO_SUCH_SITE = f"{SP_HOST},{'0' * 32},{'0' * 32}"
