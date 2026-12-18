@@ -408,6 +408,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     refuse_key_field,
     requested_scope_ids,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.property_projection_queries import (
     CHANGE_INDEX_FIELDS,
     build_records_needing_projection_aql,
@@ -1832,7 +1833,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 CollectionNames.APPS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
             }
             edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS} | set(ADDED_EDGE_COLLECTIONS)
-            for name in dict.fromkeys([*(col.value for col in CollectionNames), *extra_node_collections(), *ADDED_EDGE_COLLECTIONS]):
+            for name in dict.fromkeys([*(col.value for col in CollectionNames), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS,
+                                      *ADDED_EDGE_COLLECTIONS]):
                 is_edge = name in edge_collection_names
                 col_schema = schema_by_collection.get(name)
                 if not await self.http_client.has_collection(name):
@@ -2016,7 +2018,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         if self.http_client is None:
             raise RuntimeError("ArangoDB client is not connected")
-        for collection, indexes in extra_node_collections().items():
+        for collection, indexes in {**extra_node_collections(), **MEMORY_NODE_COLLECTIONS}.items():
             for fields in indexes:
                 if not await self.http_client.ensure_persistent_index(collection, list(fields)):
                     # Not fatal for the schema (it would hold every service's start for one feature's index); the next start retries it.

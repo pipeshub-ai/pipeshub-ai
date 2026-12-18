@@ -20,6 +20,7 @@ import { CONVERSATION_STATUS } from '../../../modules/enterprise_search/constant
 import { ConflictError, NotFoundError } from '../errors';
 import { InternalServerError } from '../../errors/http.errors';
 import { Logger } from '../../services/logger.service';
+import { afterCommit } from '../../utils/transaction-follow-up';
 import { currentOrgContext } from '../../context/orgContext';
 import { toPlain } from '../plain';
 import { sessionOf } from '../mongo';
@@ -37,6 +38,13 @@ import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
 import * as durableRows from './durable-rows/mongo';
 import * as lists from './list/mongo';
+import { appendChanges, inChangeUnit } from './change-rows/mongo';
+import {
+  audienceOf,
+  changesOfRows,
+  sessionChanges,
+  sharingOf,
+} from './changes';
 import { unusedCitationIds } from './citations';
 import {
   REDACT_PAGE,
@@ -62,6 +70,9 @@ import type {
   NewAnswerShare,
   ShareRequestDto,
   MessageDto,
+  ConversationChangeKind,
+  PartVersionDto,
+  SessionStateDto,
   MessageLabelRow,
   MessageRow,
   NewCitation,
@@ -109,6 +120,7 @@ import {
   SessionExistsError,
 } from './types';
 import { orgOfCall } from './mongo-org';
+import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
 
 const DUPLICATE_KEY = 11000;
 
@@ -146,11 +158,27 @@ export async function withoutToolResultsOf(
     if (!names(seen)) return false;
     const parts = partsWithoutToolResults(seen.parts);
     if (parts === null) return false;
-    // row-writer-exempt: a deleted record's tool results are emptied on other chats' rows, unstamped: their readers see it at their next full read
-    const written = await ChatSessionMessage.collection.updateOne(
-      { _id: read._id, orgId: org, parts: seen.parts },
-      { $set: { parts, updatedAt: new Date() } },
-    );
+    const written = await inChangeUnit(undefined, async (tx) => {
+      const session = sessionOf(tx);
+      // row-writer-exempt: a deleted record's tool results are emptied on other chats' rows, unstamped: their readers see it at their next full read
+      const one = await ChatSessionMessage.collection.updateOne(
+        { _id: read._id, orgId: org, parts: seen.parts },
+        { $set: { parts, updatedAt: new Date() }, $inc: { contentRev: 1 } },
+        session ? { session } : {},
+      );
+      if (one.modifiedCount === 1 && read.sessionId != null) {
+        await appendChanges(
+          changesOfRows(String(org), 'messages.rewritten', [
+            {
+              sessionId: (read.sessionId as mongoose.Types.ObjectId).toString(),
+              messageId: String(read._id),
+            },
+          ]),
+          session,
+        );
+      }
+      return one;
+    });
     if (written.modifiedCount === 1) return true;
     const now = await ChatSessionMessage.findOne(
       { _id: read._id, orgId: org },
@@ -165,6 +193,44 @@ export async function withoutToolResultsOf(
 }
 
 const logger = new Logger({ service: 'conversation-repository' });
+
+/** Tries of a share write whose sharing changed under it (a standalone server, where nothing else orders them). */
+const SHARE_WRITE_ATTEMPTS = 3;
+
+/** A source deleted meanwhile (a fork's artifacts are copied before its rows) is gone; a row from before the field is not. */
+const LIVE_SOURCE = { isDeleted: { $ne: true } } as const;
+
+/**
+ * Whether the org's conversation `id` has its memory switch off, read in `tx`: what a copy of it takes. A source that
+ * cannot be read (not the org's, gone or deleted, a malformed id) refuses the copy: a copy that came out with memory on by default
+ * could carry what the person kept out of it.
+ */
+async function memoryOffOf(
+  id: string,
+  orgId: string,
+  tx?: Tx,
+): Promise<boolean> {
+  // In a transaction the read is also a write: a switch written by another transaction then conflicts with the copy,
+  // and one of the two retries, so the copy never keeps a switch that was turned off before it committed.
+  const session = sessionOf(tx);
+  const source = !mongoose.isValidObjectId(id)
+    ? null
+    : session !== undefined
+      ? await ChatSession.findOneAndUpdate(
+          { _id: id, orgId, ...LIVE_SOURCE },
+          { $inc: { copyFence: 1 } },
+          { session, projection: { memoryOn: 1 }, timestamps: false },
+        ).lean<{ memoryOn?: boolean }>()
+      : await ChatSession.findOne(
+          { _id: id, orgId, ...LIVE_SOURCE },
+          { memoryOn: 1 },
+        ).lean<{
+          memoryOn?: boolean;
+        }>();
+  if (source === null)
+    throw new NotFoundError('The conversation to copy was not found');
+  return source.memoryOn === false;
+}
 
 const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
@@ -417,6 +483,12 @@ const toRow = (dto: MessageDto): MessageRow => ({ dto });
 /** Chats unlinked from a project per write. */
 export const UNLINK_BATCH = 500;
 
+const visibilityOf = (v: string | null | undefined): 'private' | 'project' =>
+  v === 'project' ? 'project' : 'private';
+const sessionTypeOf = (
+  t: string | null | undefined,
+): 'chat' | 'agent' | null => (t === 'chat' || t === 'agent' ? t : null);
+
 export class MongoConversationRepository implements ConversationRepository {
   internalSessionFields(): ReadonlySet<string> {
     // The schema's `select: false` paths, the edition's own included.
@@ -447,25 +519,43 @@ export class MongoConversationRepository implements ConversationRepository {
     firstMessage: NewMessage,
     tx?: Tx,
   ): Promise<ChatSessionDto> {
-    const saved = await this.createSession(fields, tx);
-    // The session was just given its activity: its first message leaves it as given.
-    await rows.appendRows(
-      saved._id,
-      fields.orgId,
-      [firstMessage],
-      tx,
-      false,
-      false,
-    );
-    return saved;
+    return inChangeUnit(tx, async (unit) => {
+      const saved = await this.createSession(fields, unit);
+      // The session was just given its activity: its first message leaves it as given.
+      const written = await rows.appendRows(
+        saved._id,
+        fields.orgId,
+        [firstMessage],
+        unit,
+        false,
+        false,
+      );
+      await this.added(fields.orgId, saved._id, written, unit);
+      return saved;
+    });
   }
 
   async createSession(fields: NewSession, tx?: Tx): Promise<ChatSessionDto> {
-    const { id, metadata, ...rest } = fields;
+    // A copy reads its source's switch in the transaction that writes it: no switch turned off in between is lost.
+    if (fields.copyOf === undefined) return this.insertSession(fields, tx);
+    return inChangeUnit(tx, (unit) => this.insertSession(fields, unit));
+  }
+
+  private async insertSession(
+    fields: NewSession,
+    tx: Tx | undefined,
+  ): Promise<ChatSessionDto> {
+    const { id, metadata, memoryOn, copyOf, ...rest } = fields;
+    // The source first: a copy of a source that cannot be read is refused whatever the copy's own switch.
+    const sourceOff =
+      copyOf !== undefined && (await memoryOffOf(copyOf, rest.orgId, tx));
+    const off = memoryOn === false || sourceOff;
     let saved;
     try {
       saved = await new ChatSession({
         ...rest,
+        // Stored only when off: absent means on.
+        ...(off && { memoryOn: false }),
         ...(id && { _id: id }),
         ...(metadata && { metadata: new Map(Object.entries(metadata)) }),
       }).save(opts(tx));
@@ -475,7 +565,11 @@ export class MongoConversationRepository implements ConversationRepository {
       }
       throw error;
     }
-    return toPlain<ChatSessionDto>(saved);
+    // Read through the repository's own reads only, as on PostgreSQL.
+    const { memoryOn: _memoryOn, ...dto } = toPlain<
+      ChatSessionDto & { memoryOn?: boolean }
+    >(saved);
+    return dto;
   }
 
   async findForTurn(
@@ -619,6 +713,18 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
   ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null> {
     if (!mongoose.isValidObjectId(id)) return null;
+    return inChangeUnit(tx, (unit) =>
+      this.softDeleteGrantedIn(id, orgId, by, opts_, unit),
+    );
+  }
+
+  private async softDeleteGrantedIn(
+    id: string,
+    orgId: string,
+    by: string,
+    opts_: { bumpAcl?: boolean },
+    tx?: Tx,
+  ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null> {
     const session = sessionOf(tx);
     const now = Date.now();
     const updated = await ChatSession.findOneAndUpdate(
@@ -642,6 +748,7 @@ export class MongoConversationRepository implements ConversationRepository {
       },
     );
     if (!updated) return null;
+    await this.sessionsChanged(orgId, 'session.deleted', [id], tx);
     const messages = await ChatSessionMessage.find(
       { sessionId: id, orgId },
       { citations: 1 },
@@ -674,12 +781,20 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
     if (!mongoose.isValidObjectId(id)) return null;
-    const doc = await ChatSession.findOneAndUpdate(
-      { _id: id, orgId, isDeleted: false, ...kindFilter(scope) },
-      update,
-      { returnDocument: 'after', session: sessionOf(tx), runValidators: true },
-    );
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return inChangeUnit(tx, async (unit) => {
+      const doc = await ChatSession.findOneAndUpdate(
+        { _id: id, orgId, isDeleted: false, ...kindFilter(scope) },
+        update,
+        {
+          returnDocument: 'after',
+          session: sessionOf(unit),
+          runValidators: true,
+        },
+      );
+      if (!doc) return null;
+      await this.sessionsChanged(orgId, 'session.updated', [id], unit);
+      return toPlain<ChatSessionDto>(doc);
+    });
   }
 
   async findOwned(
@@ -1293,14 +1408,31 @@ export class MongoConversationRepository implements ConversationRepository {
         // No transaction holds the batch: one conditional write per chat, so each id returned is one this call unlinked
         // (a chat moved meanwhile is neither written nor reported, whatever happens to it after).
         for (const id of batch) {
-          const one = await ChatSession.updateOne(
-            { _id: oid(id), ...linked },
-            { $unset: { projectId: '', projectVisibility: '' } },
-          );
-          if (one.modifiedCount === 1) ids.push(id);
+          const unlinked = await inChangeUnit(undefined, async (unit) => {
+            const one = await ChatSession.updateOne(
+              { _id: oid(id), ...linked },
+              { $unset: { projectId: '', projectVisibility: '' } },
+              opts(unit),
+            );
+            if (one.modifiedCount !== 1) return false;
+            await this.sessionsChanged(
+              String(linked.orgId),
+              'session.project',
+              [id],
+              unit,
+            );
+            return true;
+          });
+          if (unlinked) ids.push(id);
         }
         continue;
       }
+      await this.sessionsChanged(
+        String(linked.orgId),
+        'session.project',
+        batch,
+        tx,
+      );
       const { modifiedCount } = await ChatSession.updateMany(
         { _id: { $in: oids(batch) }, ...linked },
         { $unset: { projectId: '', projectVisibility: '' } },
@@ -1330,10 +1462,15 @@ export class MongoConversationRepository implements ConversationRepository {
     sessionId: string,
     projectId: string,
   ): Promise<void> {
-    await ChatSession.updateOne(
-      { _id: oid(sessionId), orgId: oid(orgId), projectId: oid(projectId) },
-      { $unset: { projectId: '', projectVisibility: '' } },
-    );
+    await inChangeUnit(undefined, async (unit) => {
+      const one = await ChatSession.updateOne(
+        { _id: oid(sessionId), orgId: oid(orgId), projectId: oid(projectId) },
+        { $unset: { projectId: '', projectVisibility: '' } },
+        opts(unit),
+      );
+      if (one.modifiedCount === 1)
+        await this.sessionsChanged(orgId, 'session.project', [sessionId], unit);
+    });
   }
 
   // ---- sessions: change
@@ -1503,25 +1640,58 @@ export class MongoConversationRepository implements ConversationRepository {
         ...(updateObject.$inc as Record<string, unknown> | undefined),
         rev: 1,
       };
-    const updated = await ChatSession.findOneAndUpdate(
-      {
+    const orgId = orgOfCall(patch.orgId);
+    return inChangeUnit(tx, async (unit) => {
+      const target = {
         _id: id,
         ...kindFilter(scope),
         isDeleted: false,
-        orgId: orgOfCall(patch.orgId),
+        orgId,
         // Only while the chat is at the counter read: a chat stored before the counter has none, which reads as 0.
         ...(patch.expectedRev !== undefined && {
           rev: patch.expectedRev === 0 ? { $in: [0, null] } : patch.expectedRev,
         }),
-      },
-      updateObject,
-      {
-        returnDocument: 'after',
-        session: sessionOf(tx),
-        runValidators: true,
-      },
-    );
-    return updated ? toPlain<ChatSessionDto>(updated) : null;
+      };
+      for (let attempt = 1; ; attempt += 1) {
+        const before = (await ChatSession.findOne(
+          { _id: id, orgId },
+          { isShared: 1, sharedWith: 1, shareLink: 1 },
+          { ...opts(unit), lean: true },
+        )) as Parameters<typeof sharingOf>[0] | null;
+        // Written only while the sharing is as read, so the notice and the answer are this write's own: on a standalone
+        // server a share that landed in between would otherwise be overwritten unseen, and an unshare after it tell nobody.
+        const updated = await ChatSession.findOneAndUpdate(
+          asQueryFilter<IChatSessionDocument>({
+            ...target,
+            isShared: before?.isShared ?? null,
+            shareLink: before?.shareLink ?? null,
+            // The rows as stored, compared uncast: the query cast would give each an `_id` and drop fields the
+            // schema does not declare (an edition's), and then never match.
+            $expr: {
+              $eq: [
+                { $ifNull: ['$sharedWith', null] },
+                { $literal: before?.sharedWith ?? null },
+              ],
+            },
+          }),
+          updateObject,
+          {
+            returnDocument: 'after',
+            session: sessionOf(unit),
+            runValidators: true,
+          },
+        );
+        if (updated) {
+          const saved = toPlain<ChatSessionDto>(updated);
+          // Shared as it already was: nobody can read it who could not before, so there is no change to tell.
+          if (sharingOf(before ?? {}) !== sharingOf(saved))
+            await this.sessionsChanged(orgId, 'session.sharing', [id], unit);
+          return saved;
+        }
+        // Gone, past the counter read, or changed under each try: nothing is written, and the caller says so.
+        if (!before || attempt >= SHARE_WRITE_ATTEMPTS) return null;
+      }
+    });
   }
 
   async setArchived(
@@ -1532,6 +1702,25 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
     if (!mongoose.isValidObjectId(id)) return null;
+    // Archiving takes a chat from its project, and an agent chat from the people it is shared with: who can read it changes.
+    const updated = await inChangeUnit(tx, (unit) =>
+      this.setArchivedIn(scope, id, orgId, archived, unit),
+    );
+    // After the archive commits, the caller's unit included, and outside it: a failed cleanup must not take it back.
+    if (updated && archived)
+      await afterCommit(sessionOf(tx), () =>
+        this.discardBranchesQuietly(updated.orgId, id),
+      );
+    return updated;
+  }
+
+  private async setArchivedIn(
+    scope: SessionScope,
+    id: string,
+    orgId: string,
+    archived: { by: string } | null,
+    tx: Tx | undefined,
+  ): Promise<ChatSessionDto | null> {
     const set = archived
       ? {
           isArchived: true,
@@ -1554,9 +1743,8 @@ export class MongoConversationRepository implements ConversationRepository {
         : { $set: set },
       { returnDocument: 'after', session: sessionOf(tx), runValidators: true },
     ).exec();
-    if (updated && archived) {
-      await this.discardBranchesQuietly(String(updated.orgId), id, tx);
-    }
+    if (updated)
+      await this.sessionsChanged(orgId, 'session.visibility', [id], tx);
     return updated ? toPlain<ChatSessionDto>(updated) : null;
   }
 
@@ -1565,6 +1753,20 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     tx?: Tx,
     { onlyDeleted = false }: { onlyDeleted?: boolean } = {},
+  ): Promise<{ sessions: number; messages: number }> {
+    return inChangeUnit(tx, async (unit) => {
+      const removed = await this.discardSessionIn(id, orgId, unit, onlyDeleted);
+      if (removed.sessions + removed.messages > 0)
+        await this.sessionsChanged(orgId, 'session.deleted', [id], unit);
+      return removed;
+    });
+  }
+
+  private async discardSessionIn(
+    id: string,
+    orgId: string,
+    tx: Tx | undefined,
+    onlyDeleted: boolean,
   ): Promise<{ sessions: number; messages: number }> {
     if (
       onlyDeleted &&
@@ -1605,6 +1807,16 @@ export class MongoConversationRepository implements ConversationRepository {
     actor: SessionActor,
     tx?: Tx,
   ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null> {
+    return inChangeUnit(tx, (unit) =>
+      this.hardDeleteTemporaryIn(id, actor, unit),
+    );
+  }
+
+  private async hardDeleteTemporaryIn(
+    id: string,
+    actor: SessionActor,
+    tx: Tx | undefined,
+  ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null> {
     const session = await ChatSession.findOne(
       {
         _id: id,
@@ -1638,6 +1850,7 @@ export class MongoConversationRepository implements ConversationRepository {
       opts(tx),
     );
     await ChatSession.deleteOne({ _id: id, orgId: actor.orgId }, opts(tx));
+    await this.sessionsChanged(actor.orgId, 'session.deleted', [id], tx);
     return { session: dto, citationIds };
   }
 
@@ -1690,6 +1903,22 @@ export class MongoConversationRepository implements ConversationRepository {
     actor: SessionActor,
     tx?: Tx,
   ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null> {
+    const deleted = await inChangeUnit(tx, (unit) =>
+      this.softDeleteIn(id, actor, unit),
+    );
+    // After the delete commits, the caller's unit included, and outside it: a failed cleanup must not take it back.
+    if (deleted)
+      await afterCommit(sessionOf(tx), () =>
+        this.discardBranchesQuietly(actor.orgId, id),
+      );
+    return deleted;
+  }
+
+  private async softDeleteIn(
+    id: string,
+    actor: SessionActor,
+    tx: Tx | undefined,
+  ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null> {
     const session = sessionOf(tx);
     const conversation = await this.findDeletable(id, actor, tx);
     if (!conversation) throw new NotFoundError('Conversation not found');
@@ -1709,7 +1938,7 @@ export class MongoConversationRepository implements ConversationRepository {
     );
     if (!updatedConversation)
       throw new InternalServerError('Failed to delete conversation');
-    await this.discardBranchesQuietly(actor.orgId, id, tx);
+    await this.sessionsChanged(actor.orgId, 'session.deleted', [id], tx);
 
     const sessionMessages = await ChatSessionMessage.find(
       { sessionId: id, orgId: actor.orgId },
@@ -1745,6 +1974,27 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
     if (!mongoose.isValidObjectId(id)) return null;
+    return inChangeUnit(tx, async (unit) => {
+      const saved = await this.softDeleteAgentIn(
+        id,
+        orgId,
+        userId,
+        agentKey,
+        unit,
+      );
+      if (saved)
+        await this.sessionsChanged(orgId, 'session.deleted', [id], unit);
+      return saved;
+    });
+  }
+
+  private async softDeleteAgentIn(
+    id: string,
+    orgId: string,
+    userId: string,
+    agentKey: string,
+    tx: Tx | undefined,
+  ): Promise<ChatSessionDto | null> {
     const now = Date.now();
     // One conditional write: a retried or concurrent delete matches nothing once the first has written.
     const updated = await ChatSession.findOneAndUpdate(
@@ -1842,20 +2092,41 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
     deletedAt?: number,
   ): Promise<number> {
-    const now = Date.now();
-    const result = await ChatSession.updateMany(
-      { ...filter, isDeleted: { $ne: true } },
-      {
-        $set: {
-          isDeleted: true,
-          ...(deletedBy ? { deletedBy: oid(deletedBy) } : {}),
-          lastActivityAt: now,
-          deletedAt: deletedAt ?? now,
+    return inChangeUnit(tx, async (unit) => {
+      const now = Date.now();
+      const live = { ...filter, isDeleted: { $ne: true } };
+      const ids = (
+        await ChatSession.find(live, { _id: 1 }, opts(unit)).lean()
+      ).map((r) => String(r._id));
+      // Only the chats read: each one deleted then has its change row, also on a standalone server, where a chat that
+      // matches only after the read would otherwise be deleted unnamed.
+      const result = await ChatSession.updateMany(
+        {
+          ...live,
+          // with the caller's own condition on the id, when it has one (the chats an agent delete keeps)
+          _id: {
+            ...((live as { _id?: Record<string, unknown> })._id ?? {}),
+            $in: oids(ids),
+          },
         },
-      },
-      opts(tx),
-    );
-    return result.modifiedCount;
+        {
+          $set: {
+            isDeleted: true,
+            ...(deletedBy ? { deletedBy: oid(deletedBy) } : {}),
+            lastActivityAt: now,
+            deletedAt: deletedAt ?? now,
+          },
+        },
+        opts(unit),
+      );
+      await this.sessionsChanged(
+        String(filter.orgId),
+        'session.deleted',
+        ids,
+        unit,
+      );
+      return result.modifiedCount;
+    });
   }
 
   async setProjectLink(
@@ -1874,12 +2145,17 @@ export class MongoConversationRepository implements ConversationRepository {
           },
         }
       : { $unset: { projectId: '', projectVisibility: '' } };
-    const updated = await ChatSession.findOneAndUpdate(
-      { _id: id, orgId: ambientOrg(), ...scopeFilter(scope) },
-      update,
-      { returnDocument: 'after' },
-    );
-    return updated ? toPlain<ChatSessionDto>(updated) : null;
+    const orgId = ambientOrg();
+    return inChangeUnit(undefined, async (unit) => {
+      const updated = await ChatSession.findOneAndUpdate(
+        { _id: id, orgId, ...scopeFilter(scope) },
+        update,
+        { returnDocument: 'after', session: sessionOf(unit) },
+      );
+      if (!updated) return null;
+      await this.sessionsChanged(String(orgId), 'session.project', [id], unit);
+      return toPlain<ChatSessionDto>(updated);
+    });
   }
 
   async setProjectVisibility(
@@ -1887,12 +2163,22 @@ export class MongoConversationRepository implements ConversationRepository {
     id: string,
     visibility: 'private' | 'project',
   ): Promise<ChatSessionDto | null> {
-    const updated = await ChatSession.findOneAndUpdate(
-      { _id: id, orgId: ambientOrg(), ...scopeFilter(scope) },
-      { $set: { projectVisibility: visibility } },
-      { returnDocument: 'after' },
-    );
-    return updated ? toPlain<ChatSessionDto>(updated) : null;
+    const orgId = ambientOrg();
+    return inChangeUnit(undefined, async (unit) => {
+      const updated = await ChatSession.findOneAndUpdate(
+        { _id: id, orgId, ...scopeFilter(scope) },
+        { $set: { projectVisibility: visibility } },
+        { returnDocument: 'after', session: sessionOf(unit) },
+      );
+      if (!updated) return null;
+      await this.sessionsChanged(
+        String(orgId),
+        'session.visibility',
+        [id],
+        unit,
+      );
+      return toPlain<ChatSessionDto>(updated);
+    });
   }
 
   // ---- run lease
@@ -1997,14 +2283,49 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
     opts?: RowWriteOptions,
   ): Promise<MessageDto[]> {
-    return rows.appendRows(
-      sessionId,
-      orgId,
-      messages,
-      tx,
-      opts?.sealed,
-      opts?.keepActivity !== true,
+    if (messages.length === 0) return [];
+    return inChangeUnit(tx, async (unit) => {
+      const written = await rows.appendRows(
+        sessionId,
+        orgId,
+        messages,
+        unit,
+        opts?.sealed,
+        opts?.keepActivity !== true,
+      );
+      await this.added(orgId, sessionId, written, unit);
+      return written;
+    });
+  }
+
+  /** The change row of rows just appended to `sessionId`. */
+  private async added(
+    orgId: string,
+    sessionId: string,
+    written: readonly MessageDto[],
+    tx: Tx | undefined,
+  ): Promise<void> {
+    await appendChanges(
+      [
+        {
+          orgId,
+          sessionId,
+          kind: 'messages.added',
+          messageIds: written.map((m) => m._id),
+        },
+      ],
+      sessionOf(tx),
     );
+  }
+
+  /** One change row per session of `ids`, naming no message. */
+  private async sessionsChanged(
+    orgId: string,
+    kind: ConversationChangeKind,
+    ids: readonly string[],
+    tx: Tx | undefined,
+  ): Promise<void> {
+    await appendChanges(sessionChanges(orgId, kind, ids), sessionOf(tx));
   }
 
   async replaceMessage(
@@ -2014,25 +2335,45 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
     opts?: RowWriteOptions,
   ): Promise<MessageDto | null> {
-    // The citations only the replaced version named go once it is replaced (`dropCitations`).
-    let previous: string[] = [];
-    const replaced = await rows.replaceRow(
-      messageId,
-      orgId,
-      newContent,
-      tx,
-      opts?.sealed,
-      (ids) => (previous = ids),
-    );
-    if (replaced) {
-      const keep = new Set(citationIdsOf([newContent]));
-      await this.dropCitations(
+    return inChangeUnit(tx, async (unit) => {
+      // The citations only the replaced version named go once it is replaced (`dropCitations`).
+      let previous: string[] = [];
+      const text = { changed: false };
+      const replaced = await rows.replaceRow(
+        messageId,
         orgId,
-        previous.filter((id) => !keep.has(id)),
-        tx,
+        newContent,
+        unit,
+        opts?.sealed,
+        (ids, changed, said) => {
+          previous = ids;
+          text.changed = changed || said;
+        },
       );
-    }
-    return replaced;
+      if (replaced) {
+        if (text.changed) await this.rewritten(orgId, replaced, unit);
+        const keep = new Set(citationIdsOf([newContent]));
+        await this.dropCitations(
+          orgId,
+          previous.filter((id) => !keep.has(id)),
+          unit,
+        );
+      }
+      return replaced;
+    });
+  }
+
+  private async rewritten(
+    orgId: string,
+    row: MessageDto,
+    tx: Tx | undefined,
+  ): Promise<void> {
+    await appendChanges(
+      changesOfRows(orgId, 'messages.rewritten', [
+        { sessionId: row.sessionId, messageId: row._id },
+      ]),
+      sessionOf(tx),
+    );
   }
 
   async retireMessages(
@@ -2042,16 +2383,27 @@ export class MongoConversationRepository implements ConversationRepository {
     removedBy?: string,
     tx?: Tx,
   ): Promise<number> {
-    const { retired, citationIds } = await rows.retireRows(
-      sessionId,
-      orgId,
-      messageIds,
-      removedBy,
-      tx,
-    );
-    // A retired row names no citation any more: those no other message names go, as a deleted row's do.
-    if (retired > 0) await this.dropCitations(orgId, citationIds, tx);
-    return retired;
+    return inChangeUnit(tx, async (unit) => {
+      const { retired, citationIds, ids } = await rows.retireRows(
+        sessionId,
+        orgId,
+        messageIds,
+        removedBy,
+        unit,
+      );
+      if (retired === 0) return 0;
+      await appendChanges(
+        changesOfRows(
+          orgId,
+          'messages.removed',
+          ids.map((messageId) => ({ sessionId, messageId })),
+        ),
+        sessionOf(unit),
+      );
+      // A retired row names no citation any more: those no other message names go, as a deleted row's do.
+      await this.dropCitations(orgId, citationIds, unit);
+      return retired;
+    });
   }
 
   async reserveChangeRevs(
@@ -2087,20 +2439,37 @@ export class MongoConversationRepository implements ConversationRepository {
     sessionId?: string,
   ): Promise<number> {
     if (messageIds.length === 0) return 0;
-    const filter = {
-      _id: { $in: messageIds },
-      orgId,
-      ...(sessionId ? { sessionId } : {}),
-    };
-    const cited = await ChatSessionMessage.find(
-      { ...filter, 'citations.0': { $exists: true } },
-      { citations: 1 },
-      opts(tx),
-    ).lean();
-    // row-writer-exempt: a compare adopt removes the owner's own later rows in their own chat (refused in shared chats)
-    const result = await ChatSessionMessage.deleteMany(filter, opts(tx));
-    await this.dropCitations(orgId, citationIdsOf(cited), tx);
-    return result.deletedCount;
+    return inChangeUnit(tx, async (unit) => {
+      const filter = {
+        _id: { $in: messageIds },
+        orgId,
+        ...(sessionId ? { sessionId } : {}),
+      };
+      const found = await ChatSessionMessage.find(
+        filter,
+        { sessionId: 1, citations: 1 },
+        opts(unit),
+      ).lean();
+      if (found.length === 0) return 0;
+      // row-writer-exempt: a compare adopt removes the owner's own later rows in their own chat (refused in shared chats)
+      const result = await ChatSessionMessage.deleteMany(
+        { ...filter, _id: { $in: found.map((r) => r._id) } },
+        opts(unit),
+      );
+      await appendChanges(
+        changesOfRows(
+          orgId,
+          'messages.removed',
+          found.map((r) => ({
+            sessionId: String(r.sessionId),
+            messageId: String(r._id),
+          })),
+        ),
+        sessionOf(unit),
+      );
+      await this.dropCitations(orgId, citationIdsOf(found), unit);
+      return result.deletedCount;
+    });
   }
 
   async updateUserQueryContent(
@@ -2111,14 +2480,20 @@ export class MongoConversationRepository implements ConversationRepository {
     attachments?: IChatAttachmentRef[],
     tx?: Tx,
   ): Promise<MessageDto | null> {
-    return rows.rewriteQuestion(
-      messageId,
-      orgId,
-      sessionId,
-      content,
-      attachments,
-      tx,
-    );
+    return inChangeUnit(tx, async (unit) => {
+      const text = { changed: false };
+      const updated = await rows.rewriteQuestion(
+        messageId,
+        orgId,
+        sessionId,
+        content,
+        attachments,
+        unit,
+        (changed) => (text.changed = changed),
+      );
+      if (updated && text.changed) await this.rewritten(orgId, updated, unit);
+      return updated;
+    });
   }
 
   async appendFeedback(
@@ -2684,7 +3059,7 @@ export class MongoConversationRepository implements ConversationRepository {
   ): Promise<HarnessSessionRow | null> {
     if (!validIds(id, orgId)) return null;
     const query = ChatSession.findOne({ _id: id, orgId }).select(
-      '+sessionType +nextSeq +harnessVersion +harnessLedger +erasureRequestedAt',
+      '+sessionType +nextSeq +harnessVersion +harnessLedger +erasureRequestedAt +memoryOn',
     );
     const session = sessionOf(tx);
     const row = await (session ? query.session(session) : query).lean().exec();
@@ -2695,12 +3070,14 @@ export class MongoConversationRepository implements ConversationRepository {
       harnessVersion,
       harnessLedger,
       erasureRequestedAt,
+      memoryOn,
       ...rest
     } = toPlain<
       ChatSessionDto & {
         harnessVersion?: HarnessVersionDto;
         harnessLedger?: HarnessLedgerDto | null;
         erasureRequestedAt?: number | null;
+        memoryOn?: boolean;
       }
     >(row);
     return {
@@ -2718,6 +3095,7 @@ export class MongoConversationRepository implements ConversationRepository {
           }
         : {}),
       ...(typeof erasureRequestedAt === 'number' ? { erasureRequestedAt } : {}),
+      ...(memoryOn === false ? { memoryOff: true as const } : {}),
     };
   }
 
@@ -2728,6 +3106,203 @@ export class MongoConversationRepository implements ConversationRepository {
     tx: Tx,
   ): Promise<MessageDto[] | null> {
     return durableRows.appendDurableRows(ref, rows, write, tx);
+  }
+
+  async currentPartVersions(
+    orgId: string,
+    messageIds: readonly string[],
+  ): Promise<PartVersionDto[]> {
+    const org = oid(orgOfCall(orgId));
+    const ids = [...new Set(messageIds)].filter((id) => validIds(id));
+    if (ids.length === 0) return [];
+    const rows = await ChatSessionMessage.find(
+      { _id: { $in: oids(ids) }, orgId: org },
+      {
+        _id: 1,
+        sessionId: 1,
+        contentRev: 1,
+        removedAt: 1,
+        content: 1,
+        parts: 1,
+        messageType: 1,
+        createdAt: 1,
+        senderId: 1,
+        authorUserId: 1,
+        requestedBy: 1,
+        foreignTurn: 1,
+        metadata: 1,
+      },
+    )
+      .read('primary')
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          sessionId: mongoose.Types.ObjectId;
+          contentRev?: number;
+          removedAt?: Date;
+          content?: string;
+          parts?: unknown;
+          messageType?: string;
+          createdAt?: Date;
+          senderId?: mongoose.Types.ObjectId | string | null;
+          authorUserId?: mongoose.Types.ObjectId | string | null;
+          requestedBy?: mongoose.Types.ObjectId | string | null;
+          foreignTurn?: boolean;
+          metadata?: Record<string, unknown> | null;
+        }>
+      >();
+    if (rows.length === 0) return [];
+    const byId = new Map(
+      (
+        await this.currentSessionStates(
+          orgId,
+          rows.map((r) => String(r.sessionId)),
+        )
+      ).map(
+        ({
+          sessionId,
+          projectVisibility: _visibility,
+          rev: _rev,
+          sessionType: _type,
+          ...state
+        }) => [sessionId, state],
+      ),
+    );
+    return rows.flatMap((row) => {
+      const session = byId.get(String(row.sessionId));
+      if (session === undefined) return [];
+      return [
+        {
+          messageId: String(row._id),
+          sessionId: String(row.sessionId),
+          contentRev: row.contentRev ?? 0,
+          content: row.content ?? '',
+          messageType: row.messageType ?? '',
+          ...(row.createdAt != null
+            ? { createdAt: new Date(row.createdAt).getTime() }
+            : {}),
+          ...(row.senderId != null ? { senderId: String(row.senderId) } : {}),
+          ...(row.authorUserId != null
+            ? { authorUserId: String(row.authorUserId) }
+            : {}),
+          ...(row.requestedBy != null
+            ? { requestedBy: String(row.requestedBy) }
+            : {}),
+          ...(row.foreignTurn === true ? { foreignTurn: true } : {}),
+          ...(row.metadata != null ? { metadata: row.metadata } : {}),
+          ...(row.parts !== undefined && row.parts !== null
+            ? { parts: row.parts }
+            : {}),
+          removed: row.removedAt != null,
+          session,
+        },
+      ];
+    });
+  }
+
+  async currentSessionStates(
+    orgId: string,
+    sessionIds: readonly string[],
+  ): Promise<SessionStateDto[]> {
+    const org = oid(orgOfCall(orgId));
+    const ids = [...new Set(sessionIds)].filter((id) => validIds(id));
+    if (ids.length === 0) return [];
+    const sessions = await ChatSession.find(
+      { _id: { $in: oids(ids) }, orgId: org },
+      {
+        _id: 1,
+        userId: 1,
+        isDeleted: 1,
+        isTemporary: 1,
+        memoryOn: 1,
+        isShared: 1,
+        isArchived: 1,
+        sessionType: 1,
+        sharedWith: 1,
+        agentKey: 1,
+        projectId: 1,
+        projectVisibility: 1,
+        rev: 1,
+      },
+    )
+      .read('primary')
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          userId: mongoose.Types.ObjectId;
+          isDeleted?: boolean;
+          isTemporary?: boolean;
+          memoryOn?: boolean;
+          isShared?: boolean;
+          isArchived?: boolean;
+          sessionType?: string;
+          sharedWith?: Array<{
+            userId?: mongoose.Types.ObjectId;
+            teamId?: string;
+          } | null>;
+          agentKey?: string;
+          projectId?: mongoose.Types.ObjectId;
+          projectVisibility?: string;
+          rev?: number;
+        }>
+      >();
+    return sessions.map((session) => {
+      const projectId =
+        session.projectId == null ? null : String(session.projectId);
+      return {
+        sessionId: String(session._id),
+        live: session.isDeleted !== true,
+        temporary: session.isTemporary === true,
+        memoryOn: session.memoryOn !== false,
+        ownerId: String(session.userId),
+        agentKey: session.agentKey ?? null,
+        projectId,
+        projectVisibility:
+          projectId === null ? null : visibilityOf(session.projectVisibility),
+        rev: session.rev ?? 0,
+        sessionType: sessionTypeOf(session.sessionType),
+        audience: audienceOf({
+          ownerId: String(session.userId),
+          isShared: session.isShared === true,
+          isArchived: session.isArchived === true,
+          agentChat:
+            session.sessionType === 'agent' || session.agentKey != null,
+          shareUserIds: (session.sharedWith ?? []).flatMap((m) =>
+            m?.userId == null ? [] : [m.userId.toString()],
+          ),
+          shareTeamIds: (session.sharedWith ?? []).flatMap((m) =>
+            typeof m?.teamId === 'string' ? [m.teamId] : [],
+          ),
+          projectId,
+          projectVisibility: session.projectVisibility ?? null,
+        }),
+      };
+    });
+  }
+
+  async setMemoryOn(
+    id: string,
+    actor: SessionActor,
+    on: boolean,
+    tx?: Tx,
+  ): Promise<boolean> {
+    if (!validIds(id, actor.orgId, actor.userId)) return false;
+    return inChangeUnit(tx, async (unit) => {
+      const result = await ChatSession.updateOne(
+        {
+          _id: oid(id),
+          orgId: oid(actor.orgId),
+          userId: oid(actor.userId),
+          isDeleted: { $ne: true },
+        },
+        on ? { $unset: { memoryOn: 1 } } : { $set: { memoryOn: false } },
+        { ...opts(unit), timestamps: false },
+      );
+      if (result.matchedCount === 0) return false;
+      if (result.modifiedCount > 0)
+        await this.sessionsChanged(actor.orgId, 'session.memory', [id], unit);
+      return true;
+    });
   }
 
   async setHarnessFields(
@@ -2821,17 +3396,21 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
   ): Promise<boolean> {
     if (!validIds(id, orgId)) return false;
-    const expired = await ChatSession.updateOne(
-      {
-        _id: oid(id),
-        orgId: oid(orgId),
-        isDeleted: false,
-        lastActivityAt: { $lt: before },
-      },
-      { $set: { isDeleted: true, erasureRequestedAt: at } },
-      opts(tx),
-    );
-    return expired.modifiedCount === 1;
+    return inChangeUnit(tx, async (unit) => {
+      const expired = await ChatSession.updateOne(
+        {
+          _id: oid(id),
+          orgId: oid(orgId),
+          isDeleted: false,
+          lastActivityAt: { $lt: before },
+        },
+        { $set: { isDeleted: true, erasureRequestedAt: at } },
+        opts(unit),
+      );
+      if (expired.modifiedCount !== 1) return false;
+      await this.sessionsChanged(orgId, 'session.deleted', [id], unit);
+      return true;
+    });
   }
 
   async listErasureRequests(
@@ -3328,15 +3907,56 @@ export class MongoConversationRepository implements ConversationRepository {
     const valid = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
     if (valid.length === 0 || !validIds(orgId, fromUserId, toUserId)) return 0;
     const to = oid(toUserId);
-    const result = await ChatSession.updateMany(
-      { _id: { $in: oids(valid) }, orgId: oid(orgId), userId: oid(fromUserId) },
-      {
-        $set: { userId: to, initiator: to },
-        $pull: { sharedWith: { userId: to } },
-      },
-      opts(tx),
-    );
-    return result.matchedCount;
+    return inChangeUnit(tx, async (unit) => {
+      const owned = {
+        _id: { $in: oids(valid) },
+        orgId: oid(orgId),
+        userId: oid(fromUserId),
+      };
+      // One reply for the whole list (a batch larger than it closes the cursor), as the write after it is one command.
+      const ids = (
+        await ChatSession.find(owned, { _id: 1 }, opts(unit))
+          .batchSize(valid.length + 1)
+          .lean()
+      ).map((r) => String(r._id));
+      if (ids.length === 0) return 0;
+      // row-writer-exempt: who wrote the turns that name no author, kept for the memory parts registry only (their text, revision and readers do not change); before the owner moves, so a standalone retry still finds the old owner
+      await ChatSessionMessage.collection.updateMany(
+        {
+          orgId: oid(orgId),
+          sessionId: { $in: oids(ids) },
+          senderId: null,
+          'metadata.partAuthorId': null,
+          $or: [
+            { messageType: 'user_query', authorUserId: null },
+            { messageType: 'bot_response', requestedBy: null },
+          ],
+        },
+        [
+          {
+            $set: {
+              metadata: {
+                $mergeObjects: [
+                  { $ifNull: ['$metadata', {}] },
+                  { [PART_AUTHOR_FIELD]: fromUserId },
+                ],
+              },
+            },
+          },
+        ],
+        opts(unit) ?? {},
+      );
+      const result = await ChatSession.updateMany(
+        owned,
+        {
+          $set: { userId: to, initiator: to },
+          $pull: { sharedWith: { userId: to } },
+        },
+        opts(unit),
+      );
+      await this.sessionsChanged(orgId, 'session.owner', ids, unit);
+      return result.matchedCount;
+    });
   }
 
   async markDeletedForErasure(
@@ -3347,8 +3967,37 @@ export class MongoConversationRepository implements ConversationRepository {
   ): Promise<number> {
     const valid = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
     if (valid.length === 0 || !validIds(orgId)) return 0;
+    return inChangeUnit(tx, async (unit) => {
+      const ids =
+        // Only the ones not deleted yet: a second erasure request changes nothing a reader sees.
+        (
+          await ChatSession.find(
+            {
+              _id: { $in: oids(valid) },
+              orgId: oid(orgId),
+              isDeleted: { $ne: true },
+            },
+            { _id: 1 },
+            opts(unit),
+          )
+            .batchSize(valid.length + 1)
+            .lean()
+        ).map((r) => String(r._id));
+      // The marker first: without a replica set there is no transaction, and a row must not announce what failed.
+      const marked = await this.markDeletedForErasureIn(orgId, valid, at, unit);
+      await this.sessionsChanged(orgId, 'session.deleted', ids, unit);
+      return marked;
+    });
+  }
+
+  private async markDeletedForErasureIn(
+    orgId: string,
+    valid: readonly string[],
+    at: number,
+    tx: Tx | undefined,
+  ): Promise<number> {
     const result = await ChatSession.updateMany(
-      { _id: { $in: oids(valid) }, orgId: oid(orgId) },
+      { _id: { $in: oids([...valid]) }, orgId: oid(orgId) },
       [
         {
           $set: {
@@ -3416,18 +4065,23 @@ export class MongoConversationRepository implements ConversationRepository {
     userId: string,
   ): Promise<boolean> {
     if (!validIds(orgId, id, userId)) return false;
-    const result = await ChatSession.updateOne(
-      { _id: oid(id), orgId: oid(orgId), userId: oid(userId) },
-      {
-        $set: {
-          isDeleted: true,
-          deletedBy: oid(userId),
-          deletedAt: 0,
-          accessRevokedAt: Date.now(),
+    return inChangeUnit(undefined, async (unit) => {
+      const result = await ChatSession.updateOne(
+        { _id: oid(id), orgId: oid(orgId), userId: oid(userId) },
+        {
+          $set: {
+            isDeleted: true,
+            deletedBy: oid(userId),
+            deletedAt: 0,
+            accessRevokedAt: Date.now(),
+          },
         },
-      },
-    );
-    return result.matchedCount > 0;
+        opts(unit),
+      );
+      if (result.matchedCount === 0) return false;
+      await this.sessionsChanged(orgId, 'session.deleted', [id], unit);
+      return true;
+    });
   }
 
   listRevocationOwed(

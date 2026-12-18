@@ -1,3 +1,9 @@
+import { hostname } from 'os';
+import {
+  PART_CONSUMER_TUNING,
+  PART_REGISTRY_GROUP,
+  partConsumerCount,
+} from '../../agent-harness/application/memory-parts/part-change-consumer';
 import { AGENT_HARNESS_CLASSIC_TURNS } from '../../agent-harness/binders/tokens';
 import {
   type ClassicTurnPipelines,
@@ -72,6 +78,7 @@ import {
   PlatformScheduledRuns,
 } from '../../agent-harness/adapters/configuration/platform-rollout-settings';
 import { ConnectorPersonalInstanceEraser } from '../../agent-harness/adapters/connector-personal-instances';
+import { ConnectorChatNodes } from '../../agent-harness/adapters/connector-chat-nodes';
 import { ConnectorRepositoryToolsets } from '../../agent-harness/adapters/connector-repository-toolsets';
 import { ConnectorToolRuleWriter } from '../../agent-harness/adapters/connector-tool-rule-writer';
 import { QueryPublicationAuthority } from '../../agent-harness/adapters/query-publication-authority';
@@ -437,6 +444,24 @@ export class EnterpriseSearchAgentContainer {
               ),
             streams: () => recordEventStreams(isRedisBroker(), laneCount()),
           },
+        },
+        // MEM-V2 V1.1: the parts registry reads conversation changes in its own group, trimmed behind on Redis.
+        memoryParts: {
+          consumer: (index) =>
+            createDedicatedMessageConsumer(
+              appConfig,
+              container.get<Logger>('Logger'),
+              `${PART_REGISTRY_GROUP}-${hostname()}-${String(process.pid)}-${String(index)}`,
+              PART_REGISTRY_GROUP,
+              PART_CONSUMER_TUNING,
+            ),
+          concurrency: partConsumerCount(),
+          // MEM-V2 CHAT-3: memory's chat-record nodes, in the graph the connectors service holds.
+          chatNodes: new ConnectorChatNodes(() => ({
+            connectorBackend: appConfig.connectorBackend,
+            jwtSecret: appConfig.jwtSecret,
+            scopedJwtSecret: appConfig.scopedJwtSecret,
+          })),
         },
         forks: {
           store: createSessionForkStore(),

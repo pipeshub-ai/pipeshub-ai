@@ -32,6 +32,7 @@ How a query reaches each store:
 | `postgres/provider.py` | Composes the PostgreSQL mixins, stubs the rest (`unimplemented()`) |
 | `postgres/base.py` | `PgBase`: `_q`, `_system_read`, explicit transactions (`_Txn`), `NotImplementedInPostgres` |
 | `postgres/kg/registry.py` | Every PostgreSQL method that writes `graph.nodes` or `graph.edges`, and whether it changes `kg` |
+| `memory_collections.py` | Memory's own graph collections (`memoryItems`, memory v2), kept out of `CollectionNames` |
 | `common/` | Helpers shared by the providers (record visibility, name matching, cascade retry) |
 | `record_choice.py` | The one rule for which record to cite when several accessible records share a `virtualRecordId`: the smallest record id. `check_access`, the Neo4j and ArangoDB maps and `dated_scope` call it; PostgreSQL sorts its candidates by id and keeps the first of each |
 | `conditions.py`, `push_claim.py`, `edge_effects.py` | Shared types for conditional writes, push claims and edge-write results |
@@ -93,6 +94,9 @@ Without `dbms.cypher.hints_error` the server answers a hint on an index that is 
 
 **Only what kg.records and kg.links decide is kept per kg epoch.**
 The epoch (`kg/read.py` `EPOCH`, kg_0034's write marks) moves on every statement that writes kg.records or kg.links, and on nothing else: not on a grant, a grant mark, a group membership (kg.scope_members, kg.principal_closure), a connector turned on or off, or a graph-only change. So a value kept in an `EpochKept` (`CLASSES_KEPT`, `ROOT_FACTS_KEPT`) or in `LITERALS_KEPT` is derived from those two tables (and rows only ever written with them, such as a connector's content-addressed classes), is read in statements that each carry the epoch they saw, and is kept only when every one saw the same epoch. A viewer's grants, a distrust and whether kg serves a connector are read per request. Units of one epoch that find a connector's index missing share one build (`read._BUILDING`), and each served connector's index is built off the request path (`kh_warm_classes`): by `kh_warm_before_serving` before a Knowledge Hub read worker or the query service takes requests (within `KH_WARM_BUDGET_SECONDS`; a failure logs and serves), then by the Knowledge Hub plan keeper every `KH_PLAN_KEEPER_SECONDS`, so a first page or navigation does not read the connector's literals. Pinned by `tests/integration/graph_db/postgres/test_kg_class_cache.py` and `test_kg_root_facts.py`.
+
+**No generic read returns a memory item.**
+Memory's own collections (`memory_collections.py`: `memoryItems`, where a chat record's node lives) are not in `CollectionNames`, so they join no generic transaction, schema listing or record read. ArangoDB and Neo4j create them in `ensure_schema` beside `extra_node_collections()`; PostgreSQL keeps them in `graph.nodes`, so its `list_node_collections` and explorer reads leave them out by name, as the other stores' do by construction. A memory node has no edge and no content field. Pinned on all three stores by `tests/integration/graph_db/memory_chat_nodes_contract.py`.
 
 ## Decisions
 

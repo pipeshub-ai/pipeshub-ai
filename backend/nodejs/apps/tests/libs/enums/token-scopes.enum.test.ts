@@ -93,8 +93,8 @@ describe('TokenScopes', () => {
     expect(TokenScopes.PROJECT_PURGE).to.equal('project:purge');
   });
 
-  it('should have exactly 28 scopes', () => {
-    expect(Object.keys(TokenScopes)).to.have.lengthOf(28);
+  it('should have exactly 29 scopes', () => {
+    expect(Object.keys(TokenScopes)).to.have.lengthOf(29);
   });
 
   it('should contain only the expected keys', () => {
@@ -124,6 +124,7 @@ describe('TokenScopes', () => {
       'DIRECTORY_READ',
       'CAPABILITIES_SYNC',
       'PRINCIPAL_ERASE',
+      'MEMORY_GRAPH',
       'CONVERSATION_ATTACHMENT_REFS',
       'CONVERSATION_PURGE',
       'PROJECT_PURGE',
@@ -174,6 +175,7 @@ describe('isUserActionScope', () => {
       TokenScopes.CONTROL_PLANE_BINDINGS,
       TokenScopes.ENTITY_USER_WRITE,
       TokenScopes.PRINCIPAL_ERASE,
+      TokenScopes.MEMORY_GRAPH,
       TokenScopes.CONVERSATION_ATTACHMENT_REFS,
       TokenScopes.CONVERSATION_PURGE,
       TokenScopes.PROJECT_PURGE,

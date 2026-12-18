@@ -196,3 +196,6 @@ export const AGENT_HARNESS_RUN_WATCHERS = 'AgentHarnessRunWatchers';
 export const AGENT_HARNESS_ORG_ADMIN_CHECK = 'AgentHarnessOrgAdminCheck';
 /** The query service's org-wide erase, where the user module composes it for an org's delete. */
 export const ORG_QUERY_SERVICE_ERASER = 'OrgQueryServiceEraser';
+
+/** The parts layer's change consumer and reconciler (MEM-V2 V1.1). */
+export const AGENT_HARNESS_MEMORY_PARTS = 'AgentHarnessMemoryParts';
