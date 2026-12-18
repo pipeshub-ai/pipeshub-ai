@@ -2395,6 +2395,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: EMBEDDING_BATCH_CONCURRENCY
               value: {{ .Values.config.embeddingBatchConcurrency | quote }}
             {{- end }}
+            {{- if ne (toString .Values.config.indexingLlmMaxConcurrency) "" }}
+            - name: INDEXING_LLM_MAX_CONCURRENCY
+              value: {{ .Values.config.indexingLlmMaxConcurrency | quote }}
+            {{- end }}
             {{- if ne (toString .Values.config.maxConcurrentIndexingLlmCalls) "" }}
             - name: MAX_CONCURRENT_INDEXING_LLM_CALLS
               value: {{ .Values.config.maxConcurrentIndexingLlmCalls | quote }}
