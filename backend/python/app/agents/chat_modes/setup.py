@@ -982,6 +982,13 @@ def _whole_read_decision(
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.
             return None, "named_joined"
         return target, "named" if target == top else "named_off_ranking"
+    # Titles a request cannot tell apart ("Third Quarter Results" and "Q3 Results" once a quarter is one word) are never
+    # named, so two of them asked for as two ("Third Quarter Results and Q3 Results") are seen by their words on both
+    # sides of a joiner.
+    visible = {record: _visible_words(title) for record, title in (titles or {}).items()}
+    same = visible.get(top)
+    if same and any(words == same for other, words in visible.items() if other != top) and _joined(request, same, same):
+        return None, "named_joined"
     counts = sorted((records.count(r) for r in set(records) if r != top), reverse=True)
     held = records.count(top)
     if held < _TARGET_SHARE * len(records) or (counts and 2 * counts[0] > held):

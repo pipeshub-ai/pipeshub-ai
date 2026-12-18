@@ -506,6 +506,22 @@ def test_every_way_of_writing_a_quarter_picks_the_same_record(request_text: str,
     assert _whole_read_target(request_text, _order(order), titles) == expected
 
 
+@pytest.mark.parametrize("request_text", [
+    "Summarize Third Quarter Results and Q3 Results.", "Summarize the third quarter and the Q3 report.",
+])
+@pytest.mark.parametrize("order", ["9A1B", "9B1A"])
+def test_two_titles_a_quarter_makes_alike_asked_for_as_two_get_no_read(request_text: str, order: str) -> None:
+    # Once "third quarter" and "Q3" are one word, neither title is named; the request still asks for both.
+    titles = {"a": "Third Quarter Results", "b": "Q3 Results"}
+    assert _whole_read_target(request_text, _order(order), titles) is None
+
+
+@pytest.mark.parametrize("order", ["9A1B", "9B1A"])
+def test_one_of_two_titles_alike_asked_for_once_is_read_by_the_share(order: str) -> None:
+    titles = {"a": "Third Quarter Results", "b": "Q3 Results"}
+    assert _whole_read_target("Summarize the Q3 results", _order(order), titles) == order[1].lower()
+
+
 def test_a_short_quarter_in_the_title_matches_the_spelled_request() -> None:
     titles = {"a": "Board Pack Q2", "b": "Board Pack Q4"}
     assert _named_records("Summarize the second quarter board pack", titles) == {"a"}
