@@ -14,6 +14,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
+from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
@@ -86,3 +87,17 @@ async def test_without_turn_dates_a_listing_by_a_caller_with_no_role_still_says_
     _, text = await op.execute_find_records(_state(None), where=[{"person": {"ids": ["me"]}}])
     assert op.CALLER_HOLDS_NONE_MSG in text
     assert engine.call_count == 1
+
+
+async def test_a_capped_count_of_the_callers_roles_is_reported_as_at_least(engine: AsyncMock) -> None:
+    engine.side_effect = [RecordQueryResult(total=0), RecordQueryResult(total=20_000, approximate=True)]
+    _, text = await op.execute_find_records(_state(TURN), where=[{"person": {"ids": ["me"]}}])
+    assert op.CALLER_HOLDS_AT_LEAST_MSG.format(n=20_000) in text
+    assert op.CALLER_HOLDS_OTHER_MSG.format(n=20_000) not in text
+
+
+async def test_a_failed_caller_note_keeps_the_completed_empty_listing(engine: AsyncMock) -> None:
+    engine.side_effect = [RecordQueryResult(total=0), EntityAccessError("Record query failed")]
+    ok, text = await op.execute_find_records(_state(TURN), where=[{"person": {"ids": ["me"]}}])
+    assert ok is True
+    assert op.LOOKUP_FAILED_MSG not in text
