@@ -1352,6 +1352,29 @@ class TestTheLeaseIsHeldWhileGitIsUsed(TestCacheAccess):
         assert seen == [True], "the batch fetched without a lease once its caller was gone"
         assert not _other_account_checks(tmp_path)
 
+    async def test_a_cancelled_read_does_not_cancel_another_read_of_the_same_blob(self, tmp_path, monkeypatch) -> None:
+        """Two files with the same content wait on one blob: the first read is cancelled while the batch still takes callers, and
+        the second still gets the blob."""
+        repos, key, batcher = await self._batcher(tmp_path, monkeypatch)
+        monkeypatch.setattr(gc, "READ_LINGER_S", 0.05)
+        monkeypatch.setattr(gc, "READ_LINGER_MAX_S", 0.2)
+        fetched: list[list[str]] = []
+
+        async def fetch(k, path, shas, sizes, synced):
+            fetched.append(list(shas))
+            return set(shas), None
+
+        batcher._fetch = fetch  # type: ignore[method-assign]
+        synced = AsyncMock(return_value=("h" * 40, 1))
+        first = asyncio.ensure_future(batcher.want(key, "g/p", A, size=1, synced=synced, lease=await repos.git.lease(key)))
+        second = asyncio.ensure_future(batcher.want(key, "g/p", A, size=1, synced=synced, lease=await repos.git.lease(key)))
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert await second is True
+        assert fetched == [[A]]
+
     async def test_a_caller_that_joins_a_batch_gives_its_own_lease_back(self, tmp_path, monkeypatch) -> None:
         repos, key, batcher = await self._batcher(tmp_path, monkeypatch)
         gate = asyncio.Event()

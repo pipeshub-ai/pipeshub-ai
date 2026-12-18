@@ -463,7 +463,8 @@ class MissBatcher:
                 future = asyncio.get_running_loop().create_future()
                 batch.shas[sha] = future
                 self._sizes.setdefault(key, {})[sha] = size
-            return await future
+            # Other reads of the same blob wait on this future too: a caller that stops waiting must not cancel it for them.
+            return await asyncio.shield(future)
         finally:
             if lease is not None:
                 lease.release()
