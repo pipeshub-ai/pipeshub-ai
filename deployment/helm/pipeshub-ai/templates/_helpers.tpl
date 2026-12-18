@@ -1419,19 +1419,38 @@ a value that is not a whole number of pods, a minimum below one and a minimum ab
 {{- end -}}
 
 {{/*
-The app Deployment's rolling-update settings, as JSON: {maxSurge, maxUnavailable, adjusted}. A rollout never removes an app pod
-before its replacement is Ready: maxUnavailable is always 0, and maxSurge is at least 1 (0, "0", "0%" and an empty value become 1).
-With maxSurge 0 and maxUnavailable 1 the only Ready pod of a one-pod app is deleted first, and the site answers 503 until the new
-pod has started (about 3 minutes). The cost is room for one more app pod while a rollout runs. `adjusted` is true when the values
-asked for something else, so NOTES.txt can say so.
+The app Deployment's rolling-update settings, as JSON: {maxSurge, maxUnavailable, surgeRaised, unavailableZeroed, givenSurge,
+givenUnavailable}. A rollout never removes an app pod before its replacement is Ready: maxUnavailable is always 0, and maxSurge is
+at least 1 (0, "0", "0%" and an empty value become 1). With maxSurge 0 and maxUnavailable 1 the only Ready pod of a one-pod app is
+deleted first, and the site answers 503 until the new pod has started (about 3 minutes). The cost is room for one more app pod
+while a rollout runs. surgeRaised and unavailableZeroed say which value was replaced, so NOTES.txt names only that one.
+
+Except when the app mounts a ReadWriteOnce volume (persistence on, no ReadWriteMany): a surge pod on another node cannot attach
+the disk while the old pod holds it, so it would wait forever and the rollout would never finish. The values are then used as
+given (empty ones take the defaults 1 and 0); maxSurge 0 with maxUnavailable 1 is the way to release the disk first, at the
+cost of the app being down until the new pod is Ready.
 */}}
 {{- define "pipeshub-ai.appRollout" -}}
 {{- $given := .Values.rollingUpdate | default dict -}}
 {{- $surge := ternary $given.maxSurge 1 (hasKey $given "maxSurge") -}}
 {{- $surgeIsZero := or (kindIs "invalid" $surge) (eq (toString $surge) "0") (eq (toString $surge) "0%") (eq (toString $surge) "") -}}
-{{- $unavailable := toString (ternary $given.maxUnavailable 0 (hasKey $given "maxUnavailable")) -}}
-{{- $unavailableIsZero := or (eq $unavailable "0") (eq $unavailable "0%") (eq $unavailable "<nil>") -}}
-{{- dict "maxSurge" (ternary 1 $surge $surgeIsZero) "maxUnavailable" 0 "adjusted" (or $surgeIsZero (not $unavailableIsZero)) | toJson -}}
+{{- $unavailable := ternary $given.maxUnavailable 0 (hasKey $given "maxUnavailable") -}}
+{{- $unavailableText := toString $unavailable -}}
+{{- $unavailableIsZero := or (eq $unavailableText "0") (eq $unavailableText "0%") (eq $unavailableText "<nil>") (eq $unavailableText "") -}}
+{{- $holdsADisk := and .Values.persistence.enabled (not (has "ReadWriteMany" (.Values.persistence.accessModes | default list))) -}}
+{{- $out := dict "givenSurge" (ternary "empty" (toString $surge) (or (kindIs "invalid" $surge) (eq (toString $surge) ""))) "givenUnavailable" $unavailableText -}}
+{{- if $holdsADisk -}}
+{{- $_ := set $out "maxSurge" (ternary 1 $surge (or (kindIs "invalid" $surge) (eq (toString $surge) ""))) -}}
+{{- $_ := set $out "maxUnavailable" (ternary 0 $unavailable (or (kindIs "invalid" $unavailable) (eq $unavailableText ""))) -}}
+{{- $_ := set $out "surgeRaised" false -}}
+{{- $_ := set $out "unavailableZeroed" false -}}
+{{- else -}}
+{{- $_ := set $out "maxSurge" (ternary 1 $surge $surgeIsZero) -}}
+{{- $_ := set $out "maxUnavailable" 0 -}}
+{{- $_ := set $out "surgeRaised" $surgeIsZero -}}
+{{- $_ := set $out "unavailableZeroed" (not $unavailableIsZero) -}}
+{{- end -}}
+{{- $out | toJson -}}
 {{- end -}}
 
 {{/* Fewest app pods this release runs: replicaRange.min when set, otherwise replicaCount. */}}

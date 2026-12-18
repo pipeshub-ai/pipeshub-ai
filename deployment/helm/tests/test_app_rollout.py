@@ -3,8 +3,10 @@
 An upgrade must never leave the app without a Ready pod. With maxSurge 0 and maxUnavailable 1 the Deployment deletes the
 only Ready pod of a one-pod app before its replacement exists, and the load balancer answers 503 until the new pod has
 started (about 3 minutes on a cold node). The chart therefore always rolls with surge first (pipeshub-ai.appRollout),
-whatever a profile or a customer's values file asks for, and the EKS profile points the load balancer's health check at
-the app's readiness route. Renders the chart with helm (skipped when helm is not on PATH).
+whatever a profile or a customer's values file asks for, unless the app holds a ReadWriteOnce volume (a surge pod on
+another node could never attach it, so the values are used as given). The EKS profile points the load balancer's health
+check, for every target group, at the app's readiness path on port 3001. Renders the chart with helm (skipped when helm
+is not on PATH).
 """
 
 import shutil
@@ -52,23 +54,34 @@ def set_args(*pairs: str) -> list[str]:
     return [x for pair in pairs for x in ("--set", pair)]
 
 
+# These cases mount no app volume (persistence off), as the EKS profile does, or a shared one (ReadWriteMany). ReadWriteOnce,
+# which the chart allows only with one pod, keeps the values as given.
+NO_DISK = ("persistence.enabled=false",)
+RWX = ("persistence.enabled=true", "persistence.accessModes={ReadWriteMany}")
+RWO = ("persistence.enabled=true", "persistence.accessModes={ReadWriteOnce}", "replicaCount=1")
+
 # Every way the app's strategy has been asked for: the profiles, the old EKS override, and a customer's own file.
 CASES = {
     "default": [],
     "eks profile": ["-f", str(CHART / "values-eks.yaml")],
     "eks single az": ["-f", str(CHART / "values-eks.yaml"), "-f", str(CHART / "values-eks-single-az.yaml")],
     "local": ["-f", str(CHART / "values-local.yaml")],
-    "old eks override, 2 pods": set_args("rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "replicaCount=2"),
-    "old eks override, 1 pod": set_args("rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "replicaCount=1"),
+    "old eks override, 2 pods": set_args(
+        *NO_DISK, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "replicaCount=2"),
+    "old eks override, 1 pod": set_args(
+        *NO_DISK, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "replicaCount=1"),
+    "old eks override, 1 pod, shared volume": set_args(
+        *RWX, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "replicaCount=1"),
     "old eks override, scaler owns count": set_args(
-        "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "autoscaling.enabled=true",
+        *NO_DISK, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "autoscaling.enabled=true",
         "autoscaling.minReplicas=1", "autoscaling.maxReplicas=1"),
-    "surge 0, unavailable 0": set_args("rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=0"),
-    "surge 0%": set_args("rollingUpdate.maxSurge=0%", "rollingUpdate.maxUnavailable=0%"),
-    "unavailable 25%": set_args("rollingUpdate.maxUnavailable=25%"),
-    "surge 1, unavailable 1": set_args("rollingUpdate.maxSurge=1", "rollingUpdate.maxUnavailable=1", "replicaCount=1"),
-    "surge null": set_args("rollingUpdate.maxSurge=null", "rollingUpdate.maxUnavailable=null"),
-    "rollingUpdate null": set_args("rollingUpdate=null"),
+    "surge 0, unavailable 0": set_args(*NO_DISK, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=0"),
+    "surge 0%": set_args(*NO_DISK, "rollingUpdate.maxSurge=0%", "rollingUpdate.maxUnavailable=0%"),
+    "unavailable 25%": set_args(*NO_DISK, "rollingUpdate.maxUnavailable=25%"),
+    "surge 1, unavailable 1": set_args(
+        *NO_DISK, "rollingUpdate.maxSurge=1", "rollingUpdate.maxUnavailable=1", "replicaCount=1"),
+    "surge null": set_args(*NO_DISK, "rollingUpdate.maxSurge=null", "rollingUpdate.maxUnavailable=null"),
+    "rollingUpdate null": set_args(*NO_DISK, "rollingUpdate=null"),
 }
 
 
@@ -89,8 +102,34 @@ class AppRollout(unittest.TestCase):
                 self.assertEqual(strategy(CHART, *CASES[name]), {"maxSurge": 1, "maxUnavailable": 0})
 
     def test_a_larger_surge_is_kept(self) -> None:
-        self.assertEqual(strategy(CHART, *set_args("rollingUpdate.maxSurge=2")), {"maxSurge": 2, "maxUnavailable": 0})
-        self.assertEqual(strategy(CHART, *set_args("rollingUpdate.maxSurge=50%")), {"maxSurge": "50%", "maxUnavailable": 0})
+        self.assertEqual(
+            strategy(CHART, *set_args(*NO_DISK, "rollingUpdate.maxSurge=2")), {"maxSurge": 2, "maxUnavailable": 0})
+        self.assertEqual(
+            strategy(CHART, *set_args(*NO_DISK, "rollingUpdate.maxSurge=50%")), {"maxSurge": "50%", "maxUnavailable": 0})
+
+    def test_parsing_keeps_its_own_strategy(self) -> None:
+        def parsing(*args: str) -> dict[str, Any]:
+            dep = next(d for d in docs(CHART, *set_args("parsing.enabled=true", "config.internalRoutesPublicAccess=log"), *args)
+                       if d["kind"] == "Deployment" and d["metadata"]["name"] == f"{APP}-parsing")
+            return dep["spec"]["strategy"]["rollingUpdate"]
+        # The EKS parsing group is sized to its node ceiling: a surge pod could not be placed, so it rolls in place.
+        self.assertEqual(parsing("-f", str(CHART / "values-eks.yaml")), {"maxSurge": 0, "maxUnavailable": 1})
+        # Empty: the top-level values as given, as before parsing had its own.
+        self.assertEqual(parsing(*set_args("rollingUpdate.maxSurge=2", "rollingUpdate.maxUnavailable=1")),
+                         {"maxSurge": 2, "maxUnavailable": 1})
+        self.assertEqual(parsing(*set_args("parsing.rollingUpdate.maxSurge=1", "parsing.rollingUpdate.maxUnavailable=0")),
+                         {"maxSurge": 1, "maxUnavailable": 0})
+
+    def test_a_readwriteonce_volume_keeps_the_values_as_given(self) -> None:
+        # A surge pod on another node cannot attach the disk the old pod holds: forcing surge would stall the rollout.
+        # The release-the-disk-first strategy stays available, and empty values take the defaults.
+        self.assertEqual(
+            strategy(CHART, *set_args(*RWO, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1")),
+            {"maxSurge": 0, "maxUnavailable": 1})
+        self.assertEqual(strategy(CHART, *set_args(*RWO)), {"maxSurge": 1, "maxUnavailable": 0})
+        self.assertEqual(
+            strategy(CHART, *set_args(*RWO, "rollingUpdate.maxSurge=null", "rollingUpdate.maxUnavailable=null")),
+            {"maxSurge": 1, "maxUnavailable": 0})
 
     def test_the_invariant_itself_rejects_the_outage_strategy(self) -> None:
         for bad in ({"maxSurge": 0, "maxUnavailable": 1}, {"maxSurge": "0%", "maxUnavailable": 0},
@@ -122,9 +161,22 @@ class AppRollout(unittest.TestCase):
                 ["helm", "install", "ci", str(CHART), *SECRETS, "--dry-run=client", *args],
                 check=True, capture_output=True, text=True,
             ).stdout.split("NOTES:", 1)[1]
-        self.assertIn("maxUnavailable 0", notes(*CASES["old eks override, 2 pods"]))
-        self.assertNotIn("maxUnavailable 0", notes())
-        self.assertNotIn("maxUnavailable 0", notes(*CASES["eks profile"]))
+        surge = "rollingUpdate.maxSurge (0) is replaced by 1"
+        unavailable = "rollingUpdate.maxUnavailable (1) is replaced by 0"
+        both = notes(*CASES["old eks override, 2 pods"])
+        self.assertIn(surge, both)
+        self.assertIn(unavailable, both)
+        # Only the value that was replaced is named: a kept surge of 2 is not reported as 0.
+        kept_surge = notes(*set_args(*NO_DISK, "rollingUpdate.maxSurge=2", "rollingUpdate.maxUnavailable=1"))
+        self.assertIn(unavailable, kept_surge)
+        self.assertNotIn("maxSurge", kept_surge)
+        only_surge = notes(*set_args(*NO_DISK, "rollingUpdate.maxSurge=0%"))
+        self.assertIn("rollingUpdate.maxSurge (0%) is replaced by 1", only_surge)
+        self.assertNotIn("maxUnavailable", only_surge)
+        for quiet in ([], CASES["eks profile"],
+                      set_args(*RWO, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1")):  # used as given
+            with self.subTest(quiet=quiet):
+                self.assertNotIn("surge-first", notes(*quiet))
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
@@ -133,15 +185,51 @@ class EksIngressHealth(unittest.TestCase):
     def setUpClass(cls) -> None:
         subprocess.run(["helm", "dependency", "build", str(CHART)], check=True, capture_output=True)
 
+    def rendered(self, *args: str) -> tuple[dict[str, str], str]:
+        """The Ingress annotations and the app's readiness probe path, from the EKS profile plus args."""
+        out = docs(CHART, "-f", str(CHART / "values-eks.yaml"), *args)
+        ingress = next(d for d in out if d["kind"] == "Ingress")
+        app = next(d for d in out if d["kind"] == "Deployment" and d["metadata"]["name"] == APP)
+        main = next(c for c in app["spec"]["template"]["spec"]["containers"] if c["name"] == "pipeshub-ai")
+        return ingress["metadata"]["annotations"], main["readinessProbe"]["httpGet"]["path"]
+
     def annotations(self, *args: str) -> dict[str, str]:
-        ingress = next(d for d in docs(CHART, "-f", str(CHART / "values-eks.yaml"), *args) if d["kind"] == "Ingress")
-        return ingress["metadata"]["annotations"]
+        return self.rendered(*args)[0]
 
     def test_the_load_balancer_checks_the_readiness_route_and_marks_a_target_healthy_quickly(self) -> None:
         a = self.annotations()
-        self.assertEqual(a["alb.ingress.kubernetes.io/healthcheck-path"], READY_PATH)
         self.assertEqual(a["alb.ingress.kubernetes.io/healthcheck-interval-seconds"], "10")
         self.assertEqual(a["alb.ingress.kubernetes.io/healthy-threshold-count"], "2")
+
+    def test_the_health_check_path_is_the_kubelets_readiness_path_for_the_image(self) -> None:
+        # The profile pins an image tag; an image without the ready route must not be probed on it (its SPA fallback
+        # answers 200, or its JSON 404 marks every target unhealthy).
+        default_caps = "image.capabilities=sandbox-broker\\,secret-key-file\\,agent-harness"
+        for args, expected in ((["--set", default_caps], "/api/v1/health"),
+                               (["--set", default_caps + "\\,ready-probes"], READY_PATH)):
+            with self.subTest(args=args):
+                a, probe = self.rendered(*args)
+                self.assertEqual(probe, expected)
+                self.assertEqual(a["alb.ingress.kubernetes.io/healthcheck-path"], probe)
+
+    def test_every_target_group_is_checked_on_the_app_port(self) -> None:
+        # The connector's 8088 target group has no route at the app's path; it is checked on the same pod's 3001,
+        # or a readiness gate for it would never pass once the namespace is labelled.
+        self.assertEqual(self.annotations()["alb.ingress.kubernetes.io/healthcheck-port"], "3001")
+
+    def test_an_annotation_set_by_the_operator_wins(self) -> None:
+        a = self.annotations(
+            "--set-string", "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/healthcheck-path=/custom",
+            "--set-string", "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/healthcheck-port=traffic-port")
+        self.assertEqual(a["alb.ingress.kubernetes.io/healthcheck-path"], "/custom")
+        self.assertEqual(a["alb.ingress.kubernetes.io/healthcheck-port"], "traffic-port")
+
+    def test_off_unless_asked_for(self) -> None:
+        out = docs(CHART, *set_args("ingress.enabled=true", "ingress.className=alb"))
+        ingress = next(d for d in out if d["kind"] == "Ingress")
+        a = ingress["metadata"].get("annotations") or {}
+        self.assertNotIn("alb.ingress.kubernetes.io/healthcheck-path", a)
+        self.assertNotIn("alb.ingress.kubernetes.io/healthcheck-port", a)
 
     def test_the_other_eks_annotations_are_kept(self) -> None:
         a = self.annotations()
