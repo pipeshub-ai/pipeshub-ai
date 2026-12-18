@@ -214,27 +214,6 @@ upgrade's notes name the HorizontalPodAutoscaler it deletes (read from the clust
 a `replicaRange` of your own, the Deployment keeps the pod count it has at the time of the upgrade, so handing the
 count to your controller does not reset it.
 
-## Upgrading the app Deployment's selector
-
-The app Deployment's selector names its component (`app.kubernetes.io/component: main`). Before, it named only the
-application and the release, which the MongoDB, Neo4j, Qdrant, Redis and sandbox-broker pods share, so
-`kubectl exec deploy/<release>` could land in a store pod and a CPU or memory autoscaling target would have averaged
-the store pods in. A Deployment's selector cannot be changed in place, so a release made before this needs the
-Deployment object replaced once, without restarting its pods.
-
-`helm upgrade` does it: when the live Deployment's selector lacks the component, a pre-upgrade hook Job (`selectorMigration`
-in `values.yaml`) deletes the Deployment with `--cascade=orphan`. Its ReplicaSet and pods keep serving, Helm then creates
-the Deployment (it was rendered before the hook ran, so with the pod count the cluster had), and the new Deployment
-adopts the ReplicaSet because the pod labels already carried the component. The rollout after that is the usual one
-(`rollingUpdate.maxSurge`/`maxUnavailable`); the Service and the disruption budget already selected the component, so
-traffic and budgets never change. Nothing is rendered on a first install, under `helm template`, or once migrated.
-
-Where hooks do not run (`helm upgrade --no-hooks`, Argo CD or Flux rendering with `helm template`), run the step before
-the upgrade: `kubectl -n <namespace> delete deployment <release fullname> --cascade=orphan`. Under `replicaRange` with a
-renderer that cannot read the cluster, the new Deployment leaves the count unset and starts at one pod until your
-controller scales it, so use `helm upgrade` for this one upgrade. A rollback to a release from before this change fails
-on the selector; delete the Deployment with `--cascade=orphan` first, as above.
-
 ## Message broker
 
 Every preset uses Redis Streams (`messageBroker.type: redis`) on the release's Redis, so there are no Kafka or
