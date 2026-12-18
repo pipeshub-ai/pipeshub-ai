@@ -1420,11 +1420,11 @@ a value that is not a whole number of pods, a minimum below one and a minimum ab
 
 {{/*
 "true" when the app pod mounts a disk of its own that only one node can attach at a time: a ReadWriteOnce data volume (persistence on, no
-ReadWriteMany), or the DinD sidecar's existingClaim while the sidecar runs in the app pod (not broker mode; the chart cannot read that
+ReadWriteMany), or the DinD sidecar's existingClaim while the sidecar runs in the app pod (not broker or off; the chart cannot read that
 claim's access mode, so any claim counts). A replacement pod on another node then waits for the disk the old pod holds.
 */}}
 {{- define "pipeshub-ai.appHoldsADisk" -}}
-{{- $dindClaim := and .Values.sandbox.dind.enabled (ne (include "pipeshub-ai.sandboxMode" .) "broker") .Values.sandbox.dind.storage.existingClaim -}}
+{{- $dindClaim := and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) .Values.sandbox.dind.storage.existingClaim -}}
 {{- if or $dindClaim (and .Values.persistence.enabled (not (has "ReadWriteMany" (.Values.persistence.accessModes | default list)))) -}}true{{- end -}}
 {{- end -}}
 
