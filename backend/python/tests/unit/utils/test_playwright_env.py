@@ -4,6 +4,7 @@ import importlib
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -205,6 +206,17 @@ def test_driver_start_still_asks_the_hook_point_for_its_env(package: str, monkey
     assert seen, f"{package} no longer builds its driver env via {transport.__name__}.get_driver_env; the NODE_OPTIONS fix is a no-op"
 
 
+@pytest.fixture
+def fake_engine_modules() -> Iterator[None]:
+    """Forget the fake engine packages a test imports, so a rerun in the same process starts from a clean import."""
+    before = set(sys.modules)
+    yield
+    for name in [n for n in sys.modules if n not in before and n.split(".", 1)[0].startswith("fakeengine")]:
+        del sys.modules[name]
+    importlib.invalidate_caches()
+
+
+@pytest.mark.usefixtures("fake_engine_modules")
 @pytest.mark.parametrize("layout", ["transport", "_transport"])
 def test_install_wraps_the_module_that_exists_in_either_layout(layout: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Playwright >=1.65 has _impl/transport.py, older releases _impl/_transport.py; both must be hooked."""
@@ -223,6 +235,7 @@ def test_install_wraps_the_module_that_exists_in_either_layout(layout: str, monk
     assert mod.get_driver_env() == {"NODE_OPTIONS": "--no-warnings"}
 
 
+@pytest.mark.usefixtures("fake_engine_modules")
 def test_install_fails_loudly_when_no_transport_module_or_no_hook(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     pkg = tmp_path / "fakeengine2"
     (pkg / "_impl").mkdir(parents=True)
