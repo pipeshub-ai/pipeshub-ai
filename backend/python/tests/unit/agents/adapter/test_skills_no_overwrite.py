@@ -26,7 +26,7 @@ from app.agent_loop_lib.modules.providers.skills.base import (
     SkillSource,
     SkillStatus,
 )
-from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SharedSkillRights
+from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SkillShare
 from tests.support.skill_stores import delete_keeping_history, skill_store
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 
@@ -249,15 +249,17 @@ class TestOwnershipRule:
             await _NON_OWNER_MODERATION[action](_other(graph, scoped=False))
         assert _snapshot(graph) == before
 
-    async def test_an_admin_the_route_vetted_can_disable_and_delete_any_skill(self) -> None:
+    async def test_an_org_admin_cannot_disable_or_delete_someone_elses_skill(self) -> None:
         graph = FakeGraphProvider()
         await _seed_owner_skill(graph)
         admin = _other(graph, scoped=False, admin=True)
+        before = _snapshot(graph)
 
-        assert await admin.set_skill_status(_NAME, SkillStatus.DISABLED) is True
-        assert graph._col("agentSkills")[_KEY]["status"] == "disabled"
-        assert await admin.delete_skill(_NAME) is True
-        assert _KEY not in graph._col("agentSkills")
+        with pytest.raises(SkillPermissionError):
+            await admin.set_skill_status(_NAME, SkillStatus.DISABLED)
+        with pytest.raises(SkillPermissionError):
+            await admin.delete_skill(_NAME)
+        assert _snapshot(graph) == before
 
     async def test_the_owner_can_update_roll_back_and_delete(self) -> None:
         graph = FakeGraphProvider()
@@ -594,10 +596,10 @@ class TestEveryWriteIsBoundToTheDocItRead:
             pytest.param("owner", lambda s: s.write_resource(_NAME, "notes.md", "from a"), SkillConflictError, id="write-resource"),
             pytest.param("owner", lambda s: s.remove_resource(_NAME, "a.md"), SkillConflictError, id="remove-resource"),
             pytest.param("owner", lambda s: s.delete_skill(_NAME), SkillConflictError, id="delete"),
-            pytest.param("admin", _detach_then_delete, SkillConflictError, id="admin-detach-and-delete"),
-            pytest.param("admin", lambda s: s.set_skill_status(_NAME, SkillStatus.DISABLED), SkillConflictError, id="status"),
+            pytest.param("owner", _detach_then_delete, SkillConflictError, id="detach-and-delete"),
+            pytest.param("owner", lambda s: s.set_skill_status(_NAME, SkillStatus.DISABLED), SkillConflictError, id="status"),
             pytest.param(
-                "admin", lambda s: s.set_skill_status(_NAME, SkillStatus.DISABLED, from_status=SkillStatus.ACTIVE), False,
+                "owner", lambda s: s.set_skill_status(_NAME, SkillStatus.DISABLED, from_status=SkillStatus.ACTIVE), False,
                 id="disable-compare-and-swap",
             ),
             pytest.param("owner", lambda s: s.update_skill(_NAME, _OWNER_MD.replace("Push it.", "Push it later.")),
@@ -611,7 +613,7 @@ class TestEveryWriteIsBoundToTheDocItRead:
         await owner.create_skill("base-skill", _BASE_MD)
         await owner.create_skill(_NAME, _OWNER_MD, resources={"a.md": "from a"})
         await owner.update_skill(_NAME, _OWNER_MD.replace("Push it.", "Push it now."))
-        store = owner if actor == "owner" else skill_store(graph, "org-1", "user-c", is_admin=True)
+        store = owner
         graph.armed = True
 
         if outcome is False:
@@ -767,28 +769,26 @@ class TestPinnedContentFollowsOneCreation:
 
 class TestSharingIsBoundToTheDocItRead:
     @pytest.mark.parametrize("write", [
-        pytest.param(lambda s: s.share(_NAME, "org", None), id="share"),
+        pytest.param(lambda s: s.share(_NAME, [SkillShare("org", None, "viewer")]), id="share"),
         pytest.param(lambda s: s.rename(_NAME, "Deploy"), id="rename"),
     ])
     async def test_it_never_lands_on_a_skill_created_again(self, write) -> None:
         graph = _ReCreatedBeforeTheWrite()
-        owner = skill_store(
-            graph, "org-1", "user-a", visibility_scope="user-a", rights=SharedSkillRights(org_admin=True),
-        )
+        owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
         await owner.create_skill(_NAME, _OTHER_MD)
         graph.armed = True
         with pytest.raises(SkillConflictError):
             await write(owner)
         doc = graph._col("agentSkills")[_KEY]
-        assert doc["generation"] == "b-generation" and "scope" not in doc and "displayName" not in doc
+        assert doc["generation"] == "b-generation" and "shares" not in doc and "displayName" not in doc
 
 
-async def test_a_team_skill_keeps_the_history_its_other_editors_wrote_before_generations() -> None:
+async def test_a_shared_skill_keeps_the_history_its_other_editors_wrote_before_generations() -> None:
     graph = FakeGraphProvider()
-    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a", rights=SharedSkillRights(org_admin=True))
+    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
     await owner.create_skill(_NAME, _OWNER_MD)
-    await owner.share(_NAME, "org", None)
-    manager = skill_store(graph, "org-1", "user-b", rights=SharedSkillRights(org_admin=True))
+    await owner.share(_NAME, [SkillShare("user", "user-b", "editor")])
+    manager = skill_store(graph, "org-1", "user-b")
     await manager.update_skill(_NAME, _OTHER_MD)
     await manager.update_skill(_NAME, _OTHER_MD.replace("entirely", "completely"))
     _strip_generations(graph)
@@ -842,7 +842,7 @@ class _UndoFails(_RelationEdgesFailOnce):
 
 class TestACreateWhoseUndoFailsIsReported:
     @pytest.mark.parametrize("raises", [True, False])
-    async def test_the_create_error_stands_the_leftover_is_logged_and_an_admin_delete_frees_the_name(
+    async def test_the_create_error_stands_the_leftover_is_logged_and_its_owner_delete_frees_the_name(
         self, raises: bool, caplog: pytest.LogCaptureFixture,
     ) -> None:
         graph = _UndoFails(raises=raises)
@@ -852,7 +852,7 @@ class TestACreateWhoseUndoFailsIsReported:
         assert any(_NAME in r.getMessage() and "without its edges" in r.getMessage() for r in caplog.records)
         with pytest.raises(SkillAlreadyExistsError):
             await owner.create_skill(_NAME, _OWNER_MD)
-        assert await skill_store(graph, "org-1", "user-c", is_admin=True).delete_skill(_NAME)
+        assert await owner.delete_skill(_NAME)
         await owner.create_skill(_NAME, _OWNER_MD)
         assert graph._col("agentSkills")[_KEY]["createdBy"] == "user-a"
 

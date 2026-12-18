@@ -111,14 +111,15 @@ async def test_heir_without_graph_node_raises() -> None:
         await _transfer(g)
 
 
-async def test_personal_skills_transferred() -> None:
+async def test_every_skill_of_theirs_moves_to_the_heir_shared_ones_with_their_shares() -> None:
     g = _world()
     g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk")
     g.put("agentSkills", "org-1_team", orgId=ORG, name="team", createdBy="u1", scope="team", teamId="t1")
     g.link("permission", "users", "uk", "agentSkills", "org-1_mine", role="OWNER")
     moved, reassigned = await transfer_skill_author(g, ORG, ["uk", "u1"], "hk")
-    assert (moved, reassigned) == (1, 1)
+    assert (moved, reassigned) == (2, 0)
     assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "hk"
     assert g.edge("permission", "users", "hk", "agentSkills", "org-1_mine")["role"] == "OWNER"
     assert g.edge("permission", "users", "uk", "agentSkills", "org-1_mine") is None
-    assert g.docs["agentSkills"]["org-1_team"]["createdBy"] is None
+    team = g.docs["agentSkills"]["org-1_team"]
+    assert (team["createdBy"], team["scope"], team["teamId"]) == ("hk", "team", "t1")

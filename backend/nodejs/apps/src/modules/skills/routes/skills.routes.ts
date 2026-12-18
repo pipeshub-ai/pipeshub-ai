@@ -31,7 +31,6 @@ import { Logger } from '../../../libs/services/logger.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
   listSkills,
-  listOrgSkills,
   getSkillCategories,
   searchSkills,
   getSkill,
@@ -48,9 +47,9 @@ import {
   listSkillVersions,
   getSkillVersion,
   rollbackSkill,
-  getCommandShareTargets,
   getCommandProvenance,
   publishCommand,
+  transferSkills,
   getSkillResource,
   writeSkillResource,
   uploadSkillResourceFile,
@@ -92,6 +91,16 @@ export const skillRenameSchema = z.object({
   params: z.object({ name: z.string().min(1).max(200) }),
   body: z
     .object({ displayName: z.string().max(120).nullable().optional() })
+    .strict(),
+});
+
+/** An admin's transfer of one user's skills to another, checked here as Python's `TransferRequest` checks it. */
+export const skillTransferSchema = z.object({
+  body: z
+    .object({
+      fromUserId: z.string().min(1).max(128),
+      toUserId: z.string().min(1).max(128),
+    })
     .strict(),
 });
 
@@ -159,12 +168,6 @@ export function createSkillsRouter(container: Container): Router {
   router.get('/', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), listSkills(appConfig));
   router.get('/_categories', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), getSkillCategories(appConfig));
   router.get('/_search', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), searchSkills(appConfig));
-  router.get(
-    '/admin/skills',
-    authenticate,
-    requireScopes(OAuthScopeNames.SKILL_READ),
-    listOrgSkills(appConfig),
-  );
 
   // ---- Learning-loop candidate review (before '/:name' so 'candidates' never matches as a skill name) --
 
@@ -245,17 +248,18 @@ export function createSkillsRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.SKILL_READ),
     getCommandProvenance(appConfig),
   );
-  router.get(
-    '/commands/share-targets',
-    authenticate,
-    requireScopes(OAuthScopeNames.SKILL_READ),
-    getCommandShareTargets(appConfig),
-  );
   router.post(
     '/',
     authenticate,
     requireScopes(OAuthScopeNames.SKILL_WRITE),
     createSkill(appConfig),
+  );
+  router.post(
+    '/_transfer',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    ValidationMiddleware.validate(skillTransferSchema),
+    transferSkills(appConfig),
   );
   router.post(
     '/with-files',

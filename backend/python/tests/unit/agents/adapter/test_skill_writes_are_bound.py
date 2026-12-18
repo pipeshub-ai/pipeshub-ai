@@ -56,6 +56,7 @@ ALLOWED = {
 # (function, callee) that may receive `self._graph`: the callee only reads, or writes only what is said here.
 PASSED = {
     ("get_referential_usage", "collect_referential_usage"),
+    ("in_force", "member_teams"),
     # Called with no skill doc: it deletes only revision docs (those the name's current creation did not archive)
     # and their files, after the bound delete of the skill landed; never a skill doc.
     ("delete_skill", "_erase_skill"),

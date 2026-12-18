@@ -24967,7 +24967,12 @@ components:
         scope:
           type: string
           enum: [personal, team, org]
-          description: Who the skill is shared with (SLASH1 S4); set by `POST /skills/{name}/publish`.
+          description: The widest audience the skill is shared with (`org`, `team`, or `personal` for none or only people); its shares are set by `POST /skills/{name}/publish`.
+        role:
+          type: string
+          nullable: true
+          enum: [owner, editor, viewer, null]
+          description: The caller's role on the skill. `owner` (its author) does everything; `editor` changes its content and files; `viewer` reads and uses it. Null for a builtin.
         teamId:
           type: string
           nullable: true
@@ -24978,7 +24983,7 @@ components:
         author:
           type: string
           nullable: true
-          description: A team or org command's author; null for personal skills, builtins, or a former member.
+          description: A shared skill's author; null for a skill shared with no one, a builtin, or a former member.
         authorId:
           type: string
           nullable: true
@@ -25024,6 +25029,30 @@ components:
               additionalProperties:
                 type: string
               description: "`GET /skills/{name}` only: the warning stored with each file that has one (it contains macros, external links, is encrypted, ...), by path."
+            shares:
+              type: array
+              description: Who the skill is shared with, for its owner (empty for anyone else). A person who left and a deleted team are not listed.
+              items:
+                $ref: '#/components/schemas/SkillShare'
+
+    SkillShare:
+      type: object
+      required: [target, id, role, name]
+      properties:
+        target:
+          type: string
+          enum: [user, team, org]
+        id:
+          type: string
+          nullable: true
+          description: The person's user id or the team's id; null for the organization.
+        role:
+          type: string
+          enum: [editor, viewer]
+        name:
+          type: string
+          nullable: true
+          description: The person's or team's name, read now; null for the organization.
 
     SkillCommandArgument:
       type: object
@@ -82059,68 +82088,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /skills/admin/skills:
-    get:
-      tags:
-        - Skills
-      summary: List every skill in the organization (admin)
-      description: |
-        For an organization admin to find the skills they may disable (`POST /skills/{name}/disable`)
-        or delete (`DELETE /skills/{name}`), including custom skills of other members. Metadata
-        only: no body and no resources. The role is checked on every request; any other caller
-        gets `403`.
-      operationId: listOrgSkills
-      security:
-        - bearerAuth: []
-        - oauth2: [skill:read]
-      parameters:
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [active, deprecated, disabled]
-        - name: source
-          in: query
-          schema:
-            type: string
-        - name: q
-          in: query
-          description: Free-text filter on name and description.
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Every skill in the organization
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [skills]
-                properties:
-                  skills:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/SkillMetadata'
-        '401':
-          description: Missing, malformed or expired bearer token
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: "The caller is not an organization admin, skills are disabled for this organization, or the OAuth token lacks the `skill:read` scope."
-          content:
-            application/json:
-              schema:
-                oneOf:
-                  - $ref: '#/components/schemas/ErrorResponse'
-                  - $ref: '#/components/schemas/SkillsServiceError'
-        '503':
-          description: The skills service could not be reached
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
   /skills/_search:
     get:
       tags:
@@ -84154,44 +84121,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /skills/commands/share-targets:
-    get:
-      tags:
-        - Skills
-      summary: Where the caller may share a /command
-      description: |
-        SLASH1 S4. The teams the caller owns, and `org: true` when they are an
-        organization admin. A team command is published by its team's owners
-        (or an org admin); an org command by an org admin.
-      operationId: getCommandShareTargets
-      security:
-        - bearerAuth: []
-      responses:
-        '200':
-          description: Share targets
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [org, teams]
-                properties:
-                  org:
-                    type: boolean
-                  teams:
-                    type: array
-                    items:
-                      type: object
-                      required: [id, name]
-                      properties:
-                        id:
-                          type: string
-                        name:
-                          type: string
-        '401':
-          description: Unauthorized
-        '503':
-          description: Team membership could not be read
-
   /skills/commands/provenance:
     get:
       tags:
@@ -84236,21 +84165,75 @@ paths:
         '401':
           description: Unauthorized
 
+  /skills/_transfer:
+    post:
+      tags:
+        - Skills
+      summary: Transfer every skill of one user to another (admin)
+      description: |
+        For an organization admin: moves every skill `fromUserId` owns (a removed or deactivated member's, or
+        anyone's) to `toUserId`, who then owns them with their shares as they were. Builtins are not moved. The
+        role is checked on every request; any other caller gets `403`.
+      operationId: transferSkills
+      security:
+        - bearerAuth: []
+        - oauth2: [skill:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fromUserId, toUserId]
+              additionalProperties: false
+              properties:
+                fromUserId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: The user id of the current owner.
+                toUserId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: The user id of the new owner, a live member of the organization.
+      responses:
+        '200':
+          description: How many skills moved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [transferred]
+                properties:
+                  transferred:
+                    type: integer
+        '400':
+          description: The body is not two user ids, or the new owner is the same user
+        '401':
+          description: Unauthorized
+        '403':
+          description: The caller is not an organization admin
+        '404':
+          description: One of the users was not found in the organization
+
   /skills/{name}/publish:
     post:
       tags:
         - Skills
-      summary: Share a /command with a team or the organization, or take it back
+      summary: Share a skill with people, teams or the organization
       description: |
-        SLASH1 S4. Only a skill marked usable as a /command can be shared. The
-        caller must govern the command as it is now and the scope it goes to:
-        an org command is an org admin's, a team command its team's owners' (or
-        an org admin's). Only the author may take a shared command back to
-        `personal`. Members of the team (or everyone in the org) then see it in
-        their / menu with its owner and author.
+        Sets who the skill is shared with, replacing its shares; an empty list takes it back to its owner alone.
+        Any custom skill can be shared, not only a /command. Each share names a person (their user id), a team
+        (its id) or the whole organization (no id), with the role it gives: `editor` (changes the content and
+        files) or `viewer` (reads and uses it, in chat and on the caller's own agents). Only the skill's owner
+        shares it; an organization admin has no access of their own to members' skills. The older body
+        (`scope` and `teamId`) is still read, as one viewer share. Every change is recorded in the skill's audit
+        trail.
       operationId: publishCommand
       security:
         - bearerAuth: []
+        - oauth2: [skill:write]
       parameters:
         - name: name
           in: path
@@ -84264,17 +84247,42 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [scope]
               properties:
+                shares:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [target]
+                    properties:
+                      target:
+                        type: string
+                        enum: [user, team, org]
+                      id:
+                        type: string
+                        maxLength: 128
+                        description: The person's user id or the team's id; omitted for `org`.
+                      role:
+                        type: string
+                        enum: [editor, viewer]
+                        default: viewer
                 scope:
                   type: string
                   enum: [personal, team, org]
+                  deprecated: true
+                  description: Older form, read when `shares` is absent.
                 teamId:
                   type: string
-                  description: Required when `scope` is `team`.
+                  deprecated: true
+                  description: With `scope` `team`.
+            example:
+              shares:
+                - { target: team, id: "team-key", role: viewer }
+                - { target: user, id: "6650e7c4b8f1a2d3e4f5a6b7", role: editor }
       responses:
         '200':
-          description: The command's sharing
+          description: The skill's sharing
           content:
             application/json:
               schema:
@@ -84296,14 +84304,21 @@ paths:
                     nullable: true
                   authorFormer:
                     type: boolean
+                  role:
+                    type: string
+                    enum: [owner]
+                  shares:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SkillShare'
         '400':
-          description: Not a /command, or a team scope without teamId
+          description: Neither `shares` nor `scope` given, or a person or team share without an id
         '401':
           description: Unauthorized
         '403':
-          description: The caller does not govern the command or the scope
+          description: The caller is not the skill's owner, or it is a builtin
         '404':
-          description: Skill or team not found
+          description: Skill, person or team not found
         '409':
           description: "The skill changed, or was deleted and created again, while the request was handled; nothing was written."
           content:

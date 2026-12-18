@@ -692,13 +692,10 @@ class TestErasureOfDeletedSkills:
     async def test_an_author_erasure_judges_a_deleted_skill_by_its_last_version(
         self, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
-        from app.agents.agent_loop.skills.graph_store import (
-            SharedSkillRights,
-            erase_skill_author,
-        )
+        from app.agents.agent_loop.skills.graph_store import erase_skill_author
 
         graph = FakeGraphProvider()
-        store = GraphSkillStore(graph, "org-1", "user-1", rights=SharedSkillRights(org_admin=True))
+        store = GraphSkillStore(graph, "org-1", "user-1")
         await store.create_skill("deploy-service", _SKILL_MD, resources={"notes.md": "n"})
         await delete_keeping_history(store, "deploy-service")
         await store.create_skill("shared-one", _SKILL_MD.replace("deploy-service", "shared-one"))

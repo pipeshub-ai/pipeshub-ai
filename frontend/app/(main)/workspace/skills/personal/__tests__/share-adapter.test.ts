@@ -1,0 +1,69 @@
+/** Sharing a skill: the owner's panel reads the skill's shares and sends back the whole list it changed. */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '@/lib/__tests__/test-i18n';
+import { apiClient } from '@/lib/api';
+import { SkillsApi } from '../api';
+import { createSkillShareAdapter } from '../share-adapter';
+import type { SkillMetadata, SkillShareEntry } from '../types';
+
+vi.mock('@/lib/api', async () => ({
+  isProcessedError: (await vi.importActual<typeof import('@/lib/api/api-error')>('@/lib/api/api-error')).isProcessedError,
+  apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
+}));
+
+const mockedGet = vi.mocked(apiClient.get);
+const mockedPost = vi.mocked(apiClient.post);
+const URL = '/api/v1/skills/triage/publish';
+
+const SHARES: SkillShareEntry[] = [
+  { target: 'team', id: 'ops', role: 'viewer', name: 'Ops' },
+  { target: 'user', id: 'u-bo', role: 'editor', name: 'Bo' },
+  { target: 'org', id: null, role: 'viewer', name: null },
+];
+
+const adapter = () => createSkillShareAdapter({ name: 'triage', displayName: null } as SkillMetadata);
+const sent = () => (mockedPost.mock.calls[0][1] as { shares: unknown }).shares;
+
+beforeEach(() => {
+  mockedGet.mockReset().mockResolvedValue({ data: { name: 'triage', shares: SHARES } });
+  mockedPost.mockReset().mockResolvedValue({ data: {} });
+});
+
+describe('SkillsApi.shareSkill', () => {
+  it('sends the whole list, with no id for the org', async () => {
+    await SkillsApi.shareSkill('triage', [{ target: 'org', id: 'ignored', role: 'editor' }]);
+    expect(mockedPost).toHaveBeenCalledWith(URL, { shares: [{ target: 'org', id: null, role: 'editor' }] });
+  });
+});
+
+describe('the skill share adapter', () => {
+  it('lists the owner first, then the people and teams, and leaves the org to the header', async () => {
+    const members = await adapter().getSharedMembers();
+    expect(members.map((m) => [m.type, m.name, m.role, m.isOwner])).toEqual([
+      ['user', expect.any(String), 'OWNER', true],
+      ['team', 'Ops', 'READER', false],
+      ['user', 'Bo', 'WRITER', false],
+    ]);
+  });
+
+  it('adds people and teams with the role picked, replacing an earlier share of theirs', async () => {
+    await adapter().share({ userIds: ['u-bo', 'u-cy'], teamIds: [], role: 'READER' });
+    expect(sent()).toEqual([
+      { target: 'team', id: 'ops', role: 'viewer' },
+      { target: 'org', id: null, role: 'viewer' },
+      { target: 'user', id: 'u-bo', role: 'viewer' },
+      { target: 'user', id: 'u-cy', role: 'viewer' },
+    ]);
+  });
+
+  it('changes a role and removes a share, keeping the others', async () => {
+    await adapter().updateRole!('ops', 'team', 'WRITER');
+    expect(sent()).toContainEqual({ target: 'team', id: 'ops', role: 'editor' });
+    mockedPost.mockClear();
+    await expect(adapter().removeMember('u-bo', 'user')).resolves.toEqual({ removed: true });
+    expect(sent()).toEqual([
+      { target: 'team', id: 'ops', role: 'viewer' },
+      { target: 'org', id: null, role: 'viewer' },
+    ]);
+  });
+});

@@ -1,8 +1,9 @@
-"""SLASH1 S4: team and org /commands, through the real skills routes over a real store.
+"""Shared skills and /commands, through the real skills routes over a real store.
 
-Who sees a shared command (a team's members; the whole org; never another org), who may publish and change it (a
-team's owners, an org admin), that a run keeps the command content it was admitted with (the SKP1 pin), and what
-happens to a deleted user's commands (O3: personal ones are erased, shared ones pass to the org).
+Who sees a shared skill (the people, teams and org it is shared with; never another org), what each role may do (its
+owner everything; an editor its content; a viewer reads and uses it; an org admin nothing of their own), that a run
+keeps the command content it was admitted with (the SKP1 pin), and what happens to a deleted user's skills (O3:
+those shared with no one are erased, shared ones pass to the org) or to a user's skills an admin transfers.
 """
 
 from __future__ import annotations
@@ -18,17 +19,26 @@ from pydantic import ValidationError
 from app.agent_loop_lib.commands.render import render_command
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
-from app.agents.agent_loop.skills.bundle_source import PinnedSkills
-from app.agents.agent_loop.skills.graph_store import GraphSkillStore, erase_skill_author
-from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+from app.agents.agent_loop.skills.bundle_source import (
+    SKILL_READER_IDENTITY,
+    PinnedSkills,
+)
+from app.agents.agent_loop.skills.graph_store import (
+    GraphSkillStore,
+    SkillSharing,
+    SkillVisibility,
+    erase_skill_author,
+)
 from app.api.routes.skills import (
     ExpandRequest,
     PublishRequest,
+    ShareEntry,
     SkillWriteRequest,
-    _build_manager,
+    TransferRequest,
     command_provenance,
-    command_share_targets,
     create_skill,
+    delete_skill,
+    disable_skill,
     expand_command,
     export_skill,
     get_categories,
@@ -36,6 +46,7 @@ from app.api.routes.skills import (
     list_skills,
     publish_command,
     search_skills,
+    transfer_skills,
     update_skill,
 )
 from app.harness.contracts.state import RunCommand
@@ -79,15 +90,19 @@ async def _menu(req) -> dict[str, dict]:
     return {c["name"]: c for c in json.loads((await list_skills(req, invocation="user")).body)["skills"]}
 
 
-async def _editor(req) -> set[str]:
-    return {s["name"] for s in json.loads((await list_skills(req)).body)["skills"]}
+async def _page(req) -> dict[str, dict]:
+    return {s["name"]: s for s in json.loads((await list_skills(req)).body)["skills"]}
 
 
 async def _team_triage(graph) -> None:
+    """Asha's /triage, shared with the Ops team (the older body: a viewer share)."""
     asha = _req(graph, "asha")
     await create_skill(asha, TRIAGE)
-    with _as_role("member"):
-        await publish_command(asha, "triage", PublishRequest(scope="team", teamId="ops"))
+    await publish_command(asha, "triage", PublishRequest(scope="team", teamId="ops"))
+
+
+async def _share(graph, name: str, *shares: ShareEntry, owner: str = "asha") -> dict:
+    return json.loads((await publish_command(_req(graph, owner), name, PublishRequest(shares=list(shares)))).body)
 
 
 class TestWhoSeesASharedCommand:
@@ -134,7 +149,7 @@ class TestWhoSeesASharedCommand:
     async def test_an_org_command_reaches_everyone_in_the_org_and_no_other_org(self, graph) -> None:
         asha = _req(graph, "asha")
         await create_skill(asha, TRIAGE)
-        with _as_role("admin"):
+        with _as_role("member"):
             await publish_command(asha, "triage", PublishRequest(scope="org"))
         assert (await _menu(_req(graph, "cy")))["triage"]["owner"] == "org"
 
@@ -146,74 +161,178 @@ class TestWhoSeesASharedCommand:
                 await expand_command(dee, "triage", ExpandRequest(args="INC-1"))
         assert exc.value.status_code == 404
 
-    async def test_the_editor_lists_only_what_the_caller_may_change(self, graph) -> None:
+    async def test_the_skills_page_lists_shared_skills_with_the_callers_role(self, graph) -> None:
         await _team_triage(graph)
-        with _as_role("member"):
-            assert "triage" not in await _editor(_req(graph, "bo"))
-            assert "triage" in await _editor(_req(graph, "asha"))
+        await _share(graph, "triage", ShareEntry(target="team", id="ops"), ShareEntry(target="user", id="cy", role="editor"))
+        roles = [(await _page(_req(graph, who)))["triage"]["role"] for who in ("asha", "bo", "cy")]
+        assert roles == ["owner", "viewer", "editor"]
+        seen = (await _page(_req(graph, "bo")))["triage"]
+        assert (seen["author"], seen["authorFormer"]) == ("Asha Rao", False)
+        # Who else it is shared with is its owner's to see.
+        assert json.loads((await get_skill(_req(graph, "bo"), "triage")).body)["shares"] == []
+        owners = json.loads((await get_skill(_req(graph, "asha"), "triage")).body)["shares"]
+        assert owners == [
+            {"target": "team", "id": "ops", "role": "viewer", "name": "Ops"},
+            {"target": "user", "id": "cy", "role": "editor", "name": "Cy Park"},
+        ]
 
-    async def test_the_editor_list_is_the_sign_in_503_when_node_cannot_say_the_role(self, graph) -> None:
-        """Not a member's narrower list: the caller may be an administrator."""
+    async def test_a_skill_stored_before_roles_reads_as_a_viewer_share(self, graph) -> None:
+        asha = _req(graph, "asha")
+        await create_skill(asha, TRIAGE)
+        doc = graph._col("agentSkills")[f"{ORG}_triage"]
+        doc.update(scope="team", teamId="ops")
+        doc.pop("shares", None)
+        assert (await _page(_req(graph, "bo")))["triage"]["role"] == "viewer"
+        with pytest.raises(HTTPException) as exc:
+            await update_skill(_req(graph, "bo"), "triage", SkillWriteRequest(description="T", body="Changed."))
+        assert exc.value.status_code == 403
+
+    async def test_a_deleted_teams_share_no_longer_applies(self, graph) -> None:
         await _team_triage(graph)
-        with patch("app.api.routes.skills.fetch_caller_role", new=AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN))), \
-             pytest.raises(HTTPException) as caught:
-            await _editor(_req(graph, "bo"))
-        assert caught.value.status_code == 503
+        assert "triage" in await _page(_req(graph, "bo"))
+        del graph._col("teams")["ops"]
+        graph.team_roles[("bo-key", ORG)] = []  # a deleted team has no members
+        assert "triage" not in await _page(_req(graph, "bo"))
+        assert json.loads((await get_skill(_req(graph, "asha"), "triage")).body)["shares"] == []
+        assert "triage" in await _page(_req(graph, "asha"))
 
 
 class TestWhoMayPublishAndChange:
-    async def test_a_member_cannot_share_to_a_team_they_do_not_own(self, graph) -> None:
-        bo = _req(graph, "bo")
-        await create_skill(bo, TRIAGE)
-        with _as_role("member"), pytest.raises(HTTPException) as exc:
-            await publish_command(bo, "triage", PublishRequest(scope="team", teamId="ops"))
-        assert exc.value.status_code == 403
+    async def test_only_the_owner_shares_whatever_the_callers_role(self, graph) -> None:
+        await _team_triage(graph)
+        for who, role in (("bo", "member"), ("bo", "admin"), ("cy", "admin")):
+            with _as_role(role), pytest.raises(HTTPException) as exc:
+                await publish_command(_req(graph, who), "triage", PublishRequest(scope="org"))
+            assert exc.value.status_code == (403 if who == "bo" else 404)
 
-    async def test_only_an_org_admin_shares_with_the_org(self, graph) -> None:
-        asha = _req(graph, "asha")
-        await create_skill(asha, TRIAGE)
-        with _as_role("member"), pytest.raises(HTTPException) as exc:
-            await publish_command(asha, "triage", PublishRequest(scope="org"))
-        assert exc.value.status_code == 403
-        with _as_role("admin"):
-            assert (await publish_command(asha, "triage", PublishRequest(scope="org"))).status_code == 200
-
-    async def test_a_team_of_another_org_is_not_found(self, graph) -> None:
-        asha = _req(graph, "asha")
-        await create_skill(asha, TRIAGE)
-        with _as_role("admin"), pytest.raises(HTTPException) as exc:
-            await publish_command(asha, "triage", PublishRequest(scope="team", teamId="foreign"))
-        assert exc.value.status_code == 404
-
-    async def test_a_skill_that_is_not_a_command_is_not_shared(self, graph) -> None:
+    async def test_any_owner_shares_any_skill_with_the_org(self, graph) -> None:
         asha = _req(graph, "asha")
         await create_skill(asha, SkillWriteRequest(name="runbook", description="d", body="b"))
-        with _as_role("admin"), pytest.raises(HTTPException) as exc:
-            await publish_command(asha, "runbook", PublishRequest(scope="org"))
-        assert exc.value.status_code == 400
-
-    async def test_share_targets_are_the_owned_teams_and_the_org_for_an_admin(self, graph) -> None:
         with _as_role("member"):
-            targets = json.loads((await command_share_targets(_req(graph, "asha"))).body)
-        assert targets == {"org": False, "teams": [{"id": "ops", "name": "Ops"}]}
-        with _as_role("admin"):
-            assert json.loads((await command_share_targets(_req(graph, "cy"))).body) == {"org": True, "teams": []}
+            body = await _share(graph, "runbook", ShareEntry(target="org", role="viewer"))
+        assert (body["scope"], body["role"]) == ("org", "owner")
+        assert "runbook" in await _page(_req(graph, "cy"))
 
-    async def test_a_member_cannot_edit_a_team_command_and_its_owner_can(self, graph) -> None:
+    async def test_a_share_replaces_the_last_and_is_audited(self, graph) -> None:
         await _team_triage(graph)
+        await _share(graph, "triage", ShareEntry(target="user", id="bo", role="editor"))
+        doc = graph._col("agentSkills")[f"{ORG}_triage"]
+        assert doc["shares"] == ["user:bo-key:editor"]
+        assert (doc["auditActions"][-1], doc["auditActorIds"][-1], doc["auditReasons"][-1]) == (
+            "shared", "asha-key", "user:bo-key:editor",
+        )
+        await _share(graph, "triage")
+        assert graph._col("agentSkills")[f"{ORG}_triage"]["shares"] == []
+        assert "triage" not in await _page(_req(graph, "bo"))
+
+    @pytest.mark.parametrize(
+        ("share", "status"),
+        [
+            (ShareEntry(target="team", id="foreign"), 404),
+            (ShareEntry(target="team", id="nowhere"), 404),
+            (ShareEntry(target="user", id="dee"), 404),
+            (ShareEntry(target="user", id="nobody"), 404),
+            (ShareEntry(target="team"), 400),
+        ],
+        ids=["team-of-another-org", "unknown-team", "user-of-another-org", "unknown-user", "no-id"],
+    )
+    async def test_a_target_outside_the_org_is_refused(self, graph, share: ShareEntry, status: int) -> None:
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        with pytest.raises(HTTPException) as exc:
+            await _share(graph, "triage", share)
+        assert exc.value.status_code == status
+        assert not graph._col("agentSkills")[f"{ORG}_triage"].get("shares")
+
+    async def test_a_viewer_cannot_edit_an_editor_can_and_only_the_owner_disables_or_deletes(self, graph) -> None:
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        await _share(graph, "triage", ShareEntry(target="team", id="ops"), ShareEntry(target="user", id="cy", role="editor"))
         edit = SkillWriteRequest(description="Triage", body="Changed $incident.")
-        with _as_role("member"), pytest.raises(HTTPException) as exc:
+        with pytest.raises(HTTPException) as viewer:
             await update_skill(_req(graph, "bo"), "triage", edit)
-        assert exc.value.status_code == 403
-        with _as_role("member"):
-            assert (await update_skill(_req(graph, "asha"), "triage", edit)).status_code == 200
-        assert graph._col("agentSkills")[f"{ORG}_triage"]["scope"] == "team"
+        assert viewer.value.status_code == 403
+        assert (await update_skill(_req(graph, "cy"), "triage", edit)).status_code == 200
+        for act in (
+            disable_skill(_req(graph, "cy"), "triage"),
+            delete_skill(_req(graph, "cy"), "triage"),
+            publish_command(_req(graph, "cy"), "triage", PublishRequest(scope="org")),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await act
+            assert exc.value.status_code == 403
+        assert (await disable_skill(_req(graph, "asha"), "triage")).status_code == 200
 
-    async def test_the_authors_own_agent_cannot_change_a_shared_command(self, graph) -> None:
+    async def test_an_org_admin_has_no_access_to_a_members_skill(self, graph) -> None:
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        cy = _req(graph, "cy")
+        with _as_role("admin"):
+            assert "triage" not in await _page(cy)
+            for act in (
+                get_skill(cy, "triage"),
+                update_skill(cy, "triage", SkillWriteRequest(description="T", body="x")),
+                disable_skill(cy, "triage"),
+                delete_skill(cy, "triage"),
+            ):
+                with pytest.raises(HTTPException) as exc:
+                    await act
+                assert exc.value.status_code == 404
+
+    async def test_the_authors_own_agent_may_change_their_shared_skill_and_a_viewers_may_not(self, graph) -> None:
         await _team_triage(graph)
-        runtime = GraphSkillStore(graph, ORG, "asha-key")  # type: ignore[arg-type]
+        md = "---\nname: triage\ndescription: x\n---\n\nChanged.\n"
+        await GraphSkillStore(graph, ORG, "asha-key").update_skill("triage", md)  # type: ignore[arg-type]
+        viewer = GraphSkillStore(graph, ORG, "bo-key", visibility=SkillVisibility.of(["bo-key"], teams=["ops"]))  # type: ignore[arg-type]
+        assert await viewer.get_skill("triage") is not None
         with pytest.raises(RegistryError):
-            await runtime.update_skill("triage", "---\nname: triage\ndescription: x\n---\n\nInjected.\n")
+            await viewer.update_skill("triage", md)
+
+
+class TestARunUsesASharedSkill:
+    async def test_it_stays_in_force_for_a_team_member_and_not_for_someone_outside(self, graph) -> None:
+        await _team_triage(graph)
+        reader = GraphSkillStore(graph, ORG, SKILL_READER_IDENTITY)  # type: ignore[arg-type]
+        assert await reader.in_force("triage", "agent-1", ["bo", "bo-key"])
+        assert not await reader.in_force("triage", "agent-1", ["cy", "cy-key"])
+
+    async def test_the_offer_includes_skills_shared_with_the_person(self, graph) -> None:
+        from app.agents.agent_loop.skills.offer import offered_skills
+
+        await create_skill(_req(graph, "asha"), SkillWriteRequest(name="runbook", description="d", body="b"))
+        await _share(graph, "runbook", ShareEntry(target="team", id="ops"))
+        with patch("app.agents.agent_loop.skills.manager_factory.reconcile_builtin_skills", new=AsyncMock()):
+            bo = {m.name for m in await offered_skills(graph, ORG, ("bo", "bo-key"))}  # type: ignore[arg-type]
+            cy = {m.name for m in await offered_skills(graph, ORG, ("cy", "cy-key"))}  # type: ignore[arg-type]
+        assert "runbook" in bo and "runbook" not in cy
+
+
+class TestAdminTransfer:
+    async def test_an_admin_moves_every_skill_of_one_user_to_another_with_its_shares(self, graph) -> None:
+        await _team_triage(graph)
+        await create_skill(_req(graph, "asha"), SkillWriteRequest(name="runbook", description="d", body="b"))
+        with _as_role("admin"):
+            body = json.loads((await transfer_skills(_req(graph, "cy"), TransferRequest(fromUserId="asha", toUserId="bo"))).body)
+        assert body == {"transferred": 2}
+        skills = graph._col("agentSkills")
+        assert (skills[f"{ORG}_triage"]["createdBy"], skills[f"{ORG}_runbook"]["createdBy"]) == ("bo-key", "bo-key")
+        assert skills[f"{ORG}_triage"]["shares"] == ["team:ops:viewer"]
+        assert (await _page(_req(graph, "bo")))["runbook"]["role"] == "owner"
+        assert "runbook" not in await _page(_req(graph, "asha"))
+
+    @pytest.mark.parametrize(
+        ("role", "payload", "status"),
+        [
+            ("member", {"fromUserId": "asha", "toUserId": "bo"}, 403),
+            ("admin", {"fromUserId": "asha", "toUserId": "dee"}, 404),
+            ("admin", {"fromUserId": "dee", "toUserId": "bo"}, 404),
+            ("admin", {"fromUserId": "asha", "toUserId": "asha"}, 400),
+        ],
+        ids=["member", "heir-of-another-org", "user-of-another-org", "same-user"],
+    )
+    async def test_a_transfer_is_refused(self, graph, role: str, payload: dict, status: int) -> None:
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        with _as_role(role), pytest.raises(HTTPException) as exc:  # type: ignore[arg-type]
+            await transfer_skills(_req(graph, "cy"), TransferRequest(**payload))
+        assert exc.value.status_code == status
+        assert graph._col("agentSkills")[f"{ORG}_triage"]["createdBy"] == "asha-key"
 
 
 class TestPinning:
@@ -244,7 +363,7 @@ class TestAuthorLeaves:
         assert not [v for v in graph._col("agentSkillVersions").values() if v["name"] == "mine"]
 
         doc = graph._col("agentSkills")[f"{ORG}_triage"]
-        assert (doc["createdBy"], doc["authorFormer"], doc["scope"]) == (None, True, "team")
+        assert (doc["createdBy"], doc["authorFormer"], SkillSharing.of(doc).scope) == (None, True, "team")
         assert not [e for e in graph._edges.get("permission", []) if e.get("to_id") == f"{ORG}_triage"]
         triage = (await _menu(_req(graph, "bo")))["triage"]
         assert (triage["author"], triage["authorFormer"]) == (None, True)
@@ -306,12 +425,13 @@ class TestAuthorLeaves:
                 await erase_skill_author(graph, ORG, who)  # type: ignore[arg-type]
         assert (dict(graph._col("agentSkills")), dict(graph._col("agentSkillVersions"))) == before
 
-    async def test_the_org_admin_governs_a_command_whose_author_left(self, graph) -> None:
+    async def test_a_command_whose_author_left_stays_usable_and_no_one_changes_it(self, graph) -> None:
         await _team_triage(graph)
         await erase_skill_author(graph, ORG, ["asha-key"])  # type: ignore[arg-type]
-        with _as_role("admin"):
-            resp = await update_skill(_req(graph, "cy"), "triage", SkillWriteRequest(description="T", body="Kept $incident."))
-        assert resp.status_code == 200
+        assert "triage" in await _menu(_req(graph, "bo"))
+        with _as_role("admin"), pytest.raises(HTTPException) as exc:
+            await update_skill(_req(graph, "bo"), "triage", SkillWriteRequest(description="T", body="Kept $incident."))
+        assert exc.value.status_code == 403
 
 
 def test_every_column_the_store_writes_is_in_the_arango_schema() -> None:
@@ -320,7 +440,7 @@ def test_every_column_the_store_writes_is_in_the_arango_schema() -> None:
     store = GraphSkillStore(None, ORG, "u")  # type: ignore[arg-type]
     skill = parse_skill_md("---\nname: t\ndescription: d\n---\n\nb\n")
     doc = store._skill_to_doc(skill, resources={}, created_by="u", created_at=1, updated_at=1)
-    written = {*doc, "scope", "teamId", "authorFormer"} - {"id"}
+    written = {*doc, "scope", "teamId", "shares", "authorFormer"} - {"id"}
     assert written <= set(agent_skills_schema["rule"]["properties"])
 
 
@@ -337,16 +457,16 @@ def test_a_worker_takes_the_command_node_sends_and_refuses_display_fields() -> N
 
 
 class TestOnlyARouteThatNeedsTheAnswerAsksForTheRole:
-    """Node is asked whether the caller is an org admin only by a route that hands ``_build_manager`` the question:
-    a read of an org command never asks, however the caller stands."""
+    """Node is asked whether the caller is an org admin only for a builtin's availability and a transfer: sharing,
+    reading and changing a shared skill never ask, however the caller stands."""
 
-    async def test_reading_an_org_command_never_asks_node(self, graph) -> None:
+    async def test_sharing_and_reading_an_org_command_never_asks_node(self, graph) -> None:
         asha = _req(graph, "asha")
         await create_skill(asha, TRIAGE)
-        with _as_role("admin"):
+        never = AsyncMock(side_effect=AssertionError("asked Node for the caller's role"))
+        with patch("app.api.routes.skills.fetch_caller_role", new=never):
             await publish_command(asha, "triage", PublishRequest(scope="org"))
         cy = _req(graph, "cy")
-        never = AsyncMock(side_effect=AssertionError("a read asked Node for the caller's role"))
         with patch("app.api.routes.skills.fetch_caller_role", new=never):
             assert "triage" in await _menu(cy)
             for read in (
@@ -358,10 +478,6 @@ class TestOnlyARouteThatNeedsTheAnswerAsksForTheRole:
             ):
                 await read
         never.assert_not_awaited()
-
-    async def test_changing_a_skill_without_the_question_is_refused_before_anything_is_read(self, graph) -> None:
-        with pytest.raises(TypeError, match="ask_admin"):
-            await _build_manager(_req(graph, "asha"), manage="triage")
 
 
 @pytest.fixture(autouse=True)

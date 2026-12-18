@@ -26,12 +26,12 @@ from app.agents.agent_loop.skills.resource_blobs import (
     configure_skill_resource_blobs,
 )
 from app.api.middlewares.auth import AuthRejected
-from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes import skills as routes
 from app.api.routes.skills import (
     SKILL_FILES_UNAVAILABLE,
     PublishRequest,
     ResourceWriteRequest,
+    ShareEntry,
     SkillWriteRequest,
     _attachment,
     create_skill,
@@ -68,10 +68,11 @@ _SKILL_MD = "---\nname: deck\ndescription: Builds decks from our template\n---\n
 def graph() -> _LifecycleGraphProvider:
     g = _LifecycleGraphProvider()
     for user in ("asha", "bo", "cy"):
-        g._users[user] = g._col("users")[f"{user}-key"] = {"_key": f"{user}-key", "userId": user, "orgId": ORG}
+        g._users[user] = g._col("users")[f"{user}-key"] = {"_key": f"{user}-key", "userId": user, "orgId": ORG, "fullName": user.title()}
     # Asha owns the Ops team, Bo is a member of it; Cy is in no team.
     g.team_roles[("asha-key", ORG)] = [{"teamId": "ops", "role": "OWNER"}]
     g.team_roles[("bo-key", ORG)] = [{"teamId": "ops", "role": "MEMBER"}]
+    g._col("teams")["ops"] = {"name": "Ops", "orgId": ORG}
     return g
 
 
@@ -124,38 +125,35 @@ class TestUploadGuards:
         file.read.assert_not_awaited()
         assert skill_blobs.puts == 0
 
-    async def test_a_team_member_is_refused_and_the_teams_owner_may_upload(
+    async def test_a_team_viewer_is_refused_and_an_editor_and_the_owner_may_upload(
         self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
         asha = _req(graph, "asha")
         await create_skill(asha, TRIAGE)
-        with _as_role("member"):
-            await publish_command(asha, "triage", PublishRequest(scope="team", teamId="ops"))
-            file = _unread_file()
-            with pytest.raises(HTTPException) as refused:
-                await upload_resource(_req(graph, "bo"), "triage", path="notes.md", file=file)
-            assert refused.value.status_code == 403
-            assert refused.value.detail.startswith("This command is shared; only an owner of its team")
-            file.read.assert_not_awaited()
-            ok = await upload_resource(asha, "triage", path="notes.md", file=_file(b"runbook notes"))
+        await publish_command(asha, "triage", PublishRequest(shares=[
+            ShareEntry(target="team", id="ops", role="viewer"), ShareEntry(target="user", id="cy", role="editor"),
+        ]))
+        file = _unread_file()
+        with pytest.raises(HTTPException) as refused:
+            await upload_resource(_req(graph, "bo"), "triage", path="notes.md", file=file)
+        assert refused.value.status_code == 403
+        assert refused.value.detail.startswith("This skill is shared with you to use")
+        file.read.assert_not_awaited()
+        assert (await upload_resource(_req(graph, "cy"), "triage", path="a.md", file=_file(b"x"))).status_code == 200
+        ok = await upload_resource(asha, "triage", path="notes.md", file=_file(b"runbook notes"))
         assert ok.status_code == 200
 
-    async def test_an_org_command_takes_an_org_admin_and_a_failed_role_lookup_is_503(
+    async def test_an_org_viewer_is_refused_whatever_their_org_role(
         self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
         asha = _req(graph, "asha")
         await create_skill(asha, TRIAGE)
-        with _as_role("admin"):
-            await publish_command(asha, "triage", PublishRequest(scope="org"))
+        await publish_command(asha, "triage", PublishRequest(scope="org"))
         cy = _req(graph, "cy")
-        with _as_role("member"), pytest.raises(HTTPException) as member:
-            await upload_resource(cy, "triage", path="notes.md", file=_unread_file())
-        unknown = AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN))
-        with patch("app.api.routes.skills.fetch_caller_role", new=unknown), pytest.raises(HTTPException) as no_answer:
-            await upload_resource(cy, "triage", path="notes.md", file=_unread_file())
-        assert (member.value.status_code, no_answer.value.status_code) == (403, 503)  # unknown role: confirmed_role
-        with _as_role("admin"):
-            assert (await upload_resource(cy, "triage", path="notes.md", file=_file(b"x"))).status_code == 200
+        for role in ("member", "admin"):
+            with _as_role(role), pytest.raises(HTTPException) as refused:
+                await upload_resource(cy, "triage", path="notes.md", file=_unread_file())
+            assert refused.value.status_code == 403
 
     async def test_a_builtin_skill_takes_no_upload_and_its_files_stay_readable(
         self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,

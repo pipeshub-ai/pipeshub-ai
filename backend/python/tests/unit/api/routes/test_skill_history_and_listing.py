@@ -12,8 +12,9 @@ import pytest
 from fastapi import HTTPException
 
 from app.agents.agent_loop.skills.graph_store import (
-    SharedSkillRights,
+    SkillRole,
     SkillScope,
+    SkillShare,
     SkillSharing,
 )
 
@@ -27,14 +28,18 @@ def _skill(version: str) -> MagicMock:
     return skill
 
 
-def _shared_ctx(*, user_key: str = "viewer", rights: SharedSkillRights | None = None) -> dict[str, Any]:
-    """A caller's context for an org-wide skill written by someone else."""
+def _shared_ctx(*, user_key: str = "viewer", editors: tuple[str, ...] = ()) -> dict[str, Any]:
+    """A caller's context for a skill written by "author", shared with the org to view and with ``editors`` to edit."""
+    shares = (
+        SkillShare("org", None, SkillRole.VIEWER),
+        *(SkillShare("user", editor, SkillRole.EDITOR) for editor in editors),
+    )
     store = MagicMock()
-    store.sharing = AsyncMock(return_value=SkillSharing(SkillScope.ORG, None, "author", author_former=False))
+    store.sharing = AsyncMock(return_value=SkillSharing(SkillScope.ORG, None, "author", False, shares))
     store.get_provenance = AsyncMock(return_value=None)
     store.label = AsyncMock(return_value=None)
     store.file_warnings = AsyncMock(return_value={})
-    return {"store": store, "rights": rights or SharedSkillRights(), "userKey": user_key, "graph_provider": AsyncMock()}
+    return {"store": store, "userKey": user_key, "userId": f"{user_key}-id", "teams": {}, "graph_provider": AsyncMock()}
 
 
 def _manager() -> AsyncMock:
@@ -82,9 +87,9 @@ class TestHistoryIsForWhoEditsTheSkill:
         "ctx",
         [
             _shared_ctx(user_key="author"),
-            _shared_ctx(rights=SharedSkillRights(org_admin=True)),
+            _shared_ctx(user_key="ed", editors=("ed",)),
         ],
-        ids=["author", "org-admin"],
+        ids=["owner", "editor"],
     )
     async def test_who_edits_it_reads_the_history(self, ctx: dict[str, Any]) -> None:
         from app.api.routes.skills import get_version, list_versions

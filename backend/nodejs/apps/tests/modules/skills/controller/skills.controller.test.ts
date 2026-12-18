@@ -16,7 +16,7 @@ import {
   deleteSkill,
   searchSkills,
   getSkillCategories,
-  listOrgSkills,
+  transferSkills,
   patchSkillBody,
   deprecateSkill,
   getSkillUsage,
@@ -249,15 +249,19 @@ describe('SkillsController', () => {
     })
   })
 
-  describe('listOrgSkills', () => {
-    it('should GET /admin/skills', async () => {
-      const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: { skills: [] } })
+  describe('transferSkills', () => {
+    it('should POST /_transfer with the body', async () => {
+      const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: { transferred: 2 } })
       const res = makeRes()
+      const req = makeReq()
+      req.body = { fromUserId: 'u1', toUserId: 'u2' }
 
-      await listOrgSkills(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+      await transferSkills(appConfig)(req, res, sinon.stub<unknown[]>())
 
-      expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/admin/skills')
-      expect(res.json.calledWith({ skills: [] })).to.be.true
+      expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/_transfer')
+      expect(stub.firstCall.args[0].method).to.equal('POST')
+      expect(stub.firstCall.args[0].data).to.deep.equal({ fromUserId: 'u1', toUserId: 'u2' })
+      expect(res.json.calledWith({ transferred: 2 })).to.be.true
     })
   })
 

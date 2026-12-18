@@ -95,6 +95,7 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
     SkillValidator,
     resource_bytes,
 )
+from app.agents.agent_loop.skills.audit_governor import audit_columns
 from app.agents.agent_loop.skills.builtin_seeder import SEED_IDENTITY
 from app.agents.agent_loop.skills.provenance import (
     UNKNOWN_LABEL,
@@ -126,15 +127,19 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "GraphSkillStore",
-    "SharedSkillRights",
+    "ShareTarget",
     "SkillLabels",
+    "SkillRole",
     "SkillScope",
+    "SkillShare",
     "SkillSharing",
     "SkillVisibility",
     "erase_org_skill_candidates",
     "erase_session_learned_skills",
     "erase_session_skill_candidates",
     "erase_skill_author",
+    "member_teams",
+    "move_skills",
 ]
 
 logger = logging.getLogger(__name__)
@@ -194,7 +199,8 @@ def _candidate_label(doc: dict) -> dict[str, Any] | None:
 
 
 class SkillScope:
-    """Who a skill is shared with (SLASH1 D4): only its author, one team, or the whole org."""
+    """The widest audience a skill is shared with, for display: only its author, a team, or the whole org. A skill
+    stored before shares had roles holds only this (and `teamId`); it reads as a viewer share (`_shares_of`)."""
 
     PERSONAL = "personal"
     TEAM = "team"
@@ -202,10 +208,67 @@ class SkillScope:
     SHARED = frozenset({"team", "org"})
 
 
+class SkillRole:
+    """What a person may do with a custom skill: its owner (author) everything; an editor its content and files;
+    a viewer read and use it. Only the owner shares, disables or deletes it."""
+
+    OWNER = "owner"
+    EDITOR = "editor"
+    VIEWER = "viewer"
+    SHARED = frozenset({"editor", "viewer"})
+
+
+class ShareTarget:
+    USER = "user"
+    TEAM = "team"
+    ORG = "org"
+    ALL = frozenset({"user", "team", "org"})
+
+
+@dataclass(frozen=True, slots=True)
+class SkillShare:
+    """One share of a skill: a person (their graph user key), a team (its key) or the whole org (no id), and the
+    role it gives. Stored as ``target:id:role`` text in the skill's ``shares`` (Neo4j holds no maps)."""
+
+    target: str
+    id: str | None
+    role: str
+
+    def stored(self) -> str:
+        return f"{self.target}:{self.id or ''}:{self.role}"
+
+    @classmethod
+    def parse(cls, text: Any) -> SkillShare | None:  # noqa: ANN401
+        if not isinstance(text, str):
+            return None
+        target, _, rest = text.partition(":")
+        share_id, _, role = rest.rpartition(":")
+        if target not in ShareTarget.ALL or role not in SkillRole.SHARED or (target == ShareTarget.ORG) == bool(share_id):
+            return None
+        return cls(target, share_id or None, role)
+
+    def applies_to(self, viewers: Collection[str], teams: Collection[str]) -> bool:
+        if self.target == ShareTarget.ORG:
+            return True
+        return self.id in (teams if self.target == ShareTarget.TEAM else viewers)
+
+
+def _shares_of(doc: Mapping[str, Any]) -> tuple[SkillShare, ...]:
+    """A skill's shares; one stored before shares had roles reads its team or org scope as a viewer share."""
+    stored = doc.get("shares")
+    if isinstance(stored, list):
+        return tuple(s for s in (SkillShare.parse(t) for t in stored) if s is not None)
+    if doc.get("scope") == SkillScope.ORG:
+        return (SkillShare(ShareTarget.ORG, None, SkillRole.VIEWER),)
+    if doc.get("scope") == SkillScope.TEAM and doc.get("teamId"):
+        return (SkillShare(ShareTarget.TEAM, str(doc["teamId"]), SkillRole.VIEWER),)
+    return ()
+
+
 # Storage columns a content edit carries forward unchanged: sharing is set by `share`, never by SKILL.md.
-_SHARING_FIELDS = ("scope", "teamId", "authorFormer")
+_SHARING_FIELDS = ("scope", "teamId", "shares", "authorFormer")
 # What an erasure decides by, copied onto each version (`_snapshot_revision`) for when the skill is gone.
-_OWNERSHIP_FIELDS = ("createdBy", "scope", "sourceSessionIds")
+_OWNERSHIP_FIELDS = ("createdBy", "scope", "shares", "sourceSessionIds")
 
 
 # What other writers keep on the skill document (an approval, the audit trail): a content edit replaces the whole
@@ -230,22 +293,45 @@ def _label_columns(doc: Mapping[str, Any], change_note: str | None) -> dict[str,
 
 @dataclass(frozen=True, slots=True)
 class SkillSharing:
-    """A stored skill's sharing: its scope, its team, and its author (``None`` once the author was erased, O3)."""
+    """A stored skill's sharing: its widest scope and a team it is shared with (for display), its author (``None``
+    once the author was erased, O3), and its shares."""
 
     scope: str
     team_id: str | None
     author_id: str | None
     author_former: bool
+    shares: tuple[SkillShare, ...] = ()
 
     @classmethod
     def of(cls, doc: Mapping[str, Any]) -> SkillSharing:
-        scope = doc.get("scope") if doc.get("scope") in SkillScope.SHARED else SkillScope.PERSONAL
+        shares = _shares_of(doc)
+        teams = [s.id for s in shares if s.target == ShareTarget.TEAM]
+        scope = (
+            SkillScope.ORG if any(s.target == ShareTarget.ORG for s in shares)
+            else SkillScope.TEAM if teams else SkillScope.PERSONAL
+        )
         return cls(
             scope=scope,
-            team_id=doc.get("teamId") if scope == SkillScope.TEAM else None,
+            team_id=teams[0] if scope == SkillScope.TEAM else None,
             author_id=doc.get("createdBy"),
             author_former=doc.get("authorFormer") is True,
+            shares=shares,
         )
+
+    @property
+    def shared(self) -> bool:
+        return bool(self.shares)
+
+    def role_for(self, viewers: Iterable[str | None], teams: Iterable[str] = ()) -> str | None:
+        """The role of the person stamped under ``viewers`` who is in ``teams``: owner when they wrote it, else the
+        strongest share that names them, their team or the org; None when nothing does. A team that is gone has no
+        members, so its share no longer applies."""
+        ids = {v for v in viewers if v}
+        if self.author_id and self.author_id in ids:
+            return SkillRole.OWNER
+        team_ids = set(teams)
+        roles = {s.role for s in self.shares if s.applies_to(ids, team_ids)}
+        return SkillRole.EDITOR if SkillRole.EDITOR in roles else SkillRole.VIEWER if roles else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,19 +361,18 @@ def _display_key(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-@dataclass(frozen=True, slots=True)
-class SharedSkillRights:
-    """Who manages a team or org skill: an org admin any of them, a team's owner their team's (CPD-11's roles)."""
-
-    org_admin: bool = False
-    owned_teams: frozenset[str] = frozenset()
-
-    def manages(self, scope: str, team_id: str | None) -> bool:
-        if scope == SkillScope.ORG:
-            return self.org_admin
-        if scope == SkillScope.TEAM:
-            return self.org_admin or (team_id is not None and team_id in self.owned_teams)
-        return False
+async def member_teams(graph: IGraphDBProvider, org_id: str, user_keys: Iterable[str | None]) -> frozenset[str]:
+    """The org's teams any of ``user_keys`` belongs to, for the team shares that apply to them (an id that is no
+    graph user key belongs to none). A read that fails finds none, so no team share applies."""
+    teams: set[str] = set()
+    for key in dict.fromkeys(k for k in user_keys if k):
+        try:
+            rows = await graph.get_user_team_roles(key, org_id)
+        except Exception as e:
+            logger.warning("Team membership could not be read for skill shares: %s", type(e).__name__)
+            continue
+        teams.update(str(r["teamId"]) for r in rows or [] if r.get("teamId"))
+    return frozenset(teams)
 
 
 def _doc_id(doc: dict) -> str | None:
@@ -631,13 +716,11 @@ def is_creator(doc: Mapping[str, Any], user_key: str | None, account_id: str | N
 
 @dataclass(frozen=True, slots=True)
 class SkillVisibility:
-    """Which of an org's skills a reader sees: builtins always; a custom skill when one of ``viewers`` owns it, or
-    when it is ``shared`` with the reader, which today means assigned to the agent they run (an assignment links
-    only its editor's own skills). ``viewers=None`` reads every skill: only the builtin seeder and the reader of
-    content a run already pinned use it.
-
-    ``teams`` given (the REST API's reader, SLASH1 S4): org-scoped skills and those of these teams are seen too.
-    Unset (the run-time reader), a team or org skill is seen only by its author."""
+    """Which of an org's skills a reader sees: builtins always; a custom skill when one of ``viewers`` owns it,
+    when one of its shares names one of ``viewers``, one of ``teams`` or the org (`SkillSharing.role_for`), or
+    when it is ``shared`` with the reader by name, which means assigned to the agent they run. ``viewers=None``
+    reads every skill: only the builtin seeder and the reader of content a run already pinned use it. ``teams``
+    unset: no team's share applies."""
 
     viewers: frozenset[str] | None
     shared: frozenset[str] = frozenset()
@@ -662,18 +745,19 @@ class SkillVisibility:
             return True
         if doc.get("createdBy") in self.viewers or doc.get("name") in self.shared:
             return True
-        if self.teams is None:
-            return False
-        sharing = SkillSharing.of(doc)
-        return sharing.scope == SkillScope.ORG or (sharing.scope == SkillScope.TEAM and sharing.team_id in self.teams)
+        return SkillSharing.of(doc).role_for(self.viewers, self.teams or ()) is not None
 
 
-def skill_visible_to(doc: Mapping[str, Any], viewer: str | None, account_id: str | None = None) -> bool:
+def skill_visible_to(
+    doc: Mapping[str, Any], viewer: str | None, account_id: str | None = None, teams: Iterable[str] = (),
+) -> bool:
     """Whether `viewer` (a user key) may see this skill, by `SkillVisibility`'s rule: a builtin is the whole org's,
-    any other skill only its creator's (`is_creator`, with the viewer's `account_id` when known). `None` is the
-    org-wide view. Callers use the rule `app.edition_services.skill_visible_to` names, which an edition may
-    replace together with the store."""
-    return (SkillVisibility.everyone() if viewer is None else SkillVisibility.of([viewer, account_id])).allows(doc)
+    any other skill its creator's (`is_creator`, with the viewer's `account_id` when known) and theirs it is shared
+    with (`teams`: the viewer's). `None` is the org-wide view. Callers use the rule
+    `app.edition_services.skill_visible_to` names, which an edition may replace together with the store."""
+    if viewer is None:
+        return SkillVisibility.everyone().allows(doc)
+    return SkillVisibility.of([viewer, account_id], teams=teams).allows(doc)
 
 
 class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
@@ -686,7 +770,6 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         validator: SkillValidator | None = None,
         visibility: SkillVisibility | None = None,
         allow_builtin_writes: bool = False,
-        rights: SharedSkillRights | None = None,
         provenance: Callable[[], SkillProvenance] | None = None,
         is_admin: bool = False,
         reserved_names: Callable[[], Collection[str]] | None = None,
@@ -705,8 +788,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
         `is_admin` is set only by a caller that has itself checked the acting
         user's organization role (never from a request body). It lets the store
-        see every skill of the org, and change the availability of, or delete, a
-        skill the user did not create; never its content.
+        change the availability of a builtin; it gives no access to anyone's skill.
         `reserved_names` lists names only the seeder may create."""
         self._graph = graph_provider
         self._is_admin = is_admin
@@ -717,7 +799,6 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         # Unstated, a store reads as its acting user: an org-wide read must be asked for (CPS SK-4).
         self._visibility = visibility or SkillVisibility.of([user_id])
         self._allow_builtin_writes = allow_builtin_writes
-        self._rights = rights or SharedSkillRights()
         # A run's store: every write is that run's model's, stamped with the run's label as it stands then.
         self._provenance = provenance
         # Where each skill a run reads came from, for its answer's label: the agent's assignment, the person's own,
@@ -770,17 +851,21 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             self._origins.record(name, self._origin(doc), opens=self._opens(doc))
 
     def _sees(self, doc: Mapping[str, Any]) -> bool:
-        """Visible to the reader, or a shared skill they govern (an org admin sees every team's commands). The
-        agent's assigned skills and those this store created are always seen; a run whose answer others read
-        (`own_skills=False`) sees only those and the builtins, never the person's own."""
+        """Visible to the reader: theirs, shared with them, or a builtin (`SkillVisibility`). The agent's assigned
+        skills and those this store created are always seen; a run whose answer others read (`own_skills=False`)
+        sees only those and the builtins, never the person's own or those shared with them."""
         if doc.get("name") in self._also_visible or self._created_here(doc):
             return True
         if not self._own_skills:
             return self.is_builtin(doc)
-        if self._is_admin or self._visibility.allows(doc):
-            return True
-        sharing = SkillSharing.of(doc)
-        return sharing.scope in SkillScope.SHARED and self._rights.manages(sharing.scope, sharing.team_id)
+        return self._visibility.allows(doc)
+
+    def _role(self, doc: Mapping[str, Any]) -> str | None:
+        """The acting user's role on a custom skill (`SkillRole`), by each id they are stamped under."""
+        if is_creator(doc, self._user_id, self._account_id):
+            return SkillRole.OWNER
+        ids = {*(self._visibility.viewers or ()), self._user_id, self._account_id}
+        return SkillSharing.of(doc).role_for(ids, self._visibility.teams or ())
 
     def can_see(self, doc: dict) -> bool:
         """The store's visibility rule for one skill document, for the readers built beside it
@@ -788,20 +873,15 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         return self._sees(doc)
 
     def _check_writable(self, name: str, doc: Mapping[str, Any], *, moderation: bool = False) -> None:
-        """Raises for a skill the caller can see but may not change. Content, resources, versions and rollback:
-        whoever the skill's own rule names. `moderation` (availability and delete) also allows a vetted admin."""
-        if moderation and self._is_admin:
-            return
+        """Raises for a skill the caller can see but may not change. Content, resources, versions and rollback: its
+        owner or an editor. `moderation` (sharing, availability and delete): its owner only; for a builtin, a vetted
+        admin (availability)."""
         if self.is_builtin(doc):
-            if not self._allow_builtin_writes:
+            if not (self._allow_builtin_writes or (moderation and self._is_admin)):
                 raise SkillPermissionError(name, "Built-in skills are read-only")
             return
-        sharing = SkillSharing.of(doc)
-        if sharing.scope in SkillScope.SHARED:
-            # The role governs a shared skill, not authorship: its author's own agent cannot edit it either.
-            if not self._rights.manages(sharing.scope, sharing.team_id):
-                raise SkillPermissionError(name)
-        elif not is_creator(doc, self._user_id, self._account_id):
+        role = self._role(doc)
+        if role != SkillRole.OWNER and (moderation or role != SkillRole.EDITOR):
             raise SkillPermissionError(name)
 
     async def _get_writable_doc(self, name: str, *, moderation: bool = False) -> dict | None:
@@ -1163,7 +1243,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
     async def in_force(self, name: str, agent_key: str | None, viewers: Iterable[str | None] = ()) -> bool:
         """Whether a run pinned to ``name`` may still use it: the skill exists and is not disabled, and it is still
         offered to the run (``skills.offer``): a builtin, assigned to the run's agent, or the run's person's own
-        (``viewers``) while the agent assigns none. Deletion, disabling and unassignment narrow runs in flight (FB-11); an edit does not, since a
+        (``viewers``) or shared with them while the agent assigns none. Deletion, disabling and unassignment narrow runs in flight (FB-11); an edit does not, since a
         run reads its pinned content from history."""
         key = self._key(name)
         doc = await self._graph.get_document(key, _SKILLS)
@@ -1177,9 +1257,13 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         )
         if edge is not None:
             return True
-        # The person's own skill is offered only while the agent assigns none: an assignment replaces them.
-        if doc.get("createdBy") not in {v for v in viewers if v}:
-            return False
+        # The person's own skill, or one shared with them, is offered only while the agent assigns none: an
+        # assignment replaces them.
+        ids = {v for v in viewers if v}
+        if doc.get("createdBy") not in ids:
+            sharing = SkillSharing.of(doc)
+            if not sharing.shared or sharing.role_for(ids, await member_teams(self._graph, self._org_id, ids)) is None:
+                return False
         return not await self._graph.get_edges_from_node(f"{_AGENT_INSTANCES}/{agent_key}", _AGENT_HAS_SKILL)
 
     async def exists(self, name: str) -> bool:
@@ -1252,25 +1336,23 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id})
         return {d["name"]: SkillSharing.of(d) for d in docs if self._sees(d)}
 
-    async def share(self, name: str, scope: str, team_id: str | None) -> SkillSharing:
-        """Publish a skill to a team or the org, or take it back to its author (SLASH1 D4 ``publish``). The caller
-        must manage the skill as it is now and the scope it goes to; only its author may take a shared skill back
-        to personal, since it becomes theirs alone."""
-        doc = await self._get_writable_doc(name)
+    async def share(self, name: str, shares: Iterable[SkillShare]) -> SkillSharing:
+        """Sets who a skill is shared with, replacing its shares (one per person, team or the org; the last given
+        wins). Only its owner may. The change is kept in the skill's audit trail."""
+        doc = await self._get_writable_doc(name, moderation=True)
         if doc is None:
             raise RegistryError(f"Skill {name!r} not found")
-        if is_seeded_builtin(doc):
+        if self.is_builtin(doc):
             raise SkillPermissionError(name, "Built-in skills are read-only")
-        if scope in SkillScope.SHARED:
-            if not self._rights.manages(scope, team_id):
-                raise SkillPermissionError(name)
-        elif doc.get("createdBy") != self._user_id:
-            raise SkillPermissionError(name)
+        stored = list({(s.target, s.id): s.stored() for s in shares}.values())
         columns = {
-            "scope": scope,
-            "teamId": team_id if scope == SkillScope.TEAM else None,
+            "shares": stored,
+            # The scope a skill held before shares had roles no longer applies: `shares` says it all.
+            "scope": SkillScope.PERSONAL,
+            "teamId": None,
             "updatedBy": self._user_id,
             "updatedAtTimestamp": _next_updated_at(doc.get("updatedAtTimestamp")),
+            **audit_columns(doc, "shared", self._user_id, ",".join(stored)),
         }
         await self._update_fields(name, doc, columns)
         return SkillSharing.of({**doc, **columns})
@@ -2095,14 +2177,14 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         """A revision archived before generations existed that its live skill wrote: no
         generation, not older than the skill (a revision is written while its skill exists,
         so one that predates the creation is a predecessor's), and written by the skill's
-        creator. A team or org skill is also edited by those who govern it, so there the
-        writer is not compared."""
+        creator. A shared skill is also edited by its editors, so there the writer is
+        not compared."""
         if version_doc.get("generation") is not None:
             return False
         if int(version_doc.get("createdAtTimestamp") or 0) < int(current.get("createdAtTimestamp") or 0):
             return False
         creator = current.get("createdBy")
-        return current.get("scope") in SkillScope.SHARED or (bool(creator) and version_doc.get("updatedBy") == creator)
+        return SkillSharing.of(current).shared or (bool(creator) and version_doc.get("updatedBy") == creator)
 
     async def _with_generation(self, current_doc: dict) -> dict:
         """`current_doc` carrying a generation. A skill stored before generations existed
@@ -2476,8 +2558,8 @@ async def erase_org_skill_candidates(
 async def erase_skill_author(
     graph: IGraphDBProvider, org_id: str, author_ids: Iterable[str | None],
 ) -> tuple[int, int]:
-    """A deleted user's skills (SLASH1 D4, O3): personal ones are erased with their version log; team and org ones
-    pass to the org, their author shown as a former member. Their id is also cleared from every ``updatedBy``.
+    """A deleted user's skills (SLASH1 D4, O3): those shared with no one are erased with their version log; shared
+    ones pass to the org, their author shown as a former member. Their id is also cleared from every ``updatedBy``.
     Revisions are matched to a creation by generation, not by name: those of a personal skill of theirs that is
     already deleted are erased too, and those of someone else's skill created under the same name are kept.
     Idempotent, so a redelivered deletion event is harmless. Returns ``(erased, reassigned)``."""
@@ -2498,7 +2580,7 @@ async def erase_skill_author(
         return doc if doc is not None and reader._belongs_to(version, doc) else None
 
     def erasable(doc: Mapping[str, Any]) -> bool:
-        return SkillSharing.of(doc).scope == SkillScope.PERSONAL and doc.get("createdBy") in ids
+        return not SkillSharing.of(doc).shared and doc.get("createdBy") in ids
 
     # A deleted skill's revisions: its last archived state (the one its delete wrote) says whose it was.
     last_of_gone: dict[str, dict] = {}
@@ -2562,23 +2644,22 @@ async def erase_skill_author(
     return erased, reassigned
 
 
-async def transfer_skill_author(
+async def move_skills(
     graph: IGraphDBProvider, org_id: str, author_ids: Iterable[str | None], heir_key: str,
     record: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
-) -> tuple[int, int]:
-    """A deleted user's skills when their work passes to an heir: personal ones move to the heir with their OWNER
-    edge; team and org ones pass to the org as ``erase_skill_author`` does. Idempotent. Returns ``(moved, reassigned)``.
-    ``record`` gets the personal ones before any moves, as ``transfer_user_ownership``'s does."""
+) -> int:
+    """Every skill ``author_ids`` own moves to ``heir_key`` with its OWNER edge, its shares unchanged (an admin's
+    transfer, or a deleted user's work passing to an heir). Idempotent. Returns how many moved. ``record`` gets them
+    before any moves, as ``transfer_user_ownership``'s does."""
     ids = {i for i in author_ids if i}
     if not ids:
-        return 0, 0
+        return 0
     moved = 0
     personal = [
         (key, doc) for doc in await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id})
         if (key := _doc_id(doc)) is not None
         and doc.get("source") != SkillSource.BUILTIN.value
         and doc.get("createdBy") in ids
-        and SkillSharing.of(doc).scope == SkillScope.PERSONAL
     ]
     if record is not None and personal:
         # The skill's own version is left as it is, so it is what a restore compares.
@@ -2604,5 +2685,18 @@ async def transfer_skill_author(
             **({"updatedBy": heir_key} if doc.get("updatedBy") in ids else {}),
         })
         moved += 1
+    return moved
+
+
+async def transfer_skill_author(
+    graph: IGraphDBProvider, org_id: str, author_ids: Iterable[str | None], heir_key: str,
+    record: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
+) -> tuple[int, int]:
+    """A deleted user's skills when their work passes to an heir: all of them move to the heir (`move_skills`); the
+    rest of what ``erase_skill_author`` clears is cleared. Idempotent. Returns ``(moved, reassigned)``."""
+    ids = {i for i in author_ids if i}
+    if not ids:
+        return 0, 0
+    moved = await move_skills(graph, org_id, ids, heir_key, record)
     _, reassigned = await erase_skill_author(graph, org_id, ids)
     return moved, reassigned

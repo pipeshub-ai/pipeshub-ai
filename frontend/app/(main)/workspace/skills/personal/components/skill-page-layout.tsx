@@ -4,13 +4,13 @@ import { CardGridSkeleton, ShimmerBar } from '@/app/components/data-display/page
 import { lower } from '@/lib/utils/safe';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Callout, Flex, Grid, Heading, Text, TextField } from '@radix-ui/themes';
+import { Box, Button, Callout, Flex, Grid, Heading, SegmentedControl, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
 import { WorkspaceHeaderIconButton } from '../../../components';
 import type { SkillMetadata } from '../types';
 import type { SkillsPageAction } from './skills-page-extras';
-import { SkillCard } from './skill-card';
+import { SkillCard, isSharedWithMe } from './skill-card';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
@@ -35,6 +35,7 @@ interface SkillPageLayoutProps {
   onRefresh: () => void;
   onManage: (name: string) => void;
   onToggleAvailability?: (skill: SkillMetadata, nextEnabled: boolean) => void;
+  onShare?: (skill: SkillMetadata) => void;
 }
 
 // ========================================
@@ -53,22 +54,26 @@ export function SkillPageLayout({
   onRefresh,
   onManage,
   onToggleAvailability,
+  onShare,
 }: SkillPageLayoutProps) {
   const isMobile = useIsMobile();
   const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
+  const [sharedOnly, setSharedOnly] = useState(false);
+  const anyShared = skills.some(isSharedWithMe);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return skills;
-    return skills.filter(
+    const shown = sharedOnly ? skills.filter(isSharedWithMe) : skills;
+    if (!q) return shown;
+    return shown.filter(
       (s) =>
         lower(s.name).includes(q) ||
         lower(s.description).includes(q) ||
         lower(s.category).includes(q)
     );
-  }, [skills, query]);
+  }, [skills, query, sharedOnly]);
 
   return (
     <Flex
@@ -137,19 +142,32 @@ export function SkillPageLayout({
 
       {/* ── Search ── */}
       {skills.length > 0 && (
-        <Box width={{ initial: '100%', sm: '224px' }} flexShrink="0">
-          <TextField.Root
-            size="2"
-            placeholder={t('workspace.skills.searchPlaceholder')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            style={{ width: '100%' }}
-          >
-            <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-            </TextField.Slot>
-          </TextField.Root>
-        </Box>
+        <Flex align="center" gap="3" wrap="wrap">
+          <Box width={{ initial: '100%', sm: '224px' }} flexShrink="0">
+            <TextField.Root
+              size="2"
+              placeholder={t('workspace.skills.searchPlaceholder')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              style={{ width: '100%' }}
+            >
+              <TextField.Slot>
+                <MaterialIcon name="search" size={16} color="var(--gray-11)" />
+              </TextField.Slot>
+            </TextField.Root>
+          </Box>
+          {(anyShared || sharedOnly) && (
+            <SegmentedControl.Root
+              size="1"
+              value={sharedOnly ? 'shared' : 'all'}
+              onValueChange={(value) => setSharedOnly(value === 'shared')}
+              data-testid="skill-shared-filter"
+            >
+              <SegmentedControl.Item value="all">{t('workspace.skills.sharing.filterAll')}</SegmentedControl.Item>
+              <SegmentedControl.Item value="shared">{t('workspace.skills.sharing.filterShared')}</SegmentedControl.Item>
+            </SegmentedControl.Root>
+          )}
+        </Flex>
       )}
 
       {/* A failed refresh keeps the cards it already had; say so instead of showing stale data silently. */}
@@ -194,6 +212,7 @@ export function SkillPageLayout({
               skill={skill}
               onManage={() => onManage(skill.name)}
               onToggleAvailability={onToggleAvailability}
+              onShare={onShare}
             />
           ))}
         </Grid>

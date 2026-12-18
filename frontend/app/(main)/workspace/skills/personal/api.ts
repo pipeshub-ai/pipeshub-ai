@@ -1,14 +1,13 @@
 import type { AxiosRequestConfig } from 'axios';
 import { apiClient, isProcessedError } from '@/lib/api';
 import type {
-  CommandShare,
-  CommandShareTargets,
   ImportPreview,
   ImportSaveResult,
   Skill,
   SkillCandidate,
   SkillMetadata,
   SkillSearchMatch,
+  SkillShareEntry,
   SkillUsage,
   SkillVersionSummary,
   SkillWritePayload,
@@ -338,17 +337,12 @@ export const SkillsApi = {
     return data;
   },
 
-  // ── Sharing a /command (SLASH1 S4) ──
+  // ── Sharing ──
 
-  async getCommandShareTargets(): Promise<CommandShareTargets> {
-    const { data } = await apiClient.get(`${BASE_URL}/commands/share-targets`);
-    return { org: data?.org === true, teams: Array.isArray(data?.teams) ? data.teams : [] };
-  },
-
-  async publishCommand(name: string, share: CommandShare): Promise<void> {
+  /** Replaces who a skill is shared with: the owner only. An empty list makes it private again. */
+  async shareSkill(name: string, shares: SkillShareEntry[]): Promise<void> {
     await apiClient.post(`${BASE_URL}/${encodeURIComponent(name)}/publish`, {
-      scope: share.scope,
-      ...(share.scope === 'team' ? { teamId: share.teamId } : {}),
+      shares: shares.map(({ target, id, role }) => ({ target, id: target === 'org' ? null : id, role })),
     });
   },
 

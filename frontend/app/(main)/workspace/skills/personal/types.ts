@@ -6,19 +6,18 @@
 import type { CommandArgument } from '@/lib/commands/render';
 
 export type SkillStatus = 'active' | 'deprecated' | 'candidate' | 'disabled';
-/** SLASH1 S4: who a /command is shared with. */
+/** SLASH1 S4: who a skill is shared with, in short: org when it is shared with the org, team when with a team. */
 export type SkillScope = 'personal' | 'team' | 'org';
+/** The caller's role on a skill: its owner, or what it was shared with them as. */
+export type SkillRole = 'owner' | 'editor' | 'viewer';
 
-/** A command's sharing: the editor's "Who can use it". */
-export interface CommandShare {
-  scope: SkillScope;
-  teamId: string | null;
-}
-
-/** Where the caller may share a command: the teams they own, and the org when they are its admin. */
-export interface CommandShareTargets {
-  org: boolean;
-  teams: { id: string; name: string }[];
+/** One share of a skill: a person (their user id), a team, or the whole org (no id). */
+export interface SkillShareEntry {
+  target: 'user' | 'team' | 'org';
+  id: string | null;
+  role: 'editor' | 'viewer';
+  /** The person's or team's name, as the server read it now. */
+  name?: string | null;
 }
 export type SkillSourceType = 'builtin' | 'manual' | 'imported' | 'learned';
 
@@ -59,6 +58,8 @@ export interface SkillMetadata {
   /** The author's user id (S4), so a reader can tell their own shared command from someone else's. */
   authorId?: string | null;
   authorFormer?: boolean;
+  /** The caller's role; null for a built-in skill. Editors change content and files; viewers read and use it. */
+  role?: SkillRole | null;
   /** ADR-SEC-01: an imported skill's standing; absent for skills written in PipesHub or shipped with it. */
   review?: SkillTrustStanding | null;
 }
@@ -94,6 +95,8 @@ export interface Skill extends SkillMetadata {
   resources: Record<string, string[]>;
   /** The warning stored with each file that has one (macros, external links, encrypted, ...), by path. */
   fileWarnings?: Record<string, string>;
+  /** Who it is shared with; listed for its owner only. */
+  shares?: SkillShareEntry[];
 }
 
 export interface SkillWritePayload {
