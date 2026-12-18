@@ -150,3 +150,17 @@ describe('openapi: search scope', () => {
     expect(operation('search').security).to.deep.include({ oauth2: ['semantic:read'] })
   })
 })
+
+describe('openapi: the caller\'s own role', () => {
+  it('describes every field GET /users/me/role sends, so a validating client keeps them all', () => {
+    const body = jsonSchema(operation('getMyRole').responses['200'])!
+    expect(body.additionalProperties).to.equal(false)
+    expect(Object.keys(body.properties).sort()).to.deep.equal(['kind', 'knowledgeLimit', 'role'])
+    expect(body.required).to.deep.equal(['role', 'kind'])
+    expect(body.properties.role.enum).to.deep.equal(['admin', 'member'])
+    expect(body.properties.kind.enum).to.deep.equal(['person', 'service'])
+    // A personal access token's limit as stored now, null for none; absent for a session or an app's token.
+    expect(body.properties.knowledgeLimit).to.include({ nullable: true })
+    expect(body.properties.knowledgeLimit.allOf).to.deep.equal([{ $ref: '#/components/schemas/KnowledgeLimit' }])
+  })
+})

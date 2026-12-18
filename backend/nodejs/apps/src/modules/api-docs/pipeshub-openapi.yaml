@@ -43199,6 +43199,13 @@ paths:
                     type: string
                     enum: [person, service]
                     description: A service account always has the `member` role.
+                  knowledgeLimit:
+                    allOf:
+                      - $ref: '#/components/schemas/KnowledgeLimit'
+                    nullable: true
+                    description: |
+                      Sent only for a personal access token: its limit as stored now (null when it has none),
+                      which the services enforce in place of the one the token was signed with.
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
