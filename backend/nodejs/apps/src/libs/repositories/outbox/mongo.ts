@@ -66,6 +66,31 @@ export class MongoOutboxRepository implements OutboxRepository {
     await OutboxEvent.create([event], session ? { session } : {});
   }
 
+  async appendMany(events: readonly NewOutboxEvent[], tx?: Tx): Promise<void> {
+    if (events.length === 0) return;
+    const session = sessionOf(tx);
+    await OutboxEvent.insertMany([...events], {
+      ordered: true,
+      ...(session ? { session } : {}),
+    });
+  }
+
+  async eraseTopicForOrg(
+    orgId: string,
+    topic: string,
+    limit: number,
+  ): Promise<number> {
+    if (limit <= 0) return 0;
+    const batch: Types.ObjectId[] = [];
+    for await (const id of orgEventIds(orgId, { topic })) {
+      batch.push(id);
+      if (batch.length >= limit) break;
+    }
+    if (batch.length === 0) return 0;
+    return (await OutboxEvent.deleteMany({ topic, _id: { $in: batch } }))
+      .deletedCount;
+  }
+
   async claimNext(opts: ClaimOptions): Promise<OutboxEventRow | null> {
     const now = new Date();
     const due: QueryFilter<IOutboxEvent> = {
