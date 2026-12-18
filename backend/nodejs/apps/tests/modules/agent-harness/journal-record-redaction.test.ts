@@ -52,7 +52,7 @@ describe('what a deleted record leaves in a journal event', () => {
       journalRecordIds('x.pipeshub.citations.recorded', {
         records: { v1: { recordId: 'r2' }, v2: { metadata: { recordId: 'r1' } }, v3: null },
         finalResults: [{ metadata: { recordId: 'r1' } }, { metadata: { sourceKind: 'web', recordId: 'https://a' } }],
-        toolRecords: [{ _key: 'r3' }, { id: 'live:x' }, { origin: 'REPOSITORY', recordId: 'repo' }],
+        toolRecords: [{ _key: 'r3' }, { id: 'live:x' }, { origin: 'REPOSITORY', recordId: 'repo' }, { sourceKind: 'Chat', recordId: 'chat-1' }],
         knownRecordNames: [{ id: 'r4', name: 'Four' }, { id: 'live:y', name: 'x' }, 'junk'],
       }),
     ).to.deep.equal(['r1', 'r2', 'r3', 'r4']);
@@ -61,6 +61,7 @@ describe('what a deleted record leaves in a journal event', () => {
         citations: [
           { citationType: 'vectordb|document', metadata: { recordId: 'r1' } },
           { citationType: 'web|url', metadata: { recordId: 'https://a' } },
+          { citationType: 'vectordb|document', metadata: { recordId: 'chat-1', sourceKind: 'chat' } },
         ],
       }),
     ).to.deep.equal(['r1']);

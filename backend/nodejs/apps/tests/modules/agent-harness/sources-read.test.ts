@@ -33,7 +33,12 @@ describe('sourcesRead: what a durable run read', () => {
         recorded('run-1', {
           callId: 'c1',
           records: { v1: { id: PRIVATE }, v2: null },
-          finalResults: [{ metadata: { recordId: PRIVATE } }, { metadata: { recordId: 'https://x', origin: 'WEB_SEARCH' } }],
+          finalResults: [
+            { metadata: { recordId: PRIVATE } },
+            { metadata: { recordId: 'https://x', origin: 'WEB_SEARCH' } },
+            // A chat message names no graph record a deletion could take away (MEM-V2-CIT-1a).
+            { metadata: { recordId: 'chat-1', sourceKind: 'chat' } },
+          ],
         }),
         recorded('run-1', { callId: 'c2', toolRecords: [{ record_id: 'rec-b' }], knownRecordIds: ['rec-c'] }),
         recorded('run-2', { callId: 'c3', records: { v9: { id: 'someone-elses' } } }),

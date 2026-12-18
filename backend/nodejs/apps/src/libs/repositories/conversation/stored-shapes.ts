@@ -3,6 +3,7 @@
  * builds a stored answer (pg-schema.ts holds the rest of the conversation shapes).
  */
 import { newObjectId } from '../ids';
+import { CITATION_VERIFICATION_FIELDS, cleanCitation } from './citation-fields';
 import type { NewCitation } from './types';
 
 export type Obj = Record<string, unknown>;
@@ -60,10 +61,12 @@ const CITATION_METADATA = [
   'updatedAt',
   // A citation of a deleted record (`record-redaction.ts`): a fork's copy stays redacted.
   'recordDeleted',
+  // The verification fields (CIT-1a: kept, not yet written), cleaned by `cleanCitation`.
+  ...CITATION_VERIFICATION_FIELDS,
 ] as const;
 
 export function shapeCitationMetadata(v: unknown): Obj {
-  const m = pick(v, CITATION_METADATA);
+  const m = cleanCitation(undefined, pick(v, CITATION_METADATA)).metadata;
   m.recordVersion ??= 0;
   m.previewRenderable ??= true;
   for (const k of ['blockNum', 'pageNum', 'departments', 'topics', 'languages'])
@@ -83,3 +86,7 @@ export function shapeCitationMetadata(v: unknown): Obj {
 export const storedCitationMetadata = (
   c: NewCitation,
 ): Record<string, unknown> => clean(shapeCitationMetadata(c.metadata));
+
+/** A citation's text as the stores keep it: none for a chat citation (R4-1). */
+export const storedCitationContent = (c: NewCitation): string =>
+  cleanCitation(c.content, c.metadata).content as string;

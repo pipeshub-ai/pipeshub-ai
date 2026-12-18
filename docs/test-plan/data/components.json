@@ -2126,6 +2126,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/r38-memory-integrity.test.ts",
         "backend/python/tests/unit/harness/test_r38_memory_integrity.py",
         "backend/python/tests/unit/harness/test_wp96_provenance.py",
+        "backend/python/tests/unit/harness/test_cit1a_chat_citation_readers.py",
         "backend/python/tests/unit/harness_core/provenance/**",
         "backend/nodejs/apps/tests/modules/agent-harness/wp96-provenance-records.test.ts",
         "backend/python/tests/unit/harness/test_node_interactions.py",

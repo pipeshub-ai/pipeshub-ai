@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2155,
- "claimedTestFiles": 4592,
- "claimedTests": 50257,
+ "harnessTestFiles": 2156,
+ "claimedTestFiles": 4593,
+ "claimedTests": 50264,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3813
+  "unit": 3814
  },
  "components": [
   {
@@ -10156,15 +10156,15 @@
    "id": "APR",
    "name": "Approvals, interactions, flow guard and unknown effects",
    "status": "built (flow guard on by default)",
-   "files": 167,
-   "tests": 1305,
+   "files": 168,
+   "tests": 1307,
    "filesByLevel": {
     "component": 2,
     "contract": 5,
     "e2e-browser": 12,
     "integration": 6,
     "integration-docker": 4,
-    "unit": 138
+    "unit": 139
    },
    "testsByLevel": {
     "component": 9,
@@ -10172,7 +10172,7 @@
     "e2e-browser": 20,
     "integration": 12,
     "integration-docker": 10,
-    "unit": 1223
+    "unit": 1225
    },
    "markers": {
     "docker": 4
@@ -10646,6 +10646,12 @@
      "level": "unit",
      "markers": [],
      "tests": 14
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_cit1a_chat_citation_readers.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "backend/python/tests/unit/harness/test_codeauto_admin_override.py",
@@ -17813,7 +17819,7 @@
    "name": "Shared sessions",
    "status": "built (collaborator turns off by default)",
    "files": 35,
-   "tests": 316,
+   "tests": 318,
    "filesByLevel": {
     "contract": 3,
     "gate-slow": 1,
@@ -17823,7 +17829,7 @@
    "testsByLevel": {
     "contract": 57,
     "gate-slow": 1,
-    "integration": 66,
+    "integration": 68,
     "unit": 192
    },
    "markers": {
@@ -17867,13 +17873,13 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/session-backup.mongo.itest.ts",
      "level": "integration",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/session-backup.pg.itest.ts",
      "level": "integration",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/session-backup.test.ts",
@@ -24606,14 +24612,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 687,
-   "tests": 6617,
+   "tests": 6620,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 606
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6262
+    "unit": 6265
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -26927,7 +26933,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-label.test.ts",
@@ -32158,7 +32164,7 @@
    "name": "Artifacts and citations",
    "status": "built",
    "files": 39,
-   "tests": 291,
+   "tests": 294,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 3,
@@ -32171,7 +32177,7 @@
     "contract": 30,
     "e2e-browser": 8,
     "integration-docker": 3,
-    "unit": 245
+    "unit": 248
    },
    "markers": {
     "docker": 1
@@ -32365,7 +32371,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-label.test.ts",
