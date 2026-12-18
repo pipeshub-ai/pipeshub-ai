@@ -68,6 +68,7 @@ from harness_core.logs import HarnessLog
 from harness_core.models.call_options import (
     NO_OPTIONS,
     PROMPT_CACHE_KEY,
+    CacheScopeLine,
     CallOptions,
     call_options,
 )
@@ -350,8 +351,12 @@ class ModelGateway:
         cut_calls: CutCalls | None = None,
         fallback: bool = False,
         usage: GatewayUsage | None = None,
+        cache_scope_line: CacheScopeLine | None = None,
     ) -> None:
-        """``fallback``: a call whose provider is down (a 5xx, a timeout, no connection, before any output) moves to the
+        """``cache_scope_line``: the line each call's system prompt opens with, for the run's org and actor
+        (``CallOptions.cache_salt``). The gateway keeps one transport per configured model for every run, so a salt
+        fixed when it is built would fit no one; unset, each transport keeps its own.
+        ``fallback``: a call whose provider is down (a 5xx, a timeout, no connection, before any output) moves to the
         next route the run's pin names for that failure (G-48, WP-100), by the kernel's own ``ModelPolicy``; the run's
         later calls go there at once and the move is reported for the run's journal (``model.fallback``). Off, as
         E3 shipped: a call is served on its route or fails.
@@ -384,6 +389,7 @@ class ModelGateway:
         self._gate = gate
         self._unpriced: set[str] = set()
         self._cache_shards = PromptCacheSettings.from_env().routing_shards
+        self._cache_scope_line = cache_scope_line
         # Per run and route: the last prompt a provider reported serving from its cache, and when (WP-62).
         self._prompts_seen: dict[tuple[RunAccountRef, str], tuple[int, datetime]] = {}
         self._cut = cut_calls or CutCalls()
@@ -722,7 +728,8 @@ class ModelGateway:
         The engine's cache key never leaves the gateway: the provider gets ``routing_key`` of the run's org, the
         run's actor and that key, so neither another org's prompts nor another person's in the same org share a
         cache route with this run's, and a key an engine invents names nothing at the vendor. A call without one is
-        keyed by its run.
+        keyed by its run. ``cache_salt`` opens the call's system prompt for the run's org and actor
+        (``cache_scope_line``): this transport serves every run of the model, so its own salt fits none of them.
         Whatever the transport cannot send is named in the one ``fields_dropped`` line with the wire's own drops."""
         parallel: bool | None = getattr(request, "parallel_tool_calls", None)
         engine_key: str | None = getattr(request, "cache_key", None)
@@ -731,6 +738,8 @@ class ModelGateway:
             cache_key=routing_key(
                 subject.tenant, engine_key or subject.run_key, self._cache_shards, principal_id=grant.actor or "",
             ),
+            cache_salt=self._cache_scope_line(subject.tenant, grant.actor or "")
+            if self._cache_scope_line is not None else None,
         )
         asked = CallOptions(parallel_tool_calls=parallel, cache_key=engine_key).asked
         honoured = getattr(transport, "honoured_call_options", frozenset[str]())

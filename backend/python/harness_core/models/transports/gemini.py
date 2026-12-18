@@ -49,6 +49,7 @@ from harness_core.kernel.core.streaming import (
     ThinkingDeltaEvent,
     ToolCallDeltaEvent,
 )
+from harness_core.models.call_options import call_cache_salt
 from harness_core.models.output_bound import thinking_within, within
 from harness_core.models.provider_state import (
     GEMINI_GENERATE_CONTENT,
@@ -523,8 +524,9 @@ class GeminiTransport(LLMTransport):
         types = self._types
         if system_blocks and not system:
             system = "\n\n".join(b for b in system_blocks if b)
-        if self._cache_salt:
-            system = self._cache_salt + (system or "")
+        salt = call_cache_salt(self._cache_salt)
+        if salt:
+            system = salt + (system or "")
 
         thinking = None
         if self._thinking_level or self._thinking_budget:

@@ -48,6 +48,7 @@ from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
 from harness_core.models.call_options import (
     PARALLEL_TOOL_CALLS,
     PROMPT_CACHE_KEY,
+    call_cache_salt,
     current_call_options,
 )
 from harness_core.models.open_models import REASONING_FIELDS
@@ -635,7 +636,7 @@ class OpenAITransport(LLMTransport):
         formatted = [
             {"role": "system", "content": [_marked({"type": "text", "text": text})] if marked else text}
             for text, marked in _system_parts(
-                system, system_blocks, mark_stable=plan.breakpoint, salt=self._cache_plan.salt,
+                system, system_blocks, mark_stable=plan.breakpoint, salt=call_cache_salt(self._cache_plan.salt),
             )
         ]
         relocated = relocated_images(messages)
@@ -693,7 +694,7 @@ class OpenAITransport(LLMTransport):
             {"type": "message", "role": "system",
              "content": [_marked({"type": "input_text", "text": text})] if marked else text}
             for text, marked in _system_parts(
-                system, system_blocks, mark_stable=self._cache_plan.breakpoint, salt=self._cache_plan.salt,
+                system, system_blocks, mark_stable=self._cache_plan.breakpoint, salt=call_cache_salt(self._cache_plan.salt),
             )
         ]
         items = format_responses_input(messages, None, keep_state=self._keep_state)

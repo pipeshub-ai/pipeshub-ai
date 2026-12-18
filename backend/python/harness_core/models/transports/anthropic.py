@@ -27,6 +27,7 @@ from harness_core.kernel.core.streaming import (
     TextDeltaEvent,
 )
 from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
+from harness_core.models.call_options import call_cache_salt
 from harness_core.models.output_bound import thinking_within, within
 from harness_core.models.provider_state import (
     ANTHROPIC_MESSAGES,
@@ -580,11 +581,12 @@ class AnthropicTransport(LLMTransport):
         Anthropic's four breakpoints. The cache salt opens the first block, so
         every marked prefix past the tools starts with it.
         """
-        if self._cache_salt:
+        salt = call_cache_salt(self._cache_salt)
+        if salt:
             if system_blocks:
-                system_blocks = [self._cache_salt + system_blocks[0], *system_blocks[1:]]
+                system_blocks = [salt + system_blocks[0], *system_blocks[1:]]
             else:
-                system = self._cache_salt + (system or "")
+                system = salt + (system or "")
         if system_blocks:
             blocks: list[dict] = []
             for i, text in enumerate(system_blocks):
