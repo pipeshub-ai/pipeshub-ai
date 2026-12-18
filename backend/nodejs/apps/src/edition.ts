@@ -181,6 +181,20 @@ export const METRICS_CONSENT_DEFAULT = true;
 export const COLLECTION_NEEDS_CONSENT: boolean = false;
 
 /**
+ * Runs on each request's MCP server after its tools are registered and before the ones an admin turned off are removed:
+ * a build may add arguments or tools of its own there, and hooks to the HTTP client those tools call the API with. Typed
+ * `unknown` so this file stays import-free; the MCP controller passes the server, the client and the request. This build
+ * adds none.
+ */
+export function extendMcpServer(
+  _server: unknown,
+  _httpClient: unknown,
+  _req: unknown,
+): Promise<void> {
+  return Promise.resolve();
+}
+
+/**
  * Guards that run on `POST /ai-mode/preview` and `PUT /ai-mode` after the admin check, before the body is read. This
  * build adds none.
  */

@@ -60,6 +60,7 @@ import {
   toolTurnedOffMessage,
 } from '../access-policy';
 import { McpToolCatalog, registeredTools } from '../tool-catalog';
+import { extendMcpServer } from '../../../edition';
 import { mcpLinkRouting } from '../public-links';
 
 const logger = Logger.getInstance({
@@ -456,6 +457,7 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         }
       }
 
+      await extendMcpServer(mcpServer, httpClient, req);
       const mounted = registeredTools(mcpServer);
       for (const name of policy.disabledTools) mounted[name]?.remove();
 
