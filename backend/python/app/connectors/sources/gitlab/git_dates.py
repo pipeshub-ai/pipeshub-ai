@@ -288,6 +288,7 @@ class DateOutcome:
     action: Action  # "git": the walk ran; "defer": no dates this run; "api": the per-file path may date what is undated
     dates: dict[str, tuple[int, int]] = field(default_factory=dict)
     reason: str = ""
+    failure: git_cli.GitFailure | None = None  # why the history fetch gave no dates (a refusal drops the project's copy)
 
 
 # -- the per-file path -------------------------------------------------------------------------------------------------------
@@ -483,8 +484,8 @@ class GitLabDates:
             # budget, dates what it can, as it did before git was asked
             self._stalled[project_id] = self._stalled.get(project_id, 0) + 1
             if self._stalled[project_id] >= STALL_RUNS_BEFORE_API:
-                return DateOutcome("api", reason=f"stalled:{reason}")
-        return DateOutcome(action, reason=reason)
+                return DateOutcome("api", reason=f"stalled:{reason}", failure=failure)
+        return DateOutcome(action, reason=reason, failure=failure)
 
     def mark_walked(self, project_id: int, project_path: str, head_sha: str) -> None:
         """Every date the walk gave has been written: the next backfill at this head does not walk again."""

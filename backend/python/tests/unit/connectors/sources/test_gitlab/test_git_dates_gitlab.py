@@ -682,3 +682,27 @@ async def test_the_history_is_asked_for_the_stored_path_not_one_read_from_an_enc
     await repos._run_code_file_timestamp_backfill(7)
     assert repos._dates.dates_for.await_args.args[3] == ["a b/x.py"]
     assert [p["id"] for batch in repos._written for p in batch] == ["r1"]  # type: ignore[attr-defined]
+
+
+async def test_a_refused_history_says_why_it_gave_no_dates() -> None:
+    h = _StubHistory()
+    dates = _dates_with(h)
+    refused = git_cli.GitFailure("auth", "403")
+    h.script = [(refused, None)]
+    outcome = await dates.dates_for(7, "g/p", SHA, ["a.py"])
+    assert outcome.action == "api" and outcome.failure == refused
+
+
+async def test_a_refused_history_drops_the_projects_cached_blobs(tmp_path: Path) -> None:
+    """The history and the blob reads share the project's copy: a refusal of the history fetch is a refusal of the project, so a
+    later blob read cannot serve cached source the account may no longer read."""
+    from app.connectors.core.base.content_cache import layout
+    from app.connectors.sources.gitlab.git_dates import DateOutcome
+
+    refused = git_cli.GitFailure("not_found")
+    repos, _c = _backfill_repos([_node("r1", "a.py")], DateOutcome("api", reason="not_found:", failure=refused))
+    repos.git.configure(cache_root=tmp_path)
+    copy = layout.repo_dir(tmp_path, repos.git.key_of(7)) / "content.git"
+    copy.mkdir(parents=True)
+    assert await repos._dates_from_history(7, (SHA, "g/p"), {"a.py": ["r1"]}, {}) is None, "the per-file path dates the files"
+    assert not copy.exists(), "the copy of a project whose history was refused stayed readable"

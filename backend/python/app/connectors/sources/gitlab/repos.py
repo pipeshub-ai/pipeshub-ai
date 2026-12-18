@@ -3250,6 +3250,8 @@ class ReposSync:
         outcome = await dates.dates_for(
             project_id, project_path, sha, list(path_to_record_ids), size_bytes=size, to_stored=self.raw_path_map(project_id),
         )
+        # A refused history fetch is a refusal of the project: its cached blobs go as a refused listing's do, not only its dates.
+        await self.git.drop_if_refused(self.git.key_of(project_id), outcome.failure)
         if outcome.action == "defer":
             self.logger.info("Project %s: file dates wait for the next run (%s).", project_id, outcome.reason)
             return set()
