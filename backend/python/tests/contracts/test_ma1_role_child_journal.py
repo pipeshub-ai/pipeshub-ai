@@ -133,4 +133,4 @@ def test_qa37_k2_the_fold_is_the_same_without_the_model() -> None:
     ]
     assert stripped != raw
     assert fold_run([JournalEvent.from_envelope(e) for e in stripped], run_id=RUN) == fold_run(_kept(), run_id=RUN)
-    assert FOLD_VERSION == 8
+    assert FOLD_VERSION == 9  # 9 is the resolved note (context.noted), not this field
