@@ -18,13 +18,13 @@ import { useDemoDataActive } from '@/app/(main)/workspace/connectors/demo-data/u
 import { ConnectorIcon } from '@/app/components/ui';
 import { ChatApi } from '@/chat/api';
 import {
-  buildAssistantApiFilters,
   type RecordPerson,
   type SearchResponse,
   type SearchResultItem,
   type UnindexedMatch,
 } from '@/chat/types';
 import { isRequestCancelledError } from '@/lib/api';
+import { searchScopeOf } from '@/chat/utils/search-scope';
 import { SearchFilterRow } from './search-filter-row';
 import { HiddenForNoPersonNote } from './narrowing-notes';
 import {
@@ -207,11 +207,12 @@ export function SearchResultsView() {
     widenAbort.current = controller;
     const asked = narrowing;
     setWidenError(null);
-    const request = narrowingToSearchFields(
-      buildAssistantApiFilters(useChatStore.getState().settings.filters),
-      asked,
-      searchResults,
-    );
+    // The scope the first search ran in: inside a project, the project's sources and its id (`searchScopeOf`). Search
+    // is never offered with an agent, so the agent is read from the open chat alone.
+    const state = useChatStore.getState();
+    const activeSlot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
+    const scope = searchScopeOf(state, activeSlot?.threadAgentId?.trim() || null);
+    const request = narrowingToSearchFields(scope.filters, asked, searchResults);
     // The picked sources are all outside what this search may read: nothing can match, so nothing is asked.
     if (request === null) {
       widenAbort.current = null;
@@ -223,7 +224,13 @@ export function SearchResultsView() {
     try {
       const response = await ChatApi.search(
         // A refinement of the search already in history, not a new one.
-        { query: searchQuery, limit: SEARCH_FETCH_LIMIT, ...request.fields, saveHistory: false },
+        {
+          query: searchQuery,
+          limit: SEARCH_FETCH_LIMIT,
+          ...request.fields,
+          ...(scope.projectId ? { projectId: scope.projectId } : {}),
+          saveHistory: false,
+        },
         controller.signal,
       );
       if (controller.signal.aborted) return;

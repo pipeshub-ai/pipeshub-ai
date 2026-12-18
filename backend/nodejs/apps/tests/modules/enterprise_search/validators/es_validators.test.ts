@@ -828,6 +828,17 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.false
     })
 
+    it('keeps a projectId, so a search can run inside a project', () => {
+      const result = enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', projectId: '507f1f77bcf86cd799439011' } })
+      expect(result.success && result.data.body.projectId).to.equal('507f1f77bcf86cd799439011')
+    })
+
+    it('rejects a projectId that is not a project id', () => {
+      for (const projectId of ['', 'not-an-id', 123]) {
+        expect(enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', projectId } }).success, String(projectId)).to.be.false
+      }
+    })
+
     it('should reject a query over 100000 characters, like a chat question', () => {
       const data = { body: { query: 'a'.repeat(100001) } }
       const result = enterpriseSearchSearchSchema.safeParse(data)

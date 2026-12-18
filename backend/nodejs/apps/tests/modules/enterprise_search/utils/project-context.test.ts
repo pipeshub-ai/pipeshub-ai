@@ -9,6 +9,7 @@ import {
   accessibleProjectIdsFor,
   applyProjectScope,
   loadProjectForSession,
+  projectSearchFilters,
   resolveProjectLink,
   newChatProjectVisibility,
   PROJECT_ID_UNASSIGNED,
@@ -445,6 +446,71 @@ describe('project-context', () => {
       const payload: Record<string, unknown> = { tools: ['inst-9:slack.send_message', 'inst-9:outside.tool'] }
       applyProjectScope(payload, makeProject({ tools: ['slack.send_message'] }))
       expect(payload.tools).to.deep.equal(['slack.send_message'])
+    })
+  })
+
+  // -----------------------------------------------------------------------
+  // projectSearchFilters (a search inside a project must not reach the whole org)
+  // -----------------------------------------------------------------------
+  describe('projectSearchFilters', () => {
+    const scoped = () =>
+      makeProject({
+        knowledgeScope: { apps: ['app-1'], kb: ['kb-1'], recordGroups: ['rg-1'], records: ['rec-1'] },
+        linkedKnowledgeBaseId: 'linked-kb',
+      })
+
+    it('an empty request searches the whole project, its own files included, strictly', () => {
+      expect(projectSearchFilters({ apps: [], kb: [] }, scoped())).to.deep.equal({
+        apps: ['app-1'],
+        kb: ['kb-1', 'linked-kb'],
+        recordGroups: ['rg-1'],
+        records: ['rec-1'],
+        strictScope: true,
+      })
+    })
+
+    it('no filters at all reads the same as empty ones', () => {
+      expect(projectSearchFilters(undefined, scoped())).to.deep.equal(
+        projectSearchFilters({ apps: [], kb: [] }, scoped()),
+      )
+    })
+
+    it('narrows apps and collections to the project, never adds to them', () => {
+      const out = projectSearchFilters({ apps: ['app-1', 'org-wide-app'], kb: ['other-project-kb'] }, scoped())
+      expect(out.apps).to.deep.equal(['app-1'])
+      expect(out.kb).to.deep.equal(['linked-kb'])
+      expect(out.strictScope).to.equal(true)
+    })
+
+    it('keeps a record group, folder or record only when the project lists it', () => {
+      const out = projectSearchFilters(
+        { apps: [], kb: [], recordGroups: ['rg-1', 'rg-elsewhere'], records: ['folder-elsewhere'], recordsExact: ['rec-1'] },
+        scoped(),
+      )
+      expect(out.recordGroups).to.deep.equal(['rg-1'])
+      expect(out).to.not.have.property('records')
+      expect(out.recordsExact).to.deep.equal(['rec-1'])
+      expect(out.apps).to.deep.equal([])
+      expect(out.kb).to.deep.equal(['linked-kb'])
+    })
+
+    it('keeps the other filters, which only narrow', () => {
+      const people = [{ roles: ['author'], ids: ['u-1'] }]
+      expect(projectSearchFilters({ apps: [], kb: [], people }, scoped()).people).to.deep.equal(people)
+    })
+
+    it('does not change the filters it was given', () => {
+      const filters = { apps: ['org-wide-app'], kb: [], records: ['folder-elsewhere'] }
+      projectSearchFilters(filters, scoped())
+      expect(filters).to.deep.equal({ apps: ['org-wide-app'], kb: [], records: ['folder-elsewhere'] })
+    })
+
+    it('a project with no sources and no files searches nothing', () => {
+      expect(projectSearchFilters({ apps: ['org-wide-app'], kb: [] }, makeProject())).to.deep.equal({
+        apps: [],
+        kb: [],
+        strictScope: true,
+      })
     })
   })
 

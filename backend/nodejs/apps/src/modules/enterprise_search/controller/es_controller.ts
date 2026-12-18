@@ -216,6 +216,9 @@ import { validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import {
   applyProjectScope,
   loadProjectForSession,
+  projectCallerFromRequest,
+  projectSearchFilters,
+  resolveProjectLink,
 } from '../utils/project-context';
 import { buildFilterLogMetadata } from '../utils/ai-request-log';
 import { ownerProjectOptions } from '../utils/follow-up-turn';
@@ -5075,8 +5078,9 @@ export const search =
     const orgId = req.user?.orgId;
     const userId = req.user?.userId;
     try {
-      const { query, limit, filters, rewriteQuery, timeline, codeVectorScope } =
+      const { query, limit, rewriteQuery, timeline, codeVectorScope } =
         req.body;
+      let filters: unknown = (req.body as Record<string, unknown>).filters;
       // Only the bounds the caller set, so a search without dates sends what it always did.
       const body = req.body as Record<string, unknown>;
       const dateBounds: Record<string, string> = {};
@@ -5091,6 +5095,22 @@ export const search =
       // libs/middlewares/xss-sanitization.middleware.ts.
       if (query && typeof query === 'string') {
         validateNoFormatSpecifiers(query, 'search query');
+      }
+
+      // A search run inside a project reaches only the project's sources, as a
+      // chat in the project does: the same access check (and the same errors)
+      // as starting a chat there, then the project's scope, which the request's
+      // filters can only narrow. Without a projectId the search is unchanged.
+      if (typeof body.projectId === 'string') {
+        const { project } = await resolveProjectLink(
+          String(orgId),
+          String(userId),
+          { projectId: body.projectId },
+          projectCallerFromRequest(req, appConfig),
+        );
+        // Only an empty id resolves to no project, and the validator refuses one; never search unscoped.
+        if (!project) throw new BadRequestError('Invalid project ID format');
+        filters = projectSearchFilters(filters, project);
       }
 
       logger.debug('Attempting to search', {

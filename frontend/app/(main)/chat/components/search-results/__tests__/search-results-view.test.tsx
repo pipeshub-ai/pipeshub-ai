@@ -320,3 +320,38 @@ describe('SearchResultsView narrowing', () => {
     expect(cards()).toHaveLength(10);
   });
 });
+
+// Searching everything again inside a project stays in the project: its id and its sources, never the global filters.
+describe('SearchResultsView inside a project', () => {
+  afterEach(() => {
+    useChatStore.setState({ projectScope: null, projectKnowledgeScope: null });
+  });
+
+  it("Search everything sends the project's id and its sources, not the composer's filters", async () => {
+    setResults(fifty());
+    useChatStore.setState((s) => ({
+      settings: { ...s.settings, filters: { apps: ['elsewhere'], kb: [] } },
+      projectScope: {
+        projectId: 'p-alpha',
+        connectors: [],
+        knowledgeCollectionRows: [],
+        knowledgeDefaults: { apps: ['sp-1'], kb: [] },
+        linkedKnowledgeBaseId: 'kb-alpha-files',
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+      projectKnowledgeScope: null,
+    }));
+    search.mockResolvedValueOnce({ searchResponse: { searchResults: [] } });
+    renderView();
+    await pickAuthor('Priya Shah');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Search everything with these filters' }));
+    });
+    expect(search).toHaveBeenCalledTimes(1);
+    const [body] = search.mock.calls[0];
+    expect(body).toMatchObject({ query: 'pricing', projectId: 'p-alpha', saveHistory: false });
+    expect(body.filters).toEqual({ apps: ['sp-1'], people: [{ roles: ['author'], ids: ['u-priya'] }] });
+  });
+});

@@ -315,6 +315,52 @@ export function applyProjectScope(
 }
 
 /**
+ * The filters a search run inside a project sends to the AI service: the
+ * project's sources, narrowed by what the request selected, worked out by
+ * `applyProjectScope` as for a chat in the project (the linked Collection is
+ * always searched; requested filters only narrow, never widen).
+ *
+ * Two things differ from a chat, because the search route reads only
+ * `filters`:
+ *  - `strictScope` goes inside the filters, as `chatbot.py` puts it there for
+ *    a chat, so a project with no sources searches nothing rather than
+ *    everything the user can read.
+ *  - The search route takes no project bound (`allowedFilters`), so only the
+ *    AI service's chat path could tell whether a folder or record lies inside
+ *    the project. A record group, folder or record the request selects is kept
+ *    only when the project lists that id itself; any other is dropped here, so
+ *    it can never reach past the project. A request left with no selection
+ *    then searches the whole project, as a chat that selected nothing does.
+ */
+export function projectSearchFilters(
+  filters: unknown,
+  project: ProjectDto,
+): Record<string, unknown> {
+  const given =
+    typeof filters === 'object' && filters !== null && !Array.isArray(filters)
+      ? (filters as Record<string, unknown>)
+      : {};
+  const scope = ProjectService.buildContext(project).knowledgeScope;
+  const listed = new Set([
+    ...(scope?.recordGroups ?? []),
+    ...(scope?.records ?? []),
+  ]);
+  const requested = Object.fromEntries(
+    Object.entries(given).flatMap(([key, value]) => {
+      if (!SELECTION_FILTER_KEYS.includes(key)) return [[key, value]];
+      const kept = (readIdArray(value) ?? []).filter((id) => listed.has(id));
+      return kept.length > 0 ? [[key, kept]] : [];
+    }),
+  );
+  const payload: Record<string, unknown> = { filters: requested };
+  applyProjectScope(payload, project);
+  return {
+    ...(payload.filters as Record<string, unknown>),
+    strictScope: true,
+  };
+}
+
+/**
  * The composer keys tools as `${instanceId}:${fullName}` for per-instance selection but
  * ships the bare `fullName`, which is also what Python matches on. Older projects persisted
  * the prefixed key; normalising both sides keeps them comparable.

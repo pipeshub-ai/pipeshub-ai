@@ -158,3 +158,74 @@ describe('ChatInputWrapper search', () => {
     expect(useChatStore.getState().searchError).toBe("We couldn't check which documents you have access to just now, so no results are shown. Please try again in a minute.");
   });
 });
+
+// A search run inside a project once reached the whole org. It must send the project's id and the project's own
+// sources (or the narrowing picked in this chat), as a chat question in the project does.
+describe('ChatInputWrapper search inside a project', () => {
+  type Send = (message: string) => Promise<void>;
+  const send = (q: string) => (captured.props?.onSend as Send)(q);
+  const APP = '0b9f8d4e-1111-4a2b-9c3d-000000000001';
+  const KB = '0b9f8d4e-2222-4a2b-9c3d-000000000002';
+  const GROUP = '0b9f8d4e-3333-4a2b-9c3d-000000000003';
+  const ELSEWHERE = '0b9f8d4e-4444-4a2b-9c3d-000000000004';
+  const PROJECT_ID = '66f0c1a2b3c4d5e6f7a8b9c0';
+
+  beforeEach(() => {
+    search.mockReset();
+    search.mockResolvedValue({ searchId: 's1', searchResponse: { searchResults: [] } });
+    useChatStore.getState().reset();
+    useChatStore.getState().setMode('search');
+    // A source picked outside the project stays in the global filters; the project's search must not send it.
+    useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: [ELSEWHERE], kb: [] } } }));
+    useChatStore.setState({
+      projectScope: {
+        projectId: PROJECT_ID,
+        connectors: [],
+        knowledgeCollectionRows: [],
+        knowledgeDefaults: { apps: [APP], kb: [KB], recordGroups: [GROUP] },
+        linkedKnowledgeBaseId: 'linked-kb',
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+      projectKnowledgeScope: null,
+    });
+  });
+
+  afterEach(() => {
+    useChatStore.setState({ projectScope: null, projectKnowledgeScope: null });
+  });
+
+  it("sends the project's id and its whole scope when nothing is narrowed", async () => {
+    render(<ChatInputWrapper />);
+
+    await send('GRANITE-5528');
+
+    expect(search).toHaveBeenCalledTimes(1);
+    const [body] = search.mock.calls[0];
+    expect(body).toMatchObject({ query: 'GRANITE-5528', projectId: PROJECT_ID });
+    expect(body.filters).toEqual({ apps: [APP], kb: [KB], recordGroups: [GROUP] });
+  });
+
+  it('sends the narrowing picked in this chat, not the whole project', async () => {
+    useChatStore.setState({ projectKnowledgeScope: { apps: [], kb: [KB] } });
+    render(<ChatInputWrapper />);
+
+    await send('GRANITE-5528');
+
+    const [body] = search.mock.calls[0];
+    expect(body.projectId).toBe(PROJECT_ID);
+    expect(body.filters).toEqual({ apps: [], kb: [KB] });
+  });
+
+  it('outside a project, sends the composer filters and no project, as before', async () => {
+    useChatStore.setState({ projectScope: null });
+    render(<ChatInputWrapper />);
+
+    await send('GRANITE-5528');
+
+    const [body] = search.mock.calls[0];
+    expect(body).not.toHaveProperty('projectId');
+    expect(body.filters).toEqual({ apps: [ELSEWHERE], kb: [] });
+  });
+});

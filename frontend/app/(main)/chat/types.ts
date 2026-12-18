@@ -2422,6 +2422,8 @@ export interface SearchRequest {
   filters: Partial<ChatKnowledgeFilters>;
   /** false: not saved to search history (a refinement of a search already there). */
   saveHistory?: boolean;
+  /** A search inside a project: the server searches only the project's sources (`searchScopeOf`). */
+  projectId?: string;
 }
 
 /** A person named on a result, worked out by the server for the reader. */

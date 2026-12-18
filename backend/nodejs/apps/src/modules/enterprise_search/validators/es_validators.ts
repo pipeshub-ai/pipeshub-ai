@@ -1493,6 +1493,10 @@ export const enterpriseSearchSearchSchema = z.object({
     // false runs the search without saving it to the caller's search history;
     // the response then has no `searchId`.
     saveHistory: z.boolean().optional(),
+    // Set, the search reaches only this project's sources, as a chat in it
+    // does; `filters` can then only narrow them (see projectSearchFilters in
+    // enterprise_search/utils/project-context.ts).
+    projectId: objectId('project ID').optional(),
   }),
 });
 

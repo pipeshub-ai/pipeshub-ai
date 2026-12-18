@@ -17778,6 +17778,22 @@ components:
             stored and the response has no `searchId`. A server older than this field
             ignores it and saves the search.
           example: true
+        projectId:
+          type: string
+          format: objectId
+          pattern: '^[0-9a-fA-F]{24}$'
+          description: |
+            Search inside a project: only the project's sources (its connectors,
+            collections, record groups and records) and its own uploaded files are
+            searched, as in a chat in the project. `filters` can then only narrow
+            that scope; an id outside it is dropped, and a record group, folder or
+            record the project does not list itself is dropped too. Left out, the
+            search is not limited to a project.
+            The caller needs at least viewer access, checked as for starting a chat
+            in the project: a project the caller cannot see answers `404`, an
+            archived one `409`, and with Projects turned off, `403`. An OAuth token
+            or PAT also needs `project:read`.
+          example: 66f0c1a2b3c4d5e6f7a8b9c0
     SemanticSearchBoundingBox:
       type: object
       additionalProperties: false
@@ -63230,6 +63246,8 @@ paths:
             Bearer token holds neither `semantic:read` nor `semantic:write`. The gateway refuses
             it before the body is validated ("Insufficient scope. Required: semantic:read or
             semantic:write").
+            Also returned for a search with `projectId` when Projects is turned off, or when an
+            OAuth token or PAT lacks `project:read`.
           content:
             application/json:
               schema:
@@ -63244,10 +63262,20 @@ paths:
             selected below app level exists or is readable by the caller
             ("Nothing in your selection is available to search"). The
             search is not persisted in this case.
+            Also returned, before any search runs, for a `projectId` the caller
+            cannot see (`Project not found`).
 
             The body is the usual error envelope. When a source the caller can search is still
             syncing or updating permissions, it also carries `accessNotices` (codes only, no
             record, container or person), so a client can say why nothing was found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The `projectId` names an archived project; a search cannot be run in it, as a
+            chat cannot be started in it.
           content:
             application/json:
               schema:
