@@ -88,8 +88,9 @@ if TYPE_CHECKING:
 # `pinned_history`: a spec pinning `x.pipeshub.history` `pinned` (a run whose host chose its earlier turns): the model
 # is given exactly the run input's `previousConversations` and the run's own turn, nothing else of the session's
 # journal. Every worker of this build.
-# `turn_filters`: a run whose input carries the chat turn's `filters.people` / `filters.types` or its date bounds, which
-# every knowledge search of this worker's runs holds to. Never guarded: run without them its searches would widen.
+# `turn_filters`: a run whose input carries the chat turn's `filters.people` / `filters.types`, which every knowledge
+# search of this worker's runs holds to (its date bounds: `turn_dates`). Never guarded: run without them its searches
+# would widen.
 # Every worker of this build.
 # `turn_dates`: a run whose input carries the chat turn's date bounds, which this worker carries, validates and applies to
 # its search and to the exact record query (`find_records`). It says nothing about the other knowledge tools (listing,

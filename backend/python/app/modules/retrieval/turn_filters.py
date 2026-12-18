@@ -1,4 +1,5 @@
-"""The people, types and dates a chat or agent turn holds every one of its searches to.
+"""The people and types a chat or agent turn holds every one of its searches to, and the dates it holds its search and
+``find_records`` to.
 
 A turn's ``filters.people`` and ``filters.types`` ride in its ``filters``; its dates arrive as the four top-level
 fields of the chat body and are carried as a ``time_range`` (the providers' ``source_*_ms`` keys) under

@@ -3,7 +3,7 @@ import { isDatetimeWithOffset } from '../utils/zod-formats';
 
 /**
  * The four date bounds a chat turn may carry, on the source's own created / last-updated date. They are request
- * filters, held to every knowledge search of the turn; they are never arguments the model sees. Same field names
+ * filters, held to the turn's search and `find_records`; they are never arguments the model sees. Same field names
  * and shape as `/search` and `/retrieve`; a chat turn also refuses a bad date here, because a durable run that
  * reached the AI service with one would be refused after it was admitted.
  */

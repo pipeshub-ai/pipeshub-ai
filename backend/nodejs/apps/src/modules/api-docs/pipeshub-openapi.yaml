@@ -14046,7 +14046,7 @@ components:
       minLength: 1
       maxLength: 64
       description: |
-        A date bound on the source's own date, held by every knowledge search of the turn (a request filter, not
+        A date bound on the source's own date, held by the turn's knowledge search and exact record query (a request filter, not
         something the model chooses). `YYYY-MM-DD` (a day in UTC: an `...After` bound starts it, a `...Before`
         bound includes all of it), or an ISO 8601 datetime with a timezone offset such as `2025-01-15T08:00:00-07:00`
         or `2025-01-15T00:00:00Z`. A datetime without an offset, any other text, year 0000, an `...After` bound later

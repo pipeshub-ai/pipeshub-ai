@@ -6,7 +6,7 @@ import {
 } from '../../../libs/validators/turn-dates';
 
 /**
- * A chat turn's `filters.people` and date bounds, which every knowledge search of the run holds to. A worker that reads it
+ * A chat turn's `filters.people`, which every knowledge search of the run holds to, and its date bounds (see `turn_dates`). A worker that reads it
  * advertises `turn_filters`. Never guarded: an older worker would search without it (it ignores `people`), so such
  * a run waits for a worker that reads it.
  */
