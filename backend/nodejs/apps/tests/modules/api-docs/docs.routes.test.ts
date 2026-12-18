@@ -1,7 +1,14 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
+import express from 'express';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import type { Server } from 'http';
+import { AddressInfo } from 'net';
+import { tmpdir } from 'os';
+import path from 'path';
 import vm from 'vm';
 import { createApiDocsRouter } from '../../../src/modules/api-docs/docs.routes';
+import { findSourceFontsDir, sourceFontsFallback } from '../../../src/modules/api-docs/source-fonts';
 
 // The docs page is one HTML string with its script inline, so a syntax error there only shows in a browser.
 // Run that script in a VM and call its helpers directly.
@@ -178,5 +185,140 @@ describe('API docs spec download', () => {
 
   it('answers 404 when no spec is loaded', () => {
     expect(download(null).statusCode).to.equal(404);
+  });
+});
+
+// A server without internet access must draw the same page: nothing the browser fetches may live on another host.
+describe('API docs page assets', () => {
+  const frontendPublic = path.resolve(__dirname, '../../../../../../frontend/public');
+  let html = '';
+
+  before(() => {
+    const router = createApiDocsRouter({ get: () => ({}) } as any);
+    const layer = (router as any).stack.find((l: any) => l.route?.path === '*');
+    layer.route.stack[0].handle({}, { send: (body: string) => { html = body; } });
+  });
+
+  // Absolute URLs that are never requested: the SVG namespace inside a data: URI, and sample values the page prints.
+  const NEVER_FETCHED = new Set([
+    'http://www.w3.org/2000/svg',
+    'https://example.com',
+    'https://your-pipeshub-host',
+  ]);
+
+  it('names no absolute URL other than ones the browser never requests', () => {
+    const urls = [...html.matchAll(/https?:\/\/[^\s"'`)<>\\]+/g)].map((m) => m[0]);
+    expect(urls).to.not.be.empty;
+    expect(urls.filter((u) => !NEVER_FETCHED.has(u))).to.deep.equal([]);
+  });
+
+  it('loads no stylesheet, script, font or image from another origin', () => {
+    const fetched = [
+      ...html.matchAll(/<(?:link|script|img|iframe|source)\b[^>]*\b(?:href|src)\s*=\s*["']?([^"'\s>]+)/gi),
+      ...html.matchAll(/url\(\s*["']?([^"')]+)/gi),
+      ...html.matchAll(/@import\s+["']([^"']+)/gi),
+    ].map((m) => m[1] ?? '');
+    expect(fetched.filter((u) => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(u))).to.deep.equal([]);
+  });
+
+  it('points every font it declares at a file the dashboard build ships', () => {
+    const fonts = [...html.matchAll(/url\('(\/fonts\/[^']+)'\)/g)].map((m) => m[1] ?? '');
+    expect(fonts).to.include.members([
+      '/fonts/manrope/manrope-latin-wght-normal.woff2',
+      '/fonts/jetbrains-mono/jetbrains-mono-latin-wght-normal.woff2',
+      '/fonts/material-symbols/material-symbols-outlined.woff2',
+    ]);
+    for (const font of fonts) {
+      expect(existsSync(path.join(frontendPublic, font)), font).to.equal(true);
+      expect(existsSync(path.join(frontendPublic, path.dirname(font), 'LICENSE')), font).to.equal(true);
+    }
+  });
+});
+
+// From a source checkout (npm run dev) the static directory holds no build, yet the docs page asks this server for /fonts.
+describe('API docs fonts served by the app that serves the page', () => {
+  let server: Server;
+  let base = '';
+  let publicDir = '';
+
+  const startApp = async (fonts: express.RequestHandler | null): Promise<void> => {
+    const app = express();
+    app.use(express.static(publicDir));
+    if (fonts) app.use('/fonts', fonts);
+    app.use('/api/v1/docs', createApiDocsRouter({ get: () => ({}) } as any));
+    app.get('*', (_req, res) => { res.status(404).send('Not Found'); });
+    await new Promise<void>((resolve) => { server = app.listen(0, '127.0.0.1', () => resolve()); });
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  };
+
+  const declaredFonts = async (): Promise<string[]> => {
+    const html = await (await fetch(`${base}/api/v1/docs`)).text();
+    return [...html.matchAll(/url\('(\/fonts\/[^']+)'\)/g)].map((m) => m[1] ?? '');
+  };
+
+  beforeEach(() => { publicDir = mkdtempSync(path.join(tmpdir(), 'docs-public-')); });
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(publicDir, { recursive: true, force: true });
+  });
+
+  it('serves every font the page declares when the static directory has no build', async () => {
+    await startApp(sourceFontsFallback());
+    const fonts = await declaredFonts();
+    expect(fonts).to.have.length.greaterThan(0);
+    for (const font of fonts) {
+      const res = await fetch(`${base}${font}`);
+      expect(res.status, font).to.equal(200);
+      expect(res.headers.get('content-type'), font).to.equal('font/woff2');
+      expect((await res.arrayBuffer()).byteLength, font).to.be.greaterThan(0);
+    }
+  });
+
+  it('404s the fonts without the source fallback, which is the bug it fixes', async () => {
+    await startApp(null);
+    const [font] = await declaredFonts();
+    expect((await fetch(`${base}${font}`)).status).to.equal(404);
+  });
+
+  it('still serves the built copy from the static directory first', async () => {
+    const font = '/fonts/manrope/manrope-latin-wght-normal.woff2';
+    mkdirSync(path.join(publicDir, path.dirname(font)), { recursive: true });
+    writeFileSync(path.join(publicDir, font), 'built-copy');
+    await startApp(sourceFontsFallback());
+    expect(await (await fetch(`${base}${font}`)).text()).to.equal('built-copy');
+  });
+
+  it('mounts nothing when the source tree is absent, as in the image', () => {
+    expect(sourceFontsFallback(path.join(publicDir, 'missing'))).to.equal(null);
+    expect(sourceFontsFallback(null)).to.equal(null);
+  });
+
+  // Hot-reload mounts the API package at /app/backend and the frontend at /app/frontend: two levels fewer than a checkout.
+  it('finds and serves the fonts from the hot-reload container layout', async () => {
+    const font = '/fonts/manrope/manrope-latin-wght-normal.woff2';
+    const app = path.join(publicDir, 'app');
+    const moduleDir = path.join(app, 'backend', 'src', 'modules', 'api-docs');
+    mkdirSync(moduleDir, { recursive: true });
+    mkdirSync(path.join(app, 'frontend', 'public', path.dirname(font)), { recursive: true });
+    writeFileSync(path.join(app, 'frontend', 'public', font), 'source-copy');
+    const static_ = path.join(app, 'backend', 'src', 'public');
+    mkdirSync(static_);
+
+    expect(findSourceFontsDir(moduleDir)).to.equal(path.join(app, 'frontend', 'public', 'fonts'));
+    expect(findSourceFontsDir(path.join(app, 'backend', 'dist', 'modules', 'api-docs'))).to.equal(
+      path.join(app, 'frontend', 'public', 'fonts'),
+    );
+    publicDir = static_;
+    await startApp(sourceFontsFallback(findSourceFontsDir(moduleDir)));
+    publicDir = path.dirname(app);
+    const res = await fetch(`${base}${font}`);
+    expect(res.status).to.equal(200);
+    expect(await res.text()).to.equal('source-copy');
+  });
+
+  it('finds nothing in the runtime image layout, which has no frontend tree', () => {
+    const moduleDir = path.join(publicDir, 'app', 'backend', 'dist', 'modules', 'api-docs');
+    mkdirSync(moduleDir, { recursive: true });
+    expect(findSourceFontsDir(moduleDir)).to.equal(null);
   });
 });
