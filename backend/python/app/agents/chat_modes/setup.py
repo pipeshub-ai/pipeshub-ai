@@ -923,6 +923,20 @@ def _contained_title_joined(request: str, target: set[str], contained: set[str])
     return False
 
 
+def _named_on_both_sides(request: str, title: set[str]) -> bool:
+    """Whether the request names a title on each side of a joiner: every word of it the request uses, on both sides
+    ("Third Quarter Results and Q3 Results"), not a word repeated after it ("the Q3 results, especially the
+    results")."""
+    pieces = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in _request_pieces(request)])
+    used = title & set(pieces)
+    if not used:
+        return False
+    return any(
+        (piece in _JOINERS or _JOINER_MARK_RE.fullmatch(piece)) and used <= set(pieces[:i]) and used <= set(pieces[i + 1:])
+        for i, piece in enumerate(pieces)
+    )
+
+
 def _naming_strength(words: set[str]) -> int:
     """How strongly title words name a record, in half words: two for each word, three for a quarter. A quarter pins
     one period, so it outweighs any one word ("Q3" over "report"), but not two ("Q3" under "board pack")."""
@@ -987,7 +1001,7 @@ def _whole_read_decision(
     # sides of a joiner.
     visible = {record: _visible_words(title) for record, title in (titles or {}).items()}
     same = visible.get(top)
-    if same and any(words == same for other, words in visible.items() if other != top) and _joined(request, same, same):
+    if same and any(words == same for other, words in visible.items() if other != top) and _named_on_both_sides(request, same):
         return None, "named_joined"
     counts = sorted((records.count(r) for r in set(records) if r != top), reverse=True)
     held = records.count(top)
