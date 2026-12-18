@@ -1,6 +1,7 @@
 /**
- * FILTER-C acceptance journeys for the composer's one Filters button: a single search field over people, chips under
- * the field, a count badge on the closed button, Clear all with Undo, the agent chat and the 375 px sheet. Every API
+ * FILTER-C acceptance journeys for the composer's one Filters button: a home of one row per kind, the Author view
+ * with its own search field, a count badge on the closed button, Clear all with Undo, the agent chat and the 375 px
+ * sheet. Every API
  * is served by page.route; no backend is needed. Run by the `served-ui` project (tests/e2e/support/spec-sets.ts).
  */
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
@@ -21,16 +22,19 @@ const SANA: Person = { id: 'p-sana', name: 'Sana Ali' };
 const ARJUN: Person = { id: 'p-arjun', name: 'Arjun Rao' };
 const DIRECTORY = [PRIYA, SAM, SANA, ARJUN];
 // Eleven more, for a two-digit badge.
-const CROWD: Person[] = Array.from({ length: 11 }, (_, i) => ({ id: `p-pat-${i}`, name: `Pat Number${String(i + 1).padStart(2, '0')}` }));
+const crowdOf = (n: number): Person[] => Array.from({ length: n }, (_, i) => ({ id: `p-pat-${i}`, name: `Pat Number${String(i + 1).padStart(2, '0')}` }));
+const CROWD: Person[] = crowdOf(11);
+/** More rows than the popover's 512px (--space-9 * 8) holds even in a tall window: the scroll path needs a list that overflows it. */
+const LONG_CROWD: Person[] = crowdOf(24);
 
 
 const STR = {
   title: 'Answer only from',
   field: 'Search people',
-  tooltip: 'Filters: answer only from the authors you choose',
+  tooltip: 'Filters: answer only from the people and dates you choose',
   minChars: 'Type at least 2 letters to find people.',
-  peopleNone: 'No authors match',
-  peopleError: "Couldn't load people. Try again.",
+  peopleNone: 'No people match. Type more of the name.',
+  peopleError: "Couldn't load people.",
   clearAll: 'Clear all',
   cleared: 'Filters cleared',
   undo: 'Undo',
@@ -43,6 +47,8 @@ interface Opts {
   empty?: 'you-and-recent' | 'you-only';
   people?: 'ok' | 'fail';
   crowd?: boolean;
+  /** The long crowd (24) instead of 11: for tests that need the list to overflow the popover. */
+  longCrowd?: boolean;
 }
 interface World extends ComposerWorld {
   peopleQueries: string[];
@@ -55,7 +61,7 @@ async function setup(page: Page, opts: Opts = {}): Promise<World> {
   const base = await serveComposerWorld(page);
   await page.addInitScript((t) => window.localStorage.setItem('pipeshub-theme-preference', t), THEME);
   const peopleQueries: string[] = [];
-  const everyone = opts.crowd ? [...DIRECTORY, ...CROWD] : DIRECTORY;
+  const everyone = opts.longCrowd ? [...DIRECTORY, ...LONG_CROWD] : opts.crowd ? [...DIRECTORY, ...CROWD] : DIRECTORY;
   // Registered after the world's, so these take precedence.
   await page.route('**/api/v1/search/people*', (route) => {
     const q = (new URL(route.request().url()).searchParams.get('q') ?? '').toLowerCase();
@@ -72,8 +78,8 @@ async function setup(page: Page, opts: Opts = {}): Promise<World> {
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const filtersButton = (page: Page) => page.getByRole('button', { name: /^Filters\b/ }).first();
-const panel = (page: Page) =>
-  page.getByRole('dialog').filter({ hasText: STR.title }).or(page.getByTestId('composer-filters-panel')).first();
+// The panel itself carries data-view; the dialog around it does not.
+const panel = (page: Page) => page.getByTestId('composer-filters-panel');
 const field = (page: Page) => panel(page).getByRole('combobox').or(panel(page).getByRole('textbox')).first();
 /** A result row: a checkbox, an option or a menu item checkbox whose name holds `name`. */
 const row = (page: Page, name: string) => {
@@ -121,6 +127,15 @@ async function activeRowText(page: Page): Promise<string> {
 async function openFilters(page: Page) {
   await filtersButton(page).click();
   await expect(panel(page)).toBeVisible();
+}
+/** A kind's row on the filters home ("Author: Anyone", "Author: Arjun Rao"). */
+const kindRow = (page: Page, kind: string) => panel(page).getByRole('button', { name: new RegExp(`^${esc(kind)}: `) });
+/** Opens the filters, then the Author view, where the people list and its own search field are. */
+async function openAuthor(page: Page) {
+  await openFilters(page);
+  await kindRow(page, 'Author').click();
+  await expect(panel(page)).toHaveAttribute('data-view', 'author');
+  await expect(field(page)).toBeFocused();
 }
 async function closeWithEscape(page: Page) {
   await expect(async () => {
@@ -182,7 +197,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-02 empty field: you first, then recent people', async ({ page }) => {
     const world = await setup(page);
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     const you = row(page, PRIYA.name);
     const recent = row(page, SAM.name);
     await expect(you).toBeVisible();
@@ -195,7 +210,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-03 empty field with only you (before recent authors land) still renders, no error', async ({ page }) => {
     await setup(page, { empty: 'you-only' });
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     await expect(row(page, PRIYA.name)).toBeVisible();
     await expect(panel(page).getByText(STR.peopleError)).toHaveCount(0);
     await expect(panel(page).getByText(STR.peopleNone)).toHaveCount(0);
@@ -204,7 +219,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-04 one letter: people ask for two, no lookup sent', async ({ page }) => {
     const world = await setup(page);
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     await field(page).fill('r');
     await expect(panel(page).getByText(STR.minChars)).toBeVisible();
     await page.waitForTimeout(600); // past any debounce
@@ -217,7 +232,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-05 no match shows the group its own message', async ({ page }) => {
     await setup(page);
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     await field(page).fill('zzq');
     await expect(panel(page).getByText(STR.peopleNone)).toBeVisible();
   });
@@ -225,7 +240,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-06 people lookup fails: the error shows in the People group', async ({ page }) => {
     await setup(page, { people: 'fail' });
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     await expect(panel(page).getByText(STR.peopleError)).toBeVisible();
   });
 
@@ -234,31 +249,20 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
     await setup(page);
     await page.goto('/chat');
     expect(await badge(page)).toBeNull();
-    await openFilters(page);
+    await openAuthor(page);
     await tick(page, '', PRIYA.name);
     await tick(page, 'ar', ARJUN.name);
     await expect(panel(page)).toBeVisible();
     await field(page).fill('');
     const expected = 2;
     await expect(panel(page).getByText(`${expected} selected`)).toBeVisible();
-    // A chip for Arjun sits between the field and the first group header.
-    const fieldBox = (await field(page).boundingBox())!;
-    const headerBox = (await groupHeader(page, 'People').boundingBox())!;
-    // The chip (the one with a remove control) comes after the field and before the list, in reading order and on screen.
-    const chipBtn = panel(page).getByRole('button', { name: new RegExp(`(Remove|Clear) ${esc(ARJUN.name)}`) }).first();
-    const order = await chipBtn.evaluate((chip) => {
-      const dlg = chip.closest('[role="dialog"], [data-testid="composer-filters-panel"]')!;
-      const f = dlg.querySelector('[role="combobox"], input')!;
-      const list = dlg.querySelector('[role="listbox"]')!;
-      const after = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-      return { fieldBeforeChip: after(f, chip), chipBeforeList: after(chip, list),
-        chipTop: chip.getBoundingClientRect().top, fieldTop: f.getBoundingClientRect().top, listTop: list.getBoundingClientRect().top };
-    });
-    expect(order, JSON.stringify(order)).toMatchObject({ fieldBeforeChip: true, chipBeforeList: true });
-    expect(order.chipTop).toBeGreaterThan(order.fieldTop);
-    expect(order.chipTop).toBeLessThan(order.listTop);
-    void fieldBox; void headerBox;
+    // The people view keeps no chips: the Author row on home names who is chosen.
+    await expect(panel(page).getByRole('button', { name: new RegExp(`(Remove|Clear) ${esc(ARJUN.name)}`) })).toHaveCount(0);
     await shot(page, 'open-chosen');
+    // Escape steps back to home, where the row says who; it closes the popover from there.
+    await page.keyboard.press('Escape');
+    await expect(panel(page)).toHaveAttribute('data-view', 'home');
+    await expect(kindRow(page, 'Author')).toHaveAccessibleName(/^Author: .+ and 1 more$/);
     await closeWithEscape(page);
     await expect(filtersButton(page)).toBeFocused();
     expect(await badge(page)).toBe(expected);
@@ -270,7 +274,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-09 keyboard: Down crosses groups, Space and Enter tick, Enter never sends, Escape closes', async ({ page }) => {
     const world = await setup(page);
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     await field(page).fill('sa');
     await expect(row(page, SANA.name)).toBeVisible();
     // Typing puts the highlight on the first row (C3); Down moves on from there.
@@ -288,6 +292,8 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
     await expect.poll(() => isOn(row(page, PRIYA.name))).toBe(true);
     await expect(field(page)).toHaveValue('');
     await page.keyboard.press('Escape');
+    await expect(panel(page)).toHaveAttribute('data-view', 'home');
+    await page.keyboard.press('Escape');
     await expect(panel(page)).toBeHidden();
     await expect(filtersButton(page)).toBeFocused();
     expect(await badge(page)).toBe(2);
@@ -297,7 +303,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-10 Backspace in an empty field removes the last chip; with text it only edits text', async ({ page }) => {
     await setup(page);
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     await tick(page, 'ar', ARJUN.name);
     await field(page).fill('ab');
     await field(page).press('Backspace');
@@ -312,7 +318,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-11 Clear all: no confirm, toast with Undo restores exactly; the next request carries the restored filters', async ({ page }) => {
     const world = await setup(page);
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     await tick(page, '', PRIYA.name);
     await tick(page, 'ar', ARJUN.name);
     await panel(page).getByRole('button', { name: STR.clearAll }).click();
@@ -324,7 +330,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
     expect(await badge(page)).toBeNull();
     await page.getByRole('button', { name: STR.undo }).click();
     expect(await badge(page)).toBe(2);
-    await openFilters(page);
+    await openAuthor(page);
     await field(page).fill('');
     await expect.poll(() => isOn(row(page, PRIYA.name))).toBe(true);
     await closeWithEscape(page);
@@ -333,7 +339,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
     expect(sortedIds(world.sent[0])).toEqual([ARJUN.id, PRIYA.id].sort());
 
     // Clear all for real: the next request carries no people.
-    await openFilters(page);
+    await openAuthor(page);
     await panel(page).getByRole('button', { name: STR.clearAll }).click();
     await closeWithEscape(page);
     await ask(page, 'after clear');
@@ -344,7 +350,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-11b any pick or removal after Clear all dismisses the Undo toast', async ({ page }) => {
     await setup(page);
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     await tick(page, 'ar', ARJUN.name);
     await panel(page).getByRole('button', { name: STR.clearAll }).click();
     await expect(page.getByText(STR.cleared)).toBeVisible();
@@ -368,7 +374,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-12 request shape is unchanged: people as an author clause', async ({ page }) => {
     const world = await setup(page);
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     await tick(page, 'ar', ARJUN.name);
     await closeWithEscape(page);
     await ask(page, 'what changed?');
@@ -393,11 +399,11 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
     await expect(mic).toBeVisible();
     const xs = async () => ({ mic: (await mic.boundingBox())!.x, send: (await send.boundingBox())!.x, filters: (await filtersButton(page).boundingBox())!.x });
     const at0 = await xs();
-    await openFilters(page);
+    await openAuthor(page);
     await tick(page, 'ar', ARJUN.name);
     await closeWithEscape(page);
     const at1 = await xs();
-    await openFilters(page);
+    await openAuthor(page);
     for (const p of CROWD) await tick(page, 'pa', p.name);
     await closeWithEscape(page);
     expect(await badge(page)).toBe(12);
@@ -411,11 +417,11 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   });
 
   test('FC-14 no visible scrollbar in a long list; the field stays put while it scrolls', async ({ page }) => {
-    await setup(page, { crowd: true });
-    // A short window, so the list must scroll inside the popover.
+    await setup(page, { longCrowd: true });
+    // A short window and a crowd longer than the popover, so the list must scroll inside it.
     await page.setViewportSize({ width: 1280, height: 560 });
     await page.goto('/chat');
-    await openFilters(page);
+    await openAuthor(page);
     const geo = () => page.evaluate(() => {
       const f = document.querySelector('[role="dialog"] [role="combobox"]') as HTMLElement;
       const d = f.closest('[role="dialog"]') as HTMLElement;
@@ -424,7 +430,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
     });
     {
       await field(page).fill('pa');
-      await expect(row(page, CROWD[10].name)).toBeVisible();
+      await expect(row(page, LONG_CROWD[0].name)).toBeVisible();
     }
     const overflows = await panel(page).getByRole('listbox').evaluate((l) => l.scrollHeight > l.clientHeight);
     test.info().annotations.push({ type: 'list-overflows', description: String(overflows) });
@@ -457,7 +463,7 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
   test('FC-15 agent chat: same groups and rules; the lookup stays inside the agent; the agent request carries the people', async ({ page }) => {
     const world = await setup(page);
     await page.goto(`/chat?agentId=${AGENT_ID}`);
-    await openFilters(page);
+    await openAuthor(page);
     await field(page).fill('r');
     await expect(panel(page).getByText(STR.minChars)).toBeVisible();
     await tick(page, 'ar', ARJUN.name);
@@ -498,6 +504,27 @@ test.describe(`FILTER-C desktop (${GROUPS}, ${THEME})`, () => {
 
 // ================================================================ phone
 
+test.describe(`FILTER-C date view at 1440 (${GROUPS}, ${THEME})`, () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test('FC-22 the whole calendar is inside the popover: the last row is above the footer, nothing scrolls', async ({ page }) => {
+    await setup(page);
+    await page.goto('/chat');
+    await openFilters(page);
+    await panel(page).getByRole('button', { name: /^Date/ }).click();
+    await expect(panel(page)).toHaveAttribute('data-view', 'date');
+    const days = panel(page).getByRole('button', { name: /^\d{4}-\d{2}-\d{2}$/ });
+    const last = await days.last().boundingBox();
+    const footer = await panel(page).getByTestId('composer-filters-footer').boundingBox();
+    const content = await page.locator('.rt-PopoverContent').first().boundingBox();
+    expect(last!.y + last!.height).toBeLessThanOrEqual(footer!.y);
+    expect(last!.y + last!.height).toBeLessThanOrEqual(content!.y + content!.height);
+    // The date region needs no scrolling to show it.
+    const scrolls = await panel(page).getByTestId('composer-filters-date').evaluate((el) => el.scrollHeight > el.clientHeight);
+    expect(scrolls).toBe(false);
+  });
+});
+
 test.describe(`FILTER-C phone (${GROUPS}, ${THEME})`, () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
 
@@ -506,11 +533,17 @@ test.describe(`FILTER-C phone (${GROUPS}, ${THEME})`, () => {
     await page.getByTestId('mobile-composer-filters').or(page.getByRole('menuitem', { name: /^Filters/ })).first().click();
     await expect(panel(page)).toBeVisible();
   }
+  /** The sheet's home lists the kinds; the Author row opens the people view with its pinned field. */
+  async function openAuthorSheet(page: Page) {
+    await openSheet(page);
+    await kindRow(page, 'Author').click();
+    await expect(panel(page)).toHaveAttribute('data-view', 'author');
+  }
 
   test('FC-20 375px: bottom sheet, field pinned at the top, fits the screen, no scrollbar', async ({ page }) => {
     await setup(page);
     await page.goto('/chat');
-    await openSheet(page);
+    await openAuthorSheet(page);
     const sheet = (await panel(page).boundingBox())!;
     expect(sheet.x).toBeGreaterThanOrEqual(0);
     expect(sheet.x + sheet.width).toBeLessThanOrEqual(375);
@@ -538,7 +571,7 @@ test.describe(`FILTER-C phone (${GROUPS}, ${THEME})`, () => {
   test('FC-21 375px: pick, close, the choice is sent', async ({ page }) => {
     const world = await setup(page);
     await page.goto('/chat');
-    await openSheet(page);
+    await openAuthorSheet(page);
     await tick(page, 'ar', ARJUN.name);
     await shot(page, 'sheet-chosen');
     await closeWithEscape(page);

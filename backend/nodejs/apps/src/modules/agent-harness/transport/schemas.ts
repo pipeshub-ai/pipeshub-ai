@@ -8,6 +8,10 @@ import {
   requestFiltersSchema,
 } from '../../../libs/validators/request-filters';
 import { keywordSearchBudgetSchema } from '../../../libs/validators/keyword-search-budget';
+import {
+  checkTurnDates,
+  turnDateFieldsSchema,
+} from '../../../libs/validators/turn-dates';
 import { RELEASE_DEFAULTS } from '../contracts/generated/core/policy-data';
 import { MAX_LEASE_DURATION_MS } from '../domain/authority';
 import { MAX_FOLLOWUPS_WAIT_MS } from '../domain/followups';
@@ -1188,6 +1192,8 @@ export const runInputSchema = z
     includeRetrievalContext: z.boolean().optional(),
     /** How long each knowledge search waits for its keyword matches (the chat routes' field, one schema). */
     keywordSearchBudget: keywordSearchBudgetSchema.optional(),
+    /** The turn's date bounds, as the chat routes take them (`/search`'s names). */
+    ...turnDateFieldsSchema,
   })
   .strict();
 
@@ -1210,7 +1216,7 @@ export const admissionBodySchema = runInputSchema.extend({
     .min(60_000)
     .max(24 * 60 * 60 * 1000)
     .default(RELEASE_DEFAULTS.runs.deadlineMs),
-});
+}).superRefine(checkTurnDates);
 
 export const createSessionRunSchema = z.object({
   params: z.object({ agentKey: boundedId }),

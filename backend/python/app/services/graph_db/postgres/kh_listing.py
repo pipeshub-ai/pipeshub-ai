@@ -30,7 +30,7 @@ from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingTooLarge,
 )
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
-from app.services.graph_db.common.utils import kh_author_edges, kh_author_ids
+from app.services.graph_db.common.utils import kh_author_edges, kh_author_ids, kh_modifier_edges, kh_modifier_ids
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import PgBase, _doc
 from app.services.graph_db.postgres.kg import counts as kg_counts
@@ -599,10 +599,11 @@ class KhListingMixin(PgBase):
             named = filters.get("search_query") if scope is None and sort_field != "name" else None
         if filtered_out(app_id, app_doc, filters):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=True)
-        if author_ids := kh_author_ids(filters):
+        authored = await self._kh_people_scope(org, app_sk, filters, hidden, admit, transaction)
+        if authored is not None:
             # Read and admitted before the page: every window, scan bound and count below then meets readable rows only, so none of them depends on a
-            # record the viewer cannot read.
-            authored = await self._kh_author_scope(org, app_sk, author_ids, hidden, admit, transaction)
+            # record the viewer cannot read. A record must be in the scope of every people facet sent: the facets are intersected in the read, and the bound
+            # on a view too wide applies to that intersection.
             scope = authored if scope is None else sorted(set(scope) & set(authored))
             named = None      # a scope is read by its keys: the search is a condition of that read, not a window mark (``bare`` carries no keys)
         base, where = where_of(org, app_sk, app_doc, {**filters, "search_query": None} if named else filters, hidden)
@@ -808,11 +809,27 @@ class KhListingMixin(PgBase):
             page["resume"] = resume
         return page
 
+    async def _kh_people_scope(self, org: str, app_sk: int, filters: dict[str, Any], hidden: int | None, admit: Callable[[list[str]], Awaitable[set[str]]],
+                               transaction: str | None) -> list[int] | None:
+        """The admitted rows meeting every people facet the request sent (Author, Last modified by), or None when it sent none."""
+        facets = [(ids, edges) for ids, edges in ((kh_author_ids(filters), kh_author_edges()), (kh_modifier_ids(filters), kh_modifier_edges())) if ids]
+        if not facets:
+            return None
+        return await self._kh_author_scope(org, app_sk, facets[0][0], hidden, admit, transaction, edges=facets[0][1], also=facets[1] if len(facets) > 1 else None)
+
     async def _kh_author_scope(self, org: str, app_sk: int, author_ids: list[str], hidden: int | None, admit: Callable[[list[str]], Awaitable[set[str]]],
-                               transaction: str | None) -> list[int]:
+                               transaction: str | None, *, edges: list[str] | None = None, also: tuple[list[str], list[str]] | None = None) -> list[int]:
         """The rows of the connector the Author filter keeps that the viewer may open: the candidates by the authors' edges (``kgl.AUTHOR_ROWS``), then the
-        access check. More than SCOPE_MAX of them is a view too wide, decided on the admitted rows only."""
-        rows = await self._kq(lambda tx: tx.fetch(kgl.AUTHOR_ROWS, org, app_sk, author_ids, kh_author_edges(), hidden), transaction)
+        access check. ``also`` is a second people facet (ids, edge types) the rows must meet too, intersected in the read (``kgl.AUTHOR_ROWS_AND``).
+        More than SCOPE_MAX of them is a view too wide, decided on the admitted rows only, of the facets together."""
+        # An empty edge list is a registry that lost a facet's roles: refuse it, never read another facet's edges in its place.
+        edges = kh_author_edges() if edges is None else edges
+        if not edges or (also is not None and not also[1]):
+            raise ValueError("a people facet needs at least one edge type")
+        if also is None:
+            rows = await self._kq(lambda tx: tx.fetch(kgl.AUTHOR_ROWS, org, app_sk, author_ids, edges, hidden), transaction)
+        else:
+            rows = await self._kq(lambda tx: tx.fetch(kgl.AUTHOR_ROWS_AND, org, app_sk, author_ids, edges, hidden, also[0], also[1]), transaction)
         allowed = await admit(sorted({r["id"] for r in rows})) if rows else set()
         authored = sorted({r["sk"] for r in rows if r["id"] in allowed})
         if len(authored) > SCOPE_MAX:

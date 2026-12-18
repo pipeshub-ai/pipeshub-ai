@@ -26,6 +26,12 @@ import {
   messageWhenMissing,
 } from '../../../libs/utils/validation.utils';
 import {
+  checkTurnDates,
+  searchDateSchema,
+  TURN_DATE_KEYS,
+  turnDateFieldsSchema,
+} from '../../../libs/validators/turn-dates';
+import {
   datetimeWithOffsetCheck,
   guidCheck,
   integerCheck,
@@ -284,11 +290,18 @@ const recordIdsSchema = z
   })
   .optional();
 
-/** `recordIds` joins `filters.records`, so the cap on ids in one request covers both. */
-const withinFilterIdLimit = (
-  body: { recordIds?: string[]; filters?: Record<string, unknown> },
+/**
+ * What a chat body is held to beyond its fields: its date bounds are real dates in order, and `recordIds` joins
+ * `filters.records`, so the cap on ids in one request covers both.
+ */
+const checkTurnBody = (
+  body: {
+    recordIds?: string[];
+    filters?: Record<string, unknown>;
+  } & Partial<Record<(typeof TURN_DATE_KEYS)[number], string>>,
   ctx: z.RefinementCtx,
 ): void => {
+  checkTurnDates(body, ctx);
   const filters = body.filters ?? {};
   const added = new Set(body.recordIds ?? []);
   if (Array.isArray(filters.records)) {
@@ -311,6 +324,7 @@ const enterpriseSearchCreateBodyFields = z.object({
   query: chatQuerySchema,
   recordIds: recordIdsSchema,
   filters: filtersSchema,
+  ...turnDateFieldsSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
   chatMode: z.enum(PIPESHUB_CHAT_MODE).optional(),
@@ -325,7 +339,7 @@ const enterpriseSearchCreateBodyFields = z.object({
 });
 
 const enterpriseSearchCreateBodySchema =
-  enterpriseSearchCreateBodyFields.superRefine(withinFilterIdLimit);
+  enterpriseSearchCreateBodyFields.superRefine(checkTurnBody);
 
 /** Opt-in: this turn is also being answered by a second model (Compare models); the stream announces the question's id early. */
 const compareTurnSchema = z.boolean().optional();
@@ -434,7 +448,7 @@ export const enterpriseSearchStreamCreateSchema = z.object({
       repository: newChatRepositorySchema,
       temporary: z.boolean().optional(),
     })
-    .superRefine(withinFilterIdLimit)
+    .superRefine(checkTurnBody)
     .refine((body) => !(body.temporary && body.projectId), {
       message: 'Temporary chats cannot be added to a project',
       path: ['temporary'],
@@ -674,6 +688,7 @@ const addMessageBodyFields = z.object({
   query: chatQuerySchema,
   recordIds: recordIdsSchema,
   filters: filtersSchema,
+  ...turnDateFieldsSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
   chatMode: z.enum(PIPESHUB_CHAT_MODE).optional(),
@@ -684,7 +699,7 @@ const addMessageBodyFields = z.object({
 });
 
 const addMessageBodySchema =
-  addMessageBodyFields.superRefine(withinFilterIdLimit);
+  addMessageBodyFields.superRefine(checkTurnBody);
 
 export const addMessageParamsSchema = z.object({
   params: z.object(conversationIdParam),
@@ -705,7 +720,7 @@ export const addMessageStreamParamsSchema = z.object({
       harness: assistantHarnessSchema,
       gates: turnGatesSchema,
     })
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 /**
@@ -748,9 +763,9 @@ const agentStreamCreateBodyFields = enterpriseSearchCreateBodyFields.extend({
 });
 
 const agentAddMessageBodySchema =
-  agentAddMessageBodyFields.superRefine(withinFilterIdLimit);
+  agentAddMessageBodyFields.superRefine(checkTurnBody);
 const agentStreamCreateBodySchema =
-  agentStreamCreateBodyFields.superRefine(withinFilterIdLimit);
+  agentStreamCreateBodyFields.superRefine(checkTurnBody);
 
 // ---------------------------------------------------------------------------
 // Agent stream: create + add message
@@ -778,14 +793,14 @@ export const agentAddMessageParamsSchema = z.object({
 export const agentInternalStreamCreateSchema = agentStreamCreateSchema.extend({
   body: agentStreamCreateBodyFields
     .extend(slackTurnFieldsSchema)
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 export const agentInternalAddMessageParamsSchema =
   agentAddMessageParamsSchema.extend({
     body: agentAddMessageBodyFields
       .extend(slackTurnFieldsSchema)
-      .superRefine(withinFilterIdLimit),
+      .superRefine(checkTurnBody),
   });
 
 // ---------------------------------------------------------------------------
@@ -796,7 +811,7 @@ export const agentCreateConversationSchema = z.object({
   params: z.object(agentKeyParam),
   body: agentStreamCreateBodyFields
     .extend({ chatMode: agentChatModeSchema.optional() })
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 export const agentAddMessageSchema = z.object({
@@ -806,7 +821,7 @@ export const agentAddMessageSchema = z.object({
   }),
   body: agentAddMessageBodyFields
     .extend({ chatMode: agentChatModeSchema.optional() })
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 // ---------------------------------------------------------------------------
@@ -1326,6 +1341,7 @@ const regenerateBodySchema = z.object({
     })
     .optional(),
   filters: filtersSchema,
+  ...turnDateFieldsSchema,
   // New answers to the question card this reply followed: regenerating then re-runs the turn with them.
   answers: z
     .string()
@@ -1345,7 +1361,7 @@ export const regenerateAnswersParamsSchema = z.object({
     ...conversationIdParam,
     ...messageIdParam,
   }),
-  body: regenerateBodySchema,
+  body: regenerateBodySchema.superRefine(checkTurnDates),
 });
 
 /** Schema for POST /:conversationId/message/:messageId/fork */
@@ -1371,9 +1387,11 @@ export const regenerateAgentAnswersParamsSchema = z.object({
     ...conversationIdParam,
     ...messageIdParam,
   }),
-  body: regenerateBodySchema.extend({
-    chatMode: agentChatModeSchema,
-  }),
+  body: regenerateBodySchema
+    .extend({
+      chatMode: agentChatModeSchema,
+    })
+    .superRefine(checkTurnDates),
 });
 
 // ---------------------------------------------------------------------------
@@ -1449,14 +1467,6 @@ export const enterpriseSearchQuerySchema = z.object({
     sortOrder: z.enum(['asc', 'desc']).optional(),
   }),
 });
-
-/** "YYYY-MM-DD" or an ISO 8601 datetime with an offset; checked in full by the AI service. */
-const searchDateSchema = z
-  .string()
-  .trim()
-  .min(1, { message: 'A date filter cannot be empty' })
-  .max(64, { message: 'A date filter must be at most 64 characters' })
-  .optional();
 
 export const enterpriseSearchSearchSchema = z.object({
   body: z.object({

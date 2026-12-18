@@ -203,10 +203,15 @@ export async function closeFilters(page: Page): Promise<void> {
   }).toPass({ timeout: 5000 });
 }
 
-/** Types `q` in the Filters search field and ticks `name`. */
+/**
+ * Opens the Author row, types `q` in its search field, ticks `name`, and steps back to the filters home. The back
+ * arrow is used, not Escape: the popover steps back on Escape, but the phone sheet closes.
+ */
 export async function pickAuthor(page: Page, q: string, name: string): Promise<void> {
   const panel = page.getByTestId('composer-filters-panel');
-  await panel.getByRole('combobox').fill(q);
+  await panel.getByRole('button', { name: /^Author: / }).click();
+  await panel.getByRole('combobox', { name: 'Search people' }).fill(q);
   await panel.getByRole('option', { name: new RegExp(name) }).click();
-  await page.keyboard.press('Escape');
+  await panel.getByRole('button', { name: 'Back to filters' }).click();
+  await expect(panel.getByTestId('composer-filter-kinds')).toBeVisible();
 }

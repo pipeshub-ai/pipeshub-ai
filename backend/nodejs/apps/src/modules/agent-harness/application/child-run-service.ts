@@ -82,7 +82,7 @@ import { JournalService } from './journal-service';
 import type { EngineCarry } from './engine-carry';
 import { snapshotTtlDays } from '../domain/snapshot-ttl';
 import { type RunInputSeal, UNSEALED_RUN_INPUT } from './run-input-seal';
-import { turnRecordFiltersOf } from '../domain/turn-filters';
+import { turnDatesOfInput, turnRecordFiltersOf } from '../domain/turn-filters';
 import {
   elapsedMs,
   harnessLogMeta,
@@ -1136,6 +1136,8 @@ export function childInput(
     ...(input?.keywordSearchBudget !== undefined
       ? { keywordSearchBudget: input.keywordSearchBudget }
       : {}),
+    // The turn's dates hold the child's searches too, as its people do.
+    ...turnDatesOfInput(input),
     ...(artifacts.length > 0
       ? { inputArtifacts: structuredClone(artifacts) }
       : {}),

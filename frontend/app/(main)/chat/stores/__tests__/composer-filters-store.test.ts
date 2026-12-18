@@ -13,6 +13,8 @@ import {
   withTurnComposerFilters,
 } from '../composer-filters-store';
 
+import { hasComposerApplied, hasDate, toApiDates } from '../composer-filters-store';
+
 const priya = { id: 'u-priya', name: 'Priya Shah', isCurrentUser: true };
 const arjun = { id: 'p-arjun', name: 'Arjun Rao' };
 
@@ -181,5 +183,108 @@ describe('composerValueCount', () => {
     };
     expect(composerValueCount(f as never)).toBe(5);
     expect(composerValueCount({ people: [], modifiers: [] })).toBe(0);
+  });
+});
+
+describe('date filter', () => {
+  const people = { people: [], modifiers: [] };
+
+  // The four modes, as the date picker's apply handler stores them (on = one day on both sides).
+  it.each([
+    ['on', { field: 'created', after: '2026-12-03', before: '2026-12-03' }, { createdAfter: '2026-12-03', createdBefore: '2026-12-03' }],
+    ['before', { field: 'created', before: '2026-12-03' }, { createdBefore: '2026-12-03' }],
+    ['after', { field: 'modified', after: '2026-12-03' }, { modifiedAfter: '2026-12-03' }],
+    ['between', { field: 'modified', after: '2026-12-01', before: '2026-12-05' }, { modifiedAfter: '2026-12-01', modifiedBefore: '2026-12-05' }],
+  ] as const)('%s: maps to the matching request fields and back from appliedFilters', (_mode, date, fields) => {
+    const f = { ...people, date };
+    expect(toApiDates(date)).toEqual(fields);
+    expect(toApiFilters(f)).toEqual({ filters: { dates: fields } });
+    expect(toAppliedFilters(f)).toEqual(fields);
+    expect(fromAppliedFilters({ apps: [], kb: [], ...fields }).date).toEqual(date);
+    expect(hasComposerApplied({ apps: [], kb: [], ...fields })).toBe(true);
+    expect(composerFilterCount(f)).toBe(1);
+    expect(composerValueCount(f)).toBe(1);
+  });
+
+  it('sends nothing for an empty or unset date, and the key is absent', () => {
+    expect(hasDate(undefined)).toBe(false);
+    expect(hasDate({ field: 'created' })).toBe(false);
+    expect(toApiFilters({ ...people, date: { field: 'created' } })).toEqual({ filters: {} });
+    store().setDate('s1', { field: 'created' });
+    expect(store().get('s1').date).toBeUndefined();
+  });
+
+  it('is kept per conversation, cleared with the rest, and moves with a new chat', () => {
+    store().setDate('s1', { field: 'created', after: '2026-12-01' });
+    expect(store().get('s2').date).toBeUndefined();
+    store().setDate('s1', undefined);
+    expect(store().get('s1').date).toBeUndefined();
+    store().setDate(NEW_CHAT_KEY, { field: 'modified', before: '2026-12-09' });
+    store().adoptNewChat('s9');
+    expect(store().get('s9').date).toEqual({ field: 'modified', before: '2026-12-09' });
+    store().clear('s9');
+    expect(store().get('s9')).toEqual(EMPTY_COMPOSER_FILTERS);
+  });
+
+  it('replay ignores values that are not a day, so a stored turn is never widened by junk', () => {
+    expect(fromAppliedFilters({ apps: [], kb: [], createdAfter: 'yesterday' }).date).toBeUndefined();
+    expect(fromAppliedFilters({ apps: [], kb: [], createdAfter: '2026-12-01T10:00:00+00:00' }).date).toBeUndefined();
+  });
+
+  it('Ask again, Regenerate and Edit re-send the stored turn dates, and only those', () => {
+    const applied = { apps: [], kb: [], createdAfter: '2026-12-01', createdBefore: '2026-12-05' };
+    expect(turnComposerScope(applied)).toEqual({ filters: { dates: { createdAfter: '2026-12-01', createdBefore: '2026-12-05' } } });
+    expect(turnComposerScope({ apps: [], kb: [] })).toBeNull();
+    const request = { filters: { apps: ['a'], kb: [], dates: { modifiedAfter: '2026-01-01' } } };
+    expect(withTurnComposerFilters(request, applied).filters).toEqual({
+      apps: ['a'], kb: [], dates: { createdAfter: '2026-12-01', createdBefore: '2026-12-05' },
+    });
+    expect(withTurnComposerFilters(request, { apps: [], kb: [] }).filters).toEqual({ apps: ['a'], kb: [] });
+  });
+
+  it('a person and a date together give both', () => {
+    const f = { people: [priya], modifiers: [], date: { field: 'created' as const, after: '2026-12-01' } };
+    expect(toApiFilters(f)).toEqual({
+      filters: { people: [{ roles: ['author'], ids: ['u-priya'] }], dates: { createdAfter: '2026-12-01' } },
+    });
+    expect(composerFilterCount(f)).toBe(2);
+  });
+});
+
+
+describe('stale date refusals', () => {
+  beforeEach(() => {
+    useComposerFiltersStore.getState().reset();
+  });
+
+  it('prune drops the refusals of slots that are gone and keeps the live and new-chat ones', () => {
+    store().markDateRefused('s1', 'live');
+    store().markDateRefused('s2', 'gone');
+    store().markDateRefused(NEW_CHAT_KEY, 'new');
+    store().prune(new Set(['s1']));
+    expect(store().dateRefused).toEqual({ s1: 'live', [NEW_CHAT_KEY]: 'new' });
+  });
+
+  it('adopting the new chat into a slot clears its refusal, so the next new chat starts clean', () => {
+    store().setDate(NEW_CHAT_KEY, { field: 'created', after: '2026-12-19' });
+    store().markDateRefused(NEW_CHAT_KEY, 'future');
+    store().adoptNewChat('s9');
+    expect(store().dateRefused[NEW_CHAT_KEY]).toBeUndefined();
+    expect(store().get('s9').date).toEqual({ field: 'created', after: '2026-12-19' });
+  });
+
+  it('adopting clears it even when the slot already had filters of its own', () => {
+    store().setPeople('s9', [priya]);
+    store().setDate(NEW_CHAT_KEY, { field: 'created', after: '2026-12-19' });
+    store().markDateRefused(NEW_CHAT_KEY, 'future');
+    store().adoptNewChat('s9');
+    expect(store().dateRefused).toEqual({});
+  });
+
+  it('opening a new chat from another conversation clears a refusal left under the new-chat key, and leaves the conversation its own', () => {
+    store().markDateRefused(NEW_CHAT_KEY, 'future');
+    store().markDateRefused('s1', 'kept');
+    store().onActiveKeyChange('s1', NEW_CHAT_KEY);
+    expect(store().dateRefused).toEqual({ s1: 'kept' });
   });
 });

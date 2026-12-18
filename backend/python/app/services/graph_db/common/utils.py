@@ -518,16 +518,40 @@ def kh_author_edges() -> list[str]:
     return edge_types_for(AUTHOR_FACET_ROLES)
 
 
+def kh_modifier_edges() -> list[str]:
+    """The edge types behind the Knowledge listing's Last modified by facet, from the role registry."""
+    from app.modules.retrieval.person_roles import LAST_MODIFIED_FACET_ROLES, edge_types_for
+    return edge_types_for(LAST_MODIFIED_FACET_ROLES)
+
+
+def _kh_distinct_ids(filters: dict[str, Any] | None, key: str) -> list[str]:
+    return list(dict.fromkeys(str(i) for i in (filters or {}).get(key) or () if i))
+
+
 def kh_author_ids(filters: dict[str, Any] | None) -> list[str]:
     """The listing's ``author_ids`` filter as distinct non-empty strings, in the order given."""
-    return list(dict.fromkeys(str(i) for i in (filters or {}).get("author_ids") or () if i))
+    return _kh_distinct_ids(filters, "author_ids")
+
+
+def kh_modifier_ids(filters: dict[str, Any] | None) -> list[str]:
+    """The listing's ``modifier_ids`` filter as distinct non-empty strings, in the order given."""
+    return _kh_distinct_ids(filters, "modifier_ids")
+
+
+def _facet_people(ids: Sequence[str], edges: list[str]) -> list[dict[str, Any]]:
+    ids = [str(i) for i in ids if i]
+    return [{"userIds": ids, "personIds": ids, "outTypes": edges, "inTypes": []}]
 
 
 def author_people(author_ids: Sequence[str]) -> list[dict[str, Any]]:
     """``author_ids`` as one people clause (``get_record_ids_matching``): an Author-facet edge to any of them, as a
     user or as a person node."""
-    ids = [str(i) for i in author_ids if i]
-    return [{"userIds": ids, "personIds": ids, "outTypes": kh_author_edges(), "inTypes": []}]
+    return _facet_people(author_ids, kh_author_edges())
+
+
+def modifier_people(modifier_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """``modifier_ids`` as one people clause: a Last modified by edge to any of them, as a user or a person node."""
+    return _facet_people(modifier_ids, kh_modifier_edges())
 
 
 def people_param(people: Sequence[dict[str, Any]] | None) -> list[dict[str, list[str]]]:

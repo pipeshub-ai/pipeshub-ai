@@ -26,8 +26,9 @@ test.describe('Composer filters in the assistant @smoke', () => {
 
     await pickAuthor(page, 'ar', ARJUN.name);
     expect(world.lookups.some((l) => l.q === 'ar' && !('agentKey' in l))).toBe(true);
-    // Author only in this release: no Type or date control.
-    await expect(filtersPanel(page).getByRole('button', { name: /^(Type|Date created|Last updated)/ })).toHaveCount(0);
+    // Back on the home: the Author row now names who is chosen, and no kind this build lacks (Type) is offered.
+    await expect(filtersPanel(page).getByRole('button', { name: `Author: ${ARJUN.name}` })).toBeVisible();
+    await expect(filtersPanel(page).getByRole('button', { name: /^Type: / })).toHaveCount(0);
     await shoot(page, 'assistant-popover');
     await closeFilters(page);
 
@@ -76,7 +77,7 @@ test.describe('Composer filters in the assistant @smoke', () => {
     expect((world.sent[2].filters as Record<string, unknown> | undefined)?.people).toBeUndefined();
   });
 
-  test('a large org: the list stays about five rows high and says only the first 20 are listed', async ({ page }) => {
+  test('a large org: the Author list scrolls inside the fixed-height popover and says only the first 20 are listed', async ({ page }) => {
     await serveComposerWorld(page);
     // A full page from the lookup: 15 linked people (three with a "(Contractor)" suffix), then 5 members.
     const names = ['Asha Rao (Contractor)', 'Ben Ortiz (Contractor)', 'Kai Moreno (Contractor)'];
@@ -87,16 +88,22 @@ test.describe('Composer filters in the assistant @smoke', () => {
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(page20) }));
     await page.goto('/chat');
     await openFilters(page);
+    // The home lists only the kinds; the people list is in the Author view.
+    await filtersPanel(page).getByRole('button', { name: /^Author: / }).click();
     const list = filtersPanel(page).getByRole('listbox');
     await expect(list.getByRole('option', { name: 'Asha Rao (Contractor)' })).toBeVisible();
     await shoot(page, 'composer-large-org');
 
-    // About five rows (--space-9 * 5 + --space-7 is 360px): the list scrolls; the popover does not fill the screen.
+    // The popover is one fixed height in every view (--space-9 * 8, 512px, never past the room the window leaves it): the list scrolls
+    // inside it and the popover does not fill the screen. Measured against the popover itself, not a pixel constant.
+    const popover = (await page.locator('.rt-PopoverContent').first().boundingBox())!;
+    expect(popover.height).toBeLessThanOrEqual(512 + 1);
+    expect(popover.height).toBeLessThan(page.viewportSize()!.height);
     const box = await list.boundingBox();
-    expect(box!.height).toBeLessThanOrEqual(361);
+    expect(box!.height).toBeLessThanOrEqual(popover.height);
     expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
     const panel = await filtersPanel(page).boundingBox();
-    expect(panel!.height).toBeLessThan(page.viewportSize()!.height / 2 + 120);
+    expect(panel!.height).toBeLessThanOrEqual(popover.height);
 
     // Initials skip the suffix.
     await expect(list.getByRole('option', { name: 'Asha Rao (Contractor)' })).toContainText('AR');

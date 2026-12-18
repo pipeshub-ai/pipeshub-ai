@@ -6,6 +6,7 @@ import {
   type AppliedPeopleClause,
   type ChatKnowledgeFilters,
   type PeopleFilterClause,
+  type TurnDates,
 } from '@/chat/types';
 
 /** A person chosen in the composer: the id the server matches on and the name the chip shows. */
@@ -15,16 +16,31 @@ export interface PersonChip {
   isCurrentUser?: boolean;
 }
 
+/** Which of a source's dates the bounds are on. */
+export type ComposerDateField = 'created' | 'modified';
+
+/**
+ * The date filter: one date, bounded on one or both sides (`YYYY-MM-DD`). "On" is both bounds the same day, so the
+ * four modes (on, before, after, between) need no mode of their own and a stored turn gives them back as it was.
+ */
+export interface ComposerDate {
+  field: ComposerDateField;
+  after?: string;
+  before?: string;
+}
+
 /** "Answer only from": what the next questions in one conversation are limited to. */
 export interface ComposerFilters {
   people: PersonChip[];
-  /** Last modified by. Not offered in the composer yet; replayed and sent when a turn carried it. */
+  /** Last modified by: the popover's second people field; sent as an `editor` clause. */
   modifiers: PersonChip[];
   /**
    * Stored clauses the composer has no control for (several roles, or another role). Kept and sent as they were,
    * so a replayed or re-asked turn is never widened; shown as one chip that can be cleared.
    */
   others?: AppliedPeopleClause[];
+  /** Created or last modified between bounds. */
+  date?: ComposerDate;
 }
 
 /** The server's limits (request-filters.ts): ids per people clause, and characters per stored label. */
@@ -73,18 +89,45 @@ export function composerFilterCount(f: ComposerFilters): number {
   return (
     (f.people.length ? 1 : 0) +
     (f.modifiers.length ? 1 : 0) +
-    (f.others?.length ? 1 : 0)
+    (f.others?.length ? 1 : 0) +
+    (hasDate(f.date) ? 1 : 0)
   );
 }
 
 /** How many values are chosen: one per person in any role, however it was set. The Filters button's badge counts these. */
 export function composerValueCount(f: ComposerFilters): number {
-  return f.people.length + f.modifiers.length + new Set((f.others ?? []).flatMap((c) => c.ids)).size;
+  return (
+    f.people.length + f.modifiers.length + new Set((f.others ?? []).flatMap((c) => c.ids)).size + (hasDate(f.date) ? 1 : 0)
+  );
+}
+
+/** A date filter that bounds anything. */
+export function hasDate(d: ComposerDate | undefined): d is ComposerDate {
+  return Boolean(d && (d.after || d.before));
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const validDay = (v: unknown): string | undefined => (typeof v === 'string' && DATE_RE.test(v) ? v : undefined);
+
+/** The bounds as the request's top-level fields. */
+export function toApiDates(d: ComposerDate | undefined): TurnDates {
+  if (!hasDate(d)) return {};
+  const [afterKey, beforeKey] = d.field === 'created' ? (['createdAfter', 'createdBefore'] as const) : (['modifiedAfter', 'modifiedBefore'] as const);
+  return { ...(d.after ? { [afterKey]: d.after } : {}), ...(d.before ? { [beforeKey]: d.before } : {}) };
+}
+
+/** A stored turn's date bounds as the composer's date. Created wins when a hand-made request carried both. */
+function dateFrom(applied: Partial<TurnDates>): ComposerDate | undefined {
+  const created = { after: validDay(applied.createdAfter), before: validDay(applied.createdBefore) };
+  const modified = { after: validDay(applied.modifiedAfter), before: validDay(applied.modifiedBefore) };
+  const pick = (field: ComposerDateField, b: { after?: string; before?: string }): ComposerDate | undefined =>
+    b.after || b.before ? { field, ...(b.after ? { after: b.after } : {}), ...(b.before ? { before: b.before } : {}) } : undefined;
+  return pick('created', created) ?? pick('modified', modified);
 }
 
 export interface ComposerApiFilters {
-  /** Merged into the turn's `filters`. */
-  filters: { people?: PeopleFilterClause[] };
+  /** Merged into the turn's `filters`; `dates` is sent beside `filters` by the payload builders. */
+  filters: { people?: PeopleFilterClause[]; dates?: TurnDates };
 }
 
 const ids = (people: PersonChip[]) => people.slice(0, MAX_PEOPLE_PER_CLAUSE).map((p) => p.id);
@@ -98,11 +141,14 @@ export function toApiFilters(f: ComposerFilters): ComposerApiFilters {
   if (f.people.length) people.push({ roles: ['author'], ids: ids(f.people) });
   if (f.modifiers.length) people.push({ roles: ['editor'], ids: ids(f.modifiers) });
   for (const c of f.others ?? []) people.push(apiClause(c));
-  return { filters: people.length ? { people } : {} };
+  const dates = toApiDates(f.date);
+  return { filters: { ...(people.length ? { people } : {}), ...(Object.keys(dates).length ? { dates } : {}) } };
 }
 
 /** The `appliedFilters` fields a turn stores so its chips can be shown and replayed. */
-export function toAppliedFilters(f: ComposerFilters): Pick<AppliedFilters, 'people'> {
+export function toAppliedFilters(
+  f: ComposerFilters,
+): Pick<AppliedFilters, 'people' | 'createdAfter' | 'createdBefore' | 'modifiedAfter' | 'modifiedBefore'> {
   const people: AppliedPeopleClause[] = [];
   if (f.people.length) people.push({ roles: ['author'], ids: ids(f.people), labels: labels(f.people) });
   if (f.modifiers.length) people.push({ roles: ['editor'], ids: ids(f.modifiers), labels: labels(f.modifiers) });
@@ -112,12 +158,12 @@ export function toAppliedFilters(f: ComposerFilters): Pick<AppliedFilters, 'peop
       labels: (c.labels ?? []).slice(0, MAX_PEOPLE_PER_CLAUSE).map((l) => l.slice(0, MAX_PERSON_LABEL)),
     } as AppliedPeopleClause);
   }
-  return people.length ? { people } : {};
+  return { ...(people.length ? { people } : {}), ...toApiDates(f.date) };
 }
 
-/** Does a stored turn carry composer filters (people)? */
+/** Does a stored turn carry composer filters (people or dates)? */
 export function hasComposerApplied(applied: Partial<AppliedFilters> | null | undefined): boolean {
-  return Boolean(applied?.people?.length);
+  return Boolean(applied?.people?.length) || dateFrom(applied ?? {}) !== undefined;
 }
 
 function chipsFrom(clauses: AppliedPeopleClause[] | undefined, role: string): PersonChip[] {
@@ -160,6 +206,7 @@ export function fromAppliedFilters(applied: Partial<AppliedFilters> | null | und
     people: chipsFrom(applied.people, 'author'),
     modifiers: chipsFrom(applied.people, 'editor'),
     ...(otherClauses(applied.people).length ? { others: otherClauses(applied.people) } : {}),
+    ...(dateFrom(applied) ? { date: dateFrom(applied) } : {}),
   };
 }
 
@@ -168,6 +215,9 @@ interface ComposerFiltersStore {
   bySlot: Record<string, ComposerFilters>;
   /** The new-chat key of the place the composer is in (assistant, agent or project). */
   newChatKey: string;
+  /** Per slot: why the server refused the date filter on the last send, until the date changes or is cleared. */
+  dateRefused: Record<string, string>;
+  markDateRefused: (key: string, message: string) => void;
   /** The latest question each slot was replayed from, so a refetch with a newer one replays again. */
   replayedFrom: Record<string, string>;
   setNewChatContext: (ctx: { agentId?: string | null; projectId?: string | null }) => void;
@@ -175,6 +225,8 @@ interface ComposerFiltersStore {
   get: (key: string) => ComposerFilters;
   setPeople: (key: string, people: PersonChip[]) => void;
   setModifiers: (key: string, people: PersonChip[]) => void;
+  /** `undefined` removes the date filter. */
+  setDate: (key: string, date: ComposerDate | undefined) => void;
   clear: (key: string) => void;
   /** The first question of a new chat made slot `slotId`: the current place's new-chat filters go with it. */
   adoptNewChat: (slotId: string) => void;
@@ -193,6 +245,11 @@ interface ComposerFiltersStore {
   reset: () => void;
 }
 
+const omit = (o: Record<string, string>, key: string): Record<string, string> => {
+  const { [key]: _gone, ...rest } = o;
+  return rest;
+};
+
 export const useComposerFiltersStore = create<ComposerFiltersStore>((set, get) => {
   const patch = (key: string, p: Partial<ComposerFilters>) =>
     set((s) => ({ bySlot: { ...s.bySlot, [key]: { ...(s.bySlot[key] ?? EMPTY_COMPOSER_FILTERS), ...p } } }));
@@ -204,6 +261,8 @@ export const useComposerFiltersStore = create<ComposerFiltersStore>((set, get) =
     bySlot: {},
     newChatKey: NEW_CHAT_KEY,
     replayedFrom: {},
+    dateRefused: {},
+    markDateRefused: (key, message) => set((s) => ({ dateRefused: { ...s.dateRefused, [key]: message } })),
     setNewChatContext: (ctx) => {
       const next = newChatKeyFor(ctx);
       if (get().newChatKey !== next) set({ newChatKey: next });
@@ -212,16 +271,23 @@ export const useComposerFiltersStore = create<ComposerFiltersStore>((set, get) =
     get: (key) => get().bySlot[key] ?? EMPTY_COMPOSER_FILTERS,
     setPeople: (key, people) => patch(key, { people: [...people] }),
     setModifiers: (key, modifiers) => patch(key, { modifiers: [...modifiers] }),
-    clear: (key) => set((s) => ({ bySlot: without(key)(s) })),
+    setDate: (key, date) => {
+      patch(key, { date: hasDate(date) ? { ...date } : undefined });
+      // A new or removed date is a new attempt: the old refusal no longer applies.
+      if (get().dateRefused[key]) set((s) => ({ dateRefused: omit(s.dateRefused, key) }));
+    },
+    clear: (key) => set((s) => ({ bySlot: without(key)(s), dateRefused: omit(s.dateRefused, key) })),
     adoptNewChat: (slotId) =>
       set((s) => {
         const from = s.newChatKey;
         const pending = s.bySlot[from];
-        if (!pending || s.bySlot[slotId]) return { bySlot: without(from)(s) };
-        return { bySlot: { ...without(from)(s), [slotId]: pending } };
+        // The refusal of the new chat's date goes with the new chat: a refusal is about the date it answered, and the slot's own comes with the send.
+        const dateRefused = omit(s.dateRefused, from);
+        if (!pending || s.bySlot[slotId]) return { bySlot: without(from)(s), dateRefused };
+        return { bySlot: { ...without(from)(s), [slotId]: pending }, dateRefused };
       }),
     onActiveKeyChange: (prev, next) => {
-      if (prev !== next && isNewChatKey(next)) set((s) => ({ bySlot: without(next)(s) }));
+      if (prev !== next && isNewChatKey(next)) set((s) => ({ bySlot: without(next)(s), dateRefused: omit(s.dateRefused, next) }));
     },
     replay: (key, applied, questionId) => {
       const s = get();
@@ -241,14 +307,17 @@ export const useComposerFiltersStore = create<ComposerFiltersStore>((set, get) =
       set((s) => {
         const stale = Object.keys(s.bySlot).filter((k) => !isNewChatKey(k) && !live.has(k));
         const staleReplay = Object.keys(s.replayedFrom).filter((k) => !live.has(k));
-        if (stale.length === 0 && staleReplay.length === 0) return s;
+        const staleRefused = Object.keys(s.dateRefused).filter((k) => !isNewChatKey(k) && !live.has(k));
+        if (stale.length === 0 && staleReplay.length === 0 && staleRefused.length === 0) return s;
         const bySlot = { ...s.bySlot };
         for (const k of stale) delete bySlot[k];
         const replayedFrom = { ...s.replayedFrom };
         for (const k of staleReplay) delete replayedFrom[k];
-        return { bySlot, replayedFrom };
+        const dateRefused = { ...s.dateRefused };
+        for (const k of staleRefused) delete dateRefused[k];
+        return { bySlot, replayedFrom, dateRefused };
       }),
-    reset: () => set({ bySlot: {}, newChatKey: NEW_CHAT_KEY, replayedFrom: {} }),
+    reset: () => set({ bySlot: {}, newChatKey: NEW_CHAT_KEY, replayedFrom: {}, dateRefused: {} }),
   };
 });
 
@@ -263,12 +332,12 @@ export const composerKeyFor = (activeSlotId: string | null | undefined): string 
  * A request rebuilt from a stored turn ("ask again"): that turn's people, not what the composer holds now. A turn
  * without them is sent without them.
  */
-export function withTurnComposerFilters<R extends { filters: { people?: PeopleFilterClause[] } }>(
+export function withTurnComposerFilters<R extends { filters: { people?: PeopleFilterClause[]; dates?: TurnDates } }>(
   request: R,
   applied: Partial<AppliedFilters> | null | undefined,
 ): R {
   const turn = turnComposerScope(applied);
-  const { people: _people, ...placeFilters } = request.filters;
+  const { people: _people, dates: _dates, ...placeFilters } = request.filters;
   return { ...request, filters: { ...placeFilters, ...turn?.filters } } as R;
 }
 
@@ -277,5 +346,5 @@ export function turnComposerScope(
   applied: Partial<AppliedFilters> | null | undefined,
 ): { filters: ComposerApiFilters['filters'] } | null {
   const turn = toApiFilters(fromAppliedFilters(applied));
-  return turn.filters.people ? { filters: turn.filters } : null;
+  return turn.filters.people || turn.filters.dates ? { filters: turn.filters } : null;
 }

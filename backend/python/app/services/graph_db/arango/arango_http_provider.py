@@ -315,6 +315,7 @@ from app.services.graph_db.common.utils import (
     is_full_address,
     jira_issue_browse_url_regex,
     kh_author_edges,
+    kh_modifier_edges,
     linked_people_args,
     people_param,
     person_query_ref,
@@ -1474,13 +1475,16 @@ _DELETE_EDGES_TO_AQL = """
 # Whether record ``kh_n`` has an Author-facet edge (``@kh_author_edges``) to one of ``@kh_author_ids``, a user or a person
 # node of ``@org_id``: what the Knowledge listing's Author filter reads (`_kh_v2_filters_aql`).
 # Every Author read keeps to the same records: no placeholder, no internal record (as the options and the limited root's people probe).
-_KH_AUTHOR_AQL = (
+_KH_PEOPLE_AQL = (
     "kh_n.isPlaceholder != true AND kh_n.isInternal != true AND "
     f"LENGTH(FOR kh_ap, kh_ae IN 1..1 OUTBOUND kh_n {CollectionNames.ENTITY_RELATIONS.value}"
-    f" FILTER kh_ae.edgeType IN @kh_author_edges AND kh_ap._key IN @kh_author_ids AND kh_ap.orgId == @org_id"
+    " FILTER kh_ae.edgeType IN @kh_<facet>_edges AND kh_ap._key IN @kh_<facet>_ids AND kh_ap.orgId == @org_id"
     f' AND (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", kh_ap) OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", kh_ap))'
     " LIMIT 1 RETURN 1) > 0"
 )
+_KH_AUTHOR_AQL = _KH_PEOPLE_AQL.replace("<facet>", "author")
+# The same read for the Last modified by facet: its own edges and ids, so a record must match each facet sent.
+_KH_MODIFIER_AQL = _KH_PEOPLE_AQL.replace("<facet>", "modifier")
 
 
 
@@ -22353,6 +22357,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         record_group_ids: list[str] | None = None,
         placeholders_prefiltered: bool = False,
         author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> tuple[list[str], dict[str, Any]]:
         """Filter conditions and their bind parameters, as ``(conditions, params)``,
         matching ``_kh_v2_filters_cypher`` condition for condition.
@@ -22444,6 +22449,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             params["kh_author_ids"] = list(author_ids)
             params["kh_author_edges"] = kh_author_edges()
             conditions.append('(node.nodeType == "record" AND node.khAuthor == true)')
+
+        if modifier_ids:
+            # Read as `khAuthor` is (`_KH_MODIFIER_AQL`); both conditions must hold when both facets are sent.
+            params["kh_modifier_ids"] = list(modifier_ids)
+            params["kh_modifier_edges"] = kh_modifier_edges()
+            conditions.append('(node.nodeType == "record" AND node.khModifier == true)')
 
         return conditions, params
 
@@ -22546,6 +22557,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         names_only: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
         author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """The root listing (Apps), with the envelope, row shape and paging of
         ``Neo4jProvider.get_knowledge_hub_root_nodes_v2``. It also serves global
@@ -22559,11 +22571,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         conditions, bind_vars = self._kh_v2_filters_aql(
             search_query, node_types, record_types, indexing_status,
             created_at, updated_at, size, origins, connector_ids,
-            only_containers=only_containers, author_ids=author_ids,
+            only_containers=only_containers, author_ids=author_ids, modifier_ids=modifier_ids,
         )
         # An App's row has no `khAuthor`: the condition rules every App out and reads neither bind (an unused bind fails the query).
         bind_vars.pop("kh_author_ids", None)
         bind_vars.pop("kh_author_edges", None)
+        bind_vars.pop("kh_modifier_ids", None)
+        bind_vars.pop("kh_modifier_edges", None)
         row = self._kh_v2_projection_aql(
             node_var="app",
             parent_var="parent",
@@ -23631,6 +23645,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             only_containers=bool(filters.get("only_containers")),
             record_group_ids=filters.get("record_group_ids"),
             author_ids=filters.get("author_ids"),
+            modifier_ids=filters.get("modifier_ids"),
             # Decided on the node in the slim query, as Neo4j's listing does.
             placeholders_prefiltered=True,
         )
@@ -23964,6 +23979,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         sidebar = any("node.hasChildren" in c for c in conditions)
         # Read only when the Author filter asks for it: probed from the record, which the slim map does not carry.
         author = f",\n                        khAuthor: ({_KH_AUTHOR_AQL})" if any("node.khAuthor" in c for c in conditions) else ""
+        author += f",\n                        khModifier: ({_KH_MODIFIER_AQL})" if any("node.khModifier" in c for c in conditions) else ""
         kid = _aql_has_child("kh_n")
         # A browse's sidebar keeps a record exactly where its arrow is on, which `sidebar_rows` reads apart (`_kh_v3_page_rows`) for the records
         # that can have one: a hierarchy child, or a record filed in it where the App opens everything (`_aql_kh_filed`). Planning, not

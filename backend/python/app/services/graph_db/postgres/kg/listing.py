@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.services.graph_db.common.name_match import _REPLACEMENTS, name_query_key
-from app.services.graph_db.common.utils import kh_author_edges, kh_author_ids
+from app.services.graph_db.common.utils import kh_author_edges, kh_author_ids, kh_modifier_edges, kh_modifier_ids
 
 # sort field -> (column, whether it is text compared as bytes: the order of the code points)
 SORTS: dict[str, tuple[str, str]] = {"name": ("name_key", "name_sort"), "updatedAt": ("updated_ms", "updated_ms"), "createdAt": ("created_ms", "created_ms"), "sizeInBytes": ("size_bytes", "size_bytes")}
@@ -76,6 +76,12 @@ AUTHOR_ROWS = """/* pipeshub:kg.listing_author_rows */ SELECT DISTINCT r.sk, r.i
       AND e.ekey = ANY($4::text[]) AND r.kind = 3 AND NOT r.folder AND NOT r.placeholder AND """ + LIVE + """ AND """ + not_hidden("r", "$5") + """
       AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id)
       AND NOT EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = r.org_id AND d.coll = 'records' AND d.id = r.id AND d.doc->'isInternal' = 'true'::jsonb)"""
+# The same read for a listing that sends both people facets: ``$6`` / ``$7`` are the second facet's ids and edge types, and a row must have an edge of each, so the database
+# intersects them and only the intersection comes back (a facet wider than the scope bound alone is no refusal; the bound is on what the facets keep together).
+AUTHOR_ROWS_AND = AUTHOR_ROWS.replace("kg.listing_author_rows", "kg.listing_author_rows_and") + """
+      AND EXISTS (SELECT 1 FROM graph.edges e2 WHERE e2.org_id = r.org_id AND e2.coll = 'entityRelations' AND e2.from_id = r.id AND e2.from_coll = 'records'
+        AND e2.to_id = ANY($6::text[]) AND e2.to_coll IN ('users', 'person') AND e2.ekey = ANY($7::text[])
+        AND EXISTS (SELECT 1 FROM graph.nodes n2 WHERE n2.org_id = e2.org_id AND n2.coll = e2.to_coll AND n2.id = e2.to_id))"""
 HAS_HIDER = "/* pipeshub:kg.listing_hiders */ SELECT EXISTS (SELECT 1 FROM kg.records WHERE org_id = $1 AND app_sk = $2 AND hide_children)"
 # Whether a group of the connector ``$2`` that hides its children hides anything: it has a child (the primary parent, a link) or a member (its group, a link). With none,
 # nothing is hidden (the rows a hider hides are below it or members of it or of a row below it) and the statements walk no row's ancestors. Its hiders by their own index,
@@ -248,15 +254,18 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
             out.append(f"r.size_bytes >= {p.add(int(sz['gte']))}::bigint")
         if sz.get("lte") is not None:
             out.append(f"r.size_bytes <= {p.add(int(sz['lte']))}::bigint")
-    if author_ids := kh_author_ids(filters):
+    # Each people facet sent (Author, Last modified by) is one condition of its own, so a record must match every one.
+    for people_ids, people_edges in ((kh_author_ids(filters), kh_author_edges), (kh_modifier_ids(filters), kh_modifier_edges)):
+        if not people_ids:
+            continue
         # A record, not a placeholder or an internal record (the rule of every Author read), with an Author-facet edge to one of the ids, a user or a person
         # node of the row's org: each probe reads the edges' primary key (org, coll, from_id, ...) and the node's, per row, in the window's order (OFFSET 0
         # keeps it a probe). A flat listing reads its rows from ``AUTHOR_ROWS`` admitted first; this keeps every other read (browse, count) to the same rows.
         out.append("(r.kind = 3 AND NOT r.folder AND NOT r.placeholder "
                    "AND NOT EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = r.org_id AND d.coll = 'records' AND d.id = r.id AND d.doc->'isInternal' = 'true'::jsonb OFFSET 0) "
                    "AND EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = r.org_id AND e.coll = 'entityRelations' "
-                   f"AND e.from_id = r.id AND e.from_coll = 'records' AND e.to_id = ANY({p.add(author_ids)}::text[]) AND e.to_coll IN ('users', 'person') "
-                   f"AND e.ekey = ANY({p.add(kh_author_edges())}::text[]) "
+                   f"AND e.from_id = r.id AND e.from_coll = 'records' AND e.to_id = ANY({p.add(people_ids)}::text[]) AND e.to_coll IN ('users', 'person') "
+                   f"AND e.ekey = ANY({p.add(people_edges())}::text[]) "
                    "AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id) OFFSET 0))")
     if filters.get("only_containers"):      # a flat listing gives a record no arrow, so its sidebar is the groups and the folders
         out.append(WITH_CHILDREN if browse else "(r.kind = 2 OR r.folder)")

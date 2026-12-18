@@ -46,6 +46,25 @@ def turn_time_range(
     return time_range
 
 
+def validate_turn_dates(query: Any) -> Any:
+    """For a chat body's ``model_validator(mode="after")``: a date bound no search can hold is refused, in the
+    request's field names and without the rejected value, as ``/search`` refuses it."""
+    from app.agents.actions.knowledge_graph.ops.time_range import date_bounds_error
+
+    error = date_bounds_error(
+        query.createdAfter, query.createdBefore, query.modifiedAfter, query.modifiedBefore,
+    )
+    if error is not None:
+        raise ValueError(error)
+    return query
+
+
+def request_turn_time_range(query: Any) -> dict[str, int] | None:
+    """The chat body's four date fields as the turn's ``time_range`` (None without any). ``validate_turn_dates``
+    already refused a body whose dates cannot be read."""
+    return turn_time_range(query.createdAfter, query.createdBefore, query.modifiedAfter, query.modifiedBefore)
+
+
 def intersect_time_ranges(
     turn: Mapping[str, Any] | None, own: Mapping[str, Any] | None,
 ) -> dict[str, Any] | None:
@@ -86,5 +105,7 @@ __all__ = [
     "intersect_time_ranges",
     "token_user_id_of",
     "turn_record_filters",
+    "request_turn_time_range",
     "turn_time_range",
+    "validate_turn_dates",
 ]

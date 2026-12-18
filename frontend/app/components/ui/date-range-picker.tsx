@@ -53,6 +53,14 @@ export interface DateRangePickerProps {
    * (same idea as `FilterDropdown` `summaryBelowTrigger`).
    */
   summaryBelowTrigger?: boolean;
+  /** Latest day that can be picked (`YYYY-MM-DD`); later days are shown but cannot be selected. */
+  maxDate?: string;
+  /**
+   * Draw the tabs and the calendar in place, with no trigger and no popover, for a surface that is already a panel.
+   * There is no Apply: `onApply` fires as soon as the dates are complete (one click for On, Before and After, the
+   * second for Between), and the calendar follows `startDate`, `endDate` and `dateType` when the parent changes them.
+   */
+  inline?: boolean;
 }
 
 /**
@@ -122,17 +130,14 @@ const getFirstDayOfMonth = (year: number, month: number): number => {
   return new Date(year, month, 1).getDay();
 };
 
-const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-const MONTHS = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-];
-
-const DATE_TYPE_LABELS: Record<DateFilterType, string> = {
-  on: 'On',
-  between: 'Between',
-  before: 'Before',
-  after: 'After',
+/** The calendar's day and month names in the app's language: a Sunday-first week (as the grid is laid out), two characters of the short name. */
+const weekdayNames = (locale: string): string[] => {
+  const fmt = new Intl.DateTimeFormat(locale, { weekday: 'short' });
+  return Array.from({ length: 7 }, (_, i) => Array.from(fmt.format(new Date(2021, 7, 1 + i))).slice(0, 2).join(''));      // 1 Aug 2021 is a Sunday
+};
+const monthNames = (locale: string): string[] => {
+  const fmt = new Intl.DateTimeFormat(locale, { month: 'long' });
+  return Array.from({ length: 12 }, (_, i) => fmt.format(new Date(2021, i, 15)));
 };
 
 /**
@@ -186,8 +191,19 @@ export function DateRangePicker({
   portalContainer,
   triggerVariant = 'toolbar',
   summaryBelowTrigger = false,
+  maxDate,
+  inline = false,
 }: DateRangePickerProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language || 'en-US';
+  const WEEKDAYS = useMemo(() => weekdayNames(locale), [locale]);
+  const MONTHS = useMemo(() => monthNames(locale), [locale]);
+  const DATE_TYPE_LABELS: Record<DateFilterType, string> = {
+    on: t('dateRangePicker.on'),
+    between: t('dateRangePicker.between'),
+    before: t('dateRangePicker.before'),
+    after: t('dateRangePicker.after'),
+  };
   const effectiveDateType = fixedDateType ?? dateType ?? defaultDateType;
 
   const [isOpen, setIsOpen] = useState(false);
@@ -212,6 +228,19 @@ export function DateRangePicker({
     if (fixedDateType) setSelectedDateType(fixedDateType);
     else if (dateType) setSelectedDateType(dateType);
   }, [fixedDateType, dateType]);
+
+  // Inline, the parent owns the value: a clear or a change from outside shows here too.
+  useEffect(() => {
+    if (!inline) return;
+    if (dateType === 'between') {
+      setSelectedStart(startDate || null);
+      setSelectedEnd(endDate || null);
+    } else {
+      setSelectedStart(startDate || endDate || null);
+      setSelectedEnd(null);
+    }
+    setIsSelectingEnd(false);
+  }, [inline, startDate, endDate, dateType]);
 
   const hasSelection = dateType === 'between'
     ? !!startDate && !!endDate
@@ -280,7 +309,10 @@ export function DateRangePicker({
   };
 
   // Handle day click - supports both single and range selection based on date type
+  const isBeyondMax = (day: number) => Boolean(maxDate) && formatDateForInput(new Date(currentYear, currentMonth, day)) > (maxDate as string);
+
   const handleDayClick = (day: number) => {
+    if (isBeyondMax(day)) return;
     const dateStr = formatDateForInput(new Date(currentYear, currentMonth, day));
 
     if (selectedDateType !== 'between') {
@@ -290,6 +322,7 @@ export function DateRangePicker({
       const merged = withTime ? mergeDateTime(dateStr, prevTime) : dateStr;
       setSelectedStart(merged);
       setSelectedEnd(null);
+      if (inline) onApply(merged, undefined, selectedDateType);
     } else {
       if (!selectedStart || !isSelectingEnd) {
         const { time: startTime } = parseDateTimeBoundary(selectedStart);
@@ -304,8 +337,10 @@ export function DateRangePicker({
         if (dateStr < startKey) {
           setSelectedEnd(selectedStart);
           setSelectedStart(endMerged);
+          if (inline) onApply(endMerged, selectedStart, 'between');
         } else {
           setSelectedEnd(endMerged);
+          if (inline) onApply(selectedStart, endMerged, 'between');
         }
         setIsSelectingEnd(false);
       }
@@ -319,6 +354,9 @@ export function DateRangePicker({
     if (newType !== 'between') {
       setSelectedEnd(null);
       setIsSelectingEnd(false);
+      // Inline there is no Apply: a day already picked takes the new way of reading it at once.
+      const boundary = selectedStart || selectedEnd;
+      if (inline && boundary) onApply(boundary, undefined, newType as DateFilterType);
     }
   };
 
@@ -483,7 +521,7 @@ export function DateRangePicker({
         }}
       >
         <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400, lineHeight: '18px', whiteSpace: 'nowrap' }}>
-          {dateType ? DATE_TYPE_LABELS[dateType].toLowerCase() : 'on'}
+          {dateType ? DATE_TYPE_LABELS[dateType].toLocaleLowerCase(locale) : 'on'}
         </Text>
       </Flex>
       <Flex
@@ -579,41 +617,21 @@ export function DateRangePicker({
     </Flex>
   );
 
-  return (
-    <Popover.Root open={isOpen} onOpenChange={handleOpenChange}>
-      {triggerVariant === 'field' ? (
-        triggerField
-      ) : (
-        <Popover.Trigger>{triggerToolbar}</Popover.Trigger>
-      )}
-
-      <Popover.Content
-        side="bottom"
-        align="start"
-        sideOffset={4}
-        container={portalContainer ?? undefined}
-        style={{
-          padding: '8px',
-          minWidth: '280px',
-          // Frosted like the action menus (shared frost tokens in globals.css)
-          backgroundColor: 'var(--frost-bg-strong)',
-          backdropFilter: 'var(--frost-filter)',
-          WebkitBackdropFilter: 'var(--frost-filter)',
-          border: '1px solid var(--olive-4)',
-          borderRadius: 'var(--radius-2)',
-        }}
-      >
+  const pickerBody = (
+    <>
         {!fixedDateType ? (
           <Tabs.Root value={selectedDateType} onValueChange={handleDateTypeChange}>
             <Tabs.List
               style={{
                 display: 'flex',
+                // The active tab's underline overlaps the list's own by 2px (its negative margin): clip that, so the list never scrolls.
+                overflow: 'hidden',
                 boxShadow: 'inset 0 -2px 0 0 var(--slate-6)',
                 marginBottom: '8px',
                 backgroundColor: 'transparent',
               }}
             >
-              {(['on', 'between', 'before', 'after'] as DateFilterType[]).map((type) => (
+              {((inline ? ['on', 'before', 'after', 'between'] : ['on', 'between', 'before', 'after']) as DateFilterType[]).map((type) => (
                 <Tabs.Trigger
                   key={type}
                   value={type}
@@ -631,6 +649,10 @@ export function DateRangePicker({
                     fontWeight: selectedDateType === type ? '500' : '400',
                     fontSize: '12px',
                     cursor: 'pointer',
+                    minWidth: 0,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
                   }}
                 >
                   {DATE_TYPE_LABELS[type]}
@@ -641,6 +663,7 @@ export function DateRangePicker({
         ) : null}
 
         {/* Date input display */}
+        {!inline && (
         <Flex
           align="center"
           justify="between"
@@ -672,6 +695,7 @@ export function DateRangePicker({
           </Text>
           <MaterialIcon name="calendar_today" size={20} color="var(--slate-11)" />
         </Flex>
+        )}
 
         {withTime ? (
           <Flex direction="column" gap="2" style={{ marginBottom: '12px' }}>
@@ -842,6 +866,17 @@ export function DateRangePicker({
                 align="center"
                 justify="center"
                 onClick={() => isCurrentMonth && handleDayClick(day)}
+                // A day is a button for the keyboard too: Tab reaches it, Enter or Space picks it.
+                role={isCurrentMonth ? 'button' : undefined}
+                tabIndex={isCurrentMonth && !isBeyondMax(day) ? 0 : undefined}
+                aria-pressed={isCurrentMonth ? isDaySelected(day) : undefined}
+                aria-label={isCurrentMonth ? formatDateForInput(new Date(currentYear, currentMonth, day)) : undefined}
+                onKeyDown={(e) => {
+                  if (!isCurrentMonth || (e.key !== 'Enter' && e.key !== ' ')) return;
+                  e.preventDefault();
+                  handleDayClick(day);
+                }}
+                aria-disabled={isCurrentMonth && isBeyondMax(day) ? true : undefined}
                 onMouseEnter={() => {
                   if (isCurrentMonth && isSelectingEnd && selectedDateType === 'between') {
                     setHoveredDay(formatDateForInput(new Date(currentYear, currentMonth, day)));
@@ -853,8 +888,8 @@ export function DateRangePicker({
                 style={{
                   height: '36px',
                   width: '36px',
-                  cursor: isCurrentMonth ? 'pointer' : 'default',
-                  opacity: isCurrentMonth ? 1 : 0.3,
+                  cursor: isCurrentMonth && !isBeyondMax(day) ? 'pointer' : 'default',
+                  opacity: !isCurrentMonth ? 0.3 : isBeyondMax(day) ? 0.4 : 1,
                   backgroundColor: isCurrentMonth && isDaySelected(day)
                     ? 'var(--accent-5)'
                     : isCurrentMonth && isDayInRange(day)
@@ -889,6 +924,7 @@ export function DateRangePicker({
         </Box>
 
         {/* Apply button */}
+        {!inline && (
         <Flex style={{ padding: '8px 0 0 0' }}>
           <Button
             variant="solid"
@@ -905,6 +941,43 @@ export function DateRangePicker({
             Apply
           </Button>
         </Flex>
+        )}
+    </>
+  );
+
+  if (inline) {
+    return (
+      <Box data-testid="date-range-inline" style={{ minWidth: 0 }}>
+        {pickerBody}
+      </Box>
+    );
+  }
+
+  return (
+    <Popover.Root open={isOpen} onOpenChange={handleOpenChange}>
+      {triggerVariant === 'field' ? (
+        triggerField
+      ) : (
+        <Popover.Trigger>{triggerToolbar}</Popover.Trigger>
+      )}
+
+      <Popover.Content
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        container={portalContainer ?? undefined}
+        style={{
+          padding: '8px',
+          minWidth: '280px',
+          // Frosted like the action menus (shared frost tokens in globals.css)
+          backgroundColor: 'var(--frost-bg-strong)',
+          backdropFilter: 'var(--frost-filter)',
+          WebkitBackdropFilter: 'var(--frost-filter)',
+          border: '1px solid var(--olive-4)',
+          borderRadius: 'var(--radius-2)',
+        }}
+      >
+        {pickerBody}
       </Popover.Content>
     </Popover.Root>
   );

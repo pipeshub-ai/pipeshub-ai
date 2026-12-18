@@ -1,7 +1,7 @@
 /**
- * The composer's one Filters button on a desktop: one search field over people, a count badge on the tune icon, and a
- * button that never moves its neighbours. Every API is served by the spec. The wider acceptance cases are in
- * filter-c-acceptance.spec.ts; this one saves the design shots.
+ * The composer's one Filters button on a desktop: a home of one row per kind, a drill-in view per kind with its own
+ * search field, a count badge on the tune icon, and a button that never moves its neighbours. Every API is served
+ * by the spec. The wider acceptance cases are in filter-c-acceptance.spec.ts; this one saves the design shots.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { ARJUN, ask, serveComposerWorld } from './support/composer-world';
@@ -40,12 +40,23 @@ test.describe('One Filters button @smoke', () => {
     await button.click();
     const panel = page.getByTestId('composer-filters-panel');
     await expect(panel).toBeVisible();
+    // Home: one row per kind, each saying "Anyone" or "Any time" until it holds something, and one search field.
+    const home = panel.getByTestId('composer-filter-kinds');
+    await expect(home.getByRole('button', { name: 'Author: Anyone' })).toBeVisible();
+    await expect(home.getByRole('button', { name: 'Last modified by: Anyone' })).toBeVisible();
+    await expect(home.getByRole('button', { name: 'Date: Any time' })).toBeVisible();
+    await expect(panel.getByRole('combobox')).toBeFocused();
+    await expect(panel.getByRole('combobox')).toHaveAttribute('placeholder', 'Search people');
+    await shoot(page, 'filter-c-open-empty');
+
+    // The Author row opens its own view: a back arrow, the kind as its name, and a fresh focused field.
+    await home.getByRole('button', { name: 'Author: Anyone' }).click();
+    await expect(panel).toHaveAttribute('data-view', 'author');
+    await expect(panel.getByRole('button', { name: 'Back to filters' })).toBeVisible();
     const field = panel.getByRole('combobox');
     await expect(field).toBeFocused();
-    await expect(panel.getByText('You', { exact: false }).first()).toBeVisible();
     await expect(panel.getByText('Priya Shah (you)')).toBeVisible();
     await expect(field).toHaveAttribute('placeholder', 'Search people');
-    await shoot(page, 'filter-c-open-empty');
 
     // One letter: people wait for two.
     await field.fill('s');
@@ -70,6 +81,10 @@ test.describe('One Filters button @smoke', () => {
     await field.press('Enter');
     await expect(panel.getByText(`${total} selected`)).toBeVisible();
 
+    // Escape steps back to home first (the rows now say who), and closes the popover from there.
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveAttribute('data-view', 'home');
+    await expect(home.getByRole('button', { name: /^Author: .+ and 1 more$/ })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(panel).toBeHidden();
     await expect(page.getByTestId('composer-filters-badge')).toHaveText(String(total));

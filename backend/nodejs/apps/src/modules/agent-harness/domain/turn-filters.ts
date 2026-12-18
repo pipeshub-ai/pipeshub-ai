@@ -1,14 +1,33 @@
 import type { WorkerFeature } from '../contracts/generated/ext/pipeshub/enums';
 import type { RunInputSnapshot } from './execution';
+import {
+  TURN_DATE_KEYS,
+  type TurnDateKey,
+} from '../../../libs/validators/turn-dates';
 
 /**
- * A chat turn's `filters.people`, which every knowledge search of the run holds to. A worker that reads it
+ * A chat turn's `filters.people` and date bounds, which every knowledge search of the run holds to. A worker that reads it
  * advertises `turn_filters`. Never guarded: an older worker would search without it (it ignores `people`), so such
  * a run waits for a worker that reads it.
  */
 export const TURN_FILTERS_FEATURE: WorkerFeature = 'turn_filters';
 
 const TURN_RECORD_FILTER_KEYS = ['people'] as const;
+
+/** The run input's date bounds: a chat turn's `createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore`. */
+export { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
+
+/** The date bounds an input carries (a child run inherits them), nothing when it carries none. */
+export function turnDatesOfInput(
+  input: RunInputSnapshot | null | undefined,
+): Partial<Record<TurnDateKey, string>> {
+  const dates: Partial<Record<TurnDateKey, string>> = {};
+  for (const key of TURN_DATE_KEYS) {
+    const value = input?.[key];
+    if (value !== undefined) dates[key] = value;
+  }
+  return dates;
+}
 
 /** The `people` of a turn's `filters`. */
 export function turnRecordFiltersOf(
@@ -22,10 +41,13 @@ export function turnRecordFiltersOf(
   return kept;
 }
 
-/** Whether a run's input holds its searches to people. */
+/** Whether a run's input holds its searches to people or to dates. */
 export function carriesTurnFilters(
   input: RunInputSnapshot | null | undefined,
 ): boolean {
   if (input == null) return false;
-  return Object.keys(turnRecordFiltersOf(input.filters)).length > 0;
+  return (
+    Object.keys(turnRecordFiltersOf(input.filters)).length > 0 ||
+    Object.keys(turnDatesOfInput(input)).length > 0
+  );
 }
