@@ -58,8 +58,8 @@ def observe(namespace: str, selector: str) -> dict:
             terminating += 1
         elif any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", [])):
             ready += 1
-        for container in status.get("containerStatuses", []):
-            # Every container: a store or DinD container that was OOMKilled and recovered leaves no trace once its pod is gone.
+        for container in _all_statuses(status):
+            # Every container, init containers included (model-cache): one that was OOMKilled and recovered leaves no trace once its pod is gone.
             for term in (container.get("lastState", {}).get("terminated"), container.get("state", {}).get("terminated")):
                 if term and term.get("reason") == "OOMKilled":
                     ooms[f"{meta['uid']}/{container['name']}"] = {
@@ -109,12 +109,17 @@ def snapshot(namespace: str, out: str) -> int:
         return 2
     state = {
         "start": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "pods": {p["metadata"]["uid"]: {c["name"]: c.get("restartCount", 0) for c in p.get("status", {}).get("containerStatuses", [])}
+        "pods": {p["metadata"]["uid"]: {c["name"]: c.get("restartCount", 0) for c in _all_statuses(p.get("status", {}))}
                  for p in pods},
     }
     with open(out, "w", encoding="utf-8") as handle:
         json.dump(state, handle)
     return 0
+
+
+def _all_statuses(status: dict) -> list:
+    """The pod's container statuses, init containers first: an init container can be OOMKilled too."""
+    return status.get("initContainerStatuses", []) + status.get("containerStatuses", [])
 
 
 def window_findings(state: dict, events: list, pods: list) -> list:
@@ -132,7 +137,7 @@ def window_findings(state: dict, events: list, pods: list) -> list:
     for pod in pods:
         uid, name = pod["metadata"]["uid"], pod["metadata"].get("name")
         before = state["pods"].get(uid)
-        for status in pod.get("status", {}).get("containerStatuses", []):
+        for status in _all_statuses(pod.get("status", {})):
             terminated = [t for t in (status.get("lastState", {}).get("terminated"), status.get("state", {}).get("terminated"))
                           if t and t.get("reason") == "OOMKilled"]
             if not terminated:
@@ -197,7 +202,7 @@ def _valid_poll(row) -> bool:
 
 
 def _judge(rows: list, min_samples: int) -> tuple:
-    if len(rows) < min_samples:
+    if len(rows) < max(min_samples, 1):   # no poll at all is never "observed", whatever --min-samples says
         return 2, f"only {len(rows)} polls (need {min_samples}); the upgrade was not observed"
     for row in rows:
         if not _valid_poll(row):

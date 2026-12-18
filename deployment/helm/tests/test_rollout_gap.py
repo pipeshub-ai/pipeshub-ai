@@ -53,6 +53,10 @@ class Judge(unittest.TestCase):
     def test_a_rollout_that_keeps_a_pod_ready_passes(self) -> None:
         self.assertEqual(rollout_gap.judge(series(2, 2, 1, 1, 1, 2, 2, 2, 2, 2), 3)[0], 0)
 
+    def test_no_poll_at_all_is_not_observed_even_with_min_samples_zero(self) -> None:
+        code, message = rollout_gap.judge([], 0)
+        self.assertEqual(code, 2, message)
+
     def test_no_ready_pod_in_a_poll_is_a_gap(self) -> None:
         code, message = rollout_gap.judge(series(2, 1, 0, 0, 1, 2), 3)
         self.assertEqual(code, 1)
@@ -223,6 +227,13 @@ class Sampler(unittest.TestCase):
         rows = self.sample("--settle", "0.05")
         self.assertTrue(rows[-1].get("settle_cap"))
 
+    def test_an_init_container_oom_is_recorded_too(self) -> None:
+        victim = pod("a")
+        victim["status"]["initContainerStatuses"] = [{"name": "model-cache", "restartCount": 1,
+                                                      "lastState": {"terminated": {"reason": "OOMKilled", "finishedAt": INSIDE}}}]
+        self.pods(0, victim, pod("b"))
+        self.assertEqual(list(self.sample("--settle", "0")[0]["ooms"]), ["a/model-cache"])
+
     def test_oom_terminations_of_every_container_are_recorded_by_pod_and_container(self) -> None:
         # An app pod's DinD container, which the app-only restart count never looks at.
         victim = pod("a", dind=2)
@@ -295,6 +306,13 @@ class Window(unittest.TestCase):
         found = rollout_gap.window_findings(self.state, [], [oom_pod("store", INSIDE, restarts=2)])
         self.assertEqual(len(found), 1)
         self.assertIn("qdrant", found[0])
+
+    def test_an_init_container_oom_inside_the_window_fails(self) -> None:
+        p = {"metadata": {"uid": "app", "name": "app"}, "status": {"containerStatuses": [], "initContainerStatuses": [{
+            "name": "model-cache", "restartCount": 1, "lastState": {"terminated": {"reason": "OOMKilled", "finishedAt": INSIDE}}}]}}
+        found = rollout_gap.window_findings(self.state, [], [p])
+        self.assertEqual(len(found), 1)
+        self.assertIn("model-cache", found[0])
 
     def test_a_restart_count_that_grew_after_an_oom_fails_even_if_the_stamp_is_old(self) -> None:
         self.assertEqual(len(rollout_gap.window_findings(self.state, [], [oom_pod("store", BEFORE, restarts=2)])), 1)
@@ -391,6 +409,16 @@ class SmokeStep(unittest.TestCase):
 
     script = (HERE / "kind_smoke.sh").read_text()
     step = script.split("rollout_keeps_ready() {", 1)[1].split("\n}\n", 1)[0]
+
+    def test_the_background_workers_are_reaped_on_any_exit_before_work_is_removed(self) -> None:
+        # An interrupted upgrade skips the step's own stop: the EXIT trap must stop the sampler and the monitor, or they outlive
+        # the cluster (their stop file is under WORK, which the trap removes).
+        cleanup = self.script.split("cleanup() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn('kill "$pid"', cleanup)
+        self.assertLess(cleanup.index('kill "$pid"'), cleanup.index('rm -rf "$WORK"'))
+        step = self.script.split("rollout_keeps_ready() {", 1)[1]
+        self.assertIn('BG_PIDS+=("$sampler")', step)
+        self.assertIn('BG_PIDS+=("$monitor")', step)
 
     def test_the_step_runs_on_two_nodes_with_scaled_down_requests(self) -> None:
         self.assertIn('"$KIND_NODES" -lt 2 ]]; then KIND_NODES=2', self.script)

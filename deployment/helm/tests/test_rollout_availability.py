@@ -30,6 +30,29 @@ class RolloutAvailability(unittest.TestCase):
         self.assertGreaterEqual(tolerated, STARTUP_BURST_SECONDS, probe)
         self.assertGreaterEqual(probe["timeoutSeconds"], 10, probe)
 
+    def test_readiness_leaves_the_service_before_liveness_would_restart(self) -> None:
+        # A starved pod may leave the Service before the burst ends (readiness tolerates less than STARTUP_BURST_SECONDS):
+        # that is intended. It stops taking traffic and is not restarted; availability through it comes from a second Ready
+        # pod or, with one replica, from rolling surge-first (the old pod serves until the new one is Ready).
+        container = app_container(render())
+        def tolerated(probe):
+            return probe["periodSeconds"] * (probe["failureThreshold"] - 1) + probe["timeoutSeconds"]
+        self.assertLess(tolerated(container["readinessProbe"]), tolerated(container["livenessProbe"]))
+
+    def test_no_spread_while_the_app_pod_holds_a_disk_one_node_attaches(self) -> None:
+        # A replacement steered to another node would wait for the ReadWriteOnce disk the old pod holds.
+        def placement(*sets):
+            spec = render(*[x for s in sets for x in ("--set", s)])["spec"]["template"]["spec"]
+            return spec.get("affinity"), spec.get("topologySpreadConstraints")
+        rwo = placement("persistence.enabled=true", "persistence.accessModes={ReadWriteOnce}", "replicaCount=1")
+        self.assertEqual(rwo, (None, None))
+        claim = placement("persistence.enabled=false", "sandbox.dind.enabled=true", "config.sandboxMode=docker",
+                          "sandbox.dind.storage.existingClaim=cache")
+        self.assertEqual(claim, (None, None))
+        shared = placement("persistence.enabled=true", "persistence.accessModes={ReadWriteMany}")
+        self.assertIsNotNone(shared[0])
+        self.assertIsNotNone(shared[1])
+
     # Detection is bounded by the probe (period x failures); completing the restart is bounded by the kubelet, which sends
     # SIGKILL when terminationGracePeriodSeconds ends whether or not the process handles SIGTERM. Both are asserted.
     DETECTION_LIMIT = 300

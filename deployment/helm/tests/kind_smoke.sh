@@ -107,6 +107,7 @@ if [[ "${SMOKE_ROLLOUT:-}" == "1" && "$KIND_NODES" -lt 2 ]]; then KIND_NODES=2; 
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pipeshub-kind-smoke.XXXXXX")"
 PF_PID=""
+BG_PIDS=()   # the rollout step's sampler and monitor: stopped and reaped on any exit, before WORK (their stop file) is removed
 
 dump_failure() {
   echo "----- pods -----" >&2
@@ -128,6 +129,8 @@ dump_failure() {
 cleanup() {
   local ec=$?
   if [[ -n "$PF_PID" ]]; then kill "$PF_PID" >/dev/null 2>&1 || true; fi
+  local pid
+  for pid in ${BG_PIDS[@]+"${BG_PIDS[@]}"}; do kill "$pid" >/dev/null 2>&1 || true; wait "$pid" 2>/dev/null || true; done
   if [[ "$ec" -ne 0 ]]; then
     dump_failure || true
   fi
@@ -500,6 +503,7 @@ rollout_keeps_ready() {
   python3 "$tool" snapshot "$NAMESPACE" "$window" || die "rollout_keeps_ready: cannot snapshot the pods"
   python3 "$tool" sample "$NAMESPACE" "$label" "$samples" "$stop" --interval "$interval" &
   local sampler=$! rc=0
+  BG_PIDS+=("$sampler")
   # The upgrade waits for a valid baseline poll: otherwise the first poll could already contain a restart that the
   # upgrade caused, and the baseline would absorb it.
   local waited=0
@@ -516,6 +520,7 @@ rollout_keeps_ready() {
     done
   ) &
   local monitor=$!
+  BG_PIDS+=("$monitor")
   helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
     --set-string "podAnnotations.rollout-check=$(date +%s)" \
     --wait --timeout "$HELM_TIMEOUT" >/dev/null || rc=$?
@@ -526,6 +531,7 @@ rollout_keeps_ready() {
   kill "$monitor" 2>/dev/null || true
   wait "$monitor" 2>/dev/null || true
   wait "$sampler" || die "rollout_keeps_ready: the sampler failed"
+  BG_PIDS=()
   [[ "$rc" -eq 0 ]] || die "rollout_keeps_ready: the upgrade did not complete (${rc})"
   python3 "$tool" check "$samples" --min-samples "$min_polls" || die "rollout_keeps_ready: the rollout was not available or not observed (exit $?)"
   # Only this window counts: an install-time OOM that recovered, or an old eviction event, is history.

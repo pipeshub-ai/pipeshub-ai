@@ -374,7 +374,8 @@ spec:
       {{- if .Values.affinity }}
       affinity:
         {{- toYaml .Values.affinity | nindent 8 }}
-      {{- else if .Values.spreadAcrossNodes }}
+      {{- else if and .Values.spreadAcrossNodes (not (include "pipeshub-ai.appHoldsADisk" .)) }}
+      {{- /* Not with a disk only one node attaches: a replacement steered to another node would wait for it. */}}
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
