@@ -55,6 +55,15 @@ async def test_a_footnote_matching_no_record_is_not_counted_as_an_unresolved_ref
     assert "citations.unresolved_refs" not in caplog.text
 
 
+async def test_an_explicit_ref_in_a_footnote_the_engine_cannot_map_is_counted(caplog: pytest.LogCaptureFixture) -> None:
+    from tests.support.log_capture import logged_line
+
+    context, read = await _searched()
+    with caplog.at_level(logging.WARNING, logger="app.utils.citations"):
+        EngineAnswer(context, lambda: read)("Revenue grew 11% [1].\n\nSources:\n[1] [margins](ref42)")
+    assert logged_line(caplog.records, logging.WARNING, "citations.unresolved_refs").dropped_before == 1
+
+
 async def test_f3_a_footnote_naming_a_record_the_run_read_is_cited() -> None:
     context, read = await _searched()
     text, citations = EngineAnswer(context, lambda: read)("Revenue grew 11% [1].\n\nSources:\n[1] Q3 report")

@@ -145,6 +145,16 @@ class TestCitationsInAnAnswer:
         text, _, removed, removed_refs = accepted_turn_citations("A [source](ref8,ref9).", mapper)
         assert (removed, removed_refs) == (1, 2)
 
+    @pytest.mark.parametrize(("written", "ids"), [
+        ("Fact [source]([ref8]).", 1),            # a wrapped id
+        ("Fact https://ref8.xyz.", 1),            # the full stop ends the sentence, not the URL
+        ("Fact https://ref8.xyz.example now", 0),  # a longer host is not an id
+        ("Fact [source](ref8).", 1),
+    ])
+    def test_a_removed_id_counts_once_in_each_form_the_normalizer_reads(self, written: str, ids: int) -> None:
+        mapper, _ = self._mapper()
+        assert accepted_turn_citations(written, mapper)[3] == ids
+
 
 # A link the model writes from injected document text: none may keep a target outside this turn's evidence.
 _OUTSIDE_FORMS = [

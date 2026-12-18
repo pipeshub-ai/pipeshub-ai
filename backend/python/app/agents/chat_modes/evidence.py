@@ -219,6 +219,12 @@ _BRACKET_REF_RE: Final = re.compile(r"\[\s*(ref\d+)\s*\]")
 _BARE_REF_RE: Final = re.compile(r"(?<![\w/.=(\[-])(ref\d+)(?![\w/-])")
 # A citation id as a link or bare URL names it: ``ref8`` or the ``https://ref8.xyz`` the model is shown.
 _REF_TARGET_RE: Final = re.compile(r"ref\d+|https?://ref\d+\.xyz/?")
+
+
+def _ids_in(target: str) -> int:
+    """How many citation ids a removed link target or bare URL names: ``ref8``, ``https://ref8.xyz``, each of a grouped
+    ``ref8,ref9``, and a wrapped ``[ref8]``; sentence punctuation after it is not part of it."""
+    return sum(bool(_REF_TARGET_RE.fullmatch(part.strip().strip("[]").rstrip(".,;:!?)"))) for part in target.split(","))
 # Anything a markdown renderer (GFM autolinks included) could turn into a link: any scheme, `www.` and `mailto:`,
 # in any case, with the parentheses or angle brackets around it.
 _BARE_URL_RE: Final = re.compile(
@@ -265,7 +271,7 @@ def accepted_turn_citations(
             kept += 1
             return space + keep(f"{bang}[{words}]({target})")
         removed += 1
-        removed_refs += sum(bool(_REF_TARGET_RE.fullmatch(part)) for part in target.split(","))  # "ref8,ref9" too
+        removed_refs += _ids_in(target)
         dropped = words.strip().lower() in _LABELS or _NUMBER_ONLY_RE.fullmatch(words)
         return "" if dropped else space + words
 
@@ -291,7 +297,7 @@ def accepted_turn_citations(
         if match.group("url") in urls:
             return match.group(0)
         removed += 1
-        removed_refs += bool(_REF_TARGET_RE.fullmatch(match.group("url")))
+        removed_refs += _ids_in(match.group("url"))
         return ""
 
     # Kept links are set aside while the rest is searched, so nothing outside them can pass as one.

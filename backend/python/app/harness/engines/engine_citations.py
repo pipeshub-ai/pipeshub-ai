@@ -200,6 +200,7 @@ def _links(fragments: Iterable[str], read: ReadRecords, counts: _Counts) -> str:
         ref = read.ref_for(fragment)
         if ref is None:
             counts.dropped += 1
+            counts.dropped_refs += len(_REF_LINK.findall(fragment))  # an explicit [label](refN) it could not map
         elif ref not in refs:
             refs.append(ref)
             counts.mapped += 1
