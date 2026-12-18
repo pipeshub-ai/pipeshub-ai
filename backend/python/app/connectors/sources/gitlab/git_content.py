@@ -508,8 +508,14 @@ class MissBatcher:
         except Exception as e:
             logger.warning("gitlab.git_content.batch_failed error_class=%s", type(e).__name__)
             failure = git_cli.GitFailure("other", type(e).__name__)
-        if failure is not None:
+        if failure is None:
+            self.failures.pop(key, None)  # an earlier batch's failure no longer describes the project
+        else:
+            # Every waiter of the batch reads it (none removes it), so none of them falls back to the API after a 429.
             self.failures[key] = failure
+            if verdict_for(failure).rate_limited:
+                # The account block a refused head fetch arms, armed here for an explicit want too, before any caller is answered.
+                self.content.git.block_after_rate_limit()
             # The batch applies a refusal itself: every caller may have stopped waiting. Its own claim goes first (a drop leaves a
             # copy in use), and the copy is marked refused before any caller gets its answer.
             if batch.lease is not None:

@@ -341,6 +341,39 @@ async def test_git_off_reads_raw_as_before() -> None:
     raw.assert_awaited_once()
 
 
+async def test_a_rate_limited_batch_pauses_every_waiter_and_blocks_the_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two index misses of one project share a batch whose git answers 429: both pause the connector for the account block, and
+    neither falls back to the API."""
+    import time as _time
+
+    monkeypatch.setattr(gc, "READ_LINGER_S", 0.05)
+    monkeypatch.setattr(gc, "READ_LINGER_MAX_S", 0.2)
+    cache = _Cache(fetch_ok=False)
+    repos, raw = _world(cache)
+    blocked_until = [0.0]
+    repos.git.rate_limit_wait = lambda: max(0.0, blocked_until[0] - _time.monotonic())  # type: ignore[attr-defined]
+    repos.git.block_after_rate_limit = lambda: blocked_until.__setitem__(0, _time.monotonic() + 60)  # type: ignore[attr-defined]
+    batcher = gc.MissBatcher(SimpleNamespace(git=repos.git))
+    fetches: list[list[str]] = []
+
+    async def fetch(key, path, shas, sizes, synced):
+        fetches.append(sorted(shas))
+        return set(), git_cli.GitFailure("http_status", "429")
+
+    batcher._fetch = fetch  # type: ignore[method-assign]
+    cache.batcher = batcher
+    results = await asyncio.gather(
+        _read(repos, _record(A, size=10)), _read(repos, _record(_sha(2), size=10)), return_exceptions=True,
+    )
+
+    assert fetches == [sorted([A, _sha(2)])], "the two misses were one batch"
+    for paused in results:
+        assert isinstance(paused, HTTPException) and paused.status_code == 429, paused
+        assert paused.headers["X-Source-Paused-Scope"] == "connector"
+        assert int(paused.headers["Retry-After"]) >= 59, "the pause follows the account block, not a one-second retry"
+    raw.assert_not_awaited()
+
+
 async def test_a_failed_batch_falls_to_the_raw_read() -> None:
     cache = _Cache(fetch_ok=False)
     key = RepoKey("org-1", "conn", "7")
