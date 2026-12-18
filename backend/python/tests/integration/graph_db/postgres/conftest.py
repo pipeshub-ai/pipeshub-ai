@@ -12,8 +12,8 @@ import pytest
 
 from app.core.db import DbConfig, KernelDB
 from app.core.org_context import OrgContext, bind
-from app.edition_services import PostgresGraphProvider
 from app.services.graph_db.postgres.kg import read as kg_read
+from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 from .pg_support import KG_TABLES
 
@@ -119,8 +119,16 @@ async def pg_db(pg_required: None) -> AsyncIterator[KernelDB]:
 
 @pytest.fixture
 def pg_provider(pg_db) -> PostgresGraphProvider:
-    """The provider the services build (``app.edition_services``)."""
     return PostgresGraphProvider(logging.getLogger("pg-graph"), pg_db)
+
+
+@pytest.fixture
+def pg_service_provider(pg_db) -> PostgresGraphProvider:
+    """The provider class the services build (``app.edition_services``), for a test of a service end to end; ``pg_provider`` is the
+    provider these tests' mechanics are written for."""
+    from app.edition_services import PostgresGraphProvider as ServiceProvider
+
+    return ServiceProvider(logging.getLogger("pg-graph"), pg_db)
 
 
 @pytest.fixture
