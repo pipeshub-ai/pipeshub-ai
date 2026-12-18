@@ -1,5 +1,6 @@
 """NODE_OPTIONS preloads (auto-instrumentation hooks) must not reach the Playwright driver."""
 
+import importlib
 import subprocess
 import sys
 import textwrap
@@ -51,8 +52,6 @@ def test_clean_driver_env_drops_empty_key_keeps_rest_and_input() -> None:
 
 @pytest.mark.parametrize("engine", ["playwright", "patchright"])
 def test_installed_hook_cleans_what_the_engine_would_pass(engine: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    import importlib
-
     pytest.importorskip(engine)
     transport = playwright_env.driver_transport_module(engine)
     monkeypatch.setattr(transport, "get_driver_env", lambda: {"NODE_OPTIONS": OTEL, "K": "v"})  # restored on teardown
@@ -190,7 +189,6 @@ def test_driver_start_hangs_on_blocking_preload_and_completes_with_the_fix(packa
 def test_driver_start_still_asks_the_hook_point_for_its_env(package: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails loudly if the library renames get_driver_env or builds the driver env some other way."""
     pytest.importorskip(package)
-    import importlib
 
     transport = playwright_env.driver_transport_module(package)
     seen: list[int] = []
@@ -235,6 +233,7 @@ def test_install_fails_loudly_when_no_transport_module_or_no_hook(monkeypatch: p
     with pytest.raises(ImportError, match="none of"):
         playwright_env.install_clean_driver_env("fakeengine2")
     (pkg / "_impl" / "transport.py").write_text("x = 1\n")
+    importlib.invalidate_caches()  # the finder cached _impl before the file existed; same-mtime dirs would hide it
     with pytest.raises(AttributeError):
         playwright_env.install_clean_driver_env("fakeengine2")
 
