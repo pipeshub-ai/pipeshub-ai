@@ -148,6 +148,24 @@ def test_unpack_refuses_a_part_under_a_symlinked_folder(unpack: ModuleType, tmp_
     assert _files(outside) == set()
 
 
+def test_unpack_refuses_a_package_over_the_total_size_limit(
+    unpack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert unpack.MAX_TOTAL_UNPACKED_BYTES == 256 * 1024 * 1024
+    monkeypatch.setattr(unpack, "MAX_TOTAL_UNPACKED_BYTES", 4096)
+    # Each part is small; together they pass the limit, and compress to almost nothing.
+    source = _docx(tmp_path / "in.docx", {f"word/media/p{i}.bin": "0" * 2048 for i in range(3)})
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match="unpacks to over"):
+        unpack.unpack(str(source), str(out))
+    assert _files(out) == set()
+
+    monkeypatch.setattr(unpack, "MAX_TOTAL_UNPACKED_BYTES", 64 * 1024)
+    unpack.unpack(str(source), str(out))
+    assert "word/media/p2.bin" in _files(out)
+
+
 def test_parse_xml_refuses_a_doctype(unpack: ModuleType) -> None:
     with pytest.raises(ValueError, match="DOCTYPE"):
         unpack.parse_xml(ENTITY_PART.encode())
