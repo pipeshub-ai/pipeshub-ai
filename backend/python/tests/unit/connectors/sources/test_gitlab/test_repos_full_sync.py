@@ -177,6 +177,30 @@ class TestCodeRepoCheckpoints:
             "included": [], "applying": False,
         }
 
+    async def test_older_builds_rename_walk_at_the_same_sha_invalidates_the_stamp(self) -> None:
+        """An older build rewalks a renamed project at the same sha (storing encoded ids) and merges the new path into the
+        checkpoint, keeping this build's nonce. The stamp must no longer let git apply a raw-id delta to those records."""
+        from app.connectors.sources.gitlab.code_scheme import read_code_scheme
+        from app.connectors.sources.gitlab.git_sync import stamp_valid
+
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        store: dict[str, dict] = {}
+
+        async def merge(key: str, data: dict) -> None:  # the stores merge (``SET sp += $data``)
+            store.setdefault(key, {}).update(data)
+
+        c.record_sync_point.update_sync_point = AsyncMock(side_effect=merge)
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=lambda key: dict(store.get(key, {})))
+
+        await repos._update_code_repo_checkpoint(_PROJECT_ID, "sha-a", "g/p", "main", stamp=True)
+        checkpoint = await repos._get_code_sync_point(_PROJECT_ID)
+        assert stamp_valid(checkpoint, await read_code_scheme(c.record_sync_point, _PROJECT_ID))
+
+        await merge(repos_module._code_sync_point_key(_PROJECT_ID), {"last_commit_sha": "sha-a", "project_path": "g/renamed"})
+        checkpoint = await repos._get_code_sync_point(_PROJECT_ID)
+        assert not stamp_valid(checkpoint, await read_code_scheme(c.record_sync_point, _PROJECT_ID))
+
 
 # ===========================================================================
 # _sync_repo_full tests

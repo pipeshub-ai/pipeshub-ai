@@ -24,19 +24,22 @@ class TestWebUrl:
 
 
 class TestStamp:
-    scheme = {"stampV": 2, "stampNonce": "n1", "stampSha": A}
+    scheme = {"stampV": 2, "stampNonce": "n1", "stampSha": A, "stampPath": "g/p"}
 
     def test_valid_when_no_checkpoint(self) -> None:
         assert gs.stamp_valid(None, self.scheme)
         assert gs.stamp_valid({}, self.scheme)
 
     def test_valid_when_nonce_and_sha_match(self) -> None:
-        assert gs.stamp_valid({"last_commit_sha": A, "nonce": "n1"}, self.scheme)
+        assert gs.stamp_valid({"last_commit_sha": A, "nonce": "n1", "project_path": "g/p"}, self.scheme)
 
     @pytest.mark.parametrize("checkpoint", [
-        {"last_commit_sha": A},  # an older build wrote it
-        {"last_commit_sha": A, "nonce": "other"},
-        {"last_commit_sha": B, "nonce": "n1"},
+        {"last_commit_sha": A, "project_path": "g/p"},  # an older build wrote it
+        {"last_commit_sha": A, "nonce": "other", "project_path": "g/p"},
+        {"last_commit_sha": B, "nonce": "n1", "project_path": "g/p"},
+        # An older build rewalked the renamed project at the same sha (encoded ids) and merged its new path in, keeping the nonce.
+        {"last_commit_sha": A, "nonce": "n1", "project_path": "g/renamed"},
+        {"last_commit_sha": A, "nonce": "n1"},
     ])
     def test_invalid_when_checkpoint_is_not_the_stamped_one(self, checkpoint: dict) -> None:
         assert not gs.stamp_valid(checkpoint, self.scheme)
@@ -44,6 +47,7 @@ class TestStamp:
     @pytest.mark.parametrize("scheme", [
         {}, {"stampV": 1, "stampNonce": "n", "stampSha": A}, {"stampV": True, "stampNonce": "n", "stampSha": A},
         {"stampV": 2, "stampNonce": "", "stampSha": A}, {"stampV": 2, "stampNonce": "n"}, {"stampV": 2, "stampNonce": 5, "stampSha": A},
+        {"stampV": 2, "stampNonce": "n", "stampSha": A}, {"stampV": 2, "stampNonce": "n", "stampSha": A, "stampPath": ""},
     ])
     def test_invalid_stamp(self, scheme: dict) -> None:
         assert not gs.stamp_valid(None, scheme)

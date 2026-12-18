@@ -1391,6 +1391,7 @@ class ReposSync:
         if stamp:
             await write_code_scheme(
                 self.c.record_sync_point, project_id, stampV=STAMP_VERSION, stampNonce=nonce, stampSha=commit_sha,
+                stampPath=project_path,
             )
         await self._record_synced_commit(project_id, commit_sha)
         if self._dates is not None:

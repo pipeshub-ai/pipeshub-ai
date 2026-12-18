@@ -136,17 +136,18 @@ def stamp_valid(checkpoint: dict[str, Any] | None, scheme: dict[str, Any]) -> bo
     """The scheme stamp of the keep-point proves the stored code ids are raw (so git may list).
 
     Valid = present with ``stampV == 2`` and either no code checkpoint exists (a platform full sync deleted it and nothing has written one
-    since) or the checkpoint's nonce and sha equal the stamp's. A checkpoint an older build wrote has no nonce, and its merged writes move
-    the sha, so a rollback always invalidates the stamp; a checkpoint written without earning the stamp has a nonce the stamp never saw."""
+    since) or the checkpoint's nonce, sha and project path equal the stamp's. A checkpoint an older build wrote has no nonce, and its merged
+    writes move the sha or the path (an older build rewalks a renamed project at the same sha), so a rollback always invalidates the stamp;
+    a checkpoint written without earning the stamp has a nonce the stamp never saw."""
     if scheme.get("stampV") != STAMP_VERSION or isinstance(scheme.get("stampV"), bool):
         return False
-    nonce, sha = scheme.get("stampNonce"), scheme.get("stampSha")
-    if not isinstance(nonce, str) or not nonce or not isinstance(sha, str) or not sha:
+    nonce, sha, path = scheme.get("stampNonce"), scheme.get("stampSha"), scheme.get("stampPath")
+    if not all(isinstance(v, str) and v for v in (nonce, sha, path)):
         return False
-    cp_sha = (checkpoint or {}).get("last_commit_sha")
-    if not cp_sha:
+    cp = checkpoint or {}
+    if not cp.get("last_commit_sha"):
         return True
-    return (checkpoint or {}).get("nonce") == nonce and cp_sha == sha
+    return cp.get("nonce") == nonce and cp["last_commit_sha"] == sha and cp.get("project_path") == path
 
 
 def encoded_ids(rows: Iterable[tuple[str, str | None]]) -> bool:
