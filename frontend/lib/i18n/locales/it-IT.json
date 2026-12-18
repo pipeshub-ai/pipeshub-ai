@@ -5954,7 +5954,9 @@
         "previewCut": "Vengono mostrati i primi 200 KB. Scarica il file per vederlo tutto.",
         "previewError": "Impossibile aprire il file",
         "removeTitle": "Eliminare {{path}}?",
-        "removeBody": "{{path}} verrà rimosso dalla skill. Le versioni precedenti nella cronologia della skill lo mantengono."
+        "removeBody": "{{path}} verrà rimosso dalla skill. Le versioni precedenti nella cronologia della skill lo mantengono.",
+        "downloadWarnTitle": "Scaricare {{path}}?",
+        "downloadAnyway": "Scarica"
       },
       "versions": {
         "empty": "Ancora nessuna cronologia delle versioni.",
@@ -5982,6 +5984,7 @@
         "preview": "Anteprima",
         "previewError": "Impossibile visualizzare l'anteprima di questa skill",
         "confirmImport": "Importa skill",
+        "confirmWithoutRefused": "Importa senza questi file",
         "source": "Origine: {{source}}",
         "nameHint": "Minuscolo in kebab-case. Modificalo se il nome originale è già quello di una skill integrata (ad esempio pptx).",
         "nameInvalid": "Il nome deve contenere lettere minuscole, numeri e trattini singoli.",
@@ -5989,10 +5992,9 @@
         "resourceCount_one": "{{count}} risorsa",
         "resourceCount_other": "{{count}} risorse",
         "resourceCount_many": "{{count}} risorse",
-        "skippedBinary_one": "{{count}} file non è stato importato. Vedi gli avvisi.",
-        "skippedBinary_other": "{{count}} file non sono stati importati. Vedi gli avvisi.",
-        "skippedBinary_many": "{{count}} file non sono stati importati. Vedi gli avvisi.",
-        "filesLabel": "File nel pacchetto"
+        "filesLabel": "File nel pacchetto",
+        "refusedTitle": "File che non è possibile importare",
+        "refusedNote": "Non viene importato nulla a meno che tu non importi la skill senza questi file."
       },
       "candidates": {
         "title": "Skill candidate in attesa",

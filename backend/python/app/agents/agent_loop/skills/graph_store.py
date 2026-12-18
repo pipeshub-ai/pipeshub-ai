@@ -54,6 +54,7 @@ documents per org, not millions, so this stays cheap.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -112,6 +113,7 @@ from app.agents.agent_loop.skills.resource_blobs import (
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import org_of
 from app.modules.agents.privacy.ledger import SkillOrigin
+from app.services.skills.binary_resources import file_warning
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -329,9 +331,13 @@ class _ResourceRef:
     size: int
     sha256: str
     content_type: str
+    # What people should know of the file (`binary_resources.FileVerdict.warning`), "" for nothing.
+    warning: str = ""
 
 
 _RESOURCE_ARRAYS = ("resourcePaths", "resourceDocIds", "resourceSizes", "resourceSha256", "resourceContentTypes")
+# Index-aligned with `resourcePaths` too, but optional: a document written before warnings has none.
+_RESOURCE_WARNINGS = "resourceWarnings"
 _MOVE_ATTEMPTS = 3
 
 
@@ -397,14 +403,18 @@ def _refs_of(doc: Mapping[str, Any]) -> dict[str, _ResourceRef]:
             return {}
         raise _unreadable(doc, "file metadata arrays of different lengths")
     refs: dict[str, _ResourceRef] = {}
-    for path, doc_id, stored_size, sha, ctype in zip(*columns, strict=True):
+    # A warning is advice, not part of the file: a column that does not line up is dropped, not made unreadable.
+    warnings = [str(w or "") for w in doc.get(_RESOURCE_WARNINGS) or []]
+    if len(warnings) != len(columns[0]):
+        warnings = [""] * len(columns[0])
+    for (path, doc_id, stored_size, sha, ctype), warning in zip(zip(*columns, strict=True), warnings, strict=True):
         # A size that is not a whole number (or a path that is not text) is a partial or foreign write: unreadable,
         # as misaligned arrays are, rather than an error no caller expects.
         size = int(stored_size) if isinstance(stored_size, float) and stored_size.is_integer() else stored_size
         if not isinstance(path, str) or isinstance(size, bool) or not isinstance(size, (int, str)):
             raise _unreadable(doc, "a file metadata value of the wrong type")
         try:
-            refs[path] = _ResourceRef(str(doc_id), int(size), str(sha), str(ctype))
+            refs[path] = _ResourceRef(str(doc_id), int(size), str(sha), str(ctype), warning)
         except ValueError:
             raise _unreadable(doc, "a file size that is not a number") from None
     return refs
@@ -443,6 +453,7 @@ def _resource_fields(refs: Mapping[str, _ResourceRef]) -> dict[str, list[Any]]:
         "resourceSizes": [refs[p].size for p in paths],
         "resourceSha256": [refs[p].sha256 for p in paths],
         "resourceContentTypes": [refs[p].content_type for p in paths],
+        _RESOURCE_WARNINGS: [refs[p].warning for p in paths],
         "resourceContents": [],
     }
 
@@ -508,7 +519,7 @@ def _blob_fields_as_stored(doc: Mapping[str, Any]) -> dict[str, Any]:
     try:
         return _resource_fields(_refs_of(doc))
     except _MalformedFiles:
-        return {k: doc[k] for k in _RESOURCE_ARRAYS if k in doc}
+        return {k: doc[k] for k in (*_RESOURCE_ARRAYS, _RESOURCE_WARNINGS) if k in doc}
 
 
 def _document_ids(docs: Iterable[Mapping[str, Any]]) -> set[str]:
@@ -1273,6 +1284,18 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         doc = await self._get_org_doc(name)
         return SkillLabels.of(doc) if doc is not None else None
 
+    async def file_warnings(self, name: str) -> dict[str, str]:
+        """`{path: warning}` of the skill's files that carry one (a macro, an external link, ...), as stored with
+        them when they were added. A file stored before warnings, or a document whose files can't be read, has none."""
+        doc = await self._get_org_doc(name)
+        if doc is None or not _is_blob_shaped(doc):
+            return {}
+        try:
+            refs = _refs_of(doc)
+        except _MalformedFiles:
+            return {}
+        return {path: ref.warning for path, ref in refs.items() if ref.warning}
+
     async def rename(self, name: str, display_name: str | None, expected_updated_at: int | None = None) -> SkillLabels:
         """Give a skill the name people see (UI-B4); ``None`` goes back to its id. Its ``name`` stays: agents,
         installations, commands and history reach it by that, so nothing that names it changes. A name another skill
@@ -1340,9 +1363,11 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
                 if ref is not None and verify and ref.document_id not in stored and not await self._still_holds(ref):
                     ref = None
                 if ref is None:
+                    # The policy admitted the file before it got here; asked again for the warning it is stored with.
+                    warning = await asyncio.to_thread(file_warning, path, data) if isinstance(content, bytes) else ""
                     document_id = await skill_resource_blobs().put(self._org_id, self._key(name), path, data, ctype)
                     stored.add(document_id)
-                    ref = known[(sha, ctype)] = _ResourceRef(document_id, len(data), sha, ctype)
+                    ref = known[(sha, ctype)] = _ResourceRef(document_id, len(data), sha, ctype, warning)
                 refs[path] = ref
         except BaseException:
             # A later file failed: the ones this call already stored are named by nothing.

@@ -25019,6 +25019,11 @@ components:
                 items:
                   type: string
               description: Bundled resource paths grouped by first path segment (e.g. `scripts`, `references`, `assets`, or `files` for root-level files).
+            fileWarnings:
+              type: object
+              additionalProperties:
+                type: string
+              description: "`GET /skills/{name}` only: the warning stored with each file that has one (it contains macros, external links, is encrypted, ...), by path."
 
     SkillCommandArgument:
       type: object
@@ -25339,6 +25344,16 @@ components:
                 description: Bytes.
               binary:
                 type: boolean
+              warning:
+                type: string
+                nullable: true
+                description: What people should know of the file (it contains macros, external links, is encrypted, ...); it is stored with the file.
+                example: "contains macros; macros are removed from generated files"
+        refused:
+          type: array
+          description: Files the import leaves out, each with why. A save stores nothing while any is listed, unless it passes `acceptRefusals=true`.
+          items:
+            $ref: '#/components/schemas/SkillFileRefusalItem'
         digest:
           type: string
           description: The content digest of what was previewed (`sha256:<hex>`). Pass it to the save route so it stores this content and no other.
@@ -25351,7 +25366,7 @@ components:
           type: array
           items:
             type: string
-          description: Resource paths that were skipped because they are binary files the deployment does not admit.
+          description: The paths of `refused`.
         sourceLabel:
           type: string
           example: "npm:@anthropic/skill-pdf"
@@ -25360,6 +25375,32 @@ components:
           description: What the content scanner found in the source, shown before the import (SEC-SC-04).
           items:
             $ref: '#/components/schemas/SkillFinding'
+    SkillFileRefusalItem:
+      type: object
+      required: [path, reason]
+      properties:
+        path:
+          type: string
+          example: assets/setup.pptx
+        reason:
+          type: string
+          description: Why the file is refused; it names the file.
+          example: "assets/setup.pptx: an executable program, not an Office file"
+    SkillImportRefusals:
+      type: object
+      description: A save refused because the source holds files that can't be imported. Nothing was imported.
+      required: [detail]
+      properties:
+        detail:
+          type: object
+          required: [message, refused]
+          properties:
+            message:
+              type: string
+            refused:
+              type: array
+              items:
+                $ref: '#/components/schemas/SkillFileRefusalItem'
     SkillImportResult:
       description: The skill an import created, and its standing with the skill admission policy.
       allOf:
@@ -28726,9 +28767,10 @@ components:
       type: object
       additionalProperties: false
       description: |
-        A refusal of `POST /skills/with-files` about one of the files sent: `detail.path` names it, so a form
-        can mark that file. Every file is checked before any is stored: no skill was created and no file was
-        stored.
+        A refusal about one file (`POST /skills/with-files`, `PUT /skills/{name}/resource/file`,
+        `PUT /skills/{name}/resource`): `detail.path` names it, so a form can mark that file, and `detail.message`
+        names it too and says why. With `with-files` every file is checked before any is stored: no skill was
+        created and no file was stored.
       required: [detail]
       properties:
         detail:
@@ -28738,7 +28780,7 @@ components:
           properties:
             message:
               type: string
-              example: "This kind of file can't be added to a skill."
+              example: "assets/template.pdf: Only text files can be added to a skill."
             path:
               type: string
               description: The path of the refused file, as sent in `paths`.
@@ -82640,6 +82682,13 @@ paths:
           required: false
           schema:
             type: string
+        - name: acceptRefusals
+          in: query
+          required: false
+          description: Import without the files the preview listed in `refused`. Without it, a source with any refused file is not imported at all (`422`).
+          schema:
+            type: boolean
+            default: false
       requestBody:
         description: The same body as the preview.
         required: true
@@ -82680,6 +82729,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: The source holds files that can't be imported and `acceptRefusals` was not set. Nothing was imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportRefusals'
         '429':
           description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
@@ -82733,6 +82788,13 @@ paths:
           required: false
           schema:
             type: string
+        - name: acceptRefusals
+          in: query
+          required: false
+          description: Import without the files the preview listed in `refused`. Without it, a source with any refused file is not imported at all (`422`).
+          schema:
+            type: boolean
+            default: false
       requestBody:
         description: The same body as the preview.
         required: true
@@ -82773,6 +82835,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: The source holds files that can't be imported and `acceptRefusals` was not set. Nothing was imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportRefusals'
         '429':
           description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
@@ -82827,6 +82895,13 @@ paths:
           required: false
           schema:
             type: string
+        - name: acceptRefusals
+          in: query
+          required: false
+          description: Import without the files the preview listed in `refused`. Without it, a source with any refused file is not imported at all (`422`).
+          schema:
+            type: boolean
+            default: false
       requestBody:
         description: A zip or tar/tgz archive containing a `SKILL.md`, in the `file` field.
         required: true
@@ -82874,6 +82949,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: The source holds files that can't be imported and `acceptRefusals` was not set. Nothing was imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportRefusals'
         '429':
           description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
@@ -84270,11 +84351,17 @@ paths:
                   format: binary
       responses:
         '200':
-          description: File written
+          description: File written. `warning` is what the file is stored with (it contains macros, external links, is encrypted, ...), or null.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SkillOperationStatus'
+                allOf:
+                  - $ref: '#/components/schemas/SkillOperationStatus'
+                  - type: object
+                    properties:
+                      warning:
+                        type: string
+                        nullable: true
         '400':
           description: Invalid path, or the file exceeds the per-skill budget
           content:
@@ -84314,11 +84401,11 @@ paths:
         '413':
           $ref: '#/components/responses/UploadTooLarge'
         '415':
-          description: A binary file of a kind this deployment does not admit in skills
+          description: A file this deployment does not admit in skills; the message names it and says why
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SkillsServiceError'
+                $ref: '#/components/schemas/SkillFileRefusal'
         '429':
           description: More than 10 skill import or file upload requests in one minute by this user (shared with the import routes)
           content:

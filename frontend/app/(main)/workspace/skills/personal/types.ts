@@ -92,6 +92,8 @@ export interface SkillTrustStanding {
 export interface Skill extends SkillMetadata {
   body: string;
   resources: Record<string, string[]>;
+  /** The warning stored with each file that has one (macros, external links, encrypted, ...), by path. */
+  fileWarnings?: Record<string, string>;
 }
 
 export interface SkillWritePayload {
@@ -166,7 +168,10 @@ export interface ImportPreview {
   content: string;
   /** Text files only; `files` lists every file, binary ones too. */
   resources: Record<string, string>;
-  files?: { path: string; size: number; binary: boolean }[];
+  files?: { path: string; size: number; binary: boolean; warning?: string | null }[];
+  /** Files the import leaves out, each with why (the reason names the file). A save stores nothing while any is
+   * listed, unless it is confirmed without them. */
+  refused?: { path: string; reason: string }[];
   /** Pass back when saving, so the save stores what was previewed. */
   digest: string;
   warnings: string[];

@@ -5827,7 +5827,9 @@
         "previewCut": "처음 200KB만 표시합니다. 전체 내용은 파일을 다운로드해서 확인하세요.",
         "previewError": "파일을 열 수 없습니다",
         "removeTitle": "{{path}}을(를) 삭제할까요?",
-        "removeBody": "스킬에서 {{path}}을(를) 삭제합니다. 스킬 기록의 이전 버전에는 남아 있습니다."
+        "removeBody": "스킬에서 {{path}}을(를) 삭제합니다. 스킬 기록의 이전 버전에는 남아 있습니다.",
+        "downloadWarnTitle": "{{path}}을(를) 다운로드할까요?",
+        "downloadAnyway": "다운로드"
       },
       "versions": {
         "empty": "아직 버전 기록이 없습니다.",
@@ -5855,13 +5857,15 @@
         "preview": "미리보기",
         "previewError": "이 스킬을 미리보지 못했습니다",
         "confirmImport": "스킬 가져오기",
+        "confirmWithoutRefused": "이 파일 없이 가져오기",
         "source": "출처: {{source}}",
         "nameHint": "소문자와 하이픈만 사용하세요. 원래 이름이 내장 스킬(예: pptx)이면 다른 이름을 지정하세요.",
         "nameInvalid": "이름은 소문자, 숫자, 하이픈만 사용할 수 있습니다.",
         "originalName": "원래 이름: {{name}}",
         "resourceCount_other": "리소스 {{count}}개",
-        "skippedBinary_other": "파일 {{count}}개를 가져오지 않았습니다. 경고를 확인하세요.",
-        "filesLabel": "패키지의 파일"
+        "filesLabel": "패키지의 파일",
+        "refusedTitle": "가져올 수 없는 파일",
+        "refusedNote": "이 파일들을 제외하고 스킬을 가져오기 전에는 아무것도 가져오지 않습니다."
       },
       "candidates": {
         "title": "대기 중인 스킬 후보",

@@ -55,7 +55,7 @@ PROVIDER_METHODS = {
 # GraphSkillStore public methods, by how they decide visibility.
 STORE_NAME_READS = {
     "get_skill", "get_resource", "get_resources", "exists", "get_status", "get_provenance",
-    "list_versions", "get_version", "get_referential_usage", "sharing", "label",
+    "list_versions", "get_version", "get_referential_usage", "sharing", "label", "file_warnings",
     # Whether the caller owns a skill they can see (a run on the host stages only those files): the visible doc only.
     "owns",
     # Only names why `get_status` found nothing, for a log line: it reads the visible doc first and shows no field of any doc.

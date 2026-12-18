@@ -6032,7 +6032,9 @@
         "previewCut": "Zobrazuje se prvních 200 KB. Celý soubor uvidíte po stažení.",
         "previewError": "Soubor se nepodařilo otevřít",
         "removeTitle": "Smazat {{path}}?",
-        "removeBody": "Tím se soubor {{path}} odebere z dovednosti. Starší verze v historii dovednosti ho dál obsahují."
+        "removeBody": "Tím se soubor {{path}} odebere z dovednosti. Starší verze v historii dovednosti ho dál obsahují.",
+        "downloadWarnTitle": "Stáhnout {{path}}?",
+        "downloadAnyway": "Stáhnout"
       },
       "versions": {
         "empty": "Zatím žádná historie verzí.",
@@ -6060,6 +6062,7 @@
         "preview": "Náhled",
         "previewError": "Nepodařilo se zobrazit náhled této dovednosti",
         "confirmImport": "Importovat dovednost",
+        "confirmWithoutRefused": "Importovat bez těchto souborů",
         "source": "Zdroj: {{source}}",
         "nameHint": "Malá písmena ve formátu kebab-case. Změňte jej, pokud je původní název již vestavěnou dovedností (například pptx).",
         "nameInvalid": "Název smí obsahovat pouze malá písmena, číslice a jednotlivé spojovníky.",
@@ -6068,11 +6071,9 @@
         "resourceCount_few": "{{count}} zdrojové soubory",
         "resourceCount_many": "{{count}} zdrojového souboru",
         "resourceCount_other": "{{count}} zdrojových souborů",
-        "skippedBinary_one": "{{count}} soubor nebyl importován. Podívejte se na upozornění.",
-        "skippedBinary_few": "{{count}} soubory nebyly importovány. Podívejte se na upozornění.",
-        "skippedBinary_many": "{{count}} souboru nebylo importováno. Podívejte se na upozornění.",
-        "skippedBinary_other": "{{count}} souborů nebylo importováno. Podívejte se na upozornění.",
-        "filesLabel": "Soubory v balíčku"
+        "filesLabel": "Soubory v balíčku",
+        "refusedTitle": "Soubory, které nelze importovat",
+        "refusedNote": "Nic se neimportuje, dokud dovednost neimportujete bez těchto souborů."
       },
       "candidates": {
         "title": "Čekající kandidáti na dovednosti",

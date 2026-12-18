@@ -92,7 +92,8 @@ class TestPreviewToDict:
         assert out["sourceLabel"] == "npm:pdf-extractor@1.0.0"
         assert out["skippedBinaryResources"] == ["assets/logo.png"]
         assert out["resources"] == {"scripts/run.py": "print(1)"}
-        assert out["files"] == [{"path": "scripts/run.py", "size": 8, "binary": False}]
+        assert out["files"] == [{"path": "scripts/run.py", "size": 8, "binary": False, "warning": None}]
+        assert out["refused"] == []
         assert out["digest"] == preview.digest
 
     def test_a_binary_file_is_listed_but_not_sent_back(self) -> None:
@@ -105,7 +106,21 @@ class TestPreviewToDict:
         )
         out = _preview_to_dict(preview)
         assert out["resources"] == {"notes.md": "n"}
-        assert {"path": "assets/template.pptx", "size": 4, "binary": True} in out["files"]
+        assert {"path": "assets/template.pptx", "size": 4, "binary": True, "warning": None} in out["files"]
+
+    def test_refused_files_and_warnings_are_listed(self) -> None:
+        from app.api.routes.skills import _preview_to_dict
+        from app.services.skills.package_importer import ImportPreview
+
+        preview = ImportPreview(
+            name="deck", description="d", version="1.0.0", content="---\nname: deck\n---\nbody",
+            resources={"assets/deck.pptm": b"PK\x03\x04"}, skipped_binary_resources=["assets/setup.pptx"],
+            refused={"assets/setup.pptx": "assets/setup.pptx: an executable program"},
+            file_warnings={"assets/deck.pptm": "contains macros"},
+        )
+        out = _preview_to_dict(preview)
+        assert out["files"] == [{"path": "assets/deck.pptm", "size": 4, "binary": True, "warning": "contains macros"}]
+        assert out["refused"] == [{"path": "assets/setup.pptx", "reason": "assets/setup.pptx: an executable program"}]
 
 
 class TestBuildContent:
