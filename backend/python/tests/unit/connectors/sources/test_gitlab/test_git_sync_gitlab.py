@@ -67,16 +67,17 @@ class TestExactScan:
 
 
 class TestEmptyListing:
-    def test_empty_listing_rule(self) -> None:
+    async def test_empty_listing_rule(self) -> None:
         """Only the empty tree id proves a repository empty; a listing of no files that is not proved empty prunes nothing."""
         from types import SimpleNamespace
 
-        def session(head_tree: str) -> gs.GitSession:
-            repo = SimpleNamespace(head_tree=lambda _dir, _sha: head_tree)
+        def session(head_tree: str | None) -> gs.GitSession:
+            repo = SimpleNamespace(head_tree=lambda _dir, _sha, timeout=None: head_tree)
             return gs.GitSession(None, None, repo, SimpleNamespace(version_dir="d"), "h")  # type: ignore[arg-type]
 
-        assert session(gs.EMPTY_TREE).proved_empty()
-        assert not session("f" * 40).proved_empty()
+        assert await session(gs.EMPTY_TREE).proved_empty()
+        assert not await session("f" * 40).proved_empty()
+        assert not await session(None).proved_empty(), "a read that failed or timed out"
         assert gs.GitListing([], project_path="g/p", base_url="https://x", head_sha="h", link_ref="h", proved_empty=True).proved_empty
         assert not gs.GitListing([], project_path="g/p", base_url="https://x", head_sha="h", link_ref="h").proved_empty
 
@@ -371,3 +372,37 @@ class TestARefusedCopyThatCannotBeRemoved:
         git._lease.assert_not_awaited()
         removable = True
         assert await git.lease(key) is granted
+
+
+class TestEmptyProofOffTheLoop:
+    async def test_a_stalled_proof_neither_blocks_the_loop_nor_proves_emptiness(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The empty-tree check runs git: a stalled one must not hold the event loop, and its timeout is no proof of an empty branch."""
+        import asyncio
+        import subprocess
+        import threading
+        from types import SimpleNamespace
+
+        from app.connectors.sources.github_teams.git_source import ListingRepo
+
+        release = threading.Event()
+        loop_thread = threading.get_ident()
+        on_loop: list[bool] = []
+
+        def run(argv, **kwargs):  # noqa: ANN001, ANN202
+            on_loop.append(threading.get_ident() == loop_thread)
+            release.wait(5)
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+        monkeypatch.setattr(subprocess, "run", run)
+        repo = ListingRepo(tmp_path, runner=None, home=tmp_path)  # type: ignore[arg-type]
+        session = gs.GitSession(None, None, repo, SimpleNamespace(version_dir=tmp_path), "a" * 40)  # type: ignore[arg-type]
+
+        proof = asyncio.ensure_future(session.proved_empty())
+        ticks = 0
+        while not proof.done() and ticks < 3:
+            await asyncio.sleep(0)
+            ticks += 1
+        assert not proof.done() and ticks == 3, "the loop kept running while git stalled"
+        release.set()
+        assert await proof is False
+        assert on_loop == [False]

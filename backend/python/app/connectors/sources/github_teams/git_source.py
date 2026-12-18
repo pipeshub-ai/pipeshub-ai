@@ -532,9 +532,10 @@ class ListingRepo:
         )
         return done.returncode == 0
 
-    def head_tree(self, version_dir: Path, sha: str) -> str | None:
-        """The id of the tree of commit ``sha`` in ``version_dir``, or ``None`` when it cannot be read. ``EMPTY_TREE`` proves
-        the branch has no file: the only answer that lets an empty listing prune."""
+    def head_tree(self, version_dir: Path, sha: str, *, timeout: float | None = None) -> str | None:
+        """The id of the tree of commit ``sha`` in ``version_dir``, or ``None`` when it cannot be read (in ``timeout`` seconds,
+        when given: the command is killed). ``EMPTY_TREE`` proves the branch has no file: the only answer that lets an empty
+        listing prune."""
         if not _SHA_RE.fullmatch(sha):
             return None
         argv = spawn_argv(
@@ -542,10 +543,13 @@ class ListingRepo:
             git_bin=self.git_bin,
             fsize_bytes=0,
         )
-        done = subprocess.run(
-            argv, env=git_cli.git_env(self.home, reads=True), stdin=subprocess.DEVNULL,
-            capture_output=True, check=False, start_new_session=True,
-        )
+        try:
+            done = subprocess.run(
+                argv, env=git_cli.git_env(self.home, reads=True), stdin=subprocess.DEVNULL,
+                capture_output=True, check=False, start_new_session=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return None
         out = done.stdout.decode("ascii", "replace").strip()
         return out if done.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", out) else None
 

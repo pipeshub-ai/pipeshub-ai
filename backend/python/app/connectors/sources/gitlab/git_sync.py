@@ -96,6 +96,7 @@ MIN_FREE_BYTES: Final = 256 * 1024 * 1024
 MAX_LIVE_SERVERS: Final = 8  # object servers kept between index-time reads (one git process each)
 ACCESS_RECHECK_S: Final = 30.0  # the account is looked at again at most this often (index-time reads come one per file)
 LISTING_LIMITS: Final = (180.0, 1800.0)  # first-byte wait, whole-fetch deadline (seconds)
+EMPTY_PROOF_TIMEOUT_S: Final = 30.0  # one local rev-parse; past this the head is not proved empty
 
 _BLOB_MODE_TYPES: Final = (0o10, 0o12)  # regular file, symlink
 _GITLINK_TYPE: Final = 0o16
@@ -528,8 +529,12 @@ class GitSession:
     def has_commit(self, sha: str) -> bool:
         return self.repo.has_commit_tree(self.listing.version_dir, sha)
 
-    def proved_empty(self) -> bool:
-        return self.repo.head_tree(self.listing.version_dir, self.head_sha) == EMPTY_TREE
+    async def proved_empty(self) -> bool:
+        """Whether the head's tree is the empty tree, read off the loop. A read that fails or takes too long is no proof."""
+        tree = await asyncio.to_thread(
+            self.repo.head_tree, self.listing.version_dir, self.head_sha, timeout=EMPTY_PROOF_TIMEOUT_S,
+        )
+        return tree == EMPTY_TREE
 
 
 @dataclass(frozen=True, slots=True)

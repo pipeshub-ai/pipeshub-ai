@@ -849,7 +849,8 @@ class ReposSync:
             )
         return GitListing(
             resolution.items, project_path=project_path, base_url=self.c._gitlab_base_url, head_sha=session.head_sha,
-            link_ref=self._link_ref(), unresolved=resolution.unresolved, proved_empty=session.proved_empty(),
+            # Only a listing with no entry can be of the empty tree.
+            link_ref=self._link_ref(), unresolved=resolution.unresolved, proved_empty=not entries and await session.proved_empty(),
         )
 
     async def _nothing_stored(self, project_id: int) -> bool:
