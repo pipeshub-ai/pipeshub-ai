@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import json
 import logging
 import re
+import weakref
 from pathlib import Path
 
 import pytest
@@ -43,12 +45,11 @@ class FakeSource:
     def __init__(self) -> None:
         self.records: dict[str, RecordState] = {}
         self.contents: dict[str, list[SourceBlock]] = {}
-        self.indexes: dict[str, dict[str, str | None]] = {}
+        self.handed: dict[str, weakref.ref] = {}
         self.fail_state = False
         self.fail_blocks = False
         self.missing_content = False
         self.state_reads = 0
-        self.index_reads = 0
         self.block_reads = 0
 
     def put(self, record_id: str, blocks: list[SourceBlock], *, revision: str | None = "etag-2",
@@ -63,23 +64,19 @@ class FakeSource:
             raise ConnectionError(SECRET)
         return self.records.get(record_id)
 
-    async def block_hashes(self, record_id: str) -> dict[str, str | None] | None:
-        self.index_reads += 1
-        if self.fail_blocks:
-            raise TimeoutError(SECRET)
-        return self.indexes.get(record_id)
-
     async def blocks(self, record_id: str) -> list[SourceBlock]:
         self.block_reads += 1
         if self.fail_blocks:
             raise TimeoutError(SECRET)
         if self.missing_content:
             raise v.ContentUnavailable
-        return self.contents[record_id]
+        handed = Blocks(self.contents[record_id])
+        self.handed[record_id] = weakref.ref(handed)
+        return handed
 
-    def index(self, record_id: str) -> None:
-        """Gives the record a block index (its reconciliation metadata), as stored."""
-        self.indexes[record_id] = {b.id: b.hash for b in self.contents[record_id]}
+
+class Blocks(list):
+    """A list a test can hold a weak reference to: has the verifier let go of a record's blocks?"""
 
 
 def cite(**fields: object) -> dict[str, object]:
@@ -314,7 +311,7 @@ class TestReady:
         source.put("rec-1", [block("b1", LONG)], status=status)
         result = await one(cite(), source)
         assert (result.status, steps(result)[-1]) == ("unreachable", ("ready", False))
-        assert source.block_reads == source.index_reads == 0
+        assert source.block_reads == 0
 
     @pytest.mark.parametrize("status", sorted(v.TERMINAL))
     async def test_a_terminal_status_cannot_be_checked(self, status: str) -> None:
@@ -325,7 +322,7 @@ class TestReady:
         assert (result.status, result.verified_revision, steps(result)) == (
             "unverifiable", None, [("exists", True), ("ready", False)],
         )
-        assert source.block_reads == source.index_reads == 0
+        assert source.block_reads == 0
 
     async def test_an_empty_record_says_nothing_now_and_its_stored_blocks_are_not_read(self) -> None:
         # The node may still name the stored copy from before the record was emptied, which holds the quote.
@@ -334,7 +331,7 @@ class TestReady:
         result = await one(cite(externalRevisionId="etag-1"), source)
         assert (result.status, result.verified_revision) == ("changed", "etag-1")
         assert steps(result) == [("exists", True), ("ready", True), ("quote", False)]
-        assert source.block_reads == source.index_reads == 0
+        assert source.block_reads == 0
         assert (await one(cite(quote=None), source)).status == "unverifiable"
 
 
@@ -364,11 +361,13 @@ class TestScope:
         assert source.state_reads == 1
 
     @pytest.mark.parametrize("kind", ["chat", "live", "web", "generated"])
-    async def test_only_indexed_and_attachment_sources_are_checked_here(self, kind: str) -> None:
+    async def test_only_indexed_and_attachment_sources_are_checked_here(self, kind: str, caplog: pytest.LogCaptureFixture) -> None:
         source = FakeSource()
         source.put("rec-1", [block("b1", LONG)])
-        assert await verify_citations([cite(sourceKind=kind)], source, content) == []
+        with caplog.at_level(logging.DEBUG):
+            assert await verify_citations([cite(sourceKind=kind)], source, content) == []
         assert source.state_reads == 0
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
     @pytest.mark.parametrize("record_id", ["chat:s1", "live:x"])
     async def test_a_chat_or_live_id_is_not_an_indexed_record(self, record_id: str) -> None:
@@ -453,42 +452,27 @@ class TestWhatNamesARecord:
         {"origin": "WEB_SEARCH"},
         {"origin": "REPOSITORY"},
     ])
-    async def test_a_web_citation_gets_no_result_and_no_graph_read(self, citation: dict) -> None:
+    async def test_a_web_citation_gets_no_result_and_no_graph_read(self, citation: dict, caplog: pytest.LogCaptureFixture) -> None:
         source = FakeSource()
-        found = await verify_citations([cite(recordId="https://example.com/page", **citation)], source, content)
+        with caplog.at_level(logging.DEBUG):
+            found = await verify_citations([cite(recordId="https://example.com/page", **citation)], source, content)
         assert found == []
         assert source.state_reads == 0
+        # Skipped on purpose, not a check that failed.
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-class TestBlockIndex:
-    """QA-CIT3-5/11: the revision and block-hash steps read the block index; only the quote step downloads blocks."""
+class TestReads:
+    """QA-CIT3-5 and QA-CIT3-r2-1: one blocks read per record and call, shared by every step and citation."""
 
-    async def test_the_revision_step_reads_only_the_index(self) -> None:
-        source = FakeSource()
-        source.put("rec-1", [block("b1", OTHER)], revision="etag-1")
-        source.index("rec-1")
-        assert (await one(cite(externalRevisionId="etag-1"), source)).status == "verified"
-        assert (source.index_reads, source.block_reads) == (1, 0)
-
-    async def test_the_block_hash_step_reads_only_the_index(self) -> None:
-        source = FakeSource()
-        source.put("rec-1", [block("b1", LONG)], revision="etag-9")
-        source.index("rec-1")
-        assert (await one(cite(), source)).status == "verified"
-        assert source.block_reads == 0
-
-    async def test_the_quote_step_downloads_the_blocks(self) -> None:
+    async def test_the_blocks_are_read_once_for_every_step(self) -> None:
         source = FakeSource()
         source.put("rec-1", [block("n1", f"x {LONG}")])
-        source.index("rec-1")
-        assert (await one(cite(), source)).status == "moved"
-        assert (source.index_reads, source.block_reads) == (1, 1)
-
-    async def test_without_an_index_the_blocks_are_read_once(self) -> None:
-        source = FakeSource()
-        source.put("rec-1", [block("b1", LONG)], revision="etag-9")
-        assert (await one(cite(), source)).status == "verified"
-        assert (source.index_reads, source.block_reads) == (1, 1)
+        results = await verify_citations(
+            [cite(citationId="a", externalRevisionId="etag-2", blockId="n1"), cite(citationId="b")], source, content,
+        )
+        assert [r.status for r in results] == ["verified", "moved"]
+        assert (source.state_reads, source.block_reads) == (1, 1)
 
     async def test_a_record_is_normalised_once_however_many_citations_quote_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         source = FakeSource()
@@ -591,7 +575,6 @@ class TestEdges:
         source = FakeSource()
         source.contents["rec-1"] = [SourceBlock(id="b1", type="text", hash=None, text=OTHER)]
         source.records["rec-1"] = RecordState("COMPLETED", False, None, "DRIVE", frozenset())
-        source.index("rec-1")
         result = await one(cite(blockHash=None), source)
         assert (result.status, ("block_hash", False) in steps(result)) == ("changed", True)
 
@@ -609,3 +592,97 @@ def test_every_declaration_is_pinned() -> None:
         Connectors.SMB: s, Connectors.CIFS: s,
     }
     assert {k: d for k, d in REVISION.items() if d is not Revision.NONE} == claims
+
+
+class TestOneCitationAtATime:
+    """QA-CIT3-r2-2: a malformed citation, or a fault in one check, costs no other citation its result."""
+
+    @pytest.mark.parametrize(("bad", "reason"), [
+        ({"quote": {"exact": LONG, "prefix": 7}}, "quote"),
+        ({"quote": {"exact": LONG, "suffix": ["x"]}}, "quote"),
+        ({"quote": "text"}, "quote"),
+        ({"recordId": ["rec-1"]}, "record_id"),
+        ({"recordId": {"id": "rec-1"}}, "record_id"),
+        ({"blockId": 3}, "reference"),
+        ({"sourceKind": ["web"]}, "reference"),
+        ({"externalRevisionId": {"etag": 1}}, "reference"),
+    ])
+    async def test_a_malformed_citation_is_unverifiable_alone(
+        self, bad: dict, reason: str, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block("b1", LONG)])
+        source.put("rec-2", [block("b1", OTHER)], placeholders=frozenset({"rec-2"}))
+        batch = [cite(citationId="bad", **bad), cite(citationId="good"), cite(citationId="other", recordId="rec-2", externalRevisionId="etag-1")]
+        with caplog.at_level(logging.WARNING):
+            results = await verify_citations(batch, source, content)
+        assert [(r.citation_id, r.status, r.checks) for r in results] == [
+            ("bad", "unverifiable", ()), ("good", "verified", (("exists", True), ("ready", True), ("revision", True))),
+            ("other", "changed", ((("exists", True), ("ready", True), ("revision", False), ("block_hash", False),
+                                  ("quote", False)))),
+        ]
+        [line] = [r for r in caplog.records if r.getMessage() == "citation_verify.citation_malformed"]
+        assert (line.reason, line.citation_id) == (reason, "bad")
+
+    @pytest.mark.parametrize("bad", ["not a citation", None, {"recordId": "rec-1"}, {"citationId": 5, "recordId": "rec-1"}])
+    async def test_a_citation_without_an_id_gets_no_result(self, bad: object) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block("b1", LONG)])
+        results = await verify_citations([bad, cite(citationId="good")], source, content)
+        assert [(r.citation_id, r.status) for r in results] == [("good", "verified")]
+
+    async def test_a_fault_in_one_check_costs_no_other_its_result_and_leaves_no_read_running(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        in_flight = 0
+
+        class Slow(FakeSource):
+            async def state(self, record_id: str) -> RecordState | None:
+                nonlocal in_flight
+                in_flight += 1
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                in_flight -= 1
+                return await super().state(record_id)
+
+        def declared(connector: str | None) -> Revision:
+            if connector == "BROKEN":
+                raise RuntimeError(SECRET)
+            return Revision.CONTENT
+
+        source = Slow()
+        source.put("rec-0", [block("b1", LONG)], connector="BROKEN", placeholders=frozenset())
+        for i in range(1, 6):
+            source.put(f"rec-{i}", [block("b1", LONG)], placeholders=frozenset())
+        batch = [cite(citationId=f"c{i}", recordId=f"rec-{i}") for i in range(6)]
+        with caplog.at_level(logging.DEBUG):
+            results = await verify_citations(batch, source, declared)
+        assert in_flight == 0
+        assert [(r.citation_id, r.status) for r in results] == [(f"c{i}", "verified") for i in range(1, 6)]
+        fields = failure_line(caplog.records, "citation_verify.check_failed", "internal", logging.ERROR, SECRET)
+        assert (fields["citation_id"], fields["record_id"]) == ("c0", "rec-0")
+
+
+async def test_a_records_blocks_are_let_go_once_its_citations_are_checked() -> None:
+    """QA-CIT3-r2-5: a call holds only the records it is still checking."""
+    release = asyncio.Event()
+
+    class Held(FakeSource):
+        async def state(self, record_id: str) -> RecordState | None:
+            if record_id == "rec-2":
+                await release.wait()
+            return await super().state(record_id)
+
+    source = Held()
+    source.put("rec-1", [block("n1", f"x {LONG}")])
+    source.put("rec-2", [block("b1", LONG)], placeholders=frozenset({"rec-2"}))
+    task = asyncio.create_task(verify_citations(
+        [cite(citationId="a", externalRevisionId="etag-1"), cite(citationId="b", recordId="rec-2")], source, content,
+    ))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert "rec-1" in source.handed and "rec-2" not in source.handed
+    gc.collect()
+    assert source.handed["rec-1"]() is None
+    release.set()
+    assert [r.status for r in await task] == ["moved", "verified"]

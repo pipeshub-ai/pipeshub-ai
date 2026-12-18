@@ -1,8 +1,7 @@
-"""The verifier's reads of an indexed record: its graph node, its block index and its stored blocks, for one org."""
+"""The verifier's reads of an indexed record: its graph node and its stored blocks, for one org."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
@@ -18,10 +17,6 @@ if TYPE_CHECKING:
     from app.modules.artifacts.reader import RecordArtifactReader
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-# `BlobStorage.get_reconciliation_metadata(vrid, org, raise_on_error=True)`: None when the record has none.
-MetadataReader = Callable[[str, str], Awaitable[dict[str, Any] | None]]
-
-
 def _text(block: dict[str, Any]) -> str | None:
     """A block's own words, as the answer path cites them (text: `data`; code: `data["text"]`)."""
     data = block.get("data")
@@ -31,15 +26,12 @@ def _text(block: dict[str, Any]) -> str | None:
 
 
 class GraphRecordSource:
-    """`RecordSource` over `IGraphDBProvider`, the record artifact reader and the reconciliation metadata. Call under
-    `org_context.for_org`, and `state` before the other reads of a record (they need its virtual record id)."""
+    """`RecordSource` over `IGraphDBProvider` and the record artifact reader. Call under `org_context.for_org`, and
+    `state` before `blocks` (it needs the record's virtual record id)."""
 
-    def __init__(
-        self, graph: IGraphDBProvider, reader: RecordArtifactReader, org_id: str, *, metadata: MetadataReader | None = None,
-    ) -> None:
+    def __init__(self, graph: IGraphDBProvider, reader: RecordArtifactReader, org_id: str) -> None:
         self._graph = graph
         self._reader = reader
-        self._metadata = metadata
         self._org_id = org_id
         self._virtual_ids: dict[str, str | None] = {}
 
@@ -58,20 +50,6 @@ class GraphRecordSource:
             connector=node.get("connectorName"),
             placeholders=frozenset(i for i in ids if isinstance(i, str) and i),
         )
-
-    async def block_hashes(self, record_id: str) -> dict[str, str | None] | None:
-        virtual_id = self._virtual_ids.get(record_id)
-        if self._metadata is None or not virtual_id:
-            return None
-        metadata = await self._metadata(virtual_id, self._org_id)
-        hashes = metadata.get("hash_to_block_ids") if isinstance(metadata, dict) else None
-        if not isinstance(hashes, dict):
-            return None
-        return {
-            block_id: block_hash(content_hash)
-            for content_hash, block_ids in hashes.items() if isinstance(block_ids, list)
-            for block_id in block_ids if isinstance(block_id, str)
-        }
 
     async def blocks(self, record_id: str) -> list[SourceBlock]:
         virtual_id = self._virtual_ids.get(record_id)

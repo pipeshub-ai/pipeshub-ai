@@ -1,5 +1,5 @@
 {
-  "description": "Whether a stored citation names a graph record (indexed, uploaded or generated), shared by Node's namesGraphRecord (libs/repositories/conversation/record-redaction.ts) and Python's citation verifier (app/modules/citation_verifier/verifier.py, source_kind). A web page, a public repository file, a live item and a chat name no graph record: a lookup would read them as deleted.",
+  "description": "Whether a stored citation names a graph record (indexed, uploaded or generated), shared by Node's namesGraphRecord (libs/repositories/conversation/record-redaction.ts) and Python's citation verifier (app/modules/citation_verifier/verifier.py, source_kind). A web page, a public repository file, a live item and a chat name no graph record: a lookup would read them as deleted. The source kind is compared trimmed and lowercased on both sides.",
   "cases": [
     {"name": "an indexed record", "citationType": "vectordb|document", "metadata": {"recordId": "rec-1"}, "namesGraphRecord": true},
     {"name": "an attachment", "citationType": "vectordb|document", "metadata": {"recordId": "rec-1", "sourceKind": "attachment"}, "namesGraphRecord": true},
@@ -13,6 +13,9 @@
     {"name": "chat by kind", "metadata": {"recordId": "s1", "sourceKind": "chat"}, "namesGraphRecord": false},
     {"name": "chat by kind, spelled loosely", "metadata": {"recordId": "s1", "sourceKind": " Chat "}, "namesGraphRecord": false},
     {"name": "no record id", "metadata": {}, "namesGraphRecord": false},
-    {"name": "an empty record id", "metadata": {"recordId": ""}, "namesGraphRecord": false}
+    {"name": "an empty record id", "metadata": {"recordId": ""}, "namesGraphRecord": false},
+    {"name": "a web search hit without an origin", "citationType": "web|search", "metadata": {"recordId": "https://example.com/page"}, "namesGraphRecord": false},
+    {"name": "web by kind, spelled loosely", "metadata": {"recordId": "https://example.com/a", "sourceKind": " Web "}, "namesGraphRecord": false},
+    {"name": "live by kind, in capitals", "metadata": {"recordId": "x1", "sourceKind": "LIVE"}, "namesGraphRecord": false}
   ]
 }

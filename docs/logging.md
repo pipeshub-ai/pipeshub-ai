@@ -1615,7 +1615,8 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `error_type`, `outcome`, `method`, `route`, `client_ip`, `reason`, `topic`, `message_id`, `event_type`, `disposition`. Node
   audit lines also have `actor`, `target`, `group_id` and `auth_method`. Python also has `ctx_kind`, `ctx_source`, `target_org_id` (the org a cross-org job acted on, outside its bound context), `error_message`
   and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`). Node also has `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
-  `upstream.call.end`), and `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`). A Node name that is not a
+  `upstream.call.end`), `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`), and `citation_id` (on
+  `citation_verify.*`, as Python logs it). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`
   suffix; `outcome` is a field only as `success`, `failure`, `partial` or `skipped`.

@@ -68,6 +68,7 @@ export async function recordVerificationResults(
       // One row the store would not take must not cost the others theirs; this is where the failure is handled.
       failed += 1;
       logger.warn('citation_verify.write_failed', {
+        org_id: orgId,
         citation_id: result.citationId,
         error_class: classifyError(error),
       });

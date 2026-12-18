@@ -14,8 +14,9 @@ Cheapest step first, stopping at the first decisive one, and no model call:
    without its context is not accepted (`unverifiable`);
 6. otherwise `changed`: the quote is gone. A new revision, a re-index or whitespace alone is never a change.
 
-Steps 3 and 4 read the record's block index (its reconciliation metadata) when it has one; only step 5 downloads the
-blocks. A read that fails is `unreachable` and nothing else: the row's store keeps the last real result. Each record
+The record's stored blocks are read once per call, for steps 3 to 5. Its reconciliation metadata would answer steps 3
+and 4 without them, but nothing ties it to the index run that wrote the blocks (the indexer saves it after COMPLETED),
+so a stale one could verify a sentence the source no longer has. A read that fails is `unreachable` and nothing else: the row's store keeps the last real result. Each record
 is read at most once per call, whatever the number of citations of it, and records are read a few at a time.
 """
 
@@ -90,11 +91,6 @@ class ContentUnavailable(Exception):
 class RecordSource(Protocol):
     async def state(self, record_id: str) -> RecordState | None:
         """The record in the bound org; None when it is not there. Raises when the read fails."""
-        ...
-
-    async def block_hashes(self, record_id: str) -> dict[str, str | None] | None:
-        """Each block's (and block group's) `blockHash` by id, from the record's index; None when it has no index.
-        Raises when the read fails."""
         ...
 
     async def blocks(self, record_id: str) -> list[SourceBlock]:
@@ -234,7 +230,6 @@ class _Reads:
 
     source: RecordSource
     states: dict[str, RecordState | None | BaseException] = field(default_factory=dict)
-    indexes: dict[str, dict[str, str | None] | BaseException] = field(default_factory=dict)
     blocks: dict[str, list[SourceBlock] | BaseException] = field(default_factory=dict)
     texts: dict[str, _Text] = field(default_factory=dict)
 
@@ -244,8 +239,6 @@ class _Reads:
         if record_id not in memo:
             try:
                 memo[record_id] = await read(record_id)
-            except _Unreadable as exc:  # an inner read of this record failed and was logged there
-                memo[record_id] = exc
             except ContentUnavailable as exc:
                 # Expected for a record whose stored copy is gone or of another shape: no stack, no alarm.
                 error_class.log_failure(
@@ -267,18 +260,8 @@ class _Reads:
     async def blocks_of(self, record_id: str) -> list[SourceBlock]:
         return await self._once(self.blocks, record_id, self.source.blocks, "citation_verify.blocks_read_failed")
 
-    async def index_of(self, record_id: str) -> dict[str, str | None]:
-        async def read(rid: str) -> dict[str, str | None]:
-            index = await self.source.block_hashes(rid)
-            if index is not None:
-                return index
-            return {b.id: b.hash for b in await self.blocks_of(rid)}
-
-        return await self._once(self.indexes, record_id, read, "citation_verify.index_read_failed")
-
     def forget(self, record_id: str) -> None:
         """Drops a record's content once its citations are checked: a call holds at most a few records' blocks."""
-        self.indexes.pop(record_id, None)
         self.blocks.pop(record_id, None)
         self.texts.pop(record_id, None)
 
@@ -340,7 +323,7 @@ async def _verify(citation: Mapping[str, Any], reads: _Reads, revision: Callable
             and token is not None
             and real_token(citation.get("externalRevisionId"), state.placeholders) == token
             and isinstance(cited_block, str)
-            and cited_block in await reads.index_of(record_id)
+            and any(b.id == cited_block for b in await reads.blocks_of(record_id))
         ):
             checks.append(("revision", True))
             return result(VERIFIED, token)
@@ -348,8 +331,8 @@ async def _verify(citation: Mapping[str, Any], reads: _Reads, revision: Callable
 
         cited_hash = citation.get("blockHash")
         if isinstance(cited_block, str) and isinstance(cited_hash, str):
-            index = await reads.index_of(record_id)
-            if cited_block in index and index[cited_block] == cited_hash:
+            block = next((b for b in await reads.blocks_of(record_id) if b.id == cited_block), None)
+            if block is not None and block.hash == cited_hash:
                 checks.append(("block_hash", True))
                 return result(VERIFIED, token)
         checks.append(("block_hash", False))
@@ -369,29 +352,70 @@ async def _verify(citation: Mapping[str, Any], reads: _Reads, revision: Callable
         return result(UNREACHABLE)
 
 
+_REFERENCES = ("citationType", "origin", "sourceKind", "externalRevisionId", "blockId", "blockHash")
+_QUOTE_PARTS = ("exact", "prefix", "suffix")
+
+
+def malformed(citation: object) -> str | None:
+    """Why a citation cannot be read as one at all (a reason token), or None. Values a writer could not have stored."""
+    if not isinstance(citation, Mapping):
+        return "not_an_object"
+    if not isinstance(citation.get("citationId"), str) or not citation["citationId"]:
+        return "citation_id"
+    if citation.get("recordId") is not None and not isinstance(citation.get("recordId"), str):
+        return "record_id"
+    if any(citation.get(key) is not None and not isinstance(citation.get(key), str) for key in _REFERENCES):
+        return "reference"
+    quote = citation.get("quote")
+    if quote is not None and (
+        not isinstance(quote, Mapping)
+        or any(quote.get(part) is not None and not isinstance(quote.get(part), str) for part in _QUOTE_PARTS)
+    ):
+        return "quote"
+    return None
+
+
 async def verify_citations(
-    citations: Iterable[Mapping[str, Any]],
+    citations: Iterable[object],
     source: RecordSource,
     revision: Callable[[str | None], Revision] = revision_of,
 ) -> list[Verification]:
     """One result per citation this verifier checks (indexed and attachment kinds), in the given order. The citations
-    of one record are checked in turn; up to `READ_CONCURRENCY` records at once."""
+    of one record are checked in turn; up to `READ_CONCURRENCY` records at once.
+
+    A citation of a shape no writer stores is `unverifiable` on its own (no read), and one whose check fails for a
+    reason of ours gets no result: either way the others' results stand.
+    """
     reads = _Reads(source)
     items = list(citations)
     results: list[Verification | None] = [None] * len(items)
-    by_record: dict[object, list[int]] = {}
+    by_record: dict[str, list[tuple[int, Mapping[str, Any]]]] = {}
     for i, citation in enumerate(items):
-        by_record.setdefault(citation.get("recordId"), []).append(i)
+        reason = malformed(citation)
+        if reason is None and isinstance(citation, Mapping):
+            by_record.setdefault(citation.get("recordId") or "", []).append((i, citation))
+            continue
+        citation_id = citation.get("citationId") if isinstance(citation, Mapping) else None
+        if not isinstance(citation_id, str) or not citation_id:
+            logger.warning("citation_verify.citation_malformed", extra={"reason": reason})
+            continue
+        logger.warning("citation_verify.citation_malformed", extra={"reason": reason, "citation_id": citation_id})
+        results[i] = Verification(citation_id, UNVERIFIABLE, None, (), "on_event")
     gate = asyncio.Semaphore(READ_CONCURRENCY)
 
-    async def check(record_id: object, indices: list[int]) -> None:
+    async def check(record_id: str, cited: list[tuple[int, Mapping[str, Any]]]) -> None:
         async with gate:
-            for i in indices:
-                results[i] = await _verify(items[i], reads, revision)
-            if isinstance(record_id, str):
-                reads.forget(record_id)
+            for i, citation in cited:
+                try:
+                    results[i] = await _verify(citation, reads, revision)
+                except Exception as exc:  # a fault of ours in one check must not cost the other citations theirs
+                    error_class.log_failure(
+                        logger, "citation_verify.check_failed", exc, include_error_text=False,
+                        citation_id=citation["citationId"], record_id=record_id,
+                    )
+            reads.forget(record_id)
 
-    await asyncio.gather(*(check(record_id, indices) for record_id, indices in by_record.items()))
+    await asyncio.gather(*(check(record_id, cited) for record_id, cited in by_record.items()))
     return [r for r in results if r is not None]
 
 
@@ -412,5 +436,6 @@ __all__ = [
     "names_graph_record",
     "real_token",
     "source_kind",
+    "malformed",
     "verify_citations",
 ]

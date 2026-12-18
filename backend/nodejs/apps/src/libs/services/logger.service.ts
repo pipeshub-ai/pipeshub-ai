@@ -145,6 +145,7 @@ const EVENT_FIELD_KEYS = [
   'bytes',
   'ttfb_ms',
   'frame',
+  'citation_id',
 ] as const;
 
 /** Shown in the text line as ` | k=v`, in this order (identity first, as in Python), when the record has them. */
@@ -249,6 +250,8 @@ const FIELD_TYPES: Readonly<Record<string, (value: unknown) => boolean>> = {
   bytes: Number.isInteger,
   ttfb_ms: Number.isInteger,
   frame: matches(FRAME_TYPE),
+  // A citation's id (`citation_verify.*`), as the Python verifier logs it.
+  citation_id: isShownId,
   // Fill the identity only when the request context has none (an audit line before sign-in).
   org_id: isPipesHubId,
   user_id: isPipesHubId,

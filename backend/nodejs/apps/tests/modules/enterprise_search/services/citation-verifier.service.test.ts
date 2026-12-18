@@ -12,6 +12,8 @@ import {
   recordVerificationResults,
 } from '../../../../src/modules/enterprise_search/services/citation-verifier.service';
 
+const ORG = '65f0c0ffee0000000000abcd';
+
 const result: CitationVerificationResult = {
   citationId: 'c1',
   status: 'changed',
@@ -51,11 +53,11 @@ describe('CIT-3: recording the verifier results', () => {
         },
       };
       const batch = ['c1', 'c2', 'c3'].map((citationId) => ({ ...result, citationId }));
-      expect(await recordVerificationResults('o1', batch, writer)).to.deep.equal({ written: 2, dropped: 0, failed: 1 });
+      expect(await recordVerificationResults(ORG, batch, writer)).to.deep.equal({ written: 2, dropped: 0, failed: 1 });
       expect(written).to.deep.equal(['c1', 'c3']);
       const lines = warn.getCalls().filter((c) => c.args[0] === 'citation_verify.write_failed');
       expect(lines).to.have.length(1);
-      expect(lines[0]!.args[1]).to.deep.include({ citation_id: 'c2' });
+      expect(lines[0]!.args[1]).to.deep.equal({ org_id: ORG, citation_id: 'c2', error_class: 'internal' });
       expect(JSON.stringify(lines[0]!.args)).to.not.include('secret-value');
     } finally {
       warn.restore();
