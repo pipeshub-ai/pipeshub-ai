@@ -192,6 +192,14 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     coverage: { step: 'conversation' },
   },
   { store: 'citations', kind: 'mongo', coverage: { step: 'conversation' } },
+  // A citation's verification (CIT-2): a status, the source's revision token and which checks passed, by citation id.
+  {
+    store: 'citationVerifications',
+    kind: 'mongo',
+    coverage: {
+      kept: 'per-citation verification status, source revision and check names: no text of the session or its sources; goes with the org',
+    },
+  },
   // Frozen pre-chatSessions copies, migrated under the same _id.
   { store: 'conversations', kind: 'mongo', coverage: { step: 'conversation' } },
   {
