@@ -48,7 +48,8 @@ ALLOWED_REQUEST_FILTER_KEYS = (*PUBLIC_REQUEST_FILTER_KEYS, *TAXONOMY_FILTER_KEY
 # here (as id lists) and never listed to a client as keys it may use.
 SERVER_SET_REQUEST_FILTER_KEYS = (*ALLOWED_FILTER_KEYS, SELECTION_APPS_FILTER_KEY)
 
-# Most ids one request may select, counted across the id lists and the people clauses (the gateway's cap).
+# Most ids a caller may select in one request, counted across the id lists and the people clauses: the gateway's
+# cap (``MAX_FILTER_IDS`` in ``request-filters.ts``), applied before the server adds its own bound.
 MAX_FILTER_IDS = 200
 MAX_PEOPLE_CLAUSES = 5
 MAX_CLAUSE_ENTRIES = 20
@@ -148,10 +149,6 @@ def validate_people_clauses(value: object) -> list[dict]:
     )
 
 
-def _people_id_count(clauses: list[dict]) -> int:
-    return sum(len(c.get("ids", ())) + len(c.get("emails", ())) for c in clauses)
-
-
 def validate_request_filters(filters: dict[str, Any] | None) -> dict[str, Any] | None:
     """``filters`` if every key is known and typed; ValueError otherwise.
 
@@ -183,13 +180,7 @@ def validate_request_filters(filters: dict[str, Any] | None) -> dict[str, Any] |
         if not ok:
             raise ValueError(f"Filter '{key}' must be {expected}. Allowed keys: {allowed}.")
     if filters.get(PEOPLE_FILTER_KEY) is not None:
-        people = validate_people_clauses(filters[PEOPLE_FILTER_KEY])
-        # Only requests that use `people` are capped here: the gateway caps the public lists for every request, and
-        # internal callers of this validator send longer lists that must keep working.
-        selected = _people_id_count(people) + sum(
-            len(filters[k]) for k in SCOPE_FILTER_KEYS if isinstance(filters.get(k), list)
-        )
-        if selected > MAX_FILTER_IDS:
-            raise ValueError(f"filters: at most {MAX_FILTER_IDS} ids may be selected in one request")
-        filters[PEOPLE_FILTER_KEY] = people
+        # The ids are not counted here: the gateway caps what the caller picked, and what it then sends may add the
+        # server's own bound (a project's up to 200 sources), which this service cannot tell apart from a pick.
+        filters[PEOPLE_FILTER_KEY] = validate_people_clauses(filters[PEOPLE_FILTER_KEY])
     return filters
