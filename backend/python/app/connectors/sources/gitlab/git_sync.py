@@ -17,6 +17,7 @@ The only blob read is ``.gitattributes``, by an explicit-want fetch capped in by
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import hashlib
 import inspect
@@ -226,13 +227,13 @@ def pair_moves(deletes: dict[str, str], adds: dict[str, str]) -> list[tuple[str,
         if len(old) == 1 and len(new) == 1:
             pairs.append((old[0], new[0]))
             continue
-        free = list(old)
+        free: dict[str, collections.deque[str]] = {}
+        for path in old:
+            free.setdefault(path.rsplit("/", 1)[-1], collections.deque()).append(path)
         for target in new:
-            base = target.rsplit("/", 1)[-1]
-            match = next((p for p in free if p.rsplit("/", 1)[-1] == base), None)
-            if match is not None:
-                free.remove(match)
-                pairs.append((match, target))
+            same_name = free.get(target.rsplit("/", 1)[-1])
+            if same_name:
+                pairs.append((same_name.popleft(), target))
     return pairs
 
 

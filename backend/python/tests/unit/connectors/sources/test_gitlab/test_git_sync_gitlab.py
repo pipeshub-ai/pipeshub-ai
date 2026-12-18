@@ -123,6 +123,21 @@ class TestPairing:
         # different blobs never pair
         assert gs.pair_moves({"a": A}, {"b": B}) == []
 
+    def test_many_files_sharing_a_blob_pair_without_comparing_every_two_names(self) -> None:
+        """Ten thousand deletes and adds of one blob with no name in common would be a hundred million comparisons on the event loop."""
+        splits = [0]
+
+        class Path(str):
+            def rsplit(self, *args: object, **kwargs: object) -> list[str]:
+                splits[0] += 1
+                return super().rsplit(*args, **kwargs)
+
+        n = 300
+        deletes = {Path(f"old/a{i:04d}.py"): A for i in range(n)} | {Path("old/same.py"): A}
+        adds = {Path(f"new/b{i:04d}.py"): A for i in range(n)} | {Path("new/same.py"): A}
+        assert gs.pair_moves(deletes, adds) == [("old/same.py", "new/same.py")]
+        assert splits[0] <= 4 * (n + 1), splits[0]
+
 
 class TestRawDiff:
     def test_map_raw_diff(self) -> None:
