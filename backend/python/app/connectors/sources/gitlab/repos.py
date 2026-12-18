@@ -891,8 +891,10 @@ class ReposSync:
 
         async def plan_for(sha: str, resume_from: WalkState | None) -> WalkPlan | None:
             virgin = resume_from.virgin if resume_from is not None else (source == SOURCE_API and await self._nothing_stored(project_id))
-            if source == SOURCE_API and not virgin:
-                return None  # a walk that cannot be continued is neither capped nor saved: it runs as it always did
+            if source == SOURCE_API and (not virgin or self._policy.include_specs):
+                # A walk that cannot be continued is neither capped nor saved: it runs as it always did. Include entries are judged by
+                # what the whole API walk saw (FilterTally counts in memory), so a walk split across runs could not judge them.
+                return None
             return WalkPlan(
                 sha=sha, source=source, path=project_path, branch=branch, policy=fingerprint, virgin=virgin, resume=resume_from,
                 limits=limits, deadline=time.monotonic() + limits.budget_s if limits.budget_s > 0 else None,

@@ -205,6 +205,21 @@ async def test_exclude_added_between_runs_restarts_and_removes(world, org) -> No
 
 
 @pytest.mark.behaviour(graphql_tree_page_size=10)
+async def test_an_include_that_selects_nothing_is_refused_after_a_run_ran_out_of_pages(world, org, monkeypatch) -> None:
+    """Include entries are judged on the whole walk: a walk one run could not finish does not let the next run skip the check."""
+    gl, p = world.gl, org["project"]
+    gl.commit(p, files(240))
+    world.set_include(p, "d0/", "typo/")
+    await world.start()
+    monkeypatch.setenv("GITLAB_WALK_PAGES_PER_RUN", "2")
+    await world.sync(index=False, expect_error=True)
+    monkeypatch.delenv("GITLAB_WALK_PAGES_PER_RUN")
+    await world.sync(index=False, expect_error=True)
+    assert "Include path 'typo/' selects no file" in str(world.connector.sync_problems)
+    assert not (await world.checkpoint(f"{p.id}-code-repository")).get("last_commit_sha")
+
+
+@pytest.mark.behaviour(graphql_tree_page_size=10)
 async def test_two_runs_racing_on_an_open_walk(world, org) -> None:
     import asyncio
     gl, p = world.gl, org["project"]
