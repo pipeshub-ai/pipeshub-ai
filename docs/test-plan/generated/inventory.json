@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2155,
- "claimedTestFiles": 4591,
- "claimedTests": 50247,
+ "claimedTestFiles": 4592,
+ "claimedTests": 50278,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3812
+  "unit": 3813
  },
  "components": [
   {
@@ -17450,7 +17450,7 @@
    "name": "Labs, flags and rollout",
    "status": "built",
    "files": 45,
-   "tests": 395,
+   "tests": 396,
    "filesByLevel": {
     "cohesion": 4,
     "e2e-browser": 1,
@@ -17461,7 +17461,7 @@
     "cohesion": 53,
     "e2e-browser": 3,
     "integration": 5,
-    "unit": 334
+    "unit": 335
    },
    "markers": {
     "mcp_hub_default": 2
@@ -17681,7 +17681,7 @@
      "path": "backend/python/tests/unit/services/featureflag/test_ux2_flag_defaults.py",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/components/__tests__/durable-default-notice.test.tsx",
@@ -18052,15 +18052,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 973,
-   "tests": 20833,
+   "files": 974,
+   "tests": 20863,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 954
+    "unit": 955
    },
    "testsByLevel": {
     "contract": 93,
@@ -18068,7 +18068,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20652
+    "unit": 20682
    },
    "markers": {
     "ai_agents": 6,
@@ -19749,7 +19749,7 @@
      "path": "backend/python/tests/unit/agents/actions/google/test_google_drive.py",
      "level": "unit",
      "markers": [],
-     "tests": 103
+     "tests": 108
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_catalog.py",
@@ -23396,6 +23396,12 @@
      "level": "unit",
      "markers": [],
      "tests": 6
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_parsing_routes_pod_memory.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 25
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_parsing_routes_reader_tier.py",
