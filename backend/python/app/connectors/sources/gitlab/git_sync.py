@@ -884,7 +884,21 @@ class GitLabGit:
             await asyncio.to_thread(_touch, marker)
         except OSError as e:
             error_class.log_failure(logger, "gitlab.git_sync.cache_refusal_unmarked", e, level=logging.WARNING, include_error_text=False)
+            # No marker for a later instance: move the copy off its key instead (a rename needs no free space), so no lease finds it.
+            await asyncio.to_thread(self._set_aside, key)
         await self._drop(key)
+
+    def _set_aside(self, key: RepoKey) -> None:
+        repo = layout.repo_dir(self.cache_root, key)
+        aside = repo.with_name(f"refused-{repo.name}-{uuid.uuid4().hex[:8]}")
+        try:
+            repo.rename(aside)
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            error_class.log_failure(logger, "gitlab.git_sync.cache_set_aside_failed", e, level=logging.WARNING, include_error_text=False)
+            return
+        shutil.rmtree(aside, ignore_errors=True)  # best effort: a copy left here is under no key, and a later check discards it
 
     def _refused_marker(self, key: RepoKey) -> Path:
         repo = layout.repo_dir(self.cache_root, key)
