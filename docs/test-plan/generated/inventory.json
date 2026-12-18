@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
  "claimedTestFiles": 4602,
- "claimedTests": 50422,
+ "claimedTests": 50428,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -10169,7 +10169,7 @@
    "name": "Approvals, interactions, flow guard and unknown effects",
    "status": "built (flow guard on by default)",
    "files": 168,
-   "tests": 1307,
+   "tests": 1310,
    "filesByLevel": {
     "component": 2,
     "contract": 5,
@@ -10184,7 +10184,7 @@
     "e2e-browser": 20,
     "integration": 12,
     "integration-docker": 10,
-    "unit": 1225
+    "unit": 1228
    },
    "markers": {
     "docker": 4
@@ -10699,7 +10699,7 @@
      "path": "backend/python/tests/unit/harness/test_ga04_pipeshub_verify_ports.py",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 6
     },
     {
      "path": "backend/python/tests/unit/harness/test_layer_ask_answers.py",
@@ -18071,7 +18071,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 975,
-   "tests": 20854,
+   "tests": 20857,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18086,7 +18086,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20673
+    "unit": 20676
    },
    "markers": {
     "ai_agents": 6,
@@ -20409,7 +20409,7 @@
      "path": "backend/python/tests/unit/agents/actions/test_live_records.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/agents/actions/test_mariadb_gate_and_tool.py",

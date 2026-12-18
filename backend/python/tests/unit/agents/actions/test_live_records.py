@@ -227,3 +227,59 @@ async def test_onedrive_marks_the_file_it_reads_live() -> None:
         "item-1",
         "org-1",
     )
+
+
+class TestLiveRevision:
+    """MEM-V2-CIT-1b: a live read names the revision its connector stores, so its citation can be checked."""
+
+    @pytest.mark.asyncio
+    async def test_drive_reads_the_head_revision_or_the_version(self) -> None:
+        for listed, revision in (({"headRevisionId": "h-1", "version": "9"}, "h-1"), ({"version": "9"}, "9")):
+            drive = GoogleDrive.__new__(GoogleDrive)
+            drive.client = AsyncMock()
+            drive.client.files_get = AsyncMock(return_value={
+                "id": "file-1", "name": "notes.txt", "mimeType": "text/plain", "size": "5", "fileExtension": "txt",
+                **listed,
+            })
+            drive._files_get_media_bytes = AsyncMock(return_value=b"hello")
+            drive.state = {"config_service": MagicMock(), "tool_to_toolset_map": {"drive.get_file_content": "t"}}
+            captured: list[FileRecord] = []
+            with patch("app.agents.actions.google.drive.drive.FileContentParser", return_value=_parser_capturing(captured)):
+                await drive.get_file_content("file-1")
+            assert captured[0].external_revision_id == revision
+            fields = drive.client.files_get.await_args.kwargs["fields"].split(",")
+            assert {"headRevisionId", "version"} <= set(fields)
+
+    @pytest.mark.asyncio
+    async def test_sharepoint_reads_the_etag(self) -> None:
+        sharepoint = SharePoint.__new__(SharePoint)
+        client = MagicMock()
+        client.get_drive_item_metadata = AsyncMock(
+            return_value=_response({"name": "doc.txt", "size": 5, "file": {"mimeType": "text/plain"}, "eTag": '"{e},3"'})
+        )
+        client.get_drive_item_content = AsyncMock(return_value=_response(b"hello"))
+        sharepoint.client = client
+        sharepoint.state = {"config_service": MagicMock(), "tool_to_toolset_map": {"sharepoint.get_file_content": "t"}}
+        captured: list[FileRecord] = []
+        with patch(
+            "app.agents.actions.microsoft.sharepoint.sharepoint.FileContentParser", return_value=_parser_capturing(captured),
+        ):
+            await sharepoint.get_file_content(site_id="s", drive_id="d", item_id="i")
+        assert captured[0].external_revision_id == '"{e},3"'
+
+    @pytest.mark.asyncio
+    async def test_onedrive_asks_for_and_reads_the_etag(self) -> None:
+        onedrive = OneDrive.__new__(OneDrive)
+        onedrive.client = AsyncMock()
+        onedrive.client.drives_get_items = AsyncMock(return_value=_response(
+            {"name": "a.txt", "size": 5, "file": {"mimeType": "text/plain", "fileExtension": "txt"}, "eTag": '"{e},4"'}
+        ))
+        onedrive.client.drives_items_get_content = AsyncMock(return_value=_response(b"hello"))
+        onedrive.state = {"config_service": MagicMock(), "tool_to_toolset_map": {"onedrive.get_file_content": "t"}}
+        captured: list[FileRecord] = []
+        with patch(
+            "app.agents.actions.microsoft.one_drive.one_drive.FileContentParser", return_value=_parser_capturing(captured),
+        ):
+            await onedrive.get_file_content(drive_id="d", item_id="i")
+        assert captured[0].external_revision_id == '"{e},4"'
+        assert "eTag" in onedrive.client.drives_get_items.await_args.kwargs["select"].split(",")

@@ -168,7 +168,7 @@ describe('enterprise_search/schema/citation.schema', () => {
         blockId: 'blk-1',
         span: { start: 4, end: 19 },
         quote: { exact: 'ships in May', prefix: 'The plan ', suffix: '.' },
-        blockHash: 'sha256-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+        blockHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
         quoteHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
         recordHash: 'md5-1B2M2Y8AsgTpgAmY7PhCfg==',
         fetchedAt: '2026-12-15T10:00:00.000Z',

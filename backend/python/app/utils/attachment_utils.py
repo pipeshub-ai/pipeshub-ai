@@ -14,6 +14,7 @@ from app.modules.authz.chat_content_access import get_chat_content_access
 from app.modules.retrieval.selection_scope import outside_connection, resolve_user_key
 from app.utils.attachment_mime_types import DOC_ATTACHMENT_MIME_TYPES
 from app.utils.chat_helpers import ImageBudget, is_base64_image
+from app.utils.citation_fields import mark_fetched
 from app.utils.image_admission import (
     ImageAdmission,
     ImageCandidate,
@@ -375,6 +376,7 @@ async def _resolve_attachment_content(
             )
             return [], ref_mapper
 
+        mark_fetched(record)
         if out_records is not None:
             out_records[virtual_record_id] = record
 
