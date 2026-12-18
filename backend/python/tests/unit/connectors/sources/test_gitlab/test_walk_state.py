@@ -38,10 +38,17 @@ async def test_a_saved_position_reads_back_and_clears() -> None:
 
 
 @pytest.mark.parametrize("bad", [{"walkPage": -1}, {"walkPage": True}, {"walkPage": "5"}, {"walkSource": "svn"}, {"walkVirgin": "yes"},
-                                 {"walkCursor": None}, {"walkV": 2}, {"walkSha": ""}])
+                                 {"walkCursor": None}, {"walkV": 3}, {"walkSha": ""}])
 async def test_a_position_this_build_does_not_understand_is_none(bad: dict) -> None:
-    good = {"walkV": 1, "walkSha": "aaa", "walkSource": "api", "walkPage": 5, "walkCursor": "c", "walkVirgin": True}
+    good = {"walkV": 2, "walkSha": "aaa", "walkSource": "api", "walkPage": 5, "walkCursor": "c", "walkVirgin": True}
     sp = MagicMock(read_sync_point=AsyncMock(return_value={**good, **bad}))
+    assert await ws.read_walk(sp, 1) is None
+
+
+async def test_a_walk_saved_before_the_fingerprint_knew_about_unread_rules_is_not_continued() -> None:
+    """Version 1 fingerprints did not say whether .gitattributes was read: such a walk may have kept an excluded folder."""
+    v1 = {"walkV": 1, "walkSha": "aaa", "walkSource": "api", "walkPage": 5, "walkCursor": "c", "walkVirgin": True}
+    sp = MagicMock(read_sync_point=AsyncMock(return_value=v1))
     assert await ws.read_walk(sp, 1) is None
 
 

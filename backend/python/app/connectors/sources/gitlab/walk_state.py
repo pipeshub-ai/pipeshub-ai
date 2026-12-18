@@ -40,7 +40,8 @@ from .code_scheme import read_code_scheme, write_code_scheme
 if TYPE_CHECKING:
     from app.connectors.core.base.sync_point.sync_point import SyncPoint
 
-WALK_VERSION: Final = 1
+# 2: the policy fingerprint says whether the .gitattributes rules were read; a walk saved before cannot tell, so it restarts.
+WALK_VERSION: Final = 2
 SOURCE_API: Final = "api"
 SOURCE_GIT: Final = "git"
 
