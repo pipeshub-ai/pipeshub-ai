@@ -12,6 +12,7 @@ import pytest
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pdfplumber.page import Page as PdfPage
     from reportlab.pdfgen.canvas import Canvas
 
 import app.modules.parsers.pdf.opencv_layout_analyzer as ola
@@ -81,6 +82,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     _safe_text_in_bbox,
     _segment_blocks_native,
     _segment_vector_blocks,
+    _split_around_held_words,
     _split_lines_into_runs,
     _split_region_by_gutters,
     _split_words_around_tables,
@@ -100,6 +102,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     _word_center_in_bbox,
     _word_center_x,
     _word_count,
+    _words_bbox,
     _x_projections_overlap,
     _y_projections_overlap,
     extract_layout_regions,
@@ -162,11 +165,11 @@ def _two_col_words(
 def _char_level_table_extraction(test: Callable[..., None]) -> Callable[..., None]:
     """Route word-level grid extraction back to the mocked pdfplumber calls,
     for tests that stub ``extract_table`` / ``Table.extract`` on mocks."""
-    def by_page(page: MagicMock, settings: Optional[dict[str, object]] = None) -> object:
+    def by_page(page: MagicMock, settings: Optional[dict[str, object]] = None, target: object = None, info: object = None) -> object:
         return page.extract_table(settings) if settings else page.extract_table()
 
-    def with_spans(page: MagicMock, settings: Optional[dict[str, object]] = None) -> object:
-        return by_page(page, settings), None
+    def with_spans(page: MagicMock, settings: Optional[dict[str, object]] = None, target: object = None, info: object = None) -> object:
+        return by_page(page, settings, target, info), None
 
     return patch.object(ola, "_extract_table_by_words", new=by_page)(
         patch.object(ola, "_extract_table_and_spans", new=with_spans)(
@@ -187,6 +190,37 @@ def _make_pdf_page(draw_fn):
     c.save()
     with pdfplumber.open(BytesIO(buf.getvalue())) as pdf:
         return pdf.pages[0]
+
+
+_LOREM = ("Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et "
+          "dolore magna aliqua ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi").split()
+
+
+def _prose(c: "Canvas", x: float, y0: float, n: int) -> None:
+    for i in range(n):
+        c.drawString(x, y0 - 12 * i, " ".join(_LOREM[(i * 3) % 20:(i * 3) % 20 + 7]))
+
+
+def _aligned_table_across_the_gutter(c: "Canvas") -> None:
+    """Two prose columns above and below an unruled table whose columns (x 60, 220, 420) straddle the gutter."""
+    c.setFont("Helvetica", 9)
+    _prose(c, 60, 740, 12)
+    _prose(c, 320, 740, 12)
+    rows = (("Region", "Units", "Revenue"), ("North", "120", "13.1"), ("South", "98", "10.2"),
+            ("East", "150", "14.7"), ("West", "77", "8.9"))
+    for i, (a, b, d) in enumerate(rows):
+        y = 570 - 14 * i
+        c.drawString(60, y, a)
+        c.drawString(220, y, b)
+        c.drawString(420, y, d)
+    _prose(c, 60, 470, 15)
+    _prose(c, 320, 470, 15)
+
+
+def _flow_words(page: "PdfPage") -> list[dict[str, Any]]:
+    """The words as the analyzer extracts them."""
+    return page.extract_words(extra_attrs=["fontname", "size"], keep_blank_chars=False, use_text_flow=True,
+                              x_tolerance_ratio=0.15)
 
 
 # ---------------------------------------------------------------------------
@@ -1245,6 +1279,63 @@ class TestTablesSurviveTextBlocks:
         assert regions
         assert all(_overlap_ratio(table.bbox, r.bbox) < 0.05 for r in regions)
 
+    def test_an_aligned_table_across_the_page_gutter_is_kept_whole(self) -> None:
+        page = _make_pdf_page(_aligned_table_across_the_gutter)
+        words = _flow_words(page)
+        gutter = _detect_page_columns(words, 612, 792).gutter_x
+        assert gutter is not None and 220 < gutter < 420  # the prose sets a gutter between the table's columns
+        tables = _detect_aligned_tables(page, 612, 792, words, existing=[], gutter_x=gutter)
+        assert len(tables) == 1
+        assert tables[0].table_grid[0] == ["Region", "Units", "Revenue"]
+        assert tables[0].table_grid[1] == ["North", "120", "13.1"]
+
+    def test_an_aligned_table_across_the_gutter_survives_the_page_without_a_layout_model(self) -> None:
+        page = _make_pdf_page(_aligned_table_across_the_gutter)
+        with patch.object(ola, "_detect_model_boxes", return_value=None):
+            regions = extract_layout_regions(page)
+        tables = [r for r in regions if r.type == LayoutRegionType.TABLE]
+        assert len(tables) == 1 and tables[0].table_grid[-1] == ["West", "77", "8.9"]
+        assert not any(r.type == LayoutRegionType.TEXT and "Units" in (r.text or "") for r in regions)
+
+    def test_a_key_list_beside_a_prose_column_is_not_a_table_across_the_gutter(self) -> None:
+        def draw(c: "Canvas") -> None:
+            c.setFont("Helvetica", 9)
+            _prose(c, 60, 740, 12)
+            _prose(c, 320, 740, 12)
+            for i, (k, v, n) in enumerate((("Code", "Unit", "Rate"), ("A1", "kg", "4"), ("A2", "m", "7"),
+                                           ("A3", "s", "2"), ("A4", "l", "9"))):
+                y = 570 - 14 * i
+                c.drawString(60, y, k)
+                c.drawString(140, y, v)
+                c.drawString(220, y, n)
+                c.drawString(320, y, " ".join(_LOREM[i * 3:i * 3 + 8]))
+            _prose(c, 60, 470, 15)
+            _prose(c, 320, 470, 15)
+
+        page = _make_pdf_page(draw)
+        words = _flow_words(page)
+        gutter = _detect_page_columns(words, 612, 792).gutter_x
+        assert gutter is not None
+        tables = _detect_aligned_tables(page, 612, 792, words, existing=[], gutter_x=gutter)
+        assert tables and all(t.bbox[2] < gutter for t in tables)  # the list alone; the prose beside it stays prose
+
+    def test_two_tables_one_above_the_other_across_the_gutter_stay_two_tables(self) -> None:
+        """A left-column table whose rows end where a right-column table's rows start: the whole-page search joins
+        the six lines, and each side holds three of them, but no line holds cells on both sides."""
+        def draw(c: "Canvas") -> None:
+            c.setFont("Helvetica", 9)
+            for i in range(3):
+                for k, x in enumerate((60, 120, 180)):
+                    c.drawString(x, 700 - 14 * i, f"L{i}c{k}")
+            for i in range(3):
+                for k, x in enumerate((320, 390, 460)):
+                    c.drawString(x, 658 - 14 * i, f"R{i}c{k}")
+
+        page = _make_pdf_page(draw)
+        tables = _detect_aligned_tables(page, 612, 792, _flow_words(page), existing=[], gutter_x=300.0)
+        assert sorted(t.table_grid[0][0] for t in tables) == ["L0c0", "R0c0"]
+        assert all(t.bbox[2] < 300 or t.bbox[0] > 300 for t in tables)
+
     def test_unruled_aligned_table_is_found_and_prose_is_not(self) -> None:
         def draw(c: "Canvas") -> None:
             c.drawString(72, 740, "The results of the survey are summarised in the table below for each region.")
@@ -1262,6 +1353,38 @@ class TestTablesSurviveTextBlocks:
         assert len(tables) == 1
         assert tables[0].table_grid[1] == ["North", "12.4", "13.1"]
         assert 60 < tables[0].bbox[1] < 100 and tables[0].bbox[3] < 150
+
+    def test_the_aligned_fallback_does_not_read_or_enclose_a_suppressed_box_inside_its_candidate(self) -> None:
+        def draw(c: "Canvas") -> None:
+            for i, (name, a, b) in enumerate((("Region", "2021", "2022"), ("North", "12.4", "13.1"),
+                                              ("South", "9.8", "10.2"), ("East", "15.0", "14.7"),
+                                              ("West", "7.1", "7.3"), ("Total", "44.3", "45.3"))):
+                y = 700 - 16 * i
+                c.drawString(72, y, name)
+                c.drawString(250, y, a)
+                c.drawString(400, y, b)
+            c.drawString(300, 660, "Watermark")  # between two rows, inside the extent of the free words
+
+        page = _make_pdf_page(draw)
+        words = page.extract_words(extra_attrs=["fontname", "size"])
+        mark = next(w for w in words if w["text"] == "Watermark")
+        suppressed = _region(LayoutRegionType.TEXT, (mark["x0"] - 1, mark["top"] - 1, mark["x1"] + 1, mark["bottom"] + 1))
+        tables = _detect_aligned_tables(page, 612, 792, words, existing=[suppressed])
+        # the text pass reads the box's words only outside every table
+        assert not any(_word_center_in_bbox(mark, t.bbox) for t in tables)
+        assert not any("Watermark" in (c or "") for t in tables for row in t.table_grid for c in row)
+        assert [t.table_grid[1] for t in tables] == [["North", "12.4", "13.1"], ["West", "7.1", "7.3"]]
+
+    def test_a_word_left_out_at_a_cut_is_outside_every_run(self) -> None:
+        def word(text: str, top: float, bottom: float) -> dict:
+            return {"text": text, "x0": 100.0, "x1": 140.0, "top": top, "bottom": bottom}
+
+        held = [word("note", 48, 52)]
+        tall = word("tall", 45, 62)  # across the note's centre, its own centre below it
+        words = [word("a", 20, 30), word("b", 32, 42), tall, word("c", 51, 56), word("d", 64, 74)]
+        runs = _split_around_held_words(words, held)
+        assert all(tall not in r for r in runs)
+        assert not any(_word_center_in_bbox(w, _words_bbox(r)) for w in [*held, tall] for r in runs)
 
     def test_large_text_brushing_a_table_does_not_merge(self) -> None:
         table = _region(LayoutRegionType.TABLE, (50, 200, 550, 300))
@@ -1310,7 +1433,7 @@ class TestTablesSurviveTextBlocks:
         w, h = float(page.width), float(page.height)
         box = (70 / w, 80 / h, 400 / w, 150 / h)
         one_column = [[f"Setting{i} Value{i}"] for i in range(4)]
-        with patch.object(ola, "_reextract_grid_and_spans", return_value=(one_column, None)):
+        with patch.object(ola, "_reextract_table", return_value=(one_column, None, None)):
             out = _prefer_model_tables(page, w, h, [], page.extract_words(), [(box, 0.9)])
         assert [r.table_grid for r in out] == [[[f"Setting{i}", f"Value{i}"] for i in range(4)]]
 
