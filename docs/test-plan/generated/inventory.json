@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2158,
  "claimedTestFiles": 4604,
- "claimedTests": 50463,
+ "claimedTests": 50465,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18065,7 +18065,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 976,
-   "tests": 20888,
+   "tests": 20890,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18080,7 +18080,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20707
+    "unit": 20709
    },
    "markers": {
     "ai_agents": 6,
@@ -22079,7 +22079,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_whole_read_target.py",
      "level": "unit",
      "markers": [],
-     "tests": 36
+     "tests": 38
     },
     {
      "path": "backend/python/tests/unit/agents/constants/test_toolset_constants.py",

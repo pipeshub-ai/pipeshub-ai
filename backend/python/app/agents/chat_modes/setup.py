@@ -923,18 +923,34 @@ def _contained_title_joined(request: str, target: set[str], contained: set[str])
     return False
 
 
-def _named_on_both_sides(request: str, title: set[str]) -> bool:
-    """Whether the request names a title on each side of a joiner: every word of it the request uses, on both sides
-    ("Third Quarter Results and Q3 Results"), not a word repeated after it ("the Q3 results, especially the
-    results")."""
+def _alike_titles(request: str, top: str, titles: Mapping[str, str]) -> str | None:
+    """Why no record is read when the request uses the words of two retrieved titles that are alike word for word
+    ("Third Quarter Results" and "Q3 Results" once a quarter is one word): no title word of their own names either.
+    Their words on both sides of a joiner, neither side's a part of the other's ("Third Quarter Results and Q3 Results",
+    "the third quarter and the results"), or their words joined to another title's own words ("the SOC report and the
+    Q3 results"), ask for two documents. A first passage from another record whose own words the request does not use
+    is not the one asked for ("Summarize the Q3 results." over "SOC 3 Report"). None: they do not decide the read."""
     pieces = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in _request_pieces(request)])
-    used = title & set(pieces)
-    if not used:
-        return False
-    return any(
-        (piece in _JOINERS or _JOINER_MARK_RE.fullmatch(piece)) and used <= set(pieces[:i]) and used <= set(pieces[i + 1:])
-        for i, piece in enumerate(pieces)
-    )
+    asked = set(pieces)
+    visible = {record: frozenset(_visible_words(title)) for record, title in titles.items()}
+    groups: dict[frozenset[str], list[str]] = {}
+    for record, words in visible.items():
+        groups.setdefault(words, []).append(record)
+    for shared, members in groups.items():
+        if len(members) < 2 or not shared & asked:
+            continue
+        for i, piece in enumerate(pieces):
+            if not (piece in _JOINERS or _JOINER_MARK_RE.fullmatch(piece)):
+                continue
+            left, right = shared & set(pieces[:i]), shared & set(pieces[i + 1:])
+            if left and right and not (left < right or right < left):
+                return "named_joined"
+        others = [words - shared for record, words in visible.items() if record not in members]
+        if any(own & asked and _joined(request, set(shared), set(own)) for own in others):
+            return "named_joined"
+        if top not in members and not (visible.get(top, frozenset()) - shared) & asked:
+            return "named_tie_off_ranking"
+    return None
 
 
 def _naming_strength(words: set[str]) -> int:
@@ -970,6 +986,9 @@ def _whole_read_decision(
     if _MULTI_TARGET_RE.search(request):
         return None, "compares"
     top = records[0]
+    alike = _alike_titles(request, top, titles or {})
+    if alike:
+        return None, alike
     named = _name_matches(request, titles or {})
     if named:
         strongest = max(_naming_strength(words) for words in named.values())
@@ -996,13 +1015,6 @@ def _whole_read_decision(
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.
             return None, "named_joined"
         return target, "named" if target == top else "named_off_ranking"
-    # Titles a request cannot tell apart ("Third Quarter Results" and "Q3 Results" once a quarter is one word) are never
-    # named, so two of them asked for as two ("Third Quarter Results and Q3 Results") are seen by their words on both
-    # sides of a joiner.
-    visible = {record: _visible_words(title) for record, title in (titles or {}).items()}
-    same = visible.get(top)
-    if same and any(words == same for other, words in visible.items() if other != top) and _named_on_both_sides(request, same):
-        return None, "named_joined"
     counts = sorted((records.count(r) for r in set(records) if r != top), reverse=True)
     held = records.count(top)
     if held < _TARGET_SHARE * len(records) or (counts and 2 * counts[0] > held):
