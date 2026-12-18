@@ -2956,10 +2956,10 @@ does not fit. Takes: opts, limit (a Kubernetes memory quantity), what (for the e
 {{/*
 The app's own drain on stop, in seconds: max(40, shutdownTaskTimeout + 20) + 20, the stop sequence of process_monitor.sh.
 shutdownTaskTimeout is read as the monitor reads SHUTDOWN_TASK_TIMEOUT (a float: sign, decimal point, exponent, "_" between
-digits, surrounding blanks, cut to whole seconds); anything else, or a negative value, is its 20 s default.
+digits, surrounding ASCII blanks, cut to whole seconds); anything else, or a negative value, is its 20 s default.
 */}}
 {{- define "pipeshub-ai.appDrainSeconds" -}}
-{{- $t := trim (toString .Values.config.shutdownTaskTimeout) -}}
+{{- $t := trimAll " \t\n\r\f\v" (toString .Values.config.shutdownTaskTimeout) -}}
 {{- $d := "[0-9](_?[0-9])*" -}}
 {{- $s := 20 -}}
 {{- if regexMatch (printf "^[+-]?(%s([.](%s)?)?|[.]%s)([eE][+-]?%s)?$" $d $d $d $d) $t -}}

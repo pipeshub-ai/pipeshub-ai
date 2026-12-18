@@ -58,7 +58,8 @@ class AppDrain(unittest.TestCase):
 
     def test_an_unreadable_or_negative_timeout_is_the_monitors_20_s_default(self) -> None:
         # The monitor falls back to 20 s, so its drain is max(40, 20 + 20) + 20 = 60 s.
-        for timeout in ("soon", "-5", "inf"):
+        # The monitor trims ASCII blanks only, so a no-break space makes the value unreadable there too.
+        for timeout in ("soon", "-5", "inf", "\u00a0240"):
             with self.subTest(timeout=timeout):
                 self.assertEqual(self.sleep_at(timeout, 70), 10)
 
