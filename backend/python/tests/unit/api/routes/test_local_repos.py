@@ -936,6 +936,120 @@ def test_the_list_marks_a_damaged_repository_and_still_lists_the_others(world):
     assert by_key[other].get("name") == "shop"
 
 
+def test_a_folder_left_by_a_failed_removal_is_not_a_repository_to_any_route_and_the_next_delete_removes_it(world, monkeypatch):
+    from app.connectors.sources.local_repo import store as store_mod
+
+    other = "repo-key-0002"
+    _pushed(world, KEY)
+    _pushed(world, other)
+    repo = store_mod.Repo("org1", "u1", KEY)
+    real = store_mod.shutil.rmtree
+    monkeypatch.setattr(store_mod.shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(PermissionError("denied")))
+    with pytest.raises(store_mod.StoreError):
+        repo.destroy()  # takes the marker, then cannot remove the folder
+    monkeypatch.setattr(store_mod.shutil, "rmtree", real)
+    assert repo.dir.is_dir() and not (repo.dir / "repo.json").exists()
+    base = f"/api/v1/local-repos/{KEY}"
+    assert world.c.get(base).status_code == 404  # not a repository: no state of the files that are still there is served
+    assert world.c.post(f"{base}/commit").status_code == 404
+    assert world.c.put(f"{base}/files", json={"files": [{"path": "b.py", "sha256": sha("b\n"), "content": "b\n"}]}).status_code == 404
+    listed = world.c.get("/api/v1/local-repos").json()["repos"]
+    assert [x["repoKey"] for x in listed] == [other]  # nor listed
+    r = world.c.delete(base)
+    assert r.status_code == 202, r.text  # and the next DELETE takes the leftover
+    assert not repo.dir.exists()
+
+
+def _leftover_with_a_connector(world, monkeypatch, *, status):
+    from app.connectors.sources.local_repo import store as store_mod
+
+    _pushed(world, KEY)
+    repo = store_mod.Repo("org1", "u1", KEY)
+    old_id = repo.meta()["connectorId"]
+    world.registry.instances[old_id]["status"] = status
+    marker = repo.dir / "marker-of-the-old-contents.txt"
+    marker.write_text("old")
+    real = store_mod.shutil.rmtree
+    monkeypatch.setattr(store_mod.shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(PermissionError("denied")))
+    with pytest.raises(store_mod.StoreError):
+        repo.destroy()
+    monkeypatch.setattr(store_mod.shutil, "rmtree", real)
+    assert repo.leftover() and marker.exists()
+    return repo, old_id, marker
+
+
+def test_a_put_over_the_leftover_of_a_failed_delete_removes_it_and_registers_afresh(world, monkeypatch):
+    repo, old_id, marker = _leftover_with_a_connector(world, monkeypatch, status=None)
+    world.registry.instances.pop(old_id)  # its connector is gone: nothing is removing the folder
+    r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "again"})
+    assert r.status_code in (200, 201), r.text
+    assert not marker.exists(), "something of the old contents survived"
+    assert repo.manifest() == {} and (repo.dir / "repo.json").is_file()
+    assert len(world.created) == 2  # the first registration and this one: exactly one connector for the new repository
+    assert repo.meta()["connectorId"] != old_id
+
+
+def test_a_put_while_its_removal_is_still_in_progress_is_a_409(world, monkeypatch):
+    repo, old_id, marker = _leftover_with_a_connector(world, monkeypatch, status="DELETING")
+    r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "again"})
+    assert r.status_code == 409 and r.json()["detail"]["reasonCode"] == "repository_deleting", r.text
+    assert marker.exists() and not (repo.dir / "repo.json").exists() and len(world.created) == 1  # nothing was removed, written or made
+
+
+def test_a_put_over_a_leftover_whose_connector_still_exists_is_a_409_until_that_connector_is_gone(world, monkeypatch):
+    repo, old_id, marker = _leftover_with_a_connector(world, monkeypatch, status=None)  # its connector exists and is not yet DELETING: its deletion is still to come
+    r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "again"})
+    assert r.status_code == 409 and marker.exists() and len(world.created) == 1, r.text
+
+
+def _put_while_a_removal_is_mid_rmtree(world, monkeypatch, *, connector_exists):
+    """``destroy`` holds the repository lock and is inside ``rmtree`` (marker taken, folder still there) when a PUT arrives; the PUT is released only
+    after it has had every chance to act, and the removal then finishes. Returns the PUT's answer and the repository."""
+    import threading
+
+    from app.connectors.sources.local_repo import store as store_mod
+
+    _pushed(world, KEY)
+    repo = store_mod.Repo("org1", "u1", KEY)
+    old_id = repo.meta()["connectorId"]
+    if not connector_exists:
+        world.registry.instances.pop(old_id)
+    inside, release = threading.Event(), threading.Event()
+    real = store_mod.shutil.rmtree
+
+    def stalled(path, *a, **k):
+        inside.set()
+        assert release.wait(30)
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(store_mod.shutil, "rmtree", stalled)
+    removal = threading.Thread(target=repo.destroy)
+    removal.start()
+    assert inside.wait(30) and repo.dir.is_dir() and not (repo.dir / "repo.json").exists()  # mid-removal: lock held, marker gone, contents there
+    answer: dict[str, object] = {}
+    put = threading.Thread(target=lambda: answer.setdefault("r", world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "again"})))
+    put.start()
+    put.join(2)  # the PUT is either answered (409) or waiting for the lock: it has not registered over the half-removed folder
+    assert not (repo.dir / "repo.json").exists() and len(world.created) == 1
+    release.set()
+    removal.join(30)
+    put.join(30)
+    assert not removal.is_alive() and not put.is_alive(), "deadlock"
+    return answer["r"], repo, old_id
+
+
+def test_a_put_that_arrives_mid_removal_while_the_connector_still_exists_is_a_409_and_makes_nothing(world, monkeypatch):
+    r, repo, _ = _put_while_a_removal_is_mid_rmtree(world, monkeypatch, connector_exists=True)
+    assert r.status_code == 409 and r.json()["detail"]["reasonCode"] == "repository_deleting", r.text
+    assert len(world.created) == 1 and not (repo.dir / "repo.json").exists()
+
+
+def test_a_put_that_arrives_mid_removal_after_the_connector_is_gone_registers_afresh_once_the_removal_has_finished(world, monkeypatch):
+    r, repo, old_id = _put_while_a_removal_is_mid_rmtree(world, monkeypatch, connector_exists=False)
+    assert r.status_code in (200, 201), r.text
+    assert len(world.created) == 2 and repo.manifest() == {} and repo.meta()["connectorId"] != old_id  # one new connector, none of the old contents
+
+
 @pytest.mark.parametrize("table", ["meta", "files"])
 def test_a_damaged_repository_can_be_deleted(world, table):
     from app.connectors.sources.local_repo import store as store_mod

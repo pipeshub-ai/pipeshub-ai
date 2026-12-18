@@ -21,6 +21,7 @@ from tests.unit.connectors.sources.local_repo.test_connector import (
     KEY,
     connector,
     push,
+    push_uncommitted,
     sha,
 )
 
@@ -753,21 +754,304 @@ def test_what_looks_damaged_while_a_removal_is_under_way_is_a_removed_repository
             read()
 
 
-def test_a_build_whose_repository_was_removed_while_it_ran_switches_nothing_and_makes_no_folder(world, monkeypatch):
-    push(world, **{"a.py": "abc\n"})
+def _remove_during_the_build(monkeypatch):
+    """A DELETE that lands after the build, before it publishes (the removal runs on the build's worker thread)."""
     real = store.Repo._changes_code
 
     def remove_then_report_a_change(self, *args, **kwargs):
         real(self, *args, **kwargs)
-        self.destroy()  # the DELETE lands after the build, before it publishes
+        self.destroy()
         return True
 
     monkeypatch.setattr(store.Repo, "_changes_code", remove_then_report_a_change)
-    status = world.request_commit()
-    with pytest.raises(FileNotFoundError):
-        world.wait_commit(status["epoch"], 60)
-    assert store._builds[str(world.dir)].done.wait(60)  # the wait above can end as the database goes, with the folder still being removed
+
+
+def _worker_ended(world) -> None:
+    """The worker that removed the repository has finished: the folder is checked then, not when a caller is told the repository is gone."""
+    with store._builds_guard:
+        worker = store._builds.get(str(world.dir))
+    assert worker is None or worker.done.wait(30)
+
+
+def test_a_build_whose_repository_was_removed_while_it_ran_switches_nothing_and_makes_no_folder(world, monkeypatch):
+    push(world, **{"a.py": "abc\n"})
+    _remove_during_the_build(monkeypatch)
+    with pytest.raises(FileNotFoundError):  # told by the request or by the wait, whichever meets the removal first (a slow host decides which)
+        status = world.request_commit()
+        world.wait_commit(status["requestedEpoch"], 60)  # the epoch this call asked for: once the repository is gone ``status["epoch"]`` is the idle placeholder 0
+    _worker_ended(world)
     assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
+
+
+def test_a_request_whose_status_is_read_after_the_removal_is_waited_for_by_the_epoch_it_asked_for(world, monkeypatch):
+    import threading
+
+    push(world, **{"a.py": "abc\n"})
+    _remove_during_the_build(monkeypatch)
+    real_status = store.Repo.commit_status
+
+    def status_after_the_worker_ended(self):
+        if threading.current_thread() is threading.main_thread():
+            with store._builds_guard:
+                worker = store._builds.get(str(self.dir))
+            if worker is not None:
+                assert worker.done.wait(30)  # the removal is complete before the request reads its own status: what a slow host does
+        return real_status(self)
+
+    monkeypatch.setattr(store.Repo, "commit_status", status_after_the_worker_ended)
+    status = world.request_commit()
+    assert status["epoch"] == 0 and status["requestedEpoch"] >= 1  # the idle placeholder of a repository with no database, and the epoch that was asked for
+    assert world.wait_commit(status["epoch"], 60)  # which is why that field cannot be waited on: epoch 0 reads as already published
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["requestedEpoch"], 60)
+    _worker_ended(world)
+    assert not world.dir.exists()
+
+
+def test_a_build_that_finds_the_marker_gone_while_the_folder_is_still_there_makes_nothing_in_it(world, monkeypatch):
+    """A removal takes ``repo.json`` first and the rest of the folder later. A build that opened its database before that and reaches its generation
+    after it must not make ``generations/.build-*`` in the folder that is being removed (its ``rmtree`` may have passed that place already)."""
+    push(world, **{"a.py": "abc\n"})
+    _worker_ended(world)  # the worker of ``push``'s commit loops once more before it ends: an epoch queued now would be built by it, before the hook
+    real = store.Repo._build_generation
+    reached = []
+
+    def marker_gone_first(self, db, progress=None):
+        reached.append(True)
+        (self.dir / "repo.json").unlink()  # destroy has begun
+        return real(self, db, progress)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", marker_gone_first)
+    with world._db().tx() as conn:  # an epoch the commit of ``push`` did not build
+        committed = int(store.ManifestDB.get_meta(conn, "committed_epoch", "0"))
+        store.ManifestDB.set_meta(conn, "commit_epoch", committed + 1)
+        store.ManifestDB.set_meta(conn, "commit_state", "queued")
+    with world._db().read() as conn:
+        assert int(store.ManifestDB.get_meta(conn, "commit_epoch")) > int(store.ManifestDB.get_meta(conn, "committed_epoch"))  # it is pending
+    before = sorted(str(p.relative_to(world.dir)) for p in world.dir.rglob("*"))
+    run = world._start_build()
+    assert run.done.wait(30)
+    assert reached, "the epoch was not built: the scenario was not exercised"
+    assert not [p for p in (world.generations).iterdir() if p.name.startswith(".build-")], "a build directory was made in a folder being removed"
+    assert [n for n in sorted(str(p.relative_to(world.dir)) for p in world.dir.rglob("*")) if n not in before] in ([], [".build.lock"])
+
+
+def _destroy_in_another_thread(repo) -> None:
+    """The DELETE route: its own thread, joined, so the build resumes only once ``destroy()`` has returned."""
+    import threading
+
+    out: dict[str, bool] = {}
+    thread = threading.Thread(target=lambda: out.setdefault("done", repo.destroy()))
+    thread.start()
+    thread.join(30)
+    assert out.get("done") is True and not repo.dir.exists()
+
+
+def _queue_the_next_epoch(world) -> None:
+    with world._db().tx() as conn:
+        committed = int(store.ManifestDB.get_meta(conn, "committed_epoch", "0"))
+        store.ManifestDB.set_meta(conn, "commit_epoch", committed + 1)
+        store.ManifestDB.set_meta(conn, "commit_state", "queued")
+
+
+def test_a_removal_that_lands_between_two_rows_of_a_build_makes_no_folder(world, monkeypatch):
+    push(world, **{"a.py": "abc\n", "src/b.py": "def f(): pass\n"})
+    push_uncommitted(world, **{"a.py": "changed\n"})
+    _worker_ended(world)
+    real_place = store.Repo._place
+    fired: list[str] = []
+
+    def place_then_destroy(self, src, dest, *, own_inode):
+        placed = real_place(self, src, dest, own_inode=own_inode)
+        if not fired:
+            fired.append(dest)
+            _destroy_in_another_thread(self)  # after the first row, before ``src/`` (a new folder) is made
+        return placed
+
+    monkeypatch.setattr(store.Repo, "_place", place_then_destroy)
+    _queue_the_next_epoch(world)
+    run = world._start_build()
+    assert run.done.wait(30)
+    assert fired, "the scenario was not exercised"
+    assert not world.dir.exists(), sorted(str(p.relative_to(world.dir)) for p in world.dir.rglob("*")) if world.dir.exists() else None
+
+
+def test_a_removal_that_completes_right_after_the_builds_marker_check_makes_no_folder(world, monkeypatch):
+    import threading
+
+    push(world, **{"a.py": "abc\n"})
+    push_uncommitted(world, **{"a.py": "changed\n"})
+    _worker_ended(world)
+    real_build, real_exists = store.Repo._build_generation, store.Repo.exists
+    inside, fired = threading.local(), []
+
+    def exists_then_destroy(self):
+        found = real_exists(self)
+        if getattr(inside, "on", False) and not fired:
+            fired.append(found)
+            _destroy_in_another_thread(self)  # the whole removal lands between the check and the first mkdir
+        return found
+
+    def build(self, db, progress=None):
+        inside.on = True
+        try:
+            return real_build(self, db, progress)
+        finally:
+            inside.on = False
+
+    monkeypatch.setattr(store.Repo, "_build_generation", build)
+    monkeypatch.setattr(store.Repo, "exists", exists_then_destroy)
+    _queue_the_next_epoch(world)
+    run = world._start_build()
+    assert run.done.wait(30)
+    assert fired, "the scenario was not exercised"
+    assert not world.dir.exists()
+
+
+def test_a_removal_takes_the_repository_marker_before_anything_else(world, monkeypatch):
+    push(world, **{"a.py": "abc\n", "src/b.py": "x\n"})
+    order: list[str] = []
+    real_unlink, real_rmdir = os.unlink, os.rmdir
+
+    def unlink(path, *args, **kwargs):
+        order.append(os.path.basename(str(path)))
+        return real_unlink(path, *args, **kwargs)
+
+    def rmdir(path, *args, **kwargs):
+        order.append(os.path.basename(str(path)))
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    world.destroy()
+    assert order[0] == "repo.json", order  # writers that check the marker see the removal from its first step
+
+
+def _leftover_of_a_failed_removal(world, monkeypatch):
+    """What ``destroy`` leaves when ``rmtree`` fails after it took the marker: the folder, with its files, and no ``repo.json``."""
+    push(world, **{"a.py": "abc\n"})
+    _worker_ended(world)
+    real = store.shutil.rmtree
+
+    def failing(path, *args, **kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(store.shutil, "rmtree", failing)
+    with pytest.raises(store.StoreError) as exc:
+        world.destroy()
+    assert exc.value.reason == "remove_failed"
+    monkeypatch.setattr(store.shutil, "rmtree", real)
+    assert world.dir.is_dir() and not (world.dir / "repo.json").exists() and (world.dir / "manifest.db").exists()
+
+
+def test_a_removal_by_connector_finishes_a_folder_a_failed_removal_left(world, monkeypatch):
+    world.save_meta(name="x", connectorId="c1")
+    _leftover_of_a_failed_removal(world, monkeypatch)
+    assert world.destroy("c1") is True  # the marker that named the connector is gone with the removal's first step: it is this removal's own leftover
+    assert not world.dir.exists()
+
+
+def test_registration_is_refused_over_a_folder_a_failed_removal_left(world, monkeypatch):
+    _leftover_of_a_failed_removal(world, monkeypatch)
+    with pytest.raises(store.StoreError) as exc:
+        world.save_meta(name="again", connectorId=None)  # a new marker over the surviving database and generations would adopt the deleted contents
+    assert exc.value.reason == "removal_incomplete"
+    assert not (world.dir / "repo.json").exists()
+    assert world.clear_leftover() is True and not world.dir.exists()  # what a registration does first, under the lock
+    assert world.clear_leftover() is False  # and a folder that is not a leftover is not touched
+
+
+def _tree_state(world):
+    return {str(p.relative_to(world.dir)): (p.stat().st_mtime_ns, p.stat().st_size) for p in world.dir.rglob("*") if not p.is_symlink()}
+
+
+def _leftover_with_a_running_sync(world, monkeypatch):
+    """A sync holds a lease and a cursor when the removal takes the marker and then fails: the leftover keeps both rows."""
+    push(world, **{"a.py": "abc\n"})
+    _worker_ended(world)
+    lease, _ = world.pin_lease(600, "sync")
+    world.set_cursor("c1", world.generation(), "fp")
+    real = store.shutil.rmtree
+    monkeypatch.setattr(store.shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(PermissionError("denied")))
+    with pytest.raises(store.StoreError):
+        world.destroy()
+    monkeypatch.setattr(store.shutil, "rmtree", real)
+    assert world.leftover()
+    return lease
+
+
+def test_a_lease_of_a_removed_repository_is_not_renewed_so_its_sync_stops(world, monkeypatch):
+    lease = _leftover_with_a_running_sync(world, monkeypatch)
+    before = _tree_state(world)
+    assert world.renew_lease(lease, 600) is False
+    assert _tree_state(world) == before
+
+
+def test_a_removed_repository_takes_no_lease_release(world, monkeypatch):
+    lease = _leftover_with_a_running_sync(world, monkeypatch)
+    before = _tree_state(world)
+    world.release_lease(lease)
+    assert _tree_state(world) == before  # the lease row is still there: the rows of a removed repository are nobody's to change
+
+
+def test_a_removed_repository_takes_no_cursor(world, monkeypatch):
+    _leftover_with_a_running_sync(world, monkeypatch)
+    before = _tree_state(world)
+    with pytest.raises(FileNotFoundError):
+        world.set_cursor("c1", 5, "other")
+    assert _tree_state(world) == before
+
+
+def test_a_removed_repository_records_no_lease_gap(world, monkeypatch):
+    _leftover_with_a_running_sync(world, monkeypatch)
+    before = _tree_state(world)
+    world.note_lease_gap(120.0)  # what the sync does when its renewal is refused: it must not restart the janitor's grace period
+    assert _tree_state(world) == before
+
+
+def test_a_removed_repository_records_no_sync_cost(world, monkeypatch):
+    _leftover_with_a_running_sync(world, monkeypatch)
+    before = _tree_state(world)
+    world.note_sync_cost(30.0)
+    assert _tree_state(world) == before
+
+
+def test_a_removed_repository_makes_no_reader_mark(world, monkeypatch):
+    _leftover_with_a_running_sync(world, monkeypatch)
+    before = _tree_state(world)
+    with pytest.raises(FileNotFoundError):
+        world.pin()
+    assert _tree_state(world) == before and not (world.dir / "readers").exists()
+
+
+def test_a_commit_or_a_diff_asked_of_a_folder_left_by_a_failed_removal_writes_nothing_in_it(world, monkeypatch):
+    """A request that raced the removal reaches the store with no marker: it is refused as removed, and it does not touch the folder (a touched
+    folder keeps the janitor from taking it for another ``SKELETON_GRACE_SECONDS``)."""
+    _leftover_of_a_failed_removal(world, monkeypatch)
+    before = {str(p.relative_to(world.dir)): (p.stat().st_mtime_ns, p.stat().st_size) for p in world.dir.rglob("*")}
+    with pytest.raises(FileNotFoundError):
+        world.request_commit()
+    with pytest.raises(FileNotFoundError):
+        world.diff([], False, ["a.py"])
+    after = {str(p.relative_to(world.dir)): (p.stat().st_mtime_ns, p.stat().st_size) for p in world.dir.rglob("*")}
+    assert after == before
+
+
+def test_the_next_removal_of_a_folder_left_by_a_failed_removal_removes_it(world, monkeypatch):
+    _leftover_of_a_failed_removal(world, monkeypatch)
+    assert world.destroy() is True  # what the DELETE route does for a folder with no marker
+    assert not world.dir.exists()
+
+
+def test_the_janitor_removes_a_folder_left_by_a_failed_removal(world, monkeypatch, tmp_path):
+    import time
+
+    _leftover_of_a_failed_removal(world, monkeypatch)
+    old = time.time() - 2 * store.SKELETON_GRACE_SECONDS
+    for p in [world.dir, *world.dir.rglob("*")]:
+        os.utime(p, (old, old), follow_symlinks=False)  # untouched for longer than the grace: not a registration in progress
+    store.janitor_all(tmp_path)
+    assert not world.dir.exists(), "the janitor skipped a folder with no marker"
 
 
 def test_an_io_error_from_a_database_that_went_under_a_transaction_is_a_removed_repository(world):
