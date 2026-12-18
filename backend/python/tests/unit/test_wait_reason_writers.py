@@ -66,6 +66,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/toolsets.py', 'keyword', 'err_param'): 1,
     ('api/routes/toolsets.py', 'keyword', 'type(e).__name__'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 1,
+    ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
