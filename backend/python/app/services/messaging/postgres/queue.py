@@ -57,7 +57,8 @@ UPDATE platform.queue_groups SET seen_at = now() WHERE group_id = $1 AND topic =
 # Fair claims. A delivery's lane is its '<org>/<connector>' (NULL: one lane of its own). The claim walks the distinct lanes
 # of the group's open deliveries (a skip scan of queue_deliveries_lane), reads the oldest claimable few of each, and hands
 # them out round-robin: orgs take turns, and within an org its connectors take turns, so one connector's backlog no longer
-# holds back everything queued behind it. $6 rotates who goes first. Candidates are read without a lock and locked at the end
+# holds back everything queued behind it. $6 rotates who goes first: the org every claim, an org's connectors once
+# per round of orgs ($6 / orgs), so one-row claims reach every connector of every org. Candidates are read without a lock and locked at the end
 # in that order (FOR UPDATE ... SKIP LOCKED under the LIMIT), so two claimers take different rows, as the plain scan did.
 def _fair_claim(name: str, claimable: str) -> str:
     return f"""/* pipeshub:queue.{name} */
@@ -83,7 +84,7 @@ lanes_of AS (
   FROM (SELECT DISTINCT l FROM cand) x),
 orgs_of AS (SELECT *, max(o) OVER () AS m FROM lanes_of),
 ranked AS (
-  SELECT c.message_id, (c.r - 1) * f.n + (f.i - 1 + $6::bigint) % f.n AS turn, (f.o - 1 + $6::bigint) % f.m AS org_turn
+  SELECT c.message_id, (c.r - 1) * f.n + (f.i - 1 + $6::bigint / f.m) % f.n AS turn, (f.o - 1 + $6::bigint) % f.m AS org_turn
   FROM cand c JOIN orgs_of f ON f.l = c.l),
 picked AS (
   SELECT d.group_id, d.topic, d.message_id FROM ranked t JOIN platform.queue_deliveries d

@@ -321,6 +321,12 @@ def priority_reindex() -> Iterator[None]:
         _PRIORITY_REINDEX.reset(token)
 
 
+def _record_events_topic(count: int) -> str:
+    """The topic of ``count`` record events: the priority one inside :func:`priority_reindex` for a small batch, else the normal one."""
+    small = _PRIORITY_REINDEX.get() and count <= PRIORITY_REINDEX_MAX_RECORDS
+    return Topic.RECORD_EVENTS_PRIORITY.value if small else Topic.RECORD_EVENTS.value
+
+
 @contextlib.asynccontextmanager
 async def unless_synced_since(graph_provider: IGraphDBProvider, connector_id: str) -> AsyncIterator[SyncStamp]:
     """Inside this block, every connector write (:meth:`DataSourceEntitiesProcessor._sync_transaction`) commits only while no
@@ -1185,7 +1191,9 @@ class DataSourceEntitiesProcessor:
     def _record_event(self, record: Record, event_type: str) -> dict[str, Any]:
         return {"eventType": event_type, "timestamp": get_epoch_timestamp_in_ms(), "payload": self._record_event_payload(record)}
 
-    async def _publish_with_commit(self, tx_store: TransactionStore, messages: list[tuple[str, dict]]) -> bool:
+    async def _publish_with_commit(
+        self, tx_store: TransactionStore, messages: list[tuple[str, dict]], topic: str = "record-events",
+    ) -> bool:
         """``record-events`` inside the write's own transaction where the stores allow it (see
         ``GraphTransactionStore.publish_with_commit``); False when the caller must publish after the commit."""
         if not messages:
@@ -1193,7 +1201,7 @@ class DataSourceEntitiesProcessor:
         if _PENDING_RECORD_CHANGES.get():
             # The listeners answer only after the commit, and their answer goes into these requests.
             return False
-        return await tx_store.publish_with_commit(self.messaging_producer, "record-events", messages) is True
+        return await tx_store.publish_with_commit(self.messaging_producer, topic, messages) is True
 
     # A deployment where several orgs share the graph turns this off, so a
     # caller that forgets the org fails instead of writing into another org.
@@ -4412,14 +4420,15 @@ class DataSourceEntitiesProcessor:
             await self._mark_queued_after_publish([r.id for r in publishable])
         elif publishable:
             acked = await self.messaging_producer.send_messages(
-                "record-events", [(record.id, self._record_event(record, "newRecord")) for record in publishable],
+                _record_events_topic(len(publishable) + len(deindex_events or ())),
+                [(record.id, self._record_event(record, "newRecord")) for record in publishable],
             )
             await self._mark_queued_after_publish(
                 [r.id for r, ok in zip(publishable, acked) if ok]
             )
 
         if deindex_events and not published:
-            acked = await self.messaging_producer.send_messages("record-events", deindex_events)
+            acked = await self.messaging_producer.send_messages(_record_events_topic(len(publishable) + len(deindex_events or ())), deindex_events)
             lost = sum(1 for ok in acked if not ok)
             if lost:
                 # Each such record stays AUTO_INDEX_OFF with its virtual record id set, which the next sync re-sends.
@@ -4477,9 +4486,11 @@ class DataSourceEntitiesProcessor:
             # shortcut: a slice that moves stored files publishes after the commit and the moves, as before, so indexing finds them
             # moved (lost to a crash in between, until the stranded-record sweep); upgrade if the moves become part of the transaction.
             deindex_events = deindex.events if deindex is not None else []
-            published = not pending_moves and await self._publish_with_commit(store, [
+            slice_events = [
                 (r.id, self._record_event(r, "newRecord")) for r in records_to_publish if _requests_index_event(r)
-            ] + deindex_events)
+            ] + deindex_events
+            # a user's reindex that found changed content lands here: a small one keeps its priority
+            published = not pending_moves and await self._publish_with_commit(store, slice_events, _record_events_topic(len(slice_events)))
         if deindex is not None and (deindex.events or deindex.would):
             outcome = "deindexed" if deindex.events else "dry_run"
             count = len(deindex.events) or deindex.would
@@ -6158,9 +6169,8 @@ class DataSourceEntitiesProcessor:
             if not to_publish:
                 return []
 
-            priority = _PRIORITY_REINDEX.get() and len(to_publish) <= PRIORITY_REINDEX_MAX_RECORDS
             acked = await self.messaging_producer.send_messages(
-                Topic.RECORD_EVENTS_PRIORITY.value if priority else Topic.RECORD_EVENTS.value,
+                _record_events_topic(len(to_publish)),
                 [
                     (
                         record.id,

@@ -85,6 +85,18 @@ def test_a_connector_alone_on_an_unowned_lane_keeps_it() -> None:
     assert choose_connector_lane(_request("a", current=0), _snapshot({0: None, 1: None})) == 0
 
 
+def test_claiming_an_unowned_lane_in_place_counts_toward_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two connectors of one org from before lanes had owners, each alone on its lane, limit 1: the first claims lane 0 in
+    place; the second must join lane 0, not claim lane 1 as a second lane of the org."""
+    monkeypatch.setenv("INDEXING_MAX_LANES_PER_ORG", "1")
+    assert choose_connector_lane(_request("a", current=1), _snapshot({0: "a", 1: None}, lane0=(1, 0))) == 0
+
+
+def test_a_lane_its_org_owns_is_kept_past_a_lowered_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INDEXING_MAX_LANES_PER_ORG", "1")
+    assert choose_connector_lane(_request("a", current=1), _snapshot({0: "a", 1: "a"}, lane0=(1, 0), lane1=(1, 0))) == 1
+
+
 def test_a_connector_sharing_an_unowned_lane_moves_to_its_own() -> None:
     snapshot = _snapshot({0: None, 1: None}, lane0=(1, 0))  # someone else (of any org) is still on it
     assert choose_connector_lane(_request("a", current=0), snapshot) == 1  # an empty unowned lane before a new one

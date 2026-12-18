@@ -1676,6 +1676,7 @@ class EventService:
 
         batch_size = 100
         after_key: str | None = None
+        fetches = 0
         total_processed = 0
         failed_batches = 0
         first_error: Exception | None = None
@@ -1739,6 +1740,7 @@ class EventService:
                 )
 
             fetched_count = len(records)
+            fetches += 1
             last_id = records[-1].id if records else None
             records = [r for r in records if not r.is_placeholder]
             # The children a user may reindex are the ones the permission model
@@ -1809,10 +1811,10 @@ class EventService:
                 try:
                     # A permission read the licence gate skipped is never written as read, even if the licence
                     # returns partway through the batch.
-                    # One record a user asked for (no folder below it) goes ahead of the backlog, on the priority topic.
-                    with permission_skip_scope(), (
-                        priority_reindex() if record_id is not None and depth == 0 else contextlib.nullcontext()
-                    ):
+                    # A small selection a user asked for (a record, a folder or a record group whose whole selection came in
+                    # one fetch) goes ahead of the backlog, on the priority topic; a connector-wide reindex never does.
+                    small_selection = (record_id is not None or record_group_id is not None) and fetches == 1 and fetched_count < batch_size
+                    with permission_skip_scope(), (priority_reindex() if small_selection else contextlib.nullcontext()):
                         await connector.reindex_records(records)
                 except Exception as error:
                     if not stamp.tripped:

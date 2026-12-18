@@ -253,8 +253,25 @@ end
 local old_lane = nil
 if old then old_lane = tonumber(old[2]) end
 
+-- The caller knows the class for sure (creation): a first publish may have guessed it, so correct the entry and its
+-- count in place.
+local function correct_class()
+    if ARGV[8] == "1" and old[3] ~= class and old[4] == "live" then
+        redis.call("HINCRBY", meta, size_of(old[3]) .. old_lane, -1)
+        redis.call("HINCRBY", meta, size_of(class) .. old_lane, 1)
+        old[3] = class
+        raw = table.concat(old, "|")
+        redis.call("HSET", map, id, raw)
+        redis.call("HINCRBY", meta, "version", 1)
+    end
+end
+
 if old_lane and old_lane < lane_count then
     local unclaimed = org ~= "" and owner(old_lane) == ""
+    if unclaimed and old[4] ~= "live" then
+        -- A deleted connector keeps the lane its late events go to: neither claimed for its org nor moved.
+        return {"existing", raw}
+    end
     if unclaimed and old_lane == lane then
         -- Kept where it is: its lane becomes its org's, and the entry (with any move still settling) stays as it is.
         if current_version() ~= expected then
@@ -262,19 +279,11 @@ if old_lane and old_lane < lane_count then
         end
         redis.call("HSET", meta, "org:" .. lane, org)
         redis.call("HINCRBY", meta, "version", 1)
+        correct_class()
         return {"existing", raw}
     end
     if not unclaimed and (mode ~= "move" or old_lane == lane) then
-        -- The caller knows the class for sure (creation): a first publish may
-        -- have guessed it, so correct the entry and its count in place.
-        if ARGV[8] == "1" and old[3] ~= class and old[4] == "live" then
-            redis.call("HINCRBY", meta, size_of(old[3]) .. old_lane, -1)
-            redis.call("HINCRBY", meta, size_of(class) .. old_lane, 1)
-            old[3] = class
-            raw = table.concat(old, "|")
-            redis.call("HSET", map, id, raw)
-            redis.call("HINCRBY", meta, "version", 1)
-        end
+        correct_class()
         return {"existing", raw}
     end
     if old[5] ~= "" then return {"settling", raw} end
@@ -640,7 +649,9 @@ class LaneAssignments:
         return self._known_lane_count or self._fallback_lane_count
 
     def hash_lane(self, connector_id: str) -> int:
-        return stable_lane(connector_id, self.lane_count)
+        """Where an event goes when the map cannot answer: hashed over the configured lanes, not the count Redis last
+        reported (which org lanes grow), so the stranded-record sweep, which checks that same lane, finds it there."""
+        return stable_lane(connector_id, self._fallback_lane_count)
 
     def cached_lane(self, connector_id: str) -> int | None:
         """The cached lane, however old. None if this process never saw one."""
