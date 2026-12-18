@@ -338,8 +338,8 @@ def test_a_dead_local_claim_is_cleared_with_its_repository(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("host", HOSTS)
-async def test_another_account_checking_between_owns_and_the_claim_cannot_be_missed(rig3, host: str, monkeypatch) -> None:  # noqa: F811
-    """The claim comes before the last ``owns``: another account's check that runs right after it found the state this
+async def test_another_account_checking_between_current_and_the_claim_cannot_be_missed(rig3, host: str, monkeypatch) -> None:  # noqa: F811
+    """The claim comes before ``current``: another account's check that runs right after ``current`` found the state this
     account's sees the repository in use."""
     s1 = rig3.sources[1]
     maya, _ = _sync(rig3, host)
@@ -348,28 +348,25 @@ async def test_another_account_checking_between_owns_and_the_claim_cannot_be_mis
     rita, _ = _sync(rig3, host)
     rita.c._github_login = "rita"
     org, conn = _ids(maya)
-    real_owns = CacheAccess.owns
+    real_current = CacheAccess.current
     seen: list = []
-    asked: list[bool] = []
 
-    def owns_then_rita(self, org_id, connector_id, stamp):  # noqa: ANN202
-        found = real_owns(self, org_id, connector_id, stamp)
-        asked.append(found)
-        if len(asked) == 2:  # the question after the check, not the one before it
-            seen.append(CacheAccess(maya.cache_root, HeartbeatWatcher()).check(org, conn, _stamp(rita)))
+    def current_then_rita(self, org_id, connector_id, stamp):  # noqa: ANN202
+        found = real_current(self, org_id, connector_id, stamp)
+        seen.append(CacheAccess(maya.cache_root, HeartbeatWatcher()).check(org, conn, _stamp(rita)))
         return found
 
     # make maya take the check path: another account owns the cache first
     omar, _ = _sync(rig3, host)
     omar.c._github_login = "omar"
     assert await omar.full_sync(rig3.sources[2].repo(), rig3.sources[2].head()) is True
-    monkeypatch.setattr(CacheAccess, "owns", owns_then_rita)
+    monkeypatch.setattr(CacheAccess, "current", current_then_rita)
     lease = await maya._lease(maya.key_of(1))
     if lease is not None:
         lease.release()
     (result,) = seen
     assert layout.repo_dir(maya.cache_root, maya.key_of(1)).name in result.busy or result.contended or lease is None, (
-        "another account's check ran over the repository between owns and the claim"
+        "another account's check ran over the repository between current and the claim"
     )
 
 
@@ -384,7 +381,7 @@ async def test_a_gate_that_turns_away_gives_its_claim_back(rig3, host: str, monk
     assert await maya.full_sync(s1.repo(), s1.head()) is True
     rita, _ = _sync(rig3, host)
     rita.c._github_login = "rita"
-    monkeypatch.setattr(CacheAccess, "owns", lambda self, *a: False)
+    monkeypatch.setattr(CacheAccess, "current", lambda self, *a: False)
     assert await rita._lease(rita.key_of(1)) is None
     assert access_mod._LEASES == {}, "the gate kept its claim after turning away"
     assert not list(layout.repo_dir(rita.cache_root, rita.key_of(1)).glob("owner.*.json")), "the claim file stayed"

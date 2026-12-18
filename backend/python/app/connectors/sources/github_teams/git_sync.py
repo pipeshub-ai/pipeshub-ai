@@ -563,8 +563,8 @@ class GitSync:
           while it stays unknown no git and one warning. The cache is kept.
         - Claim first, then ask: settled for this account means go.
         - Otherwise the claim is given back and ``check`` runs (it drops every copy nobody uses). A repository still in use is
-          not used; otherwise it is claimed again and must still be this account's settled state (``owns``), or another account
-          has taken over in between and the REST path serves it.
+          not used; otherwise it is claimed again and must still be this account's state, or another account has taken over
+          in between and the REST path serves it.
         - The check cannot run (any exception): no git, one warning."""
         if not self._account_resolved():
             await self._retry_login()
@@ -594,8 +594,7 @@ class GitSync:
             if result.contended or layout.repo_dir(self.cache_root, key).name in result.busy:
                 return None
             lease = access.claim(key)
-            # Settled, not only stamped: a check of this account that found another account's copy in use leaves the state unsettled.
-            if access.owns(org, connector, stamp):
+            if access.current(org, connector, stamp):  # what is not this account's was just dropped, and the claim holds it off
                 held, lease = lease, None
                 return held
             return None
