@@ -3,7 +3,10 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { Types } from 'mongoose';
 import { getUserRepository } from '../../../src/libs/repositories/user';
-import { mayReceiveMeasurementFrames } from '../../../src/modules/user_management/services/user-admin.service';
+import {
+  MEASUREMENT_ROLE_TIMEOUT_MS,
+  mayReceiveMeasurementFrames,
+} from '../../../src/modules/user_management/services/user-admin.service';
 import { ChatTurnHarness, ORG, USER, startChatTurnHarness } from './support/chat-turn-harness';
 
 // `includeRetrievalContext` turns on a run's measurement frames, which carry per-call cache reads and writes: they
@@ -54,6 +57,20 @@ describe('measurement frames: admins and service accounts only', () => {
       expect(await mayReceiveMeasurementFrames(user)).to.equal(true);
     });
 
+    it('drops the frames when the record cannot be read, without failing', async () => {
+      sinon.stub(getUserRepository(), 'getRoleSnapshot').rejects(new Error('store down'));
+      expect(await mayReceiveMeasurementFrames({ orgId: ORG, userId: USER })).to.equal(false);
+    });
+
+    it(`waits at most ${MEASUREMENT_ROLE_TIMEOUT_MS} ms for the record, then drops the frames`, async () => {
+      expect(MEASUREMENT_ROLE_TIMEOUT_MS).to.be.at.most(300);
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      sinon.stub(getUserRepository(), 'getRoleSnapshot').returns(new Promise(() => undefined) as never);
+      const answer = mayReceiveMeasurementFrames({ orgId: ORG, userId: USER });
+      await clock.tickAsync(MEASUREMENT_ROLE_TIMEOUT_MS);
+      expect(await answer).to.equal(false);
+    });
+
     it("takes a service account's verified claim", async () => {
       const lookup = storedRole('member');
       expect(await mayReceiveMeasurementFrames({ orgId: ORG, userId: USER, isServiceAccount: true })).to.equal(true);
@@ -95,11 +112,9 @@ describe('measurement frames: admins and service accounts only', () => {
       expect(await admittedFlag('session')).to.equal(true);
     });
 
-    it('a role that cannot be read fails the turn rather than read as a member (an outage is not an absence)', async () => {
+    it('a role that cannot be read admits the turn without the flag (the frames are extra)', async () => {
       sinon.stub(getUserRepository(), 'getRoleSnapshot').rejects(new Error('store down'));
-      http = await startChatTurnHarness({ publicSurface: 'web' });
-      await (await http.post('/conversations/stream', 'session', { query: 'q', includeRetrievalContext: true })).text();
-      expect(http.submit.called, 'no run admitted on an unread role').to.equal(false);
+      expect(await admittedFlag('session')).to.equal(undefined);
     });
   });
 

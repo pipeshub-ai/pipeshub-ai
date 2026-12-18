@@ -52,14 +52,17 @@ class UsageReportingTransport(LLMTransport):
     def __init__(
         self, inner: LLMTransport, sink: Callable[[str, TokenUsage], None], *,
         conversation_id: str | None = None, principal: str | None = None, new_conversation: bool = False,
+        tool_lists: prompt_cache_metrics.ToolLists | None = None,
     ) -> None:
         """``conversation_id``, ``principal`` and ``new_conversation`` feed the prompt-cache metrics only (gaps
-        between calls, tool lists another person sent); none of them is logged or exported."""
+        between calls, tool lists another person sent); none of them is logged or exported. ``tool_lists``: the
+        request's tool lists, shared by every transport of the request, so each list's digest is computed once."""
         self._inner = inner
         self._sink = sink
         self._conversation_id = conversation_id
         self._principal = principal
         self._new_conversation = new_conversation
+        self._tool_lists = prompt_cache_metrics.ToolLists() if tool_lists is None else tool_lists
 
     @property
     def provider(self) -> str:
@@ -98,7 +101,7 @@ class UsageReportingTransport(LLMTransport):
         try:
             prompt_cache_metrics.record_call(
                 source=current_llm_usage_source(), provider=self.provider, model=self.model_name, usage=usage,
-                principal=self._principal, first_call=first_call, tools=tools,
+                principal=self._principal, first_call=first_call, tools=self._tool_lists.of(tools),
             )
         except Exception:
             logger.debug("prompt-cache metrics not recorded", exc_info=True)
@@ -240,8 +243,10 @@ def with_usage_reporting(
     new_conversation: bool = False,
 ) -> Callable[[], LLMTransport]:
     """The registry factory `factory`, its transport wrapped to report usage to `sink`."""
+    tool_lists = prompt_cache_metrics.ToolLists()
     return lambda: UsageReportingTransport(
         factory(), sink, conversation_id=conversation_id, principal=principal, new_conversation=new_conversation,
+        tool_lists=tool_lists,
     )
 
 

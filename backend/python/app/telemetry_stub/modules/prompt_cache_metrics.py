@@ -5,10 +5,27 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from harness_core.kernel.core.responses import TokenUsage
     from harness_core.kernel.core.tool_schema import ToolSchema
+
+
+class ToolList:
+    def __init__(self, tools: Iterable[ToolSchema]) -> None:
+        self.tools = tuple(tools)
+        self.digest: str | None = None
+
+    def __len__(self) -> int:
+        return len(self.tools)
+
+
+class ToolLists:
+    def __init__(self, max_lists: int = 16) -> None:
+        return None
+
+    def of(self, tools: Sequence[ToolSchema] | None) -> ToolList | None:
+        return None
 
 
 async def bind_shared_prefix_store(config_service: Any, log: Any) -> None:  # noqa: ANN401
@@ -25,6 +42,6 @@ def call_started(conversation_id: str | None, source: str, *, at: float, new_con
 
 def record_call(
     *, source: str, provider: str, model: str, usage: TokenUsage, principal: str | None = None,
-    first_call: bool = False, tools: Sequence[ToolSchema] | None = None,
+    first_call: bool = False, tools: ToolList | Sequence[ToolSchema] | None = None,
 ) -> None:
     return None

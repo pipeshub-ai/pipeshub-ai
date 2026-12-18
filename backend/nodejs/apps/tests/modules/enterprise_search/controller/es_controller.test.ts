@@ -15772,6 +15772,13 @@ describe('Enterprise Search Controller', () => {
         asStored('admin')
         expect((await send()).includeRetrievalContext).to.equal(true)
       })
+
+      it(`${name}: still answers, without the flag, when the role cannot be read`, async () => {
+        sinon.stub(getUserRepository(), 'getRoleSnapshot').rejects(new Error('store down'))
+        const body = await send()
+        expect(body, 'the AI backend was called').to.be.an('object')
+        expect(body).to.not.have.property('includeRetrievalContext')
+      })
     }
   })
 })

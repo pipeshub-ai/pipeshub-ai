@@ -29,7 +29,7 @@ import {
   ADMIN_ACCESS_REQUIRED_MESSAGE,
   OWN_ADMIN_CHECK_ONLY_MESSAGE,
   findOrgAdminUserIds,
-  getActiveUserOrgRole,
+  getActiveUserOrgStanding,
   isUserOrgAdmin,
 } from '../services/user-admin.service';
 import { MailService } from '../services/mail.service';
@@ -373,7 +373,8 @@ export function createUserRouter(container: Container) {
     },
   );
 
-  // The caller's own live role. No OAuth scope: it discloses only the bearer's role.
+  // The caller's own live role, and whether it is a person or a service account. No OAuth
+  // scope: it discloses only the bearer's own.
   // Internal services use it to resolve OAuth/PAT roles and to learn that a session
   // has ended, a token was revoked or its user deleted (authenticate answers 401).
   router.get(
@@ -385,20 +386,23 @@ export function createUserRouter(container: Container) {
       next: NextFunction,
     ) => {
       try {
-        const role = await getActiveUserOrgRole(
+        const standing = await getActiveUserOrgStanding(
           String(req.user?.userId ?? ''),
           String(req.user?.orgId ?? ''),
         );
-        if (role === null) {
+        if (standing === null) {
           throw new UnauthorizedError('User not found, please login again');
         }
+        const { role, kind } = standing;
         // A personal access token's limit as stored now, which the Python
         // services enforce in place of the one it was signed with.
         const knowledgeLimit: unknown = req.user?.knowledgeLimit;
         res
           .status(200)
           .json(
-            knowledgeLimit === undefined ? { role } : { role, knowledgeLimit },
+            knowledgeLimit === undefined
+              ? { role, kind }
+              : { role, kind, knowledgeLimit },
           );
       } catch (error) {
         next(error);

@@ -27,6 +27,7 @@ import hashlib
 import hmac
 import logging
 import os
+import threading
 import time
 import weakref
 from collections import OrderedDict
@@ -48,7 +49,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # model, the tool list, principal, first call, provider, route
-_Sample = tuple[str, tuple[Any, ...], str, bool, str, str]
+_Sample = tuple[str, "ToolList", str, bool, str, str]
 
 WINDOW_S = 3_600.0
 GAP_KEEP_S = 86_400.0
@@ -206,9 +207,33 @@ class ConversationGaps:
         return None if previous is None or now < previous else now - previous
 
 
+# Each tool's canonical digest, by the tool's own JSON: a tool list is mostly the same tools from request to request, and
+# the canonical form costs about 0.15 ms of CPU a tool, under the GIL. Bounded; the oldest goes first.
+_TOOL_DIGESTS: OrderedDict[str, str] = OrderedDict()
+_TOOL_DIGESTS_MAX = 4_096
+_TOOL_DIGESTS_LOCK = threading.Lock()
+
+
+def _tool_digest(tool: ToolSchema) -> str:
+    # The key is only a lookup: the same content in another key order is a miss, which digests to the same value.
+    key = tool.model_dump_json()
+    with _TOOL_DIGESTS_LOCK:
+        found = _TOOL_DIGESTS.get(key)
+        if found is not None:
+            _TOOL_DIGESTS.move_to_end(key)
+            return found
+    found = canonical_sha256(tool.model_dump(mode="json"))
+    with _TOOL_DIGESTS_LOCK:
+        _TOOL_DIGESTS[key] = found
+        while len(_TOOL_DIGESTS) > _TOOL_DIGESTS_MAX:
+            _TOOL_DIGESTS.popitem(last=False)
+    return found
+
+
 def tools_digest(tools: Iterable[ToolSchema]) -> str:
-    """The tool list in order, as the request sends it: the same schemas give the same wire bytes per provider."""
-    return canonical_sha256([tool.model_dump(mode="json") for tool in tools])
+    """The tool list in order, as the request sends it: the same schemas give the same wire bytes per provider. A
+    digest of each tool's canonical digest, so a tool seen before costs a lookup."""
+    return canonical_sha256([_tool_digest(tool) for tool in tools])
 
 
 class SharedPrefixMatcher:
@@ -274,6 +299,41 @@ class RedisSharedPrefixMatcher:
         return any(m != me for m in members)
 
 
+class ToolList:
+    """A tool list as one request sends it, carrying its digest once the drain has computed it. A request sends the
+    same list call after call, so its digest is computed once per list, off the event loop, not once per call."""
+
+    __slots__ = ("digest", "tools")
+
+    def __init__(self, tools: Iterable[ToolSchema]) -> None:
+        self.tools = tuple(tools)
+        self.digest: str | None = None
+
+    def __len__(self) -> int:
+        return len(self.tools)
+
+
+class ToolLists:
+    """One request's tool lists, shared by every transport of the request, so each list's digest is computed once.
+    Within one request a name stands for one schema (the session's list is fixed when it starts), so the names
+    identify the list. Bounded: a mode change or a lazily grown list adds one, and the oldest goes past ``max_lists``."""
+
+    def __init__(self, max_lists: int = 16) -> None:
+        self._max_lists = max_lists
+        self._lists: OrderedDict[tuple[str, ...], ToolList] = OrderedDict()
+
+    def of(self, tools: Sequence[ToolSchema] | None) -> ToolList | None:
+        if not tools:
+            return None
+        names = tuple(tool.name for tool in tools)
+        found = self._lists.get(names)
+        if found is None:
+            found = self._lists[names] = ToolList(tools)
+            while len(self._lists) > self._max_lists:
+                self._lists.popitem(last=False)
+        return found
+
+
 class SenderQueue:
     """Records senders in the background, so a model call never waits for the sender store, nor for hashing its tool
     list (done in a worker thread). One queue and one drain per event loop, held weakly so a loop that ends takes its
@@ -287,7 +347,8 @@ class SenderQueue:
         self._stopped = False
 
     def offer(
-        self, model: str, tools: Sequence[ToolSchema], principal: str, *, first_call: bool, provider: str, route: str,
+        self, model: str, tools: ToolList | Sequence[ToolSchema], principal: str, *, first_call: bool, provider: str,
+        route: str,
     ) -> None:
         if self._stopped:
             return
@@ -300,8 +361,8 @@ class SenderQueue:
             drain = (queue, spawn_detached(self._drain(queue), name="prompt-cache-senders"))
             self._drains[loop] = drain
         try:
-            # A tuple of the same tool objects: copying the list is cheap, hashing it is left to the drain.
-            drain[0].put_nowait((model, tuple(tools), principal, first_call, provider, route))
+            listed = tools if isinstance(tools, ToolList) else ToolList(tools)
+            drain[0].put_nowait((model, listed, principal, first_call, provider, route))
         except asyncio.QueueFull:
             SENDER_SAMPLES_DROPPED.inc("queue_full")
 
@@ -310,7 +371,9 @@ class SenderQueue:
         while True:
             model, tools, principal, first_call, provider, route = await queue.get()
             try:
-                digest = await asyncio.to_thread(tools_digest, tools)
+                if tools.digest is None:
+                    tools.digest = await asyncio.to_thread(tools_digest, tools.tools)
+                digest = tools.digest
                 another = await asyncio.wait_for(SHARED_PREFIX.sender(model, digest, principal), SENDER_TIMEOUT_S)
                 if another and first_call:
                     listed = "listed" if digest in SHAREABLE_TOOL_SETS else "unlisted"
@@ -403,7 +466,7 @@ def call_started(conversation_id: str | None, source: str, *, at: float, new_con
 
 def record_call(
     *, source: str, provider: str, model: str, usage: TokenUsage, principal: str | None = None,
-    first_call: bool = False, tools: Sequence[ToolSchema] | None = None,
+    first_call: bool = False, tools: ToolList | Sequence[ToolSchema] | None = None,
 ) -> None:
     """One finished model call. ``first_call`` comes from ``call_started``. Never waits for a store: the sender is
     queued for ``SENDERS`` to record."""
@@ -432,6 +495,8 @@ __all__ = [
     "RedisSharedPrefixMatcher",
     "SenderQueue",
     "SharedPrefixMatcher",
+    "ToolList",
+    "ToolLists",
     "bind_shared_prefix_store",
     "call_started",
     "close_shared_prefix_store",

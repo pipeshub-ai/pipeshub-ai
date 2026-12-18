@@ -43168,8 +43168,8 @@ paths:
       summary: Get the requester's role
       description: |
         Returns the **authenticated requester's** current role in their organization, read
-        live from the user record. Only the bearer's own role is disclosed, so no OAuth scope
-        is required.
+        live from the user record, and whether the requester is a person or a service account
+        (`kind`). Only the bearer's own role is disclosed, so no OAuth scope is required.
 
         Returns `401` when the credentials are no longer valid — an expired or revoked
         OAuth/PAT token, an invalidated session, or a user that no longer exists. Internal
@@ -43190,10 +43190,15 @@ paths:
                 additionalProperties: false
                 required:
                   - role
+                  - kind
                 properties:
                   role:
                     type: string
                     enum: [admin, member]
+                  kind:
+                    type: string
+                    enum: [person, service]
+                    description: A service account always has the `member` role.
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':

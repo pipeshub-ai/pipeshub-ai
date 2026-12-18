@@ -72,7 +72,7 @@ def test_mutant_hour_priced_as_five_minutes_is_caught(monkeypatch: pytest.Monkey
 
 
 async def test_agent_step_prices_the_hour_in_the_budget() -> None:
-    """The loop hands the budget the 1h part of each response (QA's M12: only the tracker was tested directly)."""
+    """The loop itself hands the budget the 1h part of each response, not just the tracker when called directly."""
     from app.agent_loop_lib.agent import Agent
     from app.agent_loop_lib.agent.loops import ReActLoop
     from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec

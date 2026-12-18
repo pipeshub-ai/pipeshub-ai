@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import random
 import re
+import threading
 import time
 import tracemalloc
 from dataclasses import dataclass, field
@@ -23,7 +24,10 @@ import pytest
 from app.agent_loop_lib.core.messages import UserMessage
 from app.agent_loop_lib.core.responses import TokenUsage
 from app.agent_loop_lib.core.tool_schema import ToolSchema
-from app.agents.agent_loop.usage_transport import UsageReportingTransport
+from app.agents.agent_loop.usage_transport import (
+    UsageReportingTransport,
+    with_usage_reporting,
+)
 from app.telemetry import backend, flag, pusher
 from app.telemetry.modules import prompt_cache_metrics as pcm
 from tests.support.cpu_budget import thread_cpu
@@ -385,7 +389,7 @@ async def test_gap_is_start_to_start_when_calls_take_time(
 
 
 async def test_counters_add_across_workers_where_ratios_would_not() -> None:
-    """Two workers' counters sum to the fleet's hit rate; a mean of their two ratios would not (QA's reason)."""
+    """Two workers' counters sum to the fleet's hit rate; a mean of their two ratios would not."""
     worker_a = (_usage(9_000, 1_000, 0), _usage(9_000, 1_000, 0))
     worker_b = (_usage(0, 1_000, 99_000),)
     read = sum(u.cache_read_tokens for u in (*worker_a, *worker_b))
@@ -608,6 +612,103 @@ async def test_close_stops_the_drain_and_ignores_late_offers(monkeypatch: pytest
     await asyncio.sleep(0)
     assert senders.drains() == 0
     assert not [t for t in asyncio.all_tasks() if t.get_name() == "prompt-cache-senders" and not t.done()]
+    assert not senders._drains, "a stopped queue keeps no loop's drain"  # pyright: ignore[reportPrivateUsage]
     senders.offer(MODEL, _TOOLS, "org:a", first_call=False, provider="p", route="main")  # a call after shutdown
     assert senders.drains() == 0
     assert not [t for t in asyncio.all_tasks() if t.get_name() == "prompt-cache-senders" and not t.done()]
+
+
+async def test_a_rebind_after_close_records_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    senders = pcm.SenderQueue()
+    monkeypatch.setattr(pcm, "SENDERS", senders)
+    monkeypatch.setattr(pcm, "SHARED_PREFIX", pcm.SharedPrefixMatcher())
+    monkeypatch.setattr(pcm, "METRICS_BACKEND", backend.NoopBackend())  # binding keeps the in-process matcher
+    await pcm.close_shared_prefix_store()
+    await pcm.bind_shared_prefix_store(None, None)
+    senders.offer(MODEL, _TOOLS, "org:a", first_call=False, provider="p", route="main")
+    try:
+        assert senders.drains() == 1, "rebinding after a close must start the senders again"
+        await senders.idle()
+    finally:
+        senders.stop()
+
+
+async def test_a_dead_drain_is_restarted(monkeypatch: pytest.MonkeyPatch) -> None:
+    senders = pcm.SenderQueue()
+    monkeypatch.setattr(pcm, "SENDERS", senders)
+    monkeypatch.setattr(pcm, "SHARED_PREFIX", pcm.SharedPrefixMatcher())
+    try:
+        senders.offer(MODEL, _TOOLS, "org:a", first_call=False, provider="p", route="main")
+        await senders.idle()
+        (dead,) = [t for t in asyncio.all_tasks() if t.get_name() == "prompt-cache-senders"]
+        dead.cancel()
+        await until(dead.done)
+        assert senders.drains() == 0
+        senders.offer(MODEL, _TOOLS, "org:b", first_call=False, provider="p", route="main")
+        assert senders.drains() == 1, "a drain that died is replaced on the next offer"
+        await senders.idle()
+    finally:
+        senders.stop()
+
+
+@pytest.fixture(autouse=True)
+def _no_remembered_tool_digests() -> None:
+    pcm._TOOL_DIGESTS.clear()  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_tool_seen_before_is_not_digested_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later request's list of the same tools (new objects, as every turn builds them) reuses each tool's digest; a
+    changed tool is digested anew, and so is the list."""
+    canonical: list[object] = []
+    real = pcm.canonical_sha256
+
+    def counted(value: object) -> str:
+        canonical.append(value)
+        return real(value)
+
+    monkeypatch.setattr(pcm, "canonical_sha256", counted)
+    first = pcm.tools_digest(_large_mcp_tools(5))
+    assert len(canonical) == 5 + 1
+    again = pcm.tools_digest(_large_mcp_tools(5))
+    assert again == first
+    assert len(canonical) == 5 + 1 + 1, "only the list's own digest, over the five remembered ones"
+    changed = [*_large_mcp_tools(4), ToolSchema(name="mcp__server__tool_4", description="other", input_schema={})]
+    assert pcm.tools_digest(changed) != first
+    assert len(canonical) == 5 + 1 + 1 + 1 + 1
+
+
+def _counted_digests(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The thread each tool-list digest ran on, in order."""
+    threads: list[int] = []
+    real = pcm.tools_digest
+
+    def counted(tools: Any) -> str:  # noqa: ANN401
+        threads.append(threading.get_ident())
+        return real(tools)
+
+    monkeypatch.setattr(pcm, "tools_digest", counted)
+    return threads
+
+
+async def test_the_digest_runs_once_per_tool_list_off_the_loop(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request sends the same list on call after call, through more than one transport (the registry builds one
+    per agent), and each call hands over a list of its own: the digest is computed once, on a worker thread."""
+    threads = _counted_digests(monkeypatch)
+    tools = _large_mcp_tools(50)
+    def scripted() -> ScriptedTransport:
+        inner = ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50))
+        inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
+        return inner
+
+    factory = with_usage_reporting(scripted, lambda *_: None, conversation_id="conv-1", principal="org:alice")
+    for _ in range(20):
+        await factory().complete([UserMessage(content="hi")], list(tools))
+        await pcm.SENDERS.idle()
+    assert len(threads) == 1, f"the digest ran {len(threads)} times for one tool list"
+    assert threads[0] != threading.get_ident(), "the digest ran on the event loop's thread"
+
+    await factory().complete([UserMessage(content="hi")], list(tools[:10]))
+    await pcm.SENDERS.idle()
+    assert len(threads) == 2, "a different list is a list of its own"
