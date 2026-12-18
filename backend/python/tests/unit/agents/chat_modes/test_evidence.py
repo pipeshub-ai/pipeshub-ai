@@ -147,6 +147,8 @@ class TestCitationsInAnAnswer:
 
     @pytest.mark.parametrize(("written", "ids"), [
         ("Fact [source]([ref8]).", 1),            # a wrapped id
+        ('Fact [source]("ref8").', 1),            # a quoted id
+        ("Fact https://ref8.xyz, and more", 1),   # a comma after it
         ("Fact https://ref8.xyz.", 1),            # the full stop ends the sentence, not the URL
         ("Fact https://ref8.xyz.example now", 0),  # a longer host is not an id
         ("Fact [source](ref8).", 1),
