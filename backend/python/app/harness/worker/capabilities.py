@@ -91,9 +91,10 @@ if TYPE_CHECKING:
 # `turn_filters`: a run whose input carries the chat turn's `filters.people` / `filters.types` or its date bounds, which
 # every knowledge search of this worker's runs holds to. Never guarded: run without them its searches would widen.
 # Every worker of this build.
-# `turn_dates`: a run whose input carries the chat turn's date bounds, which the exact record query (`find_records`) of this
-# worker's runs holds to as its search does. Never guarded: a worker that predates it lists records outside the dates.
-# Every worker of this build.
+# `turn_dates`: a run whose input carries the chat turn's date bounds, which this worker carries, validates and applies to
+# its search and to the exact record query (`find_records`). It says nothing about the other knowledge tools (listing,
+# navigation, person, entity and value lookups), which do not read the dates yet. Never guarded: a worker that predates it
+# lists records outside the dates through `find_records`. Every worker of this build.
 # `resolved_notes`: this worker folds `context.noted`, a resolved note (MEM-V2 V1.5, fold version 9). Node names the event
 # on a claim only while every live worker advertises this, so a mixed fleet never strands a session. Every worker of
 # this build.

@@ -3,8 +3,9 @@
 A turn's ``filters.people`` and ``filters.types`` ride in its ``filters``; its dates arrive as the four top-level
 fields of the chat body and are carried as a ``time_range`` (the providers' ``source_*_ms`` keys) under
 ``TURN_TIME_RANGE_KEY`` in the turn's query and ``TURN_TIME_RANGE_STATE_KEY`` in its tool state. Each search the
-turn makes, the prefetch and every knowledge tool call, adds them; a tool's own date arguments intersect with the
-turn's dates and never replace them.
+turn makes (the prefetch, ``search``, the timeline search and the exact record query ``find_records``) adds them; a
+tool's own date arguments intersect with the turn's dates and never replace them. The other knowledge tools (listing,
+navigation, and the person, entity and value lookups) do not read the dates yet.
 """
 
 from __future__ import annotations

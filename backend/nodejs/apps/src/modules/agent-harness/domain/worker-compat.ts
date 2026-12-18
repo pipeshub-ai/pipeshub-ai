@@ -371,7 +371,7 @@ export function admissionRequirements(
   features.push(...guardedInputFeatures(run.input));
   // Never guarded: an older worker would search without the turn's people, so the run waits.
   if (carriesTurnFilters(run.input)) features.push(TURN_FILTERS_FEATURE);
-  // Never guarded: a worker without it would list records outside the dates (its `find_records` does not read them).
+  // Never guarded: a worker without it would list records outside the dates through `find_records`; the feature covers search and `find_records` only.
   if (carriesTurnDates(run.input)) features.push(TURN_DATES_FEATURE);
   // Also a session feature: every later run of the session folds its sessionRole.
   if (run.sessionRole !== undefined) features.push('session_roles');

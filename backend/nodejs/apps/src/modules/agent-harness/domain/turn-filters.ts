@@ -13,9 +13,10 @@ import {
 export const TURN_FILTERS_FEATURE: WorkerFeature = 'turn_filters';
 
 /**
- * A chat turn's date bounds, which the exact record query of the run holds to as its search does. A worker that does so
- * advertises `turn_dates`. Never guarded: a worker without it lists records outside the dates, so such a run waits for one
- * that reads it.
+ * A chat turn's date bounds, which a worker carries, validates and applies to its search and to the exact record query
+ * (`find_records`). A worker that does so advertises `turn_dates`. It covers those two only: the other knowledge tools
+ * (listing, navigation, person, entity and value lookups) do not read the dates yet. Never guarded: a worker without it
+ * lists records outside the dates through `find_records`, so such a run waits for one that reads them.
  */
 export const TURN_DATES_FEATURE: WorkerFeature = 'turn_dates';
 
