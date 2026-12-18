@@ -54,7 +54,9 @@ def _fmt_usage(usage: "RunUsage | None", model: str) -> str:
     if not (in_tok or out_tok):
         return ""
 
-    cost = get_pricing(model).cost_usd(in_tok, out_tok, cache_read, cache_write)
+    cost = get_pricing(model).cost_usd(
+        in_tok, out_tok, cache_read, cache_write, cache_write_1h_tokens=usage.cache_write_1h_tokens,
+    )
 
     def _k(n: int) -> str:
         return f"{n/1000:.1f}k" if n >= 1000 else str(n)

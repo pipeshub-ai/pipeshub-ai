@@ -1,22 +1,30 @@
-"""Prompt-cache metrics per route: a rolling one-hour window per (route, model), the start-to-start gap between calls
-of one conversation as a histogram, and the count of first calls whose tool list another person sent in the last five
-minutes.
+"""Prompt-cache metrics per route: token counters that add across workers, a rolling one-hour window per
+(route, model) kept in process, the start-to-start gap between calls of one conversation as a histogram, and the
+count of first calls whose tool list another person sent in the last five minutes.
 
 The window sums tokens and divides once (a mean of per-call ratios weighs a 10-token call like a 100K one). Nothing
-here keeps an id, a timestamp per person or any content past the call: gaps are only observed into buckets, people
-and tool lists only as salted digests that expire.
+here keeps an id, a timestamp per person or any content past the call: gaps are only observed into buckets, people,
+conversations and tool lists only as salted digests that expire.
 """
 
 from __future__ import annotations
 
+import asyncio
+import random
+import re
+import time
+import tracemalloc
 from dataclasses import dataclass, field
+from typing import Any
 
+import fakeredis.aioredis
 import pytest
 
 from app.agent_loop_lib.core.messages import UserMessage
 from app.agent_loop_lib.core.responses import TokenUsage
 from app.agent_loop_lib.core.tool_schema import ToolSchema
 from app.agents.agent_loop.usage_transport import UsageReportingTransport
+from app.telemetry import backend, flag, pusher
 from app.telemetry.modules import prompt_cache_metrics as pcm
 from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
 
@@ -24,8 +32,8 @@ MODEL = "claude-opus-5-5"
 
 
 class _Clock:
-    def __init__(self) -> None:
-        self.now = 1_000.0
+    def __init__(self, now: float = 1_000.0) -> None:
+        self.now = now
 
     def __call__(self) -> float:
         return self.now
@@ -46,6 +54,9 @@ class _Instrument:
 
     def clear(self) -> None:
         self.calls.clear()
+
+    def total(self, *labels: str) -> float:
+        return sum(v for got, v in self.calls if got == labels)
 
 
 def _usage(read: int, write: int, uncached: int, write_1h: int = 0) -> TokenUsage:
@@ -76,10 +87,15 @@ def hand_count(rows: list[tuple[int, int, int, int, int]]) -> tuple[float, float
     return read / total, write / read, cost / total
 
 
+def _multiple(usage: TokenUsage) -> float | None:
+    return pcm.get_pricing(MODEL).input_cost_multiple(usage)
+
+
 def check_window(window: pcm.CacheWindow, clock: _Clock) -> None:
     for at, read, write, uncached, hour in _TRACE:
         clock.now = 1_000.0 + at
-        window.add("main", MODEL, _usage(read, write, uncached, hour))
+        usage = _usage(read, write, uncached, hour)
+        window.add("main", MODEL, usage, _multiple(usage))
     stats = window.stats("main", MODEL)
     assert stats is not None
     hit, write_read, multiple = hand_count(_TRACE[1:])
@@ -97,10 +113,10 @@ def test_window_matches_a_hand_count() -> None:
 def test_window_skips_unknown_calls_and_bounds_its_keys() -> None:
     clock = _Clock()
     window = pcm.CacheWindow(clock=clock, max_keys=2)
-    window.add("main", MODEL, TokenUsage(input_tokens=500))
+    window.add("main", MODEL, TokenUsage(input_tokens=500), None)
     assert window.stats("main", MODEL) is None
     for route in ("main", "intent", "auto_compact"):
-        window.add(route, MODEL, _usage(10, 0, 10))
+        window.add(route, MODEL, _usage(10, 0, 10), 0.55)
     assert window.stats("main", MODEL) is None  # the least recently used key went first
     assert window.stats("auto_compact", MODEL) is not None
 
@@ -109,12 +125,14 @@ def test_mutant_mean_of_ratios_is_caught(monkeypatch: pytest.MonkeyPatch) -> Non
     """A window that weighs every call alike (a mean of per-call ratios) must fail the hand count."""
     add = pcm.CacheWindow.add
 
-    def as_if_every_call_had_1000_tokens(self: pcm.CacheWindow, route: str, model: str, usage: TokenUsage) -> None:
+    def as_if_every_call_had_1000_tokens(
+        self: pcm.CacheWindow, route: str, model: str, usage: TokenUsage, multiple: float | None,
+    ) -> None:
         scale = 1_000 / usage.input_tokens
         add(self, route, model, usage.model_copy(update={
             name: round(getattr(usage, name) * scale)
             for name in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "cache_write_1h_tokens")
-        }))
+        }), multiple)
 
     monkeypatch.setattr(pcm.CacheWindow, "add", as_if_every_call_had_1000_tokens)
     clock = _Clock()
@@ -136,6 +154,23 @@ def test_gap_histogram_observes_start_to_start_gaps_per_conversation_and_route()
     assert gaps.gap("conv-1", "main") is None
 
 
+def test_gap_entries_leave_after_a_day_and_hold_no_conversation_id() -> None:
+    clock = _Clock()
+    gaps = pcm.ConversationGaps(clock=clock)
+    gaps.gap("conv-secret-1", "main")
+    assert "conv-secret-1" not in repr(gaps.__dict__)
+    clock.now += pcm.GAP_KEEP_S + 1
+    gaps.gap("conv-2", "main")
+    assert len(gaps._last) == 1  # conv-secret-1 went without being touched again
+
+
+def test_a_start_older_than_the_last_one_observes_no_negative_gap() -> None:
+    gaps = pcm.ConversationGaps(clock=_Clock())
+    gaps.gap("c", "sub_agent", at=100.0)
+    assert gaps.gap("c", "sub_agent", at=95.0) is None  # concurrent calls: started earlier, finished later
+    assert gaps.gap("c", "sub_agent", at=130.0) == 30.0
+
+
 def test_gap_buckets_bracket_the_cache_lifetimes() -> None:
     assert {300, 3_600}.issubset(pcm.GAP_BUCKETS_S)
 
@@ -145,49 +180,109 @@ def test_route_label_drops_the_part_after_the_colon() -> None:
     assert pcm.route_label("main") == "main"
 
 
+def test_only_explicit_breakpoint_models_count() -> None:
+    assert pcm.explicit_cache_model("claude-opus-5-5")
+    assert pcm.explicit_cache_model("us.anthropic.claude-sonnet-5-5")
+    assert pcm.explicit_cache_model("gpt-5.6-terra")
+    assert not pcm.explicit_cache_model("gpt-5.4")
+    assert not pcm.explicit_cache_model("gemini-3-flash")
+
+
 _TOOLS = [ToolSchema(name="search", description="d", input_schema={"type": "object"})]
 
 
-def test_shareable_first_call_needs_another_person_within_five_minutes() -> None:
-    clock = _Clock()
-    matcher = pcm.SharedPrefixMatcher(clock=clock)
+async def check_matcher(matcher: pcm.SharedPrefixMatcher, clock: _Clock) -> None:
     digest = pcm.tools_digest(_TOOLS)
-    assert not matcher.seen_from_another(MODEL, digest, "org:alice")
-    assert not matcher.seen_from_another(MODEL, digest, "org:alice")  # the same person never counts
-    clock.now += 120
-    assert matcher.seen_from_another(MODEL, digest, "org:bob")
-    assert not matcher.seen_from_another("other-model", digest, "org:carol")
-    clock.now += 301
-    assert not matcher.seen_from_another(MODEL, digest, "org:carol")  # alice and bob expired
-    # Only salted digests are kept: no principal and no tool text.
+    assert not await matcher.sender(MODEL, digest, "org:alice")
+    assert not await matcher.sender(MODEL, digest, "org:alice")  # the same person never counts
+    # Only salted digests are kept, checked while alice is still held.
     held = repr(matcher.__dict__)
-    assert "alice" not in held and "bob" not in held and "search" not in held
+    assert "alice" not in held and "search" not in held, "a person or a tool name is held in the clear"
+    clock.now += 120
+    assert await matcher.sender(MODEL, digest, "org:bob")
+    assert not await matcher.sender("other-model", digest, "org:carol")
+    clock.now += 301
+    assert not await matcher.sender(MODEL, digest, "org:carol"), "alice and bob must expire after five minutes"
 
 
-def test_mutant_matcher_without_expiry_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_shareable_first_call_needs_another_person_within_five_minutes() -> None:
+    clock = _Clock()
+    await check_matcher(pcm.SharedPrefixMatcher(clock=clock), clock)
+
+
+async def test_mutant_matcher_without_expiry_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pcm, "SHARED_PREFIX_TTL_S", float("inf"))
     clock = _Clock()
+    with pytest.raises(AssertionError, match="expire"):
+        await check_matcher(pcm.SharedPrefixMatcher(clock=clock), clock)
+
+
+async def test_mutant_matcher_holding_raw_principals_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pcm, "_digest", lambda _salt, value: value)
+    clock = _Clock()
+    with pytest.raises(AssertionError, match="in the clear"):
+        await check_matcher(pcm.SharedPrefixMatcher(clock=clock), clock)
+
+
+async def test_principal_digests_leave_after_five_minutes_without_a_touch() -> None:
+    clock = _Clock()
     matcher = pcm.SharedPrefixMatcher(clock=clock)
-    digest = pcm.tools_digest(_TOOLS)
-    matcher.seen_from_another(MODEL, digest, "org:alice")
+    await matcher.sender(MODEL, "tools-a", "org:alice")
     clock.now += 301
-    assert matcher.seen_from_another(MODEL, digest, "org:bob"), "the mutant keeps alice past five minutes"
+    await matcher.sender(MODEL, "tools-b", "org:bob")  # another pair: tools-a is never touched again
+    assert len(matcher._senders) == 1
+
+
+async def test_the_matcher_holds_at_most_max_keys_pairs() -> None:
+    clock = _Clock()
+    matcher = pcm.SharedPrefixMatcher(clock=clock, max_keys=8)
+    for i in range(50):
+        await matcher.sender(MODEL, f"tools-{i}", "org:alice")
+    assert len(matcher._senders) == 8
+
+
+async def test_two_workers_match_each_other_through_redis() -> None:
+    """Two processes of the install: separate matchers, one Redis, the install's salt."""
+    server = fakeredis.FakeServer()
+    salt = b"s" * 32
+    clock = _Clock(1_700_000_000.0)
+
+    def worker() -> pcm.RedisSharedPrefixMatcher:
+        client = fakeredis.aioredis.FakeRedis(server=server)
+        return pcm.RedisSharedPrefixMatcher(lambda: client, "ns", salt, clock=clock)
+
+    one, two = worker(), worker()
+    digest = pcm.tools_digest(_TOOLS)
+    assert not await one.sender(MODEL, digest, "org:alice")
+    clock.now += 60
+    assert await two.sender(MODEL, digest, "org:bob")
+    assert not await two.sender("other-model", digest, "org:bob")
+    keys = [k.decode() for k in await fakeredis.aioredis.FakeRedis(server=server).keys("*")]
+    assert all(k.startswith("ns:prompt-cache:senders:") for k in keys)
+    assert "alice" not in repr(keys) and "bob" not in repr(keys)
+    clock.now += 301
+    assert not await one.sender(MODEL, digest, "org:carol"), "senders expire after five minutes in Redis too"
+    ttl = await fakeredis.aioredis.FakeRedis(server=server).pttl(keys[0])
+    assert 0 < ttl <= 300_000
 
 
 @pytest.fixture
 def instruments(monkeypatch: pytest.MonkeyPatch) -> dict[str, _Instrument]:
-    fakes = {name: _Instrument() for name in ("HIT_RATIO", "WRITE_READ_RATIO", "INPUT_COST_MULTIPLE", "CALLS", "CALL_GAP", "SHAREABLE_FIRST_CALLS")}
+    fakes = {name: _Instrument() for name in ("PROMPT_TOKENS", "COST_TOKENS", "CALLS", "CALL_GAP", "SHAREABLE_FIRST_CALLS")}
     for name, fake in fakes.items():
         monkeypatch.setattr(pcm, name, fake)
     clock = _Clock()
     monkeypatch.setattr(pcm, "WINDOW", pcm.CacheWindow(clock=clock))
-    monkeypatch.setattr(pcm, "GAPS", pcm.ConversationGaps(clock=clock))
-    monkeypatch.setattr(pcm, "SHARED_PREFIX", pcm.SharedPrefixMatcher(clock=clock))
+    monkeypatch.setattr(pcm, "GAPS", pcm.ConversationGaps())
+    monkeypatch.setattr(pcm, "SHARED_PREFIX", pcm.SharedPrefixMatcher())
     return fakes
 
 
-async def _call(conversation: str, principal: str, *, new: bool = True, usage: TokenUsage | None = None) -> None:
-    inner = ScriptedTransport().add_text("ok", usage=usage or _usage(900, 100, 50))
+async def _call(
+    conversation: str, principal: str, *, new: bool = True, usage: TokenUsage | None = None,
+    inner: ScriptedTransport | None = None,
+) -> None:
+    inner = inner or ScriptedTransport().add_text("ok", usage=usage or _usage(900, 100, 50))
     inner._model = MODEL
     transport = UsageReportingTransport(
         inner, lambda *_: None, conversation_id=conversation, principal=principal, new_conversation=new,
@@ -202,9 +297,11 @@ async def test_transport_feeds_the_metrics(instruments: dict[str, _Instrument]) 
     await _call("conv-3", "org:carol", new=False)
     await _call("conv-4", "org:dave", usage=TokenUsage(input_tokens=10))
 
-    [hit_labels] = {labels for labels, _ in instruments["HIT_RATIO"].calls}
-    assert hit_labels == ("main", MODEL)
-    assert instruments["HIT_RATIO"].calls[-1][1] == pytest.approx(900 / 1_050)
+    tokens = instruments["PROMPT_TOKENS"]
+    assert tokens.total("main", MODEL, "read") == 4 * 900
+    assert tokens.total("main", MODEL, "write") == 4 * 100
+    assert tokens.total("main", MODEL, "uncached") == 4 * 50
+    assert instruments["COST_TOKENS"].total("main", MODEL) == pytest.approx(4 * (50 + 0.05 * 900 + 1.25 * 100))
     assert ("main", MODEL, "true") in {labels for labels, _ in instruments["CALLS"].calls}
     assert ("main", MODEL, "false") in {labels for labels, _ in instruments["CALLS"].calls}
     # conv-1's second call is the only one with a previous call in its conversation.
@@ -217,3 +314,128 @@ async def test_transport_feeds_the_metrics(instruments: dict[str, _Instrument]) 
     for instrument in instruments.values():
         for labels, _ in instrument.calls:
             assert not {"conv-1", "org:alice", "org:bob"} & set(labels)
+
+
+async def test_a_sender_mid_conversation_counts(instruments: dict[str, _Instrument]) -> None:
+    """Alice sends the base tools on a later call of an old conversation; Bob opens a new one a minute later."""
+    await _call("conv-old", "org:alice", new=False)
+    await _call("conv-new", "org:bob")
+    assert len(instruments["SHAREABLE_FIRST_CALLS"].calls) == 1
+
+
+async def test_a_model_without_explicit_breakpoints_is_not_counted(instruments: dict[str, _Instrument]) -> None:
+    for conversation, principal in (("c1", "org:alice"), ("c2", "org:bob")):
+        inner = ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50))
+        inner._model = "gpt-5.4"
+        await UsageReportingTransport(
+            inner, lambda *_: None, conversation_id=conversation, principal=principal, new_conversation=True,
+        ).complete([UserMessage(content="hi")], _TOOLS)
+    assert instruments["SHAREABLE_FIRST_CALLS"].calls == []
+
+
+class _SlowTransport(ScriptedTransport):
+    def __init__(self, seconds: float) -> None:
+        super().__init__()
+        self.seconds = seconds
+        self.add_text("ok", usage=_usage(900, 100, 50))
+
+    async def complete(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        _CLOCK.now += self.seconds
+        return await super().complete(*args, **kwargs)
+
+
+_CLOCK = _Clock(10_000.0)
+
+
+async def test_gap_is_start_to_start_when_calls_take_time(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call 1 starts at T and takes 120 s; call 2 starts at T+150: the gap is 150, not the 30 s between them."""
+    monkeypatch.setattr("app.agents.agent_loop.usage_transport.time.monotonic", _CLOCK)
+    await _call("conv-slow", "org:alice", inner=_SlowTransport(120))
+    _CLOCK.now += 30
+    await _call("conv-slow", "org:alice", inner=_SlowTransport(5))
+    assert [value for _, value in instruments["CALL_GAP"].calls] == [150.0]
+
+
+async def test_counters_add_across_workers_where_ratios_would_not() -> None:
+    """Two workers' counters sum to the fleet's hit rate; a mean of their two ratios would not (QA's reason)."""
+    worker_a = (_usage(9_000, 1_000, 0), _usage(9_000, 1_000, 0))
+    worker_b = (_usage(0, 1_000, 99_000),)
+    read = sum(u.cache_read_tokens for u in (*worker_a, *worker_b))
+    prompt = sum(u.input_tokens for u in (*worker_a, *worker_b))
+    assert read / prompt == pytest.approx(18_000 / 120_000)
+    assert (0.9 + 0.0) / 2 != pytest.approx(read / prompt)
+
+
+async def test_no_id_in_exported_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fresh random ids through the transport into a real Prometheus registry: none appears in the text."""
+    monkeypatch.setattr(flag._Consent, "given", True)  # where recording waits for an admin's consent
+    seed = random.randrange(2**32)
+    rng = random.Random(seed)
+    registry = backend.PrometheusBackend()
+    for name, metric in (
+        ("PROMPT_TOKENS", registry.counter("t_prompt", "t", ["route", "model", "kind"])),
+        ("COST_TOKENS", registry.counter("t_cost", "t", ["route", "model"])),
+        ("CALLS", registry.counter("t_calls", "t", ["route", "model", "reported"])),
+        ("CALL_GAP", registry.histogram("t_gap", "t", ["route"], pcm.GAP_BUCKETS_S)),
+        ("SHAREABLE_FIRST_CALLS", registry.counter("t_shareable", "t", ["provider", "model", "route", "tool_set"])),
+    ):
+        monkeypatch.setattr(pcm, name, metric)
+    monkeypatch.setattr(pcm, "SHARED_PREFIX", pcm.SharedPrefixMatcher())
+    monkeypatch.setattr(pcm, "GAPS", pcm.ConversationGaps())
+    ids = [(f"conv-{rng.getrandbits(64):x}", f"org-{rng.getrandbits(32):x}:user-{rng.getrandbits(64):x}") for _ in range(40)]
+    for conversation, principal in ids:
+        await _call(conversation, principal)
+        await _call(conversation, principal)
+    text = registry.serialize()
+    assert re.search(r'^t_calls_total\{.*\} 80\.0$', text, re.M), "nothing was recorded"
+    leaked = [value for pair in ids for value in pair if value in text]
+    assert not leaked, f"seed {seed}: {leaked[:3]}"
+    assert "search" not in text
+
+
+def test_memory_bounded_at_caps() -> None:
+    """Every structure at its cap stays well under 32 MB."""
+    tracemalloc.start()
+    window = pcm.CacheWindow(clock=_Clock())
+    for i in range(256):
+        for minute in range(60):
+            window._clock = _Clock(1_000.0 + minute * 60)  # type: ignore[method-assign]
+            window.add(f"r{i}", MODEL, _usage(10, 10, 10), 0.5)
+    gaps = pcm.ConversationGaps()
+    for i in range(10_000):
+        gaps.gap(f"conv-{i}", "main", at=float(i))
+    matcher = pcm.SharedPrefixMatcher()
+    for i in range(1_024):
+        for p in range(64):
+            asyncio.run(matcher.sender(MODEL, f"t{i}", f"org:{p}"))
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 32 * 1024 * 1024
+
+
+def test_the_pusher_leaves_the_local_families_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(flag._Consent, "given", True)
+    registry = backend.PrometheusBackend()
+    registry.counter("pipeshub_llm_cache_calls_total", "t", ["route", "model", "reported"]).inc("main", "m", "true")
+    registry.histogram("pipeshub_llm_call_gap_seconds", "t", ["route"], (1.0,)).observe("main", value=0.5)
+    registry.counter("pipeshub_http_requests_total", "t", ["route"]).inc("/x")
+    text = registry.serialize()
+    assert "pipeshub_llm_cache_calls_total{" in text and "pipeshub_llm_call_gap_seconds_bucket" in text
+    sent = pusher.without_local_only(text)
+    assert "pipeshub_http_requests_total" in sent
+    assert not re.search(r"pipeshub_llm_cache|pipeshub_llm_call_gap|\bmodel=", sent)
+
+
+def test_every_prompt_cache_family_is_local_only() -> None:
+    names = [
+        m._metric._name for m in (pcm.PROMPT_TOKENS, pcm.COST_TOKENS, pcm.CALLS, pcm.CALL_GAP, pcm.SHAREABLE_FIRST_CALLS)
+        if hasattr(m, "_metric")
+    ]
+    assert len(names) == 5
+    assert all(n.startswith(backend.LOCAL_ONLY_PREFIXES) for n in names)
+
+
+def test_the_monotonic_clock_is_the_one_the_transport_uses() -> None:
+    assert pcm.ConversationGaps()._clock is time.monotonic

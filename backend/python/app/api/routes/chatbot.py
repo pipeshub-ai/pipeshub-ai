@@ -51,6 +51,7 @@ from app.agents.chat_modes.private_mode import (
 from app.agents.chat_modes.setup import enrich_chat_identity
 from app.api.middlewares.auth import (
     connection_limit,
+    may_receive_measurement_frames,
     require_scopes,
     require_service_token,
 )
@@ -2958,7 +2959,7 @@ async def _stream_chat_via_agent_loop(
         "projectId": query_info.projectId,
         "attachments": attachments,
         "enableRecordIdShortening": query_info.enableRecordIdShortening,
-        "includeRetrievalContext": query_info.includeRetrievalContext,
+        "includeRetrievalContext": query_info.includeRetrievalContext and may_receive_measurement_frames(user),
         "keywordSearchBudget": query_info.keywordSearchBudget,
         "codeVectorScope": query_info.codeVectorScope,
         "runId": query_info.runId,

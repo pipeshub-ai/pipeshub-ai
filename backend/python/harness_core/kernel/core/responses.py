@@ -46,13 +46,14 @@ class TokenUsage(BaseModel):
 
     input_tokens: int = 0
     output_tokens: int = 0
-    cache_read_tokens: int = 0
-    cache_write_tokens: int = 0
+    # Never negative: a negative cache count would price a call below its real cost.
+    cache_read_tokens: int = Field(default=0, ge=0)
+    cache_write_tokens: int = Field(default=0, ge=0)
     # Part of ``output_tokens``, where the provider reports it (OpenAI, Responses, Gemini): tells a reasoning
     # runaway from a long visible reply or tool call (P4.17 open item 2).
     reasoning_tokens: int = 0
     # Part of ``cache_write_tokens``: the writes kept for an hour, billed at 2x input instead of 1.25x (Anthropic).
-    cache_write_1h_tokens: int = 0
+    cache_write_1h_tokens: int = Field(default=0, ge=0)
     # The provider stated its cache counts, zeros included. False with zero counts means unknown, not a miss.
     cache_reported: bool = False
 
@@ -102,6 +103,7 @@ class RunUsage(BaseModel):
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    cache_write_1h_tokens: int = 0
     # Per-request breakdown, kept because pricing is not always linear in
     # the total: a long-context surcharge applies per request that crosses
     # its threshold, which the cumulative counters cannot reconstruct.
@@ -114,3 +116,4 @@ class RunUsage(BaseModel):
         self.output_tokens += request_usage.output_tokens
         self.cache_read_tokens += request_usage.cache_read_tokens
         self.cache_write_tokens += request_usage.cache_write_tokens
+        self.cache_write_1h_tokens += request_usage.cache_write_1h_tokens

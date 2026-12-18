@@ -47,3 +47,20 @@ class TestUsageLedgerWiring:
             assert isinstance(runtime.transport_registry.resolve(provider), UsageReportingTransport)
         assert [s for s, _ in context.usage_ledger.entries] == ["single_shot:intent.parse_intent_and_route"]
         assert context.tool_state["usage_ledger"] is context.usage_ledger
+
+
+class TestCacheMetricIds:
+    """The request's transports carry what the prompt-cache metrics need: without them the chat path's gaps and its
+    shared-prefix count go silently dead."""
+
+    @pytest.mark.parametrize("history", [[], [{"role": "user_query", "content": "earlier"}]])
+    async def test_the_request_transports_carry_the_conversation_and_the_person(self, history: list) -> None:
+        context = make_context(llm=FakeChatModel(), conversation_id="conv-7", previous_conversations=history)
+        _agent, runtime, _goal, _clarifying = await PipesHubAgentFactory().create(
+            context, context.llm, "react", query="hello",
+        )
+        for provider in runtime.transport_registry.providers():
+            transport = runtime.transport_registry.resolve(provider)
+            assert transport._conversation_id == "conv-7"
+            assert transport._principal == "org-1:user-1"
+            assert transport._new_conversation is (not history)

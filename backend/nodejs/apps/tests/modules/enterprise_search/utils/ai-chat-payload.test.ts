@@ -8,6 +8,7 @@ const context = (extra: Record<string, unknown> = {}) => ({
   conversationId: 'c1',
   previousConversations: [{ role: 'user_query', content: 'earlier' }],
   isNewConversation: false,
+  measurementFrames: false,
   ...extra,
 })
 
@@ -78,13 +79,24 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(payload).not.to.have.property('agentCapabilities')
     })
 
-    it('forwards includeRetrievalContext on a non-agent assistant turn', () => {
+    it('forwards includeRetrievalContext on a non-agent assistant turn of a caller who may have it', () => {
       const { payload } = buildAiChatRequest(
         { kind: 'assistant' },
         { query: 'q', chatMode: 'internal_search', includeRetrievalContext: true },
-        context(),
+        context({ measurementFrames: true }),
       )
       expect(payload.includeRetrievalContext).to.equal(true)
+    })
+
+    it("drops a member's includeRetrievalContext on every kind of turn", () => {
+      for (const target of [{ kind: 'assistant' }, { kind: 'agent', agentKey: 'a1' }] as const) {
+        const { payload } = buildAiChatRequest(
+          target,
+          { query: 'q', chatMode: 'internal_search', includeRetrievalContext: true },
+          context(),
+        )
+        expect(payload).not.to.have.property('includeRetrievalContext')
+      }
     })
 
     it('forwards keywordSearchBudget on assistant, assistant-agent and agent turns', () => {

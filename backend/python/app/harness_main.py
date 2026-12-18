@@ -145,6 +145,13 @@ async def run_worker(
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(services.config_service(), logger, "agent_harness_worker")
+    # The prompt-cache counters match people's tool lists across workers through the same Redis.
+    from app.telemetry.modules.prompt_cache_metrics import (
+        bind_shared_prefix_store,
+        close_shared_prefix_store,
+    )
+
+    await bind_shared_prefix_store(services.config_service(), logger)
     # The engine kernel joins when the sandbox broker answers (`join_engines`, below): the chat's runs never wait for
     # it. A broker that never answered held every run for BROKER_WAIT_S at each start, and chat fell back to legacy.
     pending = PendingEngineKernel() if assembler is None and engine_runs_enabled() else None
@@ -347,6 +354,7 @@ async def run_worker(
         await claimer.stop()
         # After the claimer: the runs it drained have recorded their spend.
         await usage.stop()
+        await close_shared_prefix_store()
         try:
             _ = await process_mcp_hub.aclose()
         except Exception as exc:

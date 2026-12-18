@@ -11,6 +11,8 @@ class BudgetSnapshot(BaseModel):
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # Part of ``cache_write_tokens``: writes kept for an hour, priced at their own rate.
+    cache_write_1h_tokens: int = 0
     tool_calls: int = 0
     turns: int = 0
     cost_usd: float = 0.0

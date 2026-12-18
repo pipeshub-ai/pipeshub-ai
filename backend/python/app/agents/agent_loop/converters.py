@@ -490,7 +490,7 @@ def _detail(details: Mapping[str, Any], name: str) -> int:
 
 
 def _int(value: Any) -> int:  # noqa: ANN401 - provider usage values
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 # ---------------------------------------------------------------------------

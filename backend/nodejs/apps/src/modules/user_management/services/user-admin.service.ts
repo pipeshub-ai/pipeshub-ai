@@ -116,6 +116,23 @@ export const isUserOrgAdmin = async (
 ): Promise<boolean> => (await getActiveUserOrgRole(userId, orgId)) === 'admin';
 
 /**
+ * Whether a caller's `includeRetrievalContext` is honoured. The run's measurement frames carry per-call cache reads
+ * and writes, which tell when the same prompt was sent before, so they go to an org admin (the stored role, not a
+ * token claim) or a service account (evaluation clients run as one), never to a member.
+ */
+export const mayReceiveMeasurementFrames = async (
+  user:
+    | { userId?: unknown; orgId?: unknown; isServiceAccount?: unknown }
+    | undefined,
+): Promise<boolean> => {
+  if (user?.isServiceAccount === true) return true;
+  const userId = user?.userId;
+  const orgId = user?.orgId;
+  if (typeof userId !== 'string' || typeof orgId !== 'string') return false;
+  return isUserOrgAdmin(userId, orgId);
+};
+
+/**
  * Active org admin user IDs for notifications / internal APIs.
  * Uses User.role === 'admin' only (admin groups are no longer supported).
  */

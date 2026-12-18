@@ -62,7 +62,7 @@ class ModelPricing(BaseModel):
         priced as fresh input. ``cache_write_1h_tokens`` is the part of
         ``cache_write_tokens`` kept for an hour."""
         uncached = max(0, input_tokens - cache_read_tokens - cache_write_tokens)
-        hour = min(cache_write_1h_tokens, cache_write_tokens)
+        hour = min(max(0, cache_write_1h_tokens), cache_write_tokens)
         return (
             uncached * self.input_price_per_mtok
             + output_tokens * self.output_price_per_mtok

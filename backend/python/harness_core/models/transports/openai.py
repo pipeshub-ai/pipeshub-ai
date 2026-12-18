@@ -1029,7 +1029,7 @@ class OpenAITransport(LLMTransport):
 
         def _int_field(obj: Any, name: str) -> int:
             value = getattr(obj, name, 0) if obj is not None else 0
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         input_tokens = _int_field(usage, "prompt_tokens")
         output_tokens = _int_field(usage, "completion_tokens")

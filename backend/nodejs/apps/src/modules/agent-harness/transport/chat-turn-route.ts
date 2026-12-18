@@ -1,4 +1,5 @@
 import { localeOf } from './request-locale';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { framesOf } from '../projection/frame-version';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -732,6 +733,15 @@ export function chatTurnMiddleware(
       expandedCommand(res),
       pinnedHostFields(req),
     );
+    // The run's measurement frames carry per-call cache counts: only an admin or a service account gets them.
+    if (
+      input?.includeRetrievalContext === true &&
+      !(await mayReceiveMeasurementFrames(
+        (req as Request & { user?: Record<string, unknown> }).user,
+      ))
+    ) {
+      delete input.includeRetrievalContext;
+    }
     // A knowledge-limited token's turn stays with today's loop, which holds it to the limit; so does one a guard in
     // front of the harness kept there (a chat other people read or write in).
     if (

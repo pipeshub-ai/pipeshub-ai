@@ -243,6 +243,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(app_container.config_service(), logger, "query")
+    # The prompt-cache counters match people's tool lists across workers through the same Redis.
+    from app.telemetry.modules.prompt_cache_metrics import bind_shared_prefix_store
+
+    await bind_shared_prefix_store(app_container.config_service(), logger)
 
     try:
         await telemetry.bind(app_container.config_service(), logger).start()
@@ -682,6 +686,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("✅ Blob storage session closed")
     except Exception as e:
         logger.error(f"❌ Error closing blob storage session: {e}")
+
+    try:
+        from app.telemetry.modules.prompt_cache_metrics import close_shared_prefix_store
+
+        await close_shared_prefix_store()
+    except Exception:
+        logger.warning("prompt-cache sender store not closed", exc_info=True)
 
     try:
         accessible_records_cache = await app_container.accessible_records_cache()

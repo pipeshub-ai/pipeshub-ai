@@ -251,7 +251,7 @@ class BedrockConverseTransport(LLMTransport):
 
         def count(name: str) -> int:
             value = raw.get(name, 0)
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         cache_read, cache_write = count("cacheReadInputTokens"), count("cacheWriteInputTokens")
         return TokenUsage(
@@ -260,8 +260,9 @@ class BedrockConverseTransport(LLMTransport):
             output_tokens=count("outputTokens"),
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
-            # Converse leaves both keys out of a call that used no cache point.
-            cache_reported="cacheReadInputTokens" in raw or "cacheWriteInputTokens" in raw,
+            # Converse leaves both keys out of a call that used no cache point: nothing was read or written, as
+            # langchain-aws also reads it, so both arms report the same 0.
+            cache_reported=bool(raw),
         )
 
     def _stop(self, reason: str | None, context: str) -> StopReason:

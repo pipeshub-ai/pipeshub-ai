@@ -572,7 +572,7 @@ class GeminiTransport(LLMTransport):
 
         def _int(name: str) -> int:
             value = getattr(usage, name, 0) if usage is not None else 0
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         # thoughts_token_count is billed output that never appears as text, so
         # excluding it would under-report what a reasoning turn actually cost.

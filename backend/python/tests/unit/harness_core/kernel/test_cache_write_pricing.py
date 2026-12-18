@@ -10,9 +10,10 @@ import pytest
 
 from harness_core.access.spend import usage_spend
 from harness_core.kernel.budget import pricing
+from harness_core.kernel.budget.base import BudgetSnapshot
 from harness_core.kernel.budget.pricing import get_pricing
 from harness_core.kernel.budget.tracker import BudgetTracker
-from harness_core.kernel.core.responses import TokenUsage
+from harness_core.kernel.core.responses import RunUsage, TokenUsage
 
 M = 1_000_000
 # 1.4M prompt tokens: 1M read from the cache, 300K written (200K of them for an hour), 100K uncached.
@@ -68,3 +69,54 @@ def test_mutant_hour_priced_as_five_minutes_is_caught(monkeypatch: pytest.Monkey
     monkeypatch.setattr(pricing, "CACHE_WRITE_1H_MULTIPLIER", pricing.CACHE_WRITE_MULTIPLIER)
     with pytest.raises(AssertionError):
         check_prices()
+
+
+async def test_agent_step_prices_the_hour_in_the_budget() -> None:
+    """The loop hands the budget the 1h part of each response (QA's M12: only the tracker was tested directly)."""
+    from app.agent_loop_lib.agent import Agent
+    from app.agent_loop_lib.agent.loops import ReActLoop
+    from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
+    from app.agent_loop_lib.core.types import Goal
+    from app.agent_loop_lib.runtime.runtime import AgentRuntime
+    from app.agent_loop_lib.tools.registry import ToolRegistry
+    from app.agent_loop_lib.transport.registry import TransportRegistry
+    from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
+
+    transport = ScriptedTransport().add_text("done", usage=_USAGE)
+    transports = TransportRegistry()
+    transports.register("anthropic", lambda: transport)
+    budget = BudgetTracker(model="claude-opus-5-5")
+    runtime = AgentRuntime(transport_registry=transports, tool_registry=ToolRegistry(), budget=budget)
+    spec = AgentSpec(
+        name="hour", system_prompt="s", model=ModelSpec(provider="anthropic", model="claude-opus-5-5"),
+        loop=ReActLoop(), max_turns=2,
+    )
+    await Agent(spec, runtime).run(Goal(description="hi"))
+    snapshot = await budget.snapshot()
+    assert snapshot.cost_usd == pytest.approx(0.1 * 4 + 1.0 * 0.20 + 0.1 * 5 + 0.2 * 8)
+    assert snapshot.cache_write_1h_tokens == 200_000
+
+
+async def test_a_snapshot_without_a_cost_restores_the_hour() -> None:
+    """A snapshot saved before turns were priced one by one is priced from its totals, the hour included."""
+    saved = BudgetSnapshot(
+        input_tokens=1_400_000, cache_read_tokens=M, cache_write_tokens=300_000, cache_write_1h_tokens=200_000,
+        input_includes_cached=True,
+    )
+    tracker = BudgetTracker(model="claude-opus-5-5")
+    await tracker.restore(saved)
+    assert (await tracker.snapshot()).cost_usd == pytest.approx(0.1 * 4 + 1.0 * 0.20 + 0.1 * 5 + 0.2 * 8)
+
+
+def test_the_developer_cli_prices_the_hour() -> None:
+    from app.agent_loop_lib.cli import _fmt_usage
+
+    usage = RunUsage()
+    usage.add(_USAGE.model_copy(update={"output_tokens": 1}))
+    assert "~$2.7000" in _fmt_usage(usage, "claude-opus-5-5")
+
+
+def test_a_negative_hour_never_lowers_the_price() -> None:
+    assert get_pricing("claude-opus-5-5").cost_usd(400_000, 0, 0, 300_000, cache_write_1h_tokens=-100) == pytest.approx(
+        0.1 * 4 + 0.3 * 5,
+    )

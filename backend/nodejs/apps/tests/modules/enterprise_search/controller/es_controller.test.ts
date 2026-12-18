@@ -15690,23 +15690,29 @@ describe('Enterprise Search Controller', () => {
 })
 
 describe('assignRetrievalContextToPayload', () => {
-  it('forwards the flag when true', () => {
+  it('forwards the flag when true for a caller who may have it', () => {
     const payload: Record<string, unknown> = {}
-    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true })
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true }, true)
     expect(payload.includeRetrievalContext).to.equal(true)
+  })
+
+  it("drops a member's flag", () => {
+    const payload: Record<string, unknown> = {}
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true }, false)
+    expect(payload).to.not.have.property('includeRetrievalContext')
   })
 
   it('omits the key entirely when absent or false', () => {
     for (const body of [{}, { includeRetrievalContext: false }]) {
       const payload: Record<string, unknown> = {}
-      assignRetrievalContextToPayload(payload, body)
+      assignRetrievalContextToPayload(payload, body, true)
       expect(payload).to.not.have.property('includeRetrievalContext')
     }
   })
 
   it('ignores non-boolean truthy values', () => {
     const payload: Record<string, unknown> = {}
-    assignRetrievalContextToPayload(payload, { includeRetrievalContext: 'yes' })
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: 'yes' }, true)
     expect(payload).to.not.have.property('includeRetrievalContext')
   })
 

@@ -74,7 +74,20 @@ class UsageReportingTransport(LLMTransport):
         # Always wrapped now, so a wrapper that hid the capability would send every call unbounded.
         return self._inner.accepts_output_limit
 
-    def _report(self, usage: TokenUsage | None, tools: list[ToolSchema] | None = None) -> None:
+    def _started(self) -> bool:
+        """The call starts now: the gap since this route's last start, and whether it opens a new conversation."""
+        try:
+            return prompt_cache_metrics.call_started(
+                self._conversation_id, current_llm_usage_source(), at=time.monotonic(),
+                new_conversation=self._new_conversation,
+            )
+        except Exception:
+            logger.debug("prompt-cache metrics not recorded", exc_info=True)
+            return False
+
+    async def _report(
+        self, usage: TokenUsage | None, tools: list[ToolSchema] | None = None, *, first_call: bool = False,
+    ) -> None:
         if usage is None:
             return
         try:
@@ -83,10 +96,9 @@ class UsageReportingTransport(LLMTransport):
             # Accounting must never cost the call it accounts for.
             logger.warning("usage report failed", exc_info=True)
         try:
-            prompt_cache_metrics.record_call(
+            await prompt_cache_metrics.record_call(
                 source=current_llm_usage_source(), provider=self.provider, model=self.model_name, usage=usage,
-                conversation_id=self._conversation_id, principal=self._principal,
-                new_conversation=self._new_conversation, tools=tools,
+                principal=self._principal, first_call=first_call, tools=tools,
             )
         except Exception:
             logger.debug("prompt-cache metrics not recorded", exc_info=True)
@@ -146,6 +158,7 @@ class UsageReportingTransport(LLMTransport):
         tool_choice: ToolChoice | None = None,
     ) -> ModelResponse:
         started = time.perf_counter()
+        first_call = self._started()
         try:
             response = await self._inner.complete(
                 messages, tools, system, model, thinking_budget, effort, system_blocks,
@@ -155,7 +168,7 @@ class UsageReportingTransport(LLMTransport):
         except (Exception, asyncio.CancelledError) as exc:
             self._log_end(started, tools, exc=exc)
             raise
-        self._report(response.usage, tools)
+        await self._report(response.usage, tools, first_call=first_call)
         self._log_end(started, tools, response=response)
         return response
 
@@ -168,6 +181,7 @@ class UsageReportingTransport(LLMTransport):
         max_output_tokens: int | None = None,
     ) -> StructuredResponse:
         started = time.perf_counter()
+        self._started()
         try:
             response = await self._inner.complete_structured(
                 messages, output_schema, system, model, **output_limit(max_output_tokens),
@@ -175,7 +189,7 @@ class UsageReportingTransport(LLMTransport):
         except (Exception, asyncio.CancelledError) as exc:
             self._log_end(started, None, exc=exc)
             raise
-        self._report(response.usage)
+        await self._report(response.usage)
         self._log_end(started, None, response=response)
         return response
 
@@ -193,6 +207,7 @@ class UsageReportingTransport(LLMTransport):
         tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[StreamEvent]:
         started = time.perf_counter()
+        first_call = self._started()
         logged = False
         try:
             async for event in self._inner.stream(
@@ -201,7 +216,7 @@ class UsageReportingTransport(LLMTransport):
                 **({"tool_choice": tool_choice} if tool_choice else {}),
             ):
                 if isinstance(event, StreamCompleteEvent):
-                    self._report(event.response.usage, tools)
+                    await self._report(event.response.usage, tools, first_call=first_call)
                     self._log_end(started, tools, response=event.response)
                     logged = True
                 yield event

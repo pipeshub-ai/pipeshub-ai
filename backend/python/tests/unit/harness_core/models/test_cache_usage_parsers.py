@@ -12,9 +12,18 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
-from anthropic.types import CacheCreation
+from anthropic.lib.streaming._messages import accumulate_event
+from anthropic.types import (
+    CacheCreation,
+    Message,
+    MessageDeltaUsage,
+    RawMessageDeltaEvent,
+    RawMessageStartEvent,
+)
 from anthropic.types import Usage as AnthropicUsage
+from anthropic.types.raw_message_delta_event import Delta
 from google.genai.types import GenerateContentResponseUsageMetadata
+from langchain_anthropic import ChatAnthropic
 from langchain_anthropic.chat_models import (
     _create_usage_metadata as anthropic_usage_metadata,
 )
@@ -32,8 +41,11 @@ from openai.types.responses.response_usage import (
     InputTokensDetails,
     OutputTokensDetails,
 )
+from pydantic import ValidationError
 
 from app.agents.agent_loop.converters import token_usage_from_ai_message
+from app.agents.agent_loop.langchain_transport import LangChainTransport
+from app.agents.agent_loop.prompt_cache.strategies import AnthropicCacheStrategy
 from harness_core.kernel.core.responses import TokenUsage
 from harness_core.models.transports.anthropic import AnthropicTransport
 from harness_core.models.transports.azure_openai import AzureOpenAITransport
@@ -41,6 +53,7 @@ from harness_core.models.transports.bedrock_converse import BedrockConverseTrans
 from harness_core.models.transports.gemini import GeminiTransport
 from harness_core.models.transports.openai import OpenAITransport
 from harness_core.models.transports.openai_responses import responses_usage_fields
+from harness_core.models.transports.prompt_cache import anthropic_breakpoint
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -127,8 +140,16 @@ class TestDirect:
     def test_bedrock_converse_counts_cache_apart_from_input(self) -> None:
         assert_cache(BedrockConverseTransport._usage(_bedrock_body()), read=1_000, write=300, input_tokens=1_340)
 
-    def test_bedrock_converse_without_cache_keys_is_unknown(self) -> None:
-        assert_cache(BedrockConverseTransport._usage({"inputTokens": 40, "outputTokens": 9}), read=None, input_tokens=40)
+    def test_bedrock_converse_without_cache_keys_read_and_wrote_nothing(self) -> None:
+        # Converse leaves the keys out of a call with no cache point; langchain-aws reads that as 0, and so do we.
+        assert_cache(BedrockConverseTransport._usage({"inputTokens": 40, "outputTokens": 9}), read=0, input_tokens=40)
+        assert_cache(BedrockConverseTransport._usage(None), read=None, input_tokens=0)
+
+    def test_a_negative_count_reads_as_zero_and_never_crashes_the_call(self) -> None:
+        body = AnthropicUsage(input_tokens=40, output_tokens=9, cache_read_input_tokens=-5, cache_creation_input_tokens=300)
+        usage = AnthropicTransport(api_key="x")._usage_from(SimpleNamespace(usage=body))
+        assert (usage.cache_read_tokens, usage.cache_write_tokens) == (0, 300)
+        assert BedrockConverseTransport._usage({"inputTokens": 40, "cacheReadInputTokens": -1}).cache_read_tokens == 0
 
     def test_gemini_cached_content(self) -> None:
         usage = GeminiTransport(api_key="x")._record_usage_from(SimpleNamespace(usage_metadata=_gemini_body()))
@@ -184,6 +205,72 @@ class TestLangChainMatchesDirect:
 
     def test_no_usage_metadata_is_unknown(self) -> None:
         assert not token_usage_from_ai_message(AIMessage(content="hi")).cache_known
+
+    def test_bedrock_without_cache_keys_agrees_with_the_direct_arm(self) -> None:
+        body = {"inputTokens": 40, "outputTokens": 9, "totalTokens": 49}
+        lc = token_usage_from_ai_message(
+            AIMessage(content="", usage_metadata=bedrock_usage_metadata({"usage": dict(body)})), input_excludes_cached=True,
+        )
+        assert self._cache(lc) == self._cache(BedrockConverseTransport._usage(body)) == (40, 0, 0, 0, True)
+
+
+def _anthropic_stream_events(*, one_hour: bool) -> list[object]:
+    """``message_start`` with the TTL split, then the cumulative ``message_delta`` the API sends (no split)."""
+    split = CacheCreation(ephemeral_5m_input_tokens=0 if one_hour else 300, ephemeral_1h_input_tokens=300 if one_hour else 0)
+    start_usage = AnthropicUsage(
+        input_tokens=40, output_tokens=1, cache_read_input_tokens=1_000, cache_creation_input_tokens=300,
+        cache_creation=split,
+    )
+    message = Message(
+        id="m", type="message", role="assistant", content=[], model="claude-sonnet-4-5",
+        stop_reason=None, stop_sequence=None, usage=start_usage,
+    )
+    delta = RawMessageDeltaEvent(
+        type="message_delta", delta=Delta(stop_reason="end_turn", stop_sequence=None),
+        usage=MessageDeltaUsage(output_tokens=9, input_tokens=40, cache_read_input_tokens=1_000, cache_creation_input_tokens=300),
+    )
+    return [RawMessageStartEvent(type="message_start", message=message), delta]
+
+
+class TestStreaming:
+    """Streamed usage, through each library's own stream code."""
+
+    @pytest.mark.parametrize("one_hour", [True, False])
+    def test_anthropic_direct_stream_keeps_the_split(self, one_hour: bool) -> None:
+        snapshot = None
+        for event in _anthropic_stream_events(one_hour=one_hour):
+            snapshot = accumulate_event(event=event, current_snapshot=snapshot)
+        usage = AnthropicTransport(api_key="x")._usage_from(snapshot)
+        assert_cache(usage, read=1_000, write=300, write_1h=300 if one_hour else 0, input_tokens=1_340)
+
+    @staticmethod
+    def _langchain_stream(ttl: str | None) -> TokenUsage:
+        llm = ChatAnthropic(model="claude-sonnet-4-5", api_key="x")
+        chunks = []
+        for event in _anthropic_stream_events(one_hour=ttl == "1h"):
+            chunk, _ = llm._make_message_chunk_from_anthropic_event(event, stream_usage=True, coerce_content_to_string=True)
+            if chunk is not None:
+                chunks.append(chunk)
+        merged = chunks[0]
+        for chunk in chunks[1:]:
+            merged = merged + chunk
+        strategy = AnthropicCacheStrategy(anthropic_breakpoint(ttl), top_level=True) if ttl else None
+        transport = LangChainTransport(llm, model_name="claude-sonnet-4-5", cache_strategy=strategy)
+        return transport._usage_of(AIMessage(content="", usage_metadata=merged.usage_metadata))
+
+    def test_langchain_stream_on_a_one_hour_request_writes_for_an_hour(self) -> None:
+        # langchain-anthropic takes stream usage from message_delta, which has no split: the request's TTL gives it.
+        assert_cache(self._langchain_stream("1h"), read=1_000, write=300, write_1h=300, input_tokens=1_340)
+
+    @pytest.mark.parametrize("ttl", ["5m", None])
+    def test_langchain_stream_on_a_five_minute_or_unmarked_request_writes_for_five_minutes(self, ttl: str | None) -> None:
+        assert_cache(self._langchain_stream(ttl), read=1_000, write=300, write_1h=0, input_tokens=1_340)
+
+
+def test_a_negative_cache_count_is_rejected() -> None:
+    for name in ("cache_read_tokens", "cache_write_tokens", "cache_write_1h_tokens"):
+        with pytest.raises(ValidationError):
+            TokenUsage(**{name: -1})
 
 
 def test_hit_rate_is_reads_over_the_whole_prompt() -> None:

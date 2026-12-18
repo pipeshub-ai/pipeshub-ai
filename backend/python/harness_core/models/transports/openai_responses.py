@@ -338,7 +338,7 @@ def responses_usage_fields(response: Any) -> tuple[int, int, int | None, int]:
 
     def _int(obj: Any, name: str) -> int:
         value = getattr(obj, name, 0) if obj is not None else 0
-        return value if isinstance(value, int) else 0
+        return value if isinstance(value, int) and value > 0 else 0
 
     details = getattr(usage, "input_tokens_details", None)
     return (
@@ -353,7 +353,7 @@ def responses_reasoning_tokens(response: Any) -> int:
     """The part of a `Response`'s output that was reasoning (`output_tokens_details.reasoning_tokens`)."""
     details = getattr(getattr(response, "usage", None), "output_tokens_details", None)
     value = getattr(details, "reasoning_tokens", 0) if details is not None else 0
-    return value if isinstance(value, int) else 0
+    return value if isinstance(value, int) and value > 0 else 0
 
 
 def stop_reason_from_responses(response: Any, has_tool_calls: bool) -> StopReason:

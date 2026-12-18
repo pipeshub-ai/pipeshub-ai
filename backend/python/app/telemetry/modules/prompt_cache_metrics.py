@@ -1,28 +1,36 @@
-"""Prompt-cache metrics per route, for operators.
+"""Prompt-cache metrics per route, for the operators of this install.
 
-- A rolling one-hour window per (route, model), kept in process so a caller can read it without a metrics store
-  (``WINDOW.stats``), and exported as gauges: the hit rate (reads over the whole prompt, ``TokenUsage.cache_hit_rate``
-  summed over the window), the write/read ratio and the input cost as a multiple of no caching.
+- Token counters per (route, model): cache reads, writes, the part of the writes kept for an hour, uncached prompt
+  tokens, and the prompt's cost in input-price tokens. Counters add across workers, so a dashboard divides them:
+  hit rate = read / (read + write + uncached); write/read; cost multiple = cost / (read + write + uncached).
+- The same sums over the last hour, kept in process per (route, model) (``WINDOW.stats``), for a caller that decides
+  from them without a metrics store.
 - The start-to-start gap between consecutive calls of one route in one conversation, as a histogram whose buckets
-  bracket the 5-minute and 1-hour cache lifetimes.
+  bracket the 5-minute and 1-hour cache lifetimes. Gaps longer than a day are not observed.
 - The first calls of a new conversation, on a model with explicit cache breakpoints, whose tool list another person
-  sent to the same model in the last five minutes: the calls a cache entry shared across people could have served.
+  sent to the same model in the last five minutes (on any call of theirs). It is a bound on what a cache entry shared
+  across people could serve: no tool list is known to be shareable yet, so every match is ``tool_set="unlisted"``.
+  With Redis bound (``bind_shared_prefix_store``) the senders are matched across workers; without it, within this
+  process only, which undercounts.
 
-Labels are routes (the part of the usage source before ``:``), model and provider names and closed enums: never an
-id. A conversation's last start and the people who sent a tool list stay in process only, bounded, as salted digests
-that expire. Calls whose provider reported no cache counts are counted but left out of the ratios.
+These families stay on the install: the pusher leaves every series named with ``backend.LOCAL_ONLY_PREFIXES`` out of the
+telemetry it sends. Labels are routes (the usage source before ``:``), model and provider names and closed enums,
+never an id. Conversation ids and people are held only as salted digests, conversations for a day and people for
+five minutes, then dropped.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.telemetry.backend import METRICS_BACKEND
 from harness_core.kernel.budget.pricing import get_pricing
@@ -35,22 +43,27 @@ if TYPE_CHECKING:
     from harness_core.kernel.core.responses import TokenUsage
     from harness_core.kernel.core.tool_schema import ToolSchema
 
+logger = logging.getLogger(__name__)
+
 WINDOW_S = 3_600.0
+GAP_KEEP_S = 86_400.0
 SHARED_PREFIX_TTL_S = 300.0
+MAX_SENDERS = 64
+REDIS_TIMEOUT_S = 0.25
 GAP_BUCKETS_S = (10, 30, 60, 120, 300, 600, 1_800, 3_600, 7_200, 21_600, 86_400)
 # Digests of tool lists that may one day be cached for everyone (bound unconditionally, constant schemas). None is
-# listed yet, so every match counts as "unlisted": an upper bound until the list is drawn up.
+# listed yet, so every match counts as "unlisted": an upper bound on that dimension until the list is drawn up.
 SHAREABLE_TOOL_SETS: frozenset[str] = frozenset()
 
-HIT_RATIO = METRICS_BACKEND.gauge(
-    "pipeshub_llm_cache_hit_ratio", "Cache reads over all prompt tokens, last hour, by route and model", ["route", "model"],
+PROMPT_TOKENS = METRICS_BACKEND.counter(
+    "pipeshub_llm_cache_prompt_tokens_total",
+    "Prompt tokens of model calls whose provider reported its cache counts, by route, model and kind "
+    "(read, write, write_1h: the part of write kept for an hour, uncached)",
+    ["route", "model", "kind"],
 )
-WRITE_READ_RATIO = METRICS_BACKEND.gauge(
-    "pipeshub_llm_cache_write_read_ratio", "Cache writes over cache reads, last hour, by route and model", ["route", "model"],
-)
-INPUT_COST_MULTIPLE = METRICS_BACKEND.gauge(
-    "pipeshub_llm_cache_input_cost_multiple",
-    "Prompt cost as a multiple of the same prompts without caching, last hour, by route and model",
+COST_TOKENS = METRICS_BACKEND.counter(
+    "pipeshub_llm_cache_input_cost_tokens_total",
+    "What those prompts cost, in input-price tokens (equal to their prompt tokens with no caching), by route and model",
     ["route", "model"],
 )
 CALLS = METRICS_BACKEND.counter(
@@ -58,12 +71,14 @@ CALLS = METRICS_BACKEND.counter(
     ["route", "model", "reported"],
 )
 CALL_GAP = METRICS_BACKEND.histogram(
-    "pipeshub_llm_call_gap_seconds", "Seconds between the starts of consecutive calls of one route in one conversation",
+    "pipeshub_llm_call_gap_seconds",
+    "Seconds between the starts of consecutive calls of one route in one conversation",
     ["route"], GAP_BUCKETS_S,
 )
 SHAREABLE_FIRST_CALLS = METRICS_BACKEND.counter(
     "pipeshub_llm_cache_shareable_first_calls_total",
-    "First calls of a conversation whose tool list another person sent to the same model in the last five minutes",
+    "First calls of a conversation whose tool list another person sent to the same model in the last five minutes; "
+    "a bound (no tool list is listed as shareable yet), per worker unless Redis is bound",
     ["provider", "model", "route", "tool_set"],
 )
 
@@ -71,6 +86,14 @@ SHAREABLE_FIRST_CALLS = METRICS_BACKEND.counter(
 def route_label(source: str) -> str:
     """``sub_agent:<name>`` and ``single_shot:<name>`` carry an agent's name: the label keeps the kind only."""
     return source.split(":", 1)[0]
+
+
+def explicit_cache_model(model: str) -> bool:
+    """Models whose caches are written at markers the request places (Claude anywhere, GPT-5.6 and later).
+
+    shortcut: by name, so a Bedrock model other than Claude that takes cache points is not counted; pass the provider
+    family from the factory if that matters."""
+    return "claude" in model.lower() or explicit_breakpoints(model)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,13 +123,12 @@ class CacheWindow:
                 del minutes[minute]
         return minutes
 
-    def add(self, route: str, model: str, usage: TokenUsage) -> None:
+    def add(self, route: str, model: str, usage: TokenUsage, multiple: float | None) -> None:
         if not usage.cache_known or not usage.input_tokens:
             return
         key = (route, model)
         minutes = self._live(key) or {}
         total = minutes.setdefault(int(self._clock() // 60), [0.0] * 6)
-        multiple = get_pricing(model).input_cost_multiple(usage)
         for i, value in enumerate((
             1, usage.input_tokens, usage.cache_read_tokens, usage.cache_write_tokens,
             (multiple or 0.0) * usage.input_tokens, multiple is None,
@@ -130,29 +152,43 @@ class CacheWindow:
         )
 
 
-class ConversationGaps:
-    """When each (conversation, route) last started a call; only the gap leaves, as an observation.
+def _digest(salt: bytes, value: str) -> str:
+    return hmac.new(salt, value.encode(), hashlib.sha256).hexdigest()[:32]
 
-    shortcut: bounded per process; a conversation evicted, or served by another worker, starts again with no gap,
-    which undercounts long gaps under heavy load. Upgrade to a shared store if the long-gap share matters."""
+
+def _drop_older(entries: OrderedDict[str, float], now: float, keep_s: float) -> None:
+    """``entries`` is ordered by last touch, so the stale ones are at the front."""
+    while entries:
+        oldest = next(iter(entries.values()))
+        if now - oldest <= keep_s:
+            return
+        entries.popitem(last=False)
+
+
+class ConversationGaps:
+    """When each (conversation, route) last started a call, under a salted digest, for a day at most; only the gap
+    between two starts leaves, as an observation.
+
+    shortcut: per process; a conversation evicted (``max_conversations``), or served by another worker, starts again
+    with no gap, which undercounts gaps under heavy load. Upgrade to a shared store if the long-gap share matters."""
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic, max_conversations: int = 10_000) -> None:
         self._clock = clock
         self._max = max_conversations
-        self._last: OrderedDict[tuple[str, str], float] = OrderedDict()
+        self._salt = os.urandom(16)
+        self._last: OrderedDict[str, float] = OrderedDict()
 
-    def gap(self, conversation_id: str, route: str) -> float | None:
-        now = self._clock()
-        key = (conversation_id, route)
+    def gap(self, conversation_id: str, route: str, *, at: float | None = None) -> float | None:
+        """Record a start at ``at`` (this object's clock) and return the seconds since the previous start, if any."""
+        now = self._clock() if at is None else at
+        _drop_older(self._last, now, GAP_KEEP_S)
+        key = _digest(self._salt, f"{conversation_id}\0{route}")
         previous = self._last.pop(key, None)
-        self._last[key] = now
+        # A call that started before the last recorded one (concurrent calls) keeps the later start.
+        self._last[key] = now if previous is None else max(previous, now)
         while len(self._last) > self._max:
             self._last.popitem(last=False)
-        return None if previous is None else now - previous
-
-
-def _digest(salt: bytes, value: str) -> str:
-    return hmac.new(salt, value.encode(), hashlib.sha256).hexdigest()[:32]
+        return None if previous is None or now < previous else now - previous
 
 
 def tools_digest(tools: Iterable[ToolSchema]) -> str:
@@ -162,59 +198,147 @@ def tools_digest(tools: Iterable[ToolSchema]) -> str:
 
 
 class SharedPrefixMatcher:
-    """Who sent each (model, tool list) in the last five minutes, as digests under a per-process random salt."""
+    """Who sent each (model, tool list) in the last five minutes, in this process, as digests under a random salt."""
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic, max_keys: int = 1_024) -> None:
         self._clock = clock
         self._max_keys = max_keys
         self._salt = os.urandom(16)
-        self._senders: OrderedDict[str, dict[str, float]] = OrderedDict()
+        self._senders: OrderedDict[str, OrderedDict[str, float]] = OrderedDict()
 
-    def seen_from_another(self, model: str, tool_digest: str, principal: str) -> bool:
+    async def sender(self, model: str, tool_digest: str, principal: str) -> bool:
+        """Record ``principal`` as a sender; True when someone else sent the same pair in the last five minutes."""
         now = self._clock()
+        # A pair nobody sent for five minutes goes with everyone in it, whether or not it is touched again.
+        while self._senders:
+            newest = next(reversed(next(iter(self._senders.values())).values()), None)
+            if newest is not None and now - newest <= SHARED_PREFIX_TTL_S:
+                break
+            self._senders.popitem(last=False)
         key = _digest(self._salt, f"{model}\0{tool_digest}")
         me = _digest(self._salt, principal)
-        senders = {p: t for p, t in self._senders.pop(key, {}).items() if now - t <= SHARED_PREFIX_TTL_S}
+        senders = self._senders.pop(key, OrderedDict())
+        _drop_older(senders, now, SHARED_PREFIX_TTL_S)
         another = any(p != me for p in senders)
+        senders.pop(me, None)
         senders[me] = now
-        self._senders[key] = dict(sorted(senders.items(), key=lambda item: item[1])[-64:])
+        while len(senders) > MAX_SENDERS:
+            senders.popitem(last=False)
+        self._senders[key] = senders
         while len(self._senders) > self._max_keys:
             self._senders.popitem(last=False)
         return another
 
 
+class RedisSharedPrefixMatcher:
+    """The same, across the workers of the install: one sorted set per pair in Redis, members a salted digest of each
+    sender, scored by when they last sent it, expiring five minutes after the last send."""
+
+    def __init__(
+        self, client: Callable[[], Any], namespace: str, salt: bytes, *, clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._client = client
+        self._namespace = namespace
+        self._salt = salt
+        self._clock = clock
+
+    async def sender(self, model: str, tool_digest: str, principal: str) -> bool:
+        now_ms = int(self._clock() * 1000)
+        ttl_ms = int(SHARED_PREFIX_TTL_S * 1000)
+        pair = "prompt-cache:senders:" + _digest(self._salt, f"{model}\0{tool_digest}")
+        key = f"{self._namespace}:{pair}" if self._namespace else pair
+        me = _digest(self._salt, principal)
+        # No MULTI: a cluster client takes none, and two senders racing at the same millisecond only miss each other.
+        pipe = self._client().pipeline(transaction=False)
+        pipe.zremrangebyscore(key, "-inf", now_ms - ttl_ms)
+        pipe.zrange(key, 0, MAX_SENDERS)
+        pipe.zadd(key, {me: now_ms})
+        pipe.zremrangebyrank(key, 0, -(MAX_SENDERS + 1))
+        pipe.pexpire(key, ttl_ms)
+        results = await asyncio.wait_for(pipe.execute(), REDIS_TIMEOUT_S)
+        members = [m.decode() if isinstance(m, bytes) else str(m) for m in results[1] or ()]
+        return any(m != me for m in members)
+
+
 WINDOW = CacheWindow()
 GAPS = ConversationGaps()
-SHARED_PREFIX = SharedPrefixMatcher()
+SHARED_PREFIX: SharedPrefixMatcher | RedisSharedPrefixMatcher = SharedPrefixMatcher()
+_store_registry: Any = None
 
 
-def record_call(
-    *, source: str, provider: str, model: str, usage: TokenUsage, conversation_id: str | None = None,
-    principal: str | None = None, new_conversation: bool = False, tools: Sequence[ToolSchema] | None = None,
+def shared_prefix_salt() -> bytes:
+    """The install's salt for the digests Redis holds: every worker must compute the same one."""
+    from harness_core.security.derived_keys import derive_purpose_key
+
+    return hmac.new(derive_purpose_key("prompt-cache-key"), b"prompt-cache-telemetry/senders/v1", hashlib.sha256).digest()
+
+
+async def bind_shared_prefix_store(config_service: Any, log: Any) -> None:  # noqa: ANN401 - ConfigurationService, logger
+    """Match senders across workers through the install's Redis. Kept per process (and said so in the counter's help)
+    when telemetry is off, or Redis or the install secret cannot be read: the counter then undercounts."""
+    global SHARED_PREFIX, _store_registry  # noqa: PLW0603 - one store per process, bound at start-up
+    from app.telemetry.backend import NoopBackend
+
+    if isinstance(METRICS_BACKEND, NoopBackend):
+        return
+    try:
+        from app.services.llm_gateway.fleet_redis import (
+            fleet_redis_config,
+            open_fleet_redis,
+        )
+
+        salt = shared_prefix_salt()
+        fleet, registry = await open_fleet_redis(log, await fleet_redis_config(config_service))
+    except Exception:
+        log.warning("prompt-cache senders are matched in this process only: Redis or the install secret is unavailable")
+        return
+    SHARED_PREFIX = RedisSharedPrefixMatcher(fleet.client, fleet.namespace, salt)
+    _store_registry = registry
+
+
+async def close_shared_prefix_store() -> None:
+    global SHARED_PREFIX, _store_registry  # noqa: PLW0603
+    registry, _store_registry = _store_registry, None
+    SHARED_PREFIX = SharedPrefixMatcher()
+    if registry is not None:
+        await registry.aclose()
+
+
+def call_started(conversation_id: str | None, source: str, *, at: float, new_conversation: bool) -> bool:
+    """A call of ``source`` in ``conversation_id`` started at ``at`` (``time.monotonic``). Observes the gap since the
+    previous start of that route, and returns whether this is the first main call of a conversation that had no turn
+    before this request."""
+    if not conversation_id:
+        return False
+    route = route_label(source)
+    gap = GAPS.gap(conversation_id, route, at=at)
+    if gap is not None:
+        CALL_GAP.observe(route, value=gap)
+    return gap is None and new_conversation and route == MAIN_SOURCE
+
+
+async def record_call(
+    *, source: str, provider: str, model: str, usage: TokenUsage, principal: str | None = None,
+    first_call: bool = False, tools: Sequence[ToolSchema] | None = None,
 ) -> None:
-    """One finished model call. ``new_conversation``: the conversation had no earlier turn when this request began."""
+    """One finished model call. ``first_call`` comes from ``call_started``."""
     route = route_label(source)
     model = model or "unknown"
     CALLS.inc(route, model, "true" if usage.cache_known else "false")
-    WINDOW.add(route, model, usage)
-    stats = WINDOW.stats(route, model)
-    if stats is not None:
-        HIT_RATIO.set(route, model, value=stats.hit_rate)
-        if stats.write_read_ratio is not None:
-            WRITE_READ_RATIO.set(route, model, value=stats.write_read_ratio)
-        if stats.input_cost_multiple is not None:
-            INPUT_COST_MULTIPLE.set(route, model, value=stats.input_cost_multiple)
-    if not conversation_id:
-        return
-    gap = GAPS.gap(conversation_id, route)
-    if gap is not None:
-        CALL_GAP.observe(route, value=gap)
-        return
-    first_main_call = new_conversation and route == MAIN_SOURCE
-    explicit = "claude" in model.lower() or explicit_breakpoints(model)
-    if first_main_call and explicit and tools and principal:
+    if usage.cache_known and usage.input_tokens:
+        multiple = get_pricing(model, prompt_tokens=usage.input_tokens).input_cost_multiple(usage)
+        for kind, tokens in (
+            ("read", usage.cache_read_tokens), ("write", usage.cache_write_tokens),
+            ("write_1h", usage.cache_write_1h_tokens), ("uncached", usage.uncached_input_tokens),
+        ):
+            PROMPT_TOKENS.inc(route, model, kind, value=tokens)
+        if multiple is not None:
+            COST_TOKENS.inc(route, model, value=multiple * usage.input_tokens)
+        WINDOW.add(route, model, usage, multiple)
+    # Every main call that carries the tools registers its sender, so a colleague's call mid-conversation counts.
+    if route == MAIN_SOURCE and tools and principal and explicit_cache_model(model):
         digest = tools_digest(tools)
-        if SHARED_PREFIX.seen_from_another(model, digest, principal):
+        if await SHARED_PREFIX.sender(model, digest, principal) and first_call:
             listed = "listed" if digest in SHAREABLE_TOOL_SETS else "unlisted"
             SHAREABLE_FIRST_CALLS.inc(provider, model, route, listed)
 
@@ -223,7 +347,11 @@ __all__ = [
     "CacheStats",
     "CacheWindow",
     "ConversationGaps",
+    "RedisSharedPrefixMatcher",
     "SharedPrefixMatcher",
+    "bind_shared_prefix_store",
+    "call_started",
+    "close_shared_prefix_store",
     "record_call",
     "route_label",
     "tools_digest",

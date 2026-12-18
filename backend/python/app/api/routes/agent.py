@@ -78,6 +78,7 @@ from app.api.middlewares.auth import (
     confirmed_role,
     connection_limit,
     is_request_admin,
+    may_receive_measurement_frames,
     require_scopes,
     require_service_token,
 )
@@ -3943,7 +3944,10 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "deepResearch": caps.deep_search,
                     "attachments": attachments,
                     "enableRecordIdShortening": chat_query.enableRecordIdShortening,
-                    "includeRetrievalContext": chat_query.includeRetrievalContext,
+                    "includeRetrievalContext": (
+                        chat_query.includeRetrievalContext
+                        and may_receive_measurement_frames(getattr(request.state, "user", None))
+                    ),
                     "keywordSearchBudget": chat_query.keywordSearchBudget,
                     "codeVectorScope": chat_query.codeVectorScope,
                     "runId": chat_query.runId,

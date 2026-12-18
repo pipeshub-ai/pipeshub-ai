@@ -422,6 +422,18 @@ def _bind_org_context(request: Request, payload: dict[str, Any]) -> None:
     set_context_org(org_id)
 
 
+def may_receive_measurement_frames(user: Mapping[str, Any] | None) -> bool:
+    """Whether a caller's ``includeRetrievalContext`` is honoured: the run's measurement frames carry per-call cache
+    reads and writes, which tell when the same prompt was sent before, so they go to an org admin or a service account
+    (evaluation clients run as one), never to a member. The role is the one ``authMiddleware`` confirmed."""
+    user = user or {}
+    return (
+        normalize_auth_role(user.get("role")) == "admin"
+        or user.get("isServiceAccount") is True
+        or user.get(SERVICE_IDENTITY_CLAIM) is True
+    )
+
+
 def is_request_admin(request: Request) -> bool:
     """Org-admin from JWT role on request.state.user."""
     user = getattr(request.state, "user", None) or {}
