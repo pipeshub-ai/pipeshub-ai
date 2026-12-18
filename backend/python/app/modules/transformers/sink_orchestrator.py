@@ -533,8 +533,6 @@ class SinkOrchestrator(Transformer):
                 with stage("swap.finish"):
                     # Not in a task of its own: its end_swap must reach this run's context.
                     await self.swap.finish(ctx, swap_run)
-                if ctx.indexed_at_ms is not None and not ctx.record_indexed_told:
-                    await self._tell_record_indexed(ctx)
             with stage("blob.metadata"):
                 await _landed(self._save_reconciliation_metadata(ctx))
             # Every write of the run is done, so the delivery may be remembered, with the lastIndexTimestamp
@@ -543,6 +541,9 @@ class SinkOrchestrator(Transformer):
             if ctx.indexed_at_ms is not None:
                 with stage("graph.replay_note"):
                     await _landed(note_record_completed(record_id, ctx.indexed_at_ms, self.logger))
+                # After the swap and the writes above, so a cancel during the hook skips none of them.
+                if not ctx.record_indexed_told:
+                    await self._tell_record_indexed(ctx)
         # Also reached when the record was already COMPLETED and nothing was re-indexed.
         with stage("graph.project"):
             await _landed(self._project_properties(ctx, record_doc))
@@ -1576,9 +1577,11 @@ class SinkOrchestrator(Transformer):
             self.logger.warning(
                 "Reconciliation metadata of record %s not saved after a cancel: %s", record_id, type(exc).__name__,
             )
-        if ctx.indexed_at_ms is not None and not ctx.record_indexed_told:
+        record = ctx.record
+        # An open swap was not finished on this cancel: the record's twins still hold the old copy, so no hook.
+        swap_open = keep_old_copy.current_swap(record_id, record.virtual_record_id) is not None
+        if ctx.indexed_at_ms is not None and not ctx.record_indexed_told and not swap_open:
             # A deadline of its own, longer than the hook's budget: the runner's timeout is what ends it.
-            record = ctx.record
             with contextlib.suppress(Exception):
                 await _landed(
                     run_record_indexed_hook(self.graph_provider, record.org_id, record_id, record.virtual_record_id),

@@ -95,6 +95,18 @@ async def test_a_cancel_after_the_completed_write_calls_the_hook_only_if_it_had_
 
 
 @pytest.mark.asyncio
+async def test_a_cancel_with_a_copy_swap_still_open_does_not_call_the_hook() -> None:
+    orch, hook = _orchestrator(lands=True), AsyncMock(return_value=None)
+    ctx = SimpleNamespace(**vars(_ctx()), indexed_at_ms=1, record_indexed_told=False, reconciliation_context=None)
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(so.keep_old_copy, "current_swap", return_value=object()))
+        stack.enter_context(patch.object(so, "note_record_completed", AsyncMock()))
+        stack.enter_context(patch.object(edition_services, "record_indexed", hook))
+        await orch._finish_completed_on_cancel(ctx, "rec-1")
+    hook.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_after_a_slow_metadata_save_the_cancel_path_hook_still_ends_on_its_own_timeout() -> None:
     orch = _orchestrator(lands=True)
     ctx = SimpleNamespace(**vars(_ctx()), indexed_at_ms=1, record_indexed_told=False, reconciliation_context=None)
