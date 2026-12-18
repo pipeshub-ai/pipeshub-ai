@@ -272,3 +272,60 @@ class TestAnAgentsAssignment:
         await _sees_nothing_of_alices(manager)
         # The assignment replaces the asker's own skills for this agent.
         assert BOB_SKILL not in _names(manager)
+
+
+async def _load_on_host(manager: Any, name: str, monkeypatch: Any) -> tuple[dict[str, Any], dict[str, bytes]]:  # noqa: ANN401
+    """`load_skill` as the run registers it when code runs on the host (`SANDBOX_MODE=local`): what it said, and the
+    files it staged for code."""
+    from app.agent_loop_lib.tools.registry import ToolRegistry
+    from app.agents.agent_loop.skills_wiring import register_skill_tools
+
+    monkeypatch.setenv("SANDBOX_MODE", "local")
+    monkeypatch.setenv("SANDBOX_ALLOW_LOCAL", "true")
+    staged: dict[str, bytes] = {}
+    registry = ToolRegistry()
+    register_skill_tools(registry, manager, run_skill_files=staged)
+    out = await registry.resolve("/toolsets/skills/load_skill").execute(name=name)
+    assert out.success and isinstance(out.data, dict) and out.data.get("name") == name
+    return out.data, staged
+
+
+class TestHostSandboxStagesOnlyOwnedFiles:
+    """On the host, code runs with the service's own access: a skill the asker does not own (an agent's assigned
+    skill by its creator) loads, but its files are not put where that code runs, and the run is told so."""
+
+    async def test_anothers_assigned_skill_loads_without_its_files(self, monkeypatch: Any) -> None:  # noqa: ANN401
+        graph = await _graph()
+        await (await build_management_skill_manager(graph, ORG, ALICE_KEY, None)).write_resource(
+            ALICE_ASSIGNED, "scripts/run.py", "print(1)\n",
+        )
+        manager = await _run(_alices_agent(graph))
+
+        said, staged = await _load_on_host(manager, ALICE_ASSIGNED, monkeypatch)
+
+        assert staged == {}
+        assert said["files_not_in_sandbox"] == [ALICE_ASSIGNED]
+        assert "not available to run_code" in said["files_not_in_sandbox_note"]
+
+    async def test_own_and_builtin_skills_are_staged(self, monkeypatch: Any) -> None:  # noqa: ANN401
+        manager = await _run(_context(await _graph(), ALICE_ACCOUNT, ALICE_KEY))
+
+        for name in (ALICE_SKILL, BUILTIN):
+            said, staged = await _load_on_host(manager, name, monkeypatch)
+            assert "files_not_in_sandbox" not in said
+            assert f"skills/{name}/SKILL.md" in staged
+        assert (await _load_on_host(manager, ALICE_SKILL, monkeypatch))[1][f"skills/{ALICE_SKILL}/{ALICE_FILE}"]
+
+    async def test_an_isolated_sandbox_stages_the_assigned_skills_files(self, monkeypatch: Any) -> None:  # noqa: ANN401
+        from app.agent_loop_lib.tools.registry import ToolRegistry
+        from app.agents.agent_loop.skills_wiring import register_skill_tools
+
+        monkeypatch.setenv("SANDBOX_MODE", "docker")
+        manager = await _run(_alices_agent(await _graph()))
+        staged: dict[str, bytes] = {}
+        registry = ToolRegistry()
+        register_skill_tools(registry, manager, run_skill_files=staged)
+        out = await registry.resolve("/toolsets/skills/load_skill").execute(name=ALICE_ASSIGNED)
+
+        assert "files_not_in_sandbox" not in out.data
+        assert f"skills/{ALICE_ASSIGNED}/SKILL.md" in staged

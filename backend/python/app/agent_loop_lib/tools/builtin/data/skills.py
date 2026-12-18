@@ -410,7 +410,7 @@ class LoadSkillTool(Tool):
         except RegistryError as e:
             # Its files could not be read (storage down) or the skill was withdrawn since the read above.
             return ToolOutput(success=True, data={"error": _load_error(name, e)})
-        await self._materializer.materialize(bundles)
+        withheld = await self._materializer.materialize(bundles) or []
 
         data: dict[str, Any] = {
             "name": skill.name,
@@ -439,6 +439,14 @@ class LoadSkillTool(Tool):
             data["missing_required_note"] = (
                 "This skill requires skills this agent can't use, so their files are not available. If the task "
                 "needs them, tell the user which ones are missing."
+            )
+        if withheld:
+            # Code runs on the host here, so only the caller's own skills' files are put where it runs.
+            data["files_not_in_sandbox"] = withheld
+            data["files_not_in_sandbox_note"] = (
+                "Code runs on this server's host, so the bundled files of skills you do not own (shared with you) "
+                "are not available to run_code. Read them with load_skill_resource instead, and tell the user if "
+                "the task needs to run them."
             )
         if skill.metadata.status == SkillStatus.DEPRECATED:
             data["deprecated"] = True

@@ -1230,6 +1230,12 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         doc = await self._get_org_doc(name)
         return SkillSharing.of(doc) if doc is not None else None
 
+    async def owns(self, name: str) -> bool:
+        """Whether the caller owns this skill: a builtin (shipped with the product) or one they created. A skill
+        the caller cannot see, or only sees because it was shared with them or their agent, is not theirs."""
+        doc = await self._get_org_doc(name)
+        return doc is not None and (self.is_builtin(doc) or is_creator(doc, self._user_id, self._account_id))
+
     async def sharings(self) -> dict[str, SkillSharing]:
         """Every visible skill's sharing by name, in one read, for a listing."""
         docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id})
