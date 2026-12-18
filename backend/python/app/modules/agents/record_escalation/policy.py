@@ -50,7 +50,7 @@ _AGGREGATIVE_OPERATION = r"""
     | critique | compar (?: e | ison ) | contrast
     | due \s+ diligence | deep \s+ dive
     | run -? downs? | low -? downs? | round -? ups? | gist | pr[eé]cis
-    | sum (?: s | med | ming )? \s+ (?: it \s+ | this \s+ | that \s+ )? up
+    | sum (?: s | med | ming )? \s+ (?: it \s+ | this \s+ | that \s+ )? up (?! \s+ (?: to | front ) \b )
 """
 
 # Things that can only be reported by having seen the whole document: naming
@@ -91,18 +91,18 @@ _DOCUMENT_NOUN = r"""
 """
 
 # A kind of document asked for whole: "the" (or "this", "my"…) and a scope word before it, at most one other word
-# between ("the full notice", "the whole signed invoice"), and nothing after it but the end, punctuation or a small
-# function word ("the full letter from Lindqvist"). A kind followed by another noun is a field or another thing ("the
-# full invoice number", "the full notice period", "the entire charter school"), and one without a determiner is an
-# idiom ("give full notice", "in full receipt of"). "The whole thing" is the whole of whatever was named.
+# between ("the full notice", "the whole signed invoice"), and nothing after it but the end, punctuation, "please",
+# "from" or "about" ("the full letter from Lindqvist"). A kind followed by another noun, or by a preposition that leads
+# to one, is a field or another thing ("the full invoice number", "the full invoice to date", "the full notice for the
+# period", "the whole charter for Saturday"), and one without a determiner is an idiom ("give full notice", "in full
+# receipt of"). "The whole thing" is the whole of whatever was named.
 _WHOLE_KIND = r"""
       (?: whole | entire ) \s+ thing
     | (?: the | this | that | my | our | your | their ) \s+ (?: whole | entire | full | complete ) \s+
       (?: (?! (?: the | a | an | this | that ) \b ) [a-z'-]+ \s+ )?
       (?: notice | letter | handbook | guide | runbook | playbook | charter | certificate
         | invoice | receipt | statement | proposal | postmortem | addendum ) s?
-      (?= \s* (?: $ | [.,;:!?)] | (?: from | about | for | on | to | with | in | at | we | you | they | i | it | that
-                                   | which | please | pls | and | or | so | again ) \b ) )
+      (?= \s* (?: $ | [.,;:!?()\[\]"'’—–-] | (?: from | about | please | pls ) \b ) )
 """
 
 

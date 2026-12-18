@@ -115,6 +115,11 @@ class TestNeedsWholeDocument:
         "What is the full invoice\nnumber?", "Do I have to give full notice?", "employees on full notice",
         "I am in full receipt of your email", "the full letter of the law", "Is the entire charter school closed today?",
         "the whole charter flight", "see the entire notice board",
+        "What is the full invoice to date?", "What is the full statement to date?", "What is the full invoice so far?",
+        "Did they pay the full invoice in cash?", "What is the full notice for the period?",
+        "What is the full statement for the period?", "book the whole charter for Saturday",
+        "the full statement at the bottom", "the line items sums up to 40", "the numbers summed up to 12",
+        "the sum up front",
     ])
     def test_a_pinpoint_question_with_those_words_stays_ordinary(self, text: str) -> None:
         assert needs_whole_document(None, text) is False
@@ -125,6 +130,10 @@ class TestNeedsWholeDocument:
         assert needs_whole_document(None, "send me the whole signed letter") is True
         assert needs_whole_document(None, "Can I see the full letter from Lindqvist about the readings?") is True
         assert needs_whole_document(None, "what's on the bridging order? whole thing please") is True
+        assert needs_whole_document(None, "Send me the full invoice (INV-123).") is True
+        assert needs_whole_document(None, "Give me the full notice\u2014please.") is True
+        assert needs_whole_document(None, "the full notice about parking under the office") is True
+        assert needs_whole_document(None, "sum it up for me") is True
         assert needs_whole_document(None, "go through the comprehensiv report") is True
 
     def test_spaces_inside_a_summary_word_cost_linear_time(self) -> None:
