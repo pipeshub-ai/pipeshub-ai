@@ -2,13 +2,13 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2158,
- "claimedTestFiles": 4603,
- "claimedTests": 50445,
+ "claimedTestFiles": 4605,
+ "claimedTests": 50470,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
   "contract": 152,
-  "deployment": 86,
+  "deployment": 87,
   "e2e-browser": 105,
   "e2e-client": 1,
   "fault": 23,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3824
+  "unit": 3825
  },
  "components": [
   {
@@ -2888,7 +2888,7 @@
    "name": "Journal, execution store, outbox and sweepers",
    "status": "built",
    "files": 157,
-   "tests": 1064,
+   "tests": 1070,
    "filesByLevel": {
     "cohesion": 3,
     "component": 2,
@@ -2902,7 +2902,7 @@
     "component": 26,
     "contract": 181,
     "fault": 1,
-    "integration": 209,
+    "integration": 215,
     "unit": 637
    },
    "markers": {
@@ -3718,7 +3718,7 @@
      "markers": [
       "integration"
      ],
-     "tests": 4
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/connectors/core/test_sync_point_rekey.py",
@@ -13844,7 +13844,7 @@
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
    "files": 363,
-   "tests": 2596,
+   "tests": 2599,
    "filesByLevel": {
     "component": 2,
     "contract": 6,
@@ -13861,7 +13861,7 @@
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2273
+    "unit": 2276
    },
    "markers": {
     "docker": 63,
@@ -14115,7 +14115,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_answer.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_binary_cache_docker.py",
@@ -18064,15 +18064,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 975,
-   "tests": 20857,
+   "files": 976,
+   "tests": 20868,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 956
+    "unit": 957
    },
    "testsByLevel": {
     "contract": 93,
@@ -18080,7 +18080,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20676
+    "unit": 20687
    },
    "markers": {
     "ai_agents": 6,
@@ -19558,6 +19558,12 @@
      "level": "unit",
      "markers": [],
      "tests": 4
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/code_graph/test_graph_status_outcomes.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
     },
     {
      "path": "backend/python/tests/unit/agents/actions/code_graph/test_history.py",
@@ -21977,7 +21983,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_evidence.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 19
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_evidence_trim.py",
@@ -23209,7 +23215,7 @@
      "path": "backend/python/tests/unit/api/routes/test_local_repos.py",
      "level": "unit",
      "markers": [],
-     "tests": 86
+     "tests": 88
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_ma1_agent_role_models.py",
@@ -24630,14 +24636,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 694,
-   "tests": 6753,
+   "tests": 6758,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 613
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6398
+    "unit": 6403
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -27017,7 +27023,7 @@
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/narrowing.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 22
     },
     {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/record-provenance.test.tsx",
@@ -27065,7 +27071,7 @@
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/search-results-view.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "frontend/app/(main)/chat/components/search/__tests__/search-view-dialog.test.tsx",
@@ -31224,11 +31230,11 @@
    "id": "DEP",
    "name": "Deployment, migrations and upgrade",
    "status": "built",
-   "files": 155,
+   "files": 156,
    "tests": 584,
    "filesByLevel": {
     "cohesion": 17,
-    "deployment": 86,
+    "deployment": 87,
     "e2e-browser": 5,
     "fault": 13,
     "gate-slow": 1,
@@ -31915,6 +31921,12 @@
     },
     {
      "path": "deployment/helm/tests/test_check_values_refs.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_code_graph_scratch.py",
      "level": "deployment",
      "markers": [],
      "tests": 0
