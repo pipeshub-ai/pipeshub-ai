@@ -1326,6 +1326,29 @@ class TestTheLeaseIsHeldWhileGitIsUsed(TestCacheAccess):
         batcher = gc.MissBatcher(SimpleNamespace(git=repos.git))
         return repos, key, batcher
 
+    async def test_a_later_batch_of_the_same_blob_keeps_its_size_when_the_earlier_one_ends(self, tmp_path, monkeypatch) -> None:
+        repos, key, batcher = await self._batcher(tmp_path, monkeypatch)
+        gate, fetching = asyncio.Event(), asyncio.Event()
+        seen: list[dict[str, int]] = []
+
+        async def fetch(k, path, shas, sizes, synced):
+            seen.append(dict(sizes))
+            if len(seen) == 1:
+                fetching.set()
+                await gate.wait()
+            return set(shas), None
+
+        batcher._fetch = fetch  # type: ignore[method-assign]
+        synced = AsyncMock(return_value=("h" * 40, 1))
+        first = asyncio.ensure_future(batcher.want(key, "g/p", A, size=7, synced=synced, lease=await repos.git.lease(key)))
+        await fetching.wait()
+        second = asyncio.ensure_future(batcher.want(key, "g/p", A, size=9, synced=synced, lease=await repos.git.lease(key)))
+        for _ in range(5):
+            await asyncio.sleep(0)  # the second batch has started and waits for the first one's lock
+        gate.set()
+        assert await first and await second
+        assert seen == [{A: 7}, {A: 9}], "the earlier batch's clean-up took the later batch's size"
+
     async def test_a_queued_fetch_holds_the_lease_until_its_last_batch_is_fetched(self, tmp_path, monkeypatch) -> None:
         repos, key, batcher = await self._batcher(tmp_path, monkeypatch)
         seen: list[bool] = []

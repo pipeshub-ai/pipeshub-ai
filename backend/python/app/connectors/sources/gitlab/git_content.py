@@ -422,6 +422,8 @@ class GitContent:
 @dataclass(slots=True)
 class _Batch:
     shas: dict[str, asyncio.Future[bool]] = field(default_factory=dict[str, "asyncio.Future[bool]"])
+    # Each batch's own: a later batch of the same blob must not lose its size when an earlier one ends.
+    sizes: dict[str, int] = field(default_factory=dict[str, int])
     started: bool = False
     lease: Any = None  # the claim on the repository's copy, held until the batch is drained
     first: float = field(default_factory=time.monotonic)
@@ -438,7 +440,6 @@ class MissBatcher:
     def __init__(self, content: GitContent) -> None:
         self.content = content
         self._batches: dict[RepoKey, _Batch] = {}
-        self._sizes: dict[RepoKey, dict[str, int]] = {}
         self._tasks: set[asyncio.Future[None]] = set()
         self._locks: dict[RepoKey, asyncio.Lock] = {}
         self._last_fetch: dict[RepoKey, float] = {}
@@ -466,7 +467,7 @@ class MissBatcher:
             if future is None:
                 future = asyncio.get_running_loop().create_future()
                 batch.shas[sha] = future
-                self._sizes.setdefault(key, {})[sha] = size
+                batch.sizes[sha] = size
             # Other reads of the same blob wait on this future too: a caller that stops waiting must not cancel it for them.
             return await asyncio.shield(future)
         finally:
@@ -496,7 +497,7 @@ class MissBatcher:
     async def _drain(
         self, batch: _Batch, key: RepoKey, project_path: str, synced: Callable[[], Awaitable[tuple[str | None, int]]],
     ) -> None:
-        sizes = self._sizes.get(key, {})
+        sizes = batch.sizes
         shas = list(batch.shas)
         done: set[str] = set()
         failure: git_cli.GitFailure | None = None
@@ -510,7 +511,6 @@ class MissBatcher:
         if failure is not None:
             self.failures[key] = failure
         for sha, future in batch.shas.items():
-            sizes.pop(sha, None)
             if not future.done():
                 future.set_result(sha in done)
 
