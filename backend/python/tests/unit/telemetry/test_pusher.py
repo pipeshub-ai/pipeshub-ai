@@ -361,7 +361,7 @@ class TestPush:
         assert [r.levelno for r in caplog.records] == [logging.WARNING]
         assert_text_free(caplog.records, "too large")
 
-    async def test_local_only_families_never_leave_the_install(self):
+    async def test_local_only_families_never_leave_the_install(self) -> None:
         """The prompt-cache families carry model names and routes: they stay with the install's operators."""
         session = mock_session_returning(200)
         text = (

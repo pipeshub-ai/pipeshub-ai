@@ -422,16 +422,18 @@ def _bind_org_context(request: Request, payload: dict[str, Any]) -> None:
     set_context_org(org_id)
 
 
-def may_receive_measurement_frames(user: Mapping[str, Any] | None) -> bool:
+async def may_receive_measurement_frames(request: Request) -> bool:
     """Whether a caller's ``includeRetrievalContext`` is honoured: the run's measurement frames carry per-call cache
     reads and writes, which tell when the same prompt was sent before, so they go to an org admin or a service account
-    (evaluation clients run as one), never to a member. The role is the one ``authMiddleware`` confirmed."""
-    user = user or {}
-    return (
-        normalize_auth_role(user.get("role")) == "admin"
-        or user.get("isServiceAccount") is True
-        or user.get(SERVICE_IDENTITY_CLAIM) is True
-    )
+    (evaluation clients run as one), never to a member. The role is the stored one, asked of Node, as Node itself
+    decides it: never the token's claim, which a demoted admin's unexpired token still carries. No answer from Node
+    raises (an outage is not an absence)."""
+    user = getattr(request.state, "user", None) or {}
+    if user.get("isServiceAccount") is True or user.get(SERVICE_IDENTITY_CLAIM) is True:
+        return True
+    caller = await fetch_caller_role(request, await get_config_service(request))
+    _refuse_unconfirmed(caller, "Token is no longer valid", "token_revoked")
+    return caller.is_admin
 
 
 def is_request_admin(request: Request) -> bool:

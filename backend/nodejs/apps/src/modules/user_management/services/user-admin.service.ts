@@ -117,8 +117,10 @@ export const isUserOrgAdmin = async (
 
 /**
  * Whether a caller's `includeRetrievalContext` is honoured. The run's measurement frames carry per-call cache reads
- * and writes, which tell when the same prompt was sent before, so they go to an org admin (the stored role, not a
- * token claim) or a service account (evaluation clients run as one), never to a member.
+ * and writes, which tell when the same prompt was sent before, so they go to an org admin or a service account
+ * (evaluation clients run as one), never to a member. Both are read from the stored user record, never a role claim:
+ * a service account's OAuth client-credentials token names the account as the user and carries no claim of its own.
+ * An internal service token's signed `isServiceAccount` claim counts as well.
  */
 export const mayReceiveMeasurementFrames = async (
   user:
@@ -126,10 +128,13 @@ export const mayReceiveMeasurementFrames = async (
     | undefined,
 ): Promise<boolean> => {
   if (user?.isServiceAccount === true) return true;
-  const userId = user?.userId;
-  const orgId = user?.orgId;
-  if (typeof userId !== 'string' || typeof orgId !== 'string') return false;
-  return isUserOrgAdmin(userId, orgId);
+  if (user?.userId == null || user.orgId == null) return false;
+  // Some request paths carry the ids as ObjectIds.
+  const userId = String(user.userId);
+  const orgId = String(user.orgId);
+  if (!isValidId(userId) || !isValidId(orgId)) return false;
+  const stored = await getUserRepository().getRoleSnapshot(orgId, userId);
+  return stored?.kind === 'service' || stored?.role === 'admin';
 };
 
 /**

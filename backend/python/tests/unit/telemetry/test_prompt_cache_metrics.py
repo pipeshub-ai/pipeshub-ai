@@ -26,6 +26,9 @@ from app.agent_loop_lib.core.tool_schema import ToolSchema
 from app.agents.agent_loop.usage_transport import UsageReportingTransport
 from app.telemetry import backend, flag, pusher
 from app.telemetry.modules import prompt_cache_metrics as pcm
+from tests.support.cpu_budget import thread_cpu
+from tests.support.eventually import until
+from tests.support.settle import settle
 from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
 
 MODEL = "claude-opus-5-5"
@@ -241,6 +244,20 @@ async def test_the_matcher_holds_at_most_max_keys_pairs() -> None:
     assert len(matcher._senders) == 8
 
 
+def check_redis_holds_digests_only(server: fakeredis.FakeServer) -> None:
+    """Every key is the namespace plus a 32-hex digest, every member a 32-hex digest: no person, model or tool text."""
+    client = fakeredis.FakeRedis(server=server)
+    keys = [k.decode() for k in client.keys("*")]
+    assert keys, "nothing was written"
+    for key in keys:
+        assert re.fullmatch(r"ns:prompt-cache:senders:[0-9a-f]{32}", key), f"key holds more than a digest: {key}"
+        for member in client.zrange(key, 0, -1):
+            assert re.fullmatch(r"[0-9a-f]{32}", member.decode()), f"member is not a digest: {member!r}"
+    held = repr(keys) + repr([client.zrange(k, 0, -1) for k in keys])
+    for raw in ("alice", "bob", MODEL, "search"):
+        assert raw not in held, f"{raw!r} is held in Redis"
+
+
 async def test_two_workers_match_each_other_through_redis() -> None:
     """Two processes of the install: separate matchers, one Redis, the install's salt."""
     server = fakeredis.FakeServer()
@@ -257,9 +274,8 @@ async def test_two_workers_match_each_other_through_redis() -> None:
     clock.now += 60
     assert await two.sender(MODEL, digest, "org:bob")
     assert not await two.sender("other-model", digest, "org:bob")
+    check_redis_holds_digests_only(server)
     keys = [k.decode() for k in await fakeredis.aioredis.FakeRedis(server=server).keys("*")]
-    assert all(k.startswith("ns:prompt-cache:senders:") for k in keys)
-    assert "alice" not in repr(keys) and "bob" not in repr(keys)
     clock.now += 301
     assert not await one.sender(MODEL, digest, "org:carol"), "senders expire after five minutes in Redis too"
     ttl = await fakeredis.aioredis.FakeRedis(server=server).pttl(keys[0])
@@ -281,14 +297,14 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> dict[str, _Instrument]:
 
 async def _call(
     conversation: str, principal: str, *, new: bool = True, usage: TokenUsage | None = None,
-    inner: ScriptedTransport | None = None,
+    inner: ScriptedTransport | None = None, tools: list[ToolSchema] | None = None,
 ) -> None:
     inner = inner or ScriptedTransport().add_text("ok", usage=usage or _usage(900, 100, 50))
     inner._model = MODEL
     transport = UsageReportingTransport(
         inner, lambda *_: None, conversation_id=conversation, principal=principal, new_conversation=new,
     )
-    await transport.complete([UserMessage(content="hi")], _TOOLS)
+    await transport.complete([UserMessage(content="hi")], _TOOLS if tools is None else tools)
 
 
 async def test_transport_feeds_the_metrics(instruments: dict[str, _Instrument]) -> None:
@@ -299,11 +315,17 @@ async def test_transport_feeds_the_metrics(instruments: dict[str, _Instrument]) 
     await _call("conv-4", "org:dave", usage=TokenUsage(input_tokens=10))
     await pcm.SENDERS.idle()
 
+    await _call("conv-5", "org:erin", new=False, usage=_usage(0, 300, 40, write_1h=200))
+    await pcm.SENDERS.idle()
     tokens = instruments["PROMPT_TOKENS"]
+    # write_1h counts the hour's part of the writes only, inside write.
+    assert tokens.total("main", MODEL, "write_1h") == 200
+    assert tokens.total("main", MODEL, "write") == 4 * 100 + 300
     assert tokens.total("main", MODEL, "read") == 4 * 900
-    assert tokens.total("main", MODEL, "write") == 4 * 100
-    assert tokens.total("main", MODEL, "uncached") == 4 * 50
-    assert instruments["COST_TOKENS"].total("main", MODEL) == pytest.approx(4 * (50 + 0.05 * 900 + 1.25 * 100))
+    assert tokens.total("main", MODEL, "uncached") == 4 * 50 + 40
+    assert instruments["COST_TOKENS"].total("main", MODEL) == pytest.approx(
+        4 * (50 + 0.05 * 900 + 1.25 * 100) + (40 + 1.25 * 100 + 2.0 * 200),
+    )
     assert ("main", MODEL, "true") in {labels for labels, _ in instruments["CALLS"].calls}
     assert ("main", MODEL, "false") in {labels for labels, _ in instruments["CALLS"].calls}
     # conv-1's second call is the only one with a previous call in its conversation.
@@ -456,10 +478,12 @@ class _SlowMatcher:
         self.seconds = seconds
         self.answer = answer
         self.calls = 0
+        self.answered = 0
 
     async def sender(self, model: str, tool_digest: str, principal: str) -> bool:
         self.calls += 1
         await asyncio.sleep(self.seconds)
+        self.answered += 1
         return self.answer
 
 
@@ -474,11 +498,14 @@ def _fresh_senders(monkeypatch: pytest.MonkeyPatch, matcher: object, *, max_pend
 async def test_a_main_call_never_waits_for_the_sender_store(
     instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Telemetry adds no latency to a call: with a store that takes 5 s, the call returns at once."""
-    _fresh_senders(monkeypatch, _SlowMatcher(5.0))
-    started = time.perf_counter()
-    await _call("conv-fast", "org:alice")
-    assert time.perf_counter() - started < 0.5, "the call waited for the sender store"
+    """Telemetry adds no latency to a call: with a store that never answers, the call returns, and the store call is
+    still pending when it does (an order, not a duration; `settle` only ends a hang)."""
+    store = _SlowMatcher(3_600.0)
+    _fresh_senders(monkeypatch, store)
+    await settle(_call("conv-fast", "org:alice"))
+    assert store.answered == 0
+    assert await until(lambda: store.calls == 1), "the sample never reached the store"
+    assert store.answered == 0, "the call waited for the sender store"
 
 
 async def test_samples_still_count_when_the_store_is_healthy(
@@ -487,7 +514,7 @@ async def test_samples_still_count_when_the_store_is_healthy(
     senders = _fresh_senders(monkeypatch, pcm.SharedPrefixMatcher())
     await _call("conv-a", "org:alice")
     await _call("conv-b", "org:bob")
-    await asyncio.wait_for(senders.idle(), 2)
+    await settle(senders.idle())
     assert len(instruments["SHAREABLE_FIRST_CALLS"].calls) == 1
 
 
@@ -513,6 +540,74 @@ async def test_a_store_that_fails_or_hangs_drops_the_sample(
     monkeypatch.setattr(pcm, "SENDER_TIMEOUT_S", 0.05)
     senders = _fresh_senders(monkeypatch, _SlowMatcher(60.0))
     await _call("conv-hung", "org:alice")
-    await asyncio.wait_for(senders.idle(), 2)
+    await settle(senders.idle())
     assert dropped.total("failed") == 1
     assert instruments["SHAREABLE_FIRST_CALLS"].calls == []
+
+
+def _large_mcp_tools(n: int) -> list[ToolSchema]:
+    """Tools the size an MCP server sends: a long description and a deep input schema each."""
+    schema = {
+        "type": "object",
+        "properties": {f"field_{i}": {"type": "string", "description": "x" * 120, "enum": [f"v{j}" for j in range(8)]}
+                       for i in range(12)},
+        "required": [f"field_{i}" for i in range(6)],
+    }
+    return [ToolSchema(name=f"mcp__server__tool_{i}", description="d" * 600, input_schema=schema) for i in range(n)]
+
+
+async def test_a_large_tool_list_adds_under_a_millisecond_to_the_call(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hashing 300 large tools takes milliseconds: it must happen off the call's path."""
+    tools = _large_mcp_tools(300)
+    with thread_cpu() as hashing:
+        pcm.tools_digest(tools)
+    assert hashing.seconds > 0.002, "the list is too small to show the cost"
+    usage = _usage(900, 100, 50)
+    pcm.record_call(source="main", provider="p", model=MODEL, usage=usage, principal="org:a", tools=tools)
+    costs = []
+    for _ in range(5):
+        with thread_cpu() as call:
+            pcm.record_call(source="main", provider="p", model=MODEL, usage=usage, principal="org:a", tools=tools)
+        costs.append(call.seconds)
+    # This thread's CPU time: the digest runs in a worker thread, off this one.
+    assert min(costs) < 0.001, f"record_call took {min(costs) * 1000:.2f} ms of the loop's thread"
+    await pcm.SENDERS.idle()
+
+
+def test_one_drain_per_loop_when_loops_alternate(monkeypatch: pytest.MonkeyPatch) -> None:
+    senders = pcm.SenderQueue()
+    monkeypatch.setattr(pcm, "SENDERS", senders)
+    monkeypatch.setattr(pcm, "SHARED_PREFIX", pcm.SharedPrefixMatcher())
+    loops = [asyncio.new_event_loop(), asyncio.new_event_loop()]
+
+    async def offer() -> None:
+        senders.offer(MODEL, _TOOLS, "org:a", first_call=False, provider="p", route="main")
+        await senders.idle()
+
+    try:
+        for _ in range(10):
+            for loop in loops:
+                loop.run_until_complete(offer())
+        assert senders.drains() == 2
+    finally:
+        senders.stop()
+        for loop in loops:
+            loop.run_until_complete(asyncio.sleep(0))
+            loop.close()
+
+
+async def test_close_stops_the_drain_and_ignores_late_offers(monkeypatch: pytest.MonkeyPatch) -> None:
+    senders = pcm.SenderQueue()
+    monkeypatch.setattr(pcm, "SENDERS", senders)
+    monkeypatch.setattr(pcm, "SHARED_PREFIX", pcm.SharedPrefixMatcher())
+    senders.offer(MODEL, _TOOLS, "org:a", first_call=False, provider="p", route="main")
+    assert senders.drains() == 1
+    await pcm.close_shared_prefix_store()
+    await asyncio.sleep(0)
+    assert senders.drains() == 0
+    assert not [t for t in asyncio.all_tasks() if t.get_name() == "prompt-cache-senders" and not t.done()]
+    senders.offer(MODEL, _TOOLS, "org:a", first_call=False, provider="p", route="main")  # a call after shutdown
+    assert senders.drains() == 0
+    assert not [t for t in asyncio.all_tasks() if t.get_name() == "prompt-cache-senders" and not t.done()]

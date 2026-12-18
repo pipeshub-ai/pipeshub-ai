@@ -29,6 +29,17 @@ from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fix
 # These call the route handler directly, below the route guard.
 pytestmark = pytest.mark.usefixtures("loop_caller_verified")
 
+
+@pytest.fixture(autouse=True)
+def measurement_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The measurement frames are an admin's: Node answers the caller's stored role as admin."""
+    from unittest.mock import AsyncMock
+
+    from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+
+    answer = AsyncMock(return_value=CallerRole(CallerRoleStatus.VALID, role="admin"))
+    monkeypatch.setattr("app.api.middlewares.auth.fetch_caller_role", answer)
+
 _QUESTION = "Which tools can search indexed knowledge?"
 _ANSWER = "The knowledge search tool can."
 _TELEMETRY = {"retrieval_context", "run_usage"}

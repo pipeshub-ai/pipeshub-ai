@@ -3945,8 +3945,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "attachments": attachments,
                     "enableRecordIdShortening": chat_query.enableRecordIdShortening,
                     "includeRetrievalContext": (
-                        chat_query.includeRetrievalContext
-                        and may_receive_measurement_frames(getattr(request.state, "user", None))
+                        chat_query.includeRetrievalContext and await may_receive_measurement_frames(request)
                     ),
                     "keywordSearchBudget": chat_query.keywordSearchBudget,
                     "codeVectorScope": chat_query.codeVectorScope,

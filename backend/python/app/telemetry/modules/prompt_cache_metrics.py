@@ -25,15 +25,16 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import json
 import logging
 import os
 import time
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.telemetry.backend import METRICS_BACKEND
+from harness_core.contracts.canonical_json import canonical_sha256
 from harness_core.kernel.budget.pricing import get_pricing
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
 from harness_core.models.transports.prompt_cache import explicit_breakpoints
@@ -45,6 +46,9 @@ if TYPE_CHECKING:
     from harness_core.kernel.core.tool_schema import ToolSchema
 
 logger = logging.getLogger(__name__)
+
+# model, the tool list, principal, first call, provider, route
+_Sample = tuple[str, tuple[Any, ...], str, bool, str, str]
 
 WINDOW_S = 3_600.0
 GAP_KEEP_S = 86_400.0
@@ -204,8 +208,7 @@ class ConversationGaps:
 
 def tools_digest(tools: Iterable[ToolSchema]) -> str:
     """The tool list in order, as the request sends it: the same schemas give the same wire bytes per provider."""
-    canonical = json.dumps([tool.model_dump(mode="json") for tool in tools], sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode()).hexdigest()
+    return canonical_sha256([tool.model_dump(mode="json") for tool in tools])
 
 
 class SharedPrefixMatcher:
@@ -272,33 +275,42 @@ class RedisSharedPrefixMatcher:
 
 
 class SenderQueue:
-    """Records senders in the background, so a model call never waits for the sender store. A sample that finds the
-    queue full, or whose store call fails or outlasts ``SENDER_TIMEOUT_S``, is dropped and counted; nothing raises."""
+    """Records senders in the background, so a model call never waits for the sender store, nor for hashing its tool
+    list (done in a worker thread). One queue and one drain per event loop, held weakly so a loop that ends takes its
+    own. A sample that finds the queue full, or whose store call fails or outlasts ``SENDER_TIMEOUT_S``, is dropped and
+    counted; nothing raises. Once stopped, offers are ignored until the store is bound again."""
 
     def __init__(self) -> None:
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._queue: asyncio.Queue[tuple[str, str, str, bool, str, str]] | None = None
-        self._task: asyncio.Task[None] | None = None
+        self._drains: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, tuple[asyncio.Queue[_Sample], asyncio.Task[None]]
+        ] = weakref.WeakKeyDictionary()
+        self._stopped = False
 
     def offer(
-        self, model: str, tool_digest: str, principal: str, *, first_call: bool, provider: str, route: str,
+        self, model: str, tools: Sequence[ToolSchema], principal: str, *, first_call: bool, provider: str, route: str,
     ) -> None:
+        if self._stopped:
+            return
         loop = asyncio.get_running_loop()
-        if self._queue is None or self._loop is not loop or self._task is None or self._task.done():
+        drain = self._drains.get(loop)
+        if drain is None or drain[1].done():
             from app.core.org_context import spawn_detached
 
-            self._loop, self._queue = loop, asyncio.Queue(maxsize=MAX_PENDING_SENDERS)
-            self._task = spawn_detached(self._drain(self._queue), name="prompt-cache-senders")
+            queue: asyncio.Queue[_Sample] = asyncio.Queue(maxsize=MAX_PENDING_SENDERS)
+            drain = (queue, spawn_detached(self._drain(queue), name="prompt-cache-senders"))
+            self._drains[loop] = drain
         try:
-            self._queue.put_nowait((model, tool_digest, principal, first_call, provider, route))
+            # A tuple of the same tool objects: copying the list is cheap, hashing it is left to the drain.
+            drain[0].put_nowait((model, tuple(tools), principal, first_call, provider, route))
         except asyncio.QueueFull:
             SENDER_SAMPLES_DROPPED.inc("queue_full")
 
     @staticmethod
-    async def _drain(queue: asyncio.Queue[tuple[str, str, str, bool, str, str]]) -> None:
+    async def _drain(queue: asyncio.Queue[_Sample]) -> None:
         while True:
-            model, digest, principal, first_call, provider, route = await queue.get()
+            model, tools, principal, first_call, provider, route = await queue.get()
             try:
+                digest = await asyncio.to_thread(tools_digest, tools)
                 another = await asyncio.wait_for(SHARED_PREFIX.sender(model, digest, principal), SENDER_TIMEOUT_S)
                 if another and first_call:
                     listed = "listed" if digest in SHAREABLE_TOOL_SETS else "unlisted"
@@ -309,14 +321,23 @@ class SenderQueue:
                 queue.task_done()
 
     async def idle(self) -> None:
-        """Every sample offered so far has been recorded or dropped."""
-        if self._queue is not None:
-            await self._queue.join()
+        """Every sample offered on this loop so far has been recorded or dropped."""
+        drain = self._drains.get(asyncio.get_running_loop())
+        if drain is not None:
+            await drain[0].join()
+
+    def drains(self) -> int:
+        """Live drain tasks, across loops."""
+        return sum(1 for _queue, task in self._drains.values() if not task.done())
+
+    def start(self) -> None:
+        self._stopped = False
 
     def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-        self._loop = self._queue = self._task = None
+        self._stopped = True
+        for _queue, task in list(self._drains.values()):
+            task.cancel()
+        self._drains.clear()
 
 
 WINDOW = CacheWindow()
@@ -339,6 +360,7 @@ async def bind_shared_prefix_store(config_service: Any, log: Any) -> None:  # no
     global SHARED_PREFIX, _store_registry  # noqa: PLW0603 - one store per process, bound at start-up
     from app.telemetry.backend import NoopBackend
 
+    SENDERS.start()
     if isinstance(METRICS_BACKEND, NoopBackend):
         return
     try:
@@ -354,6 +376,7 @@ async def bind_shared_prefix_store(config_service: Any, log: Any) -> None:  # no
         return
     SHARED_PREFIX = RedisSharedPrefixMatcher(fleet.client, fleet.namespace, salt)
     _store_registry = registry
+
 
 
 async def close_shared_prefix_store() -> None:
@@ -399,7 +422,7 @@ def record_call(
         WINDOW.add(route, model, usage, multiple)
     # Every main call that carries the tools registers its sender, so a colleague's call mid-conversation counts.
     if route == MAIN_SOURCE and tools and principal and explicit_cache_model(model):
-        SENDERS.offer(model, tools_digest(tools), principal, first_call=first_call, provider=provider, route=route)
+        SENDERS.offer(model, tools, principal, first_call=first_call, provider=provider, route=route)
 
 
 __all__ = [

@@ -2826,6 +2826,9 @@ async def _stream_chat_via_agent_loop(
     org_id = user.get("orgId")
     user_id = user.get("userId")
     protocol = resolve_protocol(query_info.protocol, request)
+    # The run's measurement frames carry per-call cache counts: only an admin or a service account keeps the flag.
+    if query_info.includeRetrievalContext and not await may_receive_measurement_frames(request):
+        query_info = query_info.model_copy(update={"includeRetrievalContext": False})
 
     # `codeVectorScope: summary` before the indexed code files are marked for it is refused, as /search is: a clear coded error frame
     # (the non-streaming route turns it into a 422), not a search that goes on without the scope.
@@ -2959,7 +2962,7 @@ async def _stream_chat_via_agent_loop(
         "projectId": query_info.projectId,
         "attachments": attachments,
         "enableRecordIdShortening": query_info.enableRecordIdShortening,
-        "includeRetrievalContext": query_info.includeRetrievalContext and may_receive_measurement_frames(user),
+        "includeRetrievalContext": query_info.includeRetrievalContext,
         "keywordSearchBudget": query_info.keywordSearchBudget,
         "codeVectorScope": query_info.codeVectorScope,
         "runId": query_info.runId,

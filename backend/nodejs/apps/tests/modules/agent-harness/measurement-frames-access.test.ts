@@ -10,10 +10,13 @@ import { ChatTurnHarness, ORG, USER, startChatTurnHarness } from './support/chat
 // tell when the same prompt was sent before. Only an org admin (the stored role) or a service account (evaluation
 // clients run as one) gets them; a member's flag is dropped on the way into the run.
 
-const storedRole = (role: 'admin' | 'member' | null): sinon.SinonStub =>
+const storedRole = (
+  role: 'admin' | 'member' | null,
+  kind: 'person' | 'service' = 'person',
+): sinon.SinonStub =>
   sinon
     .stub(getUserRepository(), 'getRoleSnapshot')
-    .resolves(role === null ? null : ({ role, kind: 'person' } as never));
+    .resolves(role === null ? null : ({ role, kind } as never));
 
 describe('measurement frames: admins and service accounts only', () => {
   afterEach(() => sinon.restore());
@@ -36,6 +39,19 @@ describe('measurement frames: admins and service accounts only', () => {
       storedRole('member');
       const claimsAdmin = { orgId: ORG, userId: USER, role: 'admin' };
       expect(await mayReceiveMeasurementFrames(claimsAdmin)).to.equal(false);
+    });
+
+    it('takes a service account behind an OAuth client-credentials token from its stored record', async () => {
+      // Such a token names the account as the user (principalKind app) and carries no isServiceAccount claim.
+      storedRole('member', 'service');
+      const app = { orgId: ORG, userId: USER, principalKind: 'app', isOAuth: true };
+      expect(await mayReceiveMeasurementFrames(app)).to.equal(true);
+    });
+
+    it('reads ids given as ObjectIds, as some request paths carry them', async () => {
+      storedRole('admin');
+      const user = { orgId: new Types.ObjectId(ORG), userId: new Types.ObjectId(USER) };
+      expect(await mayReceiveMeasurementFrames(user)).to.equal(true);
     });
 
     it("takes a service account's verified claim", async () => {
