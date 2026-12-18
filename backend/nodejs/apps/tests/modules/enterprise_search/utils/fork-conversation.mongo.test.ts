@@ -20,6 +20,7 @@ import {
 } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
 import { forkConversation, forkAgentConversation, deleteConversationById } from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 const APP_CONFIG = { connectorBackend: 'http://connectors.test' } as never
 const URI = process.env.FORK_TEST_MONGO_URI
@@ -89,7 +90,9 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
     source: Awaited<ReturnType<typeof seedChat>>['source'],
     messageId: string,
     fields: Parameters<typeof copySessionUpToMessage>[4] = { sessionType: 'chat' },
-  ) => {
+  ) =>
+    // As the fork route runs it: in the org of the request.
+    asRequestUser({ orgId: String(orgId), userId: String(owner) }, async () => {
     if (!useTransactions) {
       return copySessionUpToMessage(source, messageId, String(owner), String(orgId), fields, null)
     }
@@ -101,7 +104,7 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
     } finally {
       await session.endSession()
     }
-  }
+  })
 
   it('copies a long thread in order across batches, with fresh contiguous seq and no feedback', async () => {
     const total = FORK_COPY_BATCH_SIZE * 2 + 50
@@ -239,8 +242,13 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
 
     const inMine = await seedChat(2, { projectId: mine._id })
     const inTheirs = await seedChat(2, { projectId: theirs._id })
-    expect(String(await resolveForkProjectId(inMine.source, String(orgId), String(owner)))).to.equal(String(mine._id))
-    expect(await resolveForkProjectId(inTheirs.source, String(orgId), String(owner))).to.equal(undefined)
+    // As the fork route runs it: in the org of the request.
+    const resolve = (source: typeof inMine.source) =>
+      asRequestUser({ orgId: String(orgId), userId: String(owner) }, () =>
+        resolveForkProjectId(source, String(orgId), String(owner)),
+      )
+    expect(String(await resolve(inMine.source))).to.equal(String(mine._id))
+    expect(await resolve(inTheirs.source)).to.equal(undefined)
 
     const kept = await fork(inMine.source, String(inMine.messages[1]!._id), {
       sessionType: 'chat',

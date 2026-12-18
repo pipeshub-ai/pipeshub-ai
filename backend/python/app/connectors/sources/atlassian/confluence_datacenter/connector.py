@@ -28,6 +28,7 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.constants import IconPaths
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -398,7 +399,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             self.external_client = await ExternalConfluenceClient.build_from_services(
                 logger=self.logger,
                 config_service=self.config_service,
-                connector_instance_id=self.connector_id
+                connector_instance_id=self.connector_id,
+                public_only=public_only_for_scope(self.scope),
             )
 
             # Initialize data source

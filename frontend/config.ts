@@ -81,9 +81,14 @@ export { KbSelectionActions } from '@/app/(main)/knowledge-base/components/kb-se
 export { useKbUploadExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-upload-extras';
 export { useKbListExtraColumns } from '@/app/(main)/knowledge-base/hooks/use-kb-list-extra-columns';
 export { useKbItemMenuExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-item-menu-extras';
+// Extra parameters and filter chips of the knowledge-base listing (OSS: none)
+export { useListingExtraKeys, normalizeListingExtras, useExtraListingChips, interpretExtraListing } from '@/app/(main)/knowledge-base/hooks/use-extra-listing-chips';
+export type { ExtraListingChipsArgs } from '@/app/(main)/knowledge-base/hooks/use-extra-listing-chips';
 export { useRecordDetailsExtras } from '@/app/(main)/record/hooks/use-record-details-extras';
 export { ConnectorOverviewExtras } from '@/app/(main)/workspace/connectors/components/instance-panel/connector-overview-extras';
 export { ConnectorConfigureExtras } from '@/app/(main)/workspace/connectors/components/configure-tab/connector-configure-extras';
+// How the access check words a connector's results (OSS: the dialog's own wording for every connector)
+export { useAccessCheckKeys } from '@/app/(main)/workspace/connectors/components/instance-panel/access-check-keys';
 // Team connectors to warn about before setup: their data is searchable by the whole organization (OSS: no source permissions applied)
 export { TEAM_CONNECTOR_VISIBILITY_WARNINGS } from '@/app/(main)/workspace/connectors/utils/team-visibility-warning';
 // A toolset's "Tool approvals" (OSS: what its tools do by default; organization rules aren't set here)
@@ -138,6 +143,8 @@ export type { ModelUnavailableReasons } from '@/app/(main)/chat/utils/model-unav
 export { ModelSelectorExtraOptions } from '@/app/(main)/chat/components/chat-panel/expansion-panels/model-selector/model-selector-extra-options';
 export { aiModelFormOptions } from '@/app/(main)/workspace/ai-models/ai-model-form-options';
 export { PickedModelExtraFields } from '@/app/(main)/workspace/ai-models/components/picked-model-extra-fields';
+// Fields an edition adds to the add-model form and its requests (OSS: none)
+export { AddModelFormExtras } from '@/app/(main)/workspace/ai-models/components/add-model-form-extras';
 // What the chat's "Clone not available" card offers an org admin (OSS: the card's own line)
 export { CloneUnavailableAdminAction } from '@/app/(main)/chat/components/message-area/clone-unavailable-admin-action';
 export type { CloneUnavailableAdminActionProps } from '@/app/(main)/chat/components/message-area/clone-unavailable-admin-action';

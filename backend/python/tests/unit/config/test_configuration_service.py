@@ -18,7 +18,7 @@ from tests.support.log_capture import assert_text_free
 _TEST_SECRET_KEY = "test-secret-key-for-unit-tests"
 
 
-def _build_service(store=None, kv_store_type="etcd"):
+def _build_service(store=None, kv_store_type="etcd", extra_env=None):
     """Construct a ConfigurationService with mocked internals.
 
     We must patch several things that happen during __init__:
@@ -38,6 +38,7 @@ def _build_service(store=None, kv_store_type="etcd"):
         mock_getenv.side_effect = lambda key, default=None: {
             "SECRET_KEY": _TEST_SECRET_KEY,
             "KV_STORE_TYPE": kv_store_type,
+            **(extra_env or {}),
         }.get(key, default)
         mock_enc.return_value = MagicMock()
 
@@ -1599,3 +1600,14 @@ class TestSetConfigLogging:
         assert await service.set_config("/services/test/key", {"a": 1}, keep_in_cache=False)
         assert [r for r in caplog.records if "set_config" in r.getMessage() or "Set config" in r.getMessage()]
         assert not [r for r in caplog.records if r.levelno >= logging.INFO]
+
+
+class TestStartupRefusesBracedKeyNamespace:
+    """Every service builds a ConfigurationService first, so a namespace Redis Cluster cannot hash stops the start here with the clear error."""
+
+    def test_a_braced_namespace_stops_the_start(self) -> None:
+        with pytest.raises(ValueError, match=r"REDIS_KEY_NAMESPACE=.*curly brace"):
+            _build_service(kv_store_type="postgres", extra_env={"REDIS_KEY_NAMESPACE": "{team}"})
+
+    def test_a_plain_namespace_starts(self) -> None:
+        assert _build_service(extra_env={"REDIS_KEY_NAMESPACE": "team-a"}) is not None

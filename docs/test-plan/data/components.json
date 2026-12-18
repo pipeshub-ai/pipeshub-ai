@@ -652,8 +652,6 @@
         "backend/nodejs/apps/src/libs/repositories/agent-harness/session-fields/mongo.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/session-controller.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/session-routes.ts",
-        "backend/nodejs/apps/src/modules/agent-harness/transport/session-turn-guards.ts",
-        "backend/nodejs/apps/src/modules/agent-harness/ports/session-turn-guards.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/surface-route.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/surface-header.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/stream-controller.ts",
@@ -701,7 +699,9 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/pipeshub-prompt-commands.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/compact-requests.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/session-fields/index.ts",
-        "backend/nodejs/apps/src/libs/repositories/agent-harness/session-fields/pg.ts"
+        "backend/nodejs/apps/src/libs/repositories/agent-harness/session-fields/pg.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/pinned-history.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/shared-run-watch.ts"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.test.ts",
@@ -715,6 +715,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/legacy-header.bench.ts",
         "backend/nodejs/apps/tests/modules/control-plane/me-capabilities.http.test.ts",
         "backend/nodejs/apps/tests/modules/control-plane/routing.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/group-chat-first-turn-routing.test.ts",
         "backend/python/tests/unit/harness/test_qa8_routing_vectors.py",
         "backend/nodejs/apps/tests/modules/agent-harness/session-controller.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/session-routes.test.ts",
@@ -759,7 +760,9 @@
         "backend/nodejs/apps/tests/modules/agent-harness/slash2-c34-prompt-commands.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/slash2-c2-compact.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/lc2fix-review-message.mongo.itest.ts",
-        "backend/nodejs/apps/tests/modules/agent-harness/lc2fix-error-answer.mongo.itest.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/lc2fix-error-answer.mongo.itest.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/pinned-history.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/session-routes-chat-only-turns.test.ts"
       ]
     },
     {
@@ -826,7 +829,8 @@
         "backend/nodejs/apps/src/libs/repositories/agent-harness/actor-authority/index.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/actor-authority/pg.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/release-keys.ts",
-        "backend/nodejs/apps/src/modules/agent-harness/application/release-key-revocations.ts"
+        "backend/nodejs/apps/src/modules/agent-harness/application/release-key-revocations.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/host-answer-fields.ts"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/run-admission-service.test.ts",
@@ -873,7 +877,9 @@
         "backend/python/tests/unit/harness/test_wp100_ga25_default.py",
         "backend/nodejs/apps/tests/modules/agent-harness/run-admission-faults.test.ts",
         "backend/python/tests/unit/agents/test_mcpnote_unlisted_reason.py",
-        "backend/nodejs/apps/tests/modules/agent-harness/release-keys.test.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/release-keys.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/host-row-fields.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/pinned-history.mongo.itest.ts"
       ]
     },
     {
@@ -1328,7 +1334,6 @@
         "backend/python/tests/unit/harness/test_run_claimer.py",
         "backend/python/tests/unit/harness/test_worker_run_usage.py",
         "backend/python/tests/unit/harness/assembly/test_run_usage.py",
-        "backend/python/tests/unit/harness/test_harness_main_skill_files.py",
         "backend/python/tests/unit/harness/test_wp118_claimer_org_context.py",
         "backend/python/tests/unit/harness/test_claimer_announces_capabilities.py",
         "backend/python/tests/unit/harness/test_wp118_entry_point_org_context.py",
@@ -1510,6 +1515,7 @@
         "backend/python/tests/unit/harness_core/gateway/fixtures/codex_responses_request.json",
         "backend/python/harness_core/gateway/priority_gate.py",
         "backend/python/harness_core/gateway/cut_calls.py",
+        "backend/python/harness_core/gateway/usage.py",
         "backend/python/app/harness/provider_gate.py",
         "backend/python/app/harness/run_chat_model.py",
         "backend/python/app/harness/run_image_model.py",
@@ -1555,6 +1561,7 @@
         "backend/python/tests/unit/harness/test_r11_meter_interactions.py",
         "backend/python/tests/unit/harness/test_wp61_live_class.py",
         "backend/python/tests/unit/harness/test_wp61_provider_gate_scope.py",
+        "backend/python/tests/unit/harness/test_model_gateway_usage_port.py",
         "backend/python/tests/unit/harness/test_wp56_shared_key_fairness.py",
         "backend/python/tests/unit/harness_core/gateway/test_wp56_parallel_fallback.py",
         "backend/python/tests/unit/harness_core/gateway/test_wp66_honest_meter.py",
@@ -2072,6 +2079,8 @@
         "backend/nodejs/apps/src/libs/repositories/agent-harness/approver-directory/pg.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/conversation-grant-reach.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/conversation-grants.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/not-approvable.ts",
+        "backend/python/app/harness/not_approvable.py",
         "contracts/harness/vectors/flow-grants-recorded.json"
       ],
       "tests": [
@@ -2087,6 +2096,9 @@
         "backend/nodejs/apps/tests/modules/agent-harness/dont-ask-again.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/wp39-followups.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/decide409-session-decisions.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/not-approvable-card.test.ts",
+        "backend/python/tests/unit/harness/test_not_approvable_asks.py",
+        "frontend/app/(main)/chat/components/message-area/__tests__/not-approvable-card.test.tsx",
         "frontend/app/(main)/chat/__tests__/decide409-batch-decisions.test.ts",
         "frontend/tests/e2e/chat/chat-allow-all-batch.spec.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/turn-labels.test.ts",
@@ -3684,6 +3696,7 @@
         "backend/python/harness_core/lazy_exports.py"
       ],
       "tests": [
+        "backend/nodejs/apps/tests/modules/agent-harness/harness-mongo-connect.test.ts",
         "backend/python/tests/unit/harness_core/test_manual_clock.py",
         "backend/python/tests/unit/harness_core/test_virtual_time.py",
         "backend/python/tests/unit/harness_core/test_scripted_model.py",

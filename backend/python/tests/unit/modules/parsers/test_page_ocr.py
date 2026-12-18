@@ -188,6 +188,22 @@ async def test_cap_is_respected_and_logged(monkeypatch: pytest.MonkeyPatch, capl
 
 
 @pytest.mark.asyncio
+async def test_summary_line_logs_counts_not_page_lists(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A large textless PDF leaves every over-cap page unread: the summary line carries counts, never the page lists.
+    pdf = make_pdf(["outlined"] * 4 + ["text"])
+    monkeypatch.setenv(page_ocr.PAGE_OCR_MAX_PAGES_ENV, "2")
+    with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=_stub_handler())), caplog.at_level(logging.INFO):
+        await _read(pdf)
+    (line,) = [r for r in caplog.records if r.getMessage().startswith("Page OCR: read")]
+    assert not hasattr(line, "ocr_pages") and not hasattr(line, "unread_pages")
+    assert (line.ocr_page_count, line.textless_page_count, line.unread_page_count) == (2, 4, 2)
+    fields = {k: v for k, v in vars(line).items() if k.endswith("_count")}
+    assert all(isinstance(v, int) for v in fields.values())
+
+
+@pytest.mark.asyncio
 async def test_cap_zero_turns_the_step_off(monkeypatch: pytest.MonkeyPatch, pdf: bytes) -> None:
     monkeypatch.setenv(page_ocr.PAGE_OCR_MAX_PAGES_ENV, "0")
     factory = AsyncMock()

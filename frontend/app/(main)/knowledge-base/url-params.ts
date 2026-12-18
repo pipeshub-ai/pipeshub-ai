@@ -21,6 +21,7 @@ import type {
 } from './types';
 import { RECORD_TYPES } from '@/lib/utils/record-type-labels';
 import { useKnowledgeBaseStore } from './store';
+import { parseExtras, serializeExtras } from './listing-extras';
 
 // URL param keys
 /** The URL parameter that carries the Author filter. */
@@ -190,7 +191,7 @@ export function serializeCollectionsParams(
   searchQuery: string
 ): Record<string, string> {
   const params: Record<string, string> = {};
-  serializeCommonFilterParams(filter, params);
+  serializeCommonFilterParams({ ...filter, authorIds: undefined }, params);
   serializeSortParams(sort.field, sort.order, params);
   serializePaginationParams(pagination.cursor, pagination.limit, params);
   if (searchQuery) params[PARAM.SEARCH] = searchQuery;
@@ -202,7 +203,9 @@ export function serializeAllRecordsParams(
   filter: AllRecordsFilter,
   sort: AllRecordsSortConfig,
   pagination: { cursor: string | null; limit: number },
-  searchQuery: string
+  searchQuery: string,
+  /** The extra parameters in use now; defaults to every registered one. */
+  extraKeys?: readonly string[]
 ): Record<string, string> {
   const params: Record<string, string> = {};
   serializeCommonFilterParams(filter, params);
@@ -217,6 +220,8 @@ export function serializeAllRecordsParams(
   serializeSortParams(sort.field, sort.order, params);
   serializePaginationParams(pagination.cursor, pagination.limit, params);
   if (searchQuery) params[PARAM.SEARCH] = searchQuery;
+  // Last, and never over a param already set.
+  serializeExtras(filter.extra, params, extraKeys);
   return params;
 }
 
@@ -275,7 +280,8 @@ export function parseCollectionsParams(searchParams: URLSearchParams): {
   limit: number;
   searchQuery: string;
 } {
-  const filter = parseCommonFilter(searchParams) as KnowledgeBaseFilter;
+  // Collections have no Author filter: an uploaded file has no author edge, so an authorIds link would list nothing.
+  const { authorIds: _authorIds, ...filter } = parseCommonFilter(searchParams) as KnowledgeBaseFilter;
 
   const sfParam = searchParams.get(PARAM.SORT_FIELD);
   const sfRaw = sfParam && (LEGACY_SORT_FIELDS.get(sfParam) ?? sfParam);
@@ -303,7 +309,7 @@ export function parseCollectionsParams(searchParams: URLSearchParams): {
 }
 
 /** Parse URL params into all-records mode state */
-export function parseAllRecordsParams(searchParams: URLSearchParams): {
+export function parseAllRecordsParams(searchParams: URLSearchParams, extraKeys?: readonly string[]): {
   filter: AllRecordsFilter;
   sort: AllRecordsSortConfig;
   cursor: string | null;
@@ -318,6 +324,9 @@ export function parseAllRecordsParams(searchParams: URLSearchParams): {
 
   const connectorIds = parseCommaSeparatedIds(searchParams.get(PARAM.CONNECTOR_IDS));
   if (connectorIds) filter.connectorIds = connectorIds;
+
+  const extra = parseExtras(searchParams, extraKeys);
+  if (extra) filter.extra = extra;
 
   const sfRaw = searchParams.get(PARAM.SORT_FIELD);
   const sf = sfRaw && VALID_ALL_RECORDS_SORT_FIELDS.has(sfRaw) ? (sfRaw as AllRecordsSortField) : DEFAULTS.SORT_FIELD;
@@ -378,7 +387,8 @@ export function buildNavUrl(
   params: Record<string, string>,
   isAllRecordsMode: boolean,
   debouncedSearchQuery: string,
-  debouncedAllRecordsSearchQuery: string
+  debouncedAllRecordsSearchQuery: string,
+  extraKeys?: readonly string[]
 ): string {
   const baseParams: Record<string, string> = {};
   if (isAllRecordsMode) baseParams.view = 'all-records';
@@ -395,7 +405,8 @@ export function buildNavUrl(
         store.allRecordsFilter,
         store.allRecordsSort,
         { cursor: null, limit: store.allRecordsPagination.limit },
-        debouncedAllRecordsSearchQuery
+        debouncedAllRecordsSearchQuery,
+        extraKeys
       )
     : serializeCollectionsParams(
         store.filter,

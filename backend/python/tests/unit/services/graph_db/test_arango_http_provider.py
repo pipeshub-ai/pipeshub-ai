@@ -311,7 +311,72 @@ class TestTransactionManagement:
         assert txn_id == "txn123"
 
     @pytest.mark.asyncio
-    async def test_begin_transaction_failure(self, connected_provider):
+    async def test_begin_transaction_declares_the_added_edge_collections_that_exist(self, connected_provider, monkeypatch) -> None:
+        """A cleanup in the transaction removes edges from every added edge collection, so each one that exists is declared
+        for read and write (not twice); one not created yet is left out, as naming it fails the begin."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": {"rule": {}}, "notYetCreated": {"rule": {}}})
+        client = connected_provider.http_client
+        client.has_collection = AsyncMock(side_effect=lambda name, **_: name != "notYetCreated")
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+
+        assert await connected_provider.begin_transaction(["records"], ["records", "extraEdge"]) == "txn-1"
+
+        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge"])
+
+    @pytest.mark.asyncio
+    async def test_begin_transaction_declares_exactly_the_given_collections_when_none_are_added(self, connected_provider, monkeypatch) -> None:
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {})
+        client = connected_provider.http_client
+        client.has_collection = AsyncMock()
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+
+        await connected_provider.begin_transaction(["a"], ["b"])
+
+        client.begin_transaction.assert_awaited_once_with(["a"], ["b"])
+        client.has_collection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_begin_transaction_forgets_an_added_collection_that_was_dropped_and_begins_again(self, connected_provider, monkeypatch) -> None:
+        """A collection seen and dropped since is named by the begin's 1203 error: it is looked for again and the begin retried once."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": {"rule": {}}})
+        client = connected_provider.http_client
+        exists = {"extraEdge": True}
+        client.has_collection = AsyncMock(side_effect=lambda name, **_: exists[name])
+
+        async def begin(read: list[str], write: list[str]) -> str:
+            if "extraEdge" in write and not exists["extraEdge"]:
+                raise RuntimeError("Failed to begin transaction: collection or view not found: extraEdge (1203)")
+            return "txn-1"
+
+        client.begin_transaction = AsyncMock(side_effect=begin)
+        assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"  # seen
+        exists["extraEdge"] = False  # dropped
+
+        assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"
+
+        assert client.begin_transaction.await_args.args == ([], ["records"])
+        assert client.begin_transaction.await_count == 3  # the first begin, the failed one, the retry
+
+    @pytest.mark.asyncio
+    async def test_begin_transaction_does_not_retry_other_failures(self, connected_provider, monkeypatch) -> None:
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": {"rule": {}}})
+        client = connected_provider.http_client
+        client.has_collection = AsyncMock(return_value=True)
+        client.begin_transaction = AsyncMock(side_effect=RuntimeError("boom"))
+        with pytest.raises(RuntimeError):
+            await connected_provider.begin_transaction([], ["records"])
+        assert client.begin_transaction.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_begin_transaction_failure(self, connected_provider) -> None:
         connected_provider.http_client.begin_transaction.side_effect = Exception("fail")
         with pytest.raises(Exception):
             await connected_provider.begin_transaction(["col1"], ["col2"])
@@ -1387,6 +1452,67 @@ class TestEnsureSchema:
         client.create_collection.assert_any_call("extraDocs", edge=False, schema=None)
         client.ensure_persistent_index.assert_any_call("extraDocs", ["orgId", "kind"])
         client.ensure_persistent_index.assert_any_call("extraDocs", ["orgId"])
+
+    @pytest.mark.asyncio
+    async def test_ensure_schema_creates_the_added_edge_collections_as_edge_collections(self, connected_provider, monkeypatch) -> None:
+        """A build may add edge collections through ``app.edition.extra_edge_schemas``; they are created with the shared
+        ones, as edge collections, with their schema."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        schema = {"rule": {"type": "object"}}
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": schema})
+        monkeypatch.setattr(module, "EDGE_COLLECTIONS", [*module.EDGE_COLLECTIONS, ("extraEdge", schema)])
+        client = connected_provider.http_client
+        client.has_collection = AsyncMock(side_effect=lambda name: name != "extraEdge")
+        client.create_collection = AsyncMock(return_value=True)
+        client.has_graph = AsyncMock(return_value=True)
+        client.ensure_persistent_index = AsyncMock(return_value=True)
+        connected_provider._apply_schema = AsyncMock(return_value=True)
+        connected_provider._ensure_edge_definitions_up_to_date = AsyncMock()
+        connected_provider._ensure_departments_seed = AsyncMock()
+        connected_provider.start_record_schema_poll = MagicMock()
+
+        await connected_provider.ensure_schema()
+
+        client.create_collection.assert_any_call("extraEdge", edge=True, schema=schema)
+
+    @pytest.mark.asyncio
+    async def test_a_node_delete_removes_its_edges_in_the_added_edge_collections(self, connected_provider, monkeypatch) -> None:
+        """An added edge collection is no edge definition of the knowledge graph, yet a node's edges in it go with the
+        node: the cleanup list and the delete's transaction include it."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": {"rule": {}}, "notYetCreated": {"rule": {}}})
+        connected_provider._edge_collections_by_graph = {}
+        client = connected_provider.http_client
+        client.get_graph = AsyncMock(return_value={"graph": {"edgeDefinitions": [{"collection": "permission"}]}})
+        client.has_collection = AsyncMock(side_effect=lambda name, **_: name != "notYetCreated")
+        client.execute_aql = AsyncMock(return_value=[])
+        connected_provider.begin_transaction = AsyncMock(return_value="txn-1")
+        connected_provider.commit_transaction = AsyncMock()
+        connected_provider.delete_nodes = AsyncMock()
+
+        await connected_provider.delete_nodes_and_edges(["u1"], "users")
+
+        assert await connected_provider._edge_collections_of_graph("knowledgeGraph") == ["permission", "extraEdge"]
+        assert "extraEdge" in connected_provider.begin_transaction.await_args.kwargs["write"]
+        # a collection not created yet is not named: the statement and its transaction would fail on it
+        assert "notYetCreated" not in connected_provider.begin_transaction.await_args.kwargs["write"]
+        assert "REMOVE k IN `extraEdge`" in client.execute_aql.await_args_list[0].args[0]
+        assert "notYetCreated" not in client.execute_aql.await_args_list[0].args[0]
+        # the connector, recursive and trash deletes read the same list
+        assert "extraEdge" in await connected_provider._get_all_edge_collections()
+        assert "notYetCreated" not in await connected_provider._get_all_edge_collections()
+        assert all(c.kwargs == {"raise_on_error": True} for c in client.has_collection.await_args_list)
+        # a check that fails is no missing collection: the delete stops before it removes anything
+        client.has_collection = AsyncMock(side_effect=RuntimeError("Could not check collection 'notYetCreated' (HTTP 503)"))
+        connected_provider.delete_nodes.reset_mock()
+        with pytest.raises(RuntimeError, match="HTTP 503"):
+            await connected_provider.delete_nodes_and_edges(["u2"], "users")
+        connected_provider.delete_nodes.assert_not_awaited()
+        # once created, it is named
+        client.has_collection = AsyncMock(return_value=True)
+        assert await connected_provider._edge_collections_of_graph("knowledgeGraph") == ["permission", "extraEdge", "notYetCreated"]
 
     @pytest.mark.asyncio
     async def test_an_apps_schema_not_applied_fails_the_ensure(self, connected_provider) -> None:
@@ -3548,7 +3674,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ), patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ):
             result = await connected_provider.update_queued_duplicates_status(
                 "r1", "COMPLETED", virtual_record_id="vr1"
@@ -3565,7 +3691,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ) as mock_update, patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
             await connected_provider.update_queued_duplicates_status("r1", "EMPTY")
             # Verify extraction status is EMPTY
@@ -3590,7 +3716,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ) as mock_update, patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
             await connected_provider.update_queued_duplicates_status("r1", "FAILED")
             mock_update.assert_not_awaited()
@@ -3608,7 +3734,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ), patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
             await connected_provider.update_queued_duplicates_status(
                 "r1",
@@ -18676,8 +18802,8 @@ class TestFetchExistingFileNamesInParent:
     async def test_with_parent_folder_id_success(self, connected_provider):
         """Should fetch file names using parent folder query when parent_folder_id provided."""
         mock_results = [
-            {"name_lower": "file1.txt", "mime_type": "text/plain"},
-            {"name_lower": "file2.pdf", "mime_type": "application/pdf"}
+            {"name_lower": "file1", "mime_type": "text/plain", "extension": "txt"},
+            {"name_lower": "file2", "mime_type": "application/pdf", "extension": ".PDF"}
         ]
         connected_provider.execute_query = AsyncMock(return_value=mock_results)
         
@@ -18686,7 +18812,7 @@ class TestFetchExistingFileNamesInParent:
             parent_folder_id="folder456"
         )
         
-        assert result == {("file1.txt", "text/plain"), ("file2.pdf", "application/pdf")}
+        assert result == {("file1", "text/plain", "txt"), ("file2", "application/pdf", "pdf")}
         connected_provider.execute_query.assert_called_once()
         call_args = connected_provider.execute_query.call_args
         assert "parent_from" in call_args[1]["bind_vars"]
@@ -18705,7 +18831,7 @@ class TestFetchExistingFileNamesInParent:
             parent_folder_id=None
         )
         
-        assert result == {("root_file.txt", "text/plain")}
+        assert result == {("root_file.txt", "text/plain", "")}
         connected_provider.execute_query.assert_called_once()
         call_args = connected_provider.execute_query.call_args
         assert "parent_from" in call_args[1]["bind_vars"]
@@ -18751,7 +18877,7 @@ class TestFetchExistingFileNamesInParent:
             parent_folder_id="folder456"
         )
         
-        assert result == {("file1.txt", "text/plain"), ("file2.txt", "")}
+        assert result == {("file1.txt", "text/plain", ""), ("file2.txt", "", "")}
 
     @pytest.mark.asyncio
     async def test_handles_missing_mime_type(self, connected_provider):
@@ -18767,7 +18893,7 @@ class TestFetchExistingFileNamesInParent:
             parent_folder_id="folder456"
         )
         
-        assert result == {("file1.txt", ""), ("file2.txt", "")}
+        assert result == {("file1.txt", "", ""), ("file2.txt", "", "")}
 
     @pytest.mark.asyncio
     async def test_exception_logs_and_returns_empty_set(self, connected_provider, caplog):

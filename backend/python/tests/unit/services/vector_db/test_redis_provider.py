@@ -286,15 +286,9 @@ class TestRedisUpsert:
 
 class TestRedisHybridQuery:
     @pytest.mark.asyncio
-    async def test_ft_hybrid_called_with_correct_args(self, service, mock_redis_client) -> None:
-        """Verify FT.HYBRID is built with the correct parameter-count convention.
-
-        Spec (ON HASH):
-          FT.HYBRID idx SEARCH q VSIM @dense_embedding $vec KNN 2 K <w>
-          [FILTER fq] COMBINE RRF 4 WINDOW <w> CONSTANT 60
-          LIMIT 0 k LOAD 2 @__key @__score PARAMS 2 vec <bytes>
-        """
-        # FT.HYBRID returns an empty map; HGETALL (pipelined) returns empty dict.
+    async def test_hybrid_search_is_a_lexical_and_a_knn_search_fused_here(self, service, mock_redis_client) -> None:
+        """Each leg is its own FT.SEARCH (FT.HYBRID ranks a tie inside a leg by where Redis holds the points, which moves the fused
+        scores): the lexical one with BM25 scores and no content, the KNN one with its distance; the payloads come from HGETALL."""
         mock_redis_client.execute_command = AsyncMock(return_value=[0])
         hgetall_pipeline = MagicMock()
         hgetall_pipeline.hgetall = MagicMock()
@@ -308,42 +302,25 @@ class TestRedisHybridQuery:
         )
         await service.query_nearest_points("coll", [req])
 
-        calls = mock_redis_client.execute_command.call_args_list
-        hybrid_calls = [c for c in calls if c.args[0] == "FT.HYBRID"]
-        assert len(hybrid_calls) == 1
+        calls = [list(c.args) for c in mock_redis_client.execute_command.call_args_list]
+        assert not [c for c in calls if c[0] == "FT.HYBRID"]
+        searches = [c for c in calls if c[0] == "FT.SEARCH"]
+        assert len(searches) == 2
+        (lexical,) = [c for c in searches if "WITHSCORES" in c]
+        (knn,) = [c for c in searches if c is not lexical]
 
-        args = list(hybrid_calls[0].args)
-
-        assert "coll_idx" in args
-        assert "SEARCH" in args
+        assert lexical[1] == "coll_idx" and knn[1] == "coll_idx"
         # Each word is its own term, unioned: escaping the space would fuse them
         # into one token, and a bare space would require every word to match.
-        assert args[args.index("SEARCH") + 1] == "(hello | world)"
-        assert "VSIM" in args
-        assert "@dense_embedding" in args
-        assert "COMBINE" in args
-        assert "RRF" in args
-
-        # Argument-count convention: KNN 2 K <value>, COMBINE RRF 4 WINDOW <w> CONSTANT <c>
-        knn_idx = args.index("KNN")
-        assert args[knn_idx + 1] == "2", f"KNN arg-count must be '2', got {args[knn_idx + 1]!r}"
-        assert args[knn_idx + 2] == "K", f"Expected 'K' after KNN 2, got {args[knn_idx + 2]!r}"
-
-        rrf_idx = args.index("RRF")
-        assert args[rrf_idx + 1] == "4", f"COMBINE RRF arg-count must be '4', got {args[rrf_idx + 1]!r}"
-        assert args[rrf_idx + 2] == "WINDOW"
-
-        # LOAD must request @__key and @__score (no $ JSON blob for ON HASH)
-        assert "LOAD" in args, "LOAD must be present in FT.HYBRID command"
-        assert "@__key" in args, "LOAD must request @__key for the point id"
-        assert "@__score" in args, "LOAD must request @__score for the RRF score"
-        assert "$" not in args, "ON HASH: no JSON $ blob in LOAD"
-        assert "WITHSCORES" not in args, "WITHSCORES is not a valid FT.HYBRID option"
-        assert "RETURN" not in args, "RETURN is not a valid FT.HYBRID option"
-        # PARAMS uses the bare name 'vec' (the '$' sigil only appears in the
-        # VSIM query expression, never in the PARAMS block).
-        params_idx = args.index("PARAMS")
-        assert args[params_idx + 2] == "vec", "PARAMS name must be bare 'vec'"
+        assert lexical[2] == "(hello | world)"
+        assert "NOCONTENT" in lexical and lexical[lexical.index("LIMIT") + 2] == "22"         # 2 * limit, at least 20, and the margin
+        assert knn[2] == "*=>[KNN $k @dense_embedding $vec AS __knn_distance]"
+        assert knn[knn.index("SORTBY") + 1:knn.index("SORTBY") + 3] == ["__knn_distance", "ASC"]
+        assert knn[knn.index("RETURN"):knn.index("RETURN") + 3] == ["RETURN", "1", "__knn_distance"]
+        # PARAMS uses bare names ('k', 'vec'); the '$' sigil only appears in the query.
+        params = knn[knn.index("PARAMS"):]
+        assert params[:4] == ["PARAMS", "4", "k", "22"] and params[4] == "vec"
+        assert knn[knn.index("DIALECT") + 1] == "2" and lexical[lexical.index("DIALECT") + 1] == "2"
 
     @pytest.mark.asyncio
     async def test_ft_hybrid_hash_reply_parsing(self, service, mock_redis_client) -> None:
@@ -368,16 +345,9 @@ class TestRedisHybridQuery:
         assert abs(pairs[0][1] - 0.0167) < 1e-6
 
     @pytest.mark.asyncio
-    async def test_ft_hybrid_hgetall_provides_full_payload(self, service, mock_redis_client) -> None:
-        """Full payload must be fetched via HGETALL pipeline after FT.HYBRID key/score."""
-        hybrid_reply = [
-            b"total_results", 1,
-            b"results", [
-                [b"__key", b"coll:abc-123", b"__score", b"0.0167"],
-            ],
-            b"warnings", [],
-        ]
-        mock_redis_client.execute_command = AsyncMock(return_value=hybrid_reply)
+    async def test_hgetall_provides_full_payload(self, service, mock_redis_client) -> None:
+        """Full payload must be fetched via HGETALL pipeline after the KNN leg's keys."""
+        mock_redis_client.execute_command = AsyncMock(return_value=[1, b"coll:abc-123", [b"__knn_distance", b"0.25"]])
 
         hgetall_result = {
             b"page_content": b"hello",
@@ -395,7 +365,7 @@ class TestRedisHybridQuery:
 
         assert len(results) == 1
         assert results[0].id == "abc-123"
-        assert abs(results[0].score - 0.0167) < 1e-6
+        assert results[0].score == pytest.approx(1 / 61)     # first on its one leg: RRF with the constant 60
         assert results[0].payload["page_content"] == "hello"
         assert results[0].payload["metadata"]["orgId"] == "org1"
         # dense_embedding must not leak into metadata

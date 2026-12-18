@@ -368,7 +368,10 @@ describe('enterprise_search/validators/es_validators', () => {
         'AgentAddMessageRequest', 'SemanticSearchRequest', 'RetrieveRequest',
       ]) {
         const field = spec.components.schemas[name].properties.codeVectorScope
-        expect(field, name).to.include({ type: 'string', default: 'units' })
+        expect(field, name).to.include({ type: 'string' })
+        // The SDKs send a declared default with every request, so the description states it instead.
+        expect(field, name).to.not.have.property('default')
+        expect(field.description, name).to.include('`units` (the default')
         expect(field.enum, name).to.deep.equal(['units', 'summary'])
       }
     })
@@ -447,6 +450,18 @@ describe('enterprise_search/validators/es_validators', () => {
       })
       expect(agent.success).to.be.true
       expect((agent as any).data.body.toolApproval).to.deep.equal({ approvalId: 'ap-2', decision: 'deny' })
+    })
+
+    it('never takes the card\'s row from the caller: the turn guard sets it', () => {
+      const conversationId = '650000000000000000000c01'
+      const toolApproval = { approvalId: 'ap-1', decision: 'allow', cardRowId: '650000000000000000000a01' }
+      for (const [route, result] of [
+        ['chat', addMessageStreamParamsSchema.safeParse({ params: { conversationId }, body: { query: 'Tool approval: allow', chatMode: 'agent', toolApproval } })],
+        ['agent', agentAddMessageParamsSchema.safeParse({ params: { agentKey: 'a1', conversationId }, body: { query: 'Tool approval: allow', chatMode: AGENT_CHAT_MODES[0], toolApproval } })],
+      ] as const) {
+        expect(result.success, route).to.be.true
+        expect((result as any).data.body.toolApproval, route).to.deep.equal({ approvalId: 'ap-1', decision: 'allow' })
+      }
     })
 
     it('refuses a decision a card doesn\'t offer', () => {

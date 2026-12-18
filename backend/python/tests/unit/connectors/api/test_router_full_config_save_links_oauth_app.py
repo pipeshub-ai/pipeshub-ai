@@ -18,6 +18,8 @@ from urllib.parse import urlparse
 import pytest
 from fastapi import HTTPException
 
+from app.config.redaction import REDACTED_PLACEHOLDER
+from app.connectors.api import connector_resolvers as oss_resolvers
 from app.connectors.api import router as router_module
 from app.connectors.api.router import update_connector_instance_config
 from app.connectors.sources.google.drive.individual.connector import (
@@ -131,6 +133,9 @@ async def _save(
             router_module, "get_validated_connector_instance", AsyncMock(return_value=_instance(connector_type, scope))
         ),
         patch.object(router_module, "resolve_config_service", return_value=store),
+        # The OAuth apps are read from `store`, whichever resolvers the router is wired with.
+        patch.object(router_module, "resolve_oauth_config", oss_resolvers.resolve_oauth_config),
+        patch.object(router_module, "resolve_oauth_configs", oss_resolvers.resolve_oauth_configs),
     ):
         return await update_connector_instance_config(CONNECTOR_ID, request)
 
@@ -699,7 +704,9 @@ class TestNewProviderUrlsForTheNamedServiceNowApp:
         store = _linked_servicenow_store(top_level)
 
         await _save(
-            store, {"auth": {"oauthConfigId": "sn-app", **NEW_SN_URLS}}, connector_type="ServiceNow"
+            store,
+            {"auth": {"oauthConfigId": "sn-app", **NEW_SN_URLS, "clientSecret": "typed-secret"}},
+            connector_type="ServiceNow",
         )
 
         def check() -> None:
@@ -717,3 +724,38 @@ class TestNewProviderUrlsForTheNamedServiceNowApp:
         await _save(store, {"auth": sent["auth"]}, connector_type="ServiceNow")
 
         check()
+
+    async def test_the_same_secret_typed_again_is_saved_with_the_new_urls(self) -> None:
+        store = _linked_servicenow_store({key: SN_URLS[key] for key in ("authorizeUrl", "tokenUrl")})
+
+        await _save(
+            store,
+            {"auth": {"oauthConfigId": "sn-app", **NEW_SN_URLS, "clientSecret": "sn-secret"}},
+            connector_type="ServiceNow",
+        )
+
+        (app,) = store.values[SERVICENOW_APPS_PATH]
+        for key, url in NEW_SN_URLS.items():
+            assert app["config"][key] == url
+        assert app["config"]["clientSecret"] == "sn-secret"
+
+
+@pytest.mark.asyncio
+class TestMovingALinkedAppsUrlsWithoutNamingIt:
+    """A save that does not name the app builds a new one from the linked app's values."""
+
+    @pytest.mark.parametrize("secret", [{"clientSecret": REDACTED_PLACEHOLDER}, {}], ids=["masked", "omitted"])
+    async def test_the_linked_apps_secret_does_not_go_to_the_new_urls(self, secret: dict[str, str]) -> None:
+        store = _linked_servicenow_store({key: SN_URLS[key] for key in ("authorizeUrl", "tokenUrl")})
+
+        with pytest.raises(HTTPException) as refused:
+            await _save(
+                store, {"auth": {**NEW_SN_URLS, "clientId": "sn-client", **secret}}, connector_type="ServiceNow"
+            )
+
+        assert refused.value.status_code == 400
+        assert refused.value.detail == "Enter the credentials again to use this new endpoint."
+        (app,) = store.values[SERVICENOW_APPS_PATH]
+        assert app["config"]["clientSecret"] == "sn-secret"
+        assert all(app["config"][key] == url for key, url in SN_URLS.items() if key in app["config"])
+

@@ -1007,6 +1007,11 @@ FILTERS_MATCH_NOTHING_MESSAGE = (
 )
 
 
+def _incomplete(results: dict) -> bool:
+    """A retrieve answer is partial when a search source did not run or a filter's narrowing read stopped early (it then matched only part of the filter)."""
+    return bool(results.get("searchIncomplete") or results.get("narrowingIncomplete"))
+
+
 def _has_filters(filters: dict[str, Any] | None) -> bool:
     return any(bool(values) for values in (filters or {}).values())
 
@@ -1092,8 +1097,8 @@ async def retrieve(
                             message = FILTERS_MATCH_NOTHING_MESSAGE
                         return JSONResponse(status_code=200, content={
                             "chunks": [],
-                            # A source that did not run makes "nothing found" unreliable.
-                            "incomplete": bool(results.get("searchIncomplete")),
+                            # A source that did not run, or a filter read that was cut short, makes "nothing found" unreliable.
+                            "incomplete": _incomplete(results),
                             "message": message,
                         })
                     return JSONResponse(
@@ -1102,7 +1107,7 @@ async def retrieve(
                     )
                 return JSONResponse(status_code=200, content={
                     "chunks": _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit],
-                    "incomplete": bool(results.get("searchIncomplete")),
+                    "incomplete": _incomplete(results),
                 })
     except HTTPException:
         raise

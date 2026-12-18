@@ -25,11 +25,22 @@ import { requireScopes } from '../../../libs/middlewares/require-scopes.middlewa
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { platformAdminCheck } from '../../../config';
 import { buildProxyHeaders } from '../controllers/connector.controllers';
-import { configuredLocalStorageReplicaProblem } from '../../storage/utils/replicas';
+import {
+  storageReplicaProblem,
+  type StorageWarningAudience,
+} from '../../storage/utils/replicas';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
-import { hardenedProfile } from '../../../libs/utils/security-profile';
+import {
+  hardenedProfile,
+  SecurityProfile,
+  securityProfile,
+} from '../../../libs/utils/security-profile';
 import { precisionWaitWarningFromStore } from '../utils/precision-warning';
 import { withDeadline } from '../../storage/utils/call-deadline';
+import {
+  makeOrgContext,
+  runWithOrgContext,
+} from '../../../libs/context/orgContext';
 
 /** What the health page calls the session cache: PostgreSQL, this process's memory or the Redis server. */
 function cacheDisplayName(redisMode: string): string {
@@ -139,6 +150,8 @@ export interface HealthStatus {
     // `postgres` when KV_STORE_TYPE and MESSAGE_BROKER are both postgres.
     // Read from the process env, not the KV deployment config.
     redisMode: string;
+    // PIPESHUB_HARDENED as this process reads it: `compatibility` keeps the defaults of a release before it.
+    securityProfile: SecurityProfile;
   };
   build: BuildInfo;
   // Configuration that works but loses data or misbehaves; status stays healthy.
@@ -192,6 +205,8 @@ export function publicServicesHealth(body: {
 }
 
 const HEALTH_DETAIL = 'healthDetail';
+/** Who the storage warning may speak to: set by `healthAudience`, read when the report is built. */
+const HEALTH_STORAGE_AUDIENCE = 'healthStorageAudience';
 
 const passes = (
   handler: RequestHandler,
@@ -208,16 +223,19 @@ const passes = (
   });
 
 /**
- * Marks the request for the full report when it carries an org admin's token.
- * Never refuses: a probe sends no token, and a token that does not pass gets
- * the public answer, as a caller with none does. On the compatibility profile
- * (ADR-OPS-07) every caller gets the full report, as a release without
- * ADR-WEB-01 D8 answered, so a monitor that parses it keeps working.
+ * Marks the request for the full report when it carries an org admin's token, and says who the storage warning may
+ * speak to: an instance admin (`platformAdmin`, the check the instance-wide routes use) hears about the whole
+ * install, any other org admin about their own org only, everyone else not at all.
+ * Never refuses: a probe sends no token, and a token that does not pass gets the public answer, as a caller with
+ * none does. On the compatibility profile (ADR-OPS-07) every caller gets the full report, as a release without
+ * ADR-WEB-01 D8 answered, so a monitor that parses it keeps working; a token still says who is asking, but an
+ * anonymous caller there is told nothing about an org.
  */
 export function healthAudience(
   authMiddleware: AuthMiddleware,
   isAdmin: (userId: string, orgId: string) => Promise<boolean> = isUserOrgAdmin,
   env: NodeJS.ProcessEnv = process.env,
+  platformAdmin: RequestHandler = platformAdminCheck as RequestHandler,
 ): RequestHandler {
   const authenticate = authMiddleware.authenticate.bind(
     authMiddleware,
@@ -226,12 +244,11 @@ export function healthAudience(
     OAuthScopeNames.CONFIG_READ,
   ) as RequestHandler;
   return async (req, res, next) => {
-    if (!hardenedProfile(env)) {
-      res.locals[HEALTH_DETAIL] = true;
-      next();
-      return;
-    }
-    res.locals[HEALTH_DETAIL] = false;
+    const hardened = hardenedProfile(env);
+    res.locals[HEALTH_DETAIL] = !hardened;
+    res.locals[HEALTH_STORAGE_AUDIENCE] = {
+      scope: 'anonymous',
+    } satisfies StorageWarningAudience;
     if (req.headers.authorization) {
       try {
         if (
@@ -239,11 +256,36 @@ export function healthAudience(
           (await passes(configRead, req, res))
         ) {
           const user = (req as AuthenticatedUserRequest).user;
-          const userId: unknown = user?.userId;
-          const orgId: unknown = user?.orgId;
-          res.locals[HEALTH_DETAIL] =
-            Boolean(userId && orgId) &&
-            (await isAdmin(String(userId), String(orgId)));
+          // ids from the verified token payload, which are strings
+          const caller: unknown = user?.userId;
+          const org: unknown = user?.orgId;
+          if (
+            typeof caller === 'string' &&
+            caller &&
+            typeof org === 'string' &&
+            org
+          ) {
+            // The admin lookups read the org's records, which are bound to an org context. The context the auth
+            // middleware binds covers only its own `next`, not this function after the await, so bind the token's org.
+            const audience = await runWithOrgContext(
+              makeOrgContext({
+                orgId: org,
+                userId: caller,
+                kind: 'user',
+                source: 'jwt',
+              }),
+              async (): Promise<StorageWarningAudience | null> => {
+                if (!(await isAdmin(caller, org))) return null;
+                return (await passes(platformAdmin, req, res))
+                  ? { scope: 'install' }
+                  : { scope: 'org', orgId: org };
+              },
+            );
+            if (audience) {
+              res.locals[HEALTH_DETAIL] = true;
+              res.locals[HEALTH_STORAGE_AUDIENCE] = audience;
+            }
+          }
         }
       } catch (error) {
         logger.debug('health detail not granted', {
@@ -254,6 +296,13 @@ export function healthAudience(
     next();
   };
 }
+
+const storageAudience = (res: Response): StorageWarningAudience => {
+  const response: { locals?: Record<string, unknown> } = res;
+  const audience = response.locals?.[HEALTH_STORAGE_AUDIENCE] as
+    StorageWarningAudience | undefined;
+  return audience ?? { scope: 'anonymous' };
+};
 
 const wantsDetail = (res: Response): boolean => {
   // A hand-built response (an internal caller, a test) may come without locals.
@@ -574,10 +623,17 @@ export function createHealthRouter(
           checkVectorDb(),
         ]),
         Promise.all([
-          warningWithin(
-            configuredLocalStorageReplicaProblem(keyValueStoreService),
-            'the storage configuration',
-          ),
+          // Only the full report carries warnings: a probe or an anonymous caller costs no storage read.
+          wantsDetail(res)
+            ? warningWithin(
+                storageReplicaProblem(
+                  keyValueStoreService,
+                  process.env,
+                  storageAudience(res),
+                ),
+                'the storage configuration',
+              )
+            : Promise.resolve(null),
           warningWithin(
             precisionWaitWarningFromStore(keyValueStoreService),
             'the weight-precision state',
@@ -601,6 +657,7 @@ export function createHealthRouter(
           graphDbType: deployment.dataStoreType || 'pending',
           vectorDbType: deployment.vectorDbType || 'pending',
           redisMode,
+          securityProfile: securityProfile(),
         },
         build,
         ...(warnings.length > 0 ? { warnings } : {}),

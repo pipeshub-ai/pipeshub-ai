@@ -744,6 +744,9 @@
   "get_nodes_updated_since": [
    "\" AND \".join(conditions)"
   ],
+  "get_recent_record_keys": [
+   "self._entity_candidate_newest"
+  ],
   "get_record_by_path": [
    "curr_node",
    "i",

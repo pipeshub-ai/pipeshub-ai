@@ -8,11 +8,13 @@ import { expect } from 'chai';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
-import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
+import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 
 export interface ConversationFixture {
   repo: ConversationRepository;
+  /** The same store with no org bound around its calls (the harness binds one around `repo`'s). */
+  unbound: ConversationRepository;
   uow: ScopedUnitOfWork;
   /** True when a failed unit of work rolls back (replica set, PostgreSQL). */
   transactional: boolean;
@@ -1653,6 +1655,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'absent', { sessions: 10, answers: 10 })).sessionIds).to.deep.equal([]);
     });
 
+    it('findContentCandidates: a participant\'s harness turn (named by senderId alone) is never the owner\'s words or answer (NB-16)', async () => {
+      const org = fx.newId(), owner = fx.newId(), other = fx.newId();
+      const chat = await open(org, owner, {}, { ...userMsg('nothing here'), authorUserId: owner });
+      await repo.appendMessages(chat._id, org, [
+        { ...userMsg('what is HERON-5151'), senderId: other },
+        botMsg('the gate code is HERON-5151', { senderId: other }),
+      ]);
+      const part: ConversationListPart = { scope: { access: access({ kind: 'any' }) }, archived: 'no' };
+      const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'HERON-5151', { sessions: 10, answers: 10 });
+      expect(found.sessionIds).to.deep.equal([]);
+      expect(found.answers).to.deep.equal([]);
+    });
+
     it('findContentCandidates says when its chat cap cut the search short, and ignores the part\'s own title search', async () => {
       const org = fx.newId(), owner = fx.newId();
       await open(org, owner, { title: 'Other' }, { ...userMsg('budget one'), authorUserId: owner });
@@ -2112,6 +2127,192 @@ export function describeConversationContract(fx: ConversationFixture): void {
       if (fx.transactional) expect(await repo.findHarnessSession(other._id, org)).to.not.have.property('harnessVersion');
     });
 
+    describe("appendDurableRows: a durable run's rows, its state and its ledger, in one unit of work", () => {
+      const durable = (org: string, user: string, over: Partial<NewSession> = {}) =>
+        repo.createSession({ orgId: org, userId: user, initiator: user, lastActivityAt: 5, status: 'Inprogress', sessionType: 'chat', harnessVersion: 'durable-v1', harnessLedger: LEDGER, ...over });
+      const stepLedger = (ledger: { seq: number; digest: string }, lastSeq: number, rows: ReadonlyArray<{ seq: number; content: string }>) => ({
+        seq: lastSeq + rows.length,
+        digest: `${ledger.digest}+${rows.map((r) => `${String(r.seq)}:${r.content}`).join(',')}`,
+      });
+      const contents = async (org: string, sessionId: string) =>
+        (await repo.listMessages(sessionId, { orgId: org })).map((r) => [r.dto.seq, r.dto.content]);
+
+      it('appends after the last row and stores the ledger the caller computes from the rows as stored', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        await repo.appendMessages(s._id, org, [userMsg('first')]);
+        const stored = await uow.run(
+          (tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q'), botMsg('a')], { scope: { actorId: user, collaborator: false }, ledgerAfter: stepLedger }, tx),
+          { org },
+        );
+        expect(stored!.map((r) => [r.seq, r.content])).to.deep.equal([[2, 'q'], [3, 'a']]);
+        for (const row of stored!) expect(row._id).to.match(HEX);
+        expect(await contents(org, s._id)).to.deep.equal([[1, 'first'], [2, 'q'], [3, 'a']]);
+        const row = await repo.findHarnessSession(s._id, org);
+        expect(row!.nextSeq).to.equal(3);
+        expect(row!.harnessLedger).to.deep.equal({ seq: 3, digest: 'd0+2:q,3:a' });
+      });
+
+      it('takes the counters the unit already holds, and leaves a session with no ledger unledgered', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user, { harnessLedger: undefined });
+        const at = await repo.findHarnessSession(s._id, org);
+        await uow.run(
+          (tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { accounted: { lastSeq: at!.nextSeq, ledger: null, rev: at!.session.rev ?? 0 }, ledgerAfter: () => { throw new Error('no ledger to extend'); } }, tx),
+          { org },
+        );
+        expect(await contents(org, s._id)).to.deep.equal([[1, 'q']]);
+        expect(await repo.findHarnessSession(s._id, org)).to.not.have.property('harnessLedger');
+      });
+
+      it("writes only the session the scope admits: none for another person's, a deleted one, or another kind", async () => {
+        const org = fx.newId(), user = fx.newId(), other = fx.newId();
+        const s = await durable(org, user);
+        const deleted = await durable(org, user);
+        await repo.softDelete(deleted._id, actor(org, user));
+        const append = (sessionId: string, scope: { actorId: string; collaborator: boolean; agentKey?: string }) =>
+          uow.run((tx) => repo.appendDurableRows({ sessionId, orgId: org }, [userMsg('q')], { scope, ledgerAfter: stepLedger }, tx), { org });
+        expect(await append(s._id, { actorId: other, collaborator: false })).to.equal(null);
+        expect(await append(deleted._id, { actorId: user, collaborator: false })).to.equal(null);
+        expect(await append(s._id, { actorId: user, collaborator: false, agentKey: 'ag' })).to.equal(null);
+        // Another org naming the session: no session there (MongoDB), or refused as not the unit's org (PostgreSQL).
+        const elsewhere = await uow
+          .run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: fx.newId() }, [userMsg('q')], { ledgerAfter: stepLedger }, tx), { org })
+          .catch(() => null);
+        expect(elsewhere).to.equal(null);
+        expect(await contents(org, s._id)).to.deep.equal([]);
+        // A collaborator's run writes the session admission bound it to.
+        expect(await append(s._id, { actorId: other, collaborator: true })).to.have.length(1);
+      });
+
+      it('saves the citations the answer names, and none when no session matches', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        const cite = (id: string) => ({ id, content: 'c1', chunkIndex: 0, citationType: 't', metadata: { orgId: org, mimeType: 'm', recordId: 'r1', recordName: 'n', origin: 'o' } });
+        let built = 0;
+        const rows = (id: string) => ({
+          citations: [cite(id)],
+          build: (saved: Array<{ _id: string }>) => {
+            built += 1;
+            return [botMsg('a', { citations: saved.map((c) => ({ citationId: c._id })) })];
+          },
+        });
+        const refusedId = fx.newId(), missingId = fx.newId();
+        expect(await uow.run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, rows(refusedId), { scope: { actorId: fx.newId(), collaborator: false }, ledgerAfter: stepLedger }, tx), { org })).to.equal(null);
+        expect(await uow.run((tx) => repo.appendDurableRows({ sessionId: fx.newId(), orgId: org }, rows(missingId), { accounted: { lastSeq: 0, ledger: null, rev: 0 }, ledgerAfter: stepLedger }, tx), { org })).to.equal(null);
+        expect(built).to.equal(0);
+        expect(await repo.getCitations([refusedId, missingId], org), 'no citation of a refused write').to.deep.equal([]);
+        const savedId = fx.newId();
+        const [answer] = (await uow.run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, rows(savedId), { scope: { actorId: user, collaborator: false }, ledgerAfter: stepLedger }, tx), { org }))!;
+        expect((answer!.citations ?? []).map((c) => String(c.citationId))).to.deep.equal([savedId]);
+        expect((await repo.getCitations([savedId], org)).map((c) => c.content)).to.deep.equal(['c1']);
+      });
+
+      it('stamps each row with its own change, past the ones before, and moves the session past them', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        await repo.appendMessages(s._id, org, [userMsg('first')]);
+        const before = (await repo.findHarnessSession(s._id, org))!.session.rev ?? 0;
+        const stored = (await uow.run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q'), botMsg('a'), botMsg('b')], { scope: { actorId: user, collaborator: false }, ledgerAfter: stepLedger }, tx), { org }))!;
+        const stamps = (await repo.listMessages(s._id, { orgId: org })).slice(1).map((r) => r.dto.changeRev as number);
+        expect(stored.map((r) => r.changeRev)).to.deep.equal(stamps);
+        expect(stamps.every((stamp, i) => typeof stamp === 'number' && stamp > before && (i === 0 || stamp > stamps[i - 1]!)), String(stamps)).to.equal(true);
+        expect((await repo.findHarnessSession(s._id, org))!.session.rev).to.be.at.least(Math.max(...stamps));
+      });
+
+      it('refuses counters that are no longer the session\'s, and writes nothing past them', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        const at = (await repo.findHarnessSession(s._id, org))!;
+        const held = { lastSeq: at.nextSeq, ledger: at.harnessLedger ?? null, rev: at.session.rev ?? 0 };
+        await uow.run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { accounted: held, ledgerAfter: stepLedger }, tx), { org });
+        // The same counters again, as a retried attempt would hold them.
+        const stale = await uow
+          .run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('again')], { accounted: held, ledgerAfter: stepLedger }, tx), { org })
+          .then(() => 'written', () => 'refused');
+        expect(stale).to.equal('refused');
+        expect(await contents(org, s._id)).to.deep.equal([[1, 'q']]);
+        expect((await repo.findHarnessSession(s._id, org))!.harnessLedger).to.deep.equal({ seq: 1, digest: 'd0+1:q' });
+      });
+
+      it('refuses stale counters on an append of no rows too, and leaves the ledger as it was', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        const at = (await repo.findHarnessSession(s._id, org))!;
+        const held = { lastSeq: at.nextSeq, ledger: at.harnessLedger ?? null, rev: at.session.rev ?? 0 };
+        await uow.run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { accounted: held, ledgerAfter: stepLedger }, tx), { org });
+        const stale = await uow
+          .run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [], { accounted: held, ledgerAfter: stepLedger, state: { status: 'Complete' } }, tx), { org })
+          .then(() => 'written', () => 'refused');
+        expect(stale).to.equal('refused');
+        expect((await repo.findHarnessSession(s._id, org))!.harnessLedger).to.deep.equal({ seq: 1, digest: 'd0+1:q' });
+      });
+
+      it("stamps rows from the session's current change counter when held counters predate a rename", async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        const at = (await repo.findHarnessSession(s._id, org))!;
+        const held = { lastSeq: at.nextSeq, ledger: at.harnessLedger ?? null, rev: at.session.rev ?? 0 };
+        expect(await asOrg(org, user, () => repo.renameSession(CHAT, s._id, org, 'renamed'))).to.not.equal(null);
+        const renamed = (await repo.findHarnessSession(s._id, org))!.session.rev ?? 0;
+        expect(renamed, 'a rename moves the change counter').to.be.greaterThan(held.rev);
+        const [row] = (await uow.run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { accounted: held, ledgerAfter: stepLedger }, tx), { org }))!;
+        expect(row!.changeRev).to.be.greaterThan(renamed);
+        expect((await repo.findHarnessSession(s._id, org))!.session.rev).to.equal(row!.changeRev);
+      });
+
+      it('a ledger that cannot be computed leaves the session as it was', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        const failed = await uow
+          .run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { scope: { actorId: user, collaborator: false }, ledgerAfter: () => { throw new Error('ledger'); } }, tx), { org })
+          .then(() => 'written', () => 'refused');
+        expect(failed).to.equal('refused');
+        if (fx.transactional) {
+          expect(await contents(org, s._id)).to.deep.equal([]);
+          expect((await repo.findHarnessSession(s._id, org))!.nextSeq).to.equal(0);
+        }
+      });
+
+      it("applies the run's state with the rows, its asker included; null clears the reason; a state alone writes no row", async () => {
+        const org = fx.newId(), user = fx.newId(), asker = fx.newId();
+        const s = await durable(org, user);
+        await uow.run(
+          (tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [botMsg('failed')], {
+            scope: { actorId: user, collaborator: false },
+            ledgerAfter: stepLedger,
+            state: { status: 'Failed', lastActivityAt: 77, failReason: 'why', failedRunBy: asker, modelInfo: { modelName: 'm1' }, appendError: { message: 'why', errorType: 'run_failed', requestedBy: asker } },
+          }, tx),
+          { org },
+        );
+        const row = await repo.findHarnessSession(s._id, org);
+        expect(row!.session).to.include({ status: 'Failed', lastActivityAt: 77, failReason: 'why' });
+        expect((await repo.findDetail(CHAT, s._id, org, { liveOnly: true }))!.failedRunBy).to.equal(asker);
+        expect(row!.session.modelInfo).to.include({ modelName: 'm1' });
+        // The entry's asker is stored on both stores; PostgreSQL's read of an entry does not return it yet (a reader of
+        // entries, not this write, would need it).
+        expect((row!.session.conversationErrors ?? []).map((e) => e.message)).to.deep.equal(['why']);
+
+        const none = await uow.run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [], { scope: { actorId: user, collaborator: false }, ledgerAfter: stepLedger, state: { status: 'Complete', failReason: null } }, tx), { org });
+        expect(none).to.deep.equal([]);
+        const after = (await repo.findHarnessSession(s._id, org))!;
+        expect(after.session.status).to.equal('Complete');
+        expect(after.session.failReason ?? null).to.equal(null);
+        expect(await contents(org, s._id)).to.deep.equal([[1, 'failed']]);
+      });
+
+      it(`keeps the newest ${String(MAX_CONVERSATION_ERRORS)} errors`, async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        for (let i = 1; i <= MAX_CONVERSATION_ERRORS + 2; i++) {
+          await uow.run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [], { scope: { actorId: user, collaborator: false }, ledgerAfter: stepLedger, state: { appendError: { message: `e${String(i)}` } } }, tx), { org });
+        }
+        const errors = (await repo.findHarnessSession(s._id, org))!.session.conversationErrors ?? [];
+        expect(errors).to.have.length(MAX_CONVERSATION_ERRORS);
+        expect([errors[0]!.message, errors.at(-1)!.message]).to.deep.equal(['e3', `e${String(MAX_CONVERSATION_ERRORS + 2)}`]);
+      });
+    });
+
     it('retention lists idle live sessions oldest first and expires one only while it is still idle', async () => {
       const org = fx.newId(), user = fx.newId();
       const old = await open(org, user, { lastActivityAt: 10 });
@@ -2547,5 +2748,136 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listSessionAttachmentRefs(fx.newId(), s._id)).to.deep.equal([]);
     });
   });
-}
 
+  describe('the org a call runs as', () => {
+    const refused = (p: Promise<unknown>): Promise<unknown> => p.then(() => 'answered', (e: unknown) => e);
+
+    /** Org B's chat, filed under a project, with a question and a cited answer. */
+    const orgBChat = async () => {
+      const orgA = fx.newId(), orgB = fx.newId(), owner = fx.newId(), project = fx.newId();
+      const s = await open(orgB, owner, { title: 'B', status: 'Complete', projectId: project, projectVisibility: 'private' }, userMsg('b question'));
+      const [cit] = await repo.createCitations([{ content: 'c', chunkIndex: 1, citationType: 't', metadata: { orgId: orgB, mimeType: 'm', recordId: 'rec', recordName: 'n', origin: 'o' } }]);
+      const [answer] = await repo.appendMessages(s._id, orgB, [botMsg('see here', { citations: [{ citationId: cit!._id }] } as Partial<NewMessage>)]);
+      return { orgA, orgB, owner, project, s, answer: answer! };
+    };
+
+    it('reads nothing of a chat of another org by its id, and reads it as its own org', async () => {
+      const { orgA, orgB, owner, s } = await orgBChat();
+      const reads = (org: string) =>
+        asOrg(org, owner, async () => ({
+          findById: (await repo.findById(s._id))?._id ?? null,
+          attachments: (await repo.listAttachmentsAndCitedRecords(s._id)).length,
+        }));
+      expect(await reads(orgA)).to.deep.equal({ findById: null, attachments: 0 });
+      expect(await reads(orgB)).to.deep.equal({ findById: s._id, attachments: 2 });
+    });
+
+    it('changes nothing of a chat of another org by its id, and changes it as its own org', async () => {
+      const { orgA, orgB, owner, project, s } = await orgBChat();
+      const before = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+      const nothing = (v: unknown): boolean => v === null || v === false || v instanceof Error || (Array.isArray(v) && v.length === 0);
+      const answers = await asOrg(orgA, owner, async () => {
+        const out: Record<string, boolean> = {};
+        const tried = async (name: string, p: Promise<unknown>) => {
+          out[name] = nothing(await p.catch((e: unknown) => e));
+        };
+        await tried('recordRunState', repo.recordRunState(s._id, { title: 'A1' }));
+        await tried('setTitle', repo.setTitle(s._id, 'A2'));
+        await tried('setSharing', repo.setSharing(CHAT, s._id, { isShared: true, sharedWith: [] }));
+        await tried('unlinkProject', repo.unlinkProject(project));
+        return out;
+      });
+      expect(Object.keys(answers).filter((k) => !answers[k]), 'answered for another org').to.deep.equal([]);
+      const after = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+      expect(after).to.include({ title: 'B', projectId: project, isShared: before.isShared, rev: before.rev, status: before.status });
+      // As its own org, the same calls write.
+      await asOrg(orgB, owner, async () => {
+        expect(await repo.setTitle(s._id, 'B2')).to.include({ title: 'B2' });
+        expect(await repo.unlinkProject(project)).to.deep.equal([s._id]);
+      });
+    });
+
+    it('holds or touches no run of a chat of another org, and does as its own org', async () => {
+      const { orgA, orgB, owner, s } = await orgBChat();
+      const run = (await asOrg(orgB, owner, () => repo.reserveRun(CHAT, s._id, actor(orgB, owner), 0)))!;
+      expect(run).to.include({ sessionId: s._id });
+      const held = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await asOrg(orgA, owner, async () => {
+        await repo.touchRun(s._id, run.runId);
+        await repo.releaseRun(run);
+      });
+      const still = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+      expect(still).to.include({ status: held.status, lastActivityAt: held.lastActivityAt });
+      await asOrg(orgB, owner, () => repo.releaseRun(run));
+      expect((await asOrg(orgB, owner, () => repo.findById(s._id)))!.status).to.equal(run.previousStatus);
+    });
+
+    it('refuses an org a call names that is not the one it runs as', async () => {
+      const { orgA, orgB, owner, s } = await orgBChat();
+      const rev = (await asOrg(orgB, owner, () => repo.findById(s._id)))!.rev;
+      const answered = await asOrg(orgA, owner, async () => {
+        const out: string[] = [];
+        const tried = async (name: string, p: Promise<unknown>) => {
+          if (!((await refused(p)) instanceof Error)) out.push(name);
+        };
+        await tried('setSharing', repo.setSharing(CHAT, s._id, { sharedWith: [], orgId: orgB }));
+        await tried('reserveChangeRevs', repo.reserveChangeRevs(s._id, orgB, 1));
+        return out;
+      });
+      expect(answered, 'answered for a named org that is not the bound one').to.deep.equal([]);
+      expect((await asOrg(orgB, owner, () => repo.findById(s._id)))!.rev).to.equal(rev);
+    });
+
+    it("claims no run of another org's chat with that org's actor", async () => {
+      const { orgA, orgB, owner, s } = await orgBChat();
+      const before = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+      const claimed = await asOrg(orgA, owner, () => repo.reserveRun(CHAT, s._id, actor(orgB, owner), 0).catch((e: unknown) => e));
+      expect(claimed === null || claimed instanceof Error, 'claimed a run of another org').to.equal(true);
+      expect(await asOrg(orgB, owner, () => repo.findById(s._id))).to.include({ status: before.status, rev: before.rev, lastActivityAt: before.lastActivityAt });
+    });
+
+    describe('a call that names an org runs only as the bound one', () => {
+      const { unbound } = fx;
+      /** The name of what each call threw (`answered` when it did not). */
+      const tries = async (run: <T>(fn: () => Promise<T>) => Promise<T>, orgB: string, sessionId: string) => {
+        const errorOf = (p: Promise<unknown>) => refused(p).then((e) => (e instanceof Error ? e.name : e));
+        return {
+          setSharing: await errorOf(run(() => unbound.setSharing(CHAT, sessionId, { isShared: true, sharedWith: [], orgId: orgB }))),
+          reserveChangeRevs: await errorOf(run(() => unbound.reserveChangeRevs(sessionId, orgB, 1))),
+        };
+      };
+      const unchanged = async (orgB: string, owner: string, sessionId: string, before: { rev?: number; isShared?: boolean }) =>
+        expect(await asOrg(orgB, owner, () => repo.findById(sessionId))).to.include({ rev: before.rev, isShared: before.isShared });
+
+      it('is refused with no org bound, and writes nothing', async () => {
+        const { orgB, owner, s } = await orgBChat();
+        const before = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+        expect(await tries((fn) => fn(), orgB, s._id)).to.deep.equal({ setSharing: 'MissingOrgContext', reserveChangeRevs: 'MissingOrgContext' });
+        await unchanged(orgB, owner, s._id, before);
+      });
+
+      it('is refused in a system context, and writes nothing', async () => {
+        const { orgB, owner, s } = await orgBChat();
+        const before = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+        expect(await tries((fn) => system('contract', fn), orgB, s._id)).to.deep.equal({
+          setSharing: 'SystemContextNotAllowed',
+          reserveChangeRevs: 'SystemContextNotAllowed',
+        });
+        await unchanged(orgB, owner, s._id, before);
+      });
+
+      it('writes when bound to the org it names', async () => {
+        const { orgB, owner, s } = await orgBChat();
+        const before = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+        await asOrg(orgB, owner, async () => {
+          expect(await unbound.setSharing(CHAT, s._id, { isShared: true, sharedWith: [], orgId: orgB })).to.include({ isShared: true });
+          expect(await unbound.reserveChangeRevs(s._id, orgB, 1)).to.be.a('number');
+        });
+        const after = (await asOrg(orgB, owner, () => repo.findById(s._id)))!;
+        expect(after.isShared).to.equal(true);
+        expect(after.rev).to.be.greaterThan(before.rev as number);
+      });
+    });
+  });
+}

@@ -1,4 +1,5 @@
 import type { FlowNodeData } from './types';
+import { WEB_SEARCH_PROVIDER_META } from '../../workspace/web-search/types';
 import {
   AGENT_LLM_FALLBACK_ICON,
   AGENT_LLM_ICONS_BASE,
@@ -12,6 +13,13 @@ export const AGENT_KNOWLEDGE_FALLBACK_ICON = '/icons/connectors/collections-gray
 
 /** Neutral connector glyph when a tool/app connector asset is missing or fails to load. */
 export const AGENT_TOOLSET_FALLBACK_ICON = '/icons/connectors/default.svg';
+
+/** A web search provider with no logo file is drawn with its Material icon. */
+export function webSearchMaterialIcon(data: FlowNodeData): string | undefined {
+  if (data.type !== 'web-search') return undefined;
+  const meta = WEB_SEARCH_PROVIDER_META.find((m) => m.type === data.config?.provider);
+  return meta?.iconType === 'material' ? meta.icon : undefined;
+}
 
 function isIconPathString(s: string): boolean {
   const t = s.trim();

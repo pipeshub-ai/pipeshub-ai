@@ -4761,8 +4761,8 @@ components:
           enum: [answer, needs_input]
         truncatedBy:
           type: string
-          enum: [budget, turns, time]
-          description: Set on a completed run whose work a limit cut short (BUDGETEND) — its spending limit, turn limit or working time; it still answered, from what it had gathered
+          enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
+          description: Set on a completed run whose work was cut short (BUDGETEND) — its spending limit (`budget`), turn limit (`turns`) or working time (`time`) ran out, its steps repeated without progress (`stall`), a model provider stayed unavailable (`provider`), the coding engine ended on an error of its own (`engine_error`), or a model request was blocked because it looked like it carried a secret (`secret_blocked`); it still answered, from what it had gathered
         gates:
           allOf:
             - $ref: '#/components/schemas/TurnRunGates'
@@ -7316,7 +7316,7 @@ components:
       type: object
       description: |
         OAuth 2.0 Token Response (RFC 6749 Section 5.1).
-        Contains the access token and optional refresh/ID tokens.
+        Contains the access token and an optional refresh token.
       properties:
         access_token:
           type: string
@@ -7583,6 +7583,7 @@ components:
         error_description:
           type: string
           description: Human-readable error description
+          x-speakeasy-error-message: true
         error_uri:
           type: string
           format: uri
@@ -7971,7 +7972,7 @@ components:
           description: |
             Whether the app can securely store secrets.
             - `true`: Server-side app (secret required for token requests)
-            - `false`: Browser/mobile app (must use PKCE)
+            - `false`: Browser/mobile app (must use PKCE). A public app cannot be created with `client_credentials`, and an update cannot add the grant to one; a public app that already had it before this rule keeps it.
           default: true
         accessTokenLifetime:
           type: integer
@@ -8238,7 +8239,7 @@ components:
           description: OAuth client ID (unchanged)
         clientSecret:
           type: string
-          description: New client secret (store securely; previous secret is invalidated)
+          description: New client secret (store securely; previous secret is invalidated and tokens issued under it are revoked)
     UpdateOAuthAppResponse:
       type: object
       description: |
@@ -8360,34 +8361,6 @@ components:
     # introspect, register and device_authorization 429s; delete it once they move to the OAuth error body.
     OAuthClientManagementRateLimitError:
       $ref: '#/components/schemas/RateLimitErrorResponse'
-    ApplicationJsonErrorResponse:
-      type: object
-      description: |
-        Standard JSON error envelope from `ErrorMiddleware` for `BaseError` subclasses (`error.middleware.ts`).
-        Returned for most API 4xx errors (unauthorized, forbidden, not found, validation failures, etc.).
-      required:
-        - error
-      properties:
-        error:
-          type: object
-          required:
-            - code
-            - message
-          properties:
-            requestId:
-              type: string
-              description: |
-                Identifier for this request, echoed so a bug report can quote it.
-                Absent when the request never reached the middleware that assigns one.
-            code:
-              type: string
-              description: Machine-readable code (e.g. `HTTP_UNAUTHORIZED`, `HTTP_FORBIDDEN`).
-            message:
-              type: string
-            metadata:
-              type: object
-              description: Optional; may appear in non-production for some errors.
-              additionalProperties: true
     RateLimitErrorResponse:
       type: object
       description: >-
@@ -14338,7 +14311,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -14347,8 +14319,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14809,7 +14786,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -14818,8 +14794,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15223,7 +15204,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -15232,8 +15212,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15499,7 +15484,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -15508,8 +15492,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15655,15 +15644,77 @@ components:
             child parts nested under a `sub_agent`.
         truncatedBy:
           type: string
-          enum: [budget, turns, time]
+          enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
           description: |
-            On the final `text` part (BUDGETEND): a limit (the spending limit, the turn limit or the working
-            time) cut the run's work short, and the answer is what it had gathered. The chat shows a notice.
+            On the final `text` part (BUDGETEND): the run's work was cut short, and the answer is what it
+            had gathered. The chat shows a notice. The values are those of `truncatedBy` on `Message`.
         parts:
           type: array
           description: Nested transcript of a `sub_agent` part.
           items:
             $ref: '#/components/schemas/MessagePart'
+        runOutcome:
+          $ref: '#/components/schemas/RunOutcome'
+    RunOutcome:
+      type: object
+      description: |
+        How the run that wrote this answer ended. Set on an answer from a durable run; absent on
+        older answers.
+      properties:
+        kind:
+          type: string
+          description: '`completed`, `partial` or `failed`.'
+        reason:
+          type: string
+          description: |
+            Why a partial or failed run ended: a limit (`time`, `budget`, ...), `unfinished`, or the
+            failure's code.
+        action:
+          type: string
+          description: 'What the reader can do next: `continue`, `retry` or `none`.'
+        file:
+          type: object
+          description: The file the run delivered.
+          properties:
+            name:
+              type: string
+            by:
+              type: string
+              description: 'Who wrote it: `engine`, or `wrap_up` when the wrap-up wrote it in its place.'
+        missing:
+          type: string
+          description: The file the run still owes, when nothing stands in for it.
+        sources:
+          type: integer
+          description: How many sources the run gathered.
+        kept:
+          type: boolean
+          description: The run's work was saved for the run that continues it.
+        answered:
+          type: boolean
+          description: The answer stands although the file it owes is not written.
+        opening:
+          type: boolean
+          description: The answer is the opening of the file, which holds the whole result.
+        closing:
+          type: string
+          description: A closing sentence in English for surfaces with no UI, or a failed run's message.
+        servers:
+          type: array
+          items:
+            type: string
+          description: A run that failed because a server withdrew a tool names those servers by label.
+        stop:
+          type: object
+          description: A run an operator stopped carries the control's scope and reason.
+          properties:
+            scope:
+              type: string
+            reason:
+              type: string
+        memoryLimitMb:
+          type: integer
+          description: A run that ran out of memory carries the sandbox's memory limit in MB.
 
     UnavailableTool:
       type: object
@@ -15772,11 +15823,14 @@ components:
             absent on messages of other paths and on copied messages.
         truncatedBy:
           type: string
-          enum: [budget, turns, time]
+          enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
           description: |
-            Set on an answer a limit cut short (BUDGETEND): the spending limit (`budget`), the turn limit
-            (`turns`) or the working time (`time`) ran out, and the run answered from what it had gathered.
-            The web app and the Slack bot show a notice with the answer.
+            Set on an answer whose run was cut short (BUDGETEND) and answered from what it had gathered:
+            the spending limit (`budget`), the turn limit (`turns`) or the working time (`time`) ran out,
+            its steps repeated without progress (`stall`), a model provider stayed unavailable
+            (`provider`), the coding engine ended on an error of its own (`engine_error`), or a model
+            request was blocked because it looked like it carried a secret (`secret_blocked`). The web
+            app and the Slack bot show a notice with the answer.
         content:
           type: string
           description: The message text content
@@ -15930,6 +15984,8 @@ components:
         updatedAt:
           type: string
           format: date-time
+        runOutcome:
+          $ref: '#/components/schemas/RunOutcome'
     HiddenAnswer:
       type: object
       additionalProperties: false
@@ -17464,7 +17520,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -17472,8 +17527,12 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
-            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
-            record is indexed again.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
     RetrieveChunk:
       type: object
       required: [id, text, record, citation]
@@ -17669,7 +17728,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -17677,8 +17735,12 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
-            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
-            record is indexed again.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         timeline:
           type: string
           enum: [created, modified, 'off']
@@ -21931,6 +21993,29 @@ components:
         updatedAt:
           type: string
           format: date-time
+        errorCode:
+          type: string
+          description: |
+            Present only on an `error` message: the machine code of why the answer failed. When the AI service refused with a code (an upper-case code such as `AI_MODE_AGENTS_OFF` or `AI_MODE_PLACEMENT_REFUSED`), the same request gets the same refusal, so clients should not offer to try again; `content` says what to do instead.
+
+            A model call that failed has a lower-case code, among them:
+            - `model_timeout` / `model_timeout_cpu`: the model did not start answering in time.
+            - `answer_cut_off` / `answer_cut_off_cpu`: the model stopped mid-answer. `content` is the part it had written, not an error sentence; show it as cut off, never as a complete answer. The conversation's `failReason` holds a fixed sentence, never this text.
+            - `model_busy` / `model_busy_cpu`: every slot of the local model stayed busy past the call's time limit.
+            - `model_unreachable`: the connection to the model's server never opened.
+            The `_cpu` forms are the same failures in the Private CPU mode, which is meant for evaluation; their wording points at a GPU deployment. Trying again can help with any of these.
+        truncatedBy:
+          type: string
+          enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
+          description: |
+            Set on an answer whose run was cut short (BUDGETEND) and answered from what it had gathered:
+            the spending limit (`budget`), the turn limit (`turns`) or the working time (`time`) ran out,
+            its steps repeated without progress (`stall`), a model provider stayed unavailable
+            (`provider`), the coding engine ended on an error of its own (`engine_error`), or a model
+            request was blocked because it looked like it carried a secret (`secret_blocked`). The web
+            app and the Slack bot show a notice with the answer.
+        runOutcome:
+          $ref: '#/components/schemas/RunOutcome'
     AgentConversationDetailPagination:
       type: object
       additionalProperties: false
@@ -22072,6 +22157,12 @@ components:
           description: |
             The conversation's change counter when the page was read. A client that follows
             changes asks for those after this value.
+        activeRunId:
+          type: string
+          nullable: true
+          description: |
+            The run still answering in this conversation, which the caller can follow; `null` when none
+            is. Absent when the server does not run conversations as durable runs.
     AgentConversationDetailMeta:
       type: object
       additionalProperties: false
@@ -22611,19 +22702,22 @@ components:
       description: |
         Body of `POST /chat/speak`. No gateway validator reads it; the speech
         service does. Fields it does not know are ignored rather than refused.
-      required:
-        - text
+        `text` is required by the route, not by this schema: a missing, null,
+        empty or whitespace-only `text` is answered `400` ("text is required"),
+        never `422`.
       properties:
         text:
           type: string
+          nullable: true
           minLength: 1
           maxLength: 4096
           pattern: '\S'
           description: |
-            UTF-8 text to synthesize. Capped at 4096 characters to match the
-            underlying provider limit (OpenAI TTS) and avoid unbounded cost
-            (longer text is answered `413`). Empty or whitespace-only text is
-            answered `400`; a missing or non-string `text` is answered `422`.
+            UTF-8 text to synthesize; required by the route. Capped at 4096
+            characters to match the underlying provider limit (OpenAI TTS) and
+            avoid unbounded cost (longer text is answered `413`). A missing,
+            null, empty or whitespace-only `text` is answered `400` ("text is
+            required"); a `text` that is not a string is answered `422`.
           example: "Hello, this is a PipesHub voice test."
         voice:
           type: string
@@ -23262,6 +23356,7 @@ components:
       type: object
       properties:
         sync:
+          required: [values]
           type: object
           properties:
             values:
@@ -23269,6 +23364,7 @@ components:
               additionalProperties:
                 $ref: '#/components/schemas/ConnectorFilterValue'
         indexing:
+          required: [values]
           type: object
           properties:
             values:
@@ -23886,6 +23982,13 @@ components:
       type: string
       enum: [llm, embedding, ocr, slm, reasoning, multiModal, imageGeneration, tts, stt, decision]
       description: Type of AI model
+    SavableModelType:
+      type: string
+      enum: [llm, embedding, imageGeneration, tts, stt, decision]
+      description: |
+        Type a model can be added or edited as: the types the AI service can health-check.
+        Stored models of the other model types can still be read and deleted. Making a non-default
+        one the default answers 400 and leaves the default unchanged, because that runs the health check.
     AIModelProviderConfig:
       type: object
       additionalProperties: false
@@ -25581,7 +25684,7 @@ components:
         - configuration
       properties:
         modelType:
-          $ref: '#/components/schemas/ModelType'
+          $ref: '#/components/schemas/SavableModelType'
         provider:
           type: string
           minLength: 1
@@ -27151,6 +27254,10 @@ components:
         - value
         - type
       properties:
+        key:
+          type: string
+          description: The filter's name. Leave it out, or set it to the filter's key in the map; when set, it is the
+            name the server reads.
         operator:
           type: string
           description: One of the field's `operators`, for example `in` or `is_after`
@@ -27530,6 +27637,7 @@ components:
           type: string
           description: Human-readable explanation of the error
           example: Bearer token required
+          x-speakeasy-error-message: true
         scope:
           type: string
           description: Space-separated scopes the route requires. Only present with `insufficient_scope`.
@@ -30652,6 +30760,7 @@ components:
             - graphDbType
             - vectorDbType
             - redisMode
+            - securityProfile
           properties:
             kvStoreType:
               type: string
@@ -30673,13 +30782,23 @@ components:
               type: string
               description: Cache mode of the Node.js process, lower-cased. The `REDIS_MODE` environment variable when set; otherwise `postgres` when `KV_STORE_TYPE` and `MESSAGE_BROKER` are both `postgres`, else `standalone`
               example: standalone
+            securityProfile:
+              type: string
+              enum: [compatibility, hardened]
+              description: |
+                The security profile this process runs: `hardened` when `PIPESHUB_HARDENED` is `true`, `1`, `yes`
+                or `on` (any case, surrounding spaces ignored), else `compatibility` (the defaults of a release before
+                the profile; any other value reads so too, with a warning). Docker Compose installs switch with
+                `PIPESHUB_HARDENED=true ./install.sh --upgrade`.
+              example: hardened
         warnings:
           type: array
           items:
             type: string
           description: |
             Present only when there is something to warn about: today, local storage on a deployment that
-            may run more than one app replica (`PIPESHUB_APP_MAX_REPLICAS` above 1).
+            may run more than one app replica (`PIPESHUB_APP_MAX_REPLICAS` above 1), whether or not the
+            replicas share one folder (on a shared folder, folder moves are not coordinated across replicas).
     ServicesHealthResponse:
       type: object
       description: |
@@ -31713,6 +31832,15 @@ components:
         isCurrentUser:
           type: boolean
           description: True for the caller.
+        linked:
+          type: boolean
+          description: |
+            False for a member of the caller's organization listed after the people linked to readable records
+            (only with `members=true`). It says what the lookup checked, not what a filter on them will find:
+            with a name in `q`, none of the people the lookup found on readable records in this scope is this
+            member (by id or email); with an empty `q`, none of the recent records the lookup read links them. A filter on them can still match an older
+            record, or a record linked to another person with their email. The caller's own row on an empty `q`
+            is always true.
     EntityCapabilities:
       type: object
       description: Which entity lookups the caller is served; see `GET /search/entities/capabilities`.
@@ -32106,7 +32234,95 @@ components:
             type: string
           reason:
             type: string
-            enum: [ignored, too_large, invalid_path, too_many_files, hash_mismatch, binary, user_quota]
+            enum: [ignored, too_large, invalid_path, too_many_files, hash_mismatch, binary, user_quota, insufficient_space]
+    LocalRepoRefusal:
+      type: object
+      description: |
+        A refusal of the Local Repository API. `detail.reasonCode` names the limit or condition and `error.reasonCode` repeats it in the
+        envelope the other routes use, so one key reads the same whichever layer refused. A repository whose stored state is damaged is refused with `409` and
+        `state_unreadable` on every route; one written by a newer release of the server (a rolling upgrade) is refused with `503`, `Retry-After` and
+        `state_newer_release`, and nothing is changed. `GET /local-repos` lists either with `state: unreadable` and the same `error` and `reasonCode`, and
+        `DELETE` removes a damaged one.
+      properties:
+        detail:
+          type: object
+          properties:
+            reasonCode:
+              type: string
+              enum: [body_too_large, too_many_entries, batch_too_large, repository_busy, graph_unavailable, disk_full, state_unreadable, state_newer_release, repository_deleting, repository_limit]
+            message:
+              type: string
+            limit:
+              type: integer
+              description: With `too_many_entries`, the most entries one call may hold.
+            maxBodyBytes:
+              type: integer
+              description: With `body_too_large`, the request body limit.
+            maxBatchFiles:
+              type: integer
+              description: With `batch_too_large`.
+            maxBatchBytes:
+              type: integer
+              description: With `batch_too_large`.
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            reasonCode:
+              type: string
+    LocalRepoCommit:
+      type: object
+      description: |
+        The state of the build that publishes the pushed files. A commit returns at once with an `epoch`; the files are published when
+        `committedEpoch` reaches it. While `epoch` is above `committedEpoch`, the status `state` is `syncing` (or `failed`), never `ready`.
+      properties:
+        state:
+          type: string
+          enum: [idle, queued, building, failed]
+        epoch:
+          type: integer
+          description: The newest commit asked for.
+        committedEpoch:
+          type: integer
+          description: The newest commit published.
+        reason:
+          type: string
+          nullable: true
+          description: Why the build failed (`staged_bytes_missing`, `insufficient_space`, an error class).
+        heartbeatAt:
+          type: integer
+          nullable: true
+          description: Milliseconds since the epoch of the build's last sign of life.
+        progress:
+          type: object
+          properties:
+            done:
+              type: integer
+            total:
+              type: integer
+    LocalRepoBudget:
+      type: object
+      description: What a push may still take from the volume, and the terms it is made of.
+      properties:
+        available:
+          type: integer
+          description: Bytes the volume has free for this service.
+        held:
+          type: integer
+          description: Bytes every repository of the server holds on disk.
+        reserve:
+          type: integer
+          description: What is kept for the other writers of the volume and for the largest step that must not fail.
+        budget:
+          type: integer
+          description: '`available` plus what this repository already holds, less `reserve`.'
+        terms:
+          type: object
+          additionalProperties: true
+          description: How the reserve was derived (`others`, `swing`, `growthBytesPerSecond`, `remainingSeconds`, `largestStep`, `source`, `ownHeld`).
     LocalRepoStatus:
       type: object
       properties:
@@ -32118,7 +32334,9 @@ components:
           type: string
         state:
           type: string
-          enum: [empty, syncing, indexing, ready, failed, stuck]
+          enum: [empty, syncing, indexing, ready, failed, stuck, unreadable, unavailable]
+        commit:
+          $ref: '#/components/schemas/LocalRepoCommit'
         note:
           type: string
           description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index. A failed file that was never indexed cannot be searched; one that was indexed before may stay searchable with its earlier copy, if that copy was kept.
@@ -32138,7 +32356,11 @@ components:
                 description: The reason stored for the record; null when none was stored. Some processing stages store the error's own text.
         error:
           type: string
-          description: Why the state is `failed` or `stuck`.
+          description: Why the state is `failed`, `stuck`, `unreadable` or `unavailable`.
+        reasonCode:
+          type: string
+          enum: [state_unreadable, state_newer_release, repository_busy, graph_unavailable]
+          description: Present when the state is `unreadable` (`state_unreadable` when the stored state is damaged, `state_newer_release` when a newer release of the server wrote it) or `unavailable` (`repository_busy` when another request is changing it, `graph_unavailable` when its connector could not be read just now). In the list, such a repository has only `repoKey`, `state`, `error` and `reasonCode`; `DELETE` removes a damaged one.
         generation:
           type: integer
         syncedGeneration:
@@ -32199,6 +32421,25 @@ components:
                   type: integer
                 maxUserBytes:
                   type: integer
+                maxBodyBytes:
+                  type: integer
+                  description: The most one request body may hold. A client sizes its calls to it.
+                maxPathBytes:
+                  type: integer
+                manifestPageSize:
+                  type: integer
+                  description: |
+                    An estimate of the number of manifest entries a page can carry: sized so the body fits in the worst-case encoding, and, once the
+                    repository has timing samples, bounded by its mean measured cost per entry (a mean, not an upper bound: a call that runs past its
+                    time stops early and reports how many entries it judged, and the client sends the rest again). A client may send more when its
+                    own encoded body fits `maxBodyBytes`.
+                manifestPageSource:
+                  type: string
+                  enum: [body, time]
+                diffSecondsPerEntry:
+                  type: number
+            budget:
+              $ref: '#/components/schemas/LocalRepoBudget'
   responses:
     LicenseUnauthorized:
       description: Unauthorized - Valid bearer token required
@@ -32692,6 +32933,63 @@ paths:
                     type: string
                     enum:
                       - alive
+  /health/ready:
+    get:
+      tags:
+        - Health
+      summary: Readiness of this instance to serve requests
+      description: |
+        Answers `503` until each Python service that runs beside this Node.js process, and that it
+        sends requests to, has answered its own `/health` once with a `2xx` whose `status` is
+        `healthy` or `degraded` (up, with an optional part missing): the query, connectors and
+        indexing services, and the Knowledge Hub read service when one is configured.
+        A service whose address is on another host is not waited for. From then on it answers `200`
+        from memory, without asking any service again, so a slow or unavailable dependency shared by
+        every instance cannot take them all out of rotation; use `GET /health` and
+        `GET /health/services` for the current state. Each service is asked for at most 2 seconds,
+        all at once. Meant for a container orchestrator's readiness probe.
+
+        No authentication is required, and the request is not counted by the rate limiter.
+      operationId: getHealthReady
+      security: []
+      responses:
+        '200':
+          description: Every local service has come up; the instance can serve requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - ready
+        '503':
+          description: At least one local service has not answered that it is up yet.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                  - waitingFor
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - starting
+                  waitingFor:
+                    type: array
+                    description: The services that have not answered that they are up yet.
+                    items:
+                      type: string
+                      enum:
+                        - query
+                        - connector
+                        - indexing
+                        - kh_read
   /csp-report:
     post:
       tags:
@@ -36517,13 +36815,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -36575,23 +36873,27 @@ paths:
             its tokens act as. ...`), or names a disabled service account (`That service account is
             disabled. Enable it before pointing an application at it.`).
 
+            `allowedGrantTypes` holds `client_credentials` and `isConfidential` is `false`
+            (`HTTP_BAD_REQUEST`, `client_credentials is only allowed for confidential clients: ...`):
+            RFC 6749 §4.4 allows that grant for confidential clients only.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator, or the application allows client_credentials and sets a `knowledgeLimit` (`An application that uses client_credentials cannot be given a knowledge limit. ...`)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: >-
             The selected tokenIdentityUserId is malformed, or does not name a service
@@ -36599,7 +36901,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -36658,13 +36960,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -36712,25 +37014,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -36795,6 +37097,10 @@ paths:
             Validation error, including a `knowledgeLimit` with a key other than `apps`, `recordGroups` and `records`, an id that
             is not a UUID, or no id at all or more than 50 once duplicates are dropped. `null` is accepted and lifts the limit.
 
+            An administrator's update adds `client_credentials` to a public application (`isConfidential`
+            false) (`HTTP_BAD_REQUEST`, `client_credentials is only allowed for confidential clients: ...`).
+            A non-administrator's update that adds the grant gets `403` first, as described above.
+
             The update adds `client_credentials` and the application is not bound to a service account
             (`HTTP_BAD_REQUEST`, `Point this application at a service account before allowing
             client_credentials. ...`), or the bound one is disabled (`That service account is disabled.
@@ -36813,19 +37119,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: >-
             OAuth app not found or not visible to this caller (only its creator may change it,
@@ -36834,7 +37140,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: >-
             The request sends `knowledgeLimit` or `allowedGrantTypes`, and the app's limit, or
@@ -36843,7 +37149,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -36894,25 +37200,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -36932,7 +37238,9 @@ paths:
       description: |
         Generates a fresh client secret for an OAuth app. The previous secret is invalidated immediately — any client still presenting it will fail token exchange at `POST /oauth2/token` until updated.
 
-        The new secret is returned in this response **only** and cannot be retrieved later. Pair this call with credential propagation to every integration that uses the app. If the rotation was triggered by a suspected leak, also call `POST /oauth-clients/{appId}/revoke-all-tokens` to invalidate already-issued access and refresh tokens instead of waiting for their natural expiry.
+        The new secret is returned in this response **only** and cannot be retrieved later. Pair this call with credential propagation to every integration that uses the app.
+
+        Every access and refresh token already issued to the app is revoked in the same call, so tokens obtained with the old secret stop working at once; integrations must obtain new tokens with the new secret. There is no need to call `POST /oauth-clients/{appId}/revoke-all-tokens` as well. If the tokens cannot be revoked, the call fails with `500` and returns no secret. The old secret stays invalid and the app accepts no secret until you regenerate it again, which also retries the revocation.
 
         Creator-only, for org admins too: an admin can view, suspend, activate or delete another person's app, but changing it could redirect the codes of everyone who consents to it or mint tokens that act as its creator. An admin gets `404`, as a member does.
       operationId: regenerateOAuthAppSecret
@@ -36962,25 +37270,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (only its creator may change it, even for an org admin)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37030,32 +37338,32 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
             The app is already suspended (`HTTP_CONFLICT`, "OAuth app is already suspended").
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37105,25 +37413,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
             The app is already active (`HTTP_CONFLICT`, "OAuth app is already active"). A revoked app
@@ -37131,7 +37439,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37181,25 +37489,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37254,25 +37562,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37300,6 +37608,8 @@ paths:
 
         Shares the same per-user rate limiter as `/oauth-clients/*`
         (default 1000 req/min, `MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE`).
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: listPersonalAccessTokens
       x-pipeshub-sdk: true
       security:
@@ -37318,7 +37628,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The bearer token is an OAuth access token or a personal access token rather than an interactive user session, or the caller is a service account
           content:
@@ -37397,19 +37707,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The bearer token is an OAuth access token, a personal access token (`phpat_`) or a service token (`phsvc_`) rather than an interactive user session
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37435,6 +37745,8 @@ paths:
         leaves out.
         Unlike that route, it is **not** grouped by category. The handler reads no query
         parameters and ignores any that are sent.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: listPersonalAccessTokenScopes
       x-pipeshub-sdk: true
       security:
@@ -37453,7 +37765,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The bearer token is an OAuth access token, a personal access token (`phpat_`) or a service token (`phsvc_`) rather than an interactive user session
           content:
@@ -37534,7 +37846,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The bearer token is an OAuth access token, a personal access token (`phpat_`) or a service token (`phsvc_`) rather than an interactive user session
           content:
@@ -37569,6 +37881,8 @@ paths:
         `pat-system:<orgId>` client. Revocation takes effect immediately: the
         token's next verification attempt fails, including one already in
         flight.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: revokePersonalAccessToken
       x-pipeshub-sdk: true
       security:
@@ -37612,7 +37926,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The bearer token is an OAuth access token, a personal access token (`phpat_`) or a service token (`phsvc_`) rather than an interactive user session
           content:
@@ -37633,7 +37947,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           $ref: '#/components/responses/RateLimited'
   /personal-access-tokens/admin:
@@ -37656,6 +37970,8 @@ paths:
         `403` even for an invalid `page` or `limit`. Query parameters other than
         `page` and `limit` are ignored. A page past the end answers `200` with an
         empty `data` array.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: adminListPersonalAccessTokens
       x-pipeshub-sdk: true
       security:
@@ -37693,19 +38009,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The caller is not an admin of this organization, or the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37728,6 +38044,8 @@ paths:
         `DELETE /personal-access-tokens/{tokenId}`. Requires org-admin
         privileges (`userAdminCheck`); a non-admin caller gets `403`
         (`ForbiddenError`), same as `GET /personal-access-tokens/admin`.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: adminRevokePersonalAccessToken
       x-pipeshub-sdk: true
       security:
@@ -37765,19 +38083,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The caller is not an admin of this organization, or the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37792,7 +38110,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           $ref: '#/components/responses/RateLimited'
 
@@ -38537,7 +38855,10 @@ paths:
       tags:
         - User Account
       summary: Get password status
-      description: Returns whether the authenticated user has a password set. Users who signed in only through SSO do not.
+      description: |
+        Returns whether the authenticated user has a password set. Users who signed in only through SSO do not.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: getPasswordStatus
       x-pipeshub-sdk: true
       security:
@@ -39088,11 +39409,13 @@ paths:
         `acsUrl` and `spEntityId` that `GET /configurationManager/authConfig/sso` returns.
 
         The assertion must be signed with the saved certificate, at most 5 minutes old, and is
-        accepted once. A response whose signed assertion (or signed Response) names a request
-        (`InResponseTo`) must answer one this server sent and not yet answered. One that names
-        none that way is an IdP-initiated sign-in, accepted only when the whole Response is
-        signed (`saml_error=response_unsigned` otherwise). The email is the attribute the admin
-        configured, and nothing else.
+        accepted once. Only a sign-in started here signs in: the signed assertion (or signed
+        Response) must name the request it answers (`InResponseTo`), one this server sent and
+        not yet answered, and the sign-in is held to that request's session, client and PKCE
+        challenge. A response that names no request that way, such as one started from the
+        identity provider's app list (IdP-initiated), is refused with
+        `saml_error=idp_initiated_unavailable`, even when the whole Response is signed. The email
+        is the attribute the admin configured, and nothing else.
 
         Always answers with a redirect. On success in a browser it is to
         `/auth/sign-in/samlSso/success`, with no code in the address: the one-time code is set
@@ -39104,8 +39427,8 @@ paths:
         nothing is issued. Otherwise it is to `/login?saml_error=<code>` (or the success page
         with `state` and `saml_error` for a desktop sign-in), the code one of `jit_disabled`,
         `saml_sso_disabled`, `auth_failed`, `sign_in_restart`, `sign_in_next_step`,
-        `missing_org_context`, `account_changed`, `logout_unsupported`, `response_unsigned` or
-        `unknown`.
+        `missing_org_context`, `account_changed`, `logout_unsupported`,
+        `idp_initiated_unavailable` or `unknown`.
       operationId: samlSignInCallback
       security: []
       requestBody:
@@ -39140,12 +39463,10 @@ paths:
         Redeems the one-time code a SAML sign-in left in this browser's
         `pipeshub_saml_handoff` cookie for its access and refresh tokens, and clears the cookie.
         A code lasts 120 seconds and is redeemed once, in one step: of two concurrent redeems
-        only one gets the tokens. A sign-in started from the web app also needs
-        `codeVerifier`, the PKCE verifier of its `code_challenge`; only an IdP-initiated code
-        redeems with the cookie alone. A failed redeem of the cookie spends the code.
-
-        Without the cookie, a `code` in the body is accepted only with the `codeVerifier` its
-        sign-in was started with; a body code without one is refused and spends nothing.
+        only one gets the tokens. Every redeem needs `codeVerifier`, the PKCE verifier of the
+        `code_challenge` its sign-in was started with, whether the code comes from the cookie or,
+        without the cookie, as `code` in the body. A request without a verifier is refused and
+        spends nothing; a wrong verifier spends the code.
       operationId: samlExchange
       security: []
       parameters:
@@ -39155,7 +39476,9 @@ paths:
           description: The one-time code the sign-in callback set in this browser
           schema: { type: string, pattern: '^[0-9a-f]{64}$' }
       requestBody:
-        description: The PKCE verifier of a sign-in started from the web app
+        description: |
+          The PKCE verifier of the sign-in (refused without it), and the code when the cookie is
+          not sent
         required: false
         content:
           application/json:
@@ -41660,6 +41983,9 @@ paths:
         `page=0` and `limit=0` pass the route's validation; the connector service then refuses
         them and Node reports that as `400` `Failed to get users`. Query parameters other than
         `page`, `limit` and `search` are ignored.
+
+        The `email` field is omitted from every user when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: listUsersGraph
       security:
         - bearerAuth: []
@@ -41724,7 +42050,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [id, _key, _id, userId, email, name, isActive]
+                      required: [id, _key, _id, userId, name, isActive]
                       properties:
                         id:
                           type: string
@@ -41742,6 +42068,7 @@ paths:
                           description: The MongoDB user id
                         email:
                           type: string
+                          description: Omitted when the `HIDE_EMAIL` environment variable is `true`
                         name:
                           type: string
                           description: Full name; empty for an invited user who has not set one
@@ -45954,7 +46281,11 @@ paths:
 
         - Maximum file size: 2MB
         - Must be an organization admin
-        - SVG files are validated — script tags, event handlers, javascript: protocols, and embedded iframes are rejected
+        - SVG files are read as XML, in UTF-8 only, and rejected when they contain a script element (in any namespace),
+          an event handler, a javascript: link (also when spelled with character or entity references or with whitespace
+          inside the scheme), a data: URL in a URL attribute or in CSS other than a PNG, JPEG, GIF or WebP image, an
+          iframe, object, embed or foreignObject element, a processing instruction other than the XML declaration (such
+          as xml-stylesheet), or a DTD that could change them
 
       operationId: uploadOrganizationLogo
       security:
@@ -46003,7 +46334,20 @@ paths:
             - The file is sent under a field other than `file`
             - File type not allowed (must be PNG, JPEG, WebP, GIF, or SVG)
             - File bytes are not a PNG, JPEG, WebP, GIF, or SVG image (`Organisation logo must be a PNG, JPEG, WebP, GIF or SVG image`)
-            - SVG contains dangerous content (script tags, event handlers, javascript: protocols, iframe/object/embed tags)
+            - SVG contains dangerous content. The file is read as XML: comments and CDATA as a browser reads them, and
+              only real tags. It is refused for a script element in any namespace (svg:script, xhtml:script), an event
+              handler attribute, an iframe, object, embed or foreignObject element, or a processing instruction other
+              than the XML declaration (such as xml-stylesheet).
+              It is also refused for a javascript: link or a data: URL other than a PNG, JPEG, GIF or WebP image. These
+              are found however they are encoded, in any attribute except text ones (id, class, title, alt, lang, role,
+              aria-*), and in CSS strings and url() of style elements and attributes, with comments, escapes and line
+              continuations resolved. Entity declarations are refused when they are parameter or external entities,
+              have a name outside ASCII letters, digits, `_`, `.`, `:` and `-`, build on other entities, or hold
+              markup, and so is an ATTLIST declaration. Also refused: entities that expand past 2,000,000 characters,
+              a file that is not UTF-8, a file over 1,000,000 UTF-16 code units (a character outside the Basic
+              Multilingual Plane, such as most emoji, counts as two), and a file that is not well-formed (an unclosed
+              comment, CDATA section, tag or element, an end tag that does not match, more than one root element, or
+              an unquoted attribute value).
 
             The upload is checked before the admin check, so a non-admin also gets this 400 for a bad upload.
 
@@ -47215,6 +47559,9 @@ paths:
 
         A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
         `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+
+        The `email` field is omitted from every member when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -51357,6 +51704,9 @@ paths:
         **Warning:** This action is irreversible. Consider exporting data before deletion.
 
         **Request:** only the `kbId` path parameter is read; any query string or body is ignored.
+
+        **Scope:** `kb:delete`. The default scope set of a new personal access token leaves it
+        out; ask for it when creating the token.
       operationId: deleteKnowledgeBase
       x-pipeshub-sdk: true
       security:
@@ -51647,7 +51997,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: Replacement file content; at most one file, with the stored file's extension.
+                  description: Replacement file content; at most one file, not empty, with the stored file's extension.
           application/json:
             schema:
               type: object
@@ -55675,11 +56025,19 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: The model provider's content filter blocked the request.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           description: |
             No usable LLM — none is configured for the organization, the
@@ -56261,10 +56619,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            No chat attachment of the caller's has this id: it names no record, a
+            record that is not a chat attachment, another organization's record, or
+            another member's upload. All four get the same answer, so an id is never
+            confirmed. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: >
             A sent message carries the attachment, so it is kept and removed with that
-            conversation instead. Forwarded from the query service with an empty body.
+            conversation instead. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -56274,15 +56646,30 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The query service failed while deleting the attachment (it answered `500` or
+            another server error). The attachment may still be there; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            The graph store could not be read while checking that the caller uploaded the
-            attachment, so nothing was deleted. Forwarded from the query service with an empty
-            body; try again later.
+            The check that no sent message carries the attachment, or a store, could not
+            answer. When the check could not answer, nothing was deleted. When a store
+            failed during the delete, the file's contents may already be gone while the
+            attachment itself remains. Try again later. The message is the gateway's own,
+            not the query service's reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         default:
           description: >
-            Other status codes are forwarded from the query service (e.g. 404) with an **empty**
-            response body from this route.
+            Another status the query service answers is forwarded. A `4xx` carries the
+            query service's reason when the gateway keeps its status, and has no body
+            otherwise.
   /conversations:
     get:
       tags:
@@ -57783,6 +58170,68 @@ paths:
                             updatedAt:
                               type: string
                               format: date-time
+                            runId:
+                              type: string
+                              description: |
+                                The durable run that wrote this answer (UX5), so the activity panel
+                                finds the run after a reload. Always a run of this conversation;
+                                absent on messages of other paths and on copied messages.
+                            errorCode:
+                              type: string
+                              description: |
+                                Present only on an `error` message: the machine code of why the answer failed. When the AI service refused with a code (an upper-case code such as `AI_MODE_AGENTS_OFF` or `AI_MODE_PLACEMENT_REFUSED`), the same request gets the same refusal, so clients should not offer to try again; `content` says what to do instead.
+
+                                A model call that failed has a lower-case code, among them:
+                                - `model_timeout` / `model_timeout_cpu`: the model did not start answering in time.
+                                - `answer_cut_off` / `answer_cut_off_cpu`: the model stopped mid-answer. `content` is the part it had written, not an error sentence; show it as cut off, never as a complete answer. The conversation's `failReason` holds a fixed sentence, never this text.
+                                - `model_busy` / `model_busy_cpu`: every slot of the local model stayed busy past the call's time limit.
+                                - `model_unreachable`: the connection to the model's server never opened.
+                                The `_cpu` forms are the same failures in the Private CPU mode, which is meant for evaluation; their wording points at a GPU deployment. Trying again can help with any of these.
+                            truncatedBy:
+                              type: string
+                              enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
+                              description: |
+                                Set on an answer whose run was cut short (BUDGETEND) and answered from what it had gathered:
+                                the spending limit (`budget`), the turn limit (`turns`) or the working time (`time`) ran out,
+                                its steps repeated without progress (`stall`), a model provider stayed unavailable
+                                (`provider`), the coding engine ended on an error of its own (`engine_error`), or a model
+                                request was blocked because it looked like it carried a secret (`secret_blocked`). The web
+                                app and the Slack bot show a notice with the answer.
+                            answerHidden:
+                              $ref: '#/components/schemas/HiddenAnswer'
+                            activityWithheld:
+                              type: boolean
+                              description: |
+                                On another person's answer: true when its reasoning, tool steps or
+                                tool results were left out of this view. Only its asker sees them.
+                                Absent when there were none, and on the asker's own answers.
+                            foreignTurn:
+                              type: boolean
+                              description: |
+                                Set on a conversation continued privately: this message stands for
+                                another participant's turn, whose content was not copied.
+                            answerMatchType:
+                              type: string
+                              enum: [Capability Card]
+                              description: |
+                                Present only on an answer produced by an extension instead of the model. It is not a search answer, so clients should not show confidence or sources for it.
+                            copied:
+                              type: boolean
+                              description: |
+                                Set on a message a fork copied from another conversation (either
+                                fork route). Its saved steps (`parts`) are kept, but it names none
+                                of the original's runs: their timeline, follow-ups and activity are
+                                read only through the conversation they ran in.
+                            senderId:
+                              type: string
+                              format: objectId
+                              description: |
+                                Who sent the turn, when it was not the conversation's owner: a
+                                collaborator's question, and the answer their run wrote. Absent on
+                                the owner's turns. The owner reads such an answer's citations and
+                                artifacts as checked against their own access.
+                            runOutcome:
+                              $ref: '#/components/schemas/RunOutcome'
                       modelInfo:
                         $ref: '#/components/schemas/ConversationModelInfo'
                       pagination:
@@ -57837,6 +58286,12 @@ paths:
                           Change counter of the conversation, read before its messages. It moves on
                           every change to the conversation or its messages, so a later read showing a
                           higher value means something changed since this response.
+                      activeRunId:
+                        type: string
+                        nullable: true
+                        description: |
+                          The run still answering in this conversation, which the caller can follow; `null` when none
+                          is. Absent when the server does not run conversations as durable runs.
                   filters:
                     type: object
                     additionalProperties: false
@@ -58297,6 +58752,10 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Conversation not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /conversations/{conversationId}/messages:
     post:
       tags:
@@ -58430,11 +58889,19 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: The model provider's content filter blocked the request.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           description: |
             No usable LLM — none is configured for the organization, the
@@ -59947,12 +60414,20 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Conversation or message not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
             The durable agent harness refused the regenerate before any SSE
             byte (`error.code`): `HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST`
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -62312,7 +62787,10 @@ paths:
         - oauth2: [conversation:chat]
       requestBody:
         required: true
-        description: Text to synthesize and optional voice, format, and speed parameters.
+        description: |
+          Text to synthesize (required: a missing, null, empty or whitespace-only
+          `text` is answered `400`, "text is required") and optional voice,
+          format, and speed parameters.
         content:
           application/json:
             schema:
@@ -62363,7 +62841,7 @@ paths:
                 format: binary
         '400':
           description: |
-            The `text` field is empty or only whitespace.
+            The `text` field is missing, null, empty or only whitespace ("text is required").
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -62400,8 +62878,8 @@ paths:
                 $ref: '#/components/schemas/SpeechProxyError'
         '422':
           description: |
-            The JSON body fails the speech service's validation - `text` is missing, or a
-            field has the wrong type. `detail` carries the one-line summary of what to fix.
+            The JSON body fails the speech service's validation - a field has the wrong
+            type. `detail` carries the one-line summary of what to fix.
           content:
             application/json:
               schema:
@@ -62500,6 +62978,9 @@ paths:
         outside `A-Za-z0-9._:-` removed and cut to 64 characters (`trace/42`
         comes back as `trace42`), or a new one when none was sent or nothing
         usable is left. Quote it when reporting a problem.
+
+        **Scope:** `semantic:write`. A token holding only `semantic:read` gets `403`, unlike
+        `POST /search`.
       operationId: retrieve
       x-pipeshub-sdk: true
       x-speakeasy-usage-example:
@@ -62657,14 +63138,13 @@ paths:
         `GET /search`. With `saveHistory: false` nothing is saved and
         there is no `searchId`.
 
-        **Scopes:** an OAuth token needs `semantic:write`. The gateway also lets a token holding
-        only `semantic:read` through, but the search service then refuses it with the same `403`
-        ("Insufficient scope. Required: semantic:write"). Known defect.
+        **Scopes:** an OAuth token needs `semantic:read` or `semantic:write`; either one is enough, so
+        the requirement below names the smaller one.
       operationId: search
       x-pipeshub-sdk: true
       security:
         - bearerAuth: []
-        - oauth2: [semantic:write]
+        - oauth2: [semantic:read]
       requestBody:
         required: true
         description: "Request payload"
@@ -62747,11 +63227,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Bearer token lacks the `semantic:write` scope. A token holding neither `semantic:read`
-            nor `semantic:write` is refused by the gateway ("Insufficient scope. Required:
-            semantic:read or semantic:write"), before the body is validated. One holding only
-            `semantic:read` passes the gateway and the body check, and is then refused by the
-            search service ("Insufficient scope. Required: semantic:write").
+            Bearer token holds neither `semantic:read` nor `semantic:write`. The gateway refuses
+            it before the body is validated ("Insufficient scope. Required: semantic:read or
+            semantic:write").
           content:
             application/json:
               schema:
@@ -62798,6 +63276,10 @@ paths:
         '502':
           description: |
             The upstream AI search service returned an invalid response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The upstream AI search service is temporarily unavailable, or
@@ -63338,6 +63820,9 @@ paths:
         `isArchived: false`; an archived or already-deleted row is `404`.
         The optional `shared`, `startDate` and `endDate` query filters must
         also match, otherwise `404`; `search` is validated but has no effect.
+
+        **Scope:** `semantic:delete`. The default scope set of a new personal access token leaves it
+        out; ask for it when creating the token.
       operationId: deleteSearchById
       x-pipeshub-sdk: true
       security:
@@ -63991,6 +64476,9 @@ paths:
         - Customer support bot with product knowledge
         - Code review assistant with repository access
         - HR assistant with policy documents
+
+        **Scope:** `agent:write`. The default scope set of a new personal access token leaves it
+        out; ask for it when creating the token.
       operationId: createAgent
       x-pipeshub-sdk: true
       security:
@@ -65490,13 +65978,21 @@ paths:
         '409':
           description: >
             A sent message carries the attachment, so it is kept and removed with that
-            conversation instead. Forwarded from the query service with an empty body.
+            conversation instead. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            The record exists but is not a chat attachment, or is not owned by
-            the caller (for example another member's upload). Forwarded from
-            the query service with an empty body. An id that names no record
-            answers 204.
+            No chat attachment of the caller's has this id: it names no record, a
+            record that is not a chat attachment, another organization's record, or
+            another member's upload. All four get the same answer, so an id is never
+            confirmed. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -65506,15 +66002,30 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The query service failed while deleting the attachment (it answered `500` or
+            another server error). The attachment may still be there; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            The graph store could not be read while checking that the caller uploaded the
-            attachment, so nothing was deleted. Forwarded from the query service with an empty
-            body; try again later.
+            The check that no sent message carries the attachment, or a store, could not
+            answer. When the check could not answer, nothing was deleted. When a store
+            failed during the delete, the file's contents may already be gone while the
+            attachment itself remains. Try again later. The message is the gateway's own,
+            not the query service's reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         default:
           description: >
-            Other status codes are forwarded from the query service (e.g. 404) with an **empty**
-            response body from this route.
+            Another status the query service answers is forwarded. A `4xx` carries the
+            query service's reason when the gateway keeps its status, and has no body
+            otherwise.
   /agents/{agentKey}/conversations/stream:
     post:
       tags:
@@ -65984,6 +66495,10 @@ paths:
             byte (`error.code`): `HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST`
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -66476,11 +66991,19 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: The model provider's content filter blocked the request.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           description: |
             No usable LLM — none is configured for the organization, the
@@ -67412,6 +67935,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            Conversation not found: it does not exist, is already deleted, belongs to another agent, or the
+            caller can neither own nor see it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error while deleting the agent conversation.
@@ -67856,11 +68387,19 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: The model provider's content filter blocked the request.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           description: |
             No usable LLM — none is configured for the organization, the
@@ -68585,6 +69124,11 @@ paths:
         1. OAuth only: `GET /{id}/oauth/authorize`, then `GET /oauth/callback`
         2. Optionally set sync and filters via `PUT /{id}/config/filters-sync`
         3. Turn sync on via `POST /{id}/toggle`
+
+        **Tokens:** with an OAuth access token or a personal access token, only `connectorType`,
+        `instanceName`, `scope`, `authType` and `config.sync` / `config.filters` may be sent, and
+        `config.auth` only when empty; any other key gets `403`. Sending credentials needs an
+        interactive user session.
       operationId: createConnectorInstance
       x-pipeshub-sdk: true
       security:
@@ -74327,7 +74871,11 @@ paths:
         Same response shape as GET /toolsets/my-toolsets (pagination, filterCounts, toolsets), except
         there is no `authStatus` filter. Any user who can see the agent may call it (a service-account
         agent is shared with the whole organization as reader); the agent's saved credentials (`auth`)
-        are returned only to users who can edit the agent. Query parameters other than the five below
+        are returned only to users who can edit the agent, and even then masked: every value is `••••••••`
+        except fields the toolset's auth schema declares and does not mark secret (such as a base URL or
+        an email). OAuth client secrets, fields the schema does not declare, and nested objects (stored
+        tokens) are always masked. Sending `••••••••` back on a credentials update keeps the stored value;
+        a masked value cannot be used to authenticate. Query parameters other than the five below
         are dropped without an error, and each parameter may be sent once only.
       operationId: getAgentToolsets
       security:
@@ -75148,6 +75696,12 @@ paths:
             this action: ...`), an `OAUTH` one lacks `clientId` or `clientSecret` (`Enter the client ID
             and client secret of your own OAuth app.`), an address is not public or a URL is not http(s),
             or the toolset connects to a server by host name, which only an administrator can add.
+            For any instance whose auth type is not `OAUTH` (`HTTP_BAD_REQUEST`, `Missing required settings:
+            ...` naming each one): `authConfig` lacks a setting the toolset marks required for setup, such as
+            a Jira or Confluence `baseUrl`, a MariaDB or Redshift `host`, or a Redshift `database`. A
+            database's `port` may be left out (its client default is used), a field with a default value is
+            not checked, and a setting counts under the other names its client reads: `hostname` for
+            MariaDB, `hostname` or `endpoint` for Redshift, `db` or `databaseName` for a database.
 
             A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
             Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
@@ -79408,11 +79962,29 @@ paths:
         '403':
           description: The token lacks the required scope
         '409':
-          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`)
+          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: A newer release of the server wrote this repository (`state_newer_release`); nothing was changed. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '411':
           description: The request has no Content-Length (a chunked body)
         '413':
-          description: The request body is over the size limit
+          description: The request body is over the size limit (`detail.reasonCode` is `body_too_large`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '422':
           description: The body names a field this API does not accept, or the name has markup, control or format characters
     get:
@@ -79422,7 +79994,7 @@ paths:
       description: |
         `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready` (searchable; when some files failed to index, `note` says so, `indexing.failed` counts every one and `failedFiles` lists at most 50 with their reasons), `failed` or `stuck` (the commit is
         more than two minutes old and no sync is running; commit again). Polling also restarts a sync that was
-        coalesced with a newer commit.
+        coalesced with a newer commit. `commit` is the state of the build that publishes the pushed files; while it is pending `state` is `syncing`.
       operationId: getLocalRepo
       security:
         - bearerAuth: []
@@ -79440,8 +80012,22 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user, or one outside the token's connection limit
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: The repository's connector or its failed files could not be read from the graph just now; try again
+          description: Another request is changing this repository (`repository_busy`), a newer release of the server wrote it (`state_newer_release`), or the repository's connector or its failed files could not be read from the graph just now (`graph_unavailable`). Every cause answers with the `LocalRepoRefusal` body and a `Retry-After`; retry after it.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
     delete:
       tags:
         - Local Repositories
@@ -79472,6 +80058,12 @@ paths:
       description: |
         Returns the paths to upload. With `complete: true` the server deletes every path the list leaves out;
         `deleted` removes paths explicitly (a rename is a deleted path plus a new one).
+
+        A client that can send the rest of a page again sets `resumable: true`: the server then stops at its time budget (counted from the arrival
+        of the request) and reports how many deletions were applied (`deletedProcessed`) and how many entries it judged (`processed`); the
+        client sends the entries from `processed` on again, and the deletions from `deletedProcessed` on again (a page can stop in its deletions with
+        `processed: 0`); it repeats until both lists are consumed. The server stops early only when `resumable` is true and `complete` is false: a page
+        with `complete: true` is always judged whole, whatever `resumable` says, and so is any page without `resumable`.
       operationId: diffLocalRepoManifest
       security:
         - bearerAuth: []
@@ -79503,6 +80095,10 @@ paths:
                 complete:
                   type: boolean
                   default: false
+                resumable:
+                  type: boolean
+                  default: false
+                  description: The client will send the entries the server did not judge again (see `processed`).
                 deleted:
                   type: array
                   items:
@@ -79527,14 +80123,46 @@ paths:
                     type: integer
                   rejected:
                     $ref: '#/components/schemas/LocalRepoRejected'
+                  processed:
+                    type: integer
+                    description: How many of the page's entries were judged (all of them unless the page was `resumable` and ran out of time).
+                  deletedProcessed:
+                    type: integer
+                    description: How many of the page's `deleted` paths were applied.
         '401':
           description: Unauthorized
         '403':
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '413':
-          description: Too many manifest entries
+          description: Too many manifest entries (`too_many_entries`, with `detail.limit`), or a body over the size limit (`body_too_large`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '507':
+          description: The server's disk is full (`disk_full`); nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/files:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -79591,10 +80219,17 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '413':
           description: |
-            Two different refusals. A batch over `limits.maxBatchFiles` or `limits.maxBatchBytes`, or a body over the size limit, stores nothing and
-            answers `{ "detail": "..." }`. An upload that would take the user's repositories past `limits.maxUserBytes` stores the files that fit
+            Two different refusals. A batch of more than `limits.maxBatchFiles` files, a batch of several files over `limits.maxBatchBytes` (one
+            file may be larger), or a body over the size limit, stores nothing and answers `{ "detail": { "reasonCode": ..., "message": ... } }`
+            with `reasonCode` `batch_too_large` or `body_too_large` (and `error.reasonCode` repeats it). An upload that would take the user's repositories past `limits.maxUserBytes` stores the files that fit
             and answers with the body below: send the files in `rejected` again only after removing something, and do not commit a repository
             believing that every file arrived.
           content:
@@ -79603,13 +80238,33 @@ paths:
                 type: object
                 properties:
                   detail:
-                    type: string
+                    oneOf:
+                      - type: string
+                      - $ref: '#/components/schemas/LocalRepoRefusal/properties/detail'
+                  error:
+                    $ref: '#/components/schemas/LocalRepoRefusal/properties/error'
                   stored:
                     type: array
                     items:
                       type: string
                   rejected:
                     $ref: '#/components/schemas/LocalRepoRejected'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`; nothing was stored.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '507':
+          description: The server's disk is full (`disk_full`); nothing was stored. A file the volume cannot take without eating into the reserve is `rejected` with `insufficient_space` instead.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/commit:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -79617,7 +80272,14 @@ paths:
       tags:
         - Local Repositories
       summary: Start indexing the pushed files
-      description: Bumps the repository generation and starts a sync. Safe to call after every burst of changes.
+      description: |
+        Asks for the pushed files to be published as a new generation, and starts a sync once they are. Safe to call after every burst of changes.
+
+        The publishing is a background build: this call waits a short time for a small repository and otherwise answers `202` at once. The
+        reply's `commit.epoch` is the repository's current commit epoch when the reply is made, which is the one this call asked for unless another
+        commit queued a later one meanwhile (then it is that later one); the files of this call are published when `commit.committedEpoch`
+        reaches the epoch it was given, and `state` stays `syncing` until then. A commit made while a build runs gets the next epoch when files were pushed since the build took its snapshot,
+        and otherwise joins it. A build that failed is reported as `failed` with `commit.reason`; commit again to repeat it.
       operationId: commitLocalRepo
       security:
         - bearerAuth: []
@@ -79637,7 +80299,7 @@ paths:
                   description: What the client left out before sending, as a count per reason (`ignored_folder`, `binary`, `too_large`, `linked`, `unreadable`). Shown in the status.
       responses:
         '202':
-          description: Accepted; the current status
+          description: Accepted; the current status, with the `commit` object
           content:
             application/json:
               schema:
@@ -79648,6 +80310,22 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
 
   # -------------------- Skills --------------------
   /api-toolsets/validate:
@@ -84660,9 +85338,11 @@ paths:
       description: |
         Delete an OAuth configuration.
 
-        **Admin Only:**
+        **Who may delete:**
 
-        Only admins can delete OAuth configurations.
+        Admins delete the organization's OAuth configurations. A person's own OAuth app, made
+        when they entered their own client ID and secret on a personal connector, is deleted
+        by that person only; to everyone else it answers like a missing one.
 
         **Warning:**
 
@@ -84714,7 +85394,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `connector:delete` scope
-            - the token lacks `connector:delete`, or the caller is not an admin
+            - the token lacks `connector:delete`, or the caller is not an admin and the configuration is not their own app
 
             The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
           content:
@@ -84916,6 +85596,16 @@ paths:
                       enum: [local]
                     mountName:
                       type: string
+                      minLength: 1
+                      maxLength: 255
+                      description: |
+                        The folder local storage keeps its files in, inside the server's storage folder.
+                        Default `PipesHub`. One folder name of at most 255 bytes in UTF-8 (`maxLength`
+                        counts characters, so a name with characters beyond ASCII can be refused below it):
+                        no `/`, `\` or `:`, no control characters, not starting with a space and not
+                        ending with a space or a dot. Any other value is refused with a 400. Files already
+                        stored stay under the mount name they were saved with: they cannot be opened under
+                        another one.
                     baseUrl:
                       type: string
                       pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
@@ -85028,6 +85718,16 @@ paths:
                       enum: [local]
                     mountName:
                       type: string
+                      minLength: 1
+                      maxLength: 255
+                      description: |
+                        The folder local storage keeps its files in, inside the server's storage folder.
+                        Default `PipesHub`. One folder name of at most 255 bytes in UTF-8 (`maxLength`
+                        counts characters, so a name with characters beyond ASCII can be refused below it):
+                        no `/`, `\` or `:`, no control characters, not starting with a space and not
+                        ending with a space or a dot. Any other value is refused with a 400. Files already
+                        stored stay under the mount name they were saved with: they cannot be opened under
+                        another one.
                     baseUrl:
                       type: string
                       pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
@@ -85051,9 +85751,14 @@ paths:
             failed capability and its reason.
 
             Saving local storage on a deployment that may run more than one app replica
-            (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused (`HTTP_BAD_REQUEST`, `Local storage keeps
-            files on each server's own disk, and this deployment runs up to <n> app replicas: ... Use S3
-            or Azure Blob storage, or run a single replica.`).
+            (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused unless every replica shares the one folder
+            (`PIPESHUB_LOCAL_STORAGE_SHARED` is `true` and `PIPESHUB_LOCAL_STORAGE_DIR` is set)
+            (`HTTP_BAD_REQUEST`, `Local storage keeps files on each server's own disk, and this deployment
+            runs up to <n> app replicas: ... Use S3 or Azure Blob storage, or run a single replica.`).
+
+            A local storage `mountName` that is not one folder name is refused (`VALIDATION_ERROR`,
+            `A mount name is one folder name of at most 255 bytes: no /, \ or :, no control characters, not
+            starting with a space and not ending with a space or a dot.`).
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
@@ -85225,11 +85930,18 @@ paths:
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
 
+            `error_code: credential_reentry_required` (`CredentialReentryRequiredError`) when the
+            `host` or `port` changes while `username` or `password` is sent as the mask
+            `****************`: the saved login is not sent to a new host or port (the port also picks
+            TLS). Send them in full. Host names are compared ignoring case and a trailing dot.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/CredentialReentryRequiredError'
         '401':
           description: Unauthorized
           content:
@@ -86523,7 +87235,7 @@ paths:
               required: [modelType, provider, configuration, models]
               properties:
                 modelType:
-                  type: string
+                  $ref: '#/components/schemas/SavableModelType'
                 provider:
                   type: string
                 configuration:
@@ -87059,7 +87771,7 @@ paths:
           in: path
           required: true
           schema:
-            $ref: '#/components/schemas/ModelType'
+            $ref: '#/components/schemas/SavableModelType'
         - name: modelKey
           in: path
           required: true
@@ -87939,6 +88651,11 @@ paths:
             unreachable one 500 with the same body. A missing API key for serper, tavily, exa
             or brave is refused by the health check itself, before any outside call.
 
+            `error_code: credential_reentry_required` (`CredentialReentryRequiredError`) when
+            `apiKey` is sent as the mask `****************` while `provider` or
+            `configuration.baseUrl` changes: the saved key is not sent to a new address. Send the
+            key in full. Nothing is checked or stored.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -87946,6 +88663,7 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
+                  - $ref: '#/components/schemas/CredentialReentryRequiredError'
         '408':
           description: |
             The provider health check did not get an answer in time (DuckDuckGo within 20
@@ -88805,6 +89523,21 @@ paths:
                   settings:
                     type: object
                     description: The settings every reader now sees (as GET returns them)
+                  warnings:
+                    type: array
+                    description: |
+                      Present only when the settings were saved but part of the save could not be completed.
+                      Each `message` is written for the admin and can be shown as is.
+                    items:
+                      type: object
+                      required: [code, message]
+                      properties:
+                        code:
+                          type: string
+                          description: Stable identifier of the warning
+                        message:
+                          type: string
+                          minLength: 1
         '400':
           description: |
             Invalid settings.
@@ -95424,8 +96157,8 @@ paths:
                         errorType: { type: string, pattern: '^[a-z][a-z0-9_]{0,63}$' }
                         truncatedBy:
                           type: string
-                          enum: [budget, turns, time]
-                          description: An answered completion whose work a limit cut short (BUDGETEND); journaled on run.completed. Refused on any other transition.
+                          enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
+                          description: An answered completion whose work was cut short (BUDGETEND); journaled on run.completed. Refused on any other transition.
                         childResult:
                           type: object
                           additionalProperties: false
@@ -101798,18 +102531,46 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token lacks the `semantic:read` or `semantic:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: The connected app's knowledge limit is too large to resolve.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '501':
           description: This deployment does not keep records on local file storage. Use `POST /search`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: The AI search service is temporarily unavailable or could not be reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: The AI search service did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /search/entities:
     post:
@@ -101864,14 +102625,34 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token lacks the `semantic:read` or `semantic:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: Entity search is not available in this deployment, could not reach the AI search service, or timed out before the access check finished. This is not an empty result; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: The AI search service did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /search/entities/neighbors:
     post:
@@ -101922,14 +102703,34 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token lacks the `semantic:read` or `semantic:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: The AI search service did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: The AI search service could not be reached, or the lookup failed or timed out. This is not an empty result; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /search/entities/capabilities:
     get:
@@ -101987,16 +102788,34 @@ paths:
         People to pick in an Author filter (or, with `role=editor`, a Last modified by
         filter): those whose name starts with `q`, or whose email is `q`, and who are
         linked by that role to a record the caller can read. With `agentKey`, only
-        records in that agent's knowledge count. The organisation directory is never
-        listed: a name that matches no one and a person linked only to records the
-        caller cannot read both give an empty list. With `connectorIds`, only records
-        in those apps or collections count.
+        records in that agent's knowledge count. With `connectorIds`, only records
+        in those apps or collections count. With `members=true`, active members of the
+        caller's organization that the same name rules match (every member for an empty
+        `q`) follow, by name, marked `linked: false`, until `limit` (for an OAuth app or
+        token, only when it also holds `user:read`); type more of a name to reach a
+        member past `limit`. Service accounts and disabled users are never listed, and a
+        removed member may stay listed for a short while. If the member list cannot be
+        read, the call answers 503. A person who is not a member is listed only through
+        a record the caller can read: a name that matches neither a member nor a person
+        linked to a readable record gives no row, and so does a non-member linked only
+        to records the caller cannot read.
 
-        An empty `q` lists only the caller, marked `isCurrentUser`. Names match by
-        prefix from 3 characters; 2 characters match a whole name only; an exact name
+        An empty `q` lists the caller first, marked `isCurrentUser`, then other people
+        linked by that role to the searchable (indexed) records the caller can read,
+        newest first. A record's time is its last-modified time at the source, else the
+        time it was last updated here (an upload may carry a date its content states);
+        the newest 500 such records count. `limit` counts the whole result, the
+        caller included, so `limit=1` returns the caller alone. A listed person is named
+        by their name; an exact-email search may not find them (no email, or an address
+        that search does not accept). The caller is listed even when no readable record
+        links them. The order uses only records the caller can read. When the database
+        in use cannot list recent records (PostgreSQL today), an empty `q` returns the
+        caller alone. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
         or email is preferred over a prefix. The lookup reads the people the name
         matches, never every record the caller can read, under a time limit: a name
         that cannot be checked in time answers 503, and more of the name narrows it.
+        With `members=true`, the members after them are read from the organization's
+        member list.
       operationId: searchPeople
       security:
         - bearerAuth: []
@@ -102045,9 +102864,18 @@ paths:
             type: string
             maxLength: 8000
             pattern: '^[A-Za-z0-9_\-:.,]*$'
+        - name: members
+          in: query
+          required: false
+          description: "`true` also lists the organization's other members after the linked people, marked `linked: false`."
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
-          description: The people, the caller first, then by name.
+          description: >-
+            The people, the caller first. With a name in `q`, the rest by name; with an empty
+            `q`, the rest by their newest searchable record the caller can read, newest first.
           content:
             application/json:
               schema:

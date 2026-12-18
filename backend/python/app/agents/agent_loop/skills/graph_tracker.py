@@ -27,6 +27,8 @@ from app.config.constants.arangodb import CollectionNames
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 __all__ = ["GraphUsageTracker"]
@@ -56,17 +58,29 @@ def _doc_to_experience(name: str, doc: dict | None) -> SkillExperience:
 
 
 class GraphUsageTracker(SkillUsageTracker):
-    def __init__(self, graph_provider: "IGraphDBProvider", org_id: str, user_id: str) -> None:
+    def __init__(
+        self,
+        graph_provider: "IGraphDBProvider",
+        org_id: str,
+        user_id: str,
+        *,
+        visible: "Callable[[dict], bool]",
+    ) -> None:
+        """`visible` is the store's own visibility rule (`GraphSkillStore.can_see`), so usage is
+        read and written for exactly the skills the caller can read. There is no default: a
+        tracker with no rule would answer for every skill in the org. A skill the caller cannot
+        see answers like one that does not exist."""
         self._graph = graph_provider
         self._org_id = org_id
         self._user_id = user_id
+        self._visible = visible
 
     def _key(self, name: str) -> str:
         return f"{self._org_id}_{name}"
 
     async def _get_org_doc(self, name: str) -> dict | None:
         doc = await self._graph.get_document(self._key(name), _SKILLS)
-        if doc is None or doc.get("orgId") != self._org_id:
+        if doc is None or doc.get("orgId") != self._org_id or not self._visible(doc):
             return None
         return doc
 
@@ -103,7 +117,7 @@ class GraphUsageTracker(SkillUsageTracker):
         return _doc_to_experience(skill_name, doc)
 
     async def get_underperforming(self, threshold: float = 0.5) -> list[SkillExperience]:
-        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id})
+        docs = [d for d in await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}) if self._visible(d)]
         underperforming: list[SkillExperience] = []
         for doc in docs:
             experience = _doc_to_experience(doc.get("name", ""), doc)
@@ -114,7 +128,7 @@ class GraphUsageTracker(SkillUsageTracker):
 
     async def get_unused(self, since_days: int = 30) -> list[SkillExperience]:
         cutoff = datetime.now(timezone.utc) - timedelta(days=since_days)
-        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id})
+        docs = [d for d in await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}) if self._visible(d)]
         unused: list[SkillExperience] = []
         for doc in docs:
             experience = _doc_to_experience(doc.get("name", ""), doc)

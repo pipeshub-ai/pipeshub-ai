@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from enum import Enum
@@ -390,10 +391,10 @@ def _team_name(team: dict[str, Any] | None, org_id: str) -> str | None:
     return team.get("name") or None
 
 
-async def _author_user(graph: IGraphDBProvider, author_id: str) -> dict[str, Any] | None:
-    """An author is stamped under the graph key (REST) or the user id (run time)."""
+async def _author_user(graph: IGraphDBProvider, author_id: str, org_id: str) -> dict[str, Any] | None:
+    """An author is stamped under the graph key (REST) or the user id (run time); the user id is looked up in ``org_id``."""
     user = await graph.get_document(author_id, CollectionNames.USERS.value)
-    return user if user is not None else await graph.get_user_by_user_id(author_id)
+    return user if user is not None else await graph.get_user_by_user_id(author_id, org_id=org_id)
 
 
 async def _sharing_names(
@@ -407,7 +408,7 @@ async def _sharing_names(
             continue
         author = sharing.author_id
         if author and author not in authors:
-            user = await _author_user(graph, author)
+            user = await _author_user(graph, author, org_id)
             authors[author] = user if _person_name(user, org_id) is not None else None
         if sharing.team_id and sharing.team_id not in teams:
             teams[sharing.team_id] = _team_name(
@@ -672,6 +673,17 @@ async def _load_skill_metadata(manager: SkillManager, name: str) -> SkillMetadat
     return skill.metadata
 
 
+def _edits(ctx: dict[str, Any], sharing: SkillSharing | None) -> bool:
+    """Whether the caller works on the skill rather than only uses it: their own, or a team or org command they
+    wrote or govern. Only they see it in the editor and read its earlier versions."""
+    return (
+        sharing is None
+        or sharing.scope not in SkillScope.SHARED
+        or sharing.author_id == ctx["userKey"]
+        or ctx["rights"].manages(sharing.scope, sharing.team_id)
+    )
+
+
 def _require_manager_of(ctx: dict[str, Any], sharing: SkillSharing | None) -> None:
     """A team or org command is changed by those who govern it (an org admin; a team's owner), never by whoever
     happens to see it. Personal skills are already the caller's own: the store shows no one else's."""
@@ -884,14 +896,7 @@ async def list_skills(
         metadatas = [m for m in metadatas if m.invocation_user and m.status == SkillStatus.ACTIVE]
     else:
         # The editor lists what the caller may change; team and org commands they only use stay in the menu.
-        rights: SharedSkillRights = ctx["rights"]
-        metadatas = [
-            m for m in metadatas
-            if (s := sharings.get(m.name)) is None
-            or s.scope not in SkillScope.SHARED
-            or s.author_id == ctx["userKey"]
-            or rights.manages(s.scope, s.team_id)
-        ]
+        metadatas = [m for m in metadatas if _edits(ctx, sharings.get(m.name))]
     authors, teams = await _sharing_names(ctx["graph_provider"], current_org_id(), [s for m in metadatas if (s := sharings.get(m.name))])
     reviews = await _review_standings(request, ctx, [m.name for m in metadatas if m.source == SkillSource.IMPORTED])
     return JSONResponse(status_code=200, content={"skills": [
@@ -934,15 +939,44 @@ async def _review_standings(request: Request, ctx: dict[str, Any], names: list[s
     if not names:
         return {}
     trust = SkillTrust(request.app.container.config_service())
+    org_id = current_org_id()
     out: dict[str, Any] = {}
-    for name in names:
-        digest, files = await _current_bundle(ctx["graph_provider"], current_org_id(), name)
-        if digest is not None:
-            try:
-                out[name] = await trust.standing(current_org_id(), name, digest, files)
-            except Exception:
-                out[name] = {"state": "untrusted", "reasonCode": "review_unreadable", "digest": digest, "findings": []}
+    gate = asyncio.Semaphore(_REVIEW_READS)
+
+    async def review(name: str) -> None:
+        async with gate:
+            digest, files = await _listed_bundle(ctx["graph_provider"], org_id, name)
+            if digest is not None:
+                try:
+                    out[name] = await trust.standing(org_id, name, digest, files)
+                except Exception:
+                    out[name] = {"state": "untrusted", "reasonCode": "review_unreadable", "digest": digest, "findings": []}
+
+    await asyncio.gather(*(review(name) for name in names))
     return out
+
+
+# A digest names exactly the bytes of a bundle, so a cached bundle never goes stale: the review itself is still
+# decided on every listing, only the download is saved.
+_LISTED_BUNDLES: OrderedDict[str, dict[str, bytes]] = OrderedDict()
+_LISTED_BUNDLES_MAX_BYTES = 32 * 1024 * 1024
+_REVIEW_READS = 8
+
+
+async def _listed_bundle(graph: IGraphDBProvider, org_id: str, name: str) -> tuple[str | None, dict[str, bytes]]:
+    """`_current_bundle`, with the files of a digest already read taken from memory: the digest comes from the
+    stored metadata, and only bundles whose files were read and hashed to that digest are kept."""
+    digest = await GraphSkillSource(graph).content_digest(org_id, SkillRef(name=name, version=None))
+    if digest is not None and (files := _LISTED_BUNDLES.get(digest)) is not None:
+        _LISTED_BUNDLES.move_to_end(digest)
+        return digest, files
+    digest, files = await _current_bundle(graph, org_id, name)
+    size = sum(len(data) for data in files.values())
+    if digest is not None and size <= _LISTED_BUNDLES_MAX_BYTES:
+        _LISTED_BUNDLES[digest] = files
+        while sum(len(d) for f in _LISTED_BUNDLES.values() for d in f.values()) > _LISTED_BUNDLES_MAX_BYTES:
+            _LISTED_BUNDLES.popitem(last=False)
+    return digest, files
 
 
 @router.get("/categories", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
@@ -1060,7 +1094,7 @@ async def command_provenance(
     services = await _get_services(request)
     org_id = _caller_org(request)
     graph = services["graph_provider"]
-    author = _person_name(await graph.get_user_by_user_id(author_id), org_id) if author_id else None
+    author = _person_name(await graph.get_user_by_user_id(author_id, org_id=org_id), org_id) if author_id else None
     team = _team_name(await graph.get_document(team_id, CollectionNames.TEAMS.value), org_id) if team_id else None
     return JSONResponse(status_code=200, content={"author": author, "authorFormer": author is None, "team": team})
 
@@ -1382,13 +1416,14 @@ async def delete_skill(request: Request, name: str, detach: Annotated[bool, Quer
 async def list_versions(request: Request, name: str) -> JSONResponse:
     """The current version first, then the archived ones newest first, each author named as people see them.
     The current version is listed because its save's note lives on the skill, not in the archive, and authors are
-    named here because the stored ``updatedBy`` is a graph key no screen can show (UIADOPT2-FU-1)."""
-    manager, ctx = await _build_manager(request)
+    named here because the stored ``updatedBy`` is a graph key no screen can show (UIADOPT2-FU-1). Who only uses a
+    shared skill gets its current version alone: earlier ones may hold text its owner has since removed."""
+    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
+    store: GraphSkillStore = ctx["store"]
     try:
-        versions = await manager.list_versions(name)
+        versions = await manager.list_versions(name) if _edits(ctx, await store.sharing(name)) else []
     except RegistryError as e:
         raise _handle_registry_error(e) from e
-    store: GraphSkillStore = ctx["store"]
     entries: list[dict[str, Any]] = [
         {"version": v.version, "updatedBy": v.updated_by, "createdAt": v.created_at, "summary": v.summary, "current": False}
         for v in versions
@@ -1400,7 +1435,7 @@ async def list_versions(request: Request, name: str) -> JSONResponse:
     graph = ctx["graph_provider"]
     names: dict[str, str | None] = {}
     for author in {e["updatedBy"] for e in entries if e["updatedBy"]}:
-        names[author] = _person_name(await _author_user(graph, author), org_id)
+        names[author] = _person_name(await _author_user(graph, author, org_id), org_id)
     for e in entries:
         by = e["updatedBy"]
         e["updatedByName"] = names.get(by) if by else None
@@ -1429,9 +1464,15 @@ async def _current_version_entry(manager: Any, store: GraphSkillStore, name: str
 
 @router.get("/{name}/versions/{version}", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
 async def get_version(request: Request, name: str, version: str) -> JSONResponse:
-    manager, _ctx = await _build_manager(request)
+    """A version of the skill. Who only uses a shared skill reads its current version alone; any other is
+    answered as one that does not exist."""
+    manager, ctx = await _build_manager(request, ask_admin=_admin_question(request), manage=name)
     try:
-        skill = await manager.get_version(name, version)
+        if _edits(ctx, await ctx["store"].sharing(name)):
+            skill = await manager.get_version(name, version)
+        else:
+            current = await manager.get_skill(name)
+            skill = current if current is not None and current.metadata.version == version else None
     except RegistryError as e:
         raise _handle_registry_error(e) from e
     if skill is None:

@@ -211,6 +211,7 @@
     "sandboxWait": "Čeká se na volný sandbox…",
     "engineVersionWait": "Pozastaveno: čeká se na kompatibilní verzi programovacího enginu…",
     "storeWait": "Úložiště souborů neodpovídá; úloha bude pokračovat, jakmile bude znovu dostupné…",
+    "capabilityWait": "Čeká se, až bude připojená aplikace nebo nástroj tohoto agenta znovu dostupný…",
     "remoteImageBlocked": "Externí obrázek nebyl načten",
     "remoteImageFrom": "z {{host}}",
     "remoteImageLoad": "Načíst obrázek",
@@ -319,7 +320,7 @@
         "description": "Připojte LLM, který bude pohánět odpovědi ve vyhledávání a přehledy"
       },
       "embeddingModel": {
-        "title": "Embedding model",
+        "title": "Model embeddingů",
         "description": "Zapněte sémantické vyhledávání ve vašich dokumentech"
       },
       "storage": {
@@ -377,7 +378,7 @@
     "stepSmtp": {
       "stepName": "SMTP",
       "infoBanner": "Tento krok doporučujeme – zapne e-maily, pozvánky a obnovení hesla",
-      "hostLabel": "SMTP host*",
+      "hostLabel": "Hostitel SMTP*",
       "hostPlaceholder": "např. smtp.gmail.com",
       "portLabel": "Port",
       "portPlaceholder": "např. 587",
@@ -442,8 +443,7 @@
     "inboxUnread": "Doručené, nepřečtené: {{count}}",
     "inboxTooltip": "Doručené: co se stalo a co potřebuje vaši pozornost",
     "home": "Domů",
-    "needsYou": "Čeká na vás",
-    "jobs": "Úlohy",
+    "tasks": "Úkoly",
     "jobsWorkingAria_one": "{{count}} úloha právě běží",
     "jobsWorkingAria_few": "{{count}} úlohy právě běží",
     "jobsWorkingAria_many": "{{count}} úloh právě běží",
@@ -526,7 +526,8 @@
       "titleAgent": "Chat agenta s vámi sdílí {{name}}",
       "body": "Nyní můžete otevřít „{{chat}}“.",
       "bodyNoTitle": "Nyní jej můžete otevřít v části „{{place}}“.",
-      "someone": "Kolega"
+      "someone": "Kolega",
+      "open": "Otevřít chat"
     },
     "loadFailed": "Nepodařilo se načíst oznámení",
     "updateFailed": "Oznámení se nepodařilo aktualizovat",
@@ -607,7 +608,10 @@
     "applyFilters": "Použít filtry",
     "sort": "Řazení",
     "sortAscending": "Vzestupně",
-    "sortDescending": "Sestupně"
+    "sortDescending": "Sestupně",
+    "otherMembers": "Další členové",
+    "otherMembersNote": "V nedávném obsahu, ke kterému máte přístup, od nich nic není.",
+    "authorsMore": "Zobrazuje se prvních {{count}} lidí. Další najdete zadáním jména."
   },
   "form": {
     "leaveBlankToKeep": "Ponechte prázdné, chcete-li zachovat stávající hodnotu.",
@@ -898,6 +902,7 @@
     "emptyCollection": "Tato kolekce je prázdná",
     "addFirstItem": "Začněte přidáním první položky",
     "folderEmpty": "Tato složka je prázdná",
+    "emptyPageMore": "Na této stránce nejsou žádné položky. Mohou následovat další.",
     "itemStats": "V této složce kolekce máte {{collections}} kolekcí a {{files}} souborů",
     "searchPlaceholder": "např. Obchodní dokumenty",
     "searchMinChars": "Pro vyhledávání jsou potřeba alespoň 2 znaky",
@@ -907,6 +912,7 @@
     "noRecords": "Nebyly nalezeny žádné záznamy",
     "collectionsLoadFailed": "Nepodařilo se načíst vaše kolekce. Zkontrolujte připojení a poté vyberte {{action}}.",
     "searchEmptyHint": "Nepodařilo se najít, co hledáte. Zkuste vyhledat něco jiného.",
+    "filtersUnread": "Některé filtry zatím nešlo ověřit. Seznam se načte, jakmile to půjde, nebo zrušte filtry a zobrazte vše.",
     "adjustFiltersHint": "Vyberte jiný zdroj nebo upravte filtry",
     "addFromCollectionsHint": "Firemní soubory nebo složky můžete přidat z kolekcí",
     "addFilesHint": "Přidejte své soubory nebo složky",
@@ -995,7 +1001,8 @@
     "selectionActionsNoticeEnterprise": "Výběr, které vybrané položky se indexují jako první, je součástí edice Enterprise.",
     "uploadExtrasNotice": "Indexovat tyto soubory jako první",
     "uploadExtrasNoticeEnterprise": "Výběr, které nahrané soubory se indexují jako první, je součástí edice Enterprise.",
-    "replaceFileWrongType": "Vyberte soubor .{{extension}}, kterým tento soubor nahradíte."
+    "replaceFileWrongType": "Vyberte soubor .{{extension}}, kterým tento soubor nahradíte.",
+    "authorFilterEmptyHint": "Nic od vybraných autorů neodpovídá těmto filtrům. Vyberte jiné autory nebo zrušte filtry."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2411,7 +2418,10 @@
       "selectedCount_one": "{{count}} vybrán",
       "selectedCount_few": "{{count}} vybráni",
       "selectedCount_many": "{{count}} vybraných",
-      "selectedCount_other": "{{count}} vybraných"
+      "selectedCount_other": "{{count}} vybraných",
+      "groupOtherMembers": "Další členové",
+      "otherMembersNote": "V nedávném obsahu, ke kterému máte přístup, od nich nic není.",
+      "peopleMore": "Zobrazuje se prvních {{count}} lidí. Další najdete zadáním jména."
     },
     "quickFilters": {
       "tab": "Rychlé filtry",
@@ -3624,7 +3634,7 @@
           "CAPS_TOO_LOW": "Místní servery modelů jsou pro tento režim příliš malé.",
           "SETTINGS_LOCKED": "Nastavení modelů AI tohoto pracovního prostoru se spravuje jinde a zde je jen pro čtení.",
           "PRIVATE_ENDPOINTS_BLOCKED": "Zásada pro koncové body modelů blokuje soukromé síťové adresy.",
-          "BELOW_DEPLOYMENT_FLOOR": "Toto nasazení je nastaveno na soukromý režim, proto tento režim nelze zvolit."
+          "BELOW_DEPLOYMENT_FLOOR": "Tento server byl nainstalován tak, aby vyžadoval soukromý režim, proto zde nelze zvolit Cloudové modely. Změnit to může jen ten, kdo server spravuje."
         },
         "liveness": {
           "live": "Okamžitě",
@@ -3641,7 +3651,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Soukromé režimy nejsou pro toto nasazení zapnuté.",
           "AI_MODE_CONTRACT_MISMATCH": "Nastavení režimů na serveru se změnilo. Načtěte stránku znovu a zkuste to znovu.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Toto nasazení tento režim nepovoluje.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Tento server byl nainstalován tak, aby vyžadoval soukromý režim, proto zde nelze zvolit Cloudové modely. Změnit to může jen ten, kdo server spravuje.",
           "AI_MODE_CARD_BLOCKED": "Tento režim zatím nelze zvolit.",
           "AI_MODE_SETTINGS_LOCKED": "Nastavení modelů AI tohoto pracovního prostoru se spravuje jinde a zde je jen pro čtení.",
           "AI_MODE_DIFF_CHANGED": "Nastavení modelů AI se od tohoto náhledu změnilo. Zkontrolujte aktualizované změny a potvrďte znovu.",
@@ -3759,7 +3769,8 @@
             "keepMax": "Ponechané výsledky",
             "sparseList": "Seznamy hledání podle klíčových slov"
           }
-        }
+        },
+        "howToChange": "Jak to změnit"
       },
       "locality": {
         "label": "Běží v této síti (místní)",
@@ -4338,6 +4349,7 @@
         "saveSuccessDescription": "Limit můžete kdykoli později změnit",
         "languageSaveSuccess": "Jazyk odpovědí uložen",
         "languageSaveSuccessDescription": "Nové odpovědi ho použijí od další zprávy",
+        "saveWarning": "Uloženo s upozorněním",
         "saveError": "Nepodařilo se aktualizovat nastavení Labs",
         "discardSuccess": "Úpravy byly zahozeny",
         "discardSuccessDescription": "Vaše změny byly vráceny zpět"
@@ -4481,7 +4493,7 @@
       "refreshInstance": "Obnovit údaje instance",
       "saveConfig": "Uložit konfiguraci",
       "continueToConfiguration": "Pokračovat ke konfiguraci",
-      "createConnector": "Create connector",
+      "createConnector": "Vytvořit konektor",
       "oauthSigningIn": "Dokončete přihlášení u svého poskytovatele…",
       "oauthNotConfirmed": "Přihlášení se nepodařilo potvrdit. Pokud jste okno zavřeli, zkuste to znovu výběrem možnosti Přihlásit se. Pokud jste přihlášení dokončili, zavřete tento panel a znovu jej otevřete a zkontrolujte, zda se zobrazuje Připojeno.",
       "oauthTimedOut": "Přihlášení vypršelo po 5 minutách. Zkuste to znovu výběrem možnosti Přihlásit se.",
@@ -4635,6 +4647,7 @@
         },
         "methodLabel": "Metoda ověřování",
         "methodPlaceholder": "Vyberte typ ověřování...",
+        "instanceNamePlaceholder": "např. Produkční {{name}}",
         "credentialsHeading": "Přihlašovací údaje {{name}}",
         "credentialsSubtext": "Zadejte své ověřovací údaje pro {{name}}",
         "oauthCreateHelperAdmin": "Pokud existují uložené OAuth aplikace, vyberte jednu výše, nebo zvolte Vytvořit novou OAuth aplikaci a níže zadejte přihlašovací údaje klienta. Nejprve zaregistrujte tuto URL přesměrování/zpětného volání u svého poskytovatele identity.",
@@ -4914,9 +4927,9 @@
         "title": "Filtry indexování a synchronizace",
         "description": "Filtry indexování platí vždy – podle potřeby přepněte logické hodnoty nebo upravte hodnoty. U filtrů synchronizace přidávejte jen to, co potřebujete; filtry seznamů a dat používají operátor a hodnotu a filtr synchronizace můžete vymazat, pokud dané omezení nechcete.",
         "syncTitle": "Filtry synchronizace",
-        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
+        "syncDescription": "Omezuje, co se importuje. Bez filtrů se synchronizuje vše, k čemu máte přístup, pokud konektor nepoužije vlastní výchozí limit. Chcete-li rozsah zúžit, přidejte filtr, například na určitá umístění nebo období.",
         "indexingTitle": "Filtry indexování",
-        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
+        "indexingDescription": "Určuje, které typy synchronizovaného obsahu bude možné prohledávat v chatu a ve vyhledávání. Typ přeskočíte zrušením jeho zaškrtnutí.",
         "add": "Přidat filtr",
         "incomplete": "Aby se zde zobrazil souhrn, doplňte u každého filtru níže operátor a hodnotu.",
         "empty": "Zatím žádné filtry. Pomocí \"Přidat filtr\" vyberte jeden z podporovaných filtrů.",
@@ -5937,6 +5950,7 @@
         "createTitle": "Nová dovednost",
         "reviewTitle": "Posoudit a upravit kandidáta",
         "bodyHint": "Napište pokyny, kterými se bude agent při používání této dovednosti řídit. Používejte nadpisy, seznamy a bloky kódu v Markdownu.",
+        "bodySourceMode": "Zobrazeno jako zdrojový Markdown: text obsahuje formátování, které by editor změnil (např. tabulku, obrázek, seznam úkolů nebo HTML). Uloží se přesně tak, jak je napsán.",
         "uploading": "Nahrávání {{percent}} %",
         "creating": "Vytváření…",
         "closeWhileSaving": "Dovednost se ukládá. Zavřít to půjde, až bude hotovo.",
@@ -8063,6 +8077,7 @@
       "samlSignInFailedTitle": "Přihlášení se nezdařilo",
       "samlSignInFailedDescription": "SAML SSO se nepodařilo dokončit. Zkuste to prosím znovu.",
       "samlAccountChangedDescription": "Přihlásili jste se jiným účtem, než odpovídá zadanému e-mailu. Přihlaste se odpovídajícím účtem, nebo se vraťte a zadejte e-mail tohoto účtu.",
+      "samlIdpInitiatedUnavailableDescription": "Vaše organizace se přihlašuje přes přihlašovací stránku PipesHub, ne ze seznamu aplikací vašeho poskytovatele identity. Začněte na přihlašovací stránce.",
       "orgEmailVerifiedTitle": "Organizace ověřena",
       "orgEmailVerifiedDescription": "Vaše organizace je nyní aktivní. Pokračujte přihlášením.",
       "orgEmailVerifyFailedTitle": "Ověření se nezdařilo",
@@ -8102,8 +8117,8 @@
       "hidePassword": "Skrýt heslo",
       "accountDisabled": "Váš účet byl deaktivován.",
       "tooManyIncorrectCredentials": "Zadali jste nesprávné přihlašovací údaje příliš mnohokrát",
-      "showOtp": "Show OTP",
-      "hideOtp": "Hide OTP"
+      "showOtp": "Zobrazit OTP",
+      "hideOtp": "Skrýt OTP"
     },
     "desktopHandoff": {
       "title": "Přihlášení odesláno do PipesHub",
@@ -8251,8 +8266,8 @@
       "titleTo": "{{action}} do {{destination}}?",
       "titleIn": "{{action}} v {{app}}?",
       "titleAction": "{{action}}?",
-      "whyPrivate": "Earlier in this conversation the agent read your organization's data, and this would send something outside your organization. Nothing is sent until you decide.",
-      "whyUnknown": "Earlier in this conversation the agent used content from a connected app or tool whose origin cannot be checked, and this would send something outside your organization. Nothing is sent until you decide.",
+      "whyPrivate": "Dříve v této konverzaci agent četl data vaší organizace, proto se ptá dřív, než cokoli odešle mimo vaši organizaci, například zprávu, e-mail nebo soubor zapsaný do jiné aplikace. Dokud se nerozhodnete, nic se neodešle.",
+      "whyUnknown": "Dříve v této konverzaci agent použil výsledek z připojené aplikace nebo externího nástroje, jehož původ nelze ověřit, proto se ptá dřív, než cokoli odešle mimo vaši organizaci, například zprávu, e-mail nebo soubor zapsaný do jiné aplikace. Dokud se nerozhodnete, nic se neodešle.",
       "willSend": "Co se odešle",
       "nothingToSend": "Žádný obsah, jen samotná akce.",
       "redacted": "Vypadá jako heslo nebo klíč: zde je skryto, ale odešle se tak, jak je napsáno.",
@@ -8334,6 +8349,12 @@
       "openActions": "Otevřít Akce",
       "refusedNotAllowed": "Jen osoba, pro kterou úloha běží, může změnit, co odešle. Můžete ji povolit nebo zamítnout tak, jak je požadováno.",
       "refusedNotOffered": "Tento požadavek nelze upravit. Povolte ho nebo zamítněte tak, jak je požadováno."
+    },
+    "notApprovable": {
+      "sharedSources": "Tento chat je sdílený a tato odpověď použila zdroje, které tu nemůže otevřít každý, takže akci tady nelze spustit.",
+      "sharedAnswer": "Tím by se dál předala odpověď, kterou někdo sdílel jen s vámi, takže akci tady nelze spustit.",
+      "sharedSkill": "Tento chat je sdílený a tato odpověď použila zdroje, které tu nemůže otevřít každý, takže dovednost tady nelze uložit.",
+      "refused": "Tuto akci nelze z tohoto chatu spustit. Můžete ji zamítnout."
     },
     "externalPolicy": {
       "why": "Systém zásad vaší organizace požádal, aby to schválil člověk. Dokud nerozhodnete, nic se nestane."
@@ -8902,10 +8923,6 @@
       "apps": "Začít v aplikaci",
       "none": "Nic, co smíte číst, neodpovídá.",
       "searchFailed": "Hledání se nepodařilo dokončit.",
-      "related": "Související",
-      "relatedLoading": "Vyhledávání sousedů…",
-      "relatedFailed": "Sousedy se nepodařilo načíst.",
-      "relatedEmpty": "Nic dalšího, co smíte číst, není na jeden krok.",
       "open": "Otevřít v grafu",
       "group": {
         "in": "Příchozí vazby",
@@ -8931,8 +8948,7 @@
         "team": "tým",
         "group": "skupina",
         "role": "role"
-      },
-      "retry": "Zkusit znovu"
+      }
     }
   },
   "accessNotice": {
@@ -9317,8 +9333,8 @@
       "label": "Cena",
       "spent": "Utraceno {{spent}}",
       "spentOf": "Utraceno {{spent}} z {{cap}}",
-      "tokens": "Tokeny: {{tokens}}",
-      "tokensOf": "Tokeny: {{tokens}} z {{cap}}",
+      "tokens": "Tokeny: {{tokens}} (vstup z mezipaměti se počítá méně)",
+      "tokensOf": "Tokeny: {{tokens}} z {{cap}} (vstup z mezipaměti se počítá méně)",
       "exhausted": "Rozpočet vyčerpán"
     },
     "child": {
@@ -9902,6 +9918,7 @@
       "files_many": "Upraveno {{count}} souboru",
       "files_other": "Upraveno {{count}} souborů",
       "askedYou": "Položil(a) vám otázku",
+      "askedName": "Položil(a) otázku: {{name}}",
       "approvals_one": "{{count}} schválení",
       "approvals_few": "{{count}} schválení",
       "approvals_many": "{{count}} schválení",
@@ -10585,10 +10602,10 @@
     },
     "outside": "web mimo vaši organizaci",
     "why": {
-      "flowReadUnknown_one": "This sends words to {{destination}}. An earlier step brought in content we could not check, so we ask before anything leaves your organization, even the words of a web search or a page address. Reading the web does not change anything.",
-      "flowReadUnknown_few": "These send words to {{destination}}. An earlier step brought in content we could not check, so we ask before anything leaves your organization, even the words of a web search or a page address. Reading the web does not change anything.",
-      "flowReadUnknown_many": "These send words to {{destination}}. An earlier step brought in content we could not check, so we ask before anything leaves your organization, even the words of a web search or a page address. Reading the web does not change anything.",
-      "flowReadUnknown_other": "These send words to {{destination}}. An earlier step brought in content we could not check, so we ask before anything leaves your organization, even the words of a web search or a page address. Reading the web does not change anything.",
+      "flowReadUnknown_one": "Tato akce posílá slova na {{destination}}. Dřívější krok použil výsledek z připojené aplikace nebo externího nástroje, jehož původ nelze ověřit, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
+      "flowReadUnknown_few": "Tyto akce posílají slova na {{destination}}. Dřívější krok použil výsledek z připojené aplikace nebo externího nástroje, jehož původ nelze ověřit, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
+      "flowReadUnknown_many": "Tyto akce posílají slova na {{destination}}. Dřívější krok použil výsledek z připojené aplikace nebo externího nástroje, jehož původ nelze ověřit, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
+      "flowReadUnknown_other": "Tyto akce posílají slova na {{destination}}. Dřívější krok použil výsledek z připojené aplikace nebo externího nástroje, jehož původ nelze ověřit, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
       "flowReadPrivate_one": "Tento krok odesílá slova do {{destination}}. Agent dříve v této konverzaci četl data vaší organizace, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
       "flowReadPrivate_few": "Tyto kroky odesílají slova do {{destination}}. Agent dříve v této konverzaci četl data vaší organizace, proto se ptáme dřív, než cokoli opustí vaši organizaci.",
       "flowReadPrivate_many": "Tyto kroky odesílají slova do {{destination}}. Agent dříve v této konverzaci četl data vaší organizace, proto se ptáme dřív, než cokoli opustí vaši organizaci.",

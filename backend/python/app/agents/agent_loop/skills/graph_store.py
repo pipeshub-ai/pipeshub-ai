@@ -477,6 +477,11 @@ def _resource_sizes(doc: Mapping[str, Any]) -> dict[str, int]:
     return {path: len(resource_bytes(c)) for path, c in _inline_resources(doc).items()}
 
 
+def _seeded(doc: Mapping[str, Any]) -> bool:
+    """A seeded built-in's skill or version document (a version keeps `createdBy`, not `source`), for log lines."""
+    return doc.get("createdBy") == SEED_IDENTITY
+
+
 def _decoded(path: str, data: bytes, ref: _ResourceRef) -> str | bytes:
     if hashlib.sha256(data).hexdigest() != ref.sha256:
         logger.warning("skill file %r (document %s) does not match its stored hash", path, ref.document_id)
@@ -490,7 +495,10 @@ async def _read_resources(org_id: str, doc: Mapping[str, Any], only: str | None 
         inline: dict[str, str | bytes] = dict(_inline_resources(doc))
         return inline if only is None else {p: c for p, c in inline.items() if p == only}
     refs = {p: r for p, r in _refs_of(doc).items() if only is None or p == only}
-    data = await fetch_many(org_id, {p: r.document_id for p, r in refs.items()})
+    data = await fetch_many(
+        org_id, {p: r.document_id for p, r in refs.items()}, {p: r.sha256 for p, r in refs.items()},
+        builtin=_seeded(doc),
+    )
     return {p: _decoded(p, data[p], refs[p]) for p in refs}
 
 
@@ -763,6 +771,11 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         sharing = SkillSharing.of(doc)
         return sharing.scope in SkillScope.SHARED and self._rights.manages(sharing.scope, sharing.team_id)
 
+    def can_see(self, doc: dict) -> bool:
+        """The store's visibility rule for one skill document, for the readers built beside it
+        (`GraphUsageTracker`), so a skill's usage answers only for what the caller may see."""
+        return self._sees(doc)
+
     def _check_writable(self, name: str, doc: Mapping[str, Any], *, moderation: bool = False) -> None:
         """Raises for a skill the caller can see but may not change. Content, resources, versions and rollback:
         whoever the skill's own rule names. `moderation` (availability and delete) also allows a vetted admin."""
@@ -777,7 +790,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             # The role governs a shared skill, not authorship: its author's own agent cannot edit it either.
             if not self._rights.manages(sharing.scope, sharing.team_id):
                 raise SkillPermissionError(name)
-        elif doc.get("createdBy") != self._user_id:
+        elif not is_creator(doc, self._user_id, self._account_id):
             raise SkillPermissionError(name)
 
     async def _get_writable_doc(self, name: str, *, moderation: bool = False) -> dict | None:
@@ -991,20 +1004,27 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         return {"content": render_skill_md(skill), "sourceSessionIds": sessions}
 
     def _write_provenance(self) -> SkillProvenance | None:
+        """The run a write is stamped with. Every write that stamps content or queues a candidate asks for it
+        first, so a store with no user (a run whose user could not be identified) refuses those writes here."""
+        if not self._user_id:
+            raise RegistryError("Skills can't be changed in this run: your account could not be identified.")
         return self._provenance() if self._provenance is not None else None
 
-    async def _get_org_doc(self, name: str, *, transaction: str | None = None) -> dict | None:
-        doc = await self._get_unscoped_org_doc(name, transaction=transaction)
+    async def _get_org_doc(self, name: str, *, transaction: str | None = None, raise_on_error: bool = False) -> dict | None:
+        doc = await self._get_unscoped_org_doc(name, transaction=transaction, raise_on_error=raise_on_error)
         if doc is None or not self._sees(doc):
             return None
         self._seen(doc)
         return doc
 
-    async def _get_unscoped_org_doc(self, name: str, *, transaction: str | None = None) -> dict | None:
+    async def _get_unscoped_org_doc(
+        self, name: str, *, transaction: str | None = None, raise_on_error: bool = False
+    ) -> dict | None:
         """The org's doc for `name` whoever created it, before the visibility check `_get_org_doc` adds. Creates
         and deletes decide on this, never on the visibility-scoped view: a skill the caller cannot see still holds
         the key."""
-        doc = await self._graph.get_document(self._key(name), _SKILLS, transaction=transaction)
+        read = {"raise_on_error": True} if raise_on_error else {}
+        doc = await self._graph.get_document(self._key(name), _SKILLS, transaction=transaction, **read)
         if doc is None or org_of(doc) != self._org_id:
             return None
         return doc
@@ -1119,7 +1139,10 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if not _is_blob_shaped(doc):
             return {**{p: resource_bytes(c) for p, c in _inline_resources(doc).items()}, "SKILL.md": skill_md}
         refs = _refs_of(doc)
-        data = await fetch_many(self._org_id, {p: r.document_id for p, r in refs.items()})
+        data = await fetch_many(
+            self._org_id, {p: r.document_id for p, r in refs.items()}, {p: r.sha256 for p, r in refs.items()},
+            builtin=_seeded(doc),
+        )
         for path, ref in refs.items():
             if hashlib.sha256(data[path]).hexdigest() != ref.sha256:
                 logger.warning("skill file %r (document %s) does not match its stored hash", path, ref.document_id)
@@ -1151,12 +1174,33 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
     async def exists(self, name: str) -> bool:
         return await self._get_org_doc(name) is not None
 
+    async def created_by(self, name: str) -> str | None:
+        """Who wrote the org's skill ``name``, whoever may see it; None: no such skill."""
+        doc = await self._get_unscoped_org_doc(name)
+        return doc.get("createdBy") if doc is not None else None
+
     async def get_status(self, name: str, *, transaction: str | None = None) -> str | None:
         """The stored status of a skill the caller may see (a doc without one is active), or None.
         Read inside `transaction` when the caller writes in one: the agent builder links skills
         inside the agent's write."""
         doc = await self._get_org_doc(name, transaction=transaction)
         return (doc.get("status") or SkillStatus.ACTIVE.value) if doc is not None else None
+
+    async def creation(self, name: str, *, transaction: str | None = None) -> dict[str, Any] | None:
+        """Which creation of the org's skill of this name holds it now, whoever may see it (``generation``,
+        ``createdAtTimestamp`` and ``createdBy``), or None when there is none: an agent's save tells the skill it linked from one created
+        under that name since. A read that fails raises, so the save rolls back rather than drop a link it could not
+        check."""
+        doc = await self._get_org_doc(name, transaction=transaction, raise_on_error=True) or (
+            await self._get_unscoped_org_doc(name, transaction=transaction, raise_on_error=True)
+        )
+        if doc is None:
+            return None
+        return {
+            "generation": doc.get("generation"),
+            "createdAtTimestamp": int(doc.get("createdAtTimestamp") or 0),
+            "createdBy": doc.get("createdBy"),
+        }
 
     async def hidden_reason(self, name: str, *, transaction: str | None = None) -> str:
         """Why `get_status` answered None, for the log line only: "unknown" (no skill of this name in the
@@ -1400,10 +1444,12 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             fields: dict[str, Any] = dict(_resource_fields(refs))
             if collection == _SKILLS:
                 fields["updatedAtTimestamp"] = _next_updated_at(doc.get("updatedAtTimestamp"))
+            # The generation too: a skill deleted and created again under the key could carry the same token. And that it
+            # still names the stored files it named when read (none, or some beside inline ones): a move that stalled past
+            # its lease must not write over another's, whose files the orphan janitor already counts on.
+            expected = {token: doc.get(token), "generation": doc.get("generation"), "resourceDocIds": doc.get("resourceDocIds")}
             if await self._graph.update_node_fields_if_match(
-                # The generation too: a skill deleted and created again under the key could carry the same token.
-                key, collection, fields, {token: doc.get(token), "generation": doc.get("generation")},
-                unset=("resources",) if "resources" in doc else (),
+                key, collection, fields, expected, unset=("resources",) if "resources" in doc else (),
             ):
                 return "moved"
             doc = await self._graph.get_document(key, collection, raise_on_error=True)

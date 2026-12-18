@@ -264,18 +264,31 @@ compose() {
 sandbox_runtime_env() {
   local profiles="${E2E_ACP_PROFILES:-unsigned}"
   case "${E2E_SANDBOX_RUNTIME:-auto}" in
-    auto) printf 'E2E_SANDBOX_RUNTIME=auto\nE2E_ENGINES_WITHOUT_GVISOR=%s\nE2E_WITHHOLD_RUNTIMES=\n' \
-      "${E2E_ENGINES_WITHOUT_GVISOR:-true}" ;;
+    auto) printf 'E2E_SANDBOX_RUNTIME=auto\nE2E_ENGINES_WITHOUT_GVISOR=%s\nE2E_WITHHOLD_RUNTIMES=\nE2E_RUNSC_RELEASE=%s\n' \
+      "${E2E_ENGINES_WITHOUT_GVISOR:-true}" "$(daemon_runsc_release)" ;;
     runsc)
       docker info --format '{{json .Runtimes}}' | grep -q '"runsc"' \
         || die "E2E_SANDBOX_RUNTIME=runsc: this Docker daemon has no runsc (deployment/docker-compose/GVISOR.md)"
       # The production floor reads the ACP profiles as a production install does: signed, never unsigned.
       profiles=signed
-      printf 'E2E_SANDBOX_RUNTIME=runsc\nE2E_ENGINES_WITHOUT_GVISOR=false\nE2E_WITHHOLD_RUNTIMES=\n' ;;
-    runc) printf 'E2E_SANDBOX_RUNTIME=runc\nE2E_ENGINES_WITHOUT_GVISOR=true\nE2E_WITHHOLD_RUNTIMES=runsc\n' ;;
+      printf 'E2E_SANDBOX_RUNTIME=runsc\nE2E_ENGINES_WITHOUT_GVISOR=false\nE2E_WITHHOLD_RUNTIMES=\nE2E_RUNSC_RELEASE=%s\n' \
+        "$(daemon_runsc_release)" ;;
+    runc) printf 'E2E_SANDBOX_RUNTIME=runc\nE2E_ENGINES_WITHOUT_GVISOR=true\nE2E_WITHHOLD_RUNTIMES=runsc\nE2E_RUNSC_RELEASE=\n' ;;
     *) die "E2E_SANDBOX_RUNTIME=${E2E_SANDBOX_RUNTIME} is not auto, runc or runsc" ;;
   esac
   acp_profiles_env "$profiles"
+}
+
+# The release of the runsc the daemon registers (YYYYMMDD.N), as install.sh records it for the broker: Docker does not
+# report a runtime's version, and the engine floor refuses a gVisor of an unknown release. Empty without one.
+daemon_runsc_release() {
+  local path
+  path="$(docker info --format '{{json .Runtimes}}' 2>/dev/null | sed -n 's/.*"runsc":{[^{}]*"path":"\([^"]*\)".*/\1/p')" || true
+  [[ -n "$path" ]] || return 0
+  # Docker takes a runtime's path as an executable name too, found on PATH.
+  [[ "$path" == */* ]] || path="$(command -v -- "$path" 2>/dev/null)" || return 0
+  [[ -x "$path" ]] || return 0
+  { "$path" --version 2>/dev/null || true; } | sed -n 's/^runsc version release-\([0-9.]*\).*/\1/p' | head -n 1
 }
 
 # R32-TRUST (ADR-SEC-01 D7): how the stack's services trust the ACP agent profiles, as the env file's lines. signed:

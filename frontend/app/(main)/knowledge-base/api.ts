@@ -4,6 +4,7 @@ import type { AxiosRequestConfig } from 'axios';
 import { parseRetryAfter } from '@/lib/api/api-error';
 import { knowledgeHubBrowseRoute, type KnowledgeHubViewer } from './knowledge-hub-viewer';
 import { asArray } from '@/lib/utils/safe';
+import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
 import { apiClient, type ProcessedError } from '@/lib/api';
 import { streamSSEUpload, type SSEEvent } from '@/lib/api/streaming';
 import type {
@@ -29,9 +30,11 @@ import type { ReindexStage } from '../workspace/connectors/types';
 const BASE_URL = '/api/v1/knowledgeBase';
 
 /** A 422 (view too large to list) and a 503 (busy, retried by the page) are explained in the All Records table, not in a toast. */
-function quietListingRefusals(cursor: string | null | undefined) {
+function quietListingRefusals(cursor: string | null | undefined, quietBadRequest = false) {
   const quietCursor = quietRejectedCursor(cursor);
-  return (error: ProcessedError) => error.statusCode === 422 || error.statusCode === 503 || quietCursor(error);
+  // A listing narrowed by an edition's extra parameters explains its refusals itself, so its 400 is quiet too.
+  return (error: ProcessedError) =>
+    error.statusCode === 422 || error.statusCode === 503 || (quietBadRequest && error.statusCode === 400) || quietCursor(error);
 }
 
 /** How often a listing answered 503 (the database briefly unavailable or busy) is asked again before the failure is shown. */
@@ -197,7 +200,7 @@ export const KnowledgeHubApi = {
     nodeType: NodeType,
     nodeId: string,
     params?: Partial<KnowledgeHubQueryParams>,
-    options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; signal?: AbortSignal }
+    options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; quietBadRequest?: boolean; signal?: AbortSignal }
   ) {
     const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
@@ -211,7 +214,7 @@ export const KnowledgeHubApi = {
         signal: options?.signal,
         suppressErrorToast:
           options?.suppressErrorToast ||
-          (options?.quietRefusals ? quietListingRefusals : quietRejectedCursor)(params?.cursor),
+          options?.quietRefusals ? quietListingRefusals(params?.cursor, options.quietBadRequest) : quietRejectedCursor(params?.cursor),
       },
       // The All Records table counts a 503 down on screen and asks again itself.
       options?.quietRefusals ? 0 : BUSY_RETRIES
@@ -250,7 +253,8 @@ export const KnowledgeHubApi = {
   /**
    * The Author filter's options: people whose name starts with `q` who authored a record the caller can read in
    * `connectorIds` (the open collection or app; every source when omitted). Asked only when the filter is opened or
-   * typed into, never with the listing. An empty `q` returns only the caller.
+   * typed into, never with the listing. An empty `q` returns the caller, then the authors of the caller's most recent readable records.
+   * With `members`, other members of the org follow, marked `linked: false`: no record the lookup read links them.
    */
   async searchAuthors(
     params: { q: string; connectorIds?: string[] },
@@ -260,14 +264,15 @@ export const KnowledgeHubApi = {
       params: {
         q: params.q,
         ...(params.connectorIds?.length ? { connectorIds: params.connectorIds.join(',') } : {}),
-        limit: 20,
+        limit: PEOPLE_LOOKUP_LIMIT,
+        members: true,
       },
       signal,
       suppressErrorToast: true,
     });
     return asArray(Array.isArray(data) ? (data as Array<Partial<KnowledgeHubPerson> | null>) : null).flatMap((row) => {
       if (!row || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string') return [];
-      return [{ id: row.id, name: row.name, isCurrentUser: row.isCurrentUser === true }];
+      return [{ id: row.id, name: row.name, isCurrentUser: row.isCurrentUser === true, linked: row.linked !== false }];
     });
   },
 
@@ -421,7 +426,7 @@ export const KnowledgeHubApi = {
    */
   async getAllRootItems(
     params?: Partial<KnowledgeHubQueryParams>,
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; quietBadRequest?: boolean }
   ) {
     const { data } = await apiClient.get<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
@@ -433,7 +438,7 @@ export const KnowledgeHubApi = {
           ...params,
         },
         signal: options?.signal,
-        suppressErrorToast: quietListingRefusals(params?.cursor),
+        suppressErrorToast: quietListingRefusals(params?.cursor, options?.quietBadRequest),
       }
     );
     return data;

@@ -105,7 +105,7 @@ class TestTheAdditiveField:
         assert body.pop("unindexedMatches") == [{
             "recordId": "r2", "recordName": "Quarterly planning", "connector": "Confluence",
             "connectorId": "conf-1", "recordType": "FILE", "indexingStatus": "QUEUED",
-            "note": not_indexed_note("QUEUED"),
+            "note": not_indexed_note("QUEUED", listing=True),
         }]
         assert body == plain
         assert "unindexedMatches" not in plain

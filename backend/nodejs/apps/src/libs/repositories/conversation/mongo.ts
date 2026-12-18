@@ -35,6 +35,7 @@ import { withTiebreak } from '../sort';
 import { MESSAGE_LABEL_FIELDS } from './message-label-fields';
 import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
+import * as durableRows from './durable-rows/mongo';
 import * as lists from './list/mongo';
 import { unusedCitationIds } from './citations';
 import {
@@ -79,6 +80,8 @@ import type {
   SessionSummary,
   HarnessSessionRow,
   HarnessSessionPatch,
+  DurableRows,
+  DurableRowsWrite,
   HarnessVersionDto,
   HarnessLedgerDto,
   ErasureRequestDto,
@@ -105,6 +108,7 @@ import {
   MAX_CONVERSATION_ERRORS,
   SessionExistsError,
 } from './types';
+import { orgOfCall } from './mongo-org';
 
 const DUPLICATE_KEY = 11000;
 
@@ -433,7 +437,7 @@ export class MongoConversationRepository implements ConversationRepository {
   }
 
   async findById(id: string): Promise<ChatSessionDto | null> {
-    const doc = await ChatSession.findById(id);
+    const doc = await ChatSession.findOne({ _id: id, orgId: ambientOrg() });
     return doc ? toPlain<ChatSessionDto>(doc) : null;
   }
 
@@ -1275,7 +1279,7 @@ export class MongoConversationRepository implements ConversationRepository {
   async unlinkProject(projectId: string, tx?: Tx): Promise<string[]> {
     // In batches, so a project with thousands of chats stays well inside a transaction's time limit. Each batch writes
     // only the chats still linked to the project, and returns exactly those.
-    const linked = { projectId: oid(projectId) };
+    const linked = { projectId: oid(projectId), orgId: ambientOrg() };
     const session = sessionOf(tx);
     const ids: string[] = [];
     for (;;) {
@@ -1338,7 +1342,11 @@ export class MongoConversationRepository implements ConversationRepository {
     change: RunStateChange,
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
-    const conversation = await ChatSession.findOne({ _id: id }, null, opts(tx));
+    const conversation = await ChatSession.findOne(
+      { _id: id, orgId: ambientOrg() },
+      null,
+      opts(tx),
+    );
     if (!conversation) return null;
     if (change.status !== undefined) conversation.status = change.status;
     if (change.failReason === null) conversation.failReason = undefined;
@@ -1433,7 +1441,7 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
     const conv = await ChatSession.findOne(
-      { _id: id },
+      { _id: id, orgId: ambientOrg() },
       null,
       tx ? opts(tx) : {},
     );
@@ -1500,7 +1508,7 @@ export class MongoConversationRepository implements ConversationRepository {
         _id: id,
         ...kindFilter(scope),
         isDeleted: false,
-        ...(patch.orgId !== undefined && { orgId: patch.orgId }),
+        orgId: orgOfCall(patch.orgId),
         // Only while the chat is at the counter read: a chat stored before the counter has none, which reads as 0.
         ...(patch.expectedRev !== undefined && {
           rev: patch.expectedRev === 0 ? { $in: [0, null] } : patch.expectedRev,
@@ -1704,7 +1712,7 @@ export class MongoConversationRepository implements ConversationRepository {
     await this.discardBranchesQuietly(actor.orgId, id, tx);
 
     const sessionMessages = await ChatSessionMessage.find(
-      { sessionId: id },
+      { sessionId: id, orgId: actor.orgId },
       { citations: 1 },
       { session: session || undefined },
     ).lean();
@@ -1901,7 +1909,7 @@ export class MongoConversationRepository implements ConversationRepository {
   ): Promise<RunReservation | null> {
     const filter = {
       _id: id,
-      orgId: actor.orgId,
+      orgId: orgOfCall(actor.orgId),
       isDeleted: false,
       ...scopeFilter(scope),
       ...ownerOrWriter(scope, actor.userId),
@@ -1960,6 +1968,7 @@ export class MongoConversationRepository implements ConversationRepository {
     await ChatSession.findOneAndUpdate(
       {
         _id: r.sessionId,
+        orgId: ambientOrg(),
         status: CONVERSATION_STATUS.INPROGRESS,
         activeRunId: r.runId,
       },
@@ -1971,6 +1980,7 @@ export class MongoConversationRepository implements ConversationRepository {
     await ChatSession.updateOne(
       {
         _id: id,
+        orgId: ambientOrg(),
         status: CONVERSATION_STATUS.INPROGRESS,
         ...(runId ? { activeRunId: runId } : {}),
       },
@@ -2536,7 +2546,7 @@ export class MongoConversationRepository implements ConversationRepository {
     sessionId: string,
   ): Promise<AttachmentsAndCitedRecords[]> {
     const rows = await ChatSessionMessage.find(
-      { sessionId },
+      { sessionId, orgId: ambientOrg() },
       { attachments: 1, citations: 1 },
     )
       .populate({
@@ -2709,6 +2719,15 @@ export class MongoConversationRepository implements ConversationRepository {
         : {}),
       ...(typeof erasureRequestedAt === 'number' ? { erasureRequestedAt } : {}),
     };
+  }
+
+  async appendDurableRows(
+    ref: { sessionId: string; orgId: string },
+    rows: DurableRows,
+    write: DurableRowsWrite,
+    tx: Tx,
+  ): Promise<MessageDto[] | null> {
+    return durableRows.appendDurableRows(ref, rows, write, tx);
   }
 
   async setHarnessFields(

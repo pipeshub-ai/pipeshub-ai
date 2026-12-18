@@ -15,8 +15,12 @@ import { Conversation } from '../../src/modules/enterprise_search/schema/convers
 import { AgentConversation } from '../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { MongoService } from '../../src/libs/services/mongo.service';
 import { MongoUnitOfWork } from '../../src/libs/repositories/mongo';
+import { transactionWrites } from '../../src/libs/repositories/agent-harness/transaction-writes/mongo';
+import { inMongoDurableTransaction } from '../../src/libs/repositories/agent-harness/durable-transaction/mongo';
+import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { CONVERSATION_ORG_ARGS, OrgLedger, inOrg, scoped } from './pg-store-harness';
 import {
   Fold,
   closureFromStored,
@@ -54,8 +58,11 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     }
   });
 
+  // Each call runs as a request of its org does, as on PostgreSQL: methods that name no org act for the bound one.
+  const ledger = new OrgLedger();
   describeConversationContract({
-    repo: new MongoConversationRepository(),
+    repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    unbound: new MongoConversationRepository(),
     uow: new MongoUnitOfWork(rsAvailable),
     transactional: rsAvailable,
     editionPolicies: true,
@@ -69,6 +76,36 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       expect(matchedCount).to.be.greaterThan(0);
     },
   });
+
+  // Transactions need a replica set; the standalone job registers nothing here (it fails on a skip).
+  for (const [batched, empty] of rsAvailable ? ([[false, 'builder'], [true, 'builder'], [false, 'list'], [true, 'list']] as const) : [])
+    it(`an append that gives no rows (${empty}) is checked against the counters, even on a session this unit bound${batched ? ' (writes batched)' : ''}`, async () => {
+      const repo = new MongoConversationRepository();
+      const org = new mongoose.Types.ObjectId().toHexString();
+      const user = new mongoose.Types.ObjectId().toHexString();
+      const s = await repo.createSession({
+        orgId: org, userId: user, initiator: user, lastActivityAt: 5, status: 'Inprogress', sessionType: 'chat',
+        harnessVersion: 'durable-v1', harnessLedger: { seq: 0, digest: 'd0' },
+      });
+      const ref = { sessionId: s._id, orgId: org };
+      const ledgerAfter = (ledger: { seq: number; digest: string }, lastSeq: number, rows: readonly unknown[]) => ({
+        seq: lastSeq + rows.length,
+        digest: `${ledger.digest}+${String(rows.length)}`,
+      });
+      const held = { lastSeq: 0, ledger: { seq: 0, digest: 'd0' }, rev: 0 };
+      const work = async (tx: Tx) => {
+        await repo.appendDurableRows(ref, [{ messageType: 'user_query', content: 'q' } as never], { accounted: held, ledgerAfter }, tx);
+        // The same held counters again, with a builder that gives nothing: they are stale now.
+        await repo.appendDurableRows(ref, empty === 'list' ? [] : { citations: [], build: () => [] }, { accounted: held, ledgerAfter, state: { status: 'Complete' } }, tx);
+      };
+      // As when the harness's bind created or bound the session in this unit: its held counters are taken as current.
+      const owns = sinon.stub(transactionWrites, 'owns').returns(true);
+      const refused = await (batched ? inMongoDurableTransaction(work, { batchWrites: true }) : new MongoUnitOfWork(true).run(work))
+        .then(() => null, (e: unknown) => e)
+        .finally(() => owns.restore());
+      expect(owns.called, 'the owned path was taken').to.equal(true);
+      expect((refused as Error | null)?.message, 'stale counters on an empty build').to.match(/changed while its run was being saved/);
+    });
 
   it('a quiet close of share asks moves neither the chat\'s rev nor the row\'s change stamp; a plain one moves both', async () => {
     const repo = new MongoConversationRepository();
@@ -113,7 +150,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     const scope = { kind: 'chat' } as const;
     await ChatSession.updateOne({ _id: s._id }, { $set: { shareLink: 'https://x/chat/1', isShared: true } });
 
-    const cleared = await repo.setSharing(scope, s._id, { isShared: false, sharedWith: [], clearShareLink: true });
+    const cleared = await inOrg(org, () => repo.setSharing(scope, s._id, { isShared: false, sharedWith: [], clearShareLink: true }));
 
     expect(cleared).to.not.have.property('shareLink');
     const stored = await ChatSession.findById(s._id).lean();
@@ -148,7 +185,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       return query;
     }) as never);
     try {
-      const unlinked = await repo.unlinkProject(String(project));
+      const unlinked = await inOrg(String(org), () => repo.unlinkProject(String(project)));
       expect(find.callCount, 'more than one batch').to.be.greaterThan(2);
       expect(unlinked).to.have.length(all.length - 2);
       expect(unlinked).to.have.members(all.filter((id) => id !== moved && id !== removed));

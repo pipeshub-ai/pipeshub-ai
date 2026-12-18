@@ -11,6 +11,35 @@ const SCOPE_KEYS = [
   'recordsExact',
 ] as const;
 
+/** What a stored scope reads from a turn's `filters`: the lists its caller chose. */
+export type ScopeFiltersView = (
+  filters: Record<string, unknown>,
+) => Record<string, unknown>;
+
+let scopeFiltersView: ScopeFiltersView = (filters) => filters;
+
+/**
+ * Lets an edition keep ids it added to `filters` for its own search off the stored scope (a reopened chat
+ * replays the stored scope, so an added id would come back as if the caller had chosen it). By default the
+ * filters are read as sent. Returns the view it replaces.
+ */
+export const registerScopeFiltersView = (
+  view: ScopeFiltersView,
+): ScopeFiltersView => {
+  const previous = scopeFiltersView;
+  scopeFiltersView = view;
+  return previous;
+};
+
+/**
+ * `filters` as its caller chose them: without the ids a build added for its own search (see `registerScopeFiltersView`).
+ * A view claims only ids its build's own search reads and removes before the retrieval scope is built: the ids stay in
+ * the outgoing filters, and a project chat then searches the whole project around them.
+ */
+export const chosenFiltersOf = (
+  filters: Record<string, unknown>,
+): Record<string, unknown> => scopeFiltersView(filters);
+
 /**
  * The scope a `user_query` is stored with, which is what the chat UI restores when the chat is reopened.
  *
@@ -32,10 +61,11 @@ export const storedScopeOf = (body: {
   ) {
     return undefined;
   }
+  const chosen = scopeFiltersView(filters as Record<string, unknown>);
   const scope: IAppliedFilters = {};
   let narrowed = false;
   for (const key of SCOPE_KEYS) {
-    const ids = (filters as Record<string, unknown>)[key];
+    const ids = chosen[key];
     if (!Array.isArray(ids)) continue;
     narrowed = true;
     // Only the id is known here; the UI looks the names up when it shows the selection.

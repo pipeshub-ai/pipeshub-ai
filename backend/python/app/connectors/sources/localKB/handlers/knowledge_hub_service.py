@@ -8,7 +8,7 @@ import re
 import time
 import traceback
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import Any, TypeVar
 
@@ -38,6 +38,12 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
     PersonRef,
     SortField,
     SortOrder,
+)
+from app.connectors.sources.localKB.handlers.kh_listing_ext import (
+    EXT_CURSOR_MAX_AGE,
+    NO_LISTING,
+    KnowledgeHubListing,
+    RootGate,
 )
 from app.connectors.sources.localKB.handlers.kh_search import (
     SearchPage,
@@ -73,6 +79,46 @@ from app.utils.user_lookup import get_caller_user
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
 _T = TypeVar("_T")
+HTTP_SERVER_ERROR = 500
+
+
+#: What a cursor of an active listing may carry in ``filters``: the listing's own keys and its ``ext``. Nothing else, so a
+#: scope built for the request cannot reach a cursor.
+_ACTIVE_CURSOR_FILTER_KEYS = frozenset({
+    "search_query", "node_types", "record_types", "indexing_status", "created_at", "updated_at", "size", "origins",
+    "connector_ids", "author_ids", "record_group_ids", "only_containers", "ext",
+})
+_DIFFERENT_LISTING = "Invalid cursor: issued for a different listing"
+
+
+def _cursor_safe(filters: dict[str, Any]) -> None:
+    """Raises when ``filters`` holds a key an active listing's cursor may not carry."""
+    if "ext" in filters and not set(filters) <= _ACTIVE_CURSOR_FILTER_KEYS:
+        raise RuntimeError("a cursor filter outside the listing's keys")
+
+
+def _for_provider(filters: dict[str, Any]) -> dict[str, Any]:
+    """A listing's filters as a provider is given them: ``ext`` stays in the cursor and reaches no provider."""
+    return {k: v for k, v in filters.items() if k != "ext"}
+
+
+def _reconcile_ext(*, url_ext: str | None, outer_ext: str | None, cursor: Any, active: bool) -> str | None:  # noqa: ANN401
+    """The one ``ext`` of a request, from the request's own, a bounded cursor's and the signed cursor's.
+
+    Raises ``BrowseRequestError`` (400, the existing text, no value echoed) when two of them differ, when a cursor carries
+    an ``ext`` that this request's listing is not active for, or when an ``ext`` is given to an inactive listing."""
+    cursor_ext = (cursor.filters or {}).get("ext") if cursor is not None else None
+    given = [value for value in (url_ext, outer_ext, cursor_ext) if value is not None]
+    if not active:
+        if given:
+            raise BrowseRequestError(_DIFFERENT_LISTING, 400)
+        return None
+    if len(set(given)) > 1:
+        raise BrowseRequestError(_DIFFERENT_LISTING, 400)
+    if cursor is not None and given and cursor_ext is None:
+        # A cursor issued without the extension, resumed under it.
+        raise BrowseRequestError(_DIFFERENT_LISTING, 400)
+    return given[0] if given else None
 
 
 SCAN_BUDGET_S = 1.0     # how long one request keeps going on from an empty page whose scan stopped at a bound
@@ -239,6 +285,41 @@ class KnowledgeHubService:
                 (secret_keys or {}).get("scopedJwtSecret")
             )
         return self._cursor_secret
+
+    async def cursor_ext(self, cursor: str | None, user_id: str, org_id: str) -> str | None:
+        """The ``ext`` a presented cursor carries, or None: no cursor, one that does not verify (the listing refuses it
+        itself, with its own answer), or one that carries none."""
+        if not cursor:
+            return None
+        try:
+            secret = await self._get_cursor_secret()
+            if secret is None:
+                return None
+            issued = decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id)
+        except CursorError:
+            return None
+        value = (issued.filters or {}).get("ext")
+        return value if isinstance(value, str) else None
+
+    async def renewed_cursor(self, cursor: str, user_id: str, org_id: str) -> str:
+        """``cursor`` stamped as issued now, nothing else changed: the same boundary, filters (and ``ext``), parent, user, org
+        and limit, signed again. A listing that keeps a cursor of this service on one of its own hands out the renewed one, so
+        each hop that comes within the age limit of the last answer keeps the whole walk alive, while a cursor that was
+        already older than the limit, or that does not verify for this user and org, is refused here.
+
+        Raises:
+            BrowseRequestError: 400, the cursor does not verify or is older than the limit of one that carries an ``ext``.
+        """
+        secret = await self._get_cursor_secret()
+        if secret is None:
+            raise BrowseRequestError("Invalid cursor: cursor paging is not configured", 400)
+        try:
+            issued = decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id)
+            if (issued.filters or {}).get("ext") is not None:
+                decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id, max_age_seconds=EXT_CURSOR_MAX_AGE)
+        except CursorError as exc:
+            raise BrowseRequestError(f"Invalid cursor: {exc}", 400) from exc
+        return encode(replace(issued, issued_at_ms=int(time.time() * 1000)), secret)
 
     def _sort_field(self, sort_by: str) -> str:
         return self._SORT_FIELDS.get(sort_by, "name")
@@ -447,6 +528,8 @@ class KnowledgeHubService:
         has_prev = (cursor is not None) if direction == "next" else part["hasMore"]
         total, total_capped = at_least_shown(total, seen_before + len(rows), capped=total_capped)
 
+        _cursor_safe(filters)
+
         def issue(row: dict[str, Any], next_direction: str, items_seen: int) -> str:
             return encode(
                 KnowledgeHubCursor(
@@ -490,6 +573,76 @@ class KnowledgeHubService:
             scan_cursor=(next_cursor if direction == "next" else prev_cursor) if not rows and resume else None,
         )
 
+    async def root_gate(
+        self, *, user_key: str, org_id: str, excluded: frozenset[str], parent_id: str | None,
+        within_app_ids: Iterable[str] | None, connector_ids: list[str] | None,
+    ) -> RootGate:
+        """Who the user is for a listing, resolved once: the user's access context less the ``excluded`` Apps, narrowed to
+        ``within_app_ids`` (a connection's limit, root only) and, at the root, less the Apps no top-level listing shows. The
+        listing queries, the global search and the filter options all gate on this one answer."""
+        access = _without_apps(
+            await self._shared(
+                ("gate", user_key, org_id),
+                lambda: self.graph_provider.get_knowledge_hub_access_context_v2(user_key=user_key, org_id=org_id),
+            ),
+            excluded,
+        )
+        within: frozenset[str] | None = None
+        limit_apps: list[str] | None = None
+        narrowed: list[str] | None = None
+        if parent_id is None and within_app_ids is not None:
+            # Read once: it may be a one-shot iterable.
+            limit_set = frozenset(within_app_ids)
+            limit_apps = sorted(limit_set)
+            within = limit_set
+            if connector_ids:
+                within &= frozenset(connector_ids)
+            narrowed = sorted(within)
+            access = _only_apps(access, within)
+        if parent_id is None:
+            # A project's own file collection is opened from its project, by id;
+            # the top-level listing, global search and filter options leave it out.
+            hidden = frozenset(await self.graph_provider.get_hidden_app_ids(access["gated_app_ids"]))
+            access = _without_apps(access, hidden)
+            excluded = excluded | hidden
+        return RootGate(
+            user_key=user_key, access=access, excluded=excluded, within=within, limit_apps=limit_apps, narrowed=narrowed,
+        )
+
+    async def flatten_gate(self, gate: RootGate, *, org_id: str) -> RootGate:
+        """``gate`` as a root search needs it: a provider that cannot read the grants inside each page (or whose copy of them is
+        not current) is given them, read fresh once for all (``v3``), less the Apps the first read left out."""
+        if gate.v3:
+            return gate          # already read fresh for all: nothing to read again
+        access, excluded, within, user_key = gate.access, gate.excluded, gate.within, gate.user_key
+        if getattr(self.graph_provider, "kh_grants_per_connector", False) is not True \
+                or not await self.graph_provider.kh_pages_read_grants(user_key, org_id, sorted(access["gated_app_ids"])):
+            fresh = await self.graph_provider.get_knowledge_hub_access_v3(user_key=user_key, org_id=org_id)
+            # An App the viewer was gated into after the first read was never asked whether it is hidden (a project's own
+            # file collection): ask it now, as the first read's were, rather than list it
+            gained = sorted(set(fresh.get("gated_app_ids") or ()) - set(access.get("gated_app_ids") or ()) - excluded)
+            hidden_now = frozenset(await self.graph_provider.get_hidden_app_ids(gained)) if gained else frozenset()
+            access = _without_apps(fresh, excluded | hidden_now)
+            if within is not None:
+                access = _only_apps(access, within)
+            return replace(gate, access=access, v3=True)
+        return gate
+
+    async def named_gate(
+        self, user_id: str, org_id: str, *, within_app_ids: Iterable[str] | None, connector_ids: list[str] | None,
+    ) -> RootGate | None:
+        """The root gate of a root search for ``user_id`` (None when the viewer is unknown), settled as ``get_nodes`` settles it:
+        the same reads in the same order, ``root_gate`` and then ``flatten_gate``."""
+        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        if not user:
+            return None
+        excluded = await self._excluded_apps(user_id, org_id)
+        gate = await self.root_gate(
+            user_key=user.get("_key"), org_id=org_id, excluded=excluded, parent_id=None,
+            within_app_ids=within_app_ids, connector_ids=connector_ids,
+        )
+        return await self.flatten_gate(gate, org_id=org_id)
+
     async def _v2_nodes(
         self,
         *,
@@ -510,7 +663,11 @@ class KnowledgeHubService:
         access: dict[str, list[str]],
         excluded: frozenset[str] = frozenset(),
         within: frozenset[str] | None = None,
+        fresh: bool = False,
         limit_apps: list[str] | None = None,
+        listing: KnowledgeHubListing = NO_LISTING,
+        ext: str | None = None,
+        outer_ext: str | None = None,
     ) -> tuple[SearchPage, dict[str, Any] | None]:
         """One page of a listing or search, plus the `scope` a scoped request carries.
 
@@ -542,6 +699,18 @@ class KnowledgeHubService:
             if issued.limit_apps != limit_apps:
                 raise BrowseRequestError("Invalid cursor: issued for a different listing", 400)
             flatten = _flatten_for_cursor(issued.mode, request_flatten=flatten)
+            if issued_filters.get("ext") is not None:
+                try:
+                    # A cursor of an extended listing is short-lived: its scope is read again on every page.
+                    decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id, max_age_seconds=EXT_CURSOR_MAX_AGE)
+                except CursorError as exc:
+                    raise BrowseRequestError(f"Invalid cursor: {exc}", 400) from exc
+            ext = _reconcile_ext(url_ext=ext, outer_ext=outer_ext, cursor=issued, active=listing.active)
+        else:
+            ext = _reconcile_ext(url_ext=ext, outer_ext=outer_ext, cursor=None, active=listing.active)
+        if ext is not None:
+            filters = {**filters, "ext": ext}
+            _cursor_safe(filters)
         sort_field = self._sort_field(sort_by)
         sort_dir = "ASC" if sort_order.lower() == "asc" else "DESC"
         mode = _listing_mode(parent_id, flatten)
@@ -550,16 +719,9 @@ class KnowledgeHubService:
             # The search partitions by connector, so it needs the grants too; a
             # provider that reads them per connector does so inside each page,
             # when it can read them there for this listing now.
-            if getattr(self.graph_provider, "kh_grants_per_connector", False) is not True \
-                    or not await self.graph_provider.kh_pages_read_grants(user_key, org_id, sorted(access["gated_app_ids"])):
-                fresh = await self.graph_provider.get_knowledge_hub_access_v3(user_key=user_key, org_id=org_id)
-                # An App the viewer was gated into after the first read was never asked whether it is hidden (a project's own
-                # file collection): ask it now, as the first read's were, rather than list it
-                gained = sorted(set(fresh.get("gated_app_ids") or ()) - set(access.get("gated_app_ids") or ()) - excluded)
-                hidden_now = frozenset(await self.graph_provider.get_hidden_app_ids(gained)) if gained else frozenset()
-                access = _without_apps(fresh, excluded | hidden_now)
-                if within is not None:
-                    access = _only_apps(access, within)
+            access = (await self.flatten_gate(RootGate(
+                user_key=user_key, access=access, excluded=excluded, within=within, limit_apps=limit_apps, narrowed=None, v3=fresh,
+            ), org_id=org_id)).access
 
             async def fetch_global(token: str | None, rows: int, skip: int = 0) -> SearchPage:
                 self._decode_cursor(token, secret, user_id, org_id, mode=mode)
@@ -609,7 +771,7 @@ class KnowledgeHubService:
                         user_app_ids=access["gated_app_ids"],
                         # Apps are in no record group, and this filter only narrows
                         # collection-origin groups.
-                        **{k: v for k, v in active.items() if k != "record_group_ids"},
+                        **{k: v for k, v in active.items() if k not in ("record_group_ids", "ext")},
                         user_key=user_key, org_id=org_id, limit=rows, sort_field=field, sort_dir=order,
                         after=after, direction=going, include_ids=want_counts and counting,
                     )
@@ -629,7 +791,7 @@ class KnowledgeHubService:
                     sort_dir=order,
                     after=after,
                     direction=going,
-                    filters=active,
+                    filters=_for_provider(active),
                     include_total=counting,
                     start_id=parent_id,
                     start_type=start_type,
@@ -670,6 +832,45 @@ class KnowledgeHubService:
             )
 
         return await self._walk_pages(fetch_single, cursor, page, limit, browse=parent_id is not None and not flatten), scope
+
+    async def _rows_to_items(self, rows: list[dict[str, Any]], user: Mapping[str, Any], user_key: str, org_id: str) -> list[NodeItem]:
+        """The listing rows of a provider page as response items: collection roles, the item, its people and the viewer's own web address. One place, so a row the listing
+        builds anywhere is the row ``get_nodes`` builds."""
+        await self._stamp_collection_roles(rows, user_key, org_id)
+        items = [self._doc_to_node_item(row) for row in rows]
+        await self.attach_people(items, org_id, user_key)
+        user_email = user.get('email')
+        for item in items:
+            if item.webUrl:
+                item.webUrl = substitute_user_email(item.webUrl, user_email, item.connector)
+        return items
+
+    async def root_app_rows(
+        self, user_id: str, org_id: str, gate: RootGate, app_ids: Iterable[str], *,
+        sort_by: str, sort_order: str, q: str | None = None, node_types: list[str] | None = None, record_types: list[str] | None = None,
+        origins: list[str] | None = None, connector_ids: list[str] | None = None, indexing_status: list[str] | None = None,
+        created_at: dict[str, int | None] | None = None, updated_at: dict[str, int | None] | None = None,
+        size: dict[str, int | None] | None = None, only_containers: bool = False, author_ids: list[str] | None = None,
+    ) -> list[NodeItem]:
+        """The rows the hub's ROOT listing shows for these apps and this viewer: the provider's root read (``get_knowledge_hub_root_nodes_v2``) over ``app_ids`` less
+        what ``gate`` does not let through, with every filter the root read takes, in the request's order, built as ``get_nodes`` builds a row. Not a search: a search lists
+        what lies below the apps. At most one read, of at most ``len(app_ids)`` rows."""
+        ids = sorted(set(app_ids) & set(gate.access.get("gated_app_ids") or ()))
+        if not ids:
+            return []
+        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        if not user:
+            return []
+        user_key = user.get("_key")
+        envelope = await self.graph_provider.get_knowledge_hub_root_nodes_v2(
+            user_app_ids=ids, user_key=user_key, org_id=org_id, limit=len(ids), sort_field=self._sort_field(sort_by),
+            sort_dir="ASC" if sort_order.lower() == "asc" else "DESC", after=None, direction="next", include_ids=False,
+            search_query=q, node_types=node_types, record_types=record_types, indexing_status=indexing_status,
+            created_at=created_at, updated_at=updated_at, size=size, origins=origins, connector_ids=connector_ids,
+            only_containers=only_containers, author_ids=author_ids,
+        )
+        rows = envelope["partitions"][0]["rows"]
+        return await self._rows_to_items(rows, user, user_key, org_id)
 
     def _only_signed_cursors(self, page: SearchPage, secret: bytes | None) -> SearchPage:
         """Hand out cursors only when they are signed.
@@ -810,9 +1011,20 @@ class KnowledgeHubService:
         is_org_admin: bool | None = None,
         within_app_ids: Iterable[str] | None = None,
         author_ids: list[str] | None = None,
+        listing: KnowledgeHubListing = NO_LISTING,
+        ext: str | None = None,
+        outer_ext: str | None = None,
+        gate: RootGate | None = None,
     ) -> KnowledgeHubNodesResponse:
         """
         Get nodes for the Knowledge Hub unified browse API
+
+        ``gate`` is a root gate the caller already settled for this same viewer (``named_gate``): a root listing uses it as is and does
+        not read the viewer's access again. It is ignored below the root and for any other viewer.
+
+        ``listing``, ``ext`` and ``outer_ext`` belong to an edition's listing extension (``kh_listing_ext``): ``ext`` is the
+        request's own, ``outer_ext`` the one a limited root's cursor carried; the page's ``ext`` is them reconciled with the
+        cursor's. Without an active listing none of them is used.
 
         `is_org_admin` is the caller's org role from the auth token; the root
         permissions block needs it because graph User nodes carry no role.
@@ -859,7 +1071,7 @@ class KnowledgeHubService:
             # createdAt/updatedAt/size triggers the flattened/recursive search).
             # An Author filter lists records only, from the whole subtree: a browse of one level would decide its rows under the
             # browse's scan bounds, before the access check, and a filter must not depend on what the reader cannot read.
-            if author_ids:
+            if author_ids or listing.active:
                 use_search_mode = True
             elif flattened is not None:
                 use_search_mode = flattened
@@ -888,32 +1100,16 @@ class KnowledgeHubService:
             # Who the user is, resolved once: the listing queries, the global
             # search and the filter options all gate on this same answer, and
             # asking three times would let them disagree.
-            access = _without_apps(
-                await self._shared(
-                    ("gate", user_key, org_id),
-                    lambda: self.graph_provider.get_knowledge_hub_access_context_v2(user_key=user_key, org_id=org_id),
-                ),
-                excluded,
-            )
-            within: frozenset[str] | None = None
-            limit_apps: list[str] | None = None
-            if parent_id is None and within_app_ids is not None:
-                # Read once: it may be a one-shot iterable.
-                limit_set = frozenset(within_app_ids)
-                limit_apps = sorted(limit_set)
-                within = limit_set
-                if connector_ids:
-                    within &= frozenset(connector_ids)
+            if gate is None or parent_id is not None or gate.user_key != user_key:
+                gate = await self.root_gate(
+                    user_key=user_key, org_id=org_id, excluded=excluded, parent_id=parent_id,
+                    within_app_ids=within_app_ids, connector_ids=connector_ids,
+                )
+            access, excluded, within, limit_apps = gate.access, gate.excluded, gate.within, gate.limit_apps
+            if gate.narrowed is not None:
                 # Carried in the cursor too, so a later page keeps to the same Apps,
                 # beside the limit they came from.
-                filters["connector_ids"] = sorted(within)
-                access = _only_apps(access, within)
-            if parent_id is None:
-                # A project's own file collection is opened from its project, by id;
-                # the top-level listing, global search and filter options leave it out.
-                hidden = frozenset(await self.graph_provider.get_hidden_app_ids(access["gated_app_ids"]))
-                access = _without_apps(access, hidden)
-                excluded = excluded | hidden
+                filters["connector_ids"] = gate.narrowed
             # The filter options and the context permissions read neither the
             # page nor each other, so they run beside it rather than after it.
             if include and 'availableFilters' in include:
@@ -943,6 +1139,8 @@ class KnowledgeHubService:
                     max_depth=max(1, depth) if depth else 50,
                     within=within,
                     limit_apps=limit_apps,
+                    **({"fresh": True} if gate.v3 else {}),
+                    **({"listing": listing, "ext": ext, "outer_ext": outer_ext} if listing.active or ext or outer_ext else {}),
                 )
             except KnowledgeHubListingTooLarge as too_large:
                 # 422: the request is fine, the view is too wide; the message says to open a folder.
@@ -980,13 +1178,7 @@ class KnowledgeHubService:
             has_prev = page_result.prev_cursor is not None
             page_result = self._only_signed_cursors(page_result, await self._get_cursor_secret())
 
-            await self._stamp_collection_roles(page_result.rows, user_key, org_id)
-            items = [self._doc_to_node_item(row) for row in page_result.rows]
-            await self.attach_people(items, org_id, user_key)
-            user_email = user.get('email')
-            for item in items:
-                if item.webUrl:
-                    item.webUrl = substitute_user_email(item.webUrl, user_email, item.connector)
+            items = await self._rows_to_items(page_result.rows, user, user_key, org_id)
             total_count = page_result.total or 0
 
             available_filters = await filters_task if filters_task is not None else None
@@ -1108,9 +1300,16 @@ class KnowledgeHubService:
             return response
 
         except BrowseRequestError as request_error:
+            if listing.active and request_error.status_code >= HTTP_SERVER_ERROR:
+                error_class.log_failure(self.logger, "knowledge_hub.listing.unavailable", request_error, include_error_text=False)
+                return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             self.logger.warning("⚠️ Browse request refused: %s", request_error.message)
             return self._refusal(parent_id, page, limit, request_error.message, request_error.status_code)
         except Exception as e:
+            if listing.active:
+                # Whatever the cause, an extended listing answers one way, so the answer tells nothing of why.
+                error_class.log_failure(self.logger, "knowledge_hub.listing.failed", e, include_error_text=False)
+                return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             busy = listing_busy(e)
             if busy is not None or is_out_of_memory(e):
                 # Some other statement of this request found the transaction pool spent, or the deadline passed inside the batch check:
@@ -1337,9 +1536,11 @@ class KnowledgeHubService:
         user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
         user_email = (user or {}).get("email")
         rows: list[dict[str, Any]] = []
+        extras: list[Mapping[str, Any]] = []
         for node in nodes:
             if node.node_type == "app":
                 continue
+            extras.append(node.extra)
             doc = node.doc
             rows.append({
                 "id": node.id,
@@ -1368,10 +1569,36 @@ class KnowledgeHubService:
         if user and user.get("_key"):
             await self._stamp_collection_roles(rows, user["_key"], org_id)
         items = [self._doc_to_node_item(row) for row in rows]
+        for item, extra in zip(items, extras, strict=True):
+            # Set after the row is built, and never over a field the row has: a node cannot change what the listing says of it.
+            for key, value in extra.items():
+                if key in NodeItem.model_fields:
+                    raise ValueError("a named node's extra field names a field the row already has")
+                setattr(item, key, value)
         for item in items:
             if item.webUrl:
                 item.webUrl = substitute_user_email(item.webUrl, user_email, item.connector)
         return items
+
+    async def apply_named_fields(self, items: list[NodeItem], fields: Mapping[str, Mapping[str, Any]], user_id: str, org_id: str) -> None:
+        """The fields a listing row carries beyond the document of its node (the connector, the size and extension, the parent it is listed under), set on the rows of a page assembled
+        outside :meth:`get_nodes`, as the providers' own rows hold them."""
+        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user_email = (user or {}).get("email")
+        for item in items:
+            row = fields.get(item.id)
+            if not row:
+                continue
+            for key in ("connector", "connectorId", "sizeInBytes", "extension", "sharingStatus"):
+                if key in row:
+                    setattr(item, key, row[key])
+            if "isInternal" in row:
+                item.isInternal = bool(row["isInternal"])
+            if row.get("parentId") and row.get("parentType"):
+                item.parentId = row["parentId"]
+                item.parent = ParentRef(id=row["parentId"], nodeType=row["parentType"], name=row.get("parentName"))
+            if item.webUrl:
+                item.webUrl = substitute_user_email(item.webUrl, user_email, item.connector)
 
     async def attach_people_for_user(self, items: list[NodeItem], user_id: str, org_id: str) -> None:
         """:meth:`attach_people` for a page assembled outside :meth:`get_nodes`, by the token's ``userId``."""

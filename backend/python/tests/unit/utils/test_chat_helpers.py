@@ -2395,6 +2395,42 @@ class TestGetRecord:
         assert vr_map["vr-1"] is not None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("graph_fields", "kept"),
+        [({"k": "this record"}, {"k": "this record"}), (None, None)],
+        ids=["the graph's own", "none in the graph"],
+    )
+    async def test_a_stored_copys_source_fields_are_never_the_records(
+        self, graph_fields: dict | None, kept: dict | None, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The stored content is one copy for every record with the same bytes, and one written by an older build
+        can still hold the fields of the record that stored it."""
+        from app.connectors.core.base import source_metadata as hook
+
+        class Shows(hook.KeepHeldMetadata):
+            def context_lines(self, fields: dict) -> list[str]:
+                return [f"k: {fields['k']}"]
+
+        monkeypatch.setattr(hook, "source_metadata", Shows)
+        blob_store = AsyncMock()
+        blob_store.get_record_from_storage = AsyncMock(
+            side_effect=lambda *a, **k: {**_make_record_blob(), "edition_fields": {"k": "another record"}}
+        )
+        graph_doc = {
+            "id": "rec-1", "recordName": "a.pdf", "recordType": "FILE", "origin": "CONNECTOR", "version": 1,
+            "mimeType": "application/pdf",
+        }
+        if graph_fields:
+            graph_doc["editionFields"] = graph_fields
+        for with_graph in ({"vr-1": graph_doc}, None):
+            vr_map = {}
+            await get_record("vr-1", vr_map, blob_store, "org-1", with_graph)
+            assert vr_map["vr-1"].get("edition_fields") == (kept if with_graph else None)
+            shown = vr_map["vr-1"]["context_metadata"]
+            assert "another record" not in shown
+            assert ("k: this record" in shown) is bool(with_graph and graph_fields)
+
+    @pytest.mark.asyncio
     async def test_record_not_found_sets_none(self):
         blob_store = AsyncMock()
         blob_store.get_record_from_storage = AsyncMock(return_value=None)
@@ -2811,6 +2847,32 @@ class TestGetFlattenedResults:
         assert len(results) >= 1
         assert results[0]["content"] == "Hello world"
         assert results[0]["block_type"] == BlockType.TEXT.value
+
+    @pytest.mark.asyncio
+    async def test_the_records_fetched_keep_the_order_of_the_hits_whatever_their_kind(self) -> None:
+        """A text hit on record A ranked above a group hit on record B: the records come back as [A, B], the retrieval order, though
+        groups are expanded first and B's fetch finishes first."""
+        import asyncio
+
+        records: dict[str, Any] = {}
+        b_written = asyncio.Event()
+
+        async def fetch(vrid: str, into: dict[str, Any], *_args: object, **_kwargs: object) -> None:
+            if vrid == "vr-a":
+                await b_written.wait()                                   # B finishes first
+            record = _make_record_blob()
+            record["block_containers"]["blocks"] = [_make_text_block(index=0, data=f"text of {vrid}")]
+            into[vrid] = record
+            if vrid == "vr-b":
+                b_written.set()
+
+        result_set = [
+            {"content": "text of vr-a", "score": 0.9, "metadata": {"virtualRecordId": "vr-a", "blockIndex": 0, "isBlockGroup": False}},
+            {"content": "group of vr-b", "score": 0.8, "metadata": {"virtualRecordId": "vr-b", "blockIndex": 0, "isBlockGroup": True}},
+        ]
+        with patch("app.utils.chat_helpers.get_record", side_effect=fetch):
+            await get_flattened_results(result_set, self._make_blob_store(), "org-1", False, records)
+        assert list(records) == ["vr-a", "vr-b"]
 
     @pytest.mark.asyncio
     async def test_a_text_block_carries_its_sub_type(self) -> None:
