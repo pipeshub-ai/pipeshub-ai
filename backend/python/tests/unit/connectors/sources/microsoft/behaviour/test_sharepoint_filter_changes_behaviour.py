@@ -53,7 +53,9 @@ from test_sharepoint_online_sync_behaviour import (
 from app.config.constants.arangodb import DeleteSource
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.sync import sync_runner
-from app.connectors.sources.microsoft.sharepoint_online.connector import FILTERED_SITES_SYNC_POINT_KEY
+from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    FILTERED_SITES_SYNC_POINT_KEY,
+)
 
 OPS_RECORDS = {f"{OPS_DRIVE}:root:{OPS_ROOT}", "o1"}
 NO_SUCH_SITE = f"{SP_HOST},{'0' * 32},{'0' * 32}"
