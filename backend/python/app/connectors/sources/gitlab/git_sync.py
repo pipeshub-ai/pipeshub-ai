@@ -777,6 +777,8 @@ class GitLabGit:
             held = await self._lease(key)
             if self._closed:  # close() ran while the gate checked: nothing starts after it
                 return None
+            if key in self._drop_pending:  # a refusal landed while the gate checked: the copy is not read again
+                return None
             lease, held = held, None
             return lease
         except Exception as e:

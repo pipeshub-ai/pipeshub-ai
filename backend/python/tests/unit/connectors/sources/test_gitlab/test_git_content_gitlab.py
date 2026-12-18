@@ -564,6 +564,18 @@ class TestCacheAccessMore(TestCacheAccess):
         assert await _allowed(fresh, fresh.key_of(7)) and await _allowed(fresh, fresh.key_of(7))
         assert reads == [1] and self._held(tmp_path)
 
+    async def test_a_refusal_that_lands_while_the_gate_checks_refuses_the_lease(self, tmp_path) -> None:
+        git, key = self._git(tmp_path, "42")
+        real = git._lease
+
+        async def lease_then_refused(k: RepoKey) -> object:
+            got = await real(k)
+            git._drop_pending.add(k)  # a concurrent fetch was refused and could not remove the copy yet
+            return got
+
+        git._lease = lease_then_refused  # type: ignore[method-assign]
+        assert await git.lease(key) is None, "a copy pending removal after a refusal must not be leased"
+
     async def test_a_listing_refused_with_403_drops_the_cache_of_the_project(self, tmp_path) -> None:
         from app.connectors.sources.gitlab.git_sync import ListingError
 
