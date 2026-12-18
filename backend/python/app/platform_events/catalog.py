@@ -173,6 +173,11 @@ FIELDS: dict[str, str] = {
     "points": "vectors the store holds",
     "write_insufficient": "whether the store reports too little memory for its working set while indexing",
     "write_needed_bytes": "memory the store's working set needs while indexing, in bytes; None when it is not known",
+    "clock_skew_seconds": "this pod's clock minus the store's, absolute, as last measured, in seconds",
+    "clock_skewed": "whether the pod's clock is further from the store's than the tolerance",
+    "resuming": "connectors the boot resume is still resuming",
+    "unclaimed": "whether connectors resume without a claim (CONNECTOR_RESUME_WITHOUT_CLAIM)",
+    "waiting_for_store": "connectors the boot resume holds until the claim store is reachable",
 }
 
 _event(
@@ -1217,6 +1222,22 @@ _event(
     "Items a janitor task reported still waiting",
     "task",
     "pending",
+)
+
+_event(
+    "connector.boot_resume.measured",
+    "Where this pod's boot resume of connectors stands: unfinished connectors by state, the oldest one's age, the claim override, the clock skew",
+    "resuming",
+    "waiting_for_store",
+    "oldest_seconds",
+    "unclaimed",
+    "clock_skew_seconds",
+    "clock_skewed",
+)
+
+_event(
+    "connector.boot_resume.taken_over",
+    "A boot resume taken over from a holder that stalled or died",
 )
 
 _event(
