@@ -428,7 +428,7 @@ async def _tool_answer(h: Any, people: list[dict]) -> str:  # noqa: ANN401
     from app.agents.actions.knowledge_graph.ops.people_args import (
         people_clauses_or_answer,
     )
-    from tests.integration.graph_db.search_e2e_support import QUERY
+    from tests.integration.graph_db.search_e2e_support import QUERY, refs_by_position
 
     with h.running():
         state = h.state()
@@ -442,7 +442,7 @@ async def _tool_answer(h: Any, people: list[dict]) -> str:  # noqa: ANN401
             text = text.replace(rec["vrid"], f"<{rid}>")
     for org in h.world.orgs:
         text = text.replace(h.store.org(org), org)
-    return text
+    return refs_by_position(text)
 
 
 def tool_world() -> World:
@@ -515,7 +515,7 @@ async def _other_tool_answer(h: Any, tool: str, people: list[dict], *, caller: s
 
     from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
     from app.core.org_context import OrgContext, bind, bound_org_id
-    from tests.integration.graph_db.search_e2e_support import QUERY
+    from tests.integration.graph_db.search_e2e_support import QUERY, refs_by_position
 
     seen = _SeenSummarizer()
     with h.running(), patch("app.harness.quarantine.summarizer_in", return_value=seen), \
@@ -536,7 +536,7 @@ async def _other_tool_answer(h: Any, tool: str, people: list[dict], *, caller: s
             text = text.replace(rec["vrid"], f"<{rid}>")
     for org in h.world.orgs:
         text = text.replace(h.store.org(org), org)
-    return text
+    return refs_by_position(text)
 
 
 async def check_other_tools_ignore_records_the_reader_cannot_read(

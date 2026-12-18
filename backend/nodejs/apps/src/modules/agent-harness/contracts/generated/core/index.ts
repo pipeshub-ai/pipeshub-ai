@@ -5,6 +5,7 @@ import { childCompletedEventSchema } from './events/child-completed';
 import { childSpawnedEventSchema } from './events/child-spawned';
 import { contextClearedEventSchema } from './events/context-cleared';
 import { contextCompactedEventSchema } from './events/context-compacted';
+import { contextNotedEventSchema } from './events/context-noted';
 import { egressAllowedEventSchema } from './events/egress-allowed';
 import { egressVolumeAlertEventSchema } from './events/egress-volume-alert';
 import { engineCheckpointedEventSchema } from './events/engine-checkpointed';
@@ -66,6 +67,7 @@ export { childCompletedEventSchema } from './events/child-completed';
 export { childSpawnedEventSchema } from './events/child-spawned';
 export { contextClearedEventSchema } from './events/context-cleared';
 export { contextCompactedEventSchema } from './events/context-compacted';
+export { contextNotedEventSchema } from './events/context-noted';
 export { egressAllowedEventSchema } from './events/egress-allowed';
 export { egressVolumeAlertEventSchema } from './events/egress-volume-alert';
 export { engineCheckpointedEventSchema } from './events/engine-checkpointed';
@@ -138,6 +140,7 @@ export type { ChildCompletedEvent } from './events/child-completed';
 export type { ChildSpawnedEvent } from './events/child-spawned';
 export type { ContextClearedEvent } from './events/context-cleared';
 export type { ContextCompactedEvent } from './events/context-compacted';
+export type { ContextNotedEvent } from './events/context-noted';
 export type { EgressAllowedEvent } from './events/egress-allowed';
 export type { EgressVolumeAlertEvent } from './events/egress-volume-alert';
 export type { EngineCheckpointedEvent } from './events/engine-checkpointed';
@@ -210,6 +213,7 @@ export const EVENT_WRITERS: Readonly<Record<string, readonly EventWriter[]>> = O
   "child.spawned": Object.freeze(["node"]) as readonly EventWriter[],
   "context.cleared": Object.freeze(["worker"]) as readonly EventWriter[],
   "context.compacted": Object.freeze(["worker"]) as readonly EventWriter[],
+  "context.noted": Object.freeze(["worker"]) as readonly EventWriter[],
   "egress.allowed": Object.freeze(["node"]) as readonly EventWriter[],
   "egress.volume_alert": Object.freeze(["node"]) as readonly EventWriter[],
   "engine.checkpointed": Object.freeze(["worker"]) as readonly EventWriter[],
@@ -267,6 +271,7 @@ export const EVENT_SCHEMAS: Readonly<Record<string, ZodTypeAny>> = Object.freeze
   "child.spawned": childSpawnedEventSchema,
   "context.cleared": contextClearedEventSchema,
   "context.compacted": contextCompactedEventSchema,
+  "context.noted": contextNotedEventSchema,
   "egress.allowed": egressAllowedEventSchema,
   "egress.volume_alert": egressVolumeAlertEventSchema,
   "engine.checkpointed": engineCheckpointedEventSchema,
