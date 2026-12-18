@@ -1080,6 +1080,8 @@ block_schema = {
             "referencedNames": {"type": ["array", "null"], "items": {"type": "string"}},
             # `specifier:name` of the library calls the block makes, rewritten by each edge build.
             "externalRefs": {"type": ["array", "null"], "items": {"type": "string"}},
+            # the build generation that wrote externalRefs: a build writes the list only over an equal or older one
+            "externalRefsGeneration": {"type": ["number", "null"]},
             "createdAtTimestamp": {"type": ["number", "null"]},
             "updatedAtTimestamp": {"type": ["number", "null"]},
         },
