@@ -69,7 +69,9 @@ export function skillRequestFailure(error: unknown): { status?: number; detail?:
   };
   if (e.response) {
     const detail = e.response.data?.detail;
-    return { status: e.response.status, detail: typeof detail === 'string' && detail ? detail : undefined };
+    // A file refusal says why in `detail.message` (and names the file in `detail.path`).
+    const said = detail && typeof detail === 'object' ? (detail as { message?: unknown }).message : detail;
+    return { status: e.response.status, detail: typeof said === 'string' && said ? said : undefined };
   }
   const processed = typeof e.type === 'string' && typeof e.message === 'string' && e.message;
   // A skill conflict says what changed in `detail.message`, which the generic 409 text does not carry.
