@@ -83,9 +83,22 @@ def test_one_engine_with_a_broken_hook_does_not_stop_the_other(monkeypatch: pyte
 
 
 def _blocking_hook_file(tmp_path: Path) -> str:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     hook = tmp_path / "hook.js"
     hook.write_text("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3600000);\n")
-    return f"--require {hook}"
+    return f'--require "{hook}"'  # quoted: the directory may contain a space
+
+
+def test_blocking_hook_in_a_directory_with_a_space_still_blocks_and_is_stripped(tmp_path: Path) -> None:
+    """The helper must quote the path, or node reads only the first fragment and fails instead of blocking."""
+    pytest.importorskip("playwright")
+    import os
+
+    env = {**os.environ, "NODE_OPTIONS": _blocking_hook_file(tmp_path / "dir with space")}
+    with pytest.raises(subprocess.TimeoutExpired):
+        _driver_node_version(env, 5)
+    done = _driver_node_version(clean_driver_env(env), 20)
+    assert done.returncode == 0 and "node-ran" in done.stdout
 
 
 def _driver_node_version(env: dict, timeout: int) -> subprocess.CompletedProcess:
