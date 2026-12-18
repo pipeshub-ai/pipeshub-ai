@@ -476,6 +476,27 @@ both sides yourself:
 kubectl rollout restart statefulset/pipeshub-ai-qdrant deployment/pipeshub-ai -n <namespace>
 ```
 
+## Rolling updates of the app
+
+An upgrade that changes the app pod template starts the new pod first and removes the old one only when the new one is Ready:
+`maxUnavailable` is always 0 and `maxSurge` at least 1 (`rollingUpdate.maxSurge`, default 1; 0 and `0%` become 1, and
+`rollingUpdate.maxUnavailable` is not used). With a surge of 0 and `maxUnavailable: 1`, an app that runs one pod loses its only
+Ready pod first, and its address answers 503 until the new pod has started (about 3 minutes on a node that must pull the image).
+
+The cost is room for one more app pod while the rollout runs: an app pod requests about 6 CPU (app 2, Docker-in-Docker 4), so the
+node group must be able to add a node. Without room the new pod stays Pending and the rollout waits while the old pods keep
+serving. A pod count held by an autoscaler (`replicaRange`) is unaffected: the autoscaler adds pods to the Deployment, and the
+surge pod is on top of its count.
+
+On EKS behind the AWS Load Balancer Controller (`values-eks.yaml`), the load balancer checks `/api/v1/health/ready`, which
+answers 200 once the app's own services are up (and stays 200), and marks a target healthy after two checks 10 seconds apart.
+Label the namespace so a new pod is Ready only when the load balancer also finds it healthy, before the rollout, because the
+label is read when a pod is created:
+
+```bash
+kubectl label namespace <namespace> elbv2.k8s.aws/pod-readiness-gate-inject=enabled
+```
+
 ## Upgrading Qdrant
 
 The chart runs Qdrant `v1.20.2-unprivileged`. Qdrant converts its storage one minor release at a time and has no

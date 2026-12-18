@@ -6,6 +6,11 @@ To learn more about the release, try:
 
   $ helm get all {{ .Release.Name }}
 
+{{- if (include "pipeshub-ai.appRollout" . | fromJson).adjusted }}
+
+rollingUpdate: the app always rolls with maxSurge of at least 1 and maxUnavailable 0, so the old pod stays until the new one is
+Ready. Your rollingUpdate.maxSurge of 0 and any rollingUpdate.maxUnavailable are not used. A rollout needs room for one more app pod.
+{{- end }}
 {{- if and .Values.podDisruptionBudget.enabled (le (include "pipeshub-ai.minReplicas" . | int) 1) }}
 
 The application can run as a single replica (its minimum is one), and then its

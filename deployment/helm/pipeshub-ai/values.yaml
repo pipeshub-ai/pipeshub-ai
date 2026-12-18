@@ -14,9 +14,12 @@ preset: default
 replicaRange:
   min: ""
   max: ""
+# A rollout starts the new app pod first and removes the old one only when the new one is Ready, so it needs room for one more app
+# pod. maxUnavailable is always 0 and maxSurge at least 1 whatever is set here (templates pipeshub-ai.appRollout): a one-pod app
+# that could remove its only Ready pod first is down for about 3 minutes.
 rollingUpdate:
   maxSurge: 1
-  maxUnavailable: 0
+  maxUnavailable: 0   # fixed: any other value is ignored
 terminationGracePeriodSeconds: 300
 
 # The security profile (ADR-OPS-07; PIPESHUB_HARDENED in the app). false (the default) keeps what a release of the

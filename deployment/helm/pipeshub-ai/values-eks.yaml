@@ -21,10 +21,10 @@ preset: eks
 # before raising replicaCount, or extra pods stay Pending.
 replicaCount: 2
 # An app pod requests about 6 CPU (app 2, dind 4), so one fits an m7i.2xlarge
-# app node. A surge pod would need a free node and stay Pending.
-rollingUpdate:
-  maxSurge: 0
-  maxUnavailable: 1
+# app node. A rollout starts one extra app pod (the chart default: maxSurge 1,
+# maxUnavailable 0) before it removes an old one, so the app node group needs
+# room for one more node while it runs. Without room the new pod stays Pending
+# and the rollout waits with the old pods serving: nothing goes down.
 podDisruptionBudget:
   enabled: true
   maxUnavailable: 1
@@ -103,6 +103,13 @@ ingress:
     alb.ingress.kubernetes.io/target-type: ip
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
     alb.ingress.kubernetes.io/ssl-redirect: "443"
+    # A target is healthy only once the app answers that its services are up (the pod's own readiness route),
+    # not as soon as the web server answers "/". With the namespace label
+    # elbv2.k8s.aws/pod-readiness-gate-inject=enabled a new pod is Ready only when the load balancer
+    # also finds it healthy, so a rollout never removes the last old target before the new one takes traffic.
+    alb.ingress.kubernetes.io/healthcheck-path: /api/v1/health/ready
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "10"
+    alb.ingress.kubernetes.io/healthy-threshold-count: "2"
     # alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:REGION:ACCOUNT:certificate/ID
     # alb.ingress.kubernetes.io/wafv2-acl-arn: arn:aws:wafv2:REGION:ACCOUNT:regional/webacl/NAME/ID
   # hosts, frontendPublicUrl, and allowedOrigins are not set here. An empty
