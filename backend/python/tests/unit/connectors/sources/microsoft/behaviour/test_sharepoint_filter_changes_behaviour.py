@@ -121,7 +121,7 @@ class TestWhatAFilterRemovedComesBack:
         set_filters(synced)
         writes = len(db.record_batches)
 
-        await synced.run_sync()
+        await run_full_sync(synced, db, checkpoints)
 
         written = {r.external_record_id: r for batch in db.record_batches[writes:] for r in batch}
         # A grant revoked at the source while it was in the trash must not outlive the restore, on any run.
