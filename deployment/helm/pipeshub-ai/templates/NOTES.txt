@@ -9,7 +9,7 @@ To learn more about the release, try:
 {{- if lt (include "pipeshub-ai.preStopSleep" . | int) (int .Values.preStopSleepSeconds) }}
 
 WARNING: terminationGracePeriodSeconds ({{ .Values.terminationGracePeriodSeconds }}) leaves {{ include "pipeshub-ai.preStopSleep" . }} s for the app pod's preStop sleep, not the
-{{ .Values.preStopSleepSeconds }} s asked for, after the app's own drain. Raise terminationGracePeriodSeconds (the chart's is 330) to get the full sleep.
+{{ .Values.preStopSleepSeconds }} s asked for, after the app's own drain ({{ include "pipeshub-ai.appDrainSeconds" . }} s). Raise terminationGracePeriodSeconds to at least {{ add (include "pipeshub-ai.appDrainSeconds" . | int) (int .Values.preStopSleepSeconds) }} to get the full sleep.
 {{- end }}
 {{- if and .Values.podDisruptionBudget.enabled (le (include "pipeshub-ai.minReplicas" . | int) 1) }}
 

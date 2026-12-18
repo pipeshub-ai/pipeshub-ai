@@ -14,6 +14,7 @@ import unittest
 import yaml
 
 from test_node_logging import APP, CHART, SECRETS, app_container, render
+from test_parsing_drain import notes
 
 # The app's own drain on stop: shutdownTaskTimeout 240 plus the process monitor's stop sequence.
 APP_DRAIN_SECONDS = 280
@@ -43,6 +44,31 @@ class AppDrain(unittest.TestCase):
 
     def test_a_grace_period_with_no_room_renders_no_sleep(self) -> None:
         self.assertNotIn("lifecycle", app_container(render("--set", "terminationGracePeriodSeconds=280")))
+
+    def sleep_at(self, timeout: str, grace: int) -> int:
+        deployment = render("--set-string", f"config.shutdownTaskTimeout={timeout}", "--set", f"terminationGracePeriodSeconds={grace}")
+        return int(app_container(deployment)["lifecycle"]["preStop"]["exec"]["command"][1])
+
+    def test_the_drain_reads_the_timeout_as_the_process_monitor_does(self) -> None:
+        """process_monitor.sh reads SHUTDOWN_TASK_TIMEOUT as a float (decimal point, exponent, "_" between digits, blanks), so
+        a string such as "240.5" is a 280 s drain there; Helm's int alone makes it 0, which would leave the sleep 20 s too long."""
+        for timeout in ("240.5", "2.4e2", "2_40", " 240 "):
+            with self.subTest(timeout=timeout):
+                self.assertEqual(self.sleep_at(timeout, 295), 295 - APP_DRAIN_SECONDS)
+
+    def test_an_unreadable_or_negative_timeout_is_the_monitors_20_s_default(self) -> None:
+        # The monitor falls back to 20 s, so its drain is max(40, 20 + 20) + 20 = 60 s.
+        for timeout in ("soon", "-5", "inf"):
+            with self.subTest(timeout=timeout):
+                self.assertEqual(self.sleep_at(timeout, 70), 10)
+
+    def test_notes_name_the_grace_period_that_fits_the_asked_sleep(self) -> None:
+        text = notes("--set", "preStopSleepSeconds=60")
+        self.assertIn("WARNING: terminationGracePeriodSeconds (330)", text)
+        self.assertIn("at least 340", text)
+        text = notes("--set", "config.shutdownTaskTimeout=300")
+        self.assertIn("at least 360", text)
+        self.assertNotIn("WARNING: terminationGracePeriodSeconds", notes())
 
     def test_sleep_can_be_turned_off(self) -> None:
         self.assertNotIn("lifecycle", app_container(render("--set", "preStopSleepSeconds=0")))
