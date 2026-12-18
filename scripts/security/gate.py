@@ -69,7 +69,8 @@ class Ctx:
     repo: Path
     base: str | None
     full: bool = False
-    tools_dir: Path = field(default_factory=lambda: Path(os.environ.get("GATE_TOOLS_DIR") or tempfile.gettempdir()) / "security-gate-tools")
+    tools_dir: Path = field(default_factory=lambda: Path(os.environ.get("GATE_TOOLS_DIR")
+                                                         or Path(tempfile.gettempdir()) / "security-gate-tools"))
     from_path: bool = field(default_factory=lambda: os.environ.get("GATE_TOOLS_FROM_PATH") == "1")
     pins: Path = field(default_factory=lambda: Path(os.environ.get("GATE_TOOLS_JSON") or HERE / "tools.json"))
     config_dir: Path = HERE  # gitleaks.toml, semgrep/, chart files
@@ -450,7 +451,8 @@ def build_repo(root: Path, planted: bool, token: str) -> None:
     put("clean.py", 'def q(name):\n    return ("MATCH (n {name: $name}) RETURN n", {"name": name})\n')
     if planted:
         put("planted_secret.txt", f"value = {token}\n")
-        put("planted.py", 'def q(name):\n    return f"MATCH (n {{name: \'{name}\'}}) RETURN n"\n')
+        # Assembled from parts so this file does not match the Cypher rule it plants a finding for.
+        put("planted.py", "def q(name):\n    return " + "f" + '"MATCH (n {{name: \'{name}\'}}) RETURN n"\n')
         put(".github/workflows/bad.yml",
             "name: bad\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n")
     git("add", "-A")

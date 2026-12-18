@@ -113,6 +113,22 @@ class CtxTest(unittest.TestCase):
         self.assertEqual(ctx.base, "b")
         self.assertEqual(ctx.config_dir, HERE)
 
+    def test_gate_tools_dir_is_the_tools_directory_itself(self) -> None:
+        # The workflows run the unit tests with "$GATE_TOOLS_DIR/py/bin/python", so the venv must sit right under it.
+        with mock.patch.dict(os.environ, {"GATE_TOOLS_DIR": "/x/security-gate-tools"}):
+            self.assertEqual(gate.Ctx(repo=Path("r"), base=None).tools_dir, Path("/x/security-gate-tools"))
+        env = {k: v for k, v in os.environ.items() if k != "GATE_TOOLS_DIR"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(gate.Ctx(repo=Path("r"), base=None).tools_dir,
+                             Path(tempfile.gettempdir()) / "security-gate-tools")
+
+    def test_the_gate_source_does_not_trip_its_own_cypher_rule(self) -> None:
+        # The self-test plants an f-string Cypher statement; its text is assembled so gate.py itself stays clean
+        # under the regex rule in semgrep/injection.yml (the gate scans its own changes).
+        rules = (HERE / "semgrep" / "injection.yml").read_text()
+        regex = re.search(r"pattern-regex: '(\(\?s\).*?)'\n", rules).group(1).replace("''", "'")
+        self.assertIsNone(re.search(regex, (HERE / "gate.py").read_text()))
+
 
 class SummaryAndBaseTest(unittest.TestCase):
     def summary(self, content: str | None) -> int:
