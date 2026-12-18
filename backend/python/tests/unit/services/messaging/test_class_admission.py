@@ -543,7 +543,7 @@ def test_with_a_remote_parsing_service_a_light_format_record_takes_its_place_in_
         await asyncio.gather(
             *(one(light, ParseTier.LIGHT, 1 * MIB) for _ in range(4)), *(one(heavy, ParseTier.HEAVY, 150 * MIB) for _ in range(4))
         )
-        return peak, rc.remote_parse_slots(2)._free
+        return peak, 2 - rc.remote_parse_slots(2).in_use
 
     peak, fifo_free = asyncio.run(run())
     # wall-clock-ok: a count of concurrent holders, not a duration
