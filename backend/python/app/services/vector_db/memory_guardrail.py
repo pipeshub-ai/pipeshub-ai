@@ -144,6 +144,7 @@ class MemoryGuardrail:
                     needed_bytes=report.needed_bytes,
                     available_bytes=report.available_bytes,
                     available_source=report.available_source,
+                    base_bytes=report.base_bytes,
                     needed_gib=_gib(report.needed_bytes),
                     available_gib=_gib(report.available_bytes),
                     points=report.points,

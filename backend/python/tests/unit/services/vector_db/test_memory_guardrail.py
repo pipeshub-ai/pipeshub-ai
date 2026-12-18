@@ -57,6 +57,15 @@ def test_a_shortfall_warns_once_and_names_what_to_raise(guard, caplog) -> None:
     assert len(_events(caplog, "vector_db.memory_report")) == 3
 
 
+def test_a_limit_below_the_base_warns_once_with_the_base_figure(guard, caplog) -> None:
+    for _ in range(3):
+        guard.observe(_report(STATUS_INSUFFICIENT, index_gib=0.08, available_gib=1.5))
+
+    (warning,) = _events(caplog, "vector_db.memory_insufficient")
+    fields = log_record_fields(warning)
+    assert fields["base_bytes"] == 2 * GIB and fields["available_gib"] == 1.5
+
+
 def test_fitting_again_says_so_once_and_a_new_shortfall_warns_again(guard, caplog) -> None:
     guard.observe(_report(STATUS_INSUFFICIENT))
     guard.observe(_report(STATUS_OK, available_gib=16))
