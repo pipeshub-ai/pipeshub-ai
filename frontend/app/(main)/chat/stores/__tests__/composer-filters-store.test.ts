@@ -228,7 +228,25 @@ describe('date filter', () => {
 
   it('replay ignores values that are not a day, so a stored turn is never widened by junk', () => {
     expect(fromAppliedFilters({ apps: [], kb: [], createdAfter: 'yesterday' }).date).toBeUndefined();
-    expect(fromAppliedFilters({ apps: [], kb: [], createdAfter: '2026-12-01T10:00:00+00:00' }).date).toBeUndefined();
+  });
+
+  it('replay keeps a stored datetime bound as it was, never cut to its day', () => {
+    const applied = { apps: [], kb: [], createdAfter: '2026-12-01T10:00:00Z', createdBefore: '2026-12-05' };
+    const date = fromAppliedFilters(applied).date;
+    expect(date).toEqual({ field: 'created', after: '2026-12-01T10:00:00Z', before: '2026-12-05' });
+    expect(toApiDates(date)).toEqual({ createdAfter: '2026-12-01T10:00:00Z', createdBefore: '2026-12-05' });
+    expect(turnComposerScope(applied)).toEqual({ filters: { dates: { createdAfter: '2026-12-01T10:00:00Z', createdBefore: '2026-12-05' } } });
+  });
+
+  it('replay keeps the bounds on both fields: the picker shows one, and the other is sent as it was', () => {
+    const applied = { apps: [], kb: [], createdAfter: '2026-12-01', modifiedBefore: '2026-12-05' };
+    const date = fromAppliedFilters(applied).date;
+    expect(date).toEqual({ field: 'created', after: '2026-12-01', more: { modifiedBefore: '2026-12-05' } });
+    expect(toApiDates(date)).toEqual({ createdAfter: '2026-12-01', modifiedBefore: '2026-12-05' });
+    expect(turnComposerScope(applied)).toEqual({ filters: { dates: { createdAfter: '2026-12-01', modifiedBefore: '2026-12-05' } } });
+    // A new choice of date replaces the whole date filter.
+    store().setDate('s10', { field: 'created', after: '2026-12-02' });
+    expect(toApiDates(store().get('s10').date)).toEqual({ createdAfter: '2026-12-02' });
   });
 
   it('Ask again, Regenerate and Edit re-send the stored turn dates, and only those', () => {

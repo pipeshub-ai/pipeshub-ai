@@ -74,7 +74,8 @@ const SAM = { id: 'p-sam', name: 'Sam Lee', isCurrentUser: false };
 const search = () => screen.getByRole('combobox');
 
 // A kind's row on the home view (the row's own button, not its clear button).
-const kindRow = (kind: string) => screen.getByRole('button', { name: new RegExp(`^${kind}:`) });
+const kindRow = (kind: string) => screen.getByRole('option', { name: new RegExp(`^${kind}:`) });
+const kindRowIds = () => screen.getAllByRole('option').map((r) => r.closest('[data-testid]')?.getAttribute('data-testid'));
 const openKind = (kind: string) => fireEvent.click(kindRow(kind));
 const backButton = () => screen.getByRole('button', { name: 'Back to filters' });
 const wrapPopover = (onOpenChange: (o: boolean) => void = () => undefined) =>
@@ -93,7 +94,7 @@ describe('Home view', () => {
     expect(document.activeElement).toBe(search());
     expect(screen.getByTestId('composer-filters-panel').getAttribute('data-view')).toBe('home');
     // Three kinds here: the extension point adds none, and no kind has a control that edits it from home.
-    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+    expect(kindRowIds()).toHaveLength(3);
     expect(kindRow('Author').getAttribute('aria-label')).toBe('Author: Anyone');
     expect(kindRow('Last modified by').getAttribute('aria-label')).toBe('Last modified by: Anyone');
     expect(kindRow('Date').getAttribute('aria-label')).toBe('Date: Any time');
@@ -162,7 +163,7 @@ describe('Home view', () => {
     wrap(<ComposerFiltersPanel hideTitle />);
     expect(screen.queryByText('Answer only from')).toBeNull();
     expect(screen.queryByText('Applies to your next question and stays until you remove it.')).toBeNull();
-    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+    expect(kindRowIds()).toHaveLength(3);
   });
 });
 
@@ -587,7 +588,7 @@ describe('People view (Last modified by)', () => {
 describe('Typing on home: hits grouped by kind', () => {
   const type = (value: string) => fireEvent.change(search(), { target: { value } });
 
-  it('shows the same people under Author and under Last modified by, from one request, three at most each', async () => {
+  it('shows each field its own people, three at most each, from one request per field', async () => {
     const many = ['Ann Ames', 'Ben Bell', 'Cy Cole', 'Di Dunn', 'Ed Eve'].map((name, i) => ({ id: `p-${i}`, name, isCurrentUser: false }));
     searchPeople.mockResolvedValue(many);
     wrap(<ComposerFiltersPanel agentKey="agent-1" />);
@@ -600,11 +601,22 @@ describe('Typing on home: hits grouped by kind', () => {
     }
     expect(within(author).getByText('Show all in Author')).toBeTruthy();
     expect(within(editor).getByText('Show all in Last modified by')).toBeTruthy();
-    // One lookup, for authors: the two groups are the same rows under two labels.
-    await waitFor(() => expect(searchPeople).toHaveBeenCalledTimes(1));
-    expect(searchPeople.mock.calls[0][0]).toEqual({ q: 'an', agentKey: 'agent-1' });
+    await waitFor(() => expect(searchPeople).toHaveBeenCalledTimes(2));
+    const asked = searchPeople.mock.calls.map((c) => c[0]);
+    expect(asked).toContainEqual({ q: 'an', agentKey: 'agent-1' });
+    expect(asked).toContainEqual({ q: 'an', agentKey: 'agent-1', role: 'editor' });
     // The kind rows are gone while hits show.
     expect(screen.queryByTestId('composer-filter-kinds')).toBeNull();
+  });
+
+  it('a person who only edited records still shows under Last modified by, and not under Author', async () => {
+    const EDITOR_ONLY = { id: 'p-ed', name: 'Eddie Only', isCurrentUser: false };
+    searchPeople.mockImplementation(async (q: { role?: string }) => (q.role === 'editor' ? [EDITOR_ONLY] : []));
+    wrap(<ComposerFiltersPanel agentKey="agent-1" />);
+    type('ed');
+    const editor = await screen.findByRole('group', { name: 'Last modified by' });
+    expect(within(editor).getByText('Eddie Only')).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Author' })).toBeNull();
   });
 
   it('a tick sets the kind of its own group, and the same person stays unticked under the other kind', async () => {
@@ -1061,7 +1073,7 @@ describe('Keyboard, back and focus in the popover', () => {
     searchPeople.mockResolvedValue([ME, PRIYA]);
     wrap(<ComposerFiltersPanel />);
     expect(search().getAttribute('aria-controls')).toBe('composer-filter-list');
-    expect(document.getElementById('composer-filter-list')?.getAttribute('role')).toBe('list');
+    expect(document.getElementById('composer-filter-list')?.getAttribute('role')).toBe('listbox');
     openKind('Author');
     await screen.findByText('Priya Shah');
     const list = screen.getByRole('listbox');

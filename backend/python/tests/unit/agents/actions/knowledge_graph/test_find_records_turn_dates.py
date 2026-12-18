@@ -1,0 +1,74 @@
+"""The turn's date bounds hold for ``knowledgegraph__find_records`` as they do for search: the exact query is
+pushed down within them, a call's own dates only narrow them, and an argument cannot lift them."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+)
+from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
+from app.modules.retrieval.record_query.pushdown import pushdown
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
+
+DAY = 86_400_000
+TURN = {"source_updated_after_ms": 10 * DAY, "source_updated_before_ms": 20 * DAY}
+
+
+def _state(turn: dict[str, int] | None) -> dict[str, Any]:
+    return {
+        "graph_provider": MagicMock(),
+        KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(mode=KnowledgeGraphMode.FULL, record_query=True),
+        TURN_TIME_RANGE_STATE_KEY: turn,
+    }
+
+
+@pytest.fixture
+def engine(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    run = AsyncMock(return_value=RecordQueryResult(total=0))
+    monkeypatch.setattr(op, "run_record_query", run)
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org", row_scopes=())))
+    monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
+    monkeypatch.setattr(op, "remember_record_ids", MagicMock())
+    monkeypatch.setattr(op, "note_retrieved_by", MagicMock())
+    return run
+
+
+def _ran(engine: AsyncMock) -> RecordQuery:
+    return engine.call_args.args[2]
+
+
+async def test_a_dated_turn_bounds_a_query_that_names_no_date(engine: AsyncMock) -> None:
+    await op.execute_find_records(_state(TURN), where=[{"field": "status", "in": ["OPEN"]}])
+    assert pushdown(_ran(engine))["updated"] == [10 * DAY, 20 * DAY]
+
+
+async def test_a_calls_own_dates_only_narrow_the_turn(engine: AsyncMock) -> None:
+    await op.execute_find_records(_state(TURN), where=[{"field": "updated", "from": "1970-01-01", "to": "1970-01-16"}])
+    start, end = pushdown(_ran(engine))["updated"]
+    assert start == 10 * DAY and end == 16 * DAY - 1
+
+
+async def test_a_turn_without_dates_changes_nothing(engine: AsyncMock) -> None:
+    await op.execute_find_records(_state(None), where=[{"field": "status", "in": ["OPEN"]}])
+    assert "updated" not in pushdown(_ran(engine)) and "created" not in pushdown(_ran(engine))
+
+
+async def test_an_argument_cannot_lift_the_turns_dates(engine: AsyncMock) -> None:
+    ok, _ = await op.execute_find_records(_state(TURN), turn_window={})
+    assert ok is False
+    engine.assert_not_called()
+
+
+def test_each_date_holds_its_own_turn_bounds() -> None:
+    query = RecordQuery.model_validate({"where": [{"field": "created", "from": "1970-01-05"}]})
+    query.hold_to_turn_window({"source_created_before_ms": 30 * DAY, "source_updated_after_ms": 2 * DAY})
+    pushed = pushdown(query)
+    assert pushed["created"] == [4 * DAY, 30 * DAY] and pushed["updated"] == [2 * DAY, None]

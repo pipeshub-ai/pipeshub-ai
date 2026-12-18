@@ -20,7 +20,7 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 
-const { DateRangePicker } = await import('../date-range-picker');
+const { DateRangePicker, monthOfDay } = await import('../date-range-picker');
 import type { DateFilterType } from '../date-range-picker';
 
 type Props = React.ComponentProps<typeof DateRangePicker>;
@@ -105,6 +105,37 @@ describe('DateRangePicker inline', () => {
     fireEvent.click(screen.getByRole('button', { name: 'clear from outside' }));
     expect(day('2026-12-02').getAttribute('aria-pressed')).toBe('false');
     expect(day('2026-12-04').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('shows the month of a date set from outside, not only its selection', () => {
+    function Outside() {
+      const [range, setRange] = React.useState({ s: '2026-12-02', e: '2026-12-04' });
+      return (
+        <Theme>
+          <button type="button" onClick={() => setRange({ s: '2026-11-10', e: '2026-11-12' })}>move to November</button>
+          <DateRangePicker label="Date" inline startDate={range.s} endDate={range.e} dateType="between" maxDate="2026-12-18" onApply={() => undefined} />
+        </Theme>
+      );
+    }
+    render(<Outside />);
+    expect(day('2026-12-02').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'move to November' }));
+    expect(day('2026-11-10').getAttribute('aria-pressed')).toBe('true');
+    expect(day('2026-11-12').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('opens on the month a day names, whatever the zone: 1 December is in December', () => {
+    expect(monthOfDay('2026-12-01')).toEqual({ month: 11, year: 2026 });
+    expect(monthOfDay('2026-01-31')).toEqual({ month: 0, year: 2026 });
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      render(<Controlled startDate="2026-12-01" endDate="2026-12-01" dateType="on" />);
+      expect(day('2026-12-01').getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 
   it('a Before value (only an end) shows that day selected', () => {

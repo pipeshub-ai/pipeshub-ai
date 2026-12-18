@@ -1,5 +1,6 @@
 import { i18n } from '@/lib/i18n';
-import { useComposerFiltersStore } from '../stores/composer-filters-store';
+import type { TurnDates } from '@/chat/types';
+import { toApiDates, useComposerFiltersStore } from '../stores/composer-filters-store';
 
 const DATE_CODE = 'turn_dates_invalid';
 // The field-named message the chat routes answer 400 with ("createdAfter cannot be in the future.").
@@ -34,14 +35,18 @@ export function dateRefusalOf(error: unknown): string | null {
 /**
  * A turn the server refused over its date filter: the composer's date chip and the popover say so, beside the failed
  * row, until the date is changed or cleared. Returns the words for the row, or null for any other failure.
+ * `sent` is the date the failed request carried: only the conversation that sent it, and only while it still holds
+ * that date, is marked, so a date changed while the request was out (or another chat's) never reads as refused.
  */
-export function noteDateRefusal(slotId: string, error: unknown): string | null {
+export function noteDateRefusal(slotId: string, error: unknown, sent: TurnDates | undefined): string | null {
   const words = dateRefusalOf(error);
   if (!words) return null;
   const filters = useComposerFiltersStore.getState();
-  // The slot's own filters; a first question's are still under the new chat's key until the slot adopts them.
-  for (const key of new Set([slotId, filters.newChatKey])) {
-    if (filters.bySlot[key]?.date) filters.markDateRefused(key, words);
-  }
+  const now = toApiDates(filters.bySlot[slotId]?.date);
+  if (sameDates(now, sent ?? {})) filters.markDateRefused(slotId, words);
   return words;
 }
+
+const DATE_KEYS = ['createdAfter', 'createdBefore', 'modifiedAfter', 'modifiedBefore'] as const;
+const sameDates = (a: TurnDates, b: TurnDates): boolean =>
+  Object.keys(a).length > 0 && DATE_KEYS.every((k) => (a[k] ?? undefined) === (b[k]?.trim() || undefined));

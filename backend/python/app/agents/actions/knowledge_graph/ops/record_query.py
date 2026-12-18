@@ -81,6 +81,7 @@ from app.modules.retrieval.record_query.recall import (
     finish_recall,
     start_search,
 )
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.chat_helpers import get_record_id_shortener_if_enabled
 
@@ -232,6 +233,8 @@ async def execute_find_records(
             return False, f"Entity type {cond.entity.type!r} is not available in this workspace."
     if any(isinstance(c, MentionCondition) for c in conditions) and not policy.named_entities:
         return False, NAMED_ENTITIES_DISABLED_MSG
+    # The turn's dates hold for this tool as they do for search: never read from the call's arguments.
+    query.hold_to_turn_window(state.get(TURN_TIME_RANGE_STATE_KEY))
     _resolve_ids(query, state)
     by_id = _names_by_id(conditions)
     try:

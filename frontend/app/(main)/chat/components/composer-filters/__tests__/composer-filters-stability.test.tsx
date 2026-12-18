@@ -88,7 +88,7 @@ function counted(node: React.ReactNode) {
   return { commits, ...view };
 }
 const settle = (ms = 60) => act(async () => new Promise((r) => setTimeout(r, ms)));
-const kindRow = (kind: string) => screen.getByRole('button', { name: new RegExp(`^${kind}:`) });
+const kindRow = (kind: string) => screen.getByRole('option', { name: new RegExp(`^${kind}:`) });
 const openKind = (kind: string) => fireEvent.click(kindRow(kind));
 const type = (value: string) => fireEvent.change(search(), { target: { value } });
 
@@ -166,7 +166,8 @@ describe('Render and request budgets', () => {
     type('pr');
     await screen.findByText("Couldn't load people.");
     await settle(700);
-    expect(searchPeople).toHaveBeenCalledTimes(1);
+    // One request for each field (author, last modified by), and no repeat after the failure.
+    expect(searchPeople).toHaveBeenCalledTimes(2);
   });
 
   it('going between kinds asks once per visit, and an unchanged query is not asked again', async () => {

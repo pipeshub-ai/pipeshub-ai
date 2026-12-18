@@ -37,7 +37,9 @@ export function KindRows({ rows, activeId, onOpen, onHover }: {
   return (
     <Flex
       id="composer-filter-list"
-      role="list"
+      role="listbox"
+      // The field is a combobox over this list, so the list is a listbox and the row's hit layer is its option.
+      aria-label={t('chat.composerFilters.title')}
       direction="column"
       data-testid="composer-filter-kinds"
       style={{ border: '1px solid var(--gray-a4)', borderRadius: 'var(--radius-3)', flexShrink: 0 }}
@@ -47,7 +49,7 @@ export function KindRows({ rows, activeId, onOpen, onHover }: {
         return (
           <Flex
             key={row.view}
-            role="listitem"
+            role="presentation"
             align="center"
             gap="2"
             data-active={active || undefined}
@@ -64,6 +66,8 @@ export function KindRows({ rows, activeId, onOpen, onHover }: {
             <button
               id={row.id}
               type="button"
+              role="option"
+              aria-selected={active}
               className="touch-hit"
               aria-label={t('chat.composerFilters.rowLabel', { kind: row.label, value: row.value ?? row.any })}
               // The field keeps focus while you move over the rows.

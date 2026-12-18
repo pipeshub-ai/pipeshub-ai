@@ -119,6 +119,12 @@ function formatBoundaryForDisplay(raw: string, withTime: boolean): string {
 /**
  * Get number of days in a given month
  */
+/** The month and year a stored `YYYY-MM-DD` names, read from its text: parsing it as a date reads it as UTC midnight, which is the day before in a zone west of UTC. */
+export const monthOfDay = (day: string): { month: number; year: number } => ({
+  month: Number(day.slice(5, 7)) - 1,
+  year: Number(day.slice(0, 4)),
+});
+
 const getDaysInMonth = (year: number, month: number): number => {
   return new Date(year, month + 1, 0).getDate();
 };
@@ -210,13 +216,11 @@ export function DateRangePicker({
   const anchorForCalendar = (s?: string, e?: string) => (s || e || '').slice(0, 10);
   const [currentMonth, setCurrentMonth] = useState(() => {
     const a = anchorForCalendar(startDate, endDate);
-    if (a) return new Date(a).getMonth();
-    return new Date().getMonth();
+    return a ? monthOfDay(a).month : new Date().getMonth();
   });
   const [currentYear, setCurrentYear] = useState(() => {
     const a = anchorForCalendar(startDate, endDate);
-    if (a) return new Date(a).getFullYear();
-    return new Date().getFullYear();
+    return a ? monthOfDay(a).year : new Date().getFullYear();
   });
   const [selectedStart, setSelectedStart] = useState<string | null>(startDate || null);
   const [selectedEnd, setSelectedEnd] = useState<string | null>(endDate || null);
@@ -241,6 +245,17 @@ export function DateRangePicker({
     }
     setIsSelectingEnd(false);
   }, [inline, startDate, endDate, dateType]);
+
+  // A date set from outside brings its month into view. Only a change of the dates does: moving through months, or a
+  // change of mode, leaves the calendar where the person put it.
+  useEffect(() => {
+    if (!inline) return;
+    const a = anchorForCalendar(startDate, endDate);
+    if (!a) return;
+    const { month, year } = monthOfDay(a);
+    setCurrentMonth(month);
+    setCurrentYear(year);
+  }, [inline, startDate, endDate]);
 
   const hasSelection = dateType === 'between'
     ? !!startDate && !!endDate
@@ -452,9 +467,9 @@ export function DateRangePicker({
       setIsSelectingEnd(false);
       const anchor = anchorForCalendar(nextStart ?? undefined, nextEnd ?? undefined);
       if (anchor) {
-        const d = new Date(anchor);
-        setCurrentMonth(d.getMonth());
-        setCurrentYear(d.getFullYear());
+        const { month, year } = monthOfDay(anchor);
+        setCurrentMonth(month);
+        setCurrentYear(year);
       }
     }
     setIsOpen(open);

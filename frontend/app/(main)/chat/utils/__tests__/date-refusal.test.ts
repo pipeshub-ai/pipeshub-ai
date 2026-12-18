@@ -43,22 +43,34 @@ describe('dateRefusalOf', () => {
 });
 
 describe('noteDateRefusal', () => {
-  it('marks the slot and the new chat that hold a date, and no other', () => {
-    const s = () => useComposerFiltersStore.getState();
+  const s = () => useComposerFiltersStore.getState();
+  const SENT = { createdAfter: '2026-12-01' };
+
+  it('marks the conversation that sent the date, and no other', () => {
     s().setDate('slot-1', { field: 'created', after: '2026-12-01' });
+    // A new chat opened meanwhile, with a date of its own.
     s().setDate(NEW_CHAT_KEY, { field: 'created', after: '2026-12-01' });
     s().setPeople('slot-2', [{ id: 'u', name: 'U' }]);
-    expect(noteDateRefusal('slot-1', refused('createdAfter cannot be in the future.'))).toBe(FUTURE);
-    expect(s().dateRefused).toEqual({ 'slot-1': FUTURE, [NEW_CHAT_KEY]: FUTURE });
+    expect(noteDateRefusal('slot-1', refused('createdAfter cannot be in the future.'), SENT)).toBe(FUTURE);
+    expect(s().dateRefused).toEqual({ 'slot-1': FUTURE });
     s().setDate('slot-1', { field: 'created', after: '2026-12-02' });
     expect(s().dateRefused['slot-1']).toBeUndefined();
-    s().clear(NEW_CHAT_KEY);
+  });
+
+  it('does not mark a date the person changed while the request was out', () => {
+    s().setDate('slot-1', { field: 'created', after: '2026-12-02' });
+    expect(noteDateRefusal('slot-1', refused('createdAfter cannot be in the future.'), SENT)).toBe(FUTURE);
+    expect(s().dateRefused).toEqual({});
+  });
+
+  it('does not mark a date that was cleared', () => {
+    noteDateRefusal('slot-1', refused('createdAfter cannot be in the future.'), SENT);
     expect(s().dateRefused).toEqual({});
   });
 
   it('marks nothing for another failure', () => {
-    useComposerFiltersStore.getState().setDate('slot-1', { field: 'created', after: '2026-12-01' });
-    expect(noteDateRefusal('slot-1', new Error('boom'))).toBeNull();
-    expect(useComposerFiltersStore.getState().dateRefused).toEqual({});
+    s().setDate('slot-1', { field: 'created', after: '2026-12-01' });
+    expect(noteDateRefusal('slot-1', new Error('boom'), SENT)).toBeNull();
+    expect(s().dateRefused).toEqual({});
   });
 });

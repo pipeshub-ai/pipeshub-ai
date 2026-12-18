@@ -114,6 +114,14 @@ describe('turn date bounds: the rules the AI service applies', () => {
     expect(issues({ createdAfter: '1949-12-31', createdBefore: '0050-01-01' })).to.have.length(1)
   })
 
+  it('reads a time without seconds, as the AI service does', () => {
+    expect(turnDateMs('2025-01-01T12:00Z', false)).to.equal(Date.UTC(2025, 0, 1, 12, 0, 0))
+    expect(turnDateMs('2025-01-01T12:00+02:00', false)).to.equal(Date.UTC(2025, 0, 1, 10, 0, 0))
+    expect(turnDateMs('2025-01-01T12', false)).to.equal(null)
+    expect(turnDateMs('2025-01-01T12:00', false)).to.equal(null)
+    expect(issues({ createdBefore: '2025-01-01T12:00Z' })).to.deep.equal([])
+  })
+
   it('a leap day of year 4 is a day, and Feb 30 rolls or clamps as the AI service does', () => {
     expect(turnDateMs('0004-02-29', false)).to.equal(turnDateMs('0004-03-01', false)! - 86400000)
     expect(turnDateMs('2026-02-30', false)).to.equal(turnDateMs('2026-03-01', false))

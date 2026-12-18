@@ -31,6 +31,8 @@ export const turnDateFieldsSchema = {
   modifiedBefore: searchDateSchema,
 };
 
+const MINUTES_ONLY =
+  /^(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2})(Z|z|[+-]\d{2}(?::?\d{2})?)$/;
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -60,10 +62,12 @@ export function turnDateMs(value: string, upper: boolean): number | null {
           : first + last * DAY_MS;
     return upper ? start + DAY_MS - 1 : start;
   }
-  if (!isDatetimeWithOffset(value)) return null;
+  // `datetime.fromisoformat` (Python 3.11+) reads a time without seconds, so the turn does too.
+  const full = value.replace(MINUTES_ONLY, '$1:00$2');
+  if (!isDatetimeWithOffset(full)) return null;
   // The AI service has no year 0 (datetime.MINYEAR is 1); the shared format check accepts "0000".
   if (Number(value.slice(0, 4)) < 1) return null;
-  const ms = Date.parse(value.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+  const ms = Date.parse(full.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
   return Number.isNaN(ms) ? null : ms;
 }
 

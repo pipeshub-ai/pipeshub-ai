@@ -80,7 +80,7 @@ describe('phone options sheet (TS-UIC-04, gap G-10)', () => {
     // On the filters home the sheet's own back (to the options) is there and the panel has none.
     expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Back to filters' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /^Date/ }));
+    fireEvent.click(screen.getByRole('option', { name: /^Date/ }));
     expect(screen.getByRole('button', { name: 'Back to filters' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Back to filters' }));

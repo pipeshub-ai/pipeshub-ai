@@ -21,13 +21,11 @@ import { toast } from '@/lib/store/toast-store';
 import { COMPOSER_PANEL_WIDTH } from './constants';
 import { holdUndoToast, releaseUndoToast, useComposerFilters } from './use-composer-filters';
 import { takeFiltersViewRequest, useFiltersNav } from './composer-filters-nav';
-import { MIN_QUERY, usePeopleOptions, type PeopleRole } from './use-people-options';
+import { HIT_LIMIT, MIN_QUERY, combineStatus, rankPeople, usePeopleOptions, type PeopleRole } from './use-people-options';
 import { andMore, dateMode, dateWords, peopleWords, personName } from './filter-words';
 import { Group, Loading, Message, OptionRow, ShowAllRow } from './option-row';
 import { KindRows, type KindRow } from './kind-rows';
 
-/** How many people each group of hits shows on the home view; "Show all" leads into the kind's own view. */
-const HIT_LIMIT = 3;
 
 /**
  * Today's date in UTC: the server reads a date bound as a UTC day and refuses an After bound later than now, so a
@@ -82,7 +80,17 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
   const typedHome = onHome && query.trim() !== '';
   const peopleRole: PeopleRole = view === 'editor' ? 'editor' : 'author';
   const peopleView = view === 'author' || view === 'editor';
-  const { people, status, retry } = usePeopleOptions({ agentKey, query, role: peopleRole, enabled: peopleView || typedHome });
+  // Typing on home asks for both fields: a person who only edited records is no author, so one answer cannot serve both.
+  const authorLookup = usePeopleOptions({ agentKey, query, role: 'author', enabled: view === 'author' || typedHome });
+  const editorLookup = usePeopleOptions({ agentKey, query, role: 'editor', enabled: view === 'editor' || typedHome });
+  const lookup = peopleRole === 'editor' ? editorLookup : authorLookup;
+  const { people } = lookup;
+  const homeStatus = combineStatus(authorLookup.status, editorLookup.status);
+  const status = typedHome ? homeStatus : lookup.status;
+  const retry = () => {
+    authorLookup.retry();
+    editorLookup.retry();
+  };
   const extras = useComposerFilterGroups({ query, open: true, selection });
 
   const openView = useCallback((next: string, carryQuery = false) => {
@@ -136,13 +144,10 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
   const chosenIds = useMemo(() => new Set(chosen.map((p) => p.id)), [chosen]);
 
   // You first, then the others in the order the server sent them. Members with nothing you can read here go last.
-  const peopleRows = useMemo(
-    () => [...people].sort((a, b) => Number(Boolean(b.isCurrentUser)) - Number(Boolean(a.isCurrentUser))),
-    [people],
-  );
-  const linkedRows = useMemo(() => peopleRows.filter((p) => p.linked !== false), [peopleRows]);
-  const memberRows = useMemo(() => peopleRows.filter((p) => p.linked === false), [peopleRows]);
-  const hits = useMemo(() => [...linkedRows, ...memberRows].slice(0, HIT_LIMIT), [linkedRows, memberRows]);
+  const authorRanked = useMemo(() => rankPeople(authorLookup.people), [authorLookup.people]);
+  const editorRanked = useMemo(() => rankPeople(editorLookup.people), [editorLookup.people]);
+  const { peopleRows, linkedRows, memberRows } = peopleRole === 'editor' ? editorRanked : authorRanked;
+  const hitsOf = (role: PeopleRole) => (role === 'editor' ? editorRanked.hits : authorRanked.hits);
 
   const togglePerson = (role: PeopleRole, p: PersonOption) => {
     const current = readChosen(role);
@@ -239,8 +244,9 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
       const out: NavOption[] = [];
       if (status === 'ready') {
         for (const role of ['author', 'editor'] as const) {
-          for (const p of hits) out.push({ id: optionId(role, p), activate: () => togglePerson(role, p) });
-          if (hits.length > 0) out.push({ id: `composer-filter-showall-${role}`, activate: () => openView(role, true) });
+          const roleHits = hitsOf(role);
+          for (const p of roleHits) out.push({ id: optionId(role, p), activate: () => togglePerson(role, p) });
+          if (roleHits.length > 0) out.push({ id: `composer-filter-showall-${role}`, activate: () => openView(role, true) });
         }
       }
       for (const g of extras.groups) out.push(...groupOptions(g));
@@ -252,7 +258,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
     return activeGroup ? groupOptions(activeGroup) : [];
     // `kindRows` is rebuilt each render from the values below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onHome, typedHome, view, status, hits, linkedRows, memberRows, extras.groups, filters, key, peopleRole, activeGroup, t]);
+  }, [onHome, typedHome, view, status, authorRanked, editorRanked, linkedRows, memberRows, extras.groups, filters, key, peopleRole, activeGroup, t]);
 
   const active = options.find((o) => o.id === activeId) ?? options[0] ?? null;
   // The field keeps focus, so the list does not follow the highlight by itself: after a key move, bring the row in.
@@ -334,7 +340,10 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
   const peopleMessage = (() => {
     if (status === 'short') return t('chat.composerFilters.peopleMinChars');
     if (status === 'error') return t('chat.composerFilters.peopleError');
-    if (status === 'ready' && linkedRows.length === 0 && memberRows.length === 0) {
+    const none = typedHome
+      ? authorRanked.hits.length === 0 && editorRanked.hits.length === 0
+      : linkedRows.length === 0 && memberRows.length === 0;
+    if (status === 'ready' && none) {
       return t(query.trim().length === MIN_QUERY ? 'chat.composerFilters.peopleTypeMore' : 'chat.composerFilters.peopleNone');
     }
     return undefined;
@@ -360,7 +369,8 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
   const chooseDateField = (field: ComposerDateField) => {
     setDateFieldChoice(field);
     const d = store().get(key).date;
-    if (d) store().setDate(key, { ...d, field });
+    // Changing the field is a new choice: the bounds a replayed turn carried on the other field go.
+    if (d) store().setDate(key, { field, ...(d.after ? { after: d.after } : {}), ...(d.before ? { before: d.before } : {}) });
   };
   const pickerMode = filters.date ? dateMode(filters.date) : undefined;
 
@@ -426,14 +436,14 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
 
   const hitsBody = (
     <>
-      {status === 'ready' && hits.length > 0 ? (
-        (['author', 'editor'] as const).map((role) => (
+      {status === 'ready' && (authorRanked.hits.length > 0 || editorRanked.hits.length > 0) ? (
+        (['author', 'editor'] as const).filter((role) => hitsOf(role).length > 0).map((role) => (
           <Group
             key={role}
             label={role === 'author' ? t('chat.composerFilters.author') : t('chat.composerFilters.lastModifiedBy')}
             id={`composer-filter-group-${role}`}
           >
-            {hits.map((p) => personRow(role, p))}
+            {hitsOf(role).map((p) => personRow(role, p))}
             <ShowAllRow
               id={`composer-filter-showall-${role}`}
               label={t('chat.composerFilters.showAll', {
@@ -496,8 +506,8 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
       <DateRangePicker
         inline
         label={t('chat.composerFilters.dateGroup')}
-        startDate={filters.date?.after}
-        endDate={filters.date?.before}
+        startDate={filters.date?.after?.slice(0, 10)}
+        endDate={filters.date?.before?.slice(0, 10)}
         dateType={pickerMode}
         onApply={applyDate}
         onClear={() => store().setDate(key, undefined)}

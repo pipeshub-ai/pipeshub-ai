@@ -27,6 +27,11 @@ export interface ComposerDate {
   field: ComposerDateField;
   after?: string;
   before?: string;
+  /**
+   * Bounds of a stored turn the one-field picker cannot show (the other field's dates). Kept and sent as they were
+   * so a replayed or re-asked turn is never widened; any new choice of date drops them.
+   */
+  more?: Partial<TurnDates>;
 }
 
 /** "Answer only from": what the next questions in one conversation are limited to. */
@@ -106,23 +111,35 @@ export function hasDate(d: ComposerDate | undefined): d is ComposerDate {
   return Boolean(d && (d.after || d.before));
 }
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// A day, or an ISO 8601 datetime with an offset: what the server accepts. A stored datetime is kept as it was, never cut
+// to its day, so a replayed turn searches the same interval.
+const DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}(?::?\d{2})?))?$/;
 const validDay = (v: unknown): string | undefined => (typeof v === 'string' && DATE_RE.test(v) ? v : undefined);
-
 /** The bounds as the request's top-level fields. */
 export function toApiDates(d: ComposerDate | undefined): TurnDates {
   if (!hasDate(d)) return {};
   const [afterKey, beforeKey] = d.field === 'created' ? (['createdAfter', 'createdBefore'] as const) : (['modifiedAfter', 'modifiedBefore'] as const);
-  return { ...(d.after ? { [afterKey]: d.after } : {}), ...(d.before ? { [beforeKey]: d.before } : {}) };
+  return { ...d.more, ...(d.after ? { [afterKey]: d.after } : {}), ...(d.before ? { [beforeKey]: d.before } : {}) };
 }
 
-/** A stored turn's date bounds as the composer's date. Created wins when a hand-made request carried both. */
+/** A stored turn's date bounds as the composer's date. Created is the one shown when a request carried both; the other is kept in `more`. */
 function dateFrom(applied: Partial<TurnDates>): ComposerDate | undefined {
   const created = { after: validDay(applied.createdAfter), before: validDay(applied.createdBefore) };
   const modified = { after: validDay(applied.modifiedAfter), before: validDay(applied.modifiedBefore) };
-  const pick = (field: ComposerDateField, b: { after?: string; before?: string }): ComposerDate | undefined =>
-    b.after || b.before ? { field, ...(b.after ? { after: b.after } : {}), ...(b.before ? { before: b.before } : {}) } : undefined;
-  return pick('created', created) ?? pick('modified', modified);
+  const has = (b: { after?: string; before?: string }) => Boolean(b.after || b.before);
+  const pick = (field: ComposerDateField, b: { after?: string; before?: string }, rest: Partial<TurnDates>): ComposerDate => ({
+    field,
+    ...(b.after ? { after: b.after } : {}),
+    ...(b.before ? { before: b.before } : {}),
+    ...(Object.keys(rest).length ? { more: rest } : {}),
+  });
+  if (has(created)) {
+    return pick('created', created, {
+      ...(modified.after ? { modifiedAfter: modified.after } : {}),
+      ...(modified.before ? { modifiedBefore: modified.before } : {}),
+    });
+  }
+  return has(modified) ? pick('modified', modified, {}) : undefined;
 }
 
 export interface ComposerApiFilters {

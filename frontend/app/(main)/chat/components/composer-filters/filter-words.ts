@@ -1,9 +1,9 @@
 import type { TFunction } from 'i18next';
 import type { ComposerDate, PersonChip } from '@/chat/stores/composer-filters-store';
 
-/** A stored `YYYY-MM-DD` as the reader's locale writes a day ("3 Dec 2026"). Read as a UTC day, as the server does. */
+/** A stored `YYYY-MM-DD` (a datetime reads as its day) as the reader's locale writes a day ("3 Dec 2026"). Read as a UTC day, as the server does. */
 export function formatDay(iso: string, locale: string | undefined, withYear = true): string {
-  const at = new Date(`${iso}T00:00:00Z`);
+  const at = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(at.getTime())) return iso;
   try {
     return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', ...(withYear ? { year: 'numeric' } : {}), timeZone: 'UTC' }).format(at);

@@ -119,15 +119,16 @@ const SAM = { id: 'p-sam', name: 'Sam Lee', isCurrentUser: false };
 const search = () => screen.getByRole('combobox');
 
 
-const kindRow = (kind: string) => screen.getByRole('button', { name: new RegExp(`^${kind}:`) });
+const kindRow = (kind: string) => screen.getByRole('option', { name: new RegExp(`^${kind}:`) });
+const kindRowIds = () => screen.getAllByRole('option').map((r) => r.closest('[data-testid]')?.getAttribute('data-testid'));
 const openKind = (kind: string) => fireEvent.click(kindRow(kind));
 const type = (value: string) => fireEvent.change(search(), { target: { value } });
 
 describe('An extra kind from the extension point (Tags)', () => {
   it('adds one row to home, after Date, in its own words, and the field says what it searches', () => {
     wrap(<ComposerFiltersPanel />);
-    expect(screen.getAllByRole('listitem')).toHaveLength(4);
-    expect(screen.getAllByRole('listitem').map((r) => r.getAttribute('data-testid'))).toEqual([
+    expect(kindRowIds()).toHaveLength(4);
+    expect(kindRowIds()).toEqual([
       'composer-filter-kind-author', 'composer-filter-kind-editor', 'composer-filter-kind-date', 'composer-filter-kind-group-tags']);
     expect(kindRow('Tags').getAttribute('aria-label')).toBe('Tags: Any tag');
     expect(search().getAttribute('placeholder')).toBe('Search people and tags');
@@ -212,8 +213,8 @@ describe('An extra kind from the extension point (Tags)', () => {
   it('fail closed: with no usable tag the kind has no row at all', () => {
     fakeTags.setState({ none: true });
     wrap(<ComposerFiltersPanel />);
-    expect(screen.getAllByRole('listitem')).toHaveLength(3);
-    expect(screen.queryByRole('button', { name: /^Tags:/ })).toBeNull();
+    expect(kindRowIds()).toHaveLength(3);
+    expect(screen.queryByRole('option', { name: /^Tags:/ })).toBeNull();
   });
 
   it('a kind that disappears while its view is open leaves an empty view you can leave, not a crash', () => {
