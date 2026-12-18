@@ -27,6 +27,9 @@ def pytest_collection_modifyitems(items) -> None:
         if "gitlab_simulated" in str(item.fspath):
             item.add_marker(pytest.mark.integration)
             item.add_marker(pytest.mark.timeout(900))
+            # CI picks a leg by the store id in a test's name (``-k neo4j``); a test with no store has none, so the marker selects it.
+            if "world" not in getattr(item, "fixturenames", ()):
+                item.add_marker(pytest.mark.graph_free)
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -74,3 +77,4 @@ def pytest_configure(config) -> None:
     config.addinivalue_line("markers", "behaviour(**fields): simulator behaviour switches for this test")
     config.addinivalue_line("markers", "personal: run the GitLab Personal connector")
     config.addinivalue_line("markers", "git: list and diff the repository through the simulated git host")
+    config.addinivalue_line("markers", "graph_free: uses no graph store; the Neo4j CI leg runs it, once")

@@ -175,7 +175,7 @@ async def test_a_host_without_allow_filter_sends_the_blobs_and_says_so(rig: Rig)
     assert _missing_blobs(repo, project.head().sha) == 0, "the control: without the option the blobs arrive"
 
 
-def test_graphql_spelling_contract(world) -> None:
+def test_graphql_spelling_contract() -> None:
     """GitLab's GraphQL spells a file name that is not valid UTF-8 through Latin-1 and drops the invalid byte of a folder name (recorded
     on gitlab.com); the connector's name matching rests on exactly this, so the simulator must say it the same way."""
     from tests.integration.gitlab_simulated.glsim.gql import spell

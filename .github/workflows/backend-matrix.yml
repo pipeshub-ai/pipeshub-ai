@@ -468,8 +468,8 @@ jobs:
             compose: integration/docker-compose.integration.graph-db.yml
             services: neo4j-graph-it
             tests: tests/integration/gitlab_simulated
-            # git_host: the simulated git host's tests need no graph store, so they run once, here, whatever the store
-            select: neo4j or git_host
+            # graph_free: tests that use no graph store (the conftest marks them), so they run once, here
+            select: neo4j or graph_free
           - suite: gitlab
             backend: arangodb
             compose: integration/docker-compose.integration.graph-db.yml
