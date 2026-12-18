@@ -13,9 +13,9 @@ CANDIDATES = C.AGENT_SKILL_CANDIDATES.value
 
 def _graph() -> FakeGraph:
     graph = FakeGraph()
-    graph.put(SKILLS, "s-live", orgId="org-a", name="live", createdAtTimestamp=NOW - 20 * DAY)
-    graph.put(VERSIONS, "live_v1", orgId="org-a", name="live", createdAtTimestamp=NOW - 10 * DAY)
-    graph.put(VERSIONS, "earlier_v1", orgId="org-a", name="live", createdAtTimestamp=NOW - 25 * DAY)
+    graph.put(SKILLS, "s-live", orgId="org-a", name="live", generation="g-live", createdAtTimestamp=NOW - 20 * DAY)
+    graph.put(VERSIONS, "live_v1", orgId="org-a", name="live", generation="g-live", createdAtTimestamp=NOW - 10 * DAY)
+    graph.put(VERSIONS, "earlier_v1", orgId="org-a", name="live", generation="g-old", createdAtTimestamp=NOW - 25 * DAY)
     graph.put(VERSIONS, "gone_v1", orgId="org-a", name="gone", createdAtTimestamp=NOW - 10 * DAY)
     graph.put(VERSIONS, "gone_fresh", orgId="org-a", name="gone", createdAtTimestamp=NOW - DAY)
     return graph
@@ -30,6 +30,20 @@ async def test_versions_without_a_live_owner_go_once_old_enough() -> None:
     assert not graph.has(VERSIONS, "earlier_v1") and not graph.has(VERSIONS, "gone_v1")
     assert graph.has(VERSIONS, "live_v1") and graph.has(VERSIONS, "gone_fresh")
     assert result.cursor == {"org": "org-a", "phase": CANDIDATES, "after": None}
+
+
+async def test_ownership_is_told_by_generation_not_by_age() -> None:
+    """A version the live skill archived stays though it is dated before the skill (clocks of two servers); one an
+    earlier creation left goes though it is dated after the live skill was created (a delete whose purge failed)."""
+    graph = FakeGraph()
+    graph.put(SKILLS, "s", orgId="org-a", name="n", generation="g-now", createdAtTimestamp=NOW - 20 * DAY)
+    graph.put(VERSIONS, "mine_skewed", orgId="org-a", name="n", generation="g-now", createdAtTimestamp=NOW - 21 * DAY)
+    graph.put(VERSIONS, "left_late", orgId="org-a", name="n", generation="g-before", createdAtTimestamp=NOW - 10 * DAY)
+
+    result = await SkillOrphansTask().run_batch(make_ctx(graph))
+
+    assert result.deleted == 1
+    assert graph.has(VERSIONS, "mine_skewed") and not graph.has(VERSIONS, "left_late")
 
 
 async def test_an_orphan_takes_the_files_only_it_names(skill_blobs) -> None:
