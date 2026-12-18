@@ -66,7 +66,10 @@ import {
 import { PgInbox } from './libs/services/consumer-inbox';
 import { AuthTokenService } from './libs/services/authtoken.service';
 import { useRunTokenMinter } from './libs/services/token-class';
-import { OutboxDispatcher } from './libs/services/outbox/outbox.dispatcher';
+import {
+  OutboxDispatcher,
+  startOutboxDispatchers,
+} from './libs/services/outbox/outbox.dispatcher';
 import {
   JanitorRunner,
   buildJanitorTasks,
@@ -374,6 +377,7 @@ export class Application {
   private notificationContainer!: Container;
   private desktopProxyContainer!: Container;
   private outboxDispatcher: OutboxDispatcher | null = null;
+  private changeRowsDispatcher: OutboxDispatcher | null = null;
   private janitor: JanitorRunner | null = null;
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private scheduleRepairPass: Promise<void> | null = null;
@@ -653,13 +657,12 @@ export class Application {
       // this is what actually delivers them. Without it running, events queue
       // durably and nothing reaches the permission graph, so it starts with
       // the application rather than on first use.
-      this.outboxDispatcher = new OutboxDispatcher(
-        this.entityManagerContainer.get<IMessageProducer>('MessageProducer'),
-        this.logger,
-        undefined,
-        () => dependencyHealth.report('broker'),
-      );
-      this.outboxDispatcher.start();
+      [this.outboxDispatcher, this.changeRowsDispatcher] =
+        startOutboxDispatchers(
+          this.entityManagerContainer.get<IMessageProducer>('MessageProducer'),
+          this.logger,
+          () => dependencyHealth.report('broker'),
+        );
 
       // Mongo expires old notifications by itself; on PostgreSQL the janitor's ttlSweep task does it (as the jobs role).
       // The consumer inbox needs it too: it prunes the inbox past the replay window.
@@ -1537,8 +1540,12 @@ export class Application {
       // producer one of them owns.
       // Awaited: a pass in flight is publishing through a producer the
       // containers below are about to disconnect.
-      await this.outboxDispatcher?.stop();
+      await Promise.all([
+        this.outboxDispatcher?.stop(),
+        this.changeRowsDispatcher?.stop(),
+      ]);
       this.outboxDispatcher = null;
+      this.changeRowsDispatcher = null;
       await this.janitor?.stop();
       this.janitor = null;
 

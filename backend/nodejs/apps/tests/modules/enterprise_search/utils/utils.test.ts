@@ -224,7 +224,7 @@ describe('Enterprise Search Utils', () => {
       sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
       // Removing a row reads its label first, to archive it.
       const read = sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: id, messageType: 'tool_call' } as any)
-      const retire = sinon.stub(ChatSessionMessage, 'updateOne').resolves({ matchedCount: 0 } as any)
+      const retire = sinon.stub(ChatSessionMessage, 'updateOne').resolves({ matchedCount: 1 } as any)
       const upd = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves(null as any)
       // The ids go into the filters as given: strings here, as the other helpers of this block take them.
       await inOrg(orgId, () => retireMessagesById([id], { sessionId, orgId } as never))
@@ -4063,6 +4063,15 @@ describe('chatSessions helpers', () => {
     expect(attached.messages[0].content).to.equal('hi')
   })
 
+  it('attachMessages never returns the author the parts registry keeps for a copied turn (review of #8109)', () => {
+    const attached = attachMessages({ _id: 's', title: 't' }, [
+      { _id: 'm1', messageType: 'user_query', content: 'hi', metadata: { partAuthorId: 'alice', processingTimeMs: 5 } },
+      { _id: 'm2', messageType: 'user_query', content: 'ho', metadata: { partAuthorId: 'alice' } },
+    ])
+    expect(attached.messages[0].metadata).to.deep.equal({ processingTimeMs: 5 })
+    expect(attached.messages[1]).to.not.have.property('metadata')
+  })
+
   it('attachMessages shows the conversation as the conversation view gives it to the viewer, unless asked for it as stored', () => {
     const viewers: Array<string | undefined> = []
     useConversationExtensions({
@@ -4182,8 +4191,10 @@ describe('chatSessions helpers', () => {
       sessionId: String(sessionId),
       messageType: 'user_query',
       removedAt: { $exists: false },
+      // New text only (compared without U+0000, as PostgreSQL stores it): the same text again keeps the revision.
+      $expr: { $not: [{ $eq: [{ $replaceAll: { input: { $ifNull: ['$content', ''] }, find: '\u0000', replacement: '' } }, { $literal: 'Edited question' }] }] },
     })
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 7 } })
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 7 }, $inc: { contentRev: 1 } })
   })
 
   it('retireMessagesById only reaches rows of the conversation it was given', async () => {
@@ -4209,7 +4220,7 @@ describe('chatSessions helpers', () => {
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
     await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId))
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1 } })
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1 }, $inc: { contentRev: 1 } })
   })
 
   it('updateUserQueryContent replaces the files, and clears them for an empty list', async () => {
@@ -4220,13 +4231,15 @@ describe('chatSessions helpers', () => {
     const files = [{ recordId: 'rec-1', recordName: 'a.pdf' }]
     await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, files))
     await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, []))
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: files } })
-    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [] } })
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: files }, $inc: { contentRev: 1 } })
+    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [] }, $inc: { contentRev: 1 } })
   })
 
   it('updateUserQueryContent returns null when the row is not a user_query', async () => {
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
     sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves(null as any)
+    // After its tries the edit asks whether the question is there at all: it is not, so the answer is "missing".
+    sinon.stub(ChatSessionMessage, 'findOne').resolves(null as any)
     const orgId = new mongoose.Types.ObjectId().toString()
     expect(await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId().toString(), 'Edited question', new mongoose.Types.ObjectId().toString(), orgId))).to.equal(null)
   })

@@ -1,24 +1,24 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2158,
- "claimedTestFiles": 4595,
- "claimedTests": 50288,
+ "harnessTestFiles": 2165,
+ "claimedTestFiles": 4602,
+ "claimedTests": 50337,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
-  "contract": 152,
+  "contract": 153,
   "deployment": 86,
   "e2e-browser": 105,
   "e2e-client": 1,
   "fault": 23,
   "gate-slow": 16,
-  "integration": 170,
+  "integration": 174,
   "integration-docker": 95,
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3816
+  "unit": 3818
  },
  "components": [
   {
@@ -10002,23 +10002,24 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 23,
-   "tests": 233,
+   "files": 30,
+   "tests": 278,
    "filesByLevel": {
-    "contract": 1,
-    "integration": 2,
-    "unit": 20
+    "contract": 2,
+    "integration": 6,
+    "unit": 22
    },
    "testsByLevel": {
-    "contract": 16,
-    "integration": 5,
-    "unit": 212
+    "contract": 22,
+    "integration": 7,
+    "unit": 249
    },
    "markers": {
     "memory_extraction": 1
    },
    "unmatchedTestGlobs": [
-    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json"
+    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
+    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts"
    ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
@@ -10045,6 +10046,42 @@
      "level": "unit",
      "markers": [],
      "tests": 13
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-classify.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 10
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-e2e.redis.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-lag.perf.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-poison.redis.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts.pg.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 27
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-personal-switch.test.ts",
@@ -10105,6 +10142,12 @@
      "level": "contract",
      "markers": [],
      "tests": 16
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
+     "level": "contract",
+     "markers": [],
+     "tests": 6
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
@@ -16998,7 +17041,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 421,
+   "tests": 422,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -17009,7 +17052,7 @@
    "testsByLevel": {
     "cohesion": 15,
     "contract": 58,
-    "integration": 85,
+    "integration": 86,
     "integration-docker": 16,
     "unit": 247
    },
@@ -17161,7 +17204,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/org-data.mongo.itest.ts",
      "level": "integration",
      "markers": [],
-     "tests": 14
+     "tests": 15
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/pending-reaps.mongo.itest.ts",
@@ -17825,7 +17868,7 @@
    "name": "Shared sessions",
    "status": "built (collaborator turns off by default)",
    "files": 35,
-   "tests": 316,
+   "tests": 319,
    "filesByLevel": {
     "contract": 3,
     "gate-slow": 1,
@@ -17833,10 +17876,10 @@
     "unit": 22
    },
    "testsByLevel": {
-    "contract": 57,
+    "contract": 59,
     "gate-slow": 1,
     "integration": 66,
-    "unit": 192
+    "unit": 193
    },
    "markers": {
     "docker": 1,
@@ -17909,7 +17952,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/session-forks.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/session-import.mongo.itest.ts",
@@ -17987,7 +18030,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/session-fork-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 20
+     "tests": 22
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/session-participant-recorder-contract.ts",

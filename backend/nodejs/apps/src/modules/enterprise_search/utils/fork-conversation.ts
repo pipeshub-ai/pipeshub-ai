@@ -66,7 +66,7 @@ const MESSAGE_COPY_OMIT = new Set([
   'sessionId',
   'orgId',
   'seq',
-  'createdAt',
+  // `createdAt` is kept: a copy is the same words said at the same time, so the parts layer gives it the same key.
   'updatedAt',
   'feedback',
   'authorUserId',
@@ -622,6 +622,7 @@ export async function copySessionUpToMessage(
         forkedFromMessageId: messageId,
         forkedMessageCount: copiedCount,
       },
+      copyOf: sourceId,
     },
     unit,
   );
@@ -1052,6 +1053,7 @@ export async function createCompareBranch(
       compareOf: source._id,
       compareFromMessageId: question._id,
       metadata: { compareFromSeq: question.seq },
+      copyOf: source._id,
     },
     unit,
   );

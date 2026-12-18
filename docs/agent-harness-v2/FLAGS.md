@@ -756,6 +756,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `AGENT_HARNESS_INTERNAL_HEADERS_TIMEOUT_MS` | env | tuning (C6.40, SEC-DOS-04): milliseconds a client of Node's internal listener has to send a request head (default 15000) |
 | `AGENT_HARNESS_INTERNAL_REQUEST_TIMEOUT_MS` | env | tuning (C6.40, SEC-DOS-04): milliseconds a client of Node's internal listener has to send a whole request; a response is never timed (default 60000) |
 | `AGENT_HARNESS_INTERNAL_MAX_CONNECTIONS` | env | tuning (C6.40, SEC-DOS-04): connections Node's internal listener holds at once (default 1024) |
+| `MEMORY_PARTS_CONSUMERS` | env | tuning (MEM-V2 V1.1): conversation-change consumers per Node process for the memory parts registry (1-64, default 32) |
 | `/services/agentHarness/roleCredentials/scrape` | config | key material: the scraper's credential (SEC-C-10, ADR-CRED-01) |
 | `/services/agentHarness/roleCredentials/egressProxy` | config | key material: the egress proxy's credential (SEC-C-10, ADR-CRED-01) |
 | `/services/agentHarness/roleCredentials/sandboxBroker` | config | key material: the sandbox broker's credential (SEC-C-10, ADR-CRED-01) |
