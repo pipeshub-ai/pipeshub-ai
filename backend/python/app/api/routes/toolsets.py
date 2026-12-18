@@ -2463,11 +2463,25 @@ async def get_authenticated_toolsets(
     authenticated_toolsets = []
     auth_by_instance: dict[str, dict[str, Any]] = {}
     for inst, user_auth in results:
-        authenticated = bool(user_auth and user_auth.get("isAuthenticated", False))
+        # Only explicitly configured NONE toolsets need no credential record.
+        auth_type = str(inst.get("authType") or "").strip().upper()
+        authenticated = auth_type == "NONE" or bool(user_auth and user_auth.get("isAuthenticated", False))
         withdrawn = bool(include_withdrawn and user_auth and not authenticated and user_auth.get("deauthReason"))
         if not authenticated and not withdrawn:
             continue
-        if authenticated:
+        if auth_type == "NONE":
+            # Preserve the stored scope used by downstream approval checks,
+            # but discard stale credential/authentication state.
+            auth_by_instance[inst.get("_id", "")] = {
+                "isAuthenticated": True,
+                "authType": "NONE",
+                **(
+                    {"scope": user_auth["scope"]}
+                    if isinstance(user_auth, dict) and "scope" in user_auth
+                    else {}
+                ),
+            }
+        elif authenticated:
             auth_by_instance[inst.get("_id", "")] = user_auth
 
         toolset_type = inst.get("toolsetType", "")
@@ -3350,7 +3364,10 @@ async def get_instance_status(
         "toolsetType": instance.get("toolsetType"),
         "authType": instance.get("authType"),
         "isConfigured": True,
-        "isAuthenticated": bool(user_auth and user_auth.get("isAuthenticated", False)),
+        "isAuthenticated": (
+            str(instance.get("authType") or "").strip().upper() == "NONE"
+            or bool(user_auth and user_auth.get("isAuthenticated", False))
+        ),
     }
 
 
@@ -3532,9 +3549,12 @@ async def _build_toolsets_list_response(
     for inst, auth_record in results:
         toolset_type = inst.get("toolsetType", "")
         meta = registry.get_toolset_metadata(toolset_type)
-        auth_type = inst.get("authType", "NONE")
+        auth_type = str(inst.get("authType") or "").strip()
         auth_type_upper = auth_type.upper()
-        is_authenticated = bool(auth_record and auth_record.get("isAuthenticated", False))
+        is_authenticated = (
+            auth_type_upper == "NONE"
+            or bool(auth_record and auth_record.get("isAuthenticated", False))
+        )
 
         meta_cfg = (meta.get("config") or {}) if meta else {}
         doc_links = meta_cfg.get("documentationLinks", []) if isinstance(meta_cfg, dict) else []
