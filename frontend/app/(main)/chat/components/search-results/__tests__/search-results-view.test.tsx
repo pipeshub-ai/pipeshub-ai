@@ -369,4 +369,32 @@ describe('SearchResultsView inside a project', () => {
     expect(body).toMatchObject({ query: 'pricing', projectId: 'p-alpha', saveHistory: false });
     expect(body.filters).toEqual({ people: [{ roles: ['author'], ids: ['u-priya'] }] });
   });
+
+  it("a Source the project reaches through one folder is searched as that folder, not the whole project", async () => {
+    setResults(fifty());
+    useChatStore.setState({
+      projectScope: {
+        projectId: 'p-alpha',
+        connectors: [{ id: 'f-sp', label: 'Pricing', connectorKind: 'SharePoint Online', nodeType: 'folder' }],
+        knowledgeCollectionRows: [],
+        knowledgeDefaults: { apps: ['jira-1'], kb: [], records: ['f-sp'] },
+        linkedKnowledgeBaseId: 'kb-alpha-files',
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+      projectKnowledgeScope: null,
+    });
+    search.mockResolvedValueOnce({ searchResponse: { searchResults: [] } });
+    renderView();
+    fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Sharepoint Online' }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Search everything with these filters' }));
+    });
+    const [body] = search.mock.calls[0];
+    expect(body).toMatchObject({ projectId: 'p-alpha' });
+    expect(body.filters).toEqual({ records: ['f-sp'] });
+  });
 });

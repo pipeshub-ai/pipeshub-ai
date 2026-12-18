@@ -179,17 +179,53 @@ describe('narrowingToSearchFields', () => {
     expect(narrowingToSearchFields(base, EMPTY_NARROWING, results)?.sourcesInBrowser).toBe(false);
   });
 
-  // A project may reach an app only through some of its folders: a whole-app pick would lose those records.
-  it("inside a project a source it lists only in part is narrowed in the browser, with the project's scope as it was", () => {
-    const inProject = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'], authorIds: ['u-priya'] }), results, []);
-    expect(inProject?.sourcesInBrowser).toBe(true);
-    expect(inProject?.fields.filters).not.toHaveProperty('apps');
-    expect(inProject?.fields.filters.people).toEqual([{ roles: ['author'], ids: ['u-priya'] }]);
+  // What a project lists: one SharePoint folder (from an app it does not list whole), a Jira app, a Collection folder.
+  const project = (apps: string[] = [], records: string[] = ['f-sp'], kinds: Record<string, string> = {}) => ({
+    connectors: [
+      { id: 'jira-1', label: 'Jira', connectorKind: 'Jira' },
+      ...records.map((id) => ({ id, label: id, connectorKind: kinds[id] ?? 'SharePoint Online', nodeType: 'folder' })),
+    ],
+    knowledgeCollectionRows: [{ id: 'f-kb', name: 'Specs', sourceType: 'KB', nodeType: 'folder' }],
+    knowledgeDefaults: { apps, kb: [], records: [...records, 'f-kb'] },
   });
 
-  it('inside a project a source it lists whole is sent, and still narrowed in the browser for the project files', () => {
-    const inProject = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), results, ['sp-1']);
+  // Cursor review: a source the project reaches through a folder was refetched for the whole project at 50 results.
+  it("inside a project a source it lists only in part is sent as the project's folders of that source", () => {
+    const inProject = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'], authorIds: ['u-priya'] }), results, project(['jira-1']));
+    expect(inProject?.sourcesInBrowser).toBe(true);
+    expect(inProject?.fields.filters).toEqual({ records: ['f-sp'], people: [{ roles: ['author'], ids: ['u-priya'] }] });
+  });
+
+  it('inside a project a source it lists whole is sent as that app, and still narrowed in the browser for the project files', () => {
+    const inProject = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), results, project(['sp-1'], []));
     expect(inProject).toMatchObject({ fields: { filters: { apps: ['sp-1'] } }, sourcesInBrowser: true });
+  });
+
+  it("inside a project an app listed whole and another reached by a folder are both sent, and never another source's", () => {
+    const two = [...results, hit('b', { connectorId: 'sp-2' })];
+    const out = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), two, project(['sp-1', 'jira-1'], ['f-sp', 'f-jira'], { 'f-jira': 'Jira' }));
+    expect(out?.fields.filters).toEqual({ apps: ['sp-1'], records: ['f-sp'] });
+  });
+
+  it('inside a project a node of no known type is kept, and a longer type of the same source counts', () => {
+    const out = narrowingToSearchFields(base, n({ sources: ['CONFLUENCE DATA CENTER'] }), [hit('c', { connector: 'CONFLUENCE DATA CENTER', connectorId: 'cdc-1' })],
+      project([], ['f-cdc', 'f-unknown', 'f-sp'], { 'f-cdc': 'Confluence Data Center Personal', 'f-unknown': '' }));
+    expect(out?.fields.filters).toEqual({ records: ['f-cdc', 'f-unknown'] });
+  });
+
+  it("inside a project a source it reaches through no node it can name keeps the project's scope as it was", () => {
+    const out = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), results, project([], ['f-jira'], { 'f-jira': 'Jira' }));
+    expect(out).toEqual({ fields: { filters: {} }, sourcesInBrowser: true });
+    // Before the project's details load nothing is known: the same.
+    expect(narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), results, { connectors: [], knowledgeCollectionRows: [], knowledgeDefaults: { apps: [], kb: [] } }))
+      .toEqual({ fields: { filters: {} }, sourcesInBrowser: true });
+  });
+
+  it('inside a project the sources the search ran with bound what is sent', () => {
+    const picked = { apps: ['jira-1'], kb: ['k-1'], records: ['f-sp'] };
+    expect(narrowingToSearchFields(picked, n({ sources: ['SHAREPOINT ONLINE'] }), results, project(['sp-1']))?.fields.filters).toEqual({ records: ['f-sp'] });
+    // The search left the folder out: nothing it ran with reaches the source, so its own scope is sent as it was.
+    expect(narrowingToSearchFields({ apps: ['jira-1'], kb: [] }, n({ sources: ['SHAREPOINT ONLINE'] }), results, project())?.fields.filters).toEqual({ apps: ['jira-1'] });
   });
 
   it('never widens the scope the search was asked with', () => {
