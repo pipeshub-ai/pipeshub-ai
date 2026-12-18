@@ -36,6 +36,7 @@ from harness_core.testing.canary import encoded_forms, find_encoded
 
 E2E = Path(__file__).resolve().parents[5] / "deployment" / "e2e"
 sys.path.insert(0, str(E2E))
+import seckey  # noqa: E402
 import seckey_inventory as inv  # noqa: E402
 import seckey_sandbox as sb  # noqa: E402
 
@@ -279,6 +280,23 @@ def test_sk_inv_documents_are_tagged_and_the_live_ones_default() -> None:
     assert [e["provider"] for e in search if e["isDefault"]] == ["searxng"]
     assert next(e for e in search if e["provider"] == "searxng")["configuration"]["baseUrl"] == "http://saas/searxng"
     assert all(str(e["providerKey"]).startswith(f"{inv.TAG}-") for e in search)
+
+
+def test_sk_inv_a_kept_file_gains_the_kinds_added_since(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(seckey, "platform_secrets", lambda stack, known: {})
+    monkeypatch.setattr(seckey, "config_secrets", lambda stack: {})
+    stack = type("Stack", (), {"env": {}})()
+    kept = tmp_path / "seckey-canaries.json"
+    older = {c.name: c.value for c in inv.plan() if c.name != "search.autom.apiKey"}
+    kept.write_text(json.dumps(older))
+    os.chmod(kept, 0o600)
+
+    first = seckey.load_canaries(tmp_path, stack)
+    assert {k: first[k] for k in older} == older
+    assert first["search.autom.apiKey"].startswith(inv.CANARY_PREFIX)
+    assert json.loads(kept.read_text()) == {**older, "search.autom.apiKey": first["search.autom.apiKey"]}
+    assert kept.stat().st_mode & 0o777 == 0o600
+    assert seckey.load_canaries(tmp_path, stack) == first
 
 
 # --- SK-HOLD: the scripted model's hold lasts as long as the lane asks, within a bound, until the next reset ---------

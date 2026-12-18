@@ -28,6 +28,7 @@ from app.web.errors import (
 from app.web.fetch.http import FetchedBody
 from app.web.health import provider_name
 from app.web.search import PROVIDERS, spec_for
+from app.web.search.autom import AutomSearch
 from app.web.search.ddgs_search import DdgsSearch
 from app.web.search.duckduckgo_html import (
     MAX_RESULTS,
@@ -238,7 +239,7 @@ class TestApiProviders:
         assert "summary" not in seen[0]["contents"]
         assert [(r.snippet, r.published) for r in results] == [("h1 h2", "2026-01-02"), ("body", None)]
 
-    @pytest.mark.parametrize("provider", [SerperSearch, TavilySearch, ExaSearch])
+    @pytest.mark.parametrize("provider", [SerperSearch, TavilySearch, ExaSearch, AutomSearch])
     async def test_missing_key_never_sends_a_request(self, provider: type) -> None:
         handler = AsyncMock()
         with pytest.raises(NotConfigured):
@@ -265,6 +266,15 @@ class TestApiProviders:
     async def test_keenable_reply_without_results_is_upstream_error(self) -> None:
         with pytest.raises(UpstreamError):
             await KeenableSearch({}, client(respond(200, {}))).search("q", deadline())
+
+    async def test_autom_reply_without_results_is_upstream_error(self) -> None:
+        with pytest.raises(UpstreamError):
+            await AutomSearch({"apiKey": "k"}, client(respond(200, {"error": "x"}))).search("q", deadline())
+
+    async def test_autom_out_of_credits_is_quota_exceeded(self) -> None:
+        with pytest.raises(QuotaExceeded) as info:
+            await AutomSearch({"apiKey": "k"}, client(respond(402, {"error": "Insufficient credits"}))).search("q", deadline())
+        assert info.value.source == "autom"
 
     async def test_non_json_body(self) -> None:
         with pytest.raises(UpstreamError):

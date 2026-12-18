@@ -69,6 +69,7 @@ SEARCH_PROVIDERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "brave": (STORED, ("apiKey",)),
     "firecrawl": (STORED, ("apiKey",)),
     "keenable": (STORED, ("apiKey",)),
+    "autom": (STORED, ("apiKey",)),
 }
 
 # Toolset sign-ins: the AuthType enum (app/agents/constants/toolset_constants.py) and every kind a registered toolset
