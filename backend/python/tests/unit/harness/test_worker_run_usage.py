@@ -1,4 +1,4 @@
-"""The harness worker stops the ``RunUsage`` it started however it exits: a startup step that fails, or a drained stop.
+"""The harness worker stops the ``RunUsagePort`` it started however it exits: a startup step that fails, or a drained stop.
 
 ``run_worker`` is driven from start to its end with every outside service stubbed (``stubbed_worker``).
 """
@@ -13,7 +13,7 @@ from typing import override
 import pytest
 
 from app import harness_main
-from app.harness.run_usage import RunUsage
+from app.harness.run_usage import RunUsagePort
 from tests.unit.harness.test_r46lane_fu3_worker_closes_sessions import (  # noqa: F401 - the fixtures
     _Claimer,
     _Driver,
@@ -24,7 +24,7 @@ from tests.unit.harness.test_r46lane_fu3_worker_closes_sessions import (  # noqa
 _EVENTS: list[str] = []
 
 
-class _Usage(RunUsage):
+class _Usage(RunUsagePort):
     @override
     async def start(self, config_service: object) -> None:
         _EVENTS.append("usage.start")

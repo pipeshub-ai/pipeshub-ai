@@ -202,7 +202,12 @@ def _sound(structure: PdfStructure) -> bool:
 
 
 def _about_the_file(exc: Exception) -> bool:
-    """False for failures a rewrite cannot help: a dead worker, a stop, a broken install."""
+    """False for failures a rewrite cannot help: a dead worker, a stop, a broken install, or no capacity in time (a
+    parse slot that did not come free says nothing about the file)."""
+    from app.services.messaging.consumer_concurrency import admission_wait_in
+
+    if admission_wait_in(exc) is not None:
+        return False
     if isinstance(exc, ParseWorkerError):
         return _timed_out(exc)
     # A password is a fact about the file, but no rewrite or second reader can help.

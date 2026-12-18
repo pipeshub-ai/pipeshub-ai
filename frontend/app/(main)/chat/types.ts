@@ -7,7 +7,12 @@ import {
   ATTACHMENT_DEFAULT_MAX_BYTES,
   SUPPORTED_FILE_TYPES,
 } from "./utils/attachment-file-types";
-import type { CutShortReason, InteractionDecision, RuleLayer } from '@/lib/contracts/harness/generated/core/enums';
+import type {
+  CutShortReason,
+  InteractionDecision,
+  NotApprovableReason,
+  RuleLayer,
+} from '@/lib/contracts/harness/generated/core/enums';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
 import type { RepoActivity } from './repository-steps';
@@ -338,6 +343,42 @@ export interface ChatKnowledgeFilters {
    * conversation keeps it when it is opened here.
    */
   recordsExact?: string[];
+  /** "Answer only from" people: AND across clauses, OR inside one. */
+  people?: PeopleFilterClause[];
+  /**
+   * The turn's date bounds. They are not part of the `filters` object on the wire: the payload builders in
+   * `api.ts` send them as top-level siblings of `filters`, so they travel with it through every request path.
+   */
+  dates?: TurnDates;
+}
+
+/** A turn's bounds on the source's own created / last-modified date: `YYYY-MM-DD`, as `/search` takes them. */
+export interface TurnDates {
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
+}
+
+/** The roles the composer's filters use. The server accepts more (OpenAPI `PeopleFilterClause`). */
+export type ComposerPersonRole = 'author' | 'editor';
+
+/** One clause of `filters.people`, as the composer sends it: by person id only. */
+export interface PeopleFilterClause {
+  roles: ComposerPersonRole[];
+  ids: string[];
+}
+
+/** How many rows the people pickers ask `GET /api/v1/search/people` for: a full page means more may exist. */
+export const PEOPLE_LOOKUP_LIMIT = 20;
+
+/** A row of `GET /api/v1/search/people`. */
+export interface PersonOption {
+  id: string;
+  name: string;
+  isCurrentUser: boolean;
+  /** False for a member of your org with no record you can read in this scope: picking them matches nothing. */
+  linked: boolean;
 }
 
 /** What the chat UI remembers about a node it has listed or selected. */
@@ -370,6 +411,22 @@ export interface AppliedFilters {
   recordGroups?: AppliedFilterNode[];
   records?: AppliedFilterNode[];
   recordsExact?: AppliedFilterNode[];
+  /**
+   * The people clauses with the names the asker saw, for replay. The server leaves this out for
+   * anyone but the message's sender.
+   */
+  people?: AppliedPeopleClause[];
+  /** The date bounds the turn was sent with, for replay (same names as the request fields). */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
+}
+
+export interface AppliedPeopleClause {
+  roles: string[];
+  ids: string[];
+  labels: string[];
 }
 
 /** Shallow copy for stream/search payloads (keeps a stable object shape for callers). */
@@ -380,6 +437,7 @@ export function buildAssistantApiFilters(filters: ChatKnowledgeFilters): ChatKno
     ...(filters.recordGroups?.length ? { recordGroups: [...filters.recordGroups] } : {}),
     ...(filters.records?.length ? { records: [...filters.records] } : {}),
     ...(filters.recordsExact?.length ? { recordsExact: [...filters.recordsExact] } : {}),
+    ...(filters.people?.length ? { people: filters.people.map((c) => ({ roles: [...c.roles], ids: [...c.ids] })) } : {}),
   };
 }
 
@@ -677,6 +735,11 @@ export interface ApprovalReason {
   editable?: true;
   /** With `editable` (WP-56): the tool's argument names in its schema's order, for the edit card. */
   fieldOrder?: string[];
+  /**
+   * 8f: approving can't make the call run here (a shared chat whose answer used sources not everyone in it can
+   * open), so the card shows Allow disabled with why, and Deny. Never names a source or a person.
+   */
+  notApprovable?: NotApprovableReason;
   /** The fields an edition's rule adds to the reason, as the server sent them (`approvalAskRules` reads them). */
   edition?: Readonly<Record<string, unknown>>;
 }
@@ -1369,6 +1432,8 @@ export interface DecisionAuthority {
   deny: boolean;
   /** AP-06: the viewer is the person the run acts for, so may edit a call before approving it. */
   edit?: boolean;
+  /** 8f: the run's open asks approving can't make run, by interaction id, with why; read afresh with the authority. */
+  notApprovable?: Readonly<Record<string, NotApprovableReason>>;
   /** What rules beyond the usual one add for the run's asks they decide (`ApprovalAskRules`). */
   [field: string]: unknown;
 }
@@ -1438,6 +1503,8 @@ export interface CitationApiResponse {
       recordName: string;
       recordId: string;
       connector: string;
+      /** The record was deleted: the citation keeps its place and no text of it. */
+      recordDeleted?: boolean;
       /** Connector instance the record came from; absent on older saved answers */
       connectorId?: string;
       connectorInstanceName?: string;
@@ -1684,6 +1751,8 @@ export interface MessagePart {
   engineHelper?: { task?: string };
   /** `approval`: the interaction the decision route takes; an engine's `tool_call`: the approval it waited for. */
   interactionId?: string;
+  /** An engine's `tool_call` whose end the engine never reported: its status is guessed from what followed it. */
+  endUnreported?: boolean;
   /** `approval`: where it was asked in the run's journal and after how many model turns (UXINT-1). */
   seq?: number;
   afterTurns?: number;
@@ -2361,10 +2430,25 @@ export interface QueuedSend {
 
 // ── Search types ──────────────────────────────────────────────────────
 
+/** One clause of `filters.people` on `POST /search`: OR inside, AND across clauses; the shape the composer sends. */
+export type SearchPeopleClause = PeopleFilterClause;
+
 export interface SearchRequest {
   query: string;
   limit: number;
-  filters: ChatKnowledgeFilters;
+  /** An empty list is left out rather than sent: the key absent is no filter. */
+  filters: Partial<ChatKnowledgeFilters>;
+  /** false: not saved to search history (a refinement of a search already there). */
+  saveHistory?: boolean;
+}
+
+/** A person named on a result, worked out by the server for the reader. */
+export interface RecordPerson {
+  /** Graph id of the member or person node. */
+  id: string;
+  /** Display name; never an email. */
+  name: string;
+  isCurrentUser?: boolean;
 }
 
 export interface SearchResultMetadata {
@@ -2392,6 +2476,14 @@ export interface SearchResultMetadata {
   kbId?: string | null;
   /** ISO time the record last synced. */
   updatedAt?: string;
+  /** Epoch ms the source says the record was created or last changed; never the sync time. */
+  sourceCreatedAtTimestamp?: number | null;
+  sourceLastModifiedTimestamp?: number | null;
+  /** Folders above the record that the reader may open, root first. */
+  location?: string[] | null;
+  /** Who wrote it and who changed it last. Null when the source records nobody. */
+  author?: RecordPerson | null;
+  lastModifiedBy?: RecordPerson | null;
   blockIndex?: number;
   isBlock?: boolean;
   isBlockGroup?: boolean;

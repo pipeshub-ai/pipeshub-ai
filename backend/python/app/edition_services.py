@@ -78,8 +78,43 @@ async def row_ancestors(
     return {}
 
 
+async def record_indexed(
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    record_id: str,
+    virtual_record_id: str | None,
+) -> None:
+    """Called once a record is searchable: its indexing wrote COMPLETED, or it became a copy of an indexed twin. A
+    build that derives data from a record can bring it up to date here. Must not raise: the record is already
+    indexed. Best effort: a failure, a timeout (a few seconds) or a shutdown can skip a call, so a build that must
+    see every record also needs its own repair. Nothing here."""
+
+
+async def knowledge_hub_listing(
+    params: "Mapping[str, str]",
+    user_id: str,
+    org_id: str,
+    graph_provider: "IGraphDBProvider",
+    config_service: Any,  # noqa: ANN401 - an untyped dependency-injection object
+    *,
+    cursor_ext: str | None = None,
+) -> "KnowledgeHubListing":
+    """The extension of this request's Knowledge Hub listing (see ``kh_listing_ext``): extra request parameters that
+    narrow it. ``cursor_ext`` is the ``ext`` a presented cursor carries. OSS: ``NO_LISTING``, which does nothing, does no
+    I/O and reads no parameter."""
+    from app.connectors.sources.localKB.handlers.kh_listing_ext import NO_LISTING
+
+    return NO_LISTING
+
+
 def sa_forces_org_sharing() -> bool:
     """Service-account agents are always shared with the whole org."""
+    return True
+
+
+def skill_internet_import_default() -> bool:
+    """Whether skills may be fetched from npm, GitHub, the skill catalog or a URL when SKILL_IMPORT_FROM_INTERNET is
+    unset. OSS: yes."""
     return True
 
 # The edition's services, each imported when first read: a process that asks this module only for its harness hooks
@@ -223,6 +258,9 @@ if TYPE_CHECKING:
     from app.agents.agent_loop.skills.graph_store import GraphSkillStore
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
+    from app.connectors.sources.localKB.handlers.kh_listing_ext import (
+        KnowledgeHubListing,
+    )
     from app.modules.retrieval.selection_scope import VectorNarrowing
     from app.services.graph_db.interface.graph_db_provider import (
         IGraphDBProvider,
@@ -265,6 +303,29 @@ def split_record_continuation(
     block its read starts at, or ``None`` to refuse the call and ask for one record at a time. OSS: refuse, since
     one offset applied to every id re-reads whichever stopped later and skips the start of the others."""
     return None
+
+
+async def shared_connector_instances(graph_provider: "IGraphDBProvider", user_id: str, org_id: str) -> list[dict]:
+    """Personal connector instances other users shared with ``user_id``, which a chat may query read-only on their
+    owner's credentials (``app.utils.connector_instances.fetch_shared_connector_instances``). OSS: none; a personal
+    connector is its owner's alone."""
+    return []
+
+
+async def skill_offer_store(
+    graph: "IGraphDBProvider", org_id: str, viewers: tuple[str | None, ...], assigned: frozenset[str],
+    agent_key: str | None,
+) -> "GraphSkillStore":
+    """The store a run's skill offer reads (``skills.offer.offered_skills``): what a run of the agent ``agent_key``,
+    which assigns ``assigned``, by the person stamped under ``viewers`` may be offered. OSS: the person's own skills
+    and every skill the agent assigns."""
+    from app.agents.agent_loop.skills.graph_store import (
+        GraphSkillStore,
+        SkillVisibility,
+    )
+    from app.agents.agent_loop.skills.offer import OFFER_READER_IDENTITY
+
+    return GraphSkillStore(graph, org_id, OFFER_READER_IDENTITY, visibility=SkillVisibility.of(viewers, shared=assigned))
 
 
 def configure_app(app: "FastAPI", service: str) -> None:
@@ -329,6 +390,18 @@ async def read_effective_ai_models(
         return document
     # A document that is not an object holds no readable mode: a failed read, never "nothing saved" (cloud).
     raise ValueError("the stored AI model settings are not a JSON object")
+
+
+async def effective_ai_models_cached_at(config_service: "ConfigurationService", org_id: str) -> float | None:
+    """When the copy of the document ``read_effective_ai_models`` just read for ``org_id`` was read from the store
+    (monotonic seconds); ``None`` when that is not known, which the AI-mode resolver takes as the oldest a copy may be.
+
+    OSS: the deployment's one document, whatever the org.
+    """
+    from app.config.constants.service import config_node_constants
+
+    cached_at = getattr(config_service, "cached_at", None)
+    return cached_at(config_node_constants.AI_MODELS.value) if callable(cached_at) else None
 
 
 def get_group_membership_resolver(container: Any) -> "GroupMembershipResolver":  # noqa: ANN401 - an untyped dependency-injection object

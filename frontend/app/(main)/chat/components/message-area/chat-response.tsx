@@ -13,6 +13,7 @@ import React, {
 import { Box, Button, Callout, Flex, Text } from '@radix-ui/themes';
 import { SelectedCollections } from '../selected-collections';
 import { AppliedFilters } from '../applied-filters';
+import { hasComposerApplied, withTurnComposerFilters } from '../../stores/composer-filters-store';
 import { ResponseTabs, responseTabIds } from './response-tabs';
 import { ConfidenceIndicator } from './confidence-indicator';
 import { SearchDegradedNote } from './search-degraded-note';
@@ -90,7 +91,7 @@ import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../
 import type { UnavailableTool } from '../../unavailable-tools';
 import { TurnJobs } from './job-card/turn-jobs';
 import { useIsJobPart } from './job-card/job-parts';
-import { AgentActivityTimeline, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
+import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
 import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
@@ -105,6 +106,7 @@ import type { ChatResponseLayout, ChatResponseParts } from '../../chat-extension
 import { withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useChatStore } from '../../store';
+import { resendScope } from '../../utils/restore-applied-filters';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -479,20 +481,19 @@ export const ChatResponse = React.memo(function ChatResponse({
     // checks apply: a file the person can no longer read is refused as always.
     if (appliedFilters) {
       request.appliedFilters = appliedFilters;
-      request.filters = buildAssistantApiFilters({
-        apps: appliedFilters.apps.map((a) => a.id),
-        kb: appliedFilters.kb.map((k) => k.id),
-        recordGroups: (appliedFilters.recordGroups ?? []).map((g) => g.id),
-        records: (appliedFilters.records ?? []).map((r) => r.id),
-        recordsExact: (appliedFilters.recordsExact ?? []).map((r) => r.id),
-      });
+      // A list the question left out ran on the agent's own sources of that kind, as reopening the chat restores it.
+      request.filters = buildAssistantApiFilters(resendScope(appliedFilters, Boolean(request.agentId)));
     } else {
-      // An unscoped question stays unscoped, whatever the composer holds now.
+      // An unscoped question stays unscoped, whatever the composer holds now. In an agent chat that
+      // is the agent's own sources (a question sent through the API without a scope); empty lists
+      // would search none of them.
       delete request.appliedFilters;
-      request.filters = { apps: [], kb: [] };
+      request.filters = request.agentId
+        ? { ...useChatStore.getState().agentKnowledgeDefaults }
+        : { apps: [], kb: [] };
     }
     if (attachments && attachments.length > 0) request.attachments = attachments;
-    void streamMessageForSlot(answerSlotId, question, request);
+    void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, appliedFilters));
   }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain]);
   const activeExpandedMessageId = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
@@ -640,9 +641,12 @@ export const ChatResponse = React.memo(function ChatResponse({
     askQuestionMatchesRow && pendingAskUserQuestion ? questionSendKey(pendingAskUserQuestion.assistantMessageId) : null;
   const questionSend = useCardSend(questionSendKeyOfRow);
   const questionRetrying = questionSend?.phase === 'retrying' && pendingAskUserQuestion?.status === 'submitted';
-  // A question the person moved past by sending a new message is skipped, not waiting (UXINT-5 D6).
+  // A question the person moved past by sending a new message is skipped, not waiting (UXINT-5 D6). In a room only its
+  // asker's own next question does that (`askCardWaits`): the room's newest answer may be someone else's.
   const questionPending =
-    askQuestionMatchesRow && (pendingAskUserQuestion?.status === 'pending' || questionRetrying) && isLastMessage;
+    askQuestionMatchesRow &&
+    (pendingAskUserQuestion?.status === 'pending' || questionRetrying) &&
+    (ext.askCardWaits ?? isLastMessage);
   const interactionWaiting = useChatStore((s) =>
     rowSlotId ? s.slots[rowSlotId]?.interactionWaiting ?? null : null
   );
@@ -922,6 +926,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     () => groupApprovals(mergeApprovals(savedApprovals(effectiveParts), liveApprovals ?? [])),
     [effectiveParts, liveApprovals],
   );
+  const heldAsks = useMemo(() => approvalGroups.flatMap((group) => group.items), [approvalGroups]);
   const rowOfAnchor = useMemo(() => {
     const rows = new Map<string, number>();
     visibleActivityParts.forEach((part, index) => {
@@ -1004,10 +1009,14 @@ export const ChatResponse = React.memo(function ChatResponse({
     },
     [effectiveArtifacts, artifactActions],
   );
-  const messageRun = useMessageRun(runId, isLastMessage, { answer: true });
+  // A run is its asker's alone: its activity can name records nobody else may open. Someone else's answer, the latest
+  // one included (which would otherwise take the run this tab followed, its own), opens none of it.
+  const anyRun = useMessageRun(runId, isLastMessage, { answer: true, asked: ext.askedByViewer === true });
+  const messageRun = runIsViewers ? anyRun : null;
   // ADR-MEM-03 D2: the latest answer asks what its turn kept; older ones show their own `remember` steps.
   // A collaborator who started this turn in someone else's conversation reads what it kept too (the route checks the actor).
-  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true });
+  const anyOwnTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true, asked: ext.askedByViewer === true });
+  const ownTurnRun = runIsViewers ? anyOwnTurnRun : null;
   const turnMemories = useTurnMemories(ownTurnRun, isLastMessage && !isStreaming && ownTurnRun !== null);
   // C10.05: the live cost beside the elapsed time in the steps' header, while the run works.
   const liveCost = useLiveRunCost(messageRun, isStreaming);
@@ -1351,38 +1360,41 @@ export const ChatResponse = React.memo(function ChatResponse({
             <RunNotices parts={effectiveParts} />
             {leadingInteractions.length > 0 ? <Box mb="3">{leadingInteractions}</Box> : null}
             {showTimeline && effectiveParts && (
-              <CollapsibleActivitySection
-                parts={effectiveParts}
-                isStreaming={isStreaming}
-                plan={messagePlan}
-                trailing={viewActivity}
-                startedAt={createdAt}
-                files={changedFiles}
-                waiting={waitingCount}
-                waitingLine={waitingLine}
-                waitingSince={waitingFrom}
-                paused={paused}
-                defaultOpen={approvalGroups.some((group) => decidedRuns.has(group.items[0].runId ?? ''))}
-                cost={liveCost}
-              >
-                <AgentActivityTimeline
+              <AskedPerson.Provider value={ext.askedName ?? null}>
+                <CollapsibleActivitySection
                   parts={effectiveParts}
-                  liftJobs
                   isStreaming={isStreaming}
-                  // non-multiStep: null prevents duplicate status with StatusMessageComponent below
-                  currentStatus={multiStep && !paused ? streamingStatusToShow : null}
-                  citationMaps={effectiveCitationMaps}
-                  citationCallbacks={wrappedCallbacks}
                   plan={messagePlan}
-                  anchored={anchoredInteractions}
-                  waiting={waitingAnchors}
-                  unanchored={looseInteractions.length > 0 ? looseInteractions : null}
-                  repliedByOther={ext.repliedByOther}
-                />
-                <FilesChanged files={changedFiles} onOpen={openChangedFile} />
-                {!isStreaming ? <RunSummary run={messageRun} /> : null}
-                {!isStreaming ? <OutsideAccess run={messageRun} /> : null}
-              </CollapsibleActivitySection>
+                  trailing={viewActivity}
+                  startedAt={createdAt}
+                  files={changedFiles}
+                  waiting={waitingCount}
+                  waitingLine={waitingLine}
+                  waitingSince={waitingFrom}
+                  paused={paused}
+                  defaultOpen={approvalGroups.some((group) => decidedRuns.has(group.items[0].runId ?? ''))}
+                  cost={liveCost}
+                >
+                  <AgentActivityTimeline
+                    parts={effectiveParts}
+                    liftJobs
+                    isStreaming={isStreaming}
+                    // non-multiStep: null prevents duplicate status with StatusMessageComponent below
+                    currentStatus={multiStep && !paused ? streamingStatusToShow : null}
+                    citationMaps={effectiveCitationMaps}
+                    citationCallbacks={wrappedCallbacks}
+                    plan={messagePlan}
+                    anchored={anchoredInteractions}
+                    waiting={waitingAnchors}
+                    heldAsks={heldAsks}
+                    unanchored={looseInteractions.length > 0 ? looseInteractions : null}
+                    repliedByOther={ext.repliedByOther}
+                  />
+                  <FilesChanged files={changedFiles} onOpen={openChangedFile} />
+                  {!isStreaming ? <RunSummary run={messageRun} /> : null}
+                  {!isStreaming ? <OutsideAccess run={messageRun} /> : null}
+                </CollapsibleActivitySection>
+              </AskedPerson.Provider>
             )}
             <TurnJobs
               jobs={jobParts}
@@ -1675,7 +1687,8 @@ export const ChatResponse = React.memo(function ChatResponse({
   const appliedNodes = mentionedNodes(appliedFilters);
 
   // With the right column beside the chat, its Context tab lists the question's sources, so none sit under it.
-  const filterChips = !panelTakesTabs && (hasAnyFilter(appliedFilters) || Boolean(filterExtras));
+  const hasAppliedChips = hasAnyFilter(appliedFilters) || hasComposerApplied(appliedFilters);
+  const filterChips = !panelTakesTabs && (hasAppliedChips || Boolean(filterExtras));
   const showFilterChips = ext.showAppliedFilters !== false && filterChips;
   const chipsUnderQuestion = showFilterChips || Boolean(attachments?.length);
   // A room row's note drawn between its question and its answer: a shared answer's line about its steps and sources.
@@ -1690,7 +1703,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       )}
       {showFilterChips && filterExtras && (
         <Flex direction="column" gap="2" style={{ marginBottom: 'var(--space-3)' }}>
-          {appliedFilters && hasAnyFilter(appliedFilters) && (
+          {appliedFilters && hasAppliedChips && (
             <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
           )}
           <Flex align="center" gap="2" wrap="wrap">{filterExtras}</Flex>

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from harness_core.failpoints import Arm, Nth, Raise
+from harness_core.gates.plan import PLAN_SCHEMA, SUBMIT_PLAN
 from harness_core.kernel.core.tool_schema import ToolSchema
 from harness_core.kernel.durable import ToolExecution
 from harness_core.kernel.fold import fold_run, fold_session, make_checkpoint
@@ -31,6 +32,8 @@ from harness_core.tools.call_tool import (
 from .support import ORG, RUN, SESSION, Crash, World, reply, scripted
 
 if TYPE_CHECKING:
+    import pytest
+
     from harness_core.kernel.durable.ports import ModelCall
     from harness_core.kernel.fold import RunState
 
@@ -60,12 +63,22 @@ class GrowingShaper:
     world: World
     key: str | None = "react"
     extra: list[str] = field(default_factory=list[str])
+    # The run is held to "Approve plan first": its gate offers ``submit_plan`` beside the catalog.
+    plan: bool = False
+    # A tool the host offers after its catalog and asks the list never to cut (PipesHub: ``code_task``).
+    host_tool: str | None = None
 
     async def shape(self, call: ModelCall, turn: int, state: RunState) -> ModelCall:
         found = [f"found_{i}" for i in range(len(state.invocations))]
         tools = [_schema(CALL_TOOL, CALL_TOOL_DESCRIPTION, CALL_TOOL_INPUT_SCHEMA), _schema("lookup")]
         tools += [_schema(n) for n in sorted({*found, *self.extra})]
-        return dataclasses.replace(call, tools=tools, tool_list_key=self.key)
+        kept: frozenset[str] = frozenset()
+        if self.host_tool:
+            tools.append(_schema(self.host_tool))
+            kept = frozenset({self.host_tool})
+        if self.plan:
+            tools.append(PLAN_SCHEMA)
+        return dataclasses.replace(call, tools=tools, tool_list_key=self.key, kept_tools=kept)
 
     async def enter(self, turn: int, state: RunState) -> None:
         return None
@@ -231,3 +244,130 @@ async def test_r4_a_description_only_change_still_runs() -> None:
     _ = await _second_run_calling_lookup(world)
     status, _ = await _result_text(world)
     assert status == "ok"
+
+
+async def test_r4_a_plan_gated_run_in_a_pinned_session_still_offers_submit_plan() -> None:
+    """The chat's first run pinned the list without the plan gate; a later run held to "Approve plan first" must still
+    see ``submit_plan``, the one tool it acts through, beside the pinned list, which stays as it was."""
+    world = _world()
+    shaper = GrowingShaper(world)
+    _, port = scripted(reply("READY"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    first = port.calls[0].tools or []
+
+    shaper.plan = True
+    _admit_next(world)
+    _, later = scripted(reply("planned"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+
+    names = [t.name for t in later.calls[0].tools or []]
+    assert SUBMIT_PLAN in names
+    assert [t for t in later.calls[0].tools or [] if t.name != SUBMIT_PLAN] == list(first)
+    pinned = [e for e in world.events("loop.state_saved") if SESSION_TOOLS_SLOT in e.data["slots"]]
+    assert len(pinned) == 1, "the session's list is not pinned again"
+
+
+async def test_r4_a_plan_gated_first_run_does_not_pin_submit_plan_for_later_runs() -> None:
+    """The gate's tool is the run's: a plan-gated first run does not leave ``submit_plan`` in the session's list for
+    a later run without the gate."""
+    world = _world()
+    shaper = GrowingShaper(world, plan=True)
+    _, port = scripted(reply("planned"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    assert SUBMIT_PLAN in [t.name for t in port.calls[0].tools or []]
+
+    shaper.plan = False
+    _admit_next(world)
+    _, later = scripted(reply("done"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+
+    assert SUBMIT_PLAN not in [t.name for t in later.calls[0].tools or []]
+    session = fold_session(world.journal.events(SESSION), stream_id=SESSION)
+    entry = session.tool_lists["react"]
+    assert isinstance(entry, dict) and entry["count"] == 2
+
+
+async def test_r4_a_full_pinned_list_and_submit_plan_stay_within_the_request_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat whose first run filled the request (no gate) pins a list that leaves room for ``submit_plan``, so a
+    later plan-gated run sends the pinned list and ``submit_plan`` and never more than the limit."""
+    from harness_core.kernel.durable import tool_lists
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 3, raising=False)
+    world = _world()
+    shaper = GrowingShaper(world, extra=["extra_tool"])
+    _, port = scripted(reply("READY"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    assert len(port.calls[0].tools or []) <= 3
+
+    shaper.plan = True
+    _admit_next(world)
+    _, later = scripted(reply("planned"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+    names = [t.name for t in later.calls[0].tools or []]
+    assert SUBMIT_PLAN in names
+    assert len(names) <= 3
+
+
+async def test_r4_a_list_pinned_full_before_still_fits_submit_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list pinned full earlier (at the limit) is cut at its end for a plan-gated run: ``submit_plan`` goes, and the
+    request stays within the limit."""
+    from harness_core.kernel.durable import tool_lists
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 4, raising=False)
+    world = _world()
+    shaper = GrowingShaper(world, extra=["extra_tool"])
+    _, port = scripted(reply("READY"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    first = [t.name for t in port.calls[0].tools or []]
+    assert len(first) == 3
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 3, raising=False)
+    shaper.plan = True
+    _admit_next(world)
+    _, later = scripted(reply("planned"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+    names = [t.name for t in later.calls[0].tools or []]
+    assert names == [*first[:2], SUBMIT_PLAN]
+
+
+async def test_r4_a_new_list_cut_to_the_limit_keeps_the_hosts_own_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first request over the limit is cut from the catalog, never the host's own tool listed after it: the chat
+    keeps ``code_task`` for every later request."""
+    from harness_core.kernel.durable import tool_lists
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 3, raising=False)
+    world = _world()
+    shaper = GrowingShaper(world, extra=["extra_tool"], host_tool="code_task")
+    _, port = scripted(reply("READY"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    names = [t.name for t in port.calls[0].tools or []]
+    assert "code_task" in names
+    assert len(names) <= 3
+
+    _admit_next(world)
+    _, later = scripted(reply("done"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+    assert "code_task" in [t.name for t in later.calls[0].tools or []]
+
+
+async def test_r4_a_full_list_ending_with_the_hosts_tool_keeps_it_beside_submit_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list pinned full with ``code_task`` last, for a plan-gated run: a catalog tool makes room for
+    ``submit_plan``, and ``code_task`` stays."""
+    from harness_core.kernel.durable import tool_lists
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 5, raising=False)
+    world = _world()
+    shaper = GrowingShaper(world, extra=["extra_tool"], host_tool="code_task")
+    _, port = scripted(reply("READY"))
+    assert (await world.run(world.kernel(port, shaper=shaper))).status == "completed"
+    first = [t.name for t in port.calls[0].tools or []]
+    assert first == [CALL_TOOL, "lookup", "extra_tool", "code_task"]
+
+    monkeypatch.setattr(tool_lists, "MAX_TOOLS_PER_REQUEST", 4, raising=False)
+    shaper.plan = True
+    _admit_next(world)
+    _, later = scripted(reply("planned"))
+    assert (await world.run(world.kernel(later, shaper=shaper), NEXT)).status == "completed"
+    assert [t.name for t in later.calls[0].tools or []] == [CALL_TOOL, "lookup", "code_task", SUBMIT_PLAN]

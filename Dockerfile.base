@@ -215,6 +215,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     tesseract-ocr \
     tesseract-ocr-osd \
     tesseract-ocr-eng \
+    # Its Hindi model: the CPU chain reads Devanagari lines with it.
+    tesseract-ocr-hin \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
     && ! command -v gs && test "$(dpkg -l | grep -c ghostscript)" = 0
 
@@ -225,13 +227,5 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
     node --version
 
-# Install Neo4j Cypher Shell
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    apt-get update && \
-    apt-get install -y --no-install-recommends gnupg && \
-    curl -fsSL https://debian.neo4j.com/neotechnology.gpg.key | gpg --dearmor -o /usr/share/keyrings/neo4j.gpg && \
-    echo "deb [signed-by=/usr/share/keyrings/neo4j.gpg] https://debian.neo4j.com stable latest" > /etc/apt/sources.list.d/neo4j.list && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends cypher-shell && \
-    apt-get purge -y --auto-remove gnupg && \
-    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+# No cypher-shell here: the application talks to Neo4j through its drivers, and cypher-shell would bring a
+# Java runtime (and its CVEs) into every image. Run it inside the Neo4j container instead.

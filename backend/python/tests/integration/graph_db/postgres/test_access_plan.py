@@ -19,6 +19,10 @@ from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.access import (
     CHILDREN,
     CHILDREN_OPEN,
+    CHILDREN_OPEN_PAGE_SHARED,
+    CHILDREN_OPEN_SHARED,
+    CHILDREN_PAGE_SHARED,
+    CHILDREN_SHARED,
     NODE_INFO,
     PARENTS,
     _info,
@@ -206,6 +210,57 @@ async def test_a_batch_of_virtual_record_ids_is_read_by_index_probes_at_any_size
 
 
 @pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
+async def test_the_second_parent_probe_of_the_bounded_walk_reads_by_the_childs_key_on_a_leaf_never_analysed(pg_db) -> None:
+    """The ``shared`` column of the bounded walk's children statements asks, for each child, whether another hierarchy edge points at it. On an edges leaf as a fresh
+    database leaves it (no row count, its indexes counted as one empty page, no column statistics) and autovacuum not yet run, the probe written as a plain ``EXISTS`` was
+    planned by ``org_id`` alone: a scan of the org's edges for each child (2,000 children: 0.4 to 1 s instead of 7 ms; 20,000: three minutes). Each of the four statements
+    reads the probe by ``edges_by_neighbour_in`` on the child's collection and id."""
+    kids = 2000
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    while True:
+        org = uuid.uuid4().hex[:24]
+        leaf = await admin.fetchval("SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 'graph.edges_def'::regclass AND "
+                                    "satisfies_hash_partition('graph.edges_def'::regclass, 16, (regexp_replace(c.relname, '^edges_h', ''))::int, $1::text)", org)
+        if leaf:
+            break
+    try:
+        await admin.execute(f"ALTER TABLE graph.{leaf} SET (autovacuum_enabled = off)")
+        await admin.execute(f"ANALYZE graph.{leaf}")      # statistics from before the org's rows
+        await admin.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'recordGroups', 'big', jsonb_build_object('orgId', $1::text, 'connectorId', 'app')
+            UNION ALL SELECT $1, 'recordGroups', 'other', jsonb_build_object('orgId', $1::text, 'connectorId', 'app')
+            UNION ALL SELECT $1, 'records', 'c' || g, jsonb_build_object('orgId', $1::text, 'connectorId', 'app') FROM generate_series(1, $2::int) g""", org, kids)
+        await admin.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT $1, 'nodeRelations', 'recordGroups', 'big', 'records', 'c' || g, 'PARENT_CHILD', '{"relationshipType": "PARENT_CHILD"}'::jsonb FROM generate_series(1, $2::int) g
+            UNION ALL SELECT $1, 'nodeRelations', 'recordGroups', 'other', 'records', 'c' || g, 'PARENT_CHILD', '{"relationshipType": "PARENT_CHILD"}'::jsonb
+              FROM generate_series(1, $2::int, 100) g
+            UNION ALL SELECT $1, 'inheritPermissions', 'records', 'c' || g, 'recordGroups', 'big', '', '{}'::jsonb FROM generate_series(1, $2::int) g""", org, kids)
+        await admin.execute(f"UPDATE pg_class SET reltuples = -1, relpages = 0 WHERE relname = '{leaf}'")
+        await admin.execute(f"UPDATE pg_class SET reltuples = 0, relpages = 1 WHERE oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = 'graph.{leaf}'::regclass)")
+        await admin.execute(f"DELETE FROM pg_statistic WHERE starelid = 'graph.{leaf}'::regclass")
+        types = ["PARENT_CHILD", "ATTACHMENT"]
+        for name, sql, args in (("walk", CHILDREN_SHARED, (types, "app", [], None)), ("open", CHILDREN_OPEN_SHARED, (types, None)),
+                                ("walk page", CHILDREN_PAGE_SHARED, (types, "app", [], None, "", "")), ("open page", CHILDREN_OPEN_PAGE_SHARED, (types, None, "", ""))):
+            async def explain(tx: Tx, sql: str = sql, args: tuple = args) -> tuple[object, list[bool]]:
+                async with seeks(tx):
+                    plan = await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, org, ["recordGroups"], ["big"], *args)
+                    return plan, [r["shared"] for r in await tx.fetch(sql, org, ["recordGroups"], ["big"], *args)]
+            with in_org(org):
+                ran, shared = await pg_db.run(explain)
+            plan = plan_gate.root(ran)
+            probes = [n for n in plan_gate.scans(plan, "edges") if n.get("Alias") == "o"]
+            assert probes, (name, "the probe was not planned")
+            assert not [str(n.get("Index Cond")) for n in probes if not plan_gate.keyed(n, r"\bto_id\b")], (name, [(n.get("Index Name"), n.get("Index Cond")) for n in probes])
+            assert len(shared) == kids and sum(shared) == kids // 100, (name, sum(shared), len(shared))      # every hundredth child has a second parent
+            assert plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0) < 16 * kids, (name, plan.get("Shared Hit Blocks"))      # the plain probe read 120k to 3.9M
+    finally:
+        await admin.execute("DELETE FROM graph.edges WHERE org_id = $1", org)
+        await admin.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
+        await admin.execute(f"ALTER TABLE graph.{leaf} RESET (autovacuum_enabled)")
+        await admin.execute(f"ANALYZE graph.{leaf}")      # the leaf as a real analyse leaves it: the next test on it must not plan on the state set above
+        await admin.close()
+
+
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the_statistics_do_not_know_the_org_in(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hop of the walk down from a group with 2,000 children, half of them inheriting from it. On a leaf whose statistics put the org at a row (its rows
     written after the last analyse) the joins of the hop read the org's nodes and scanned the group's edges once per node, then the org's inherit edges once
@@ -232,7 +287,7 @@ async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the
         # before this one left there, and only some of their states make the planner scan the leaf.
         await admin.execute("UPDATE pg_class SET reltuples = 3, relpages = greatest(pg_relation_size(oid) / 8192, 1) WHERE relnamespace = 'graph'::regnamespace AND relname ~ '^nodes_h[0-9]+$'")
         for o in orgs:
-            for sql, args, taken in ((CHILDREN, ("app", []), kids // 2), (CHILDREN_OPEN, (), kids)):
+            for sql, args, taken in ((CHILDREN, ("app", [], None), kids // 2), (CHILDREN_OPEN, (None,), kids)):
                 async def explain(tx: Tx, sql: str = sql, args: tuple = args, o: str = o) -> tuple[object, int]:
                     async with seeks(tx):
                         plan = await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, o, ["recordGroups"], ["big"], ["PARENT_CHILD", "ATTACHMENT"], *args)
@@ -276,4 +331,64 @@ async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the
             await admin.execute("DELETE FROM graph.nodes WHERE org_id = $1", o)
             await admin.execute("DELETE FROM kg.graph_changes WHERE org_id = $1", o)
         await admin.execute("ANALYZE graph.nodes")         # real statistics again in place of the written ones
+        await admin.close()
+
+
+async def test_a_page_of_a_large_parents_children_reads_that_page_of_edges_and_sorts_nothing(pg_db) -> None:
+    """The bounded walk reads a parent with more children than a page by keyset, a page at a time. Ordered and limited outside the lateral that reads the edges, each
+    page statement sorted every child after the key, each with what it reads of the child first: the first page read the parent's whole child list, and every later
+    page the rest of it again. Each page now ends the edge scan: no sort, and the edges read are those from the key to the page's last child (half of them dropped by
+    the walk), the rest only on the last page. The pages are, in order, the children the unpaged statement answers in byte order of key (ids that differ only in case,
+    so another collation would split them elsewhere)."""
+    from app.services.graph_db.postgres import access
+
+    kids, page = 2000, 100
+    org = uuid.uuid4().hex[:24]
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await admin.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'recordGroups', 'big', jsonb_build_object('orgId', $1::text, 'connectorId', 'app')
+            UNION ALL SELECT $1, 'records', (ARRAY['c', 'C', 'c_'])[g % 3 + 1] || g, jsonb_build_object('orgId', $1::text, 'connectorId', 'app') FROM generate_series(1, $2::int) g""", org, kids)
+        await admin.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT $1, 'nodeRelations', 'recordGroups', 'big', 'records', (ARRAY['c', 'C', 'c_'])[g % 3 + 1] || g, 'PARENT_CHILD', '{"relationshipType": "PARENT_CHILD"}'::jsonb
+              FROM generate_series(1, $2::int) g
+            UNION ALL SELECT $1, 'inheritPermissions', 'records', (ARRAY['c', 'C', 'c_'])[g % 3 + 1] || g, 'recordGroups', 'big', '', '{}'::jsonb
+              FROM generate_series(1, $2::int, 2) g""", org, kids)
+        types = ["PARENT_CHILD", "ATTACHMENT"]
+        every = sorted((("records", ("c", "C", "c_")[g % 3] + str(g)) for g in range(1, kids + 1)), key=lambda k: k[1].encode())
+        statements = {k: v for k, v in vars(access).items() if k.startswith("CHILDREN") and "_PAGE" in k}      # every page statement the module builds
+        assert {"CHILDREN_PAGE", "CHILDREN_OPEN_PAGE"} <= set(statements), sorted(statements)
+        for name, sql in sorted(statements.items()):
+            whole_sql = getattr(access, name.replace("_PAGE", ""))
+            args, taken = ((types,), kids) if "OPEN" in name else ((types, "app", []), kids // 2)
+
+            async def pages(tx: Tx, whole_sql: str = whole_sql, sql: str = sql, args: tuple = args) -> tuple[list[Any], list[tuple[object, list[Any]]]]:
+                async with seeks(tx):
+                    whole = await tx.fetch(whole_sql, org, ["recordGroups"], ["big"], *args, None)
+                    got: list[tuple[object, list[Any]]] = []
+                    after = ("", "")
+                    while True:
+                        plan = await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, org, ["recordGroups"], ["big"], *args, page, *after)
+                        rows = await tx.fetch(sql, org, ["recordGroups"], ["big"], *args, page, *after)
+                        got.append((plan, rows))
+                        if len(rows) < page:
+                            return whole, got
+                        after = (rows[-1]["to_coll"], rows[-1]["to_id"])
+            with in_org(org):
+                whole, got = await pg_db.run(pages)
+            keys = sorted(((r["to_coll"], r["to_id"]) for r in whole), key=lambda k: (k[0].encode(), k[1].encode()))
+            assert len(keys) == taken, (name, len(keys))
+            assert [[(r["to_coll"], r["to_id"]) for r in rows] for _, rows in got] == [keys[k:k + page] for k in range(0, taken + 1, page)], name
+            assert [dict(r) for _, rows in got for r in rows] == sorted((dict(r) for r in whole), key=lambda r: (r["to_coll"].encode(), r["to_id"].encode())), name
+            start = 0
+            for n, (ran, rows) in enumerate(got):
+                plan = plan_gate.root(ran)
+                assert not [x["Node Type"] for x in plan_gate.nodes(plan) if "Sort" in x["Node Type"]], (name, n)
+                end = every.index((rows[-1]["to_coll"], rows[-1]["to_id"])) + 1 if len(rows) == page else kids
+                edges = sum(round(x["Actual Rows"] * x["Actual Loops"]) for x in plan_gate.scans(plan, "edges") if x.get("Alias") == "e")
+                assert edges == end - start, (name, n, edges, end - start)      # the first page read all 2,000 before
+                start = end
+    finally:
+        await admin.execute("DELETE FROM graph.edges WHERE org_id = $1", org)
+        await admin.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
+        await admin.execute("DELETE FROM kg.graph_changes WHERE org_id = $1", org)
         await admin.close()

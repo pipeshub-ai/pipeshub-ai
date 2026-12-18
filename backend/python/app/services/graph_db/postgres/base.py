@@ -86,10 +86,28 @@ def _target_columns(grants: Sequence[tuple[str, str, str, str]]) -> list[list[st
     return [[c for c, _ in targets], [k for _, k in targets]]      # parallel: the statement takes the exact pairs
 
 
+def _timeout_ms(timeout: float | None) -> int | None:
+    """A per-statement limit in seconds (``check_access``, a gauge's count), in the milliseconds a unit of work takes."""
+    return max(1, int(timeout * 1000)) if timeout is not None else None
+
+
+# Edge collection -> the fields that make an edge a row of its own beside the pair's plain edge: an edge that sets one (not null or false) is
+# keyed by the first such field (``_ekey``), so a write of the pair's plain edge (a sync rewriting a user's link to an app) never replaces it, and
+# the pair's single-row readers read the plain row (``ekey = ''``). One module-level registry for the process, none here: a module that keeps
+# such edges names its collection's fields when it is imported (``PARALLEL_EDGE_FIELDS[coll] = (...)``), before its provider writes one.
+PARALLEL_EDGE_FIELDS: dict[str, tuple[str, ...]] = {}
+# Collections whose edges have keys of their own (a hierarchy edge is its pair's ``ekey = ''`` row): ``_ekey`` refuses fields named for one.
+_KEYED_COLLECTIONS = frozenset({"permission", CollectionNames.AUTHENTICATED_AS.value, CollectionNames.ENTITY_RELATIONS.value,
+                                CollectionNames.NODE_RELATIONS.value})
+
+
 def _ekey(coll: str, props: dict) -> str:
     """What tells parallel edges of one pair apart: a link's relation type, a grant's type (a user's own grant and the organization's grant to
     the same record are two edges), an authenticated-as link's connector (one link per connector, as on the other stores), an entity relation's type (a record
-    created by and assigned to one user holds two edges, as ``batch_create_entity_relations`` merges on Neo4j); empty for the rest, one edge per pair."""
+    created by and assigned to one user holds two edges, as ``batch_create_entity_relations`` merges on Neo4j), the field of ``PARALLEL_EDGE_FIELDS`` an
+    edge sets (an edge of its own beside the pair's plain one); empty for the rest, one edge per pair."""
+    if coll in PARALLEL_EDGE_FIELDS and coll in _KEYED_COLLECTIONS:      # checked here, however the registry was filled
+        raise ValueError(f"{coll} edges have keys of their own; no field can key a parallel edge there")
     if coll == "permission":
         return str(props.get("type") or "")
     if coll == CollectionNames.AUTHENTICATED_AS.value:      # a directory link and an authenticator link of one pair are two edges
@@ -99,7 +117,7 @@ def _ekey(coll: str, props: dict) -> str:
     rt = props.get("relationshipType")
     if coll == CollectionNames.NODE_RELATIONS.value and rt not in (None, *_HIER):
         return f"{rt}\x1f{props['constraintName']}" if props.get("constraintName") else rt     # two foreign keys of one type between one pair are two edges
-    return ""
+    return next((f for f in PARALLEL_EDGE_FIELDS.get(coll, ()) if props.get(f) is not None and props.get(f) is not False), "")    # 0 is a value
 
 
 class TransactionClosed(RuntimeError):

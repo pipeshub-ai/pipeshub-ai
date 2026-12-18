@@ -178,7 +178,8 @@ class OpenSearchUtils:
 
     @staticmethod
     def build_hybrid_query(request: HybridSearchRequest, clause_limit: int = 1024) -> Dict[str, Any]:
-        """Build an OpenSearch hybrid query body using the RRF pipeline.
+        """Build an OpenSearch query body for the request: both legs under ``query.hybrid.queries``, or the one leg as ``query``.
+        :meth:`leg_bodies` turns it into one search per leg, fused by the caller.
 
         Filters are placed **inside** each sub-query:
         - BM25 leg: wrapped in ``bool.filter`` to preserve relevance scoring.
@@ -235,6 +236,30 @@ class OpenSearchUtils:
             body["query"] = filter_query if filter_query else {"match_all": {}}
 
         return body
+
+    @staticmethod
+    def leg_bodies(body: dict[str, Any], size: int, rescore_space: str | None = None) -> list[dict[str, Any]]:
+        """``build_hybrid_query``'s body as one search per leg (lexical, then dense), each for its best ``size`` points.
+
+        ``rescore_space``: the space type of an index that quantizes its vectors. Lucene quantizes each segment on its own, so the k-NN
+        scores of one point differ with how the index was written and merged; the dense leg's points are then scored again on the stored
+        vectors (the k-NN plugin's exact ``knn_score``, on the same scale), which every copy of the corpus scores the same.
+        """
+        query = body["query"]
+        out = []
+        for leg in query["hybrid"]["queries"] if "hybrid" in query else [query]:
+            if "knn" not in leg:
+                out.append({**body, "size": size, "query": leg})
+                continue
+            knn = leg["knn"]["dense_embedding"]
+            search = {**body, "size": size, "query": {"knn": {"dense_embedding": {**knn, "k": size}}}}
+            if rescore_space is not None:
+                exact = {"source": "knn_score", "lang": "knn",
+                         "params": {"field": "dense_embedding", "query_value": knn["vector"], "space_type": rescore_space}}
+                search["rescore"] = {"window_size": size, "query": {"query_weight": 0, "rescore_query_weight": 1, "rescore_query": {
+                    "script_score": {"query": {"match_all": {}}, "script": exact}}}}
+            out.append(search)
+        return out
 
     @staticmethod
     def vector_point_to_document(point: VectorPoint) -> Dict[str, Any]:

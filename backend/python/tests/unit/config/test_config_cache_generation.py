@@ -179,7 +179,7 @@ async def test_a_heartbeat_the_subscription_delivers_marks_the_feed_seen() -> No
         published.append(key)
         svc._invalidation_callback(key)  # a store whose subscription delivers what is published
 
-    store.publish_change = publish_change
+    store.publish_change = store.publish_heartbeat = publish_change
     assert svc.change_feed_seen_at() is None
     await svc.publish_change_heartbeat()
     seen = svc.change_feed_seen_at()
@@ -217,9 +217,30 @@ async def test_a_heartbeat_does_not_invalidate_other_keys() -> None:
     async def publish_change(key: str) -> None:
         svc._invalidation_callback(key)
 
-    store.publish_change = publish_change
+    store.publish_change = store.publish_heartbeat = publish_change
     await svc.get_config(KEY, use_cache=True)
     await svc.publish_change_heartbeat()
     assert svc.change_feed_seen_at() is not None
     await svc.get_config(KEY, use_cache=True)
     assert store.get_key.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_recording_reads_names_every_key_asked_for_in_its_context_cache_hits_included() -> None:
+    from app.config.configuration_service import recording_reads
+
+    store = AsyncMock()
+    store.get_key = AsyncMock(return_value=OLD)
+    svc = _service(store)
+    await svc.get_config(KEY, use_cache=True)
+
+    async def read_elsewhere() -> None:
+        await svc.get_config("/services/other")
+
+    with recording_reads() as keys:
+        await svc.get_config(KEY, use_cache=True)  # a cache hit
+        await svc.get_config("/services/platform/settings", default={})
+        await asyncio.create_task(read_elsewhere())  # a task started here records here too
+    await svc.get_config("/services/after")
+
+    assert keys == {KEY, "/services/platform/settings", "/services/other"}

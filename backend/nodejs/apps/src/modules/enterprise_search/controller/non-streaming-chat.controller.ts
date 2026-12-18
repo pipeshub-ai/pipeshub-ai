@@ -22,6 +22,7 @@ import { refuseRunWhileShuttingDown } from '../utils/active-runs';
 import { StoredId, TurnSession } from '../types/conversation.interfaces';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
 import {
+  ClientLeftError,
   completeTurn,
   CONVERSATION_ID_HEADER,
 } from '../utils/non-streaming-chat';
@@ -36,7 +37,7 @@ import {
   searchDegradedMeta,
 } from '../utils/utils';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
-import { viewerOf } from '../utils/viewer-redaction';
+import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { withoutSourcesRead } from '../services/conversation/privacy/label';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
 import {
@@ -294,7 +295,11 @@ const nonStreamingTurn =
           .find((m) => m.messageType === 'bot_response')?._id;
         const conversation = await conversationForViewer(
           appConfig,
-          viewerOf(userId, orgId),
+          viewerOf(
+            userId,
+            orgId,
+            'user' in req ? connectionLimitOf(req.user) : undefined,
+          ),
           turn.conversation as Record<string, unknown> & {
             messages?: unknown;
           },
@@ -321,6 +326,8 @@ const nonStreamingTurn =
       });
       const ended = outcomeForError(error);
       await gate?.settle(ended === 'failed' ? outcome : ended);
+      // Nobody is waiting for an answer: a turn its client abandoned is not a server error.
+      if (error instanceof ClientLeftError) return;
       next(error instanceof LeaseLostError ? new RunLostError() : error);
     } finally {
       await gate?.settle(outcome);

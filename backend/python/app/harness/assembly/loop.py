@@ -30,15 +30,19 @@ from app.harness.assembly.code_task import (
 from app.harness.assembly.code_task import PROMPT_SECTION as CODE_TASK_SECTION
 from app.harness.assembly.deep_route import ROUTE_KEY
 from app.harness.assembly.prompt_shown import PROMPT_SHOWN_SLOT, prompt_shown
+from harness_core.gates.plan import SUBMIT_PLAN
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
+from harness_core.tools.budget import MAX_TOOLS_PER_REQUEST
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from pydantic import JsonValue
 
+    from app.agent_loop_lib.agent.spec import AgentSpec
     from app.agent_loop_lib.core.messages import AssistantMessage, Message, ToolCall
     from app.agent_loop_lib.core.types import AgentTurn, Goal
+    from app.agent_loop_lib.runtime.runtime import AgentRuntime
     from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.agents.agent_loop.domain_agents import DomainAgentPlan
     from app.agents.agent_loop.mcp_lazy import LazyMcpServers
@@ -424,10 +428,21 @@ def goal_from_slot(slot: JsonValue, query: str) -> Goal:
     )
 
 
-def _with_delegation(schemas: list[Any] | None, offered: list[Any] | None) -> list[Any] | None:
-    """The disclosed tools plus ``code_task``, which no registry holds: the kernel offers it beside them (CTL-6)."""
-    extra = [s for s in offered or [] if s.name == CODE_TASK]
-    return [*(schemas or []), *extra] if extra else schemas
+# The tools no registry holds that the kernel offers beside the disclosed ones: ``code_task`` (CTL-6) and the plan
+# gate's ``submit_plan``, the one tool a run held to "Approve plan first" acts through.
+_KERNEL_TOOLS = frozenset({CODE_TASK, SUBMIT_PLAN})
+
+
+def _turn_tools(
+    disclosure: Disclosure, spec: AgentSpec, runtime: AgentRuntime, offered: list[Any] | None
+) -> list[Any]:
+    """The disclosed tools plus the kernel's own (``_KERNEL_TOOLS``) it offers beside them, within the one request's
+    limit (``MAX_TOOLS_PER_REQUEST``): the kernel's tools always go, so the disclosed ones are cut to leave them room."""
+    from app.agent_loop_lib.agent.tool_loop import tool_schemas_for_turn
+
+    extra = [s for s in offered or [] if s.name in _KERNEL_TOOLS]
+    schemas = tool_schemas_for_turn(disclosure, spec, runtime, limit=MAX_TOOLS_PER_REQUEST - len(extra))
+    return [*schemas, *extra]
 
 
 class PipesHubTurnShaper:
@@ -781,7 +796,6 @@ class PipesHubTurnShaper:
     async def shape(self, call: ModelCall, turn: int, state: RunState) -> ModelCall:
         from app.agent_loop_lib.agent import hook_dispatch
         from app.agent_loop_lib.agent.prompt import build_system_prompt
-        from app.agent_loop_lib.agent.tool_loop import tool_schemas_for_turn
         from app.agent_loop_lib.context.base import ContextBudget
         from app.agent_loop_lib.core.messages import UserMessage
         from harness_core.kernel.core.tokens import (
@@ -799,8 +813,7 @@ class PipesHubTurnShaper:
             messages[call.input_index] = UserMessage(content=goal.request_text())
         messages = self._footers(messages, state, spec)
         self._restore_tool_images(messages)
-        schemas = tool_schemas_for_turn(self._disclosure, spec, self._runtime)
-        schemas = _with_delegation(schemas, call.tools)
+        schemas = _turn_tools(self._disclosure, spec, self._runtime, call.tools)
         system = build_system_prompt(
             spec, self._runtime, goal, scope.todos, scope.extra_prompt_sections
         )
@@ -842,6 +855,7 @@ class PipesHubTurnShaper:
             messages=messages,
             system_blocks=system_blocks,
             tool_list_key=self.tool_list_key(slots),
+            kept_tools=_KERNEL_TOOLS,
         )
 
     def _shown(self, turn: int, system: str, blocks: list[str] | None) -> dict[str, JsonValue]:
@@ -870,7 +884,6 @@ class PipesHubTurnShaper:
         (L0.1), each result is capped (L1) and L3's tools are never cleared. The other
         PRE_MODEL shapers do not run here."""
         from app.agent_loop_lib.agent.prompt import build_system_prompt
-        from app.agent_loop_lib.agent.tool_loop import tool_schemas_for_turn
         from app.agent_loop_lib.core.messages import ToolMessage
         from app.agents.agent_loop.factory import UNCLEARED_RESULT_TOOLS
         from harness_core.context.results import RESULT_CAP_STATE, loop_result_cap
@@ -883,7 +896,7 @@ class PipesHubTurnShaper:
 
         slots = {**state.slots, **call.slots}
         scope, spec = await self._open(turn, slots, state)
-        schemas = _with_delegation(tool_schemas_for_turn(self._disclosure, spec, self._runtime), call.tools) or []
+        schemas = _turn_tools(self._disclosure, spec, self._runtime, call.tools)
         blocks = getattr(spec.system_prompt, "build_blocks", None)
         if callable(blocks):
             stable, volatile = cast(
@@ -921,6 +934,7 @@ class PipesHubTurnShaper:
             keep_results=UNCLEARED_RESULT_TOOLS,
             result_footers={call_id: footer for call_id, footer in footers.items() if call_id and footer},
             tool_list_key=self.tool_list_key(slots),
+            kept_tools=_KERNEL_TOOLS,
             slots={PROMPT_SHOWN_SLOT: shown},
         )
 

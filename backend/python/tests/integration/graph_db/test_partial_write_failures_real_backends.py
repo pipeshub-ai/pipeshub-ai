@@ -140,7 +140,7 @@ if TYPE_CHECKING:
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300), pytest.mark.usefixtures("hard_delete_by_default")]
 
 logger = logging.getLogger("partial-write-failures-it")
 

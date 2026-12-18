@@ -84,8 +84,11 @@ def web_fetch_proxy(url: str) -> WebFetchProxy | None:
 def proxy_hosts() -> frozenset[str]:
     """The proxy hosts the deployment configured, while the setting is on. They are operator
     configuration, so connecting to them is never refused as an internal address."""
-    if not web_fetch_via_proxy_enabled():
-        return frozenset()
+    return env_proxy_hosts() if web_fetch_via_proxy_enabled() else frozenset()
+
+
+def env_proxy_hosts() -> frozenset[str]:
+    """The hosts ``HTTP_PROXY``, ``HTTPS_PROXY`` and ``ALL_PROXY`` name, whatever the setting."""
     hosts: set[str] = set()
     for name in _PROXY_ENVS:
         for value in (os.getenv(name), os.getenv(name.lower())):

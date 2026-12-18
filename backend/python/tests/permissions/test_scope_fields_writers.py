@@ -24,7 +24,6 @@ from app.services.permissions.scope_fields import (
     ScopeFields,
     Stamp,
 )
-from app.services.vector_db import membership
 from app.services.vector_db.errors import OrgRequired
 from app.services.vector_db.membership import (
     STALE_SCOPE,
@@ -142,14 +141,24 @@ def test_new_points_carry_the_fields_of_the_bound_context() -> None:
         reset_membership_context(tokens)
 
 
-def test_one_writer_path_builds_the_fields() -> None:
-    """`vectorstore.py` (new points) and `membership.sync_vector_membership` (updates) both call into `membership.py`."""
-    import inspect
+async def test_one_writer_path_builds_the_fields(flag_on) -> None:
+    """A point written by the vector store (new points) and one rewritten by the membership sync (updates) carry the same fields."""
+    from app.modules.transformers.vectorstore import VectorStore
 
-    from app.modules.transformers import vectorstore
+    vdb = InMemoryVectorDB()
+    loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
+    v = next(iter(loaded.records))
+    await sync_all(loaded, vdb)
+    synced = await _stamp_state(vdb, loaded, v)
+    assert synced is not None and synced.trusted and synced != STALE_SCOPE
 
-    assert "scope_fields_for_state" in inspect.getsource(vectorstore)
-    assert "scope_fields_for_state" in inspect.getsource(membership._sync_vector_membership_locked)
+    store = VectorStore.__new__(VectorStore)
+    store.graph_provider, store.logger = loaded.graph, log
+    tokens = await store._bind_membership(v)
+    try:
+        assert ScopeFields.from_payload(vector_point_payload({"orgId": ORG}, "text")) == synced
+    finally:
+        reset_membership_context(tokens)
 
 
 async def test_with_no_org_bound_the_sync_fails_closed_but_still_invalidates_the_stamp_and_reads_no_graph(monkeypatch) -> None:

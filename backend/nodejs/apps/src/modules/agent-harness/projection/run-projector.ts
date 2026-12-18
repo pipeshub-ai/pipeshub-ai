@@ -176,6 +176,9 @@ export const WAITING_STORE = 'waiting_store';
 /** A run suspended because its engine version was retired (ADR-OPS-01 D6). */
 export const WAITING_ENGINE_VERSION = 'waiting_engine_version';
 const STORE_WAIT: YieldReason = 'store_wait';
+/** The stream status while a pinned tool or connection the run needs is re-checked (PA-7), with `retry_at`. */
+export const WAITING_CAPABILITY = 'waiting_capability';
+const CAPABILITY_WAIT: YieldReason = 'capability_wait';
 export const ENGINE_PROGRESS = 'x.pipeshub.engine.progress';
 const ENGINE_PROGRESS_FRAME = AGUI_CUSTOM.ENGINE_PROGRESS;
 /** `retrieval_context` and `run_usage`, journaled by the worker; owner only (`audiences.ts` admits neither). */
@@ -663,6 +666,8 @@ export class RunProjector {
           this.retryWait(data, event.ts, out, WAITING_SANDBOX);
         else if (data['reason'] === STORE_WAIT)
           this.retryWait(data, event.ts, out, WAITING_STORE);
+        else if (data['reason'] === CAPABILITY_WAIT)
+          this.retryWait(data, event.ts, out, WAITING_CAPABILITY);
         return index;
       case 'x.pipeshub.goal.presented':
         this.timeline.apply(event);

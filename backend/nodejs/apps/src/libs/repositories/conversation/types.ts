@@ -638,6 +638,10 @@ export interface ArchivedSearchResult {
 export interface VisibleSummaryRow {
   _id: string;
   title?: string;
+  /** The owner, who it is shared with, and any added field: what the title view reads (`displayTitle`). */
+  userId?: string;
+  sharedWith?: unknown;
+  [extension: string]: unknown;
   sessionType?: 'chat' | 'agent';
   agentKey?: string;
   projectId?: string;
@@ -686,6 +690,64 @@ export interface HarnessSessionPatch {
   lastActivityAt?: number;
 }
 
+/** A session as the caller's unit of work already locked, created or bound it: its counter, ledger and, where the store keeps one, its change counter. */
+export interface DurableSessionState {
+  lastSeq: number;
+  ledger: HarnessLedgerDto | null;
+  rev?: number;
+}
+
+/** The durable session a run may write: its actor's own (any, for a collaborator's run), of the run's kind, live. */
+export interface DurableSessionScope {
+  actorId: string;
+  collaborator: boolean;
+  /** An agent chat of this agent; absent, a plain chat. */
+  agentKey?: string;
+}
+
+/** What a durable run's write sets on its session besides the rows. Only the fields present are written. */
+export type DurableRunState = Omit<
+  TurnSessionPatch,
+  'lastActivityAt' | 'title' | 'clearFailReason' | 'leaseRunId' | 'failReason'
+> & {
+  lastActivityAt?: number;
+  /** A string sets it; `null` clears it. */
+  failReason?: string | null;
+};
+
+/** The rows of a durable write: as given, or built once their citations have ids (an answer names its citations by id). */
+export type DurableRows =
+  | ReadonlyArray<NewMessage>
+  | {
+      citations: NewCitation[];
+      build: (citations: CitationDto[]) => ReadonlyArray<NewMessage>;
+    };
+
+interface DurableRowsWriteBase {
+  /**
+   * The session's ledger once the rows are stored, from the ledger it had, its counter before them, and the rows as a
+   * read returns them; null leaves it. Called only when the session has a ledger.
+   */
+  ledgerAfter: (
+    ledger: HarnessLedgerDto,
+    lastSeq: number,
+    rows: ReadonlyArray<IMessage & { seq: number }>,
+  ) => HarnessLedgerDto | null;
+  /** Kept to the newest `MAX_CONVERSATION_ERRORS` errors on every store; a `failReason` of `null` clears it. */
+  state?: DurableRunState;
+}
+
+/**
+ * Which session takes the rows: the one `scope` admits (absent: the session of that id in the org), read in this unit;
+ * or the session as the unit already holds it (`accounted`), whose checks were made when it was locked, created or
+ * bound. Counters that are no longer the session's are refused, never written past.
+ */
+export type DurableRowsWrite = DurableRowsWriteBase &
+  (
+    | { scope?: DurableSessionScope; accounted?: never }
+    | { accounted: DurableSessionState; scope?: never }
+  );
+
 /** A deleted session whose erasure was asked for and has not finished (the marker goes with the session). */
 export interface ErasureRequestDto {
   orgId: string;
@@ -695,6 +757,12 @@ export interface ErasureRequestDto {
 }
 
 /** A session's deletion fields and how many messages and citation links it holds (the erasure backfill). */
+/** What one `redactRecordText` call changed. */
+export interface RecordRedactionDto {
+  citations: number;
+  messages: number;
+}
+
 export interface SessionDeletionDto {
   orgId: string;
   sessionId: string;
@@ -1509,6 +1577,17 @@ export interface ConversationRepository {
     opts?: { forUpdate?: boolean },
     tx?: Tx,
   ): Promise<HarnessSessionRow | null>;
+  /**
+   * A durable run's rows appended to its session, with `write.state` and the session's ledger, in one unit of work:
+   * the rows' seq and change stamps follow the session's counters. The rows as stored; null when no session matches,
+   * and then nothing is written, citations included.
+   */
+  appendDurableRows(
+    ref: { sessionId: string; orgId: string },
+    rows: DurableRows,
+    write: DurableRowsWrite,
+    tx: Tx,
+  ): Promise<MessageDto[] | null>;
   /** False when the session does not exist. */
   setHarnessFields(
     id: string,
@@ -1576,6 +1655,46 @@ export interface ConversationRepository {
     exceptSessionId: string,
     recordIds: readonly string[],
   ): Promise<number>;
+  /**
+   * Deleted records' text leaves the org's conversations (`record-redaction.ts`): the tool results of the rows that
+   * cite or read them, then their citations' text. It first records the ids as redacted (`listRedactedRecordIds`).
+   * Idempotent; a second call changes nothing. How many citations and rows it changed.
+   */
+  redactRecordText(
+    orgId: string,
+    recordIds: readonly string[],
+    opts?: {
+      /** Runs after the rows are cleared and before the citations are marked (the caller's other stores of the text). */
+      beforeMarking?: () => Promise<void>;
+    },
+  ): Promise<RecordRedactionDto>;
+  /**
+   * The record ids that unredacted citations of the org name, those of graph records only (`namesGraphRecord`), in
+   * order after `after`, from at most `limit` citations; `next` is where the following page starts, null at the end.
+   */
+  listCitedRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }>;
+  /**
+   * The record ids the org's answers say their tools read (`sourcesRead`, live items left out), from at most `limit`
+   * rows in id order after the row `after`; `next` is the row the following page starts after, null at the end. An
+   * answer can read a record it never cites, so a sweep that only follows citations misses its tool results.
+   */
+  listReadRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }>;
+  /**
+   * Which of `recordIds` a redaction of the org was asked for (`redactRecordText`), whether or not the org held their
+   * text then: the deleted-record sweep redacts again only these in an org whose graph holds no record any more.
+   */
+  listRedactedRecordIds(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<string[]>;
   /** For each record id some message of the org attaches, one session whose message does. */
   findAttachmentCarriers(
     orgId: string,

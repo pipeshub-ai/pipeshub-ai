@@ -21,8 +21,9 @@ import {
   pickModelInfoFromConversationBundle,
 } from '@/chat/utils/apply-conversation-model-info';
 import { ChatSuggestion, type AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
+import { appliedFiltersFromNodes, opensTurn, replayComposerFilters, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { mentionMeta } from '@/chat/utils/node-mentions';
+import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { ChatApi } from '@/chat/api';
 import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
 import { buildChatHref } from '@/chat/build-chat-url';
@@ -234,6 +235,12 @@ const CHAT_PANEL_DEFAULT_PX = 420;
 /** What the job panel reads in the embed, whose frame URL is not the chat's. */
 const NO_URL_PARAMS = new URLSearchParams();
 
+/** The text of a cached user row. */
+const rowText = (msg: { content?: unknown }): string | undefined => {
+  const part = Array.isArray(msg.content) ? (msg.content as Array<{ type?: string; text?: string }>).find((p) => p.type === 'text') : null;
+  return typeof msg.content === 'string' ? msg.content : part?.text;
+};
+
 function ChatContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -245,6 +252,8 @@ function ChatContent() {
   const agentId = rawAgentParam?.trim() ? rawAgentParam : null;
   /** The agent in the link does not exist or is not the person's to open. */
   const [agentGone, setAgentGone] = useState(false);
+  /** The address's agent when the server refused it to this person (a 403 or 404), for the `newChat` command. */
+  const refusedAgentIdRef = useRef<string | null>(null);
   const projectsEnabled = useFeatureFlagsStore(selectProjectsEnabled);
   const continuePrivatelyServed = useFeatureFlagsStore(selectContinuePrivatelyEnabled);
   const apiActionsEnabled = useFeatureFlagsStore(selectApiToolsetsEnabled);
@@ -381,6 +390,9 @@ function ChatContent() {
           : null;
       const rawAgentInUrl = urlParams?.get('agentId');
       const agentIdInUrl = rawAgentInUrl?.trim() ? rawAgentInUrl : null;
+      // A chat shared with someone may belong to an agent they can't open: that agent's new chat could only fail,
+      // so New chat opens a plain one. A transient failure keeps the agent.
+      const agentRefused = agentIdInUrl !== null && agentIdInUrl === refusedAgentIdRef.current;
       const rawProjectInUrl = urlParams?.get('projectId');
       const projectIdInUrl = !agentIdInUrl && rawProjectInUrl?.trim() ? rawProjectInUrl : null;
 
@@ -400,7 +412,7 @@ function ChatContent() {
       if (embedded) return;
 
       // 2–3. Sync URL: stay on agent/project new-chat when scoped, else main home
-      if (agentIdInUrl) {
+      if (agentIdInUrl && !agentRefused) {
         const href = buildChatHref({ agentId: agentIdInUrl });
         window.history.replaceState(null, '', href);
         router.replace(href);
@@ -464,6 +476,9 @@ function ChatContent() {
     unavailable: agentUnavailable,
     error: agentDetailError,
   } = useAgentDetail(agentId);
+  useEffect(() => {
+    refusedAgentIdRef.current = agentUnavailable && isGoneError(agentDetailError) ? agentId : null;
+  }, [agentId, agentUnavailable, agentDetailError]);
 
   // Opening an existing chat: a chat shared with the user may belong to an agent they cannot
   // open, and the chat itself loads without it, so only a new agent chat reports the failure.
@@ -545,21 +560,21 @@ function ChatContent() {
           const freshStore = useChatStore.getState();
           const existing = freshStore.getSlotByConvId(conversationId, { forAgentId: agentId });
           if (existing?.slot.isInitialized) {
-            const lastWithFilters = [...existing.slot.messages].reverse().find(
+            // The latest question decides: one sent with no scope ran on the agent's own sources.
+            const latest = [...existing.slot.messages].reverse().find(
               (msg) =>
                 msg.role === 'user' &&
-                (msg.metadata as { custom?: { appliedFilters?: import('./types').AppliedFilters } })
-                  ?.custom?.appliedFilters != null &&
+                opensTurn(rowText(msg)) &&
                 chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: existing.slot.isOwner === true })
             );
             const af = (
-              lastWithFilters?.metadata as {
+              latest?.metadata as {
                 custom?: { appliedFilters?: import('./types').AppliedFilters };
               }
             )?.custom?.appliedFilters;
             // Every bucket, not only apps and collections: a folder or record
             // the agent chat was narrowed to stays in its scope.
-            if (af) restoreAppliedFilters(af, true);
+            if (latest) restoreAppliedFilters(af, true);
           }
         }
       } catch (error) {
@@ -703,8 +718,8 @@ function ChatContent() {
         }
 
         // For already-initialized slots loadHistory won't run again, so restore
-        // filters directly from the messages cached in the slot. Walk backwards
-        // to find the last user message that carried appliedFilters.
+        // filters directly from the messages cached in the slot. The latest question decides, even with
+        // no scope (an agent chat's own sources, elsewhere none narrowed).
         const cachedSlot = store.slots[existing.slotId];
         if (cachedSlot?.isInitialized) {
           const lastWithFilters = [...cachedSlot.messages]
@@ -712,8 +727,7 @@ function ChatContent() {
             .find(
               (msg) =>
                 msg.role === 'user' &&
-                (msg.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)?.custom
-                  ?.appliedFilters != null &&
+                opensTurn(rowText(msg)) &&
                 chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: cachedSlot.isOwner === true })
             );
           const af = (lastWithFilters?.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)
@@ -878,15 +892,20 @@ function ChatContent() {
         useChatStore.getState().setFilters({ apps: [], kb: [] });
         if (projectId) useChatStore.getState().setProjectKnowledgeScope(null);
 
-        // Restore filter state from the most recent user message that carried filters.
-        // This brings back the selected connectors/collections after a hard refresh.
-        const lastFiltered = [...messages]
+        // Restore filter state from the latest question, which brings back the selected
+        // connectors/collections after a hard refresh. It decides even when it carried no scope (an API
+        // caller that sent no filters): in an agent chat it ran on the agent's own sources, elsewhere on
+        // none narrowed, which the reset above already holds.
+        const forAgentChat = Boolean(historyAndShareAgentId);
+        const latest = [...messages]
           .reverse()
-          .find((msg) => msg.messageType === 'user_query' && msg.appliedFilters && chatExtension.history.restoresFiltersOf(msg, { isOwner }));
+          .find(
+            (msg) =>
+              msg.messageType === 'user_query' && opensTurn(msg.content) && chatExtension.history.restoresFiltersOf(msg, { isOwner })
+          );
 
-        if (lastFiltered?.appliedFilters) {
-          restoreAppliedFilters(lastFiltered.appliedFilters, Boolean(historyAndShareAgentId), projectId);
-        }
+        if (latest) restoreAppliedFilters(latest.appliedFilters, forAgentChat, projectId);
+        replayComposerFilters(activeSlotId, messages, (msg) => chatExtension.history.restoresFiltersOf(msg, { isOwner }));
 
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
           runInProgress: detail.conversation.status === 'Inprogress',
@@ -1028,6 +1047,7 @@ function ChatContent() {
       const store = useChatStore.getState();
       const newSlotId = store.createSlot(null);
       store.setActiveSlot(newSlotId);
+      useComposerFiltersStore.getState().adoptNewChat(newSlotId);
       if (agentId) {
         store.updateSlot(newSlotId, {
           threadAgentId: agentId,

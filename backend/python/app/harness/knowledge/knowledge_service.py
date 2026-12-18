@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import bound_org_id
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.utils.record_access import knowledge_reader_of
 
 if TYPE_CHECKING:
@@ -57,6 +58,8 @@ class PinnedKnowledge:
     universal: bool = False
     # Whether the run has knowledge at all, as its pin decided; unset, any source in the scope.
     has_knowledge: bool | None = None
+    # The turn's dates (``turn_filters``), which every search of the call keeps.
+    time_range: Mapping[str, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +122,7 @@ class KnowledgeCall:
                 kb=tuple(getattr(context, "kb", None) or state.get("kb") or ()),
                 universal=bool(state.get("is_placeholder_agent", False)),
                 has_knowledge=bool(getattr(context, "has_knowledge", state.get("has_knowledge", False))),
+                time_range=state.get(TURN_TIME_RANGE_STATE_KEY),
             ),
             KnowledgeModel(
                 llm=getattr(context, "llm", None),
@@ -153,6 +157,7 @@ class KnowledgeCall:
                 kb=tuple(state.get("kb") or ()),
                 universal=bool(state.get("is_placeholder_agent", False)),
                 has_knowledge=bool(state.get("has_knowledge", False)),
+                time_range=state.get(TURN_TIME_RANGE_STATE_KEY),
             ),
             KnowledgeModel(
                 llm=state.get("llm"),
@@ -197,6 +202,8 @@ class SearchRequest:
     modified_before: str | None = None
     entity_ids: list[str] | None = None
     response_format: str | None = None
+    # The tool's ``people`` argument, [{person, roles}], resolved for the call's principal (``ops/people_args``).
+    people: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +241,7 @@ class KnowledgeService:
                 else bool(scope.agent_knowledge or scope.apps or scope.kb or scope.universal)
             ),
             "is_placeholder_agent": scope.universal,
+            TURN_TIME_RANGE_STATE_KEY: dict(scope.time_range) if scope.time_range else None,
             "retrieval_service": backends.retrieval,
             "graph_provider": backends.graph,
             "config_service": backends.config_service,
@@ -256,9 +264,15 @@ class KnowledgeService:
         return session
 
     async def search(self, call: KnowledgeCall, request: SearchRequest) -> str | list[Part]:
+        from app.agents.actions.knowledge_graph.ops.people_args import (
+            people_clauses_or_answer,
+        )
         from app.agents.actions.knowledge_graph.ops.search import execute_search
 
         state = self._state(call)
+        people, answer = await people_clauses_or_answer(state, request.people)  # type: ignore[arg-type]
+        if answer is not None:
+            return answer
         return await execute_search(
             state,  # type: ignore[arg-type]  # a ChatState-shaped mapping
             query=request.query,
@@ -269,6 +283,7 @@ class KnowledgeService:
             modified_before=request.modified_before,
             entity_ids=request.entity_ids,
             response_format=request.response_format,
+            people=people,
         )
 
     async def fetch(self, call: KnowledgeCall, request: FetchRequest) -> ToolOutput:

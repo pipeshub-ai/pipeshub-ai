@@ -17,8 +17,10 @@ import {
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
   messageActor,
+  newReadable,
   redactConversationFor,
   redactMessagesFor,
+  withShownProvenance,
   viewerOf,
   type Readable,
   type ViewerMessage,
@@ -193,6 +195,8 @@ export { conversationTitleFromQuery } from './quoted-selection';
 
 /** Who wrote a `user_query` row, and any other fields it is stored with. */
 export type UserQueryAuthorship = Partial<IMessage>;
+
+export { storedScopeOf } from './stored-scope';
 
 export const buildUserQueryMessage = (
   query: string,
@@ -437,7 +441,7 @@ export const sanitizeMessageForPersistence = (message: IMessage): IMessage =>
 /**
  * A row as it is written: no signed URL in any field, then sealed (sanitised answer text, a fresh `labelVer`, the
  * label bound to both). The label itself is kept whole: the signed-URL walk drops subtrees it cannot finish, and a
- * label is never stored cut. The durable path's writer stores its rows in this form too (`appendAccounted`).
+ * label is never stored cut. The durable path's writer stores its rows in this form too (`appendDurableRows`).
  */
 export const storedForm = (message: IMessage): IMessage => {
   const { provenance, labelHistory, ...rest } = message;
@@ -750,6 +754,8 @@ export const redactRunConversationFor = async (
   const { userId, orgId } = viewer;
   // As a fetch judges them: the reader check over the per-record view, so another person's answer after one hidden from
   // the watcher is hidden too, and their failed run says only that it failed.
+  // One settled read for the check and the provenance pass after it.
+  const settled = newReadable();
   const { rows } = await readerView(
     { userId, orgId, member: true },
     conversation as ReaderSession,
@@ -758,10 +764,17 @@ export const redactRunConversationFor = async (
       member: true,
       appConfig,
       ownerId: owner,
-      perRecordView: async <R extends object>(list: R[], known: Readable) =>
+      known: settled,
+      perRecordView: async <R extends object>(
+        list: R[],
+        known: Readable,
+        _appConfig: AppConfig | undefined,
+        chat: { agentChat: boolean },
+      ) =>
         (await redactMessagesFor(
           appConfig,
-          { userId, orgId },
+          // The viewer as given: their connection limit too, which the provenance of what they read is narrowed by.
+          viewer,
           list as unknown as ViewerMessage[],
           ownerOf,
           {
@@ -770,6 +783,8 @@ export const redactRunConversationFor = async (
               opts.ownAnswer !== undefined && m.runId === opts.ownAnswer,
             ...(opts.citationsDecided && { citationsDecided: () => true }),
             checkFailed: opts.checkFailed,
+            provenance: true,
+            ...chat,
           },
         )) as unknown as R[],
     },
@@ -777,8 +792,21 @@ export const redactRunConversationFor = async (
   return {
     ...(owner === viewer.userId
       ? conversation
-      : { ...withoutOwnerOnlyFields(conversation), sharedWith: undefined }),
-    messages: rows,
+      : {
+          ...withoutOwnerOnlyFields(conversation),
+          sharedWith: undefined,
+          userId: undefined,
+          titleNamed: undefined,
+        }),
+    // The title as the watcher may read it, as a fetch gives it: one made from a turn before their "From now on" is not.
+    ...('title' in conversation && {
+      title: conversationExtensions().views.displayTitle(
+        conversation.title as string | undefined,
+        conversation,
+        userId,
+      ),
+    }),
+    messages: await withShownProvenance(appConfig, viewer, rows, settled),
   };
 };
 
@@ -791,6 +819,20 @@ const withoutUnselectedFields = (session: object): Record<string, unknown> => {
   return Object.fromEntries(
     Object.entries(session).filter(([field]) => !unselected.has(field)),
   );
+};
+
+/**
+ * A session's owner as text, the person whose turn a row that names no sender is; undefined when it has none. A
+ * detail read selects `initiator`, not `userId` (`SessionDetailDto`), so the owner falls back to it; never the viewer.
+ */
+export const ownerIdOf = (session: unknown): string | undefined => {
+  type Id = { toString(): string } | null | undefined;
+  const { userId, initiator } = (session ?? {}) as {
+    userId?: Id;
+    initiator?: Id;
+  };
+  const owner = userId ?? initiator;
+  return owner === undefined || owner === null ? undefined : owner.toString();
 };
 
 /**
@@ -830,6 +872,7 @@ export const attachMessages = (
         conversationExtensions().views.viewMessage(
           withoutLabelFields(shaped),
           viewerId,
+          ownerIdOf(session),
         ),
       );
     }),
@@ -1860,6 +1903,8 @@ export const addComputedFields = <
     ...('title' in cleaned && {
       title: conversationExtensions().views.displayTitle(
         cleaned.title as string | undefined,
+        conversation,
+        userId,
       ),
     }),
     ...viewerAccess(conversation, userId),
@@ -2538,7 +2583,11 @@ export const buildConversationResponse = (
 
   return {
     id: conversation._id,
-    title: conversationExtensions().views.displayTitle(conversation.title),
+    title: conversationExtensions().views.displayTitle(
+      conversation.title,
+      conversation,
+      userId,
+    ),
     initiator: conversation.initiator,
     createdAt: conversation.createdAt,
     isShared: conversation.isShared,
@@ -2552,14 +2601,16 @@ export const buildConversationResponse = (
     projectVisibility: conversation.projectVisibility,
     // Runs on the durable harness (LC2FIX): the chat's commands follow the session, not its latest answer.
     durable: conversation.harnessVersion === 'durable-v1',
-    messages: viewMessages(messages, userId).map((message) => ({
-      ...withoutLabelFields(message),
-      citations:
-        message.citations?.map((citation) => ({
-          citationId: citation.citationId?._id,
-          citationData: citation.citationId,
-        })) || [],
-    })),
+    messages: viewMessages(messages, userId, ownerIdOf(conversation)).map(
+      (message) => ({
+        ...withoutLabelFields(message),
+        citations:
+          message.citations?.map((citation) => ({
+            citationId: citation.citationId?._id,
+            citationData: citation.citationId,
+          })) || [],
+      }),
+    ),
     modelInfo: conversation.modelInfo,
     pagination: {
       page,

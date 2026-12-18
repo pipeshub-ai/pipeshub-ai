@@ -11,7 +11,10 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import MissingOrgContext
 from app.exceptions.graph_db_exceptions import GraphQueryError
-from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.arango.arango_http_provider import (
+    ADDED_EDGE_COLLECTIONS,
+    ArangoHTTPProvider,
+)
 from app.services.graph_db.interface.graph_db_provider import FolderChangedDuringDelete
 from tests.support.log_capture import failure_line
 
@@ -1290,7 +1293,7 @@ class TestGetDocumentsPaginated:
 
 class TestGetAppCreatorUser:
     async def test_success(self, connected_provider):
-        app_doc = {"_key": "conn1", "createdBy": "mongo-u1"}
+        app_doc = {"_key": "conn1", "createdBy": "mongo-u1", "orgId": "org1"}
         user_doc = _arango_user()
         connected_provider.http_client.get_document.return_value = app_doc
         connected_provider.http_client.execute_aql.return_value = [user_doc]
@@ -1422,11 +1425,25 @@ class TestUpdateQueuedDuplicatesStatus:
             [dup],   # duplicates found
         ]
         connected_provider.batch_update_nodes = AsyncMock(return_value=True)
-        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))
+        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
         )
         assert result == 1
+
+    async def test_promoted_ids_gets_the_copies_the_write_changed(self, connected_provider) -> None:
+        ref = {"_key": "r1", "orgId": "org-1", "md5Checksum": "abc", "extractionStatus": "COMPLETED"}
+        dups = [{"_key": "r2", "md5Checksum": "abc", "indexingStatus": "QUEUED"}, {"_key": "r3", "md5Checksum": "abc", "indexingStatus": "QUEUED"}]
+        # The reference, its QUEUED copies, then the keys the promotion wrote (r3 had a reindex request meanwhile).
+        connected_provider.http_client.execute_aql.side_effect = [[ref], dups, ["r2"]]
+        connected_provider.batch_update_nodes = AsyncMock(return_value=True)
+        promoted = ["earlier"]
+
+        result = await connected_provider.update_queued_duplicates_status(
+            record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1", promoted_ids=promoted,
+        )
+
+        assert result == 1 and promoted == ["earlier", "r2"]
 
     @pytest.mark.parametrize("primary_extraction", ["QUEUED", "IN_PROGRESS", "PAUSED"])
     async def test_queued_duplicates_do_not_wait_for_the_primarys_enrichment(
@@ -1436,7 +1453,7 @@ class TestUpdateQueuedDuplicatesStatus:
         dup = {"_key": "r2", "md5Checksum": "abc", "indexingStatus": "QUEUED"}
         connected_provider.http_client.execute_aql.side_effect = [[ref], [dup]]
         connected_provider.batch_update_nodes = AsyncMock(return_value=True)
-        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))
+        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))
 
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1", entities_owed=True,
@@ -1452,7 +1469,7 @@ class TestUpdateQueuedDuplicatesStatus:
         dup = {"_key": "r2", "md5Checksum": "abc", "indexingStatus": "QUEUED"}
         connected_provider.http_client.execute_aql.side_effect = [[ref], [dup]]
         connected_provider.batch_update_nodes = AsyncMock(return_value=True)
-        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))
+        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))
 
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1",
@@ -1466,7 +1483,7 @@ class TestUpdateQueuedDuplicatesStatus:
         dup = {"_key": "r2", "md5Checksum": "abc", "indexingStatus": "QUEUED"}
         connected_provider.http_client.execute_aql.side_effect = [[ref], [dup]]
         connected_provider.batch_update_nodes = AsyncMock(return_value=True)
-        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))
+        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))
 
         await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1",
@@ -1483,7 +1500,7 @@ class TestUpdateQueuedDuplicatesStatus:
             [dup],
         ]
         connected_provider.batch_update_nodes = AsyncMock(return_value=True)
-        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))
+        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="EMPTY",
         )
@@ -2920,15 +2937,18 @@ class TestGetAllEdgeCollections:
                 ]
             }
         }
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         result = await connected_provider._get_all_edge_collections()
-        assert result == ["belongsTo", "permission", "isOfType"]
+        # then the edge collections the build adds, which are no edge definitions of the graph
+        assert result == ["belongsTo", "permission", "isOfType", *ADDED_EDGE_COLLECTIONS]
 
     async def test_success_direct_format(self, connected_provider):
         connected_provider.http_client.get_graph.return_value = {
             "edgeDefinitions": [{"collection": "belongsTo"}]
         }
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         result = await connected_provider._get_all_edge_collections()
-        assert result == ["belongsTo"]
+        assert result == ["belongsTo", *ADDED_EDGE_COLLECTIONS]
 
     async def test_no_graph_raises(self, connected_provider):
         connected_provider.http_client.get_graph.return_value = None
@@ -2952,8 +2972,9 @@ class TestGetAllEdgeCollections:
                 ]
             }
         }
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         result = await connected_provider._get_all_edge_collections()
-        assert result == ["belongsTo"]
+        assert result == ["belongsTo", *ADDED_EDGE_COLLECTIONS]
 
 
 # ===================================================================

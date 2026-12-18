@@ -198,7 +198,8 @@ export function AgentBuilderHeader(props: {
             {t('agentBuilder.agentName')}
           </Text>
           <Flex align="center" gap="3" wrap="wrap">
-            <Box style={{ minWidth: 0, flexShrink: 0, maxWidth: '100%', flex: isMobile ? 1 : undefined }}>
+            {/* A full row on a phone, so the version status wraps below instead of squeezing the field. */}
+            <Box style={{ minWidth: 0, flexShrink: 0, maxWidth: '100%', flex: isMobile ? '1 0 100%' : undefined }}>
               <TextField.Root
                 ref={agentNameInputRef}
                 value={agentName}

@@ -1,3 +1,4 @@
+import { pinsHistory } from '../domain/admission';
 import { workerInput } from '../domain/worker-input';
 import { runTreeOf, skippedConnectsIn } from '../domain/answered-run';
 import { CONVERSATION_GRANTS_OFF_MESSAGE } from '../domain/run-policy-fields';
@@ -109,6 +110,12 @@ import {
 } from '../domain/interactions';
 import { isWorkingJob } from '../domain/run-lists';
 import {
+  APPROVAL_NOT_POSSIBLE_MESSAGE,
+  notApprovableAsks,
+  openNotApprovableAsks,
+} from '../domain/not-approvable';
+import type { NotApprovableReason } from '../contracts/generated/core/enums';
+import {
   ClaimSubject,
   ExecutionStore,
   StoredReceipt,
@@ -150,7 +157,10 @@ import {
   NO_COMPATIBLE_WORKER,
   missingFor,
   requirementsOf,
+  RESOLVED_NOTES_FEATURE,
   RunRequirements,
+  sightedFeatures,
+  WITHOUT_RESOLVED_NOTES_SIGHTING,
   WORKER_INCOMPATIBLE,
   workerIncompatible,
   type WorkerFeature,
@@ -650,9 +660,25 @@ export class ExecutionService {
    * unpinned, so a re-claim or retry reads the pin and never resolves again
    * (P-1). The pin is returned as stored, once this build has read it.
    */
+  /**
+   * Whether a claim may name `resolved_notes` (MEM-V2 V1.5): a live worker advertises it and no live worker was seen
+   * without it. A worker that cannot fold `context.noted` would strand every run of a session holding one, so while
+   * the fleet is mixed (or nothing is known) runs take the tail path, which journals nothing. The older-worker
+   * sighting is read from the store on every claim: a cached absence, or a failed read, must not name the feature.
+   */
+  async resolvedNotesSafe(): Promise<boolean> {
+    const availability = this.workerFeatures;
+    if (availability === null) return false;
+    if ((await availability.seenNow(WITHOUT_RESOLVED_NOTES_SIGHTING)) !== false)
+      return false;
+    return availability.live(RESOLVED_NOTES_FEATURE);
+  }
+
   async claim(command: ClaimRun): Promise<ClaimedRun> {
     if (command.worker !== undefined) {
-      await this.workerFeatures?.observe(command.worker.features);
+      await this.workerFeatures?.observe(
+        sightedFeatures(command.worker.features),
+      );
     }
     try {
       return await this.claimRun(command);
@@ -906,7 +932,9 @@ export class ExecutionService {
    */
   async claimNext(command: ClaimNextRun): Promise<ClaimedRun | null> {
     if (command.worker !== undefined) {
-      await this.workerFeatures?.observe(command.worker.features);
+      await this.workerFeatures?.observe(
+        sightedFeatures(command.worker.features),
+      );
     }
     const order: ClaimOrder =
       command.aboveClass !== undefined
@@ -1165,7 +1193,9 @@ export class ExecutionService {
       }),
     );
     // A busy worker polls for no claim: its renewals show what it runs.
-    await this.workerFeatures?.observe(run.attemptFeatures ?? []);
+    await this.workerFeatures?.observe(
+      sightedFeatures(run.attemptFeatures ?? []),
+    );
     return run;
   }
 
@@ -1701,7 +1731,9 @@ export class ExecutionService {
    * The turn's label (P2.5a): the own work the worker pinned on its answer,
    * joined with its children's labels (read from their journals) and the
    * stored labels of the runs its model saw in full. Anything missing joins
-   * as unknown.
+   * as unknown. A run whose host pinned its earlier turns saw none of the
+   * session's runs: its label is its own work and its children's, and the
+   * host labels what it pinned (`hostRowFields`).
    */
   private async turnLabel(
     run: HarnessRun,
@@ -1711,7 +1743,7 @@ export class ExecutionService {
       return joinLabels([
         ownWorkLabel(events, run.runId),
         ...(await this.childLabels(run.orgId, events, run.runId, 0)),
-        ...(await this.store.historyLabels(run)),
+        ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
       ]);
     } catch (error) {
       // A label that cannot be joined is unknown; the run's ending never waits on it.
@@ -1834,7 +1866,10 @@ export class ExecutionService {
     const subjects = new Map<string, ConversationGrant>();
     const editable = new Set<string>();
     const asks = new Map<string, DeclinableAsk>();
-    for (const event of await this.runEvents(run.orgId, run.runId)) {
+    const events = await this.runEvents(run.orgId, run.runId);
+    // 8f: read here, at decision time, from what the worker journaled with the ask; never from what a card was told.
+    const notApprovable = notApprovableAsks(events);
+    for (const event of events) {
       const id = event.data?.['interactionId'];
       if (typeof id !== 'string' || !ids.has(id)) continue;
       if (event.type === 'interaction.requested') open.add(id);
@@ -1862,6 +1897,18 @@ export class ExecutionService {
         throw new HarnessConflictError(
           'INTERACTION_NOT_OPEN',
           'The run has no open interaction with that id',
+        );
+      }
+      // 8f: the host's own checks refuse this call however it is answered, so no approval of it is taken, whoever
+      // gives it, as asked or edited, once or for the conversation; a denial still ends the ask.
+      if (
+        resolution.decision === 'approved' &&
+        notApprovable.has(resolution.interactionId)
+      ) {
+        throw new HarnessConflictError(
+          'APPROVAL_NOT_POSSIBLE',
+          APPROVAL_NOT_POSSIBLE_MESSAGE,
+          notApprovable.get(resolution.interactionId),
         );
       }
       // WP-69: the org's policy, not the worker's offer, decides whether an answer may hold for the conversation.
@@ -1913,6 +1960,14 @@ export class ExecutionService {
       }
     }
     return { grants: granted, declinable };
+  }
+
+  /** 8f: the run's open asks approving can't make run, by interaction id, as the worker journaled them. */
+  async notApprovableAsks(
+    run: Pick<HarnessRun, 'orgId' | 'runId' | 'harnessMajor'>,
+  ): Promise<Map<string, NotApprovableReason>> {
+    if (run.harnessMajor !== 2) return new Map();
+    return openNotApprovableAsks(await this.runEvents(run.orgId, run.runId));
   }
 
   /** DECIDE409: the run's decided interactions, each with its journaled decision. */
@@ -1998,21 +2053,16 @@ export class ExecutionService {
     }
     const limit = Math.min(Math.max(query.limit, 1), MAX_JOURNAL_PAGE);
     try {
-      const events =
+      return await this.journals.readResolved(() =>
         query.scope === 'run'
-          ? await this.journal.readRun(
-              run.orgId,
-              run.runId,
-              query.afterSeq,
-              limit,
-            )
-          : await this.journal.readStream(
+          ? this.journal.readRun(run.orgId, run.runId, query.afterSeq, limit)
+          : this.journal.readStream(
               run.orgId,
               journalStreamId(run),
               query.afterSeq,
               limit,
-            );
-      return await this.journals.resolve(events);
+            ),
+      );
     } catch (error) {
       if (error instanceof JournalPayloadMissingError) {
         await this.failRun(

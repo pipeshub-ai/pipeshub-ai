@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Literal
 
+from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import RecordTypes
 
 from .ops import (
@@ -80,11 +81,11 @@ async def search_semantic_impl(
 ) -> dict[str, Any]:
     query = (query or "").strip()
     if not query:
-        return {"error": "query is required"}
+        return public_error("query is required")
     if len(query) > _MAX_QUERY:
-        return {"error": f"query is longer than {_MAX_QUERY} characters"}
+        return public_error(f"query is longer than {_MAX_QUERY} characters")
     if retrieval_service is None:
-        return {"error": "Semantic search is not available here; use search_code."}
+        return public_error("Semantic search is not available here; use search_code.")
     limit = max(1, min(int(limit or DEFAULT_SEMANTIC_LIMIT), MAX_SEMANTIC_LIMIT))
 
     filter_groups: dict[str, list[str]] = {"apps": [connector_id]}

@@ -40,10 +40,24 @@ export interface PreviousToolResult {
 
 /** How stored conversations are shown. */
 export interface ConversationViewExtension {
-  /** The title a list row or detail shows for a stored title. */
-  displayTitle(title: string | undefined): string | undefined;
-  /** One stored message as `viewerId` may see it; left out, as anyone may. */
-  viewMessage<T extends object>(message: T, viewerId?: string): T;
+  /**
+   * The title a list row or detail shows for a stored title; with the conversation and who reads it, as that reader
+   * may see it (none: the reader's app shows its untitled name).
+   */
+  displayTitle(
+    title: string | undefined,
+    conversation?: object,
+    viewerId?: string,
+  ): string | undefined;
+  /**
+   * One stored message as `viewerId` may see it; left out, as anyone may. `ownerId` is its conversation's owner, whose
+   * turn a row that names no sender is.
+   */
+  viewMessage<T extends object>(
+    message: T,
+    viewerId?: string,
+    ownerId?: string,
+  ): T;
   /** A stored conversation, without its messages, as `viewerId` may see it; left out, as anyone may. */
   viewConversation<T extends object>(conversation: T, viewerId?: string): T;
   /**
@@ -209,6 +223,8 @@ export interface ConversationEventsExtension {
     grant: ConversationAccessGrant,
     tx?: Tx,
   ): Promise<void>;
+  /** After a person renamed it, with the title they typed; the rename is saved whether this fails or not. */
+  conversationRenamed(req: AuthenticatedUserRequest): Promise<void>;
   /** After the fork commits; the caller does not wait on it. Fire and forget; never throws. */
   conversationForked(
     req: AuthenticatedUserRequest,
@@ -423,6 +439,7 @@ const defaults = (): ConversationExtensions => ({
   events: {
     turnCompleted: () => Promise.resolve(),
     conversationDeleted: () => Promise.resolve(),
+    conversationRenamed: () => Promise.resolve(),
     conversationForked: () => Promise.resolve(),
   },
   acl: {
@@ -472,9 +489,10 @@ export function useConversationExtensions(
 export const viewMessages = <T extends object>(
   messages: readonly T[],
   viewerId?: string,
+  ownerId?: string,
 ): T[] =>
   messages.map((m) =>
     sanitizeAnswerMessage(
-      conversationExtensions().views.viewMessage(m, viewerId),
+      conversationExtensions().views.viewMessage(m, viewerId, ownerId),
     ),
   );

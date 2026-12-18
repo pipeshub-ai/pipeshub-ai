@@ -52,6 +52,9 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
 import { hasAnyFilter } from './utils/tree-selection';
+import { hasComposerApplied } from './stores/composer-filters-store';
+import { noteDateRefusal } from './utils/date-refusal';
+import { noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
 import {
@@ -170,6 +173,10 @@ function slotIsVisible(slotId: string): boolean {
   const slot = slots[slotId];
   return activeSlotId === slotId || (slot !== undefined && chatExtension.slot.isOnScreen(slot, activeSlotId));
 }
+
+/** The viewer's own questions in this slot's conversation: the ones whose filters the composer takes back. */
+const ownQuestionIn = (slotId: string) => (message: unknown) =>
+  chatExtension.history.restoresFiltersOf(message as never, { isOwner: useChatStore.getState().slots[slotId]?.isOwner === true });
 
 /**
  * Grace period between posting a cooperative cancel and hard-aborting the
@@ -1389,7 +1396,9 @@ export async function streamMessageForSlot(
                   custom: {
                     ...session?.userRowCustom,
                     createdAt: new Date().toISOString(),
-                    ...(request.agentId && request.appliedFilters ? { appliedFilters: request.appliedFilters } : {}),
+                    ...((request.agentId || hasComposerApplied(request.appliedFilters)) && request.appliedFilters
+                      ? { appliedFilters: request.appliedFilters }
+                      : {}),
                     ...(request.attachments?.length ? { attachments: request.attachments } : {}),
                   },
                 },
@@ -1822,6 +1831,8 @@ export async function streamMessageForSlot(
                 }
                 const current = useChatStore.getState().slots[slotId];
                 if (current?.convId !== reloadId || current.messages !== settledMessages) return;
+                // As on the normal path: this device asked the latest question, so its refetch keeps later changes.
+                noteQuestionsSentHere(slotId, detail.messages, ownQuestionIn(slotId));
                 // History returns its latest page only, so pagination restarts from it.
                 useChatStore.getState().updateSlot(slotId, {
                   messages: withSearchDegraded(loadHistoricalMessages(detail.messages).messages, current.messages),
@@ -1864,6 +1875,8 @@ export async function streamMessageForSlot(
             )
           : data.conversation.messages;
 
+        // This device asked the latest question: a later refetch of it must not undo chips removed since (R1).
+        noteQuestionsSentHere(slotId, rows, ownQuestionIn(slotId));
         // Build finalized messages from API response
         const historical = loadHistoricalMessages(rows);
         const { unansweredAskUserQuestion } = historical;
@@ -2179,7 +2192,9 @@ export async function streamMessageForSlot(
         const slotNow = useChatStore.getState().slots[slotId];
         const pendingNow = slotNow?.pendingAskUserQuestion;
         const currentMessages = slotNow?.messages ?? [];
+        const dateRefusal = noteDateRefusal(slotId, error, request.filters?.dates);
         const err =
+          dateRefusal ??
           refusedTurnText(error as { code?: string }) ??
           chatExtension.stream.refusalText?.(error) ??
           failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
@@ -2294,6 +2309,7 @@ export async function streamMessageForSlot(
     const pendingNow = slotNow?.pendingAskUserQuestion;
     const currentMessages = slotNow?.messages ?? [];
     const errorMessage =
+      noteDateRefusal(slotId, error, request.filters?.dates) ??
       chatExtension.stream.refusalText?.(error) ??
       failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
     useChatStore.getState().updateSlot(slotId, {
@@ -2662,6 +2678,7 @@ export async function streamRegenerateForSlot(
           : await ChatApi.fetchConversation(slot.convId!));
         if (!slotIsOnRun(slotId, streamRunId)) return;
         const pendingBefore = useChatStore.getState().slots[slotId]?.pendingAskUserQuestion;
+        noteQuestionsSentHere(slotId, detail.messages, ownQuestionIn(slotId));
         const historical = loadHistoricalMessages(detail.messages);
         const { unansweredAskUserQuestion } = historical;
         const exactRegenRowId = exactAssistantRowIdForBackendMessage(historical.messages, messageId);
@@ -2857,7 +2874,9 @@ export async function streamRegenerateForSlot(
           modelFriendlyName: resolvedModel.modelFriendlyName || resolvedModel.modelName || resolvedModel.modelKey,
           chatMode: agentApiChatMode,
           tools: regenTools,
-          filters: originalFilters ?? buildAssistantApiFilters(store.settings.filters),
+          // A question stored with no scope ran on the agent's own sources: none are sent, so the server picks them,
+          // whether or not this page has loaded the agent yet.
+          ...(originalFilters ? { filters: originalFilters } : {}),
           agentCapabilities: scopedCaps,
           ...(agentRegenReasoningEffort ? { reasoningEffort: agentRegenReasoningEffort } : {}),
           ...chatHarnessField(turnHarnessChoice(useChatStore.getState().slots[slotId], store.settings.queryMode, true)),

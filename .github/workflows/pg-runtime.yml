@@ -26,6 +26,13 @@ on:
       - 'backend/python/tests/integration/graph_db/refused_mark_contract.py'
       - 'backend/python/app/services/llm_gateway/rate_bucket*.py'
       - 'backend/python/app/services/messaging/**'
+      # The boot resume claim's PostgreSQL store (tests/integration/pg_runtime/test_resume_claim_pg_faults.py).
+      - 'backend/python/app/connectors/core/sync/resume_claim.py'
+      - 'backend/python/app/connectors/core/sync/sync_runner.py'
+      - 'backend/python/app/connectors/services/event_service.py'
+      - 'backend/python/app/connectors_main.py'
+      - 'backend/python/tests/integration/coordination/resume_legs.py'
+      - 'backend/python/tests/support/resume_*.py'
       # The window of the coalesced re-purge runs on the state tables in PostgreSQL mode (PgWindowStore).
       - 'backend/python/app/services/paid_cache/**'
       - 'backend/python/tests/support/repurge_window.py'
@@ -87,6 +94,50 @@ on:
       - 'backend/python/app/services/graph_db/graph_db_provider_factory.py'
       - 'backend/python/app/models/permission.py'
       - 'backend/python/tests/integration/graph_db/postgres/**'
+      # postgres/test_people_candidates.py runs the cases of graph_db/people_candidates_support.py on the oracle's world
+      - 'backend/python/tests/integration/graph_db/people_candidates_support.py'
+      - 'backend/python/tests/integration/graph_db/people_filter_support.py'
+      # postgres/test_people_lookup.py: the people a caller may pick in a people filter (GET /search/people)
+      - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
+      - 'backend/python/app/modules/retrieval/people_lookup.py'
+      - 'backend/python/app/api/routes/entity_tools.py'
+      # postgres/test_agent_people.py resolves the knowledge tools' people argument on the store
+      - 'backend/python/tests/integration/graph_db/agent_people_support.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # postgres/test_records_matching.py: get_record_ids_matching held to the reference model
+      - 'backend/python/tests/integration/graph_db/records_matching_support.py'
+      # postgres/test_search_under_filters.py: the search scope's golden parity and search, grep and titles end to end
+      - 'backend/python/app/modules/retrieval/retrieval_service.py'
+      - 'backend/python/tests/integration/graph_db/search_under_filters_support.py'
+      - 'backend/python/tests/integration/graph_db/search_e2e_support.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
+      - 'backend/python/app/modules/retrieval/title_hits.py'
+      - 'backend/python/app/utils/pattern_match.py'
+      # postgres/test_restricted_page_search.py: a restricted page never crowds a readable one out of the search
+      - 'backend/python/tests/integration/graph_db/restricted_page_support.py'
+      - 'backend/python/tests/integration/graph_db/provenance_property_support.py'
+      - 'backend/python/tests/integration/graph_db/goldens/**'
+      - 'backend/python/tests/integration/graph_db/title_store_support.py'
+      # postgres/test_record_people_summary.py: a hit's Author and Last modified by, one query per response
+      - 'backend/python/tests/integration/graph_db/records_people_summary_support.py'
+      - 'backend/python/app/modules/retrieval/result_provenance.py'
+      # postgres/test_kh_author_filter.py: the Knowledge listing's Author filter and options, held to graph_db/kh_author_support.py
+      - 'backend/python/tests/integration/graph_db/kh_author_support.py'
+      # postgres/test_kh_modifier_filter.py: the same for the Last modified by filter
+      - 'backend/python/tests/integration/graph_db/kh_modifier_support.py'
+      - 'backend/python/app/connectors/sources/localKB/**'
+      - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # postgres/test_record_filter_{oracle,driver,review}.py run the record-filter engine and both its drivers, on cases shared
+      # with the Neo4j and ArangoDB suites, and the test-only membership kind
+      - 'backend/python/app/modules/retrieval/record_filter/**'
+      - 'backend/python/tests/integration/graph_db/record_filter_*_support.py'
+      - 'backend/python/tests/support/membership_kind.py'
+      - 'backend/python/app/harness/knowledge/read_gate.py'
+      - 'backend/python/app/modules/retrieval/people_filter.py'
+      - 'backend/python/tests/unit/modules/retrieval/people_*.py'
+      - 'backend/python/app/modules/retrieval/person_roles.py'
+      - 'backend/python/app/modules/retrieval/entity_permissions.py'
       - 'backend/python/tests/integration/test_duplicate_copies_found_by_real_search_e2e.py'
       - 'backend/python/tests/integration/test_duplicate_handoff_window_e2e.py'
       - 'backend/python/tests/integration/test_duplicate_handoff_window_fuzz_e2e.py'
@@ -110,6 +161,11 @@ on:
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
       - 'backend/python/tests/integration/graph_db/fresh_org_support.py'
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
+      # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
+      - 'backend/python/tests/integration/graph_db/deletion_state_contract.py'
+      - 'backend/python/app/connectors/sources/gitlab/deletion_state.py'
+      - 'backend/python/app/connectors/core/base/sync_point/**'
+      - 'backend/python/app/connectors/core/base/data_store/**'
       # The authenticator link cases postgres/test_authenticator_link_pg.py runs.
       - 'backend/python/tests/integration/graph_db/authenticator_link_support.py'
       # The shared drivers of the record diagnostics tests that run on every store (their PostgreSQL files are in postgres/).
@@ -191,12 +247,12 @@ jobs:
         # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 5 and nowhere else, whatever the durations say, and shard-times
         # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
         # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12}]' || '[]') }}
         pg: ['17', '18']
         # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
         # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
         # named here and a new test needs no entry. SHARDS there is this list's length (scripts/test_pg_runtime_shards.py checks).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -322,7 +378,9 @@ jobs:
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
-          args=(tests/integration/graph_db/postgres -m integration -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
+          args=(tests/integration/graph_db/postgres -m "integration and not stress" -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
+          # postgres/test_people_filter.py's generated worlds: 3 per pull request, 200 fresh ones each night.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-graph.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --durations=30 --junitxml="$RUNNER_TEMP/py-graph-junit.xml"
 
@@ -515,7 +573,8 @@ jobs:
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
-          args=(tests/integration/pg_runtime -m chaos -p no:cacheprovider)
+          # (The boot resume claim's failover and slow-server tests are chaos tests too; they run in the resume-faults job.)
+          args=(tests/integration/pg_runtime -m chaos --ignore=tests/integration/pg_runtime/test_resume_claim_pg_faults.py -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-chaos.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --junitxml="$RUNNER_TEMP/py-chaos-junit.xml"
 
@@ -524,6 +583,76 @@ jobs:
         run: |
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/py-fault-junit.xml" "$RUNNER_TEMP/py-chaos-junit.xml" \
             --collected "$RUNNER_TEMP/py-fault.collected" --collected "$RUNNER_TEMP/py-chaos.collected"
+
+  # The boot resume claim on PostgreSQL when the server fails or is slow (tests/integration/pg_runtime/test_resume_claim_pg_faults.py):
+  # every connection dropped for 10 to 120 s, double outages, a server that answers late, redelivered and zombie start events. A job of
+  # its own, in parts, so neither the faults job above nor this one is held to the other's length. Measured on a developer host (PostgreSQL
+  # 17 and 18 alike): the pull-request legs take about 17 minutes of pytest in all (the slow-server legs up to 0.5 s per reply about 14 of
+  # them, the rest 3), each part with about 8 minutes of setup, against a 30 minute limit. The legs marked resume_gate (outages of 45 s and
+  # more, doubles, the slow-server legs from 0.8 s and the 0.5 s legs at pool 1 and 2, the slow zombie) run on the nightly schedule and
+  # by hand, on both versions, in four more parts of about 29, 23 and 24 minutes of pytest (measured by QA on PostgreSQL 17 and 18: the slow-server legs from 0.5 s at pool 1 and 2 are the long ones), each with about 8 minutes of setup, against 60.
+  resume-faults:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["17","18"]') }}
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["outages", "slow-fast"]' || '["outages", "slow-fast", "slow-pool12", "slow-high", "slow-1s-pool12"]') }}
+    env:
+      CI: 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PostgreSQL ${{ matrix.pg }}
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -y -qq -o Acquire::Retries=5 "postgresql-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-pgvector"
+          sudo systemctl stop postgresql || true
+
+      - name: Install the migration tool and the Python dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/migrate-venv"
+          "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: Resume claim failover and slow-server tests (${{ matrix.part }})
+        working-directory: backend/python
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
+          # the long legs (marker resume_gate) run on the nightly schedule and by hand only
+          marks="chaos"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then marks="chaos and not resume_gate"; fi
+          # (a leg is named by its delay and pool in its id: [0.5-1] is 0.5 s per reply at pool 1; the zombie leg is named "slower_than_any_grace")
+          case "${{ matrix.part }}" in
+            slow-fast) sel="slow_but_healthy and (0.2-1 or 0.2-2 or 0.2-4 or 0.2-None or 0.5-4 or 0.5-None)" ;;
+            slow-pool12) sel="slow_but_healthy and (0.5-1 or 0.5-2 or 0.8-1 or 0.8-2)" ;;
+            slow-high) sel="slow_but_healthy and (0.8-4 or 0.8-None or 1.0-4 or 1.0-None)" ;;
+            slow-1s-pool12) sel="slow_but_healthy and (1.0-1 or 1.0-2)" ;;
+            *) sel="not slow_but_healthy" ;;
+          esac
+          args=(tests/integration/pg_runtime/test_resume_claim_pg_faults.py -m "$marks" -k "$sel" -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-resume-faults.collected" "${args[@]}"
+          python -m pytest "${args[@]}" --timeout=1500 --durations=10 --junitxml="$RUNNER_TEMP/py-resume-faults-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/py-resume-faults-junit.xml" --collected "$RUNNER_TEMP/py-resume-faults.collected"
 
   node:
     if: >-

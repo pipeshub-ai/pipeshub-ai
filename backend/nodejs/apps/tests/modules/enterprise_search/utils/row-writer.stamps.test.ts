@@ -20,6 +20,7 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import type { IAIResponse, IChatSessionDocument, IMessage } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { chatArchivesScope, withListScope } from '../helpers/list-scope'
 import { FakeSSEResponse, InMemoryChatStore, matchesFilter, oid, plain, settle } from '../controller/chat-test-harness'
+import { asRequestUser, itAsOrg } from '../../../helpers/request-org-context'
 
 /**
  * Every row write takes its own value of the session's `rev` (its `changeRev`), so a reader
@@ -29,6 +30,8 @@ import { FakeSSEResponse, InMemoryChatStore, matchesFilter, oid, plain, settle }
 
 const ORG = oid()
 const OWNER = oid()
+// Each test runs as a request of ORG does: the row writer and the handlers act only for the org the call runs as.
+const it = itAsOrg(String(ORG))
 const AGENT_KEY = 'agent-1'
 const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never
 
@@ -126,8 +129,8 @@ describe('row writer: change stamps', () => {
     const { store, session, rev } = world()
     const [card] = await appendMessages(session._id, ORG, [row('tool_call', 'card')])
 
-    expect(await setMessageFields(session._id, { _id: card!._id, content: 'not this' }, { content: 'x' })).to.equal(false)
-    expect(await setMessageFields(session._id, { _id: card!._id, content: 'card' }, { status: 'stopped' })).to.equal(true)
+    expect(await setMessageFields(session._id, String(ORG), { _id: card!._id, content: 'not this' }, { content: 'x' })).to.equal(false)
+    expect(await setMessageFields(session._id, String(ORG), { _id: card!._id, content: 'card' }, { status: 'stopped' })).to.equal(true)
 
     expect(store.messagesOf(session._id)[0]).to.include({ content: 'card', status: 'stopped', changeRev: rev() })
   })
@@ -181,7 +184,9 @@ describe('row writer: removed rows are hidden on every read', () => {
 
   it('the history a turn is answered from', async () => {
     const { session } = seeded()
-    const history = await new RepositoryConversationHistory().historyBefore(session._id, 99)
+    const history = await asRequestUser({ orgId: String(ORG), userId: String(OWNER) }, () =>
+      new RepositoryConversationHistory().historyBefore(session._id, 99),
+    )
     expect(contents(history)).to.deep.equal(['What changed?', 'An answer.'])
   })
 

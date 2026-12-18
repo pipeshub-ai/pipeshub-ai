@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
     from contextlib import AbstractContextManager
 
+    from .test_access import World
+
 @pytest.fixture(autouse=True)
 def _provider_contract_tests_skip_schema_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests exercise the provider's mechanics (deletes, hierarchy, trash, access, projection) on hand-built
@@ -121,11 +123,37 @@ def pg_provider(pg_db) -> PostgresGraphProvider:
 
 
 @pytest.fixture
+def pg_service_provider(pg_db) -> PostgresGraphProvider:
+    """The provider class the services build (``app.edition_services``), for a test of a service end to end; ``pg_provider`` is the
+    provider these tests' mechanics are written for."""
+    from app.edition_services import PostgresGraphProvider as ServiceProvider
+
+    return ServiceProvider(logging.getLogger("pg-graph"), pg_db)
+
+
+@pytest.fixture
 def org_ctx() -> Callable[[str], AbstractContextManager]:
     """``with org_ctx("org-1"):`` binds the ambient org for the block."""
     def make(org: str) -> AbstractContextManager:
         return bind(OrgContext(org, None, "job", "job:test", "t"))
     return make
+
+
+@pytest.fixture
+async def orgs(pg_provider, pg_db, org_ctx) -> AsyncIterator[Callable[[], World]]:
+    """``orgs()`` makes a fresh org's world; every one is removed afterwards."""
+    from .test_access import World, _org
+
+    made: list[str] = []
+
+    def make() -> World:
+        made.append(_org())
+        return World(pg_provider, made[-1])
+    yield make
+    for org in made:
+        with org_ctx(org):
+            await pg_db.run(lambda tx, o=org: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", o), write=True)
+            await pg_db.run(lambda tx, o=org: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", o), write=True)
 
 
 @pytest.fixture

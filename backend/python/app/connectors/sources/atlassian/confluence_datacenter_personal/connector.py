@@ -27,6 +27,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -370,7 +371,9 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             self.external_client = await ExternalConfluenceClient.build_from_services(
                 logger=self.logger,
                 config_service=self.config_service,
-                connector_instance_id=self.connector_id
+                connector_instance_id=self.connector_id,
+                # The address is the creating user's: public addresses only.
+                public_only=public_only_for_scope(self.scope),
             )
 
             # Initialize data source
@@ -451,7 +454,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             if not self.creator_email and self.created_by:
                 try:
                     creator = await self.data_entities_processor.get_user_by_user_id(
-                        self.created_by
+                        self.created_by, org_id=org_id
                     )
                     if creator and getattr(creator, "email", None):
                         self.creator_email = creator.email

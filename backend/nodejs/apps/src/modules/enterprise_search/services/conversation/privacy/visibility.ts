@@ -50,6 +50,7 @@ import {
   CLOSURE_IDS_MAX,
   SHARES_SEEN_MAX,
   Fold,
+  type AskerPart,
   askerKey,
   closureFromStored,
   closureKey,
@@ -81,6 +82,7 @@ import type { AppConfig } from '../../../../tokens_manager/config/config';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
 import { Logger } from '../../../../../libs/services/logger.service';
+import { appliedFiltersFor } from '../../../../../libs/utils/applied-filters';
 
 const logger = Logger.getInstance({ service: 'Reader Check' });
 
@@ -153,6 +155,15 @@ export interface RowVerdict {
    * never stored.
    */
   askerOnly?: true;
+  /**
+   * The reader's own answer, shown to them only by that rule while its label, judged now, hides it for anything but
+   * what it was built on: a source they can no longer open (access revoked, a team or group left, its collection
+   * unshared, its connector gone), a personal tool, an agent, or a label that cannot be relied on. (A record deleted
+   * since hides nothing from its asker: the label lets it through.) Their model is given none of it, not even when they
+   * reply to it, nor any card of its run: a call held on such a card finds no row to carry on, so approving it runs
+   * nothing (`access_lost`). Set on a verdict judged now; never stored.
+   */
+  askerLost?: true;
   /**
    * A question that answers a card, read by anyone but its author: the question shows, in the form its author's words
    * have, and the card's words in it do not (`withheldCardAnswer`).
@@ -354,6 +365,12 @@ export interface VisibilityDeps {
    */
   labelRule(orgId: string): Promise<boolean>;
   /**
+   * Whether another person's answer is judged by its label (the default). When not, it passes the per-record view as an
+   * answer from before labels does, whatever its label says it used or built on: shown while the reader can open every
+   * record it cited and read. A stale or unknown-version label still hides it.
+   */
+  strictLabels(orgId: string): Promise<boolean>;
+  /**
    * Of a chat's answers its sender's model would be given, the ids everyone who reads the chat sees; undefined where it
    * can't be told (a chat nobody else reads). Left out, every such answer goes as before.
    */
@@ -494,6 +511,7 @@ const defaultDeps = (): VisibilityDeps => ({
   sharedText: () => '',
   switchAt: () => Promise.resolve(undefined),
   labelRule: () => Promise.resolve(false),
+  strictLabels: () => Promise.resolve(true),
   // The edition that keeps verdicts wires one read of every chat (`ChatAccessLoader.audienceEpochs`); without it,
   // nothing is stored.
   audiences: () =>
@@ -1367,6 +1385,18 @@ const HIDDEN_BY_STATE: Record<Exclude<LabelState, 'ok'>, HiddenReason> = {
 const listOf = <T>(value: unknown): T[] =>
   Array.isArray(value) ? (value as T[]) : [];
 
+/** An asker's part of a fold as the direct sources of a label of theirs, to judge as one (`Judge.direct`). */
+const asLabel = (part: AskerPart): AnswerProvenance =>
+  ({
+    direct: {
+      records: [...part.ids],
+      projects: [...part.projects],
+      personal: [...part.personal],
+      agents: [...part.agents].map((key) => ({ key })),
+      chat: [...part.uploads].map((conversationId) => ({ conversationId })),
+    },
+  }) as unknown as AnswerProvenance;
+
 // ---- the judge -------------------------------------------------------------------------------------------
 
 /** A settled outcome, or the reason it hides. */
@@ -1415,6 +1445,15 @@ interface JudgeOptions {
   chatsRead?: readonly string[];
   /** The share check's walk: the agents of the chat and the row, asked about beside those the labels name. */
   sharing?: readonly string[];
+  /**
+   * Judged for what the reader's own model is given, never for display: a source deleted since, or a record whose
+   * check could not settle (the access service failed or ran out of time), counts against the asker too, as one they
+   * lost; and an earlier answer of their own hides a later one for what it lost (`asParent`), so the later one is lost
+   * to their model as it is.
+   */
+  forModel?: boolean;
+  /** Another person's answer passes to the per-record view, whatever its label says (`strictLabels`). */
+  perRecordOthers?: boolean;
 }
 
 /**
@@ -2402,6 +2441,17 @@ class Judge {
         : 'parent';
     }
     const { label, state } = versionAt(row, ver, own);
+    // With group chats off, another person's answer reads as before group chats: by the per-record view (the records
+    // it cited and read), never by what its label says it used or built on. What a turn's model is given keeps the label.
+    if (
+      !isAsker &&
+      own &&
+      this.opts.perRecordOthers === true &&
+      this.opts.forModel !== true &&
+      state !== 'stale' &&
+      state !== 'unknown_version'
+    )
+      return 'pass';
     if (state === 'legacy') {
       if (isAsker) return 'pass';
       // Before labels: the per-record view for those who could already read the chat, and only for its own text.
@@ -2411,10 +2461,11 @@ class Judge {
         ? 'pass'
         : 'label_missing';
     }
-    if (state !== 'ok' || !label)
-      return isAsker
-        ? 'pass'
-        : HIDDEN_BY_STATE[state === 'ok' ? 'missing' : state];
+    if (state !== 'ok' || !label) {
+      if (!isAsker) return HIDDEN_BY_STATE[state === 'ok' ? 'missing' : state];
+      // As an earlier answer, for their own model: what it read is not confirmed, as a record whose check failed.
+      return own || this.opts.forModel !== true ? 'pass' : 'sources';
+    }
     if (this.byClosure) {
       // Every earlier version it was given is in its closure; the files its run read are judged as the walk does.
       const closure = this.closures.get(closureKey(idOf(row._id) ?? '', ver));
@@ -2482,7 +2533,8 @@ class Judge {
     for (const project of listOf<string>(direct.projects)) {
       const read = this.projects.get(project);
       // The asker keeps an answer whose project was deleted, as one whose sources were; nobody else does.
-      if (read === 'deleted' && isAsker) continue;
+      if (read === 'deleted' && isAsker && this.opts.forModel !== true)
+        continue;
       outcomes.push(
         read === true
           ? 'pass'
@@ -2502,12 +2554,14 @@ class Judge {
     for (const id of ids) {
       if (this.readable.readable.has(id)) continue;
       if (this.readable.asked.has(id)) denied.push(id);
+      // For the asker's own model a record not confirmed readable is lost, as the history filter leaves it.
+      else if (isAsker && this.opts.forModel === true) denied.push(id);
       else unsettled = true;
     }
     if (denied.length > 0) {
       const allDeleted = denied.every((id) => this.readable.deleted.has(id));
       // The asker keeps an answer whose only missing sources were deleted; nobody else does.
-      if (!(allDeleted && isAsker))
+      if (!(allDeleted && isAsker && this.opts.forModel !== true))
         outcomes.push(allDeleted ? 'deleted' : 'sources');
     }
     if (unsettled) outcomes.push('unchecked');
@@ -2547,12 +2601,84 @@ class Judge {
         );
         continue;
       }
-      const outcome = this.judge(row, ver, false);
+      // A version given as text and shared then is kept whole by a closure, never read through (`lostBehind`).
+      const shared =
+        parent.mode === 'text' && consentAt(row, ver) !== undefined;
       outcomes.push(
-        outcome === 'pass' || outcome === 'unchecked' ? outcome : 'parent',
+        this.asParent(
+          row,
+          this.judge(row, ver, false),
+          shared ? undefined : ver,
+        ),
       );
     }
     return outcomes;
+  }
+
+  /**
+   * How an earlier answer hides a later one: as its parent, whatever hides it. For the reader's own model, one of their
+   * own hides it for what it lost (a source, an agent, a person's tool), so a follow-up on an answer whose source they
+   * lost is lost to their model too, however deep the chain (`RowVerdict.askerLost`).
+   */
+  private asParent(row: ReaderRow, outcome: Outcome, ver?: string): Outcome {
+    if (outcome === 'pass' || outcome === 'unchecked') return outcome;
+    if (this.opts.forModel !== true || !PRIORITY.includes(outcome))
+      return 'parent';
+    if (this.askerOf(row) === this.reader.userId) return outcome;
+    // Someone else's answer it was given (`ver`; a file's writer is not read through, as a closure keeps it): what an
+    // answer of the reader's own behind it lost still counts, as its closure folds that in.
+    return ver === undefined ? 'parent' : this.lostBehind(row, ver);
+  }
+
+  private readonly lostMemo = new Map<string, Outcome>();
+
+  /**
+   * What the reader's own answers behind `ver` of someone else's `row` lost, read as a closure reads its fold
+   * (`lostInFold`): through every earlier answer it was given, but a file's writer or a version shared then is read only
+   * when it is the reader's own. 'parent' when none lost anything.
+   */
+  private lostBehind(row: ReaderRow, ver: string): Outcome {
+    const key = `${idOf(row._id) ?? ''}@${ver}`;
+    const known = this.lostMemo.get(key);
+    if (known !== undefined) return known;
+    this.lostMemo.set(key, 'parent');
+    const mine = (r: ReaderRow): boolean =>
+      this.askerOf(r) === this.reader.userId;
+    const outcomes: Outcome[] = [];
+    const read = (r: ReaderRow | undefined, v: string): void => {
+      if (r) outcomes.push(this.asParent(r, this.judge(r, v, false), v));
+    };
+    for (const parent of listOf<LabelParent>(
+      versionAt(row, ver, false).label?.parents,
+    )) {
+      if (!isPlain(parent)) continue;
+      if (typeof parent.id !== 'string' || parent.id === '') {
+        const runId = writingRunOf(parent);
+        for (const w of runId === undefined
+          ? []
+          : (this.writers.get(runId) ?? [])) {
+          const wrow = this.rows.get(w.id);
+          if (wrow && mine(wrow)) read(wrow, w.ver);
+        }
+        continue;
+      }
+      const prow = this.rows.get(parent.id);
+      const pver = parent.ver;
+      if (!prow || typeof pver !== 'string' || pver === LEGACY_LABEL_VER)
+        continue;
+      if (
+        parent.mode === 'text' &&
+        consentAt(prow, pver) !== undefined &&
+        (!mine(prow) || this.covered(prow, pver))
+      )
+        continue;
+      read(prow, pver);
+    }
+    const outcome = combine(outcomes.filter((o) => o !== 'parent'));
+    const lost =
+      outcome === 'pass' || outcome === 'unchecked' ? 'parent' : outcome;
+    this.lostMemo.set(key, lost);
+    return lost;
   }
 
   /**
@@ -2580,9 +2706,8 @@ class Judge {
     const outcomes: Outcome[] = [];
     for (const writer of writers) {
       const row = this.rows.get(writer.id);
-      const outcome = row ? this.judge(row, writer.ver, false) : 'parent';
       outcomes.push(
-        outcome === 'pass' || outcome === 'unchecked' ? outcome : 'parent',
+        row ? this.asParent(row, this.judge(row, writer.ver, false)) : 'parent',
       );
     }
     return combine(outcomes);
@@ -2605,6 +2730,9 @@ class Judge {
    */
   private fromFold(fold: Fold): Outcome {
     const reader = this.reader;
+    // For the reader's own model, what an answer of their own lost is read first and wins: nothing else may hide it.
+    const lost = this.opts.forModel === true ? this.lostInFold(fold) : 'pass';
+    if (lost !== 'pass') return lost;
     if (fold.broken) return 'parent';
     for (const p of fold.personal) if (p !== reader.userId) return 'parent';
     let unchecked = false;
@@ -2624,18 +2752,24 @@ class Judge {
       for (const id of part.ids) {
         if (this.readable.readable.has(id)) continue;
         if (this.readable.asked.has(id)) denied.push(id);
+        else if (isAsker && this.opts.forModel === true) denied.push(id);
         else unchecked = true;
       }
       // The asker keeps an answer whose only missing sources were deleted; nobody else does.
       if (
         denied.length > 0 &&
-        !(isAsker && denied.every((id) => this.readable.deleted.has(id)))
+        !(
+          isAsker &&
+          this.opts.forModel !== true &&
+          denied.every((id) => this.readable.deleted.has(id))
+        )
       )
         return 'parent';
       for (const pid of part.projects) {
         const read = this.projects.get(pid);
         // And one whose project was deleted.
-        if (read === 'deleted' && isAsker) continue;
+        if (read === 'deleted' && isAsker && this.opts.forModel !== true)
+          continue;
         const outcome =
           read === true ? 'pass' : read === undefined ? 'unchecked' : 'parent';
         if (!add(outcome)) return 'parent';
@@ -2699,6 +2833,36 @@ class Judge {
         return 'parent';
     }
     return unchecked ? 'unchecked' : 'pass';
+  }
+
+  /**
+   * What the reader's own answers in a fold lost, for their own model: a source they can no longer open (or, as their
+   * model reads it, one deleted or not confirmed), an agent, a person's tool, an upload's chat, or an earlier answer of
+   * their own that lost one. 'pass' when none did.
+   */
+  private lostInFold(fold: Fold): Outcome {
+    const reader = this.reader;
+    const outcomes: Outcome[] = fold.unread ? ['sources'] : [];
+    for (const [key, part] of fold.askers) {
+      if (this.askerOfKey(key) !== reader.userId) continue;
+      // A version of their own whose label cannot be read, or that the cap dropped: what it read cannot be told.
+      if (part.unread) outcomes.push('sources');
+      outcomes.push(this.direct(asLabel(part), true));
+    }
+    const judged = (ref: VersionRef, covered: boolean): void => {
+      const row = this.rows.get(ref.id);
+      if (!row || this.askerOf(row) !== reader.userId || covered) return;
+      const outcome = this.asParent(row, this.judge(row, ref.ver, false));
+      if (outcome !== 'parent') outcomes.push(outcome);
+    };
+    for (const ref of fold.alts.values()) {
+      const row = this.rows.get(ref.id);
+      judged(ref, row !== undefined && this.covered(row, ref.ver));
+    }
+    for (const runId of fold.files)
+      for (const writer of this.writers.get(runId) ?? []) judged(writer, false);
+    const outcome = combine(outcomes);
+    return outcome === 'pass' || outcome === 'unchecked' ? 'pass' : outcome;
   }
 
   /** Rows read to make closures in this read. */
@@ -3249,7 +3413,9 @@ class Judge {
     const asker = askerKey(idOf(row.requestedBy), sessionId);
     if (state !== 'ok' || !label) {
       // Its asker reads past it; nobody else does, and nothing behind it is read.
-      self.part(asker).unsure = true;
+      const part = self.part(asker);
+      part.unsure = true;
+      part.unread = state !== 'legacy';
       return { ...closure, weight: self.size };
     }
     const direct: Plain = isPlain(label.direct) ? label.direct : {};
@@ -3260,12 +3426,20 @@ class Judge {
       if (typeof id === 'string') part.ids.add(id);
     if (listOf(direct.marks).length > 0) part.marks = true;
     for (const p of listOf<unknown>(direct.personal))
-      if (typeof p === 'string') self.personal.add(p);
+      if (typeof p === 'string') {
+        self.personal.add(p);
+        part.personal.add(p);
+      }
     for (const a of listOf<unknown>(direct.agents))
-      if (isPlain(a) && typeof a.key === 'string') self.agents.add(a.key);
+      if (isPlain(a) && typeof a.key === 'string') {
+        self.agents.add(a.key);
+        part.agents.add(a.key);
+      }
     for (const c of listOf<unknown>(direct.chat))
-      if (isPlain(c) && typeof c.conversationId === 'string')
+      if (isPlain(c) && typeof c.conversationId === 'string') {
         self.uploads.add(c.conversationId);
+        part.uploads.add(c.conversationId);
+      }
     for (const p of listOf<unknown>(direct.projects))
       if (typeof p === 'string') part.projects.add(p);
     if (listOf(direct.saVrids).length > 0) self.service = true;
@@ -3336,6 +3510,10 @@ class Judge {
       // Too much to keep: read as a version whose earlier answers could not all be read.
       const cut = new Fold();
       cut.broken = true;
+      // Whose answers it dropped is kept: their own models read them as lost (`lostInFold`), as what they read is unknown.
+      for (const key of rest.askers.keys()) cut.part(key).unread = true;
+      // A file or a version shared then it dropped names no asker here: every asker's own model counts it as lost.
+      cut.unread = rest.unread || rest.files.size > 0 || rest.alts.size > 0;
       closure.rest = cut;
       closure.spans = cut.spans;
     }
@@ -4459,7 +4637,7 @@ async function judgeRows(
   viewer: Reader,
   session: ReaderSession | undefined,
   rows: readonly ReaderRow[],
-  opts: VisibleRowsOptions,
+  opts: VisibleRowsOptions & Pick<JudgeOptions, 'forModel'>,
 ): Promise<Judged> {
   const deps = depsFor(viewer, { ...configured, ...opts.deps });
   const reader = asMember(viewer, session, opts.member);
@@ -4540,8 +4718,13 @@ async function judgeRows(
     )
       ? await deps.switchAt(reader.orgId).catch(() => 0)
       : undefined;
+  // A failed read of it keeps the stricter rule.
+  const perRecordOthers = !(await deps
+    .strictLabels(reader.orgId)
+    .catch(() => true));
   const judge = new Judge(reader, deps, {
     switchAt,
+    perRecordOthers,
     appConfig: opts.appConfig,
     usableAgents: opts.usableAgents,
     session,
@@ -4551,6 +4734,7 @@ async function judgeRows(
     extraIds: opts.extraIds,
     labelsLoaded: true,
     chatsRead: opts.chatsRead,
+    forModel: opts.forModel,
   });
   const keyOf = (row: ReaderRow): string | undefined =>
     digest === undefined || fresh.has(idOf(row._id) as string)
@@ -4564,6 +4748,8 @@ async function judgeRows(
             digest,
             switchAt ?? null,
             rowDigest(row, judge.askerOf(row)),
+            // Kept to the end, so a verdict of the strict rule keeps its key.
+            ...(perRecordOthers ? ['per_record_others'] : []),
           ]),
         });
   const stored =
@@ -4616,9 +4802,11 @@ async function judgeRows(
             : {
                 verdict: 'visible',
                 basis: 'asker',
-                ...(verdict.reason === 'parent' && {
-                  askerOnly: true as const,
-                }),
+                ...(verdict.reason === 'parent'
+                  ? { askerOnly: true as const }
+                  : verdict.verdict === 'hidden' && {
+                      askerLost: true as const,
+                    }),
                 validUntil: now + UNCHECKED_TTL_MS,
               };
       }
@@ -4627,9 +4815,14 @@ async function judgeRows(
         verdict = { verdict: 'consented', validUntil: verdict.validUntil };
       }
       if (verdict.verdict === 'visible' && verdict.basis === undefined) {
+        const asker = judge.askerOf(row);
         verdict = {
           ...verdict,
-          basis: basisOf(row, judge.askerOf(row), reader),
+          // Not by its label, so the per-record view still reads it (`unlabelledAnswers`).
+          basis:
+            perRecordOthers && asker !== reader.userId
+              ? 'before_labels'
+              : basisOf(row, asker, reader),
         };
       }
       out.set(id, verdict);
@@ -4886,6 +5079,7 @@ const readOnce = (deps: VisibilityDeps): VisibilityDeps => {
       deps.audiences(orgId, chatIds),
     ),
     labelRule: onceEach((orgId: string) => deps.labelRule(orgId)),
+    strictLabels: onceEach((orgId: string) => deps.strictLabels(orgId)),
     switchAt: onceEach((orgId: string) => deps.switchAt(orgId)),
     ...(store && {
       closures: {
@@ -6058,6 +6252,9 @@ const notTheirsReason = (
     ['missing', 'incomplete'].includes(labelStateOf(row))
   )
     return 'stopped';
+  // A run whose work can't all be accounted for (code it ran, a connector action, an MCP tool) may have read nothing
+  // the reader lacks: what is true of it is whose access made it, never that it used content they can't open.
+  if (reason === 'label_incomplete') return 'personal';
   // An earlier answer hidden from the reader, or a label that can't be relied on, reads as restricted sources: the
   // note never tells whether it built on something shared only with its asker, or a run failed.
   return 'no_access';
@@ -6407,6 +6604,8 @@ export interface ReaderViewOptions extends VisibleRowsOptions {
     rows: M[],
     known: Readable,
     appConfig: AppConfig | undefined,
+    /** What the read knows of the chat that the per-record view needs: whether it is an agent's (`RedactOptions.agentChat`). */
+    chat: { agentChat: boolean },
   ) => Promise<M[]>;
   /**
    * Which rows pass the per-record view; every row unless said. A channel with its own check of a question's
@@ -6464,6 +6663,7 @@ export async function readerView<M extends object>(
       : verdicts.get(id)?.absent === true;
   };
   const appConfig = opts.appConfig ?? appConfigOf?.();
+  const chat = { agentChat: idOf(session?.agentKey) !== undefined };
   const perRecord =
     opts.perRecordView ??
     (async <R extends object>(list: R[], settled: Readable): Promise<R[]> =>
@@ -6474,7 +6674,7 @@ export async function readerView<M extends object>(
         list as unknown as ViewerMessage[],
         (m) =>
           rowAuthorOf(m as ReaderRow, turnOwnerOf(m as ReaderRow, ownerId)),
-        { known: settled },
+        { known: settled, ...chat },
       )) as unknown as R[]);
   if (judged.perRecord) {
     const deps = { ...configured, ...opts.deps };
@@ -6488,7 +6688,7 @@ export async function readerView<M extends object>(
     );
     // Whether an answer before the rows is hidden from the reader is read beside the rows' own view.
     const [shown, before] = await Promise.all([
-      perRecord(rows, known, appConfig),
+      perRecord(rows, known, appConfig, chat),
       asRows.some((row) => answerOfAnother(row, viewer, ownerId))
         ? hiddenBefore(viewer, asRows, {
             deps,
@@ -6580,6 +6780,7 @@ export async function readerView<M extends object>(
       through.map(({ m }) => m),
       known,
       appConfig,
+      chat,
     );
     through.forEach(({ i }, n) => {
       viewed[i] = out[n];
@@ -6675,17 +6876,25 @@ export async function readerView<M extends object>(
   return { rows: out, verdicts };
 }
 
-/** Another person's row names none of their runs: a reader follows no run of anyone else's. */
+/**
+ * Another person's row names none of their runs (a reader follows no run of anyone else's) and holds none of the
+ * people they filtered by: those are the asker's alone (`appliedFiltersFor`).
+ */
 const othersWithoutRunIds = <M extends object>(
   view: M,
   row: M,
   viewerId: string,
   ownerId: string | undefined,
-): M =>
+): M => {
   // A row that names nobody is its sender's turn, as the per-record view reads it.
-  rowAuthorOf(row, turnOwnerOf(row, ownerId)) === viewerId
-    ? view
-    : (withoutRunIds(view as unknown as Plain) as unknown as M);
+  const author = rowAuthorOf(row, turnOwnerOf(row, ownerId));
+  if (author === viewerId) return view;
+  const bare = withoutRunIds(view as unknown as Plain) as unknown as M;
+  const filters = (bare as { appliedFilters?: unknown }).appliedFilters;
+  if (typeof filters !== 'object' || filters === null) return bare;
+  const shown = appliedFiltersFor(filters, author ?? '', viewerId);
+  return shown === filters ? bare : { ...bare, appliedFilters: shown };
+};
 
 /** `value` without `keys`, when it is a plain object; anything else as it is. */
 const withoutKeys = (value: unknown, keys: readonly string[]): unknown =>
@@ -7343,6 +7552,22 @@ const writtenByServiceAgent = (row: ReaderRow | undefined): boolean => {
   );
 };
 
+/**
+ * What a service agent's run read as the agent, by its label: every source it was shown searching as the agent's own
+ * identity (`direct.saVrids`). Undefined when no service agent's run wrote the row.
+ */
+export const readAsServiceAgent = (
+  row: ReaderRow | undefined,
+): ReadonlySet<string> | undefined => {
+  if (!writtenByServiceAgent(row)) return undefined;
+  const direct = ((row as Plain).provenance as Plain).direct as Plain;
+  return new Set(
+    listOf<unknown>(direct.saVrids).filter(
+      (id): id is string => typeof id === 'string',
+    ),
+  );
+};
+
 /** The filter lists a question saved before `mentioned` was stored keeps: its folders and records, as its chat shows them. */
 const NAMED_BEFORE_THE_FLAG = new Set([
   'recordGroups',
@@ -7356,7 +7581,7 @@ const NAMED_BEFORE_THE_FLAG = new Set([
  * question saved before `mentioned` was stored, where no node says either way, keeps its folders and records (what its
  * chat shows as named, `mentionedNodes`) and drops its apps and collections.
  */
-const namedByAsker = (filters: unknown): unknown => {
+export const namedByAsker = (filters: unknown): unknown => {
   if (!isPlain(filters)) return filters;
   const flagged = Object.values(filters).some(
     (nodes) =>
@@ -7582,11 +7807,14 @@ export async function includableRows<R extends object>(
   const reader = asMember(sender, session, opts.member ?? true);
   const ownerId = opts.ownerId ?? idOf(session?.userId);
   const asRows = rows as unknown as Array<ReaderRow & Plain>;
-  // Judged now, past any stored verdict: the sender's own model reads what they may see at the start of the turn.
+  // Judged now, past any stored verdict: the sender's own model reads what they may see at the start of the turn. A
+  // source deleted since, or a record whose check could not settle, counts against their own answers as one they
+  // lost: shown to them still, given to no model, as the per-record filter (`historyForModel`) leaves it.
   const judged = await judgeRows(reader, session, asRows, {
     ...opts,
     member: true,
     fresh: true,
+    forModel: true,
   });
   const { verdicts } = judged;
   // Whether a version restricts nobody is read under either rule: the outbound check reads it either way.
@@ -7608,6 +7836,8 @@ export async function includableRows<R extends object>(
     return stored !== undefined && tree.covered(stored, versionOf(stored));
   };
   const deps: VisibilityDeps = { ...configured, ...opts.deps };
+  // One clock for the pass: an answer and its card are never decided at two times either side of the approval's end.
+  const now = deps.now();
   // A row that is not the sender's at all (`RowVerdict.absent`) goes to their model in no form, not even empty: nothing
   // of its turn reaches it. One read with no id that is kept to some agent's users goes only when it is theirs.
   // A row kept to an agent the turn is not kept to stays out of its history (`keptTo`), with the rest of its turn: by
@@ -7738,22 +7968,61 @@ export async function includableRows<R extends object>(
       )
     : { ids: new Set<string>(), runs: new Set<string>() };
   // The sender's own answer their label no longer lets them read goes to their model only when the question replies to
-  // it, as one someone else can't see does; its card goes with it.
+  // it, as one someone else can't see does, and only while what hides it is what it was built on (`askerOnly`); one
+  // hidden for a source they lost goes in no case (`askerLost`). Its card goes with it. An answer whose call waits on
+  // its card goes only while its label, judged now, lets them read it: approving a card grants no access they have
+  // since lost, nor any the check could not confirm, so the call finds no row to carry on and runs nothing.
   const askerOnly = (row: ReaderRow): boolean => {
     const id = idOf(row._id);
+    if (id === undefined) return false;
+    const verdict = verdicts.get(id);
+    if (verdict?.askerLost === true) return true;
+    if (verdict?.askerOnly === true && id !== opts.replyTargetId) return true;
+    const stored = tree.rows.get(id) ?? row;
     return (
-      id !== undefined &&
-      id !== opts.replyTargetId &&
-      verdicts.get(id)?.askerOnly === true
+      isLabelledType(row) &&
+      rowAuthorOf(row, ownerId) === reader.userId &&
+      verdict?.basis !== 'label' &&
+      waitsForApproval(stored, now)
     );
   };
+  // Beside the rows, the answers their cards follow that the rows do not hold (`cardContextOf`), judged with them.
+  const inRows = new Set(asRows.map((row) => idOf(row._id)));
   const askerOnlyRuns = new Set(
-    kept
-      .map((m) => m as unknown as ReaderRow)
+    [
+      ...kept.map((m) => m as unknown as ReaderRow),
+      ...[...verdicts.keys()]
+        .filter((id) => !inRows.has(id))
+        .map((id) => judged.rows.get(id))
+        .filter((row): row is ReaderRow => row !== undefined),
+    ]
       .filter((row) => isLabelledType(row) && askerOnly(row))
       .map((row) => runOf(row))
       .filter((run): run is string => run !== undefined),
   );
+  // A card that names no run goes with its turn's answers: in a turn where one of them goes to no model (`askerOnly`),
+  // neither does the card, wherever in the turn it sits.
+  const runlessCards = new Set<object>();
+  {
+    let cards: object[] = [];
+    let withheld = false;
+    for (const m of kept) {
+      const row = m as unknown as ReaderRow;
+      // An answer to a card (`User selections:`, `Tool approval: allow` or `deny`, or one bound to its card) is part of its
+      // turn: any other question starts over, its words whatever they are.
+      if (row.messageType === 'user_query' && !answersACard(row)) {
+        cards = [];
+        withheld = false;
+      } else if (row.messageType === 'tool_call' && runOf(row) === undefined) {
+        if (withheld) runlessCards.add(m);
+        else cards.push(m);
+      } else if (isLabelledType(row) && askerOnly(row)) {
+        withheld = true;
+        for (const card of cards) runlessCards.add(card);
+        cards = [];
+      }
+    }
+  }
   return kept.map((passed) => {
     // The row as stored, where the history filter emptied it only for sources a service agent's run read as itself.
     const m = unemptied.get(passed) ?? passed;
@@ -7780,6 +8049,7 @@ export async function includableRows<R extends object>(
     }
     if (type === 'tool_call') {
       if (!own || verdict?.verdict !== 'visible') return blank(m);
+      if (runlessCards.has(passed)) return blank(m);
       const run = runOf(row);
       if (
         run !== undefined &&
@@ -7825,7 +8095,7 @@ export async function includableRows<R extends object>(
             parts: stored.parts,
             approvalAnswered: row.approvalAnswered,
           },
-          deps.now(),
+          now,
         );
       if (!stored || waits) return blank(m);
       const text = sealed(

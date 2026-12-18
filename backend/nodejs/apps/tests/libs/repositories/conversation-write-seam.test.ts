@@ -1,0 +1,312 @@
+import { expect } from 'chai';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
+import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
+import Citation from '../../../src/modules/enterprise_search/schema/citation.schema';
+import { ChatAnswerClosure } from '../../../src/modules/enterprise_search/schema/chat.answer.closure.schema';
+import { Conversation } from '../../../src/modules/enterprise_search/schema/conversation.schema';
+import { AgentConversation } from '../../../src/modules/enterprise_search/schema/agent.conversation.schema';
+import { spawnSync } from 'child_process';
+import type { FileFindings } from './support/conversation-write-analysis';
+import {
+  CONVERSATION_COLLECTIONS,
+  CONVERSATION_MODEL_NAMES,
+  READERS_OUTSIDE_THE_SEAM,
+  SEAM,
+  WRITERS_OUTSIDE_THE_SEAM,
+  Writer,
+} from './support/conversation-stores';
+
+/**
+ * The conversation repository is the one write seam of conversations.
+ *
+ * Whatever is derived from conversations later (change rows, part versions) is only as complete as the set of writers
+ * that go through `ConversationRepository`. Its implementations live in `libs/repositories/conversation/`. Every other
+ * module that writes the conversation collections (MongoDB) or tables (PostgreSQL) is listed in
+ * `support/conversation-stores.ts` with why, and so is every module that only reads them; both lists may only shrink.
+ * The analysis uses the TypeScript compiler and its type checker (`support/conversation-write-analysis.ts`), so an
+ * alias, a namespace import, a loop over models or a query chain is seen as what it is. The runtime half is
+ * `tests/helpers/conversation-write-guard-global.ts`, installed for every test run.
+ */
+
+const APPS = join(__dirname, '..', '..', '..');
+const SRC = join(APPS, 'src');
+const FIX = join(SRC, '__seam_fixtures__');
+const S = "'../modules/enterprise_search/schema/chat.session.schema'";
+const M = "'../modules/enterprise_search/schema/chat.session.message.schema'";
+const C = "'../modules/enterprise_search/schema/citation.schema'";
+const LEGACY = "'../modules/enterprise_search/schema/conversation.schema'";
+const AGENT = "'../modules/enterprise_search/schema/agent.conversation.schema'";
+
+/** Ways a module could write conversations past the repository: each must be found as a write. */
+const BYPASSES: Record<string, string> = {
+  b01_named_import: `import { ChatSession } from ${S};\nChatSession.updateOne({}, {});`,
+  b02_alias_import: `import { ChatSessionMessage as R } from ${M};\nR.deleteMany({});`,
+  b03_namespace_import: `import * as NS from ${S};\nNS.ChatSession.updateOne({}, {});`,
+  b04_require: `const { ChatSession } = require(${S});\nChatSession.updateOne({}, {});`,
+  b05_import_equals: `import CS = require(${S});\nCS.ChatSession.updateOne({}, {});`,
+  b06_dynamic_import: `export const f = async () => {\n  const { ChatSession } = await import(${S});\n  await ChatSession.updateOne({}, {});\n};`,
+  b07_local_alias: `import { ChatSession } from ${S};\nconst X = ChatSession;\nX.updateOne({}, {});`,
+  b08_model_by_name: `import mongoose from 'mongoose';\nmongoose.model('ChatSession').updateOne({}, {});`,
+  b09_models_by_name: `import mongoose from 'mongoose';\nmongoose.models.ChatSession!.deleteMany({});`,
+  b10_connection_collection: `import mongoose from 'mongoose';\nmongoose.connection.collection('chatSessions').updateOne({}, {});`,
+  b11_collection_from_constants: `declare const db: { collection(n: string): { updateOne(a: object, b: object): void } };\nconst name = 'chat' + 'Sessions';\ndb.collection(name).updateOne({}, {});`,
+  b12_model_collection: `import { ChatSession } from ${S};\nChatSession.collection.updateOne({}, {});`,
+  b13_document_save: `import { ChatSession } from ${S};\nexport const f = async (id: string) => {\n  const d = await ChatSession.findById(id);\n  d!.title = 'x';\n  await d!.save();\n};`,
+  b14_bulk_save: `import { ChatSession } from ${S};\nexport const f = (docs: never[]) => ChatSession.bulkSave(docs);`,
+  b15_query_chain: `import { ChatSession } from ${S};\nexport const f = () => ChatSession.find({}).updateMany({}, { $set: { title: '' } });`,
+  b16_aggregate_merge: `import { ChatSessionMessage } from ${M};\nexport const f = () => ChatSessionMessage.aggregate([{ $merge: { into: 'chatSessionMessages' } }]);`,
+  b17_sql_lowercase: `export const q = 'update conversation.chat_messages set content = $1';`,
+  b18_sql_quoted: `export const q = 'UPDATE "conversation"."chat_messages" SET content = $1';`,
+  b19_sql_template_table: "export const q = `DELETE FROM conversation.${'chat_messages'} WHERE id = $1`;",
+  b20_sql_unqualified: `export const q = 'DELETE FROM chat_messages WHERE id = $1';`,
+  b21_sql_upsert: `export const q = 'INSERT INTO conversation.chat_sessions (id) VALUES ($1) ON CONFLICT DO NOTHING';`,
+  b22_sql_multiline: "export const q = `UPDATE\n  conversation.chat_messages\n  SET content = $1`;",
+  b23_legacy_collection_raw: `declare const db: { collection(n: string): { deleteMany(a: object): void } };\ndb.collection('agentconversations').deleteMany({});`,
+  b24_split_lines: `import { ChatSession } from ${S};\nChatSession\n  .updateOne({}, {});`,
+  b25_find_by_id_and_update: `import { ChatSession } from ${S};\nChatSession.findByIdAndUpdate('id', {});`,
+  b26_where_update: `import { ChatSession } from ${S};\nChatSession.where({ _id: 'id' }).updateOne({ title: '' });`,
+  b27_barrel: `import { ChatSession } from './barrel';\nChatSession.updateOne({}, {});`,
+  b28_default_and_type_import: `import Citation, { type ICitation } from ${C};\nexport type T = ICitation;\nCitation.deleteMany({});`,
+  b29_sql_merge: `export const q = 'MERGE INTO conversation.chat_messages m USING x ON true WHEN MATCHED THEN DELETE';`,
+  b30_sql_with_update: `export const q = 'WITH x AS (SELECT 1) UPDATE conversation.chat_sessions SET title = $1';`,
+  b31_loop_over_models: `import { Conversation } from ${LEGACY};\nimport { AgentConversation } from ${AGENT};\nexport const f = async () => {\n  for (const Model of [Conversation, AgentConversation]) await Model.collection.updateOne({}, {});\n};`,
+  b32_model_to_batching_helper: `import { ChatSessionMessage } from ${M};\ndeclare const transactionWrites: { insert(tx: unknown, m: unknown, d: unknown[]): void };\ntransactionWrites.insert(null, ChatSessionMessage, []);`,
+  b33_sql_concatenated: `export const q = 'DELETE FROM ' + 'conversation.citations WHERE id = $1';`,
+  b34_raw_collection_variable: `declare const db: { collection(n: string): { insertOne(a: object): void } };\nconst rows = db.collection('chatSessionMessages');\nrows.insertOne({});`,
+  b35_aggregate_out: `declare const db: { collection(n: string): { aggregate(p: object[]): void } };\ndb.collection('other').aggregate([{ $out: 'citations' }]);`,
+  b36_sql_update_quoted_alias: `export const q = 'UPDATE conversation.chat_messages AS "m" SET content = $1';`,
+  b37_sql_concatenated_value: `export const f = (pool: { query(q: string): void }, value: string) => pool.query('UPDATE conversation.chat_messages SET content = ' + value);`,
+  // Calls by element access, bound or destructured methods, aggregation builders, driver commands, namespaces.
+  w01_any_cast: `import { ChatSession } from ${S};\n(ChatSession as any).updateOne({}, {});`,
+  w02_element_access: `import { ChatSession } from ${S};\nChatSession['updateOne']({}, {});`,
+  w03_destructured_method: `import { ChatSession } from ${S};\nconst { updateOne } = ChatSession;\nupdateOne.call(ChatSession, {}, {});`,
+  w04_reflect_apply: `import { ChatSession } from ${S};\nReflect.apply(ChatSession.updateOne, ChatSession, [{}, {}]);`,
+  w05_bound_method: `import { ChatSession } from ${S};\nexport const f = (ids: string[]) => Promise.all(ids.map(ChatSession.deleteOne.bind(ChatSession)));`,
+  w08_aggregate_builder_out: `import { ChatSession } from ${S};\nexport const f = () => ChatSession.aggregate().out('chatSessions');`,
+  w09_aggregate_append_merge: `import { ChatSession } from ${S};\nexport const f = () => ChatSession.aggregate([]).append({ $merge: 'chatSessions' });`,
+  w10_db_command: `import mongoose from 'mongoose';\nexport const f = () => mongoose.connection.db!.command({ delete: 'chatSessionMessages', deletes: [{ q: {}, limit: 0 }] });`,
+  w11_bulk_op: `import { ChatSession } from ${S};\nexport const f = () => { const b = ChatSession.collection.initializeOrderedBulkOp(); b.find({}).deleteOne(); return b.execute(); };`,
+  w12_client_bulkwrite: `import mongoose from 'mongoose';\nexport const f = () => mongoose.connection.getClient().bulkWrite([{ namespace: 'db.chatSessions', name: 'deleteMany', filter: {} }] as never);`,
+  w13_drop_collection: `import mongoose from 'mongoose';\nexport const f = () => mongoose.connection.db!.dropCollection('chatSessions');`,
+  w14_sql_inline_comment: `export const q = 'UPDATE /* x */ conversation.chat_messages SET content = $1';`,
+  w15_sql_table_from_const_object: "const T = { m: 'conversation.chat_messages' } as const;\nexport const q = `DELETE FROM ${T.m} WHERE id = $1`;",
+  w17_hydrate_save: `import { ChatSession } from ${S};\nexport const f = () => ChatSession.hydrate({ _id: 'x' }).save();`,
+  w18_then_doc_delete: `import { ChatSession } from ${S};\nexport const f = (id: string) => ChatSession.findById(id).then((d) => d?.deleteOne());`,
+  w19_collection_template: `import mongoose from 'mongoose';\nexport const f = () => mongoose.connection.collection(\`chat\${'Session'}Messages\`).deleteMany({});`,
+  w20_pg_query_config: `declare const k: { query(c: { text: string }): void };\nk.query({ text: 'update conversation.chat_messages set content = $1' });`,
+  w21_insertOne_static: `import { ChatSessionMessage } from ${M};\nexport const f = () => (ChatSessionMessage as unknown as { insertOne(d: object): unknown }).insertOne({});`,
+  w22_model_from_connection_models: `import mongoose from 'mongoose';\nexport const f = () => mongoose.connection.models['ChatSession']!.deleteMany({});`,
+  w23_model_name_variable: `import mongoose from 'mongoose';\nconst n = 'Chat' + 'Session';\nexport const f = () => mongoose.model(n).deleteMany({});`,
+  w24_db_model_by_name: `import mongoose from 'mongoose';\nexport const f = () => mongoose.connection.model('ChatSessionMessage').deleteMany({});`,
+  w25_rename_collection: `import mongoose from 'mongoose';\nexport const f = () => mongoose.connection.db!.renameCollection('chatSessions', 'x');`,
+  w26_string_concat_sql_var: `const t = 'chat_messages';\nexport const q = 'DELETE FROM conversation.' + t;`,
+  w28_sql_comment_marker_in_literal: `export const q = "WITH x AS (SELECT '--' AS marker) UPDATE conversation.chat_messages SET content = $1";`,
+  w29_sql_block_marker_in_literal: `export const q = "WITH x AS (SELECT '/*' AS a) UPDATE conversation.chat_messages SET content = '*/'";`,
+  w30_sql_apostrophe_in_quoted_identifier: `export const q = 'WITH x AS (SELECT 1 AS "owner\\'s") UPDATE conversation.chat_messages SET content = $1';`,
+  w31_sql_doubled_quote_in_identifier: `export const q = 'WITH x AS (SELECT 1 AS "a""b") UPDATE "conversation"."chat_messages" SET content = $1';`,
+  w27_fenced_client_bulkwrite: `declare const fencedClientBulkWrite: (c: unknown, db: string, ops: object[]) => Promise<unknown>;\nexport const f = () => fencedClientBulkWrite(null, 'pipeshub', [{ namespace: 'pipeshub.chatSessionMessages', name: 'insertOne', document: {} }]);`,
+};
+
+/**
+ * Writes no static analysis can see: the model handed through a helper typed \`Model<any>\` or a structural type, an SQL
+ * table from a parameter. A new module doing one still reaches a conversation model, collection or table, so it is
+ * flagged as an unlisted reader; the runtime guard catches the MongoDB ones.
+ */
+const REFERENCES_ONLY: Record<string, string> = {
+  r01_model_any_helper: `import type { Model } from 'mongoose';\nimport { ChatSession } from ${S};\nconst wipe = (m: Model<any>) => m.deleteMany({});\nwipe(ChatSession);`,
+  r02_structural_helper: `import { ChatSession } from ${S};\nconst go = (m: { deleteMany(q: object): unknown }) => m.deleteMany({});\ngo(ChatSession);`,
+  r03_collection_name_only: `export const name = 'chatSessionMessages';`,
+  r04_namespace_only: `export const ns = (db: string) => \`\${db}.chatSessions\`;`,
+};
+
+/** Shapes that are not writes: reads, types, comments, other tables, a module path. */
+const NOT_WRITES: Record<string, string> = {
+  n01_read: `import { ChatSession } from ${S};\nexport const f = () => ChatSession.findOne({}).lean();`,
+  n02_type_only: `import type { ChatSessionMessage } from ${M};\nexport type T = typeof ChatSessionMessage;`,
+  n03_comment: `// ChatSession.updateOne would bypass the repository\nexport const x = 1;`,
+  n04_saved_search_sql: `export const q = 'INSERT INTO conversation.semantic_searches (id) VALUES ($1)';`,
+  n05_select: `export const q = 'SELECT id FROM conversation.chat_sessions WHERE org_id = $1';`,
+  n06_other_model_update: `import mongoose from 'mongoose';\nmongoose.model('Org').updateOne({}, {});`,
+  n07_count: `import { ChatSession } from ${S};\nexport const f = () => ChatSession.countDocuments({});`,
+  n08_other_table_prefix: `export const q = 'UPDATE conversation.chat_messages_archive SET x = 1';`,
+  n09_prose_message: `export const msg = 'Could not update chat_sessions for this org';`,
+  n10_type_position: `import { ChatSession } from ${S};\nexport type T = ReturnType<typeof ChatSession.updateOne>;`,
+  n11_other_model_batcher: `declare const transactionWrites: { insert(tx: unknown, m: unknown, d: unknown[]): void };\ndeclare const Org: unknown;\ntransactionWrites.insert(null, Org, []);`,
+  n12_select_with_update_word: `export const q = "SELECT id FROM conversation.chat_messages WHERE content ILIKE '%update chat_messages%'";`,
+  n13_string_naming_method: `export const s = 'ChatSession.updateOne is not allowed here';`,
+  n14_query_merge: `import { ChatSession } from ${S};\nexport const f = () => ChatSession.find({}).merge({ orgId: 'o' }).lean();`,
+  n15_sql_comment_only: `export const q = 'SELECT 1 -- then UPDATE conversation.chat_messages SET content = $1';`,
+};
+
+const fixtures = (): Record<string, string> => ({
+  [join(FIX, 'barrel.ts')]: `export { ChatSession } from ${S};`,
+  ...Object.fromEntries(
+    // Each a module of its own (`export {}`), so names declared in one do not meet the others' or the DOM's globals.
+    Object.entries({ ...BYPASSES, ...NOT_WRITES, ...REFERENCES_ONLY }).map(([name, text]) => [join(FIX, `${name}.ts`), `${text}\nexport {};\n`]),
+  ),
+});
+
+/**
+ * What the lists must say about the findings: every writer outside the seam listed as a writer, every other module
+ * that reaches a conversation store listed as a reader or writer, and no entry left that no longer applies.
+ */
+export const listProblems = (
+  found: ReadonlyMap<string, FileFindings>,
+  writers: Readonly<Record<string, Writer>>,
+  readers: Readonly<Record<string, string>>,
+  sourceOf: (path: string) => string | undefined,
+): { unlisted: string[]; stale: string[] } => {
+  const unlisted: string[] = [];
+  for (const [path, f] of found) {
+    if (path.startsWith(SEAM)) continue;
+    if (f.writes.length > 0 && writers[path] === undefined) {
+      unlisted.push(`${path} writes: ${f.writes.map((w) => `${String(w.line)} ${w.what}`).join('; ')}`);
+    } else if (writers[path] === undefined && readers[path] === undefined) {
+      unlisted.push(`${path} reaches a conversation store: ${f.references.map((r) => `${String(r.line)} ${r.what}`).join('; ')}`);
+    }
+  }
+  const stale: string[] = [];
+  for (const [path, writer] of Object.entries(writers)) {
+    const f = found.get(path);
+    const source = sourceOf(path);
+    const keeps = writer.dynamic
+      ? source !== undefined && (f !== undefined || (writer.stillWrites?.test(source) ?? false))
+      : (f?.writes.length ?? 0) > 0;
+    if (!keeps) stale.push(`${path} (writer)`);
+  }
+  for (const path of Object.keys(readers)) {
+    const f = found.get(path);
+    if (f === undefined || f.writes.length > 0) stale.push(`${path} (reader)`);
+  }
+  return { unlisted, stale };
+};
+
+const sourceOf = (path: string): string | undefined => {
+  try {
+    return readFileSync(join(SRC, path), 'utf8');
+  } catch {
+    return undefined;
+  }
+};
+
+describe('conversation write seam', function () {
+  // One program of the whole source tree, with the type checker: a few seconds, in a child process.
+  this.timeout(180_000);
+  let analysis: { of(path: string): FileFindings };
+  let found = new Map<string, FileFindings>();
+
+  before(() => {
+    // In a process of its own: the program takes about 2 GB, which a worker running the whole suite cannot spare.
+    const run = spawnSync(process.execPath, ['-r', 'ts-node/register', join(__dirname, 'support', 'conversation-write-analysis.cli.ts')], {
+      cwd: APPS,
+      input: JSON.stringify({ src: SRC, tsconfig: join(APPS, 'tsconfig.json'), extra: fixtures() }),
+      env: { ...process.env, TS_NODE_PROJECT: join(APPS, 'tsconfig.test.json'), TS_NODE_TRANSPILE_ONLY: 'true' },
+      maxBuffer: 64 * 1024 * 1024,
+      encoding: 'utf8',
+    });
+    if (run.status !== 0) throw new Error(`the write analysis failed (${String(run.status)}): ${run.stderr.slice(0, 2000)}`);
+    const out = JSON.parse(run.stdout) as { all: Array<[string, FileFindings]>; files: Record<string, FileFindings> };
+    analysis = {
+      of: (path) => {
+        const findings = out.files[path];
+        if (findings === undefined) throw new Error(`${path} was not analysed`);
+        return findings;
+      },
+    };
+    found = new Map(out.all.filter(([path]) => !path.startsWith('__seam_fixtures__/')));
+  });
+
+  it('names the conversation models and collections as the models do', () => {
+    const models = [ChatSession, ChatSessionMessage, Citation, ChatAnswerClosure, Conversation, AgentConversation] as Array<{
+      modelName: string;
+      collection: { collectionName: string };
+    }>;
+    expect(models.map((m) => m.modelName)).to.deep.equal([...CONVERSATION_MODEL_NAMES]);
+    expect(models.map((m) => m.collection.collectionName)).to.deep.equal([...CONVERSATION_COLLECTIONS]);
+  });
+
+  describe('the analysis', () => {
+    for (const name of Object.keys(BYPASSES)) {
+      it(`finds the write in ${name}`, () => {
+        expect(analysis.of(join(FIX, `${name}.ts`)).writes, BYPASSES[name]).to.not.be.empty;
+      });
+    }
+    for (const name of Object.keys(REFERENCES_ONLY)) {
+      it(`finds a reference, and so flags a new module, in ${name}`, () => {
+        expect(analysis.of(join(FIX, `${name}.ts`)).references, REFERENCES_ONLY[name]).to.not.be.empty;
+      });
+    }
+    for (const name of Object.keys(NOT_WRITES)) {
+      it(`finds no write in ${name}`, () => {
+        expect(analysis.of(join(FIX, `${name}.ts`)).writes, NOT_WRITES[name]).to.be.empty;
+      });
+    }
+    it('finds the repository’s own writes on both stores, so it looks in the right place', () => {
+      for (const path of [`${SEAM}mongo.ts`, `${SEAM}pg.ts`, `${SEAM}durable-rows/mongo.ts`, `${SEAM}row-writer/mongo.ts`]) {
+        expect(found.get(path)?.writes.length ?? 0, path).to.be.greaterThan(0);
+      }
+    });
+  });
+
+  it("the durable harness's writer and history source reach conversations only through the repository, on both stores", () => {
+    for (const path of [
+      'libs/repositories/agent-harness/conversation-writer/mongo.ts',
+      'libs/repositories/agent-harness/conversation-writer/pg.ts',
+      'libs/repositories/agent-harness/history-source/mongo.ts',
+      'libs/repositories/agent-harness/history-source/pg.ts',
+    ]) {
+      expect(found.get(path), path).to.equal(undefined);
+      expect(WRITERS_OUTSIDE_THE_SEAM, path).to.not.have.property(path);
+    }
+  });
+
+  it('no module outside the repository writes or reads conversations unless it is listed', () => {
+    const { unlisted } = listProblems(found, WRITERS_OUTSIDE_THE_SEAM, READERS_OUTSIDE_THE_SEAM, sourceOf);
+    expect(
+      unlisted,
+      'Reach conversations through ConversationRepository (libs/repositories/conversation/), whose writes are what ' +
+        'every later change record is taken from; or list the module in tests/libs/repositories/support/conversation-stores.ts with why:\n  ' +
+        unlisted.join('\n  '),
+    ).to.deep.equal([]);
+  });
+
+  it('the lists hold no entry that no longer applies (they only shrink)', () => {
+    const { stale } = listProblems(found, WRITERS_OUTSIDE_THE_SEAM, READERS_OUTSIDE_THE_SEAM, sourceOf);
+    expect(stale, 'remove these from conversation-stores.ts, or move a reader that now writes').to.deep.equal([]);
+  });
+
+  describe('the list check itself (negative controls, independent of the real tree)', () => {
+    const write = { line: 1, what: 'updateOne on model' };
+    const ref = { line: 1, what: 'import of a conversation model' };
+    const tree = new Map<string, FileFindings>([
+      [`${SEAM}mongo.ts`, { references: [ref], writes: [write] }],
+      ['listed/writer.ts', { references: [ref], writes: [write] }],
+      ['listed/reader.ts', { references: [ref], writes: [] }],
+    ]);
+    const writers: Record<string, Writer> = { 'listed/writer.ts': { kind: 'repository', why: 'x' } };
+    const readers = { 'listed/reader.ts': 'x' };
+    const none = (): undefined => undefined;
+
+    it('a clean tree has no problem', () => {
+      expect(listProblems(tree, writers, readers, none)).to.deep.equal({ unlisted: [], stale: [] });
+    });
+    it('a new writer past the repository is caught', () => {
+      const sneak = new Map(tree).set('modules/x/sneak.ts', { references: [], writes: [write] });
+      expect(listProblems(sneak, writers, readers, none).unlisted).to.have.length(1);
+    });
+    it('a listed reader that starts writing is caught', () => {
+      const turned = new Map(tree).set('listed/reader.ts', { references: [ref], writes: [write] });
+      expect(listProblems(turned, writers, readers, none).unlisted).to.have.length(1);
+    });
+    it('an unlisted reader is caught', () => {
+      const reads = new Map(tree).set('modules/x/peek.ts', { references: [ref], writes: [] });
+      expect(listProblems(reads, writers, readers, none).unlisted).to.have.length(1);
+    });
+    it('an entry whose module stopped writing is stale', () => {
+      const moved = new Map(tree).set('listed/writer.ts', { references: [ref], writes: [] });
+      expect(listProblems(moved, writers, readers, none).stale).to.deep.equal(['listed/writer.ts (writer)']);
+    });
+  });
+});

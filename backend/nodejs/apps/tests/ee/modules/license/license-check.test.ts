@@ -250,6 +250,7 @@ describe('license check: features, install and the permission sync answer', () =
         license: null,
         permissionSync: null,
         hadDevelopmentKey: false,
+        hadPurchasedKey: false,
       });
     });
 
@@ -284,10 +285,14 @@ describe('license check: features, install and the permission sync answer', () =
       expect(lapsed.status).to.equal('expired');
       expect(lapsed.license?.type).to.equal('pro');
       expect(lapsed.hadDevelopmentKey).to.equal(true);
+      expect(lapsed.hadPurchasedKey).to.equal(true);
 
       const purchaseOnly = new MemoryStore();
       await installLicense(purchaseOnly, signed(payload()), NOW);
-      expect((await licenseStatus(purchaseOnly, NOW)).hadDevelopmentKey).to.equal(false);
+      expect(await licenseStatus(purchaseOnly, NOW)).to.deep.include({
+        hadDevelopmentKey: false,
+        hadPurchasedKey: true,
+      });
     });
 
     it('writes nothing for a key that has not started yet', async () => {

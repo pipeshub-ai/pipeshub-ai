@@ -37,6 +37,7 @@ from app.modules.indexing.parse_now_marker import (
 from app.modules.indexing.replay_set import note_record_completed
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.ai_mode import IMAGE_DESCRIPTION, indexing_allows
+from app.modules.pipeline.record_indexed import run_record_indexed_hook
 from app.modules.record_metadata.builtin import ticket_metadata
 from app.modules.record_metadata.projection import (
     DOWNLOADED_REV,
@@ -80,7 +81,7 @@ from app.modules.transformers.transformer import (
     TransformContext,
     Transformer,
 )
-from app.modules.transformers.vectorstore import WRITTEN_UNDER, VectorStore
+from app.modules.transformers.vectorstore import WRITTEN_UNDER, VectorStore, _embeddable
 from app.services.base_client import ServiceUnavailableError
 from app.services.cache.invalidation_hooks import notify_record_indexed
 from app.services.featureflag.platform_settings import (
@@ -540,6 +541,9 @@ class SinkOrchestrator(Transformer):
             if ctx.indexed_at_ms is not None:
                 with stage("graph.replay_note"):
                     await _landed(note_record_completed(record_id, ctx.indexed_at_ms, self.logger))
+                # After the swap and the writes above, so a cancel during the hook skips none of them.
+                if not ctx.record_indexed_told:
+                    await self._tell_record_indexed(ctx)
         # Also reached when the record was already COMPLETED and nothing was re-indexed.
         with stage("graph.project"):
             await _landed(self._project_properties(ctx, record_doc))
@@ -1251,7 +1255,14 @@ class SinkOrchestrator(Transformer):
             external_record_group_id=record.external_record_group_id,
             org_id=record.org_id,
         )
+        if swap is None:  # a swap is finished first: the hook runs after `swap.finish` then
+            await self._tell_record_indexed(ctx)
         return True
+
+    async def _tell_record_indexed(self, ctx: TransformContext) -> None:
+        record = ctx.record
+        await run_record_indexed_hook(self.graph_provider, record.org_id, record.id, record.virtual_record_id)
+        ctx.record_indexed_told = True
 
     # ------------------------------------------------------------------
     # Phase 2: ENRICH — run by the classify pipeline stage once the record is
@@ -1300,7 +1311,7 @@ class SinkOrchestrator(Transformer):
         """The summary point of ``ctx.record``'s classification; nothing when it has no summary."""
         record = ctx.record
         metadata = record.semantic_metadata
-        if metadata is None or not (metadata.summary or "").strip():
+        if metadata is None or not _embeddable((metadata.summary or "").strip()):
             return
         # Not wrapped in a stage: it times its own steps.
         await self.vector_store.index_record_summary(
@@ -1566,6 +1577,16 @@ class SinkOrchestrator(Transformer):
             self.logger.warning(
                 "Reconciliation metadata of record %s not saved after a cancel: %s", record_id, type(exc).__name__,
             )
+        record = ctx.record
+        # An open swap was not finished on this cancel: the record's twins still hold the old copy, so no hook.
+        swap_open = keep_old_copy.current_swap(record_id, record.virtual_record_id) is not None
+        if ctx.indexed_at_ms is not None and not ctx.record_indexed_told and not swap_open:
+            # A deadline of its own, longer than the hook's budget: the runner's timeout is what ends it.
+            with contextlib.suppress(Exception):
+                await _landed(
+                    run_record_indexed_hook(self.graph_provider, record.org_id, record_id, record.virtual_record_id),
+                    bounded=True,
+                )
 
     async def _save_reconciliation_metadata(self, ctx: TransformContext) -> None:
         if ctx.reconciliation_context and ctx.reconciliation_context.new_metadata:

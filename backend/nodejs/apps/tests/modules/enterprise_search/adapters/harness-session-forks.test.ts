@@ -5,7 +5,10 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema';
 import { AgentSessionForkModel } from '../../../../src/libs/repositories/agent-harness/session-forks/schema/session-forks.schema';
-import { HarnessSessionForkStore } from '../../../../src/libs/repositories/agent-harness/session-forks/mongo';
+import {
+  HarnessSessionForkStore,
+  sourceMessage,
+} from '../../../../src/libs/repositories/agent-harness/session-forks/mongo';
 import { forkRecordId } from '../../../../src/modules/agent-harness/domain/session-forks';
 import { ForkAlreadyCommittedError } from '../../../../src/modules/agent-harness/ports/session-forks';
 import { EMPTY_LEDGER } from '../../../../src/modules/agent-harness/domain/session-import';
@@ -423,6 +426,31 @@ describe('HarnessSessionForkStore', () => {
       }
       expect((thrown as Error).message).to.equal('A copied citation was not written');
       expect(messages.called).to.equal(false);
+    });
+  });
+
+  describe('sourceMessage: who sent a row', () => {
+    const BOB = new Types.ObjectId('507f191e810c19729de860eb');
+    const ALICE = new Types.ObjectId('507f191e810c19729de860ec');
+    const row = (fields: Record<string, unknown>) =>
+      sourceMessage({ content: 'x', citations: [], ...fields });
+
+    it("reads a chat-loop question's author and answer's asker as their sender, as the rest of the chat does", () => {
+      expect(row({ messageType: 'user_query', authorUserId: BOB }).senderId).to.equal(String(BOB));
+      expect(row({ messageType: 'bot_response', requestedBy: BOB }).senderId).to.equal(String(BOB));
+      expect(row({ messageType: 'note', authorUserId: BOB }).senderId).to.equal(String(BOB));
+      expect(row({ messageType: 'error', requestedBy: BOB }).senderId).to.equal(String(BOB));
+    });
+
+    it('takes a harness row\'s senderId over the chat loop\'s fields, and reads a row with none as the owner\'s', () => {
+      expect(row({ messageType: 'bot_response', senderId: ALICE, requestedBy: BOB }).senderId).to.equal(String(ALICE));
+      expect(row({ messageType: 'bot_response' }).senderId).to.equal(null);
+      expect(row({ messageType: 'user_query', senderId: null, authorUserId: null }).senderId).to.equal(null);
+    });
+
+    it("never reads an answer's author field or a question's asker field as its sender", () => {
+      expect(row({ messageType: 'bot_response', authorUserId: BOB }).senderId).to.equal(null);
+      expect(row({ messageType: 'user_query', requestedBy: BOB }).senderId).to.equal(null);
     });
   });
 });

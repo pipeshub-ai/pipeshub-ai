@@ -547,6 +547,9 @@ class NamedNode:
     key: str
     id: str
     doc: Mapping[str, Any]
+    #: Extra fields a listing extension puts on the node's listing row (``KnowledgeHubService.named_node_items`` sets each on the row
+    #: after the row is built; a key the row already has is refused). Empty for every node a selection or a limit names.
+    extra: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def node_type(self) -> str:

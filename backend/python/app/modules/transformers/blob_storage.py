@@ -1194,12 +1194,13 @@ class BlobStorage(Transformer):
         if not nodejs_endpoint:
             raise ValueError("Missing CM endpoint configuration")
 
+        # A failed read must raise, not read as "local": an S3 org's upload sent that way is refused by S3.
         storage = await self.config_service.get_config(
-            config_node_constants.STORAGE.value, use_cache=True
-        )
-        storage_type = storage.get("storageType")
-        if not storage_type:
-            raise ValueError("Missing storage type configuration")
+            config_node_constants.STORAGE.value, use_cache=True, raise_on_error=True
+        ) or {}
+        # No storage type of its own or inherited: the storage service falls back to the
+        # deployment's default, else local, and "local" sends every call through it.
+        storage_type = storage.get("storageType") or "local"
 
         return headers, nodejs_endpoint, storage_type
 
@@ -1732,7 +1733,9 @@ class BlobStorage(Transformer):
         if not virtual_record_id:
             raise ValueError(f"record {record_id} has no virtual record id to store under")
         # Use exclude_none=True to skip None values, then clean empty values
-        record_dict = record.model_dump(mode='json', exclude_none=True)
+        # Without the source's fields: the stored content is shared by every record with the same bytes, and those
+        # fields are one record's own. A reader takes them from that record in the graph.
+        record_dict = record.model_dump(mode='json', exclude_none=True, exclude={"edition_fields"})
         record_dict = self._clean_empty_values(record_dict)
 
         storage_path = await self._build_hierarchical_storage_path(record, virtual_record_id)
@@ -2441,6 +2444,7 @@ class BlobStorage(Transformer):
         attempt: "Callable[[], Awaitable[Any]]",
         *,
         idempotent: bool = True,
+        report_downstream: bool = True,
     ) -> Any:  # noqa: ANN401 - returns whatever the attempt returns
         """Run *attempt* again on a transient failure, with jittered backoff.
 
@@ -2449,13 +2453,17 @@ class BlobStorage(Transformer):
         established, or it died before the body was fully written. Anything
         after that point may already have been processed, and a repeat would
         create a duplicate.
+
+        ``report_downstream=False`` is for a call whose result the caller can do
+        without (a cache): it fails the same way, but is not counted as storage
+        timing out or being down, which would slow every worker's other work.
         """
         for number in range(1, _STORAGE_RETRY_ATTEMPTS + 1):
             try:
                 return await attempt()
             except Exception as error:
                 timed_out = isinstance(error, asyncio.TimeoutError)
-                if timed_out:
+                if timed_out and report_downstream:
                     get_default_downstream_feedback().report_timeout(_STORAGE_SERVICE_NAME)
                 retryable = (
                     isinstance(error, aiohttp.ClientConnectorError)
@@ -2465,7 +2473,7 @@ class BlobStorage(Transformer):
                 if not retryable:
                     raise
                 if number >= _STORAGE_RETRY_ATTEMPTS:
-                    if not timed_out:
+                    if not timed_out and report_downstream:
                         get_default_downstream_feedback().report_unavailable(_STORAGE_SERVICE_NAME)
                     raise
                 delay = random.uniform(

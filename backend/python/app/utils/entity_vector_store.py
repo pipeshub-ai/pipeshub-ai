@@ -56,21 +56,22 @@ async def warm_up_entity_vector_store(container: Any, logger_: Any) -> None:  # 
 
 
 async def _wait_for_the_bundled_embedder(container: Any, logger_: Any) -> None:  # noqa: ANN401
-    """When the org embeds with the bundled server, wait for it to listen: started with the stack, it binds its port
-    only once its model is loaded, and a warm-up before that logged a warning for each refused attempt. Settings that
-    cannot be read: no wait, the warm-up retries as it did."""
+    """When the deployment embeds with the bundled server, wait for it to listen: started with the stack, it binds its
+    port only once its model is loaded, and a warm-up before that logged a warning for each refused attempt. Read as
+    start-up reads the embedding models, with no org bound. Settings that cannot be read: no wait, the warm-up retries
+    as it did."""
     from app.config.constants.ai_models import (
         LOCAL_EMBEDDING_PROVIDERS,
         embedder_in_use,
     )
-    from app.config.constants.service import config_node_constants
+    from app.edition_services import startup_embedding_configs
     from app.utils.embedding_server_client import wait_until_serving
 
     try:
-        settings = await container.config_service().get_config(config_node_constants.AI_MODELS.value, use_cache=False)
+        configs = await startup_embedding_configs(container.config_service())
     except Exception:
         return
-    if embedder_in_use(settings)[0] in LOCAL_EMBEDDING_PROVIDERS:
+    if embedder_in_use({"embedding": configs})[0] in LOCAL_EMBEDDING_PROVIDERS:
         await wait_until_serving(logger_)
 
 

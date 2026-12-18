@@ -1,4 +1,5 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
+import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { applyProjectScope } from './project-context';
 
@@ -97,6 +98,18 @@ export const assignKeywordSearchBudgetToPayload = (
 };
 
 /**
+ * Forward the turn's date bounds (`createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore`) to every
+ * chat mode, as the AI service's request filters; the turn's search and `find_records` stay inside them.
+ * Omitted when absent, so a turn without them sends the payload it always did.
+ */
+export const assignTurnDatesToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  Object.assign(payload, turnDatesOf(body));
+};
+
+/**
  * Forward `codeVectorScope` (`units` | `summary`) to every chat mode: `summary`
  * searches a code file by its record summary alone. Omitted when absent or
  * unknown, so Python searches every point as before.
@@ -173,7 +186,11 @@ const resumeOf = (
  * `/chat`. The project's tool scope is applied after the request's own
  * `tools`, so a project always narrows what the caller asked for.
  */
-/** The answer to a tool approval card, for the agent paths (where MCP and toolset tools run). */
+/**
+ * The answer to a tool approval card, for the agent paths (where MCP and toolset tools run), with the row of
+ * the card it answers (`cardRowId`) that the turn guard bound it to: the AI backend runs the call only while
+ * the history it is sent still gives the model that row.
+ */
 const assignToolApprovalToPayload = (
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
@@ -209,6 +226,7 @@ export const buildAiChatRequest = (
   };
   assignRetrievalContextToPayload(payload, body);
   assignKeywordSearchBudgetToPayload(payload, body);
+  assignTurnDatesToPayload(payload, body);
   assignCodeVectorScopeToPayload(payload, body);
 
   let path: string;

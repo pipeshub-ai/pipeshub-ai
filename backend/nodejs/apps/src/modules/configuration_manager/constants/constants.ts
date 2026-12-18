@@ -50,6 +50,19 @@ export const AI_MODEL_TYPES = [
 
 export type AIModelType = (typeof AI_MODEL_TYPES)[number];
 
+/**
+ * The types the AI service can health-check. Adding, batch-adding and updating
+ * a model save it only after its check passes, so those accept only these types.
+ */
+export const HEALTH_CHECKED_MODEL_TYPES = [
+  'llm',
+  'embedding',
+  'imageGeneration',
+  'tts',
+  'stt',
+  'decision',
+] as const satisfies readonly AIModelType[];
+
 export function isAIModelType(value: string): value is AIModelType {
   return (AI_MODEL_TYPES as readonly string[]).includes(value);
 }
@@ -314,6 +327,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     description:
       'Store, for each connector, who can see which of its records and how they sort, refreshed after every sync, and build the All Records page from that instead of working out access on every request. The page shows the same records either way. The page is built the usual way for a connector that is syncing or cannot use the cache (permissions set on whole groups, items in several places), and for a search, a filter other than source or connector, or sorting by size or type. Neo4j only. Disable to always build the page on each request.',
     defaultEnabled: false,
+  },
+  {
+    key: 'ENABLE_KNOWLEDGE_GRAPH_VIEW',
+    label: 'Knowledge Graph',
+    description:
+      'Show the Knowledge graph page: explore apps, records, topics, categories, departments, named entities and people as connected nodes, next to the code graph. Each person sees only what they already have permission to open, admins included. While off, neither graph is shown.',
+    defaultEnabled: false,
+    beta: true,
   },
 ];
 

@@ -883,14 +883,15 @@ input.secret-field-masked::placeholder {
    the per-surface themed bars.
 
    Escape hatches: .keep-scrollbar, for a surface where position in a long
-   document is itself the information, and the chat answer table scroll area
+   document is itself the information (file previews, including the PDF
+   viewer the highlighter library creates), and the chat answer table scroll area
    below, whose last columns would otherwise look cut off.
    ======================== */
-:where(*:not(.keep-scrollbar):not([data-table-scroll-area]))::-webkit-scrollbar {
+:where(*:not(.keep-scrollbar, .file-preview-pdf-root .PdfHighlighter):not([data-table-scroll-area]))::-webkit-scrollbar {
   display: none;
 }
 
-:where(*:not(.keep-scrollbar):not([data-table-scroll-area])) {
+:where(*:not(.keep-scrollbar, .file-preview-pdf-root .PdfHighlighter):not([data-table-scroll-area])) {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
@@ -934,6 +935,11 @@ input.secret-field-masked::placeholder {
     scrollbar-width: thin;
     scrollbar-color: var(--gray-8) var(--fill-muted);
   }
+}
+
+/* A preview with its own zoom overrides this; the image renderer sizes by it. */
+:root {
+  --preview-zoom: 1;
 }
 
 .kb-search-input::placeholder {
@@ -2081,6 +2087,15 @@ th code {
     min-height: 44px;
     display: inline-flex;
     align-items: center;
+  }
+  /* The boxes that hold the grown controls grow with them, so a label or a typed word sits in the middle of its box, not at the bottom of a box too short for it. */
+  .graph-explorer .rt-SegmentedControlRoot {
+    height: auto;
+    min-height: 44px;
+  }
+  .graph-explorer .rt-TextFieldRoot {
+    height: auto;
+    min-height: 44px;
   }
 }
 

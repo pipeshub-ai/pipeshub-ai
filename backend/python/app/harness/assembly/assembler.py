@@ -78,6 +78,10 @@ from app.harness.assembly.loop import (
     run_transports,
 )
 from app.harness.assembly.memory_extraction import memory_extraction_steps
+from app.harness.assembly.misconfigured import (
+    misconfigured_refusal,
+    misconfigured_toolsets,
+)
 from app.harness.assembly.model import (
     HelperMeter,
     admitted,
@@ -138,6 +142,7 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
 from app.harness.memory_asks import memory_asks
@@ -254,7 +259,7 @@ if TYPE_CHECKING:
     from harness_core.engines.outcome.loop import LoopSettled
     from harness_core.gateway.priority_gate import ProviderAdmission
     from harness_core.journal.ports import LiveSinkPort
-    from harness_core.journal.types import JournalEvent
+    from harness_core.journal.types import JournalEvent, NewEvent
     from harness_core.kernel.durable.context_compiler import ContextHost
     from harness_core.kernel.durable.effects import ToolEffect
     from harness_core.kernel.durable.ports import (
@@ -445,15 +450,28 @@ def _provenance_events(ledger: object, run_id: str) -> Sequence[JournalEvent]:
     return provenance.events_of(run_id) if provenance is not None else ()
 
 
+def outcome_feed(fed: object, run_id: str, *, pinned: bool) -> object:
+    """The provenance a run's outcome lists what it gathered from. A run whose host pinned its history never received
+    the session's imported history: its outcome is replayed from its own events without imports
+    (``PipeshubReplay(imports_shown=False)``, as its own-work label is). The session's policy ledger ``fed`` stays as it
+    is, conservative, for the flow rules and classification."""
+    if not pinned:
+        return fed
+    own = ProvenanceLedger(PipeshubReplay(imports_shown=False))
+    own.apply(_provenance_events(fed, run_id))
+    return ProvenanceFeed(own)
+
+
 def cut_short_settle(
-    fed: object, run_id: str, deliverable: Deliverable
+    fed: object, run_id: str, deliverable: Deliverable, *, pinned: bool = False
 ) -> Callable[[RunEnding], LoopSettled | None]:
     """A loop run's settle step (WP-100): its cut-short answer's outcome, from what the session's provenance ledger
     ``fed`` saw it gather and the files it showed the person (R36COVER-FU-5, R50JFIX-1)."""
 
     def settle(ending: RunEnding) -> LoopSettled | None:
+        feed = outcome_feed(fed, run_id, pinned=pinned)
         return loop_settled(
-            ending, run_id, with_sources(_provenance_events(fed, run_id), run_id, fed), deliverable,
+            ending, run_id, with_sources(_provenance_events(feed, run_id), run_id, feed), deliverable,
             saved=presented_names(ending.events, run_id),
         )
 
@@ -690,7 +708,7 @@ class PipesHubRuntimeAssembler:
             usage: RunUsageScope = NO_RUN_USAGE_SCOPE
             try:
                 # Before the first model call and before the tools load: what the attempt's model spend is recorded
-                # as beyond its ledger account, and whether the run may spend at all (``RunUsage``).
+                # as beyond its ledger account, and whether the run may spend at all (``RunUsagePort``).
                 usage = await run_usage().begin(run, model, log)
                 memory = run_memory(run, claim, log)
                 workspace = await self._run_code_workspace(claim, run)
@@ -724,6 +742,7 @@ class PipesHubRuntimeAssembler:
             finally:
                 await usage.end()
 
+        from app.harness.not_approvable import not_approvable_asks
         from app.harness.tool_rules import ToolRulesPolicy
 
         # A runtime build() does not return is one the driver can never close: from here to the return, a failure
@@ -733,7 +752,9 @@ class PipesHubRuntimeAssembler:
 
             # The kernel feeds the ledger the session's stream only when the flow rule or a classification reads it.
             sessions = SessionSourceLedger(
-                inherited=inherited_label(claim.spec), inherited_fields=inherited_fields(claim.spec)
+                inherited=inherited_label(claim.spec),
+                inherited_fields=inherited_fields(claim.spec),
+                pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
             )
             ledger = (
                 GrantingLedger(sessions, inherited_grants(claim.spec, enabled=tuning.conversation_grants))
@@ -756,10 +777,16 @@ class PipesHubRuntimeAssembler:
                 else ProvenanceFeed(ProvenanceLedger(PipeshubReplay())) if claim.journal_accepts(OUTCOME_LEDGER) else None
             )
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
+                pinned = run.history_pinned
+
+                def outcome() -> list[NewEvent]:
+                    feed = outcome_feed(fed, run.run_id, pinned=pinned)
+                    return loop_outcome_events(_provenance_events(feed, run.run_id), run.run_id, feed)
+
                 built.presenter.use_outcome(
-                    lambda: loop_outcome_events(_provenance_events(fed, run.run_id), run.run_id, fed),
+                    outcome,
                     # WP-100: a cut-short answer's outcome, worded by the chat that advertises it.
-                    settle=cut_short_settle(fed, run.run_id, pinned_deliverable(claim.spec, run.query))
+                    settle=cut_short_settle(fed, run.run_id, pinned_deliverable(claim.spec, run.query), pinned=pinned)
                     if claim.journal_accepts(OUTCOME_WORDS)
                     else None,
                 )
@@ -810,14 +837,20 @@ class PipesHubRuntimeAssembler:
                 tools=built.port,
                 content=content,
                 bindings=durable,
-                # An outside policy outermost, asked after every rule under it.
-                approval=external_policy_gate().guard(
-                    rules,
-                    external_policy,
-                    org_id=run.org_id,
-                    run_id=run.run_id,
+                # An outside policy outermost among the rules, asked after every rule under it; around it, what the
+                # card says of a call the host's own checks refuse however it is answered (8f).
+                approval=not_approvable_asks(
+                    external_policy_gate().guard(
+                        rules,
+                        external_policy,
+                        org_id=run.org_id,
+                        run_id=run.run_id,
+                        log=log,
+                        dry_run=dry_run(claim.spec),
+                    ),
+                    context=env.context,
+                    registry=tools.registry,
                     log=log,
-                    dry_run=dry_run(claim.spec),
                 ),
                 ledger=fed,
                 connect=built.catalog.connect_gate(),
@@ -863,6 +896,8 @@ class PipesHubRuntimeAssembler:
                 audience=run.history_audience,
                 # A chat others read: earlier turns as their questions and answers' text only (``x.pipeshub.history``).
                 answers_only_history=run.history_answers_only,
+                # The host pinned the earlier turns (``x.pipeshub.history`` ``pinned``): those alone, then the run's own.
+                pinned_history=run.previous_conversations if run.history_pinned else None,
                 delegation=None
                 if command
                 else with_code_task(
@@ -1178,6 +1213,46 @@ class RunTools:
     workspace: RunCodeWorkspace | None = None
 
 
+async def without_room_withheld_skills(env: ToolEnvironment, run: RunContext, log: HarnessLog | None = None) -> RunContext:
+    """``run`` without the asker's own skills when others read its answer (the edition's ``reads_own_skills``, as the
+    loop's skill manager reads it): admission pins the person's offer without knowing who reads the answer, so such a
+    pin is withheld here, not lost. A skill that no longer holds for the person stays, and the run still reports it."""
+    if not run.skills:
+        return run
+    from app.modules.agents.chat_extension import get_chat_extension
+
+    if get_chat_extension().reads_own_skills(env.context):
+        return run
+    from app.agents.agent_loop.skills.bundle_source import SKILL_READER_IDENTITY
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+    from app.agents.agent_loop.skills.offer import skill_viewers
+
+    store = GraphSkillStore(env.context.graph_provider, run.org_id, SKILL_READER_IDENTITY)
+    agent_key = run.agent.agent_key if run.agent is not None else None
+    viewers = skill_viewers(env.context)
+
+    async def own(name: str) -> bool:
+        """The person's own: in force for them, and not for nobody; without an agent every live skill is in force,
+        so it is theirs when they wrote it."""
+        if not await store.in_force(name, agent_key, viewers):
+            return False
+        if agent_key is None:
+            return await store.created_by(name) in {v for v in viewers if v}
+        return not await store.in_force(name, agent_key)
+
+    withheld = {name for name in run.skills if await own(name)}
+    if not withheld:
+        return run
+    if log is not None:
+        log.info("run.skills_withheld", skills=sorted(withheld), reason="read_by_others")
+    return run.model_copy(
+        update={
+            "skills": tuple(name for name in run.skills if name not in withheld),
+            "skill_digests": {name: d for name, d in run.skill_digests.items() if name not in withheld},
+        }
+    )
+
+
 async def load_run_tools(
     services: RunServices,
     container: RunContainer,
@@ -1196,10 +1271,11 @@ async def load_run_tools(
     """Sources, then the catalog the pin allows, then the pinned items at their pinned digests (CPD-7).
 
     Every granted capability must be present and every pinned digest still the one pinned, else
-    ``CapabilityLost``. The loop and engine assemblers share it; an engine run passes ``check_skills=False``:
+    ``CapabilityLost``; a granted toolset its saved settings cannot build is ``RunRefused`` (``misconfigured``). The loop and engine assemblers share it; an engine run passes ``check_skills=False``:
     it mounts its pinned skills rather than reading them through the loop's skill tools, so the skills source's
     catalog is not what it uses. The item load holds its pinned skills to their pins as it does the loop's.
     """
+    run = await without_room_withheld_skills(env, run, log)
     registry = ToolRegistry()
     # Before the sources load: a connector toolset's calls spend the vendor budget at the run's priority (G-31): its
     # class as the claim named it (G-45), else as its run kind gives it.
@@ -1279,6 +1355,12 @@ async def load_run_tools(
         if log is not None:
             log.info("run.tools_withheld", tools=sorted(withheld), servers=sorted(set(withheld.values())))
     run = without_unset_web_search(run, unset=env.context.web_search_unset, log=log)
+    # Settings a retry cannot fix: the run fails now with words that name the toolset, never the bounded wait.
+    misconfigured = misconfigured_toolsets(run, sourced, env.context.toolset_load_failures)
+    if misconfigured:
+        if log is not None:
+            log.warning("run.toolset_misconfigured", toolsets=sorted(misconfigured))
+        raise misconfigured_refusal(misconfigured, env.context.toolset_config_fixes, env.context.agent_toolsets)
     catalog = build_catalog(run, registry, sourced, missing_skills, sign_in_rejected=rejected, withheld=withheld)
     descriptors: ToolDescriptorSource = container.tool_descriptors()
     if mcp is not None and pinned_live:
@@ -1464,6 +1546,7 @@ def _shape(
         report_confidence=run.chat is None,
         max_turns=claim.spec.budgets.max_turns,
         model=run.model.model_name,
+        history_pinned=run.history_pinned,
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(

@@ -130,6 +130,12 @@ export const EDITION_DOCSTORE_COVERAGE: EditionDocstoreCoverage = {
 };
 
 /**
+ * Mounts this build adds whose `/internal` sub-path is service-only, beyond INTERNAL_ROUTE_NAMESPACES
+ * (libs/middlewares/internal-route-guard.middleware.ts). `:id` stands for one path segment.
+ */
+export const EDITION_INTERNAL_ROUTE_NAMESPACES: readonly string[] = [];
+
+/**
  * Throws to refuse, at start-up, a combination of settings this build does not
  * run. Each Node entry point calls it right after `applyStoreUmbrella()`, before
  * it opens a store or listens; it lives here, import-free, so the Slack bot can
@@ -173,6 +179,23 @@ export const METRICS_CONSENT_DEFAULT = true;
 
 /** Whether recording waits for the admin's Data Collection switch as well as the flag. */
 export const COLLECTION_NEEDS_CONSENT: boolean = false;
+
+/**
+ * Runs on each request's MCP server after its tools are registered and before the ones an admin turned off are removed:
+ * a build may change those tools there (add arguments, wrap a handler), and add hooks to the HTTP client the
+ * @pipeshub-ai/mcp tools call the API with (the code-graph and entity tools do not use it). It cannot add a tool: the controller removes any tool that was not served before the hook ran, since the write
+ * switch, the scope step-up and the admin's tool list know only the catalog's tools. Those checks have already judged the
+ * tool by its name, so a change must keep what the tool does within its class: a read tool stays read-only and needs no
+ * scope its name does not map to. The admin's tool list shows the package's own arguments, not added ones. Typed
+ * `unknown` so this file stays import-free; the MCP controller passes the server, the client and the request. This build changes nothing.
+ */
+export function extendMcpServer(
+  _server: unknown,
+  _httpClient: unknown,
+  _req: unknown,
+): Promise<void> {
+  return Promise.resolve();
+}
 
 /**
  * Guards that run on `POST /ai-mode/preview` and `PUT /ai-mode` after the admin check, before the body is read. This

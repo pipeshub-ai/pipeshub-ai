@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.modules.code_graph.connectors import is_repo_file_without_points
 from app.modules.indexing.record_republish import forced_reindex_event
 from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.pipeline.parse_now import is_folder_record
@@ -50,6 +51,9 @@ _reported_given_up: set[str] = set()
 
 
 STATE_DIRECTORY = "/services/indexing/pointsRepair/"
+# Daily: the virtual record guard keeps new records from losing their points, so the sweep heals an old backlog or a vector
+# store loss, and an hourly pass over every organisation buys nothing for its cost.
+DEFAULT_INTERVAL_S = 86_400.0
 
 
 def state_key(org_id: str) -> str:
@@ -59,7 +63,7 @@ def state_key(org_id: str) -> str:
 @dataclass(frozen=True)
 class RepairSettings:
     mode: str = MODE_ON
-    interval_s: float = 3600.0
+    interval_s: float = DEFAULT_INTERVAL_S
     grace_ms: int = 900_000
     max_requeues: int = 20
     page_size: int = 500
@@ -70,7 +74,7 @@ class RepairSettings:
         mode = (os.getenv("POINTS_REPAIR_MODE") or MODE_ON).strip().lower()
         return cls(
             mode=mode if mode in (MODE_OFF, MODE_DRY_RUN, MODE_ON) else MODE_ON,
-            interval_s=_env_float("POINTS_REPAIR_INTERVAL_SECONDS", 3600.0),
+            interval_s=_env_float("POINTS_REPAIR_INTERVAL_SECONDS", DEFAULT_INTERVAL_S),
             grace_ms=int(_env_float("POINTS_REPAIR_GRACE_SECONDS", 900.0) * 1000),
             max_requeues=int(_env_float("POINTS_REPAIR_MAX_REQUEUES", 20)),
             page_size=max(1, int(_env_float("POINTS_REPAIR_PAGE_SIZE", 500))),
@@ -114,6 +118,9 @@ def _candidate(record: dict[str, Any], indexed_before_ms: int) -> bool:
         and not record.get(PENDING_VIRTUAL_RECORD_ID)
         and not record.get("isPlaceholder")
         and not is_folder_record(record)
+        # Indexed to no points on purpose.
+        and not is_repo_file_without_points(
+            record.get("connectorName"), record.get("recordType"), record.get("recordName"), record.get("externalRecordId"))
         and isinstance(indexed_at, (int, float))
         and indexed_at < indexed_before_ms
     )

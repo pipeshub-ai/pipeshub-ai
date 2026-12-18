@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import logging
 import time
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import UUID, uuid4, uuid5
@@ -29,6 +30,9 @@ from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     USER_LINK_MARK_TTL_MS,
 )
+from app.connectors.core.base.data_processor.indexing_off_deindex import (
+    manual_indexing_on,
+)
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
@@ -37,6 +41,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 from app.connectors.core.base.event_service.event_service import BaseEventService
 from app.connectors.core.base.user_access import delete_user_everywhere
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync.resume_claim import run_start_stamp, start_clock_fields
 from app.connectors.core.sync.sync_coordinator import get_coordinator, stop_wait_sec
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.connectors.services.connector_delete_request import request_connector_delete
@@ -67,6 +72,7 @@ from app.services.graph_db.departments import (
 )
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.messaging.config import messaging_env
 from app.services.paid_cache import access as paid_cache_access
 from app.services.paid_cache.repurge import schedule_org_repurge
 from app.services.principal_lifecycle.org_purge import OrgPurgeDeps, purge_org
@@ -553,7 +559,11 @@ class EntityEventService(BaseEventService):
                 written = bool(await self._handle_user_added(user_payload, bootstrap=True))
             finally:
                 await notify_principals_changed(org_id)  # as process_event does for a userAdded
-            self.logger.info("Wrote the graph user of %s ahead of its userAdded event (written=%s)", user_id, written)
+            if written:
+                self.logger.info("Wrote the graph user ahead of its userAdded event", extra={"target_user_id": user_id})
+            else:
+                self.logger.info("Wrote no graph user ahead of its userAdded event: it exists, or was left to the event",
+                                 extra={"target_user_id": user_id})
             return written
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.step_failed", e, step="ensure_user")
@@ -572,7 +582,9 @@ class EntityEventService(BaseEventService):
             # The login user first, whatever its key (an address that changed must not leave it beside a new one);
             # then a connector's user of this address, which has no userId yet. raise_on_error: the providers
             # answer None to a failed read too, and "nobody" here would mint a second user for someone who is there.
-            by_user_id = await self.graph_provider.get_user_by_user_id(payload["userId"], raise_on_error=True)
+            by_user_id = await self.graph_provider.get_user_by_user_id(
+                payload["userId"], org_id=org_id, raise_on_error=True
+            )
             user_key = (by_user_id.get("id") or by_user_id.get("_key")) if by_user_id else None
             if not user_key:
                 existing_user = await self.graph_provider.get_user_by_email(
@@ -773,8 +785,13 @@ class EntityEventService(BaseEventService):
                 # TTL after the last one's time, before it expires. A write that misses its deadline stops the pass.
                 async def mark(*keys: str) -> None:
                     now = get_epoch_timestamp_in_ms()
+                    stamps = dict.fromkeys(keys, now)
+                    if ConnectorStateKeys.LAST_SYNC_STARTED_AT in stamps:
+                        # The boot resume reads a start time against the claim store's clock.
+                        stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = run_start_stamp(connector_id)
+                        stamps.update(start_clock_fields(connector_id, stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT]))
                     ensure_written(await asyncio.wait_for(self.graph_provider.batch_upsert_nodes(
-                        [{"id": connector_id, **dict.fromkeys(keys, now)}], CollectionNames.APPS.value,
+                        [{"id": connector_id, **stamps}], CollectionNames.APPS.value,
                     ), USER_LINK_MARK_TTL_MS / 4000), "the user-link pass mark")
 
                 note_sync_started(connector_id)
@@ -798,8 +815,9 @@ class EntityEventService(BaseEventService):
             self.logger.debug("Processing user updated event for user %s", payload.get("userId"))
             # raise_on_error: the providers answer None to a failed read too, and
             # "not found" would hide the outage from the classifier.
+            org_id = payload["orgId"]
             existing_user = await self.graph_provider.get_user_by_user_id(
-                payload["userId"], raise_on_error=True
+                payload["userId"], org_id=org_id, raise_on_error=True
             )
 
             if not existing_user:
@@ -807,7 +825,6 @@ class EntityEventService(BaseEventService):
                 return False
 
             user_id = existing_user.get("id") or existing_user.get("_key")
-            org_id = payload["orgId"]
             user_data = {
                 "id": user_id,
                 "userId": payload["userId"],
@@ -899,7 +916,7 @@ class EntityEventService(BaseEventService):
         # The user the event names, by its userId first: the address may belong to a user added since (another userId, and
         # events of two users are not ordered). Then a user of the event's org with this address, never a group, a person,
         # another org's user or one that carries another userId. raise_on_error: a failed read must not read as "no such user".
-        by_user_id = await self.graph_provider.get_user_by_user_id(user_id, raise_on_error=True) if user_id else None
+        by_user_id = await self.graph_provider.get_user_by_user_id(user_id, org_id=org_id, raise_on_error=True) if user_id else None
         if by_user_id:      # a userId is one account, of one org (as userAdded resolves it)
             return by_user_id.get("id") or by_user_id.get("_key"), by_user_id.get("email") or payload["email"]
         existing_user = await self.graph_provider.get_user_by_email(payload["email"], raise_on_error=True, org_id=org_id)
@@ -1027,7 +1044,7 @@ class EntityEventService(BaseEventService):
         self.logger.info("Deleted user %s: %d per-user connection(s) removed", user_key, removed)
         heir = _heir_of(payload)
         if heir:
-            heir_doc = await self.graph_provider.get_user_by_user_id(heir, raise_on_error=True) or {}
+            heir_doc = await self.graph_provider.get_user_by_user_id(heir, org_id=org_id, raise_on_error=True) or {}
             heir_key = str(heir_doc.get("id") or heir_doc.get("_key") or "")
             config_service = self.app_container.config_service()
 
@@ -1421,47 +1438,37 @@ class EntityEventService(BaseEventService):
             # The indexing filters changed while it was off: the full sync owed decides per record whether to index.
             self.logger.info("Connector %s: parked records left to the full sync owed by an indexing filter change", connector_id)
             return 0
+        try:
+            manual = await manual_indexing_on(self.app_container.config_service(), connector_id)
+        except Exception as e:
+            # Unknown is not "auto": indexing what nobody asked for has a cost. The stranded-record sweep asks again
+            # later; with the sweep off nothing would, so the records are re-queued as before.
+            error_class.log_failure(self.logger, "entity_event.step_failed", e, step="read_manual_indexing")
+            if messaging_env.stranded_record_republish_after_seconds > 0:
+                return 0
+            manual, unread = False, True
+        else:
+            unread = False
+        if manual:
+            released = await self._release_records_parked_while_off(connector_id)
+            self.logger.info(
+                "Connector %s has manual indexing on: %d parked record(s) left unindexed", connector_id, released
+            )
+            return 0
 
         producer = self.app_container.messaging_producer
-        filters = {"connectorId": connector_id, **_PARKED_WHILE_OFF}
         requeued = 0
-        # "" rather than None, so the first page has the key predicate too:
-        # Neo4j uses the (connectorId, indexingStatus, reason, id) index only
-        # when every property in it has one.
-        after_key = ""
-        while True:
-            page = await self.graph_provider.get_documents_paginated(
-                CollectionNames.RECORDS.value,
-                limit=_REQUEUE_PAGE_SIZE,
-                filters=filters,
-                sort_field="_key",
-                raise_on_error=True,
-                after_key=after_key,
-            )
-            if not page:
-                break
-            # Advanced before any work, so nothing on this page is read again.
-            after_key = page[-1].get("_key") or page[-1].get("id")
-            if not after_key:
-                self.logger.error(
-                    f"Last parked record of connector {connector_id} has no key; "
-                    "stopping the re-queue rather than reading the page again"
-                )
-                break
-
-            candidates = [
-                (key, record)
-                for record in page
-                if (key := record.get("_key") or record.get("id"))
-                and record.get("origin") == OriginTypes.CONNECTOR.value
-                and is_live_record(record)
-            ]
+        async for candidates in self._parked_record_pages(connector_id):
             now = get_epoch_timestamp_in_ms()
             messages = []
             for key, record in candidates:
                 event_type, payload = record_event(
                     record, record_key=key, connector_id=connector_id
                 )
+                if unread:
+                    # Sent as automatic because the mode could not be read: the handler indexes it rather than
+                    # holding it for a manual index it reads later, which would leave it QUEUED with no event.
+                    payload["indexingModeUnread"] = True
                 messages.append(
                     (key, {"eventType": event_type, "timestamp": now, "payload": payload})
                 )
@@ -1481,14 +1488,58 @@ class EntityEventService(BaseEventService):
                 )
             requeued += len(sent)
 
-            if len(page) < _REQUEUE_PAGE_SIZE:
-                break
-
         if requeued:
             self.logger.info(
                 f"Re-queued {requeued} record(s) parked while connector {connector_id} was off"
             )
         return requeued
+
+    async def _release_records_parked_while_off(self, connector_id: str) -> int:
+        """Clear the parked reason, so the records wait for a manual index like any other."""
+        released = 0
+        async for candidates in self._parked_record_pages(connector_id):
+            await self.graph_provider.update_nodes_fields_if_match(
+                CollectionNames.RECORDS.value,
+                [(key, {"reason": None}, dict(_PARKED_WHILE_OFF)) for key, _ in candidates],
+            )
+            released += len(candidates)
+        return released
+
+    async def _parked_record_pages(self, connector_id: str) -> AsyncIterator[list[tuple[str, dict]]]:
+        """Yield, page by page, the live connector records parked while the connector was off."""
+        filters = {"connectorId": connector_id, **_PARKED_WHILE_OFF}
+        # "" rather than None, so the first page has the key predicate too:
+        # Neo4j uses the (connectorId, indexingStatus, reason, id) index only
+        # when every property in it has one.
+        after_key = ""
+        while True:
+            page = await self.graph_provider.get_documents_paginated(
+                CollectionNames.RECORDS.value,
+                limit=_REQUEUE_PAGE_SIZE,
+                filters=filters,
+                sort_field="_key",
+                raise_on_error=True,
+                after_key=after_key,
+            )
+            if not page:
+                return
+            # Advanced before any work, so nothing on this page is read again.
+            after_key = page[-1].get("_key") or page[-1].get("id")
+            if not after_key:
+                self.logger.error(
+                    f"Last parked record of connector {connector_id} has no key; "
+                    "stopping the re-queue rather than reading the page again"
+                )
+                return
+            yield [
+                (key, record)
+                for record in page
+                if (key := record.get("_key") or record.get("id"))
+                and record.get("origin") == OriginTypes.CONNECTOR.value
+                and is_live_record(record)
+            ]
+            if len(page) < _REQUEUE_PAGE_SIZE:
+                return
 
     @staticmethod
     def _requeued_fields(record: dict, now: int) -> dict:

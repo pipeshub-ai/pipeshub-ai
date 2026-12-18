@@ -298,20 +298,22 @@ async def test_a_hybrid_search_fuses_the_legs_and_a_condition_on_a_point_column_
 
 
 async def test_code_vector_scope_summary_leaves_a_code_files_unit_points_out_of_the_dense_and_the_lexical_leg(store) -> None:
-    """``codeVectorScope: summary``: a condition on ``metadata.blockType`` (not a column) narrows both legs. A code file's unit, class and
-    residue points carry no ``blockType``; its summary and every other record's points do."""
+    """``codeVectorScope: summary``: an exclusion on ``metadata.unitKind`` (not a column) narrows both legs. A code file's symbol, class and
+    residue points carry a ``unitKind``; its summary and every other record's points do not, whatever their ``blockType`` (a point written
+    before block types were recorded has none either): a point with no ``unitKind`` is kept, not dropped as a NULL comparison would."""
     from app.services.vector_db.code_scope import summary_only_for_code
 
-    def kind(n: int, vrid: str, block_type: str | None) -> VectorPoint:
+    def kind(n: int, vrid: str, block_type: str | None, unit_kind: str | None = None) -> VectorPoint:
         p = lexical(A, n, (7,))
-        meta = {**p.payload["metadata"], "virtualRecordId": vrid, **({"blockType": block_type} if block_type else {})}
+        meta = {**p.payload["metadata"], "virtualRecordId": vrid, **({"blockType": block_type} if block_type else {}),
+                **({"unitKind": unit_kind} if unit_kind else {})}
         return dataclasses.replace(p, payload={**p.payload, "metadata": meta})
 
-    await store.upsert_points("records", [kind(1, "code", None), kind(2, "code", None), kind(3, "code", "record_summary"),
-                                          kind(4, "doc", "text"), kind(5, "tbl", "sql_table")])
+    await store.upsert_points("records", [kind(1, "code", None, "symbol"), kind(2, "code", None, "class"), kind(3, "code", "record_summary"),
+                                          kind(4, "doc", "text"), kind(5, "tbl", "sql_table"), kind(6, "old", None)])
     org_only = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A)])
     narrowed = summary_only_for_code(org_only, "summary")
-    want = {pid(A, n) for n in (3, 4, 5)}
+    want = {pid(A, n) for n in (3, 4, 5, 6)}
     [dense_hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=narrowed, limit=10)])
     [lexical_hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=None, sparse_query=SparseVector([7], [1.0]), filter=narrowed, limit=10)])
     [both] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, sparse_query=SparseVector([7], [1.0]), filter=narrowed, limit=10)])
@@ -319,7 +321,7 @@ async def test_code_vector_scope_summary_leaves_a_code_files_unit_points_out_of_
     # the default filter is the one it always was: every point
     plain = summary_only_for_code(org_only, "units")      # the original filter: "units" returns its input as it is
     [every] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=plain, limit=10)])
-    assert {h.id for h in every} == {pid(A, n) for n in range(1, 6)}
+    assert {h.id for h in every} == {pid(A, n) for n in range(1, 7)}
     # still its own org, and still its membership
     [other] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, limit=10, filter=summary_only_for_code(
         FilterExpression(must=[FieldCondition(key="metadata.orgId", value=B)]), "summary"))])
@@ -334,3 +336,55 @@ async def test_a_selective_condition_finds_its_matches_behind_many_better_scored
     none = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A), FieldCondition(key="metadata.blockId", value="nope")])
     [hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=None, sparse_query=SparseVector([7, 8], [1.0, 1.0]), filter=none, limit=1)])
     assert hits == []                                                                  # the function ran out of rows: nothing matches, and nothing is flagged
+
+
+def tied_point(org: str, n: int, terms: tuple[int, ...] = ()) -> VectorPoint:
+    """Every tied point has the same vector and terms; its id (not its write order) puts ``n`` in rank, and the id differs per org."""
+    p = dataclasses.replace(point(org, n), id=f"{n:08x}-0000-4000-8000-{org[:1] * 12}", dense_vector=list(Q))
+    return dataclasses.replace(p, sparse_vector=SparseVector(list(terms), [1.0] * len(terms))) if terms else p
+
+
+async def test_tied_points_come_back_in_id_order_whatever_order_they_were_written_in(store) -> None:
+    """Two orgs hold the same ten tied points, written in opposite orders (the surrogate key follows the write order, the id does not):
+    both answer the same ranks, and a cut inside the tie keeps the lowest ids."""
+    await store.upsert_points("records", [tied_point(A, n) for n in range(1, 11)])
+    for n in range(10, 0, -1):
+        await store.upsert_points("records", [tied_point(B, n)])
+    for org in (A, B):
+        for limit in (3, 5, 10):
+            [hits] = await store.query_nearest_points("records", [req(org, limit=limit)])
+            assert [h.id for h in hits] == [tied_point(org, n).id for n in range(1, limit + 1)], (org, limit)
+
+
+async def test_tied_lexical_hits_come_back_in_id_order_whatever_order_they_were_written_in(store) -> None:
+    """As the dense leg: the rows the lexical function returns are put in id order, not surrogate-key order."""
+    await store.upsert_points("records", [tied_point(A, n, (7,)) for n in range(1, 11)])
+    for n in range(10, 0, -1):
+        await store.upsert_points("records", [tied_point(B, n, (7,))])
+    for org in (A, B):
+        for limit in (5, 10):  # the leg reads 2 * limit rows, all ten here; a cut inside the tie is the next test's
+            [hits] = await store.query_nearest_points("records", [lex(org, 7, limit=limit)])
+            assert [h.id for h in hits] == [tied_point(org, n).id for n in range(1, limit + 1)], (org, limit)
+
+
+async def test_a_lexical_tie_cut_by_the_leg_keeps_the_lowest_ids_whatever_order_they_were_written_in(store) -> None:
+    """Ten tied points, a leg of four rows (2 * limit): the four kept are the lowest ids in both orgs, though org B wrote them in the
+    opposite order (the function ranks a tie by point id at its own cut, not by the write order)."""
+    await store.upsert_points("records", [tied_point(A, n, (7,)) for n in range(1, 11)])
+    for n in range(10, 0, -1):
+        await store.upsert_points("records", [tied_point(B, n, (7,))])
+    for org in (A, B):
+        [hits] = await store.query_nearest_points("records", [lex(org, 7, limit=2)])
+        assert [h.id for h in hits] == [tied_point(org, n).id for n in (1, 2)], org
+
+
+async def test_a_lexical_tie_wider_than_the_functions_first_pass_keeps_the_lowest_ids_whatever_order_they_were_written_in(store) -> None:
+    """600 tied points and a leg of four rows: the function's first pass holds 4 * 128 = 512 rows, fewer than the tie, so it reads the
+    tie in full; the lowest ids come back in both orgs, though org B wrote them in the opposite order."""
+    await store.upsert_points("records", [tied_point(A, n, (7,)) for n in range(1, 601)])
+    for start in range(600, 0, -50):
+        await store.upsert_points("records", [tied_point(B, n, (7,)) for n in range(start, start - 50, -1)])
+    for org in (A, B):
+        for limit in (2, 5):
+            [hits] = await store.query_nearest_points("records", [lex(org, 7, limit=limit)])
+            assert [h.id for h in hits] == [tied_point(org, n).id for n in range(1, limit + 1)], (org, limit)

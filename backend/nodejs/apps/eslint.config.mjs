@@ -73,6 +73,8 @@ export default tseslint.config(
       '@typescript-eslint/no-confusing-void-expression': 'warn',
       '@typescript-eslint/prefer-nullish-coalescing': 'warn',
       '@typescript-eslint/prefer-optional-chain': 'warn',
+      // New in typescript-eslint 8.73 (strictTypeChecked); warn until the existing findings are worked through.
+      '@typescript-eslint/no-unsafe-class-instance-assignment': 'warn',
 
       // --- Keep explicit types — we WANT them (compiled-language style) ---
       '@typescript-eslint/no-inferrable-types': 'off',

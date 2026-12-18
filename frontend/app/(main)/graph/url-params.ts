@@ -23,6 +23,7 @@ export interface GraphUrlState {
 }
 
 const NODE_ID = /^block:[A-Za-z0-9_-]{1,190}$/;
+const KNOWLEDGE_ID = /^(record|record_group|app|person|user|named_entity|topic|category|subcategory|language|department|team|group|role):[A-Za-z0-9_-]{1,180}$/;
 const EDGE_TYPE = /^[A-Z_]{1,40}$/;
 const DIRECTIONS: Direction[] = ['inbound', 'outbound', 'any'];
 
@@ -48,7 +49,21 @@ export function parseRepoScope(params: URLSearchParams): string | null {
 
 export const DEFAULT_URL_STATE: GraphUrlState = { node: null, direction: 'any', edgeTypes: [], includeTests: false };
 
-export const isNodeId = (value: unknown): value is NodeId => typeof value === 'string' && NODE_ID.test(value);
+export const isNodeId = (value: unknown): value is NodeId =>
+  typeof value === 'string' && (NODE_ID.test(value) || KNOWLEDGE_ID.test(value));
+
+/** A code id is `block:…`. A knowledge id is `user:`, `record:`, `team:` and the other knowledge kinds. */
+export function nodeFitsSource(source: 'code' | 'knowledge', id: string | null | undefined): boolean {
+  if (!id) return false;
+  return source === 'knowledge' ? KNOWLEDGE_ID.test(id) : NODE_ID.test(id);
+}
+
+export function parseGraphTab(params: URLSearchParams): 'code' | 'knowledge' {
+  const tab = params.get('tab');
+  if (tab === 'knowledge' || tab === 'code') return tab;
+  const node = params.get('node');
+  return node && KNOWLEDGE_ID.test(node) ? 'knowledge' : 'code';
+}
 
 /** Anything malformed falls back to the default; a bad link never throws or half-applies. */
 export function parseGraphUrl(params: URLSearchParams): GraphUrlState {

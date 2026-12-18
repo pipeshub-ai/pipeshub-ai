@@ -95,6 +95,16 @@ def test_pr4_an_unknown_model_gets_the_default_price() -> None:
     assert (get_pricing("my-local-model").input_price_per_mtok, max_output_tokens("my-local-model")) == (3.0, None)
 
 
+def test_a_model_a_gateway_names_under_a_route_gets_its_own_price() -> None:
+    # An OpenAI-compatible gateway's "azure/gpt-6-luna" is gpt-6-luna: never the default price, 30 times dearer.
+    assert priced("azure/gpt-6-luna")
+    assert get_pricing("azure/gpt-6-luna") == get_pricing("gpt-6-luna")
+    assert max_output_tokens("azure/gpt-6-luna") == max_output_tokens("gpt-6-luna")
+    usage = TokenUsage(input_tokens=100_000, output_tokens=2_000, cache_read_tokens=80_000)
+    assert usage_spend(usage, "azure/gpt-6-luna", charges_usd=True) == usage_spend(usage, "gpt-6-luna", charges_usd=True)
+    assert not priced("azure/my-local-model")
+
+
 def test_every_row_is_well_formed() -> None:
     for name, price in MODEL_PRICES.items():
         assert price.short.input > 0 and price.short.output > 0, name

@@ -235,12 +235,14 @@ class ListingRepo:
         git_bin: str = "/usr/bin/git",
         home: Path | None = None,
         claim: Callable[[Path], None] | None = None,
+        on_end: Callable[[Path], Awaitable[None]] | None = None,
         keep_versions: int = 2,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.cache, self.runner, self.git_bin = cache, runner, git_bin
         self.home = home or cache
         self.claim = claim  # writes the working dir's owner file (the lifecycle part)
+        self.on_end = on_end  # awaited before a staging dir is removed: whoever beats its owner file stops first
         self.keep_versions = keep_versions
         self._clock = clock  # wall time: the order of two runs' head readings, on any host that shares the volume
         self._reads = GitStreams(git_bin, self.home)
@@ -314,7 +316,11 @@ class ListingRepo:
             os.replace(work, version)  # publish the directory, then (maybe) the pointer
             self._publish_pointer(key, token, version, seen_at, started_on)
         finally:
-            shutil.rmtree(stage, ignore_errors=True)
+            try:
+                if self.on_end is not None:
+                    await self.on_end(stage)
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
         # Old versions are not removed here: a concurrent reader may still be copying or listing one. The sweeper
         # removes a version only when no live process holds an owner file in it.
         return ListingResult(version, head_sha, True, result.bytes_received)
