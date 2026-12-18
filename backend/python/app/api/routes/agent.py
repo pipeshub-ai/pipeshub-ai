@@ -410,7 +410,8 @@ class ChatQuery(BaseModel):
     # points); other records are searched as usual. Absent or "units": every point, as before.
     codeVectorScope: Literal["units", "summary"] | None = None
     # The turn's date bounds on the source's own created / last-updated date ("YYYY-MM-DD" or an ISO 8601
-    # datetime with an offset): every search of the turn stays inside them (`TURN_TIME_RANGE_KEY`).
+    # datetime with an offset): the prefetch, `search`, the timeline search and `find_records` stay inside
+    # them (`TURN_TIME_RANGE_KEY`).
     createdAfter: str | None = Field(default=None, max_length=64)
     createdBefore: str | None = Field(default=None, max_length=64)
     modifiedAfter: str | None = Field(default=None, max_length=64)

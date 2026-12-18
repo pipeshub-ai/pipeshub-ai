@@ -316,7 +316,7 @@ export interface RunInputSnapshot {
   sandboxCommand?: RunSandboxCommand;
   /**
    * The chat turn's date bounds on the source's own created / last-updated date ("YYYY-MM-DD" or an ISO 8601
-   * datetime with an offset): every knowledge search of the run stays inside them. Set only when the turn carried
+   * datetime with an offset): the run's search and `find_records` stay inside them. Set only when the turn carried
    * them, so a run without them is the run it always was; a run that carries any requires `turn_filters`.
    */
   createdAfter?: string;
