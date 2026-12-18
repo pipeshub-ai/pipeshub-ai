@@ -8,14 +8,17 @@ import type { SkillMetadata, SkillShareEntry } from './types';
 const toShareRole = (role: SkillShareEntry['role']): ShareRole => (role === 'editor' ? 'WRITER' : 'READER');
 const toSkillRole = (role: ShareRole): SkillShareEntry['role'] => (role === 'READER' ? 'viewer' : 'editor');
 
-/** The server replaces a skill's whole share list on each call: read it, change it, send it back. */
+/**
+ * The server replaces a skill's whole share list on each call: read it, change it, send it back with the save it
+ * was read at, so a change made in between is refused (409) instead of being overwritten.
+ */
 export async function changeSkillShares(
   name: string,
   change: (shares: SkillShareEntry[]) => SkillShareEntry[],
 ): Promise<SkillShareEntry[]> {
-  const { shares = [] } = await SkillsApi.getSkill(name);
+  const { shares = [], updatedAt } = await SkillsApi.getSkill(name);
   const next = change(shares);
-  await SkillsApi.shareSkill(name, next);
+  await SkillsApi.shareSkill(name, next, updatedAt);
   return next;
 }
 

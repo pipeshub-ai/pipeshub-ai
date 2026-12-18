@@ -83575,6 +83575,7 @@ paths:
       summary: Deprecate a skill
       description: |
         Marks a skill deprecated (optionally pointing to a replacement) without deleting it — dependents that `requires` it keep resolving.
+        Only the skill's owner deprecates it (an editor gets 403), as only the owner disables or deletes it.
         An active or a disabled skill can be deprecated. `replaced_by` is stored as given; it is not checked against existing skills.
       operationId: deprecateSkill
       security:
@@ -83618,7 +83619,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: "Skills are disabled for this organization (`ENABLE_SKILLS` is off), the skill is a built-in one (read-only), or the OAuth token lacks the `skill:write` scope. The scope refusal comes from the gateway in the standard envelope; the others are relayed from the skills service."
+          description: "Skills are disabled for this organization (`ENABLE_SKILLS` is off), the skill is a built-in one (read-only), the caller is not the skill's owner, or the OAuth token lacks the `skill:write` scope. The scope refusal comes from the gateway in the standard envelope; the others are relayed from the skills service."
           content:
             application/json:
               schema:
@@ -84179,7 +84180,9 @@ paths:
       summary: Transfer every skill of one user to another (admin)
       description: |
         For an organization admin: moves every skill `fromUserId` owns (a removed or deactivated member's, or
-        anyone's) to `toUserId`, who then owns them with their shares as they were. Builtins are not moved. Each
+        anyone's) to `toUserId`, who then owns them with their shares as they were (a share with the new owner goes: they own
+        it now). A removed member's shared skills, kept for the organization, move too. The admin making the request
+        cannot be the new owner. Builtins are not moved. Each
         moved skill's audit trail records a `transferred` entry (the admin, the previous and the new owner). The
         role is checked on every request; any other caller gets `403`.
       operationId: transferSkills
@@ -84217,7 +84220,7 @@ paths:
                   transferred:
                     type: integer
         '400':
-          description: The body is not two user ids, or the new owner is the same user
+          description: The body is not two user ids, the new owner is the same user, or the new owner is the admin making the request
         '401':
           description: Unauthorized
         '403':
@@ -84237,7 +84240,8 @@ paths:
         files) or `viewer` (reads and uses it, in chat and on the caller's own agents). Only the skill's owner
         shares it; an organization admin has no access of their own to members' skills. The older body
         (`scope` and `teamId`) is still read, as one viewer share. Every change is recorded in the skill's audit
-        trail.
+        trail. Send `If-Match` (the skill's `updatedAt` the shares were read at) so a list read before another
+        change is refused 409 instead of replacing it.
       operationId: publishCommand
       security:
         - bearerAuth: []
@@ -84248,6 +84252,12 @@ paths:
           required: true
           schema:
             type: string
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: The skill's `updatedAt` as last read; a skill changed since is refused 409.
       requestBody:
         required: true
         content:
@@ -84269,8 +84279,9 @@ paths:
                         enum: [user, team, org]
                       id:
                         type: string
+                        nullable: true
                         maxLength: 128
-                        description: The person's user id or the team's id; omitted for `org`.
+                        description: The person's user id or the team's id; omitted or null for `org`.
                       role:
                         type: string
                         enum: [editor, viewer]
@@ -84328,7 +84339,7 @@ paths:
         '404':
           description: Skill, person or team not found
         '409':
-          description: "The skill changed, or was deleted and created again, while the request was handled; nothing was written."
+          description: "The skill changed since `If-Match`, or while the request was handled, or was deleted and created again; nothing was written."
           content:
             application/json:
               schema:

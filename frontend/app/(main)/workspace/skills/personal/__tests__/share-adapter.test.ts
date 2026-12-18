@@ -32,7 +32,12 @@ beforeEach(() => {
 describe('SkillsApi.shareSkill', () => {
   it('sends the whole list, with no id for the org', async () => {
     await SkillsApi.shareSkill('triage', [{ target: 'org', id: 'ignored', role: 'editor' }]);
-    expect(mockedPost).toHaveBeenCalledWith(URL, { shares: [{ target: 'org', id: null, role: 'editor' }] });
+    expect(mockedPost).toHaveBeenCalledWith(URL, { shares: [{ target: 'org', id: null, role: 'editor' }] }, undefined);
+  });
+
+  it('sends the save the list was read at as If-Match', async () => {
+    await SkillsApi.shareSkill('triage', [], 1700);
+    expect(mockedPost).toHaveBeenCalledWith(URL, { shares: [] }, { headers: { 'If-Match': '1700' } });
   });
 });
 
@@ -54,6 +59,12 @@ describe('the skill share adapter', () => {
       { target: 'user', id: 'u-bo', role: 'viewer' },
       { target: 'user', id: 'u-cy', role: 'viewer' },
     ]);
+  });
+
+  it('writes the list back bound to the save it read, so a change made since is refused', async () => {
+    mockedGet.mockResolvedValue({ data: { name: 'triage', shares: SHARES, updatedAt: 1700 } });
+    await adapter().removeMember('u-bo', 'user');
+    expect(mockedPost.mock.calls[0][2]).toEqual({ headers: { 'If-Match': '1700' } });
   });
 
   it('changes a role and removes a share, keeping the others', async () => {
