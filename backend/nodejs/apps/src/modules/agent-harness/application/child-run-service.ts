@@ -1136,7 +1136,7 @@ export function childInput(
     ...(input?.keywordSearchBudget !== undefined
       ? { keywordSearchBudget: input.keywordSearchBudget }
       : {}),
-    // The turn's dates hold the child's searches too, as its people do.
+    // The turn's dates reach the child too, so its search and `find_records` stay inside them.
     ...turnDatesOfInput(input),
     ...(artifacts.length > 0
       ? { inputArtifacts: structuredClone(artifacts) }

@@ -1,4 +1,4 @@
-"""A chat turn's people and dates reach every search of the turn (TS-RET-13).
+"""A chat turn's people reach every search of the turn, and its dates the prefetch, search and find_records (TS-RET-13).
 
 ``filters.people`` rides in the turn's ``filters``. The chat and agent routes take the four date fields
 (``createdAfter``, ``createdBefore``, ``modifiedAfter``, ``modifiedBefore``) and carry them as the turn's

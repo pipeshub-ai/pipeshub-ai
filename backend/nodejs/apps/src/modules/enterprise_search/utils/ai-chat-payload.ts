@@ -99,8 +99,8 @@ export const assignKeywordSearchBudgetToPayload = (
 
 /**
  * Forward the turn's date bounds (`createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore`) to every
- * chat mode, as the AI service's request filters; each search of the turn stays inside them. Omitted when absent,
- * so a turn without them sends the payload it always did.
+ * chat mode, as the AI service's request filters; the turn's search and `find_records` stay inside them.
+ * Omitted when absent, so a turn without them sends the payload it always did.
  */
 export const assignTurnDatesToPayload = (
   payload: Record<string, unknown>,

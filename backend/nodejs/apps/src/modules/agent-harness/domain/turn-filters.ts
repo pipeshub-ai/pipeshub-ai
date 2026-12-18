@@ -49,14 +49,14 @@ export function turnRecordFiltersOf(
   return kept;
 }
 
-/** Whether a run's input holds its searches to dates. */
+/** Whether a run's input carries the turn's dates. */
 export function carriesTurnDates(
   input: RunInputSnapshot | null | undefined,
 ): boolean {
   return input != null && Object.keys(turnDatesOfInput(input)).length > 0;
 }
 
-/** Whether a run's input holds its searches to people or to dates. */
+/** Whether a run's input carries the turn's people or dates. */
 export function carriesTurnFilters(
   input: RunInputSnapshot | null | undefined,
 ): boolean {
