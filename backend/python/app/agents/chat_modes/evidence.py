@@ -221,16 +221,12 @@ _BARE_REF_RE: Final = re.compile(r"(?<![\w/.=(\[-])(ref\d+)(?![\w/-])")
 _REF_TARGET_RE: Final = re.compile(r"ref\d+|https?://ref\d+\.xyz/?")
 
 
-# What may wrap a citation id, or follow it as sentence punctuation, on either side.
-_AROUND_ID: Final = " \t\"'`<>[]().,;:!?"
+def _ids_in(written: str) -> int:
+    """How many citation ids a removed link or bare URL names, read as the finished answer's normalization reads them
+    (`cited_ref_ids`), so a form it accepts counts and one it rejects does not."""
+    from app.utils.citations import cited_ref_ids
 
-
-def _ids_in(target: str) -> int:
-    """How many citation ids a removed link target or bare URL names: ``ref8``, ``https://ref8.xyz``, each of a grouped
-    ``ref8,ref9``, and one inside the wrappers and sentence punctuation `normalize_malformed_citations` reads past
-    (``[ref8]``, ``"ref8"``, `` `ref8` ``, ``(ref8)``, ``<ref8>.``, ``https://ref8.xyz.``). A longer host
-    (``https://ref8.xyz.example``) is not one."""
-    return sum(bool(_REF_TARGET_RE.fullmatch(part.strip(_AROUND_ID))) for part in target.split(","))
+    return cited_ref_ids(written)
 
 # Anything a markdown renderer (GFM autolinks included) could turn into a link: any scheme, `www.` and `mailto:`,
 # in any case, with the parentheses or angle brackets around it.
@@ -278,7 +274,7 @@ def accepted_turn_citations(
             kept += 1
             return space + keep(f"{bang}[{words}]({target})")
         removed += 1
-        removed_refs += _ids_in(target)
+        removed_refs += _ids_in(match.group(0))
         dropped = words.strip().lower() in _LABELS or _NUMBER_ONLY_RE.fullmatch(words)
         return "" if dropped else space + words
 
@@ -304,7 +300,7 @@ def accepted_turn_citations(
         if match.group("url") in urls:
             return match.group(0)
         removed += 1
-        removed_refs += _ids_in(match.group("url"))
+        removed_refs += bool(_REF_TARGET_RE.fullmatch(match.group("url").rstrip(".,;:!?)")))  # not ref8.xyz.example
         return ""
 
     # Kept links are set aside while the rest is searched, so nothing outside them can pass as one.

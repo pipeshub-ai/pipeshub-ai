@@ -151,6 +151,9 @@ class TestCitationsInAnAnswer:
         ("Fact https://ref8.xyz, and more", 1),   # a comma after it
         ("Fact [source]('ref8').", 1), ("Fact [source](`ref8`).", 1), ("Fact [source]((ref8)).", 1),
         ("Fact [source]([ref8].)", 1), ("Fact [source](<ref8>.)", 1),
+        ("Fact [source](ref8;ref9).", 2), ("Fact [source]([source](ref8)).", 1),
+        ("Fact [source](ref8,notes).", 0), ("Fact [source](notes,ref8).", 0),  # the normalizer reads no id in these
+        ("Fact [source](ref8!).", 0), ("Fact [source](.ref8).", 0),
         ("Fact https://ref8.xyz.", 1),            # the full stop ends the sentence, not the URL
         ("Fact https://ref8.xyz.example now", 0),  # a longer host is not an id
         ("Fact [source](ref8).", 1),

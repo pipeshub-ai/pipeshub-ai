@@ -1064,6 +1064,14 @@ def detect_hallucinated_citation_urls(
     return hallucinated
 
 
+def cited_ref_ids(text: str) -> int:
+    """How many citation ids ``text`` cites as a finished answer's normalization reads it: the ``[x](refN)`` and
+    ``[x](https://refN.xyz)`` links left after `normalize_malformed_citations` (grouped, wrapped and bare forms
+    included). A caller that removes citations before normalizing counts them with this, so its count is the
+    normalizer's own."""
+    return sum(1 for _ in _UNRESOLVED_REF_LINK_RE.finditer(normalize_malformed_citations(text)))
+
+
 def _log_unresolved_refs(answer_text: str, ref_to_url: dict[str, str] | None, dropped_before: int = 0) -> None:
     """One warning when a finished answer cites refs (``[x](refN)``, ``[x](https://refN.xyz)``, after
     `normalize_malformed_citations`) that the turn's ref map does not hold, or the caller already dropped some
