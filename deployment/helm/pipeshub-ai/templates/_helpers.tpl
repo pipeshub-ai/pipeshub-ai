@@ -1426,7 +1426,7 @@ deleted first, and the site answers 503 until the new pod has started (about 3 m
 while a rollout runs. surgeRaised and unavailableZeroed say which value was replaced, so NOTES.txt names only that one.
 
 Except when the app pod mounts a disk of its own: a ReadWriteOnce data volume (persistence on, no ReadWriteMany), or the DinD
-sidecar's existingClaim when the sidecar runs in the app pod (not broker mode; the chart cannot read that claim's access mode,
+sidecar's existingClaim when the sidecar runs in the app pod (not broker or off; the chart cannot read that claim's access mode,
 so any claim counts). A surge pod on another node cannot attach the disk while the old pod holds it, so it would wait forever
 and the rollout would never finish. The values are then used as given (empty ones take the defaults 1 and 0); maxSurge 0 with
 maxUnavailable 1 is the way to release the disk first, at the cost of the app being down until the new pod is Ready.
@@ -1439,7 +1439,7 @@ A value is zero when it is a number or a percentage of only zeros (0, 0.0, "0", 
 {{- $unavailable := ternary $given.maxUnavailable 0 (hasKey $given "maxUnavailable") -}}
 {{- $unavailableText := toString $unavailable -}}
 {{- $unavailableIsZero := or (eq $unavailableText "<nil>") (regexMatch "^0*(\\.0*)?%?$" $unavailableText) -}}
-{{- $appMountsDindClaim := and .Values.sandbox.dind.enabled (ne (include "pipeshub-ai.sandboxMode" .) "broker") .Values.sandbox.dind.storage.existingClaim -}}
+{{- $appMountsDindClaim := and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) .Values.sandbox.dind.storage.existingClaim -}}
 {{- $holdsADisk := or $appMountsDindClaim (and .Values.persistence.enabled (not (has "ReadWriteMany" (.Values.persistence.accessModes | default list)))) -}}
 {{- $out := dict "givenSurge" (ternary "empty" (toString $surge) (or (kindIs "invalid" $surge) (eq (toString $surge) ""))) "givenUnavailable" $unavailableText -}}
 {{- if $holdsADisk -}}
