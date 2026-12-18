@@ -57,6 +57,13 @@ class Judge(unittest.TestCase):
         code, message = rollout_gap.judge([], 0)
         self.assertEqual(code, 2, message)
 
+    def test_polls_too_far_apart_are_not_observed(self) -> None:
+        rows = [row(t, 2) for t in range(0, 300, 31)]   # each poll Ready, 31 s apart: an outage could fit between two
+        code, message = rollout_gap.judge(rows, 3)
+        self.assertEqual(code, 2, message)
+        self.assertIn("31 s apart", message)
+        self.assertEqual(rollout_gap.judge([row(t, 2) for t in range(0, 40, 4)], 3)[0], 0)
+
     def test_no_ready_pod_in_a_poll_is_a_gap(self) -> None:
         code, message = rollout_gap.judge(series(2, 1, 0, 0, 1, 2), 3)
         self.assertEqual(code, 1)
@@ -142,11 +149,16 @@ FAKE_KUBECTL = """#!/usr/bin/env python3
 import os, sys
 d = os.environ["FAKE_DIR"]
 open(os.path.join(d, "args"), "a").write(" ".join(sys.argv[1:]) + "\\n")
-n = len(open(os.path.join(d, "args")).read().splitlines())
+# One poll is a selector read then a namespace-wide read (OOMs): both answer the same poll's pods.
+n = sum(1 for line in open(os.path.join(d, "args")).read().splitlines() if " -l " in f" {line} ")
 if os.path.exists(os.path.join(d, "fail")):
     sys.stderr.write("the server is unavailable"); sys.exit(1)
 names = sorted(f for f in os.listdir(d) if f.startswith("pods."))
-print(open(os.path.join(d, names[min(n - 1, len(names) - 1)])).read())
+name = names[min(n - 1, len(names) - 1)]
+# A namespace-wide read (no -l) answers all.<i> when the test wrote one, else the same pods as the selector.
+if " -l " not in " " + " ".join(sys.argv[1:]) + " " and os.path.exists(os.path.join(d, "all" + name[4:])):
+    name = "all" + name[4:]
+print(open(os.path.join(d, name)).read())
 """
 
 
@@ -226,6 +238,16 @@ class Sampler(unittest.TestCase):
         self.pods(0, pod("a"), pod("b", terminating=True))
         rows = self.sample("--settle", "0.05")
         self.assertTrue(rows[-1].get("settle_cap"))
+
+    def test_an_oom_of_a_pod_outside_the_selector_is_recorded(self) -> None:
+        # A store pod OOMKilled mid-rollout: the selector reads the app pods, the namespace-wide read sees the store pod.
+        store = {"metadata": {"uid": "s", "name": "qdrant-0", "labels": {"app": "qdrant"}}, "status": {"containerStatuses": [
+            {"name": "qdrant", "restartCount": 1, "lastState": {"terminated": {"reason": "OOMKilled", "finishedAt": INSIDE}}}]}}
+        self.pods(0, pod("a"))
+        (self.dir / "all.0").write_text(json.dumps({"items": [pod("a"), store]}))
+        self.assertEqual(list(self.sample("--settle", "0")[0]["ooms"]), ["s/qdrant"])
+        calls = (self.dir / "args").read_text().splitlines()
+        self.assertTrue(any(" -l " not in f" {c} " and c.startswith("get pods") for c in calls), calls)
 
     def test_an_init_container_oom_is_recorded_too(self) -> None:
         victim = pod("a")

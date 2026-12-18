@@ -49,6 +49,9 @@ class RolloutAvailability(unittest.TestCase):
         claim = placement("persistence.enabled=false", "sandbox.dind.enabled=true", "config.sandboxMode=docker",
                           "sandbox.dind.storage.existingClaim=cache")
         self.assertEqual(claim, (None, None))
+        for key in ("volumes", "extraVolumes"):
+            extra = placement("persistence.enabled=false", f"{key}[0].name=cache", f"{key}[0].persistentVolumeClaim.claimName=cache")
+            self.assertEqual(extra, (None, None), key)
         shared = placement("persistence.enabled=true", "persistence.accessModes={ReadWriteMany}")
         self.assertIsNotNone(shared[0])
         self.assertIsNotNone(shared[1])

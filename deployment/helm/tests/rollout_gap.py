@@ -29,6 +29,9 @@ import time
 
 DEFAULT_INTERVAL = 2.0
 DEFAULT_MIN_SAMPLES = 10
+# Longest gap between two polls a run may have and still be judged: a 2 s interval plus a slow kubectl answer. A longer gap
+# could hold an outage that began and ended between two answers.
+DEFAULT_MAX_GAP = 15.0
 ERROR_POLLS_TO_STOP = 3
 APP_CONTAINER = "pipeshub-ai"
 
@@ -46,6 +49,11 @@ def observe(namespace: str, selector: str) -> dict:
         return {"t": now, "err": str(exc)[:200]}
     if not items:
         return {"t": now, "err": "selector matched no pods"}
+    try:
+        # Every pod of the namespace for OOMs (a store pod OOMKilled and replaced mid-rollout is gone before the window check).
+        everyone = _kubectl_json(namespace, "pods")["items"]
+    except Exception as exc:  # noqa: BLE001
+        return {"t": now, "err": str(exc)[:200]}
     ready = terminating = 0
     restarts = {}
     ooms = {}
@@ -58,15 +66,18 @@ def observe(namespace: str, selector: str) -> dict:
             terminating += 1
         elif any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", [])):
             ready += 1
-        for container in _all_statuses(status):
+        for container in status.get("containerStatuses", []):
+            if container.get("name") == APP_CONTAINER:
+                restarts[meta["uid"]] = container.get("restartCount", 0)
+    for pod in everyone:
+        meta = pod["metadata"]
+        for container in _all_statuses(pod.get("status", {})):
             # Every container, init containers included (model-cache): one that was OOMKilled and recovered leaves no trace once its pod is gone.
             for term in (container.get("lastState", {}).get("terminated"), container.get("state", {}).get("terminated")):
                 if term and term.get("reason") == "OOMKilled":
                     ooms[f"{meta['uid']}/{container['name']}"] = {
                         "pod": meta.get("name"), "container": container["name"], "uid": meta["uid"],
                         "restartCount": container.get("restartCount", 0), "finishedAt": term.get("finishedAt")}
-            if container.get("name") == APP_CONTAINER:
-                restarts[meta["uid"]] = container.get("restartCount", 0)
     return {"t": now, "ready": ready, "terminating": terminating, "restarts": restarts, "ooms": ooms}
 
 
@@ -178,11 +189,11 @@ def window_check(namespace: str, path: str, samples: str = "") -> int:
     return 1 if found else 0
 
 
-def judge(rows: list, min_samples: int = DEFAULT_MIN_SAMPLES) -> tuple:
+def judge(rows: list, min_samples: int = DEFAULT_MIN_SAMPLES, max_gap: float = DEFAULT_MAX_GAP) -> tuple:
     """(exit code, message)."""
     capped = any(isinstance(r, dict) and r.get("settle_cap") for r in rows)
     rows = [r for r in rows if not (isinstance(r, dict) and r.get("settle_cap"))]
-    code, message = _judge(rows, min_samples)
+    code, message = _judge(rows, min_samples, max_gap)
     if capped:
         message += "; a pod was still Terminating when sampling gave up (settle cap)"
     return code, message
@@ -201,7 +212,7 @@ def _valid_poll(row) -> bool:
             and all(isinstance(k, str) and count(v) for k, v in restarts.items()))
 
 
-def _judge(rows: list, min_samples: int) -> tuple:
+def _judge(rows: list, min_samples: int, max_gap: float = DEFAULT_MAX_GAP) -> tuple:
     if len(rows) < max(min_samples, 1):   # no poll at all is never "observed", whatever --min-samples says
         return 2, f"only {len(rows)} polls (need {min_samples}); the upgrade was not observed"
     for row in rows:
@@ -209,6 +220,11 @@ def _judge(rows: list, min_samples: int) -> tuple:
             return 2, f"malformed poll: {row!r}"
         if "err" in row:
             return 2, f"a poll failed at {row['t']}: {row['err']}"
+    gaps = [(b["t"] - a["t"], a["t"]) for a, b in zip(rows, rows[1:])]
+    wide = [(g, t) for g, t in gaps if g > max_gap]
+    if wide:
+        g, t = max(wide)
+        return 2, f"polls {g:g} s apart after {t} (more than {max_gap:g} s); an outage could hide between them, so the run was not observed"
     if rows[0]["ready"] < 1:
         return 2, "no Ready app pod in the first poll; nothing was serving to keep available"
     bad = [r["t"] for r in rows if r["ready"] < 1]
@@ -227,7 +243,7 @@ def _judge(rows: list, min_samples: int) -> tuple:
     return 0, summary
 
 
-def check(path: str, min_samples: int) -> int:
+def check(path: str, min_samples: int, max_gap: float = DEFAULT_MAX_GAP) -> int:
     rows = []
     try:
         with open(path, encoding="utf-8") as handle:
@@ -235,7 +251,7 @@ def check(path: str, min_samples: int) -> int:
     except (OSError, ValueError) as exc:
         print(f"rollout_gap: unreadable samples: {exc}", file=sys.stderr)
         return 2
-    code, message = judge(rows, min_samples)
+    code, message = judge(rows, min_samples, max_gap)
     print(f"rollout_gap: {message}", file=sys.stderr if code else sys.stdout)
     return code
 
@@ -250,6 +266,7 @@ def main(argv: list) -> int:
     c = sub.add_parser("check")
     c.add_argument("samples")
     c.add_argument("--min-samples", type=int, default=DEFAULT_MIN_SAMPLES)
+    c.add_argument("--max-gap", type=float, default=DEFAULT_MAX_GAP)
     n = sub.add_parser("snapshot")
     n.add_argument("namespace"), n.add_argument("out")
     w = sub.add_parser("window-check")
@@ -261,7 +278,7 @@ def main(argv: list) -> int:
         return snapshot(args.namespace, args.out)
     if args.cmd == "window-check":
         return window_check(args.namespace, args.snapshot, args.samples)
-    return check(args.samples, args.min_samples)
+    return check(args.samples, args.min_samples, args.max_gap)
 
 
 if __name__ == "__main__":
