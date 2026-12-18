@@ -16,9 +16,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
 
 from app.connectors.core.sync.resume_claim import StartOutcome
-from tests.support.platform_event_capture import event_calls
 from app.services.messaging.config import MessageBrokerType
 from tests.support.host_header import POISONED_HOSTS, request_with_host
+from tests.support.platform_event_capture import event_calls
 
 
 @pytest.fixture(autouse=True)
