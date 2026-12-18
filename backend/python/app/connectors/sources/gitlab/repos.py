@@ -1393,6 +1393,9 @@ class ReposSync:
                 self.c.record_sync_point, project_id, stampV=STAMP_VERSION, stampNonce=nonce, stampSha=commit_sha,
             )
         await self._record_synced_commit(project_id, commit_sha)
+        if self._dates is not None:
+            # A sync can store new records at the head already walked (a walk at the same commit): the next date pass reads them.
+            self._dates.history._walked.pop(self._dates.git.key_of(project_id), None)
         cause = self._git_off_pending.pop(project_id, None)
         if cause:
             await self.git.record_lasting(project_id, cause)

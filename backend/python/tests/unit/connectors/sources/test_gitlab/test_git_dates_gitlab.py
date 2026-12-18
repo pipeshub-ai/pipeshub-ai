@@ -630,3 +630,19 @@ async def test_the_history_signs_in_to_the_cache_as_the_listing_does(tmp_path) -
     assert await git._stamp_auth() == "API_TOKEN"
     c.config_service.get_config = AsyncMock(side_effect=ConnectionError("down"))
     assert await git._stamp_auth() is None, "an unreadable auth type means no git, not a different account"
+
+
+async def test_a_sync_that_stores_records_at_the_walked_head_has_them_dated() -> None:
+    """A walk at the head already walked (an Exclude entry removed, say) adds records: the next date pass reads the graph again."""
+    from app.connectors.sources.gitlab.git_dates import DateOutcome
+
+    repos, c = _backfill_repos([_node("r1", "a.py"), _node("r2", "new.py")], DateOutcome("git", {"a.py": (1, 2), "new.py": (3, 4)}))
+    repos._dates.history._walked = {KEY: SHA}
+    c.record_sync_point.update_sync_point = AsyncMock()
+    repos._record_synced_commit = AsyncMock()  # type: ignore[method-assign]
+    repos._evict_settled_packs = AsyncMock()  # type: ignore[method-assign]
+    await repos._update_code_repo_checkpoint(7, SHA, "g/p", "main", stamp=False)
+
+    await repos._run_code_file_timestamp_backfill(7)
+    repos._dates.dates_for.assert_awaited_once()
+    assert sorted(p["id"] for batch in repos._written for p in batch) == ["r1", "r2"]  # type: ignore[attr-defined]
