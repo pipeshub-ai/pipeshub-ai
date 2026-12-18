@@ -26,6 +26,7 @@ import {
   startSessionEndReplay,
 } from './libs/utils/session-end-replay';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
+import { createBuildInfoRouter } from './modules/tokens_manager/routes/build-info.routes';
 import {
   HEALTH_LIVE_PATH,
   livenessHandler,
@@ -907,6 +908,12 @@ export class Application {
         this.tokenManagerContainer,
         this.configurationManagerContainer,
       ),
+    );
+
+    // The version and commit admins see in settings.
+    this.app.use(
+      '/api/v1/build-info',
+      createBuildInfoRouter(this.tokenManagerContainer),
     );
 
     this.app.use(

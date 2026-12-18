@@ -35,6 +35,7 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { WorkspaceEditionSection } from '@/config';
+import { WorkspaceVersionSection } from './version/version-section';
 
 // ========================================
 // Read-only view for non-admin users
@@ -511,6 +512,7 @@ export default function GeneralPage() {
 
         <Box onClickCapture={confirmLeavingWithEdits}>
           <WorkspaceEditionSection />
+          <WorkspaceVersionSection />
         </Box>
 
         {/* The section spaces itself, so a build without it leaves no gap */}

@@ -3983,6 +3983,20 @@
         "title": "方案",
         "description": "开源，自行托管。Business 增加权限同步和 SAML 登录；企业版增加多租户、SCIM 预配、审计日志等。",
         "descriptionPro": "Business 包含权限同步和 SAML 登录；“{{license}}”页面会显示此安装的密钥涵盖哪些内容。企业版还提供多租户、SCIM 预配、审计日志等。"
+      },
+      "version": {
+        "title": "版本",
+        "description": "报告问题时请将这些信息提供给支持团队。",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "版本",
+        "commit": "提交",
+        "notSet": "未设置",
+        "copy": "复制版本和提交",
+        "copied": "已复制版本和提交",
+        "copyFailed": "无法复制，请手动选择文本。"
       }
     },
     "mcpAccess": {

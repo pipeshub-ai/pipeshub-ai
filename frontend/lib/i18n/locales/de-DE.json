@@ -3906,6 +3906,20 @@
         "title": "Plan",
         "description": "Open Source und selbst gehostet. Business bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung; die Enterprise Edition bietet Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr.",
         "descriptionPro": "Business umfasst Berechtigungssynchronisierung und SAML-Anmeldung; die Seite „{{license}}“ zeigt, was der Schlüssel dieser Installation abdeckt. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
+      },
+      "version": {
+        "title": "Version",
+        "description": "Geben Sie diese Angaben an den Support weiter, wenn Sie ein Problem melden.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Version",
+        "commit": "Commit",
+        "notSet": "Nicht gesetzt",
+        "copy": "Version und Commit kopieren",
+        "copied": "Version und Commit kopiert",
+        "copyFailed": "Kopieren fehlgeschlagen. Markieren Sie den Text stattdessen."
       }
     },
     "mcpAccess": {

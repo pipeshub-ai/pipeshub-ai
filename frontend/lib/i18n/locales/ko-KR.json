@@ -3983,6 +3983,20 @@
         "title": "플랜",
         "description": "오픈 소스이며 직접 호스팅합니다. Business는 권한 동기화와 SAML 로그인을 추가하고, Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다.",
         "descriptionPro": "Business에는 권한 동기화와 SAML 로그인이 포함됩니다. 이 설치의 키에 포함된 내용은 {{license}} 페이지에서 확인할 수 있습니다. Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다."
+      },
+      "version": {
+        "title": "버전",
+        "description": "문제를 신고할 때 지원팀에 이 정보를 알려 주세요.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "버전",
+        "commit": "커밋",
+        "notSet": "설정되지 않음",
+        "copy": "버전 및 커밋 복사",
+        "copied": "버전과 커밋을 복사했습니다",
+        "copyFailed": "복사하지 못했습니다. 텍스트를 직접 선택하세요."
       }
     },
     "mcpAccess": {

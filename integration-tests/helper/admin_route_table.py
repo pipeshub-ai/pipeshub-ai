@@ -201,6 +201,8 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", "/api/v1/health/vector-db/memory"),
     # Same file (read-only: status of the health checks that are not critical)
     AdminRoute("GET", "/api/v1/health/services/extra"),
+    # tokens_manager/routes/build-info.routes.ts (read-only: the version and commit settings show)
+    AdminRoute("GET", "/api/v1/build-info"),
     # ee/modules/license/license-boot.ts (ORG_ADMIN scope, then userAdminCheck)
     AdminRoute("GET", "/api/v1/license"),
     # The admin's body is not a licence file, so the licence check refuses it (400) before anything is stored.

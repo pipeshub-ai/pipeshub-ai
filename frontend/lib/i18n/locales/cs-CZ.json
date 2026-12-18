@@ -4146,6 +4146,20 @@
         "title": "Plán",
         "description": "Open source a vlastní hosting. Business přidává synchronizaci oprávnění a přihlášení přes SAML; edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další.",
         "descriptionPro": "Business zahrnuje synchronizaci oprávnění a přihlášení přes SAML; stránka {{license}} ukazuje, co klíč této instalace pokrývá. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
+      },
+      "version": {
+        "title": "Verze",
+        "description": "Při hlášení problému je sdělte podpoře.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Verze",
+        "commit": "Commit",
+        "notSet": "Nenastaveno",
+        "copy": "Kopírovat verzi a commit",
+        "copied": "Verze a commit zkopírovány",
+        "copyFailed": "Kopírování se nezdařilo. Označte text ručně."
       }
     },
     "mcpAccess": {
