@@ -27,9 +27,20 @@ export interface ServiceHealthCheck {
 
 const checks = new Map<string, ServiceHealthCheck>();
 
-/** Each added check's view, by name (the harness dependency route). */
-export const serviceHealthViews = (): Record<string, ServiceHealthView> =>
-  Object.fromEntries([...checks.values()].map((c) => [c.name, c.view()]));
+/**
+ * Each added check's view, by name (the harness dependency route). `reason` is left out: that
+ * answer's published shape is status, since and detail, and the codes are for the Services page.
+ */
+export const serviceHealthViews = (): Record<
+  string,
+  Omit<ServiceHealthView, 'reason'>
+> =>
+  Object.fromEntries(
+    [...checks.values()].map((c) => {
+      const { reason: _reason, ...view } = c.view();
+      return [c.name, view];
+    }),
+  );
 
 /** Adds `check`, replacing one of the same name. */
 export function addServiceHealthCheck(check: ServiceHealthCheck): void {
