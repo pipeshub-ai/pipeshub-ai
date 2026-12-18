@@ -91,10 +91,17 @@ def _timeout_ms(timeout: float | None) -> int | None:
     return max(1, int(timeout * 1000)) if timeout is not None else None
 
 
+# Edge fields that make an edge a row of its own beside the pair's plain edge, by edge collection: an edge that sets one (not null or false)
+# is keyed by the first such field, so a write of the pair's plain edge (a sync rewriting a user's link to an app) never replaces it. None
+# here; a provider subclass that keeps such edges names its fields.
+PARALLEL_EDGE_FIELDS: dict[str, tuple[str, ...]] = {}
+
+
 def _ekey(coll: str, props: dict) -> str:
     """What tells parallel edges of one pair apart: a link's relation type, a grant's type (a user's own grant and the organization's grant to
     the same record are two edges), an authenticated-as link's connector (one link per connector, as on the other stores), an entity relation's type (a record
-    created by and assigned to one user holds two edges, as ``batch_create_entity_relations`` merges on Neo4j); empty for the rest, one edge per pair."""
+    created by and assigned to one user holds two edges, as ``batch_create_entity_relations`` merges on Neo4j), the field of ``PARALLEL_EDGE_FIELDS`` an
+    edge sets (an edge of its own beside the pair's plain one); empty for the rest, one edge per pair."""
     if coll == "permission":
         return str(props.get("type") or "")
     if coll == CollectionNames.AUTHENTICATED_AS.value:      # a directory link and an authenticator link of one pair are two edges
@@ -104,7 +111,7 @@ def _ekey(coll: str, props: dict) -> str:
     rt = props.get("relationshipType")
     if coll == CollectionNames.NODE_RELATIONS.value and rt not in (None, *_HIER):
         return f"{rt}\x1f{props['constraintName']}" if props.get("constraintName") else rt     # two foreign keys of one type between one pair are two edges
-    return ""
+    return next((f for f in PARALLEL_EDGE_FIELDS.get(coll, ()) if props.get(f) not in (None, False)), "")
 
 
 class TransactionClosed(RuntimeError):

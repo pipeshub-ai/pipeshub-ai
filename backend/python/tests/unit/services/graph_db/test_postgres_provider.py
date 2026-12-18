@@ -376,3 +376,21 @@ async def test_the_empty_name_people_list_is_the_caller_alone_on_postgres() -> N
     caller = {"id": "u1", "name": "Ada", "isCurrentUser": True}
     got = await lookup_recent_people(p, context, roles=("author",), limit=20, caller_nodes=[("users", "u1")], caller=caller)
     assert got == [caller]
+
+
+# ---- the edge key: a field PARALLEL_EDGE_FIELDS names makes an edge of its own -------------------------------------------------------------
+
+def test_an_edge_field_named_for_its_collection_keys_an_edge_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.graph_db.postgres import base
+    from app.services.graph_db.postgres.base import _ekey
+
+    monkeypatch.setattr(base, "PARALLEL_EDGE_FIELDS", {})
+    assert _ekey("userAppRelation", {"syncState": "COMPLETED", "pinned": True}) == ""      # none named: one edge per pair
+    monkeypatch.setattr(base, "PARALLEL_EDGE_FIELDS", {"userAppRelation": ("pinned", "starred")})
+    assert _ekey("userAppRelation", {"syncState": "COMPLETED"}) == ""
+    assert _ekey("userAppRelation", {"pinned": None, "starred": False}) == ""             # unset is the plain edge
+    assert _ekey("userAppRelation", {"pinned": "yes"}) == "pinned"
+    assert _ekey("userAppRelation", {"starred": True}) == "starred"
+    assert _ekey("userAppRelation", {"pinned": "yes", "starred": True}) == "pinned"        # the first one named
+    assert _ekey("belongsTo", {"pinned": "yes"}) == ""                                     # only in the collection that names it
+    assert _ekey("permission", {"type": "USER", "pinned": "yes"}) == "USER"                # the collections with keys of their own keep them
