@@ -129,16 +129,13 @@ export const MEASUREMENT_ROLE_TIMEOUT_MS = 300;
  * Whether a caller's `includeRetrievalContext` is honoured. The run's measurement frames carry per-call cache reads
  * and writes, which tell when the same prompt was sent before, so they go to an org admin or a service account
  * (evaluation clients run as one), never to a member. Both are read from the stored user record, never a role claim:
- * a service account's OAuth client-credentials token names the account as the user and carries no claim of its own.
- * An internal service token's signed `isServiceAccount` claim counts as well. The frames are extra: a record that
- * cannot be read within `MEASUREMENT_ROLE_TIMEOUT_MS` answers false, and the turn goes on without them.
+ * a service account's OAuth client-credentials token names the account as the user and carries no claim of its own,
+ * and a claim on a token decides nothing. The frames are extra: a record that cannot be read within
+ * `MEASUREMENT_ROLE_TIMEOUT_MS` answers false, and the turn goes on without them.
  */
 export const mayReceiveMeasurementFrames = async (
-  user:
-    | { userId?: unknown; orgId?: unknown; isServiceAccount?: unknown }
-    | undefined,
+  user: { userId?: unknown; orgId?: unknown } | undefined,
 ): Promise<boolean> => {
-  if (user?.isServiceAccount === true) return true;
   if (user?.userId == null || user.orgId == null) return false;
   // Some request paths carry the ids as ObjectIds.
   const userId = String(user.userId);

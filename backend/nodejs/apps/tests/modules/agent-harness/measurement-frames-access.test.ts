@@ -8,6 +8,16 @@ import {
   mayReceiveMeasurementFrames,
 } from '../../../src/modules/user_management/services/user-admin.service';
 import { ChatTurnHarness, ORG, USER, startChatTurnHarness } from './support/chat-turn-harness';
+import { InMemoryJournalTail } from '../../../src/modules/agent-harness/adapters/in-memory-journal-tail';
+import { InMemoryPayloadStore } from '../../../src/modules/agent-harness/adapters/in-memory-journal-store';
+import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
+import { RunJournalReader } from '../../../src/modules/agent-harness/application/run-journal-reader';
+import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
+import { JournalEvent } from '../../../src/modules/agent-harness/domain/journal';
+import { Audience } from '../../../src/modules/agent-harness/projection/frames';
+import { FrameSink, RunStreamService } from '../../../src/modules/agent-harness/projection/stream-service';
+import { parseSse } from '../../contracts/support/durable';
+import { testCipher } from './support/data-protection';
 
 // `includeRetrievalContext` turns on a run's measurement frames, which carry per-call cache reads and writes: they
 // tell when the same prompt was sent before. Only an org admin (the stored role) or a service account (evaluation
@@ -71,11 +81,14 @@ describe('measurement frames: admins and service accounts only', () => {
       expect(await answer).to.equal(false);
     });
 
-    it("takes a service account's verified claim", async () => {
+    it('decides nothing from a service-account claim on the token: the stored record does', async () => {
+      const claims = { orgId: ORG, userId: USER, isServiceAccount: true };
       const lookup = storedRole('member');
-      expect(await mayReceiveMeasurementFrames({ orgId: ORG, userId: USER, isServiceAccount: true })).to.equal(true);
-      expect(lookup.called).to.equal(false);
-      expect(await mayReceiveMeasurementFrames({ orgId: ORG, userId: USER, isServiceAccount: 'true' })).to.equal(false);
+      expect(await mayReceiveMeasurementFrames(claims)).to.equal(false);
+      expect(lookup.called).to.equal(true);
+      sinon.restore();
+      storedRole('member', 'service');
+      expect(await mayReceiveMeasurementFrames(claims)).to.equal(true);
     });
   });
 
@@ -115,6 +128,77 @@ describe('measurement frames: admins and service accounts only', () => {
     it('a role that cannot be read admits the turn without the flag (the frames are extra)', async () => {
       sinon.stub(getUserRepository(), 'getRoleSnapshot').rejects(new Error('store down'));
       expect(await admittedFlag('session')).to.equal(undefined);
+    });
+  });
+
+  describe("reading a run's stream", () => {
+    // The frames were journaled when an admin's run was admitted; each reader is checked when the stream is read.
+    const RUN = 'run-measured';
+    const event = (seq: number, type: string, data: Record<string, unknown>, writer = 'node'): JournalEvent =>
+      ({
+        orgId: ORG, sessionId: 'ses-1', streamId: 'ses-1', seq, runId: RUN, type, schemaVersion: 1,
+        critical: writer === 'node', ts: '2026-12-18T09:00:00.000Z', writer, visibility: 'owner', data,
+      }) as JournalEvent;
+    const usage = { schemaVersion: 1, llmCalls: 1, inputTokens: 10, outputTokens: 2, calls: [[10, 2, 0]], turns: 0, completionGateNudges: 0 };
+
+    const measured = async (audience: Audience, viewerId: string): Promise<unknown[]> => {
+      const visible = [
+        event(1, 'run.admitted', { runKind: 'interactive', principalRef: 'p_user' }),
+        event(2, 'run.claimed', { attempt: 1, fence: 1, leaseMs: 60000 }),
+        event(3, 'x.pipeshub.telemetry.recorded', { name: 'run_usage', value: usage }, 'worker'),
+        event(4, 'run.failed', { errorType: 'engine_tools_unreachable' }),
+      ];
+      const journal = {
+        readRun: (_org: string, runId: string, after: number, limit: number) =>
+          Promise.resolve(visible.filter((e) => e.runId === runId && e.seq > after).slice(0, limit)),
+      };
+      const journals = new JournalService(new InMemoryPayloadStore(), testCipher());
+      const service = new RunStreamService({
+        journal,
+        journals,
+        runJournal: new RunJournalReader({ journal, journals }),
+        tail: new InMemoryJournalTail(),
+        conversations: { finishedConversation: () => Promise.resolve({ _id: 'ses-1', messages: [] }) },
+        liveBus: null,
+      });
+      const run = {
+        runId: RUN, orgId: ORG, sessionId: 'ses-1', actorId: USER, input: { query: 'q' },
+        createdAt: 1_000, updatedAt: 2_000,
+      } as unknown as HarnessRun;
+      let body = '';
+      const sink: FrameSink = {
+        write: (chunk: string) => {
+          body += chunk;
+          return true;
+        },
+        end: () => undefined,
+        onDrain: () => undefined,
+        pending: 0,
+      };
+      await service.open({ run, audience, viewerId }, sink).done;
+      return parseSse(body)
+        .map((f) => f.frame)
+        .filter((f) => f.type === 'CUSTOM' && f['name'] === 'run_usage');
+    };
+
+    it("the admin who admitted the run, still an admin, reads them", async () => {
+      storedRole('admin');
+      expect(await measured('owner', USER)).to.have.length(1);
+    });
+
+    it('a reader who is no longer an admin does not, though the run was admitted with them', async () => {
+      storedRole('member');
+      expect(await measured('owner', USER)).to.deep.equal([]);
+    });
+
+    it("a member reading an admin's run in a shared conversation does not", async () => {
+      storedRole('member');
+      expect(await measured('shared', new Types.ObjectId().toString())).to.deep.equal([]);
+    });
+
+    it('a reader whose record cannot be read does not, and the stream still ends', async () => {
+      sinon.stub(getUserRepository(), 'getRoleSnapshot').rejects(new Error('store down'));
+      expect(await measured('owner', USER)).to.deep.equal([]);
     });
   });
 
