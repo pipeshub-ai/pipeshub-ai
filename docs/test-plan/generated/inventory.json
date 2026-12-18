@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2158,
  "claimedTestFiles": 4605,
- "claimedTests": 50470,
+ "claimedTests": 50471,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -24636,14 +24636,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 694,
-   "tests": 6758,
+   "tests": 6759,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 613
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6403
+    "unit": 6404
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -27023,7 +27023,7 @@
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/narrowing.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 22
+     "tests": 23
     },
     {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/record-provenance.test.tsx",
