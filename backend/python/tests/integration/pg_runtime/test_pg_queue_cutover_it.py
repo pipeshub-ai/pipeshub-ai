@@ -1,4 +1,4 @@
-"""QA-D: rows queued by older code (no lane_key) survive the upgrade: exactly once, per-key order, every state.
+"""Rows queued by older code (no lane_key) survive the upgrade: exactly once, per-key order, every state.
 
 An older producer's INSERT is replayed in raw SQL (it names no lane_key), so the test needs only the migrated database
 (pg_runtime env), not the older code. Everything is under topic cutover-<uuid> and removed afterwards.

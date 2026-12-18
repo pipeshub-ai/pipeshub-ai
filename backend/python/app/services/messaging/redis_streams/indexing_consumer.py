@@ -757,6 +757,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 self.logger.warning("Could not read the lane count of %s; new lanes are read later: %s", topic, type(e).__name__)
                 continue
             self._lane_counts[topic] = count
+            # Another look may have added some of them while this one waited on the groups (the backlog read looks at once).
+            known = set(self.config.topics)
+            added = [lane for lane in added if lane not in known]
             if added:
                 self.config.topics = [*self.config.topics, *added]
                 self.logger.info("Reading %d new lane(s) of %s, now %d lanes", len(added), topic, count)
@@ -4224,7 +4227,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             while self.running:
                 try:
                     # Both loops, ahead of any wait: producers route to assigned lanes whether or not this consumer schedules
-                    # fairly, so a lane opened after start is read within the interval even while reads are held back.
+                    # fairly, so a lane opened after start is looked for every interval, before any wait for backpressure.
                     await self.__read_new_lanes()
                     await self._wait_out_backpressure()
 

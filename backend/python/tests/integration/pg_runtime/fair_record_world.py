@@ -24,6 +24,7 @@ try:
 except ImportError:  # the baseline has no revision stamp
     def indexed_revision_fields(record_id: str) -> dict:
         return {}
+from app.services.graph_db.conditions import Cond, holds
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
@@ -68,6 +69,7 @@ class World(Harness):
         self.raised: dict[str, list[str]] = defaultdict(list)  # tag -> exception class names
         self.entered: dict[str, int] = defaultdict(int)
         self.graph.update_node = AsyncMock(side_effect=self._update)
+        self.graph.update_node_fields_if = AsyncMock(side_effect=self._update_if)
         self.graph.get_document = AsyncMock(side_effect=self._get)
         self.pipeline.bulk_delete_embeddings = AsyncMock(side_effect=self._bulk_delete)
         h = self.handler
@@ -140,6 +142,18 @@ class World(Harness):
             await asyncio.sleep(self.graph_latency)
         src = self.apps if collection == APPS else self.records
         if key not in src:
+            return False
+        src[key].update(updates)
+        if collection == RECORDS and "indexingStatus" in updates:
+            self.status_writes.append((key, updates["indexingStatus"]))
+        return True
+
+    async def _update_if(self, key: str, collection: str, updates: dict[str, Any], conditions: list[Cond], *_: object, **__: object) -> bool:
+        """The conditional write: the conditions are checked against the stored row in the same step as the write."""
+        if self.graph_latency:
+            await asyncio.sleep(self.graph_latency)
+        src = self.apps if collection == APPS else self.records
+        if key not in src or not all(holds(c, src[key]) for c in conditions):
             return False
         src[key].update(updates)
         if collection == RECORDS and "indexingStatus" in updates:

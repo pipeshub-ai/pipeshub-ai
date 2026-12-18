@@ -1807,13 +1807,13 @@ class EventService:
             await EventService._clear_status_before_publish(self, records, intent_id)
 
             batch_error: Exception | None = None
+            # A small selection a user asked for (a record, a folder or a record group whose whole selection came in
+            # one fetch) goes ahead of the backlog, on the priority topic; a connector-wide reindex never does.
+            small_selection = (record_id is not None or record_group_id is not None) and fetches == 1 and fetched_count < batch_size
             async with unless_synced_since(self.graph_provider, connector_id) as stamp:
                 try:
                     # A permission read the licence gate skipped is never written as read, even if the licence
                     # returns partway through the batch.
-                    # A small selection a user asked for (a record, a folder or a record group whose whole selection came in
-                    # one fetch) goes ahead of the backlog, on the priority topic; a connector-wide reindex never does.
-                    small_selection = (record_id is not None or record_group_id is not None) and fetches == 1 and fetched_count < batch_size
                     with permission_skip_scope(), (priority_reindex() if small_selection else contextlib.nullcontext()):
                         await connector.reindex_records(records)
                 except Exception as error:
@@ -1823,7 +1823,8 @@ class EventService:
                 self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
                 # A refused write can stop the connector before it publishes the rest of the batch: what is still
                 # NOT_STARTED is reindexed as stored, which is the sync's newer state.
-                await EventService._requeue_not_started(self, connector, records)
+                with priority_reindex() if small_selection else contextlib.nullcontext():
+                    await EventService._requeue_not_started(self, connector, records)
             elif batch_error is not None:
                 # One batch that fails (a source call, a lookup the connector makes) must not leave every later batch
                 # unvisited. Its records still NOT_STARTED are reindexed as stored, and the run still ends as failed.
@@ -1831,7 +1832,8 @@ class EventService:
                 first_error = first_error or batch_error
                 requeued: int | None = None
                 try:
-                    requeued = await EventService._requeue_not_started(self, connector, records)
+                    with priority_reindex() if small_selection else contextlib.nullcontext():
+                        requeued = await EventService._requeue_not_started(self, connector, records)
                 except Exception as requeue_error:
                     error_class.log_failure(
                         self.logger, "reindex.batch_requeue_failed", requeue_error, include_error_text=False,
