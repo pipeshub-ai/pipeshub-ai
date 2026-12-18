@@ -304,11 +304,16 @@ def test_no_strategy_caches_without_the_deployment_secret(monkeypatch: pytest.Mo
     cache_params.reset_for_tests()
     monkeypatch.setattr("app.utils.encryption.secret_key_ring.deployment_ring", lambda: None)
     llm = ChatAnthropic(model="claude-sonnet-4-5", api_key="offline")
-    strategy = cache_strategy_for(
-        llm, settings=PromptCacheSettings(), scope=CacheScope("org-1", "c", principal_id="user:a"),
-    )
-    assert strategy.name == "none"
-    cache_params.reset_for_tests()
+    try:
+        strategies = [cache_strategy_for(
+            llm, settings=PromptCacheSettings(), scope=CacheScope("org-1", "c", principal_id="user:a"),
+        ) for _ in range(2)]
+        assert [s.name for s in strategies] == ["none", "none"]
+        # Still salted, at random: a provider that caches prefixes on its own shares no prefix between two requests.
+        first, second = (_system_text(s) for s in strategies)
+        assert first.startswith("<cache-scope id=") and second.startswith("<cache-scope id=") and first != second
+    finally:
+        cache_params.reset_for_tests()
 
 
 def test_no_strategy_caches_with_an_unusable_deployment_secret(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -326,12 +331,12 @@ def test_no_strategy_caches_with_an_unusable_deployment_secret(monkeypatch: pyte
         for llm in (ChatAnthropic(model="claude-sonnet-4-5", api_key="offline"),
                     ChatGoogleGenerativeAI(model="gemini-2.5-pro", google_api_key="offline")):
             strategy = cache_strategy_for(llm, settings=PromptCacheSettings(), scope=SCOPE_A)
-            assert strategy.name == "none" and _system_text(strategy).startswith("STABLE")
+            assert strategy.name == "none" and _system_text(strategy).startswith("<cache-scope id=")
         direct = build_direct_transport(
             ChatAnthropic(model="claude-sonnet-4-5", api_key="x"), model_name="claude-sonnet-4-5",
             cache_settings=PromptCacheSettings(), cache_scope=SCOPE_A,
         )
-        assert direct._breakpoint is None and direct._cache_salt == ""
+        assert direct._breakpoint is None and direct._cache_salt.startswith("<cache-scope id=")
     finally:
         cache_params.reset_for_tests()
 
@@ -465,12 +470,26 @@ class TestDirectTransports:
                 ChatAnthropic(model="claude-sonnet-4-5", api_key="x"), model_name="claude-sonnet-4-5",
                 cache_settings=PromptCacheSettings(), cache_scope=SCOPE_A,
             )
-            assert anthropic._breakpoint is None and anthropic._cache_salt == ""
+            assert anthropic._breakpoint is None
             openai = build_direct_transport(
                 ChatOpenAI(model="gpt-5.6", api_key="x"), model_name="gpt-5.6",
                 cache_settings=PromptCacheSettings(), cache_scope=SCOPE_A,
             )
             assert not openai._cache_plan.kwargs and not openai._cache_plan.breakpoint
+            gemini = build_direct_transport(
+                ChatGoogleGenerativeAI(model="gemini-2.5-pro", google_api_key="x"), model_name="gemini-2.5-pro",
+                cache_settings=PromptCacheSettings(), cache_scope=SCOPE_A,
+            )
+            # No cache parameter, but still a salt, random per transport: the hosts cache prefixes on their own.
+            again = build_direct_transport(
+                ChatGoogleGenerativeAI(model="gemini-2.5-pro", google_api_key="x"), model_name="gemini-2.5-pro",
+                cache_settings=PromptCacheSettings(), cache_scope=SCOPE_A,
+            )
+            salts = [anthropic._cache_salt, openai._cache_plan.salt,
+                     gemini._build_config(None, None, ["Stable."]).system_instruction,
+                     again._build_config(None, None, ["Stable."]).system_instruction]
+            assert all(s.startswith("<cache-scope id=") for s in salts), salts
+            assert len({s.split("/>")[0] for s in salts}) == 4, salts
         finally:
             cache_params.reset_for_tests()
 

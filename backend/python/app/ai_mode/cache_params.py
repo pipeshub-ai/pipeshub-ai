@@ -68,6 +68,13 @@ def cache_scope_line(org_id: str, principal_id: str) -> str:
     return f"<cache-scope id={_keyed_salt('provider-cache-v1', org_id, principal_id)}/>\n"
 
 
+def random_cache_scope_line() -> str:
+    """A ``cache_scope_line`` keyed to nothing: for a request whose scope line cannot be derived (no usable deployment
+    secret). No other request starts with the same bytes, so a provider that caches prefixes on its own serves it to
+    no one else; the call still runs, uncached."""
+    return f"<cache-scope id={random_salt()}/>\n"
+
+
 def _keyed_salt(*fields: str) -> str:
     message = "|".join(f"{len(f)}:{f}" for f in fields).encode()
     return hmac.new(_salt_key(), message, hashlib.sha256).hexdigest()[:SALT_HEX_CHARS]

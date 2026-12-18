@@ -26,7 +26,7 @@ from app.agents.agent_loop.prompt_cache.strategies import (
     NoCacheStrategy,
     OpenAICacheStrategy,
 )
-from app.ai_mode.cache_params import SaltSecretMissing, cache_scope_line
+from app.ai_mode.cache_params import SaltSecretMissing, cache_scope_line, random_cache_scope_line
 from harness_core.security.derived_keys import SecretKeyRingError
 
 if TYPE_CHECKING:
@@ -99,9 +99,9 @@ def cache_strategy_for(
     try:
         salt = model_scope_salt(chat_model, scope)
     except (SaltSecretMissing, SecretKeyRingError):
-        # No salt can be derived (the deployment secret is missing or unusable). Never an unsalted cache parameter:
-        # without the salt one person's cached prefix would be another's.
-        return NoCacheStrategy()
+        # No salt can be derived (the deployment secret is missing or unusable). No cache parameter, and a random
+        # line first: a provider that caches prefixes on its own would otherwise serve one person's prefix to another.
+        return NoCacheStrategy(random_cache_scope_line())
     if not settings.enabled or not cache_params_allowed(target.model, target.base_url):
         return NoCacheStrategy(salt)
     build = _BUILDERS.get(target.family)

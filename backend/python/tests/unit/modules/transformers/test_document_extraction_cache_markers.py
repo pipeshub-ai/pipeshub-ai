@@ -147,6 +147,27 @@ async def test_two_orgs_share_nothing_past_the_salt(family: str) -> None:
     assert common < salt_at + 60, f"two orgs share {common} chars"
 
 
+def _fallback_call(calls: Calls) -> list[BaseMessage]:
+    """The plain summary call made once the structured attempts return no classification."""
+    found = [messages for messages, _ in calls if "Provide a concise summary" in json.dumps([m.content for m in messages])]
+    assert len(found) == 1, f"{len(found)} fallback calls"
+    return found[0]
+
+
+# The families whose structured attempt this rig lets fall through to the plain summary; the call is the same for all.
+@pytest.mark.parametrize("family", ["anthropic", "bedrock-claude", "gemini"])
+async def test_the_fallback_summary_opens_with_the_org_salt(family: str) -> None:
+    """The fallback resends the document with no cache parameter; a provider that caches prefixes on its own would
+    still serve it to another org sending the same departments, record name and body, unless the org's salt leads."""
+    a, b = [json.dumps([m.content for m in _fallback_call(await _classify(family, org))], ensure_ascii=False)
+            for org in ("org-1", "org-2")]
+    salt_at = a.find("<cache-scope id=")
+    assert 0 <= salt_at < 40, "the org salt does not open the fallback call"
+    common = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+    assert common < salt_at + 60, f"two orgs share {common} chars of the fallback call"
+    assert a.find(BODY) > salt_at
+
+
 @pytest.mark.parametrize("family", ["anthropic", "bedrock-claude", "openrouter-claude"])
 async def test_mutant_chat_strategy_is_caught(family: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Negative control: the strategy a chat turn gets (a marker on the request's last block) fails the check."""
