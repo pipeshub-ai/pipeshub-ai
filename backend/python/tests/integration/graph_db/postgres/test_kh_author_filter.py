@@ -49,7 +49,11 @@ def kit(pg_provider: PostgresGraphProvider, pg_db, org_ctx: Callable[[str], Abst
         it exists, so a tree that still counts hidden rows refuses, and created for the test where it does not, where it bounds nothing."""
         with patch.object(kh_listing, "HIDDEN_MAX", 2, create=True):
             yield
-    return cases.Kit(pg_provider, org_ctx, promote, low_caps=(low, unserved), hidden_cap=hidden_low)
+    @contextlib.contextmanager
+    def scope_cap(n: int) -> Iterator[None]:
+        with patch.object(kh_listing, "SCOPE_MAX", n):
+            yield
+    return cases.Kit(pg_provider, org_ctx, promote, low_caps=(low, unserved), hidden_cap=hidden_low, scope_cap=scope_cap)
 
 
 async def test_author_ids_lists_p1_k1(kit: cases.Kit) -> None:

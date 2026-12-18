@@ -124,6 +124,8 @@ on:
       - 'backend/python/app/modules/retrieval/result_provenance.py'
       # postgres/test_kh_author_filter.py: the Knowledge listing's Author filter and options, held to graph_db/kh_author_support.py
       - 'backend/python/tests/integration/graph_db/kh_author_support.py'
+      # postgres/test_kh_modifier_filter.py: the same for the Last modified by filter
+      - 'backend/python/tests/integration/graph_db/kh_modifier_support.py'
       - 'backend/python/app/connectors/sources/localKB/**'
       - 'backend/python/app/modules/retrieval/allowed_scope.py'
       # postgres/test_record_filter_{oracle,driver,review}.py run the record-filter engine and both its drivers, on cases shared
