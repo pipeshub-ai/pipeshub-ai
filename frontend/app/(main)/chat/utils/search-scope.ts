@@ -8,6 +8,8 @@ export interface SearchScopeState {
   slots: Record<string, { projectId?: string | null } | undefined>;
   projectScope: Pick<ProjectChatScope, 'projectId' | 'knowledgeDefaults'> | null;
   projectKnowledgeScope: ChatKnowledgeFilters | null;
+  /** The project in the page's URL: known before the project's details load, and after they fail to. */
+  activeProjectId: string | null;
 }
 
 /** The scope fields of a `POST /api/v1/search` body. */
@@ -29,7 +31,7 @@ export function searchScopeOf(state: SearchScopeState, agentId: string | null): 
   if (agentId) return { filters: buildAssistantApiFilters(state.settings.filters) };
   const projectScope = state.projectScope;
   const slot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
-  const projectId = slot?.projectId ?? projectScope?.projectId ?? null;
+  const projectId = slot?.projectId ?? projectScope?.projectId ?? state.activeProjectId ?? null;
   if (!projectId) return { filters: buildAssistantApiFilters(state.settings.filters) };
   // Before the project's sources have loaded, nothing is picked: the server reads that as the whole project.
   const knowledge = projectScope

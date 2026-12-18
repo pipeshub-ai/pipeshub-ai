@@ -18,6 +18,7 @@ function state(overrides: Partial<SearchScopeState> = {}): SearchScopeState {
     slots: {},
     projectScope: PROJECT,
     projectKnowledgeScope: null,
+    activeProjectId: null,
     ...overrides,
   };
 }
@@ -46,6 +47,11 @@ describe('searchScopeOf', () => {
       null,
     );
     expect(out).toEqual({ projectId: 'p-slot', filters: { apps: [], kb: [] } });
+  });
+
+  it("a new chat on a project's page whose details have not loaded, or failed to, still searches only that project", () => {
+    const out = searchScopeOf(state({ projectScope: null, activeProjectId: 'p-url' }), null);
+    expect(out).toEqual({ projectId: 'p-url', filters: { apps: [], kb: [] } });
   });
 
   it('with an agent sends no project, as a chat with an agent does', () => {
