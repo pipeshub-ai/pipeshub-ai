@@ -19,6 +19,7 @@ os.environ.setdefault("SECRET_KEY", "9c202e6eab4b7496ecebd9bf06e3bc12ccf5af7ec58
 
 from tests.integration.gitlab_simulated.glsim.model import Behaviour  # noqa: E402
 from tests.integration.gitlab_simulated.helpers import allow_the_simulator  # noqa: E402
+from tests.integration.gitlab_simulated.selection import graph_free  # noqa: E402
 from tests.integration.gitlab_simulated.world import World, acme  # noqa: E402
 
 
@@ -27,8 +28,7 @@ def pytest_collection_modifyitems(items) -> None:
         if "gitlab_simulated" in str(item.fspath):
             item.add_marker(pytest.mark.integration)
             item.add_marker(pytest.mark.timeout(900))
-            # CI picks a leg by the store id in a test's name (``-k neo4j``); a test with no store has none, so the marker selects it.
-            if "world" not in getattr(item, "fixturenames", ()):
+            if graph_free(getattr(item, "fixturenames", ())):
                 item.add_marker(pytest.mark.graph_free)
 
 
@@ -77,4 +77,3 @@ def pytest_configure(config) -> None:
     config.addinivalue_line("markers", "behaviour(**fields): simulator behaviour switches for this test")
     config.addinivalue_line("markers", "personal: run the GitLab Personal connector")
     config.addinivalue_line("markers", "git: list and diff the repository through the simulated git host")
-    config.addinivalue_line("markers", "graph_free: uses no graph store; the Neo4j CI leg runs it, once")
