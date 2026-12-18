@@ -22,7 +22,7 @@ import logging
 import threading
 import time
 from collections.abc import Mapping
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from fastapi.responses import JSONResponse
@@ -42,6 +42,10 @@ from app.exceptions.indexing_exceptions import (
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.parse_pool import ParseAbandonedError
+from app.modules.parsers.pdf.docling_processor import (
+    mark_worker_priced,
+    unmark_worker_priced,
+)
 from app.modules.pipeline.fingerprint import content_revision
 from app.services.docling.client import DoclingNotServing
 from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
@@ -76,6 +80,10 @@ from app.services.parsing.load import (
     parsing_max_concurrent,
     stuck_conversions,
 )
+from app.services.parsing.providers.smart_pdf_parser import (
+    bind_pdf_look,
+    unbind_pdf_look,
+)
 from app.services.parsing.registry import ParserRegistry
 from app.services.parsing.text_fallback import (
     TEXT_FALLBACK_FORMATS,
@@ -105,6 +113,21 @@ from app.services.resource_governor.memory_domain import (
 )
 from app.services.resource_governor.models import ParseTier
 from app.services.resource_governor.org_share import OrgShare, max_org_share
+from app.services.resource_governor.pod_footprint import prices_recycled_worker
+from app.services.resource_governor.pod_memory import (
+    Full,
+    Mode,
+    NeverFits,
+    PodMemoryFull,
+    PodMemoryGuard,
+    PodMemoryTooSmall,
+    Ticket,
+    UnguardedParse,
+    bind_fallback_memory,
+    bind_text_route_price,
+    unbind_fallback_memory,
+    unbind_text_route_price,
+)
 from app.services.resource_governor.policy import INDEX_LIGHT_WORKING_SET_GB
 from app.utils.error_class import already_logged, classify_error, level_for, log_failure
 from app.utils.llm import LLMUnavailableError
@@ -119,6 +142,9 @@ from app.utils.table_row_memory import (
     offer_previous_rows,
 )
 from app.utils.user_errors import SCANNED_DOCUMENT_NEEDS_OCR
+
+if TYPE_CHECKING:
+    from contextvars import Token
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +180,7 @@ _ORG_SHARE = OrgShare(max_org_share())
 
 # Why parse requests were refused with a 429, cumulative since start, per tier. No caller is
 # recorded. Counted on the request path, read from the health endpoint's thread.
-_REJECTION_REASONS = ("gate_timeout", "over_share", "memory_excess", "lane_timeout", "parse_pool")
+_REJECTION_REASONS = ("gate_timeout", "over_share", "memory_excess", "lane_timeout", "parse_pool", "pod_memory")
 _rejected_lock = threading.Lock()
 _rejected: dict[str, dict[str, int]] = {
     tier.value: dict.fromkeys(_REJECTION_REASONS, 0) for tier in ParseTier
@@ -169,9 +195,10 @@ class _StageDeadlineExceeded(Exception):
         self.limit_s = limit_s
 
 
-# Verdicts, stops and waits that say nothing about the file's content.
+# Verdicts, stops and waits that say nothing about the file's content (a pod with no memory now answers 429).
 _NOT_A_REJECTION = (
     PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing, LaneWaitTimeout,
+    PodMemoryFull, PodMemoryTooSmall,
 )
 
 
@@ -311,6 +338,129 @@ def _get_registry(request: Request) -> ParserRegistry:
 # ---------------------------------------------------------------------------
 
 
+class _PdfPricing(NamedTuple):
+    pages: int | None = None
+    route: str | None = None
+    token: Token | None = None
+    needs_ocr: bool = False  # the look sent it to OCR: priced by its text route, measured only once that route runs
+    password_error: PasswordProtectedError | None = None  # the look's verdict: the request answers PASSWORD_REQUIRED, nothing is priced or parsed
+    timed_out: bool = False  # the look outlived the stage deadline: the request answers 504
+
+
+async def _pdf_pricing(
+    registry: ParserRegistry, mime_type: str, extension: str, provider: ParserProvider, fmt: str | None, content: bytes,
+    guard: PodMemoryGuard, deadline_s: float,
+) -> _PdfPricing:
+    """The page count and route the guard prices a PDF by, and the token that carries them to the parse.
+
+    The resolved parser looks at the file once (``SmartPDFParser.look``: pdfplumber's count); the look is bound for the
+    parse, which routes on that same count, so the guard prices the parser that runs. The parse would take the look
+    anyway: observe mode does nothing base does not. The look counts against the stage deadline (*deadline_s*), as it
+    did inside the parse. Nothing is priced when the guard is off, the file is not a PDF, or the parser does not say
+    (the footprint's default route applies). A PDF the look sends to OCR carries ``needs_ocr``: it keeps its text
+    route's price, which the guard takes as measured only when OCR declines and that route runs.
+    """
+    if guard.mode is Mode.OFF or fmt != "pdf":
+        return _PdfPricing()
+    try:
+        parser = registry.resolve(mime_type, extension, provider)
+    except ParseError:
+        return _PdfPricing()  # the parse answers the missing parser itself
+    look_at, route_of = getattr(parser, "look", None), getattr(parser, "pdf_route", None)
+    if not callable(look_at) or not callable(route_of):
+        return _PdfPricing()
+    try:
+        async with asyncio.timeout(deadline_s):
+            look = await look_at(content)
+    except TimeoutError:
+        return _PdfPricing(timed_out=True)
+    except PasswordProtectedError as exc:
+        return _PdfPricing(password_error=exc)
+    except Exception:  # an unreadable file is priced as an unknown count; the parse answers it
+        return _PdfPricing()
+    route = route_of(len(content), look.page_count)
+    return _PdfPricing(
+        look.page_count, route if isinstance(route, str) else None, bind_pdf_look(content, look),
+        needs_ocr=look.needs_ocr,
+    )
+
+
+def _stage_deadline_response(record_name: str, provider: ParserProvider, limit_s: float, message_id: str) -> JSONResponse:
+    logger.warning("Parse stopped: record='%s' provider=%s ran longer than %s s", record_name, provider.value, limit_s)
+    return JSONResponse(
+        status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+        content={
+            "success": False,
+            "error": {
+                "code": ParseErrorCode.PARSE_FAILED.value,
+                "message": "Parsing took longer than the service allows",
+                "details": {"requestId": message_id},
+            },
+        },
+    )
+
+
+def _count_pool_rejection(pool: str, reason: str) -> None:
+    with _rejected_lock:
+        _rejected["heavy" if pool.startswith("heavy") else "light"][reason] += 1
+
+
+def _password_required_response(record_name: str, provider: object, exc: PasswordProtectedError) -> JSONResponse:
+    """422 PASSWORD_REQUIRED: a fact about the file, like every ParseError, never retried."""
+    logger.warning(
+        "Parse refused: record='%s' provider=%s code=%s",
+        record_name, getattr(provider, "value", provider), ParseErrorCode.PASSWORD_REQUIRED.value,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={
+            "success": False,
+            "error": ParseError(ParseErrorCode.PASSWORD_REQUIRED, exc.message, exc.details).to_dict(),
+        },
+    )
+
+
+def _pod_full_response(full: Full) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        headers={"Retry-After": str(PARSE_BACKPRESSURE_RETRY_AFTER_SECONDS)},
+        content={
+            "success": False,
+            "error": {
+                "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                "message": "Parsing service is at capacity; retry later.",
+                "details": {
+                    "reason": "pod_memory", "needed_bytes": full.needed_bytes,
+                    "occupied_bytes": full.occupied_bytes, "limit_bytes": full.limit_bytes,
+                },
+            },
+        },
+    )
+
+
+def _pod_too_small_response(refusal: NeverFits) -> JSONResponse:
+    gib = -(-refusal.min_limit_bytes // 2**30)
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={
+            "success": False,
+            "error": {
+                "code": ParseErrorCode.POD_MEMORY_TOO_SMALL.value,
+                "message": "The parsing service does not have enough memory for this file.",
+                "details": {
+                    "user_reason": (
+                        "This server does not have enough memory to read this kind of file. "
+                        f"Ask your administrator to give the parsing service at least {gib} GiB."
+                    ),
+                    "limit_bytes": refusal.limit_bytes,
+                    "min_limit_bytes": refusal.min_limit_bytes,
+                    "footprint_bytes": refusal.footprint_bytes,
+                },
+            },
+        },
+    )
+
+
 def _saturated_response(max_concurrent: int | None) -> JSONResponse:
     return JSONResponse(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -341,6 +491,7 @@ async def parse_file(
     refresh_paid_outputs: Annotated[bool, Form(description="Bypass the stored model outputs for this run")] = False,  # noqa: FBT002
     record_budget_s: Annotated[float | None, Form(description="The caller's processing budget for the record, seconds")] = None,
     refresh_token: Annotated[str | None, Form(description="Names the refresh this request belongs to, so a retry reuses")] = None,
+    request_key: Annotated[str | None, Form(description="Names the request so its retries keep their place in line")] = None,
     orphan_guard: Annotated[bool, Form(description="The caller sent the delete markers its run started under")] = False,  # noqa: FBT002
     record_marker: Annotated[str, Form(description="The record's delete marker as the run saw it at its start")] = "",
     org_marker: Annotated[str, Form(description="The org's delete marker as the run saw it at its start")] = "",
@@ -361,6 +512,7 @@ async def parse_file(
                 request, file, claims, record_name, mime_type, extension, org_id,
                 provider, skip_table_enrichment, file_path, refresh_paid_outputs, record_budget_s, refresh_token,
                 OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
+                request_key,
             )
         )
     finally:
@@ -404,6 +556,7 @@ async def _parse_file(
     record_budget_s: Annotated[float | None, Form(description="The caller's processing budget for the record, seconds")] = None,
     refresh_token: Annotated[str | None, Form(description="Names the refresh this request belongs to, so a retry reuses")] = None,
     orphan_fields: OrphanFields | None = None,
+    request_key: str | None = None,
 ) -> JSONResponse:
     """Parse *file* into blocks, or a raw parsed document for Docling-backed providers.
 
@@ -527,7 +680,55 @@ async def _parse_file(
     excess_held = 0
     thread_work = ThreadWork()
     covers = set_permit_covers() if tier is ParseTier.HEAVY else None
+    memory_ticket: Ticket | None = None
+    fallback_token = None
+    text_route_token = None
+    unguarded_parse: UnguardedParse | None = None
+    worker_priced_token = None
+    look_token = None
+    look_seconds = 0.0  # spent by the look before admission: the parse gets the rest of the stage deadline
     try:
+        guard: PodMemoryGuard | None = getattr(request.app.state, "pod_memory", None)
+        if guard is not None:
+            look_limit = lock_limits.stage_deadline_for(record_budget_s)
+            look_start = time.monotonic()
+            with track(thread_work):  # the look runs in a thread: a cancel keeps the permit until it returns
+                pricing = await _pdf_pricing(
+                    registry, mime_type, extension, provider_enum, fmt, content, guard, look_limit,
+                )
+            look_seconds = time.monotonic() - look_start
+            look_token = pricing.token
+            if pricing.timed_out:  # the permit is held below until the look's thread returns
+                return _stage_deadline_response(record_name, provider_enum, look_limit, message_id)
+            # A PDF that needs a password is answered PASSWORD_REQUIRED from the look's own verdict, never by its memory.
+            known_password_error = pricing.password_error  # the look found a password: answered without a second look
+            if known_password_error is not None:
+                # Answered here: the memory budget and the unguarded path below are never asked, so a full budget cannot turn a fact about
+                # the file into a retry.
+                return _password_required_response(record_name, provider_enum, known_password_error)
+            admission = await guard.admit(
+                fmt, len(content), pricing.pages, request_key=(request_key or "")[:128] or None, pdf_route=pricing.route,
+                needs_ocr=pricing.needs_ocr,
+            )
+            if isinstance(admission, Ticket):
+                memory_ticket = admission
+                fallback_token = bind_fallback_memory(lambda extra, held=admission: guard.extend(held, extra))
+                if pricing.needs_ocr:
+                    text_route_token = bind_text_route_price(
+                        lambda held=admission, pages=pricing.pages, route=pricing.route: guard.price_text_route(
+                            held, fmt, len(content), pages, route,
+                        ),
+                    )
+                if prices_recycled_worker(fmt):
+                    worker_priced_token = mark_worker_priced()
+            elif isinstance(admission, Full):
+                _count_pool_rejection(pool, "pod_memory")
+                return _pod_full_response(admission)
+            elif isinstance(admission, NeverFits):
+                return _pod_too_small_response(admission)
+            else:
+                unguarded_parse = guard.begin_unguarded()
+                fallback_token = bind_fallback_memory(lambda extra, held=unguarded_parse: guard.extend_unguarded(held, extra))
         # The permit's base covers the parent's fixed part for the PdfPlumber parse only; a kind
         # above it reserves the rest here, and never waits for it for long while it holds the permit.
         # A light parse holds no heavy permit, but text still grows the parent with its size.
@@ -592,7 +793,7 @@ async def _parse_file(
                 # outlive what the delayed re-purge after a delete covers. The bound is the longest record budget
                 # configured (never shorter than the client's own read timeout for the record), and only this
                 # timeout is the stage deadline: a TimeoutError raised inside the parser is the parser's.
-                stage_timer = asyncio.timeout(stage_limit)
+                stage_timer = asyncio.timeout(max(0.0, stage_limit - look_seconds))  # one deadline for the look and the parse
                 try:
                     with track(thread_work):
                         async with stage_timer:
@@ -608,20 +809,7 @@ async def _parse_file(
                     raise
                 await complete_run(paid_run, _config_service(request), logger)
         except PasswordProtectedError as exc:
-            logger.warning(
-                "Parse refused: record='%s' provider=%s code=%s",
-                record_name, provider_enum.value, ParseErrorCode.PASSWORD_REQUIRED.value,
-            )
-            # A fact about the file, like every ParseError: 422, never retried.
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={
-                    "success": False,
-                    "error": ParseError(
-                        ParseErrorCode.PASSWORD_REQUIRED, exc.message, exc.details
-                    ).to_dict(),
-                },
-            )
+            return _password_required_response(record_name, provider_enum, exc)
         except RecordGone as exc:
             # Not a fact about the file: the record's delete marker changed. The caller reads the record before it acts.
             logger.info("Parse refused: record='%s' its delete marker changed", record_name)
@@ -701,6 +889,12 @@ async def _parse_file(
                     },
                 },
             )
+        except PodMemoryFull as refused:
+            # The fallback parser (after Docling failed) found no memory beside what is resident: wait, like any full pod.
+            _count_pool_rejection(pool, "pod_memory")
+            return _pod_full_response(refused.full)
+        except PodMemoryTooSmall as refused:
+            return _pod_too_small_response(refused.refusal)
         except LaneWaitTimeout:
             # A local conversion found no CPU lane in time: retryable, like a full gate.
             logger.warning("Parse deferred: record='%s' waited too long for a CPU lane", record_name)
@@ -718,21 +912,7 @@ async def _parse_file(
                 },
             )
         except _StageDeadlineExceeded as exc:
-            logger.warning(
-                "Parse stopped: record='%s' provider=%s ran longer than %s s",
-                record_name, provider_enum.value, exc.limit_s,
-            )
-            return JSONResponse(
-                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                content={
-                    "success": False,
-                    "error": {
-                        "code": ParseErrorCode.PARSE_FAILED.value,
-                        "message": "Parsing took longer than the service allows",
-                        "details": {"requestId": message_id},
-                    },
-                },
-            )
+            return _stage_deadline_response(record_name, provider_enum, exc.limit_s, message_id)
         except DoclingNotServing:
             # Docling never received the file: the caller's record waits for it. 424, not 5xx, as extraction answers a
             # provider outage: a 5xx is retried and counted by the caller's breaker, which then fails every parse type.
@@ -818,7 +998,20 @@ async def _parse_file(
     finally:
         reset_permit_covers(covers)
 
+        if look_token is not None:
+            unbind_pdf_look(look_token)
+
         def release_admission() -> None:
+            if fallback_token is not None:
+                unbind_fallback_memory(fallback_token)
+            if text_route_token is not None:
+                unbind_text_route_price(text_route_token)
+            if worker_priced_token is not None:
+                unmark_worker_priced(worker_priced_token)
+            if memory_ticket is not None:
+                memory_ticket.release()
+            if unguarded_parse is not None:
+                unguarded_parse.done()
             if excess_held:
                 governor.memory_budget.release(excess_held)
             gate.release(cost)

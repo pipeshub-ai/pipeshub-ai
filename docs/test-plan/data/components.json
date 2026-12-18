@@ -3346,6 +3346,7 @@
         "backend/python/tests/unit/harness/test_worker_credential_vector.py",
         "backend/nodejs/apps/tests/modules/agent-harness/worker-credential-vector.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/worker-compat.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/mem-v2-resolved-notes-fleet.test.ts",
         "backend/python/tests/unit/harness/test_ux2_node_capabilities.py",
         "backend/python/tests/cohesion/test_c2_node_port_contracts.py",
         "backend/nodejs/apps/tests/cohesion/cp-layering.test.ts",
