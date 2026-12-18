@@ -26,6 +26,8 @@ import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
 import { KbSortMenu } from './kb-sort-menu';
 import { MAX_AUTHOR_IDS, PARAM_AUTHOR_IDS, authorIdsOverCap } from '../url-params';
 import { KnowledgeHubApi } from '../api';
+import { useExtraListingChips } from '@/config';
+import { extrasKey } from '../listing-extras';
 import { authorScopeConnectorIds } from '../utils/author-scope';
 import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
 
@@ -34,6 +36,8 @@ interface KBFilterBarProps {
 }
 
 type StagedFilter = KnowledgeBaseFilter | AllRecordsFilter;
+
+const NO_EXTRAS: Record<string, string> = {};
 
 function listKey(values?: readonly string[]): string {
   return [...(values ?? [])].sort().join('\u0002');
@@ -47,6 +51,7 @@ function managedFilterKey(filter: StagedFilter): string {
     listKey(filter.origins),
     listKey(filter.connectorIds),
     listKey(filter.authorIds),
+    extrasKey(filter.extra),
     filter.sizeRange ?? '',
     filter.createdAfter ?? '',
     filter.createdBefore ?? '',
@@ -191,6 +196,13 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
   };
 
   const isDirty = managedFilterKey(draft) !== managedFilterKey(activeFilter);
+
+  // An edition's own chips (none in this one), after Author. They edit the staged filter's extra parameters.
+  const extraChips = useExtraListingChips({
+    bag: isCollectionsMode ? NO_EXTRAS : (draft.extra ?? NO_EXTRAS),
+    setBag: (next) => updateFilter({ extra: Object.keys(next).length > 0 ? next : undefined }),
+    rows: (isCollectionsMode ? tableData : allRecordsTableData)?.items,
+  });
 
   // Get available filters from store (returned by API)
   const availableFilters = isCollectionsMode
@@ -548,6 +560,9 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
           pluralLabel={t('filter.authors')}
         />
       )}
+
+      {/* An edition's own chips: All records only, like Author */}
+      {!isCollectionsMode && extraChips}
 
       {/* Size Filter */}
       <FilterDropdown

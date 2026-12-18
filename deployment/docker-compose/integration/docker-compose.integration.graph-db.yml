@@ -72,6 +72,8 @@ services:
       - "18529:8529"
     environment:
       - ARANGO_ROOT_PASSWORD=ensure-it-pass
+      # ArangoDB sizes itself from the host's RAM, not the container's; tell it the limit set below (the same literal).
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=4G
     healthcheck:
       test: ["CMD-SHELL", "arangosh --server.endpoint tcp://localhost:8529 --server.password ensure-it-pass --javascript.execute-string 'db._version()' || exit 1"]
       interval: 5s
