@@ -23,7 +23,7 @@ def call_started(conversation_id: str | None, source: str, *, at: float, new_con
     return False
 
 
-async def record_call(
+def record_call(
     *, source: str, provider: str, model: str, usage: TokenUsage, principal: str | None = None,
     first_call: bool = False, tools: Sequence[ToolSchema] | None = None,
 ) -> None:

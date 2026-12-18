@@ -11,7 +11,8 @@
   sent to the same model in the last five minutes (on any call of theirs). It is a bound on what a cache entry shared
   across people could serve: no tool list is known to be shareable yet, so every match is ``tool_set="unlisted"``.
   With Redis bound (``bind_shared_prefix_store``) the senders are matched across workers; without it, within this
-  process only, which undercounts.
+  process only, which undercounts. Senders are recorded in the background (``SENDERS``), never on a call's path: a
+  sample that finds the queue full or the store failing is dropped and counted.
 
 These families stay on the install: the pusher leaves every series named with ``backend.LOCAL_ONLY_PREFIXES`` out of the
 telemetry it sends. Labels are routes (the usage source before ``:``), model and provider names and closed enums,
@@ -50,6 +51,9 @@ GAP_KEEP_S = 86_400.0
 SHARED_PREFIX_TTL_S = 300.0
 MAX_SENDERS = 64
 REDIS_TIMEOUT_S = 0.25
+# Senders are recorded off the call's path: a bounded queue drained in the background, each store call bounded too.
+MAX_PENDING_SENDERS = 1_000
+SENDER_TIMEOUT_S = 0.5
 GAP_BUCKETS_S = (10, 30, 60, 120, 300, 600, 1_800, 3_600, 7_200, 21_600, 86_400)
 # Digests of tool lists that may one day be cached for everyone (bound unconditionally, constant schemas). None is
 # listed yet, so every match counts as "unlisted": an upper bound on that dimension until the list is drawn up.
@@ -80,6 +84,13 @@ SHAREABLE_FIRST_CALLS = METRICS_BACKEND.counter(
     "First calls of a conversation whose tool list another person sent to the same model in the last five minutes; "
     "a bound (no tool list is listed as shareable yet), per worker unless Redis is bound",
     ["provider", "model", "route", "tool_set"],
+)
+
+
+SENDER_SAMPLES_DROPPED = METRICS_BACKEND.counter(
+    "pipeshub_llm_cache_sender_samples_dropped_total",
+    "Sender samples for the shareable-first-calls count that were dropped, by reason (queue_full, failed)",
+    ["reason"],
 )
 
 
@@ -260,9 +271,58 @@ class RedisSharedPrefixMatcher:
         return any(m != me for m in members)
 
 
+class SenderQueue:
+    """Records senders in the background, so a model call never waits for the sender store. A sample that finds the
+    queue full, or whose store call fails or outlasts ``SENDER_TIMEOUT_S``, is dropped and counted; nothing raises."""
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._queue: asyncio.Queue[tuple[str, str, str, bool, str, str]] | None = None
+        self._task: asyncio.Task[None] | None = None
+
+    def offer(
+        self, model: str, tool_digest: str, principal: str, *, first_call: bool, provider: str, route: str,
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        if self._queue is None or self._loop is not loop or self._task is None or self._task.done():
+            from app.core.org_context import spawn_detached
+
+            self._loop, self._queue = loop, asyncio.Queue(maxsize=MAX_PENDING_SENDERS)
+            self._task = spawn_detached(self._drain(self._queue), name="prompt-cache-senders")
+        try:
+            self._queue.put_nowait((model, tool_digest, principal, first_call, provider, route))
+        except asyncio.QueueFull:
+            SENDER_SAMPLES_DROPPED.inc("queue_full")
+
+    @staticmethod
+    async def _drain(queue: asyncio.Queue[tuple[str, str, str, bool, str, str]]) -> None:
+        while True:
+            model, digest, principal, first_call, provider, route = await queue.get()
+            try:
+                another = await asyncio.wait_for(SHARED_PREFIX.sender(model, digest, principal), SENDER_TIMEOUT_S)
+                if another and first_call:
+                    listed = "listed" if digest in SHAREABLE_TOOL_SETS else "unlisted"
+                    SHAREABLE_FIRST_CALLS.inc(provider, model, route, listed)
+            except Exception:
+                SENDER_SAMPLES_DROPPED.inc("failed")
+            finally:
+                queue.task_done()
+
+    async def idle(self) -> None:
+        """Every sample offered so far has been recorded or dropped."""
+        if self._queue is not None:
+            await self._queue.join()
+
+    def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+        self._loop = self._queue = self._task = None
+
+
 WINDOW = CacheWindow()
 GAPS = ConversationGaps()
 SHARED_PREFIX: SharedPrefixMatcher | RedisSharedPrefixMatcher = SharedPrefixMatcher()
+SENDERS = SenderQueue()
 _store_registry: Any = None
 
 
@@ -298,6 +358,7 @@ async def bind_shared_prefix_store(config_service: Any, log: Any) -> None:  # no
 
 async def close_shared_prefix_store() -> None:
     global SHARED_PREFIX, _store_registry  # noqa: PLW0603
+    SENDERS.stop()
     registry, _store_registry = _store_registry, None
     SHARED_PREFIX = SharedPrefixMatcher()
     if registry is not None:
@@ -317,11 +378,12 @@ def call_started(conversation_id: str | None, source: str, *, at: float, new_con
     return gap is None and new_conversation and route == MAIN_SOURCE
 
 
-async def record_call(
+def record_call(
     *, source: str, provider: str, model: str, usage: TokenUsage, principal: str | None = None,
     first_call: bool = False, tools: Sequence[ToolSchema] | None = None,
 ) -> None:
-    """One finished model call. ``first_call`` comes from ``call_started``."""
+    """One finished model call. ``first_call`` comes from ``call_started``. Never waits for a store: the sender is
+    queued for ``SENDERS`` to record."""
     route = route_label(source)
     model = model or "unknown"
     CALLS.inc(route, model, "true" if usage.cache_known else "false")
@@ -337,10 +399,7 @@ async def record_call(
         WINDOW.add(route, model, usage, multiple)
     # Every main call that carries the tools registers its sender, so a colleague's call mid-conversation counts.
     if route == MAIN_SOURCE and tools and principal and explicit_cache_model(model):
-        digest = tools_digest(tools)
-        if await SHARED_PREFIX.sender(model, digest, principal) and first_call:
-            listed = "listed" if digest in SHAREABLE_TOOL_SETS else "unlisted"
-            SHAREABLE_FIRST_CALLS.inc(provider, model, route, listed)
+        SENDERS.offer(model, tools_digest(tools), principal, first_call=first_call, provider=provider, route=route)
 
 
 __all__ = [
@@ -348,6 +407,7 @@ __all__ = [
     "CacheWindow",
     "ConversationGaps",
     "RedisSharedPrefixMatcher",
+    "SenderQueue",
     "SharedPrefixMatcher",
     "bind_shared_prefix_store",
     "call_started",

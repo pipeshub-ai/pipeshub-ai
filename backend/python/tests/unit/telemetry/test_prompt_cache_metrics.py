@@ -275,6 +275,7 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> dict[str, _Instrument]:
     monkeypatch.setattr(pcm, "WINDOW", pcm.CacheWindow(clock=clock))
     monkeypatch.setattr(pcm, "GAPS", pcm.ConversationGaps())
     monkeypatch.setattr(pcm, "SHARED_PREFIX", pcm.SharedPrefixMatcher())
+    monkeypatch.setattr(pcm, "SENDERS", pcm.SenderQueue())
     return fakes
 
 
@@ -296,6 +297,7 @@ async def test_transport_feeds_the_metrics(instruments: dict[str, _Instrument]) 
     await _call("conv-2", "org:bob")
     await _call("conv-3", "org:carol", new=False)
     await _call("conv-4", "org:dave", usage=TokenUsage(input_tokens=10))
+    await pcm.SENDERS.idle()
 
     tokens = instruments["PROMPT_TOKENS"]
     assert tokens.total("main", MODEL, "read") == 4 * 900
@@ -320,6 +322,7 @@ async def test_a_sender_mid_conversation_counts(instruments: dict[str, _Instrume
     """Alice sends the base tools on a later call of an old conversation; Bob opens a new one a minute later."""
     await _call("conv-old", "org:alice", new=False)
     await _call("conv-new", "org:bob")
+    await pcm.SENDERS.idle()
     assert len(instruments["SHAREABLE_FIRST_CALLS"].calls) == 1
 
 
@@ -330,6 +333,7 @@ async def test_a_model_without_explicit_breakpoints_is_not_counted(instruments: 
         await UsageReportingTransport(
             inner, lambda *_: None, conversation_id=conversation, principal=principal, new_conversation=True,
         ).complete([UserMessage(content="hi")], _TOOLS)
+    await pcm.SENDERS.idle()
     assert instruments["SHAREABLE_FIRST_CALLS"].calls == []
 
 
@@ -384,10 +388,12 @@ async def test_no_id_in_exported_metrics(monkeypatch: pytest.MonkeyPatch) -> Non
         monkeypatch.setattr(pcm, name, metric)
     monkeypatch.setattr(pcm, "SHARED_PREFIX", pcm.SharedPrefixMatcher())
     monkeypatch.setattr(pcm, "GAPS", pcm.ConversationGaps())
+    monkeypatch.setattr(pcm, "SENDERS", pcm.SenderQueue())
     ids = [(f"conv-{rng.getrandbits(64):x}", f"org-{rng.getrandbits(32):x}:user-{rng.getrandbits(64):x}") for _ in range(40)]
     for conversation, principal in ids:
         await _call(conversation, principal)
         await _call(conversation, principal)
+    await pcm.SENDERS.idle()
     text = registry.serialize()
     assert re.search(r'^t_calls_total\{.*\} 80\.0$', text, re.M), "nothing was recorded"
     leaked = [value for pair in ids for value in pair if value in text]
@@ -395,7 +401,7 @@ async def test_no_id_in_exported_metrics(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "search" not in text
 
 
-def test_memory_bounded_at_caps() -> None:
+async def test_memory_bounded_at_caps() -> None:
     """Every structure at its cap stays well under 32 MB."""
     tracemalloc.start()
     window = pcm.CacheWindow(clock=_Clock())
@@ -409,7 +415,7 @@ def test_memory_bounded_at_caps() -> None:
     matcher = pcm.SharedPrefixMatcher()
     for i in range(1_024):
         for p in range(64):
-            asyncio.run(matcher.sender(MODEL, f"t{i}", f"org:{p}"))
+            await matcher.sender(MODEL, f"t{i}", f"org:{p}")
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     assert peak < 32 * 1024 * 1024
@@ -430,12 +436,83 @@ def test_the_pusher_leaves_the_local_families_out(monkeypatch: pytest.MonkeyPatc
 
 def test_every_prompt_cache_family_is_local_only() -> None:
     names = [
-        m._metric._name for m in (pcm.PROMPT_TOKENS, pcm.COST_TOKENS, pcm.CALLS, pcm.CALL_GAP, pcm.SHAREABLE_FIRST_CALLS)
+        m._metric._name for m in (
+            pcm.PROMPT_TOKENS, pcm.COST_TOKENS, pcm.CALLS, pcm.CALL_GAP, pcm.SHAREABLE_FIRST_CALLS, pcm.SENDER_SAMPLES_DROPPED,
+        )
         if hasattr(m, "_metric")
     ]
-    assert len(names) == 5
+    assert len(names) == 6
     assert all(n.startswith(backend.LOCAL_ONLY_PREFIXES) for n in names)
 
 
 def test_the_monotonic_clock_is_the_one_the_transport_uses() -> None:
     assert pcm.ConversationGaps()._clock is time.monotonic
+
+
+class _SlowMatcher:
+    """A sender store that answers after ``seconds``, or never: what a slow or hung Redis looks like."""
+
+    def __init__(self, seconds: float, answer: bool = True) -> None:
+        self.seconds = seconds
+        self.answer = answer
+        self.calls = 0
+
+    async def sender(self, model: str, tool_digest: str, principal: str) -> bool:
+        self.calls += 1
+        await asyncio.sleep(self.seconds)
+        return self.answer
+
+
+def _fresh_senders(monkeypatch: pytest.MonkeyPatch, matcher: object, *, max_pending: int = 1_000) -> Any:  # noqa: ANN401
+    monkeypatch.setattr(pcm, "SHARED_PREFIX", matcher)
+    monkeypatch.setattr(pcm, "MAX_PENDING_SENDERS", max_pending)
+    senders = pcm.SenderQueue()
+    monkeypatch.setattr(pcm, "SENDERS", senders)
+    return senders
+
+
+async def test_a_main_call_never_waits_for_the_sender_store(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Telemetry adds no latency to a call: with a store that takes 5 s, the call returns at once."""
+    _fresh_senders(monkeypatch, _SlowMatcher(5.0))
+    started = time.perf_counter()
+    await _call("conv-fast", "org:alice")
+    assert time.perf_counter() - started < 0.5, "the call waited for the sender store"
+
+
+async def test_samples_still_count_when_the_store_is_healthy(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    senders = _fresh_senders(monkeypatch, pcm.SharedPrefixMatcher())
+    await _call("conv-a", "org:alice")
+    await _call("conv-b", "org:bob")
+    await asyncio.wait_for(senders.idle(), 2)
+    assert len(instruments["SHAREABLE_FIRST_CALLS"].calls) == 1
+
+
+async def test_a_full_queue_drops_samples_and_counts_them(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dropped = _Instrument()
+    monkeypatch.setattr(pcm, "SENDER_SAMPLES_DROPPED", dropped)
+    _fresh_senders(monkeypatch, _SlowMatcher(60.0), max_pending=1)
+    await _call("conv-0", "org:p0")
+    await asyncio.sleep(0)  # the drainer takes it to the (hung) store
+    for i in range(1, 4):
+        await _call(f"conv-{i}", f"org:p{i}")
+    # One with the store, one waiting in the queue: the other two are dropped, never waited for.
+    assert dropped.total("queue_full") == 2
+
+
+async def test_a_store_that_fails_or_hangs_drops_the_sample(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dropped = _Instrument()
+    monkeypatch.setattr(pcm, "SENDER_SAMPLES_DROPPED", dropped)
+    monkeypatch.setattr(pcm, "SENDER_TIMEOUT_S", 0.05)
+    senders = _fresh_senders(monkeypatch, _SlowMatcher(60.0))
+    await _call("conv-hung", "org:alice")
+    await asyncio.wait_for(senders.idle(), 2)
+    assert dropped.total("failed") == 1
+    assert instruments["SHAREABLE_FIRST_CALLS"].calls == []

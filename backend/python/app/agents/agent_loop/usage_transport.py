@@ -85,7 +85,7 @@ class UsageReportingTransport(LLMTransport):
             logger.debug("prompt-cache metrics not recorded", exc_info=True)
             return False
 
-    async def _report(
+    def _report(
         self, usage: TokenUsage | None, tools: list[ToolSchema] | None = None, *, first_call: bool = False,
     ) -> None:
         if usage is None:
@@ -96,7 +96,7 @@ class UsageReportingTransport(LLMTransport):
             # Accounting must never cost the call it accounts for.
             logger.warning("usage report failed", exc_info=True)
         try:
-            await prompt_cache_metrics.record_call(
+            prompt_cache_metrics.record_call(
                 source=current_llm_usage_source(), provider=self.provider, model=self.model_name, usage=usage,
                 principal=self._principal, first_call=first_call, tools=tools,
             )
@@ -168,7 +168,7 @@ class UsageReportingTransport(LLMTransport):
         except (Exception, asyncio.CancelledError) as exc:
             self._log_end(started, tools, exc=exc)
             raise
-        await self._report(response.usage, tools, first_call=first_call)
+        self._report(response.usage, tools, first_call=first_call)
         self._log_end(started, tools, response=response)
         return response
 
@@ -189,7 +189,7 @@ class UsageReportingTransport(LLMTransport):
         except (Exception, asyncio.CancelledError) as exc:
             self._log_end(started, None, exc=exc)
             raise
-        await self._report(response.usage)
+        self._report(response.usage)
         self._log_end(started, None, response=response)
         return response
 
@@ -216,7 +216,7 @@ class UsageReportingTransport(LLMTransport):
                 **({"tool_choice": tool_choice} if tool_choice else {}),
             ):
                 if isinstance(event, StreamCompleteEvent):
-                    await self._report(event.response.usage, tools, first_call=first_call)
+                    self._report(event.response.usage, tools, first_call=first_call)
                     self._log_end(started, tools, response=event.response)
                     logged = True
                 yield event
