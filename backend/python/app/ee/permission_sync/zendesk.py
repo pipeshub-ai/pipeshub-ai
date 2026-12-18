@@ -756,7 +756,7 @@ class ZendeskPermissionsMixin:
         ticket = self._extract_required_object(response.data, "ticket") if response.success else None
         if not ticket:
             raise ValueError(f"Failed to fetch Zendesk ticket {ticket_id} for its permissions")
-        self._cache_sideloads(response.data)
+        await self._cache_sideloads(response.data)
         return self._record_permissions(
             ticket.get("group_id"),
             self._user_data(ticket.get("requester_id")),
@@ -847,8 +847,14 @@ class ZendeskPermissionsMixin:
             email = user_data.get("email")
             if email and email.lower() not in emails:
                 emails.add(email.lower())
+                # The ticket names the person by Zendesk user id ("requester_id ... The user who requested this
+                # ticket", "collaborator_ids ... The ids of users currently CC'ed on the ticket",
+                # https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/), so at a re-used address the
+                # grant reaches only the account the ticket names.
+                person_id = user_id or user_data.get("id")
                 permissions.append(Permission(
                     email=email,
+                    external_id=str(person_id) if person_id else None,
                     type=PermissionType.READ,
                     entity_type=EntityType.USER,
                 ))

@@ -29,6 +29,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     PERMISSION_HIERARCHY,
 )
+from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.common.impersonation import (
     MAX_IMPERSONATION_CANDIDATES,
 )
@@ -37,7 +38,6 @@ from app.connectors.sources.google.drive.team.drive_access import (
     item_inherits_parent,
 )
 from app.connectors.sources.google.drive.utils import drive_full_sync_reconciler
-from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     drive_error_reasons,
     is_permission_denied_403,
@@ -977,7 +977,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                 return None
         # A suspended owner keeps no grant: their access was taken off when they were suspended.
         proven = [
-            Permission(email=o["emailAddress"], type=PermissionType.OWNER, entity_type=EntityType.USER)
+            # The owner as the metadata names it (``owners[].permissionId``): an earlier account of a re-used address
+            # then fails closed instead of taking the current holder's id.
+            Permission(email=o["emailAddress"], external_id=o.get("permissionId") or None, type=PermissionType.OWNER,
+                       entity_type=EntityType.USER)
             for o in metadata.get("owners") or []
             if o.get("emailAddress") and not self._is_inactive_email(o["emailAddress"])
         ]
@@ -992,7 +995,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             readers.add(user_email.lower())
         owners = {(p.email or "").lower() for p in proven}
         proven += [
-            Permission(email=email, type=PermissionType.READ, entity_type=EntityType.USER)
+            Permission(email=email, external_id=self._listed_id(email), type=PermissionType.READ, entity_type=EntityType.USER)
             for email in sorted(readers - owners)
         ]
         self.logger.warning(
@@ -1572,7 +1575,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 elif not is_fallback_permissions:
                     # Nobody can read it: only the reader's own access is known.
                     restrict = (await self._restriction_filter(item_drive_id, is_drive=False))[0]
-                    own = [Permission(email=user_email, type=PermissionType.READ, entity_type=EntityType.USER)]
+                    own = [Permission(email=user_email, external_id=self._listed_id(user_email), type=PermissionType.READ,
+                                      entity_type=EntityType.USER)]
                     new_permissions = await restrict(own) if user_email else []
                     is_fallback_permissions, individually_shared_emails = True, []
                 if managed is None and read_as["inherits_from_drive"] and user_email and (

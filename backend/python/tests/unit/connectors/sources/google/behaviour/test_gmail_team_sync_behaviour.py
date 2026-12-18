@@ -250,6 +250,137 @@ async def test_each_mailbox_is_read_as_its_owner_and_only_its_owner_gets_access(
     assert all(req.identity == BOB for req in ws.http.requests if "/users/bob@example.com/" in req.path)
 
 
+async def test_the_new_holder_of_a_reused_address_gets_its_own_mailbox_and_never_the_earlier_accounts(ws: Harness) -> None:
+    """Alice's address passed to a new account. The new account's mail goes to groups keyed by its Directory id,
+    granted to that id; the earlier account's mailbox, which nobody can read any more, is removed once."""
+    ws.gmail.deliver(ALICE, "old-mail", sender=OUTSIDER)
+    await ws.sync()
+    new_id = ws.directory.users[ALICE].user_id
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, new_id)
+    ws.records.record_group_permissions[f"mailbox:{ALICE}"] = []        # the processor stripped the earlier grants
+    ws.gmail.add_mailbox(ALICE)                                           # the new account's own, new mailbox
+    ws.gmail.deliver(ALICE, "new-mail", sender=OUTSIDER)
+
+    await ws.sync()
+
+    owned = f"mailbox:{ALICE}#{new_id}"
+    assert [(p.email, p.external_id, p.type) for p in ws.records.record_group_permissions[owned]] == [
+        (ALICE, new_id, PermissionType.OWNER)
+    ]
+    assert ws.records.records["new-mail"].external_record_group_id == f"{ALICE}#{new_id}:INBOX"
+    assert ws.records.record_groups[f"{ALICE}#{new_id}:INBOX"].parent_external_group_id == owned
+    assert ws.records.deleted_groups == [f"mailbox:{ALICE}"]
+    assert owned in ws.records.record_groups
+    await ws.sync()
+    assert ws.records.deleted_groups == [f"mailbox:{ALICE}"]
+    assert GoogleGmailTeamConnector._owner_email_from_group(f"{ALICE}#{new_id}:INBOX") == ALICE
+    assert GoogleGmailTeamConnector._owner_email_from_group(owned) == ALICE
+
+
+async def test_a_mailbox_of_a_middle_account_goes_even_when_the_saved_state_is_lost(ws: Harness) -> None:
+    """Alice's address passed to a second account and then a third. Whatever the sync point says, every mailbox the
+    connector stored for the address except the current holder's is removed."""
+    ws.gmail.deliver(ALICE, "first-mail", sender=OUTSIDER)
+    await ws.sync()
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, "second-account")
+    ws.gmail.add_mailbox(ALICE)
+    ws.gmail.deliver(ALICE, "second-mail", sender=OUTSIDER)
+    await ws.sync()
+    assert f"mailbox:{ALICE}#second-account" in ws.records.record_groups
+
+    for key in [k for k in ws.sync_points.sync_points if k.endswith("mailboxes")]:
+        del ws.sync_points.sync_points[key]                               # the saved mailbox state is lost
+    third = ws.directory.users[ALICE].user_id
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, third)
+    ws.gmail.add_mailbox(ALICE)
+    ws.gmail.deliver(ALICE, "third-mail", sender=OUTSIDER)
+    await ws.sync()
+
+    mailboxes = {g for g in ws.records.record_groups if g.startswith("mailbox:")}
+    assert f"mailbox:{ALICE}#second-account" not in mailboxes
+    assert f"mailbox:{ALICE}" not in mailboxes
+    assert f"mailbox:{ALICE}#{third}" in mailboxes
+    assert f"mailbox:{BOB}" in mailboxes                                  # never re-used: untouched
+
+
+async def test_a_mailbox_that_could_not_be_removed_is_tried_again_next_run(ws: Harness) -> None:
+    ws.gmail.deliver(ALICE, "old-mail", sender=OUTSIDER)
+    await ws.sync()
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.directory.users[ALICE].user_id)
+    real_delete = ws.records.on_record_group_deleted
+    attempts: list[str] = []
+
+    async def refuse_once(external_group_id: str, connector_id: str, **kw: object) -> bool:
+        attempts.append(external_group_id)
+        return False if len(attempts) == 1 else await real_delete(external_group_id, connector_id, **kw)
+
+    ws.records.on_record_group_deleted = refuse_once
+    await ws.sync()
+    assert f"mailbox:{ALICE}" in ws.records.record_groups
+    await ws.sync()
+
+    assert attempts == [f"mailbox:{ALICE}", f"mailbox:{ALICE}"]
+    assert f"mailbox:{ALICE}" not in ws.records.record_groups
+
+
+async def test_a_complete_listing_that_hands_an_address_on_keys_the_new_accounts_mailbox_before_granting_it(
+    ws: Harness,
+) -> None:
+    """Inside a full sync run the listing's change of hands is judged once the listing is done. It is judged before the
+    mailbox keys are read, so the new account's owner grant never lands on the group that holds the earlier account's
+    mail, even when that group cannot be removed this run."""
+    from app.connectors.core.base.data_processor.source_accounts import (
+        _bucket,
+        source_accounts_key,
+    )
+    from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+    from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+
+    first = "aaron@example.com"         # listed before everyone: no other mailbox's grant write judges the address first
+    ws.directory.add_user(first)
+    ws.gmail.add_mailbox(first)
+    ws.gmail.deliver(first, "old-mail", sender=OUTSIDER)
+    await ws.sync()
+    new_id = ws.directory.users[first].user_id
+    accounts = ws.records.source_accounts(CONNECTOR_ID)
+    accounts.config_service.values[source_accounts_key(CONNECTOR_ID, _bucket(first))] = {
+        "linked": {first: "directory-id-of-the-earlier-account"}}
+    accounts.config_service.values[source_accounts_key(CONNECTOR_ID)] = {"seeded": True, "version": "v1"}
+    accounts._read.clear()
+    accounts.loaded, accounts.loaded_at = False, 0.0
+    ws.records.record_group_permissions[f"mailbox:{first}"] = []          # the earlier account's grant
+    ws.gmail.add_mailbox(first)                                             # the new account's own, new mailbox
+
+    ws.records._full_sync_run = lambda _connector_id: FullSyncSeen()
+    linked, grouped = ws.records.on_new_app_users, ws.records.on_new_record_groups
+
+    async def check_then_link(users: list[Any]) -> None:
+        assert await accounts.before_link(users)      # as the processor: the check runs before anyone is linked
+        await linked(users)
+
+    async def settle_then_write(groups: list[Any], **kwargs: object) -> None:
+        await accounts.settle()                       # as the processor's grant fence, before any grant is written
+        await grouped(groups, **kwargs)
+
+    async def refuse(external_group_id: str, connector_id: str, **_: object) -> bool:
+        return False
+
+    ws.records.on_new_app_users = check_then_link
+    ws.records.on_new_record_groups = settle_then_write
+    ws.records.on_record_group_deleted = refuse
+    token = set_run_sync_id("full-1")
+    try:
+        await ws.sync()
+    finally:
+        reset_run_sync_id(token)
+
+    assert accounts.holder_ids(first) == {new_id}
+    assert all(p.email != first for p in ws.records.record_group_permissions.get(f"mailbox:{first}", []))
+    assert [(p.email, p.external_id, p.type) for p in ws.records.record_group_permissions[f"mailbox:{first}#{new_id}"]] == [
+        (first, new_id, PermissionType.OWNER)
+    ]
+
+
 async def test_a_user_the_service_account_may_not_impersonate_does_not_stop_the_others(ws: Harness) -> None:
     ws.gmail.deliver(ALICE, "a-1", sender=OUTSIDER)
     ws.gmail.deliver(BOB, "b-1", sender=OUTSIDER)

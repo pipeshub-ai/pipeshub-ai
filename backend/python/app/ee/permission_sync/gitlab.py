@@ -295,8 +295,11 @@ class GitLabProjectsPermissionsMixin:
                     raise_on_error=True,
                 )
                 if user:
+                    # The GitLab user id the member is listed with (``id`` on each member, Group and project members
+                    # API), so at a re-used address the grant reaches only the account holding it now.
                     return Permission(
                         email=user.email,
+                        external_id=principal_id,
                         type=permission_type,
                         entity_type=EntityType.USER,
                     )

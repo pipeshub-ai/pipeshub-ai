@@ -81,7 +81,7 @@ async def test_zammad_dead_token_writes_no_members(monkeypatch: pytest.MonkeyPat
 
 def _jira_dc(me_status: int) -> JiraDataCenterConnector:
     return _bare(
-        JiraDataCenterConnector, creator_email="me@x.com", config_service=MagicMock(get_config=AsyncMock(return_value={})),
+        JiraDataCenterConnector, creator_email="me@x.com", _own_key="me-key", config_service=MagicMock(get_config=AsyncMock(return_value={})),
         data_source=MagicMock(get_current_user_v2=AsyncMock(return_value=SimpleNamespace(status=me_status))),
     )
 
@@ -95,7 +95,7 @@ async def test_jira_dc_dead_token_does_not_replace_stored_project_access() -> No
 
 async def test_jira_dc_401_for_a_missing_permission_still_falls_back() -> None:
     [grant] = await _jira_dc(200)._fallback_permissions_for_forbidden_scheme("ENG", 401, "permission scheme")
-    assert grant.email == "me@x.com"
+    assert (grant.email, grant.external_id) == ("me@x.com", "me-key")
 
 
 async def test_jira_dc_keeps_stored_project_access_when_it_cannot_tell_whether_the_token_works() -> None:

@@ -21,6 +21,7 @@ from app.config.constants.arangodb import (
     AccessRule,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.source_accounts import NOT_SOURCE_ACCOUNTS
 from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
 )
@@ -343,6 +344,9 @@ class JiraCloudPermissionsMixin:
                     )
                     continue
 
+            # A user list cut short still grants a licensed account it did not show (``_permissions_for_browse_grant``):
+            # an account outside the listing, so its address goes through the account check here.
+            await self._check_unlisted_holders(permissions, user_by_account_id or {})
             return permissions
 
         except Exception as e:
@@ -407,6 +411,21 @@ class JiraCloudPermissionsMixin:
             context is not None and context.enforce
             and isinstance(record, TicketRecord) and not getattr(record, "rewrite_permissions", False)
         )
+
+    async def _check_unlisted_holders(self, permissions: list[Permission], listed: dict[str, "AppUser"]) -> None:
+        """A holder the user listing does not hold goes through the account check before its grant is written, so its
+        address passing to another account takes the earlier account's grants away. A listed person is checked by the
+        listing, under the id it lists them by. Raises when the stored users cannot be read: the caller then keeps the
+        project's stored access."""
+        if self.connector_name in NOT_SOURCE_ACCOUNTS:
+            return      # a personal connector links the person who set it up: its addresses are not checked
+        listed_emails = {(getattr(u, "email", None) or "").lower() for u in listed.values()}
+        pairs = [(p.email, p.external_id) for p in permissions
+                 if p.entity_type == EntityType.USER and p.email and p.external_id
+                 and p.external_id not in listed and p.email.lower() not in listed_emails]
+        accounts = self.data_entities_processor.source_accounts(self.connector_id)
+        if pairs and not await accounts.before_grants(pairs):
+            raise RuntimeError("The stored users could not be read; the project's grants are not written this run")
 
     def _permissions_for_browse_grant(
         self,
