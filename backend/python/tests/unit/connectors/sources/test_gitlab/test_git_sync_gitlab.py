@@ -499,6 +499,72 @@ class TestARefusedCopyWithNoMarker:
         assert not any(p.name == "blob" for p in tmp_path.rglob("blob")), "the copy moved aside is removed when it can be"
 
 
+class TestARefusedCopyWithNothingWritable:
+    async def test_another_instance_in_the_process_does_not_lease_it_when_nothing_could_be_written(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Marker, rename and removal all failed: claims are counted per process, so the refusal is shared by every instance in it."""
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.connectors.core.base.content_cache import layout
+        from app.connectors.core.base.content_cache.access import CacheAccess
+        from app.connectors.core.base.content_cache.types import RepoKey
+
+        from .conftest import make_mock_connector
+
+        def refuse(*_: object, **__: object) -> None:
+            raise OSError(30, "Read-only file system")
+
+        monkeypatch.setattr(gs, "_touch", refuse)
+        monkeypatch.setattr(Path, "rename", refuse)
+        monkeypatch.setattr(CacheAccess, "drop_repo", refuse)
+
+        def instance() -> gs.GitLabGit:
+            c = make_mock_connector()
+            c._gitlab_base_url = "https://gitlab.com"
+            return gs.GitLabGit(SimpleNamespace(c=c), cache_root=tmp_path)  # type: ignore[arg-type]
+
+        key = RepoKey("org-1", "conn", "7")
+        (layout.repo_dir(tmp_path, key) / "content.git").mkdir(parents=True)
+        await instance().drop_if_refused(key, git_cli.GitFailure("auth", "403"))
+
+        other = instance()
+        other._lease = AsyncMock(return_value=MagicMock())  # type: ignore[method-assign]
+        assert await other.lease(key) is None, "another instance of the process leased a refused copy"
+        other._lease.assert_not_awaited()
+
+    async def test_a_copy_in_use_is_not_set_aside(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The removal could not take the lock and no marker could be written: a copy an operation holds is not moved under it."""
+        from types import SimpleNamespace
+
+        from app.connectors.core.base.content_cache import layout
+        from app.connectors.core.base.content_cache.access import CacheAccess, Lease
+        from app.connectors.core.base.content_cache.types import RepoKey
+
+        from .conftest import make_mock_connector
+
+        def refuse(*_: object, **__: object) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(gs, "_touch", refuse)
+        monkeypatch.setattr(CacheAccess, "drop_repo", refuse)
+        c = make_mock_connector()
+        c._gitlab_base_url = "https://gitlab.com"
+        git = gs.GitLabGit(SimpleNamespace(c=c), cache_root=tmp_path)  # type: ignore[arg-type]
+        key = RepoKey("org-1", "conn", "7")
+        repo = layout.repo_dir(tmp_path, key)
+        (repo / "content.git").mkdir(parents=True)
+        held = Lease.claim(repo)  # another operation of this process reads the copy
+        try:
+            await git.drop_if_refused(key, git_cli.GitFailure("auth", "403"))
+            assert (repo / "content.git").exists(), "a copy in use was moved out from under its reader"
+            assert git._refused(key), "the refusal still keeps new leases off it"
+        finally:
+            held.release()
+
+
 class TestEmptyProofOffTheLoop:
     async def test_a_stalled_proof_neither_blocks_the_loop_nor_proves_emptiness(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The empty-tree check runs git: a stalled one must not hold the event loop, and its timeout is no proof of an empty branch."""
