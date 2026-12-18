@@ -312,6 +312,28 @@ class TestWhatAFilterRemovedComesBack:
         assert "i-sub" in db.trash and "i-sub" not in db.records
         assert stored_link(checkpoints)["deltaLink"] == delta_url("d1"), "the next run reads the file again"
 
+    async def test_a_restore_waits_for_the_new_parent_of_a_folder_restored_with_it(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        moved_to = finance_folder(api, readable=True)
+        folder = folder_item("f-sub")
+        filed = file_item("i-sub", "q4.pdf", parent_id="f-sub", path="/drive/root:/f-sub")
+        serve_item(api, "f-sub", [])
+        serve_item(api, "i-sub", [])
+        delta_pages(api, {None: page([root_item(), moved_to, folder, filed], delta_link=delta_url("d1"))})
+        await run_full_sync(synced, db, checkpoints)
+        in_connector_trash(db, "f-sub")
+        in_connector_trash(db, "i-sub")
+        finance_folder(api, readable=False)
+        # The folder moved under f-fin, whose grants cannot be read; delta lists it after the file, before f-fin.
+        delta_pages(api, {None: page([root_item(), filed, folder_item("f-sub", "f-fin"), moved_to],
+                                     delta_link=delta_url("d1"))})
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert {"f-sub", "i-sub"} <= set(db.trash)
+        assert not {"f-sub", "i-sub"} & set(db.records)
+
     async def test_a_restore_a_folder_listing_writes_waits_for_a_folder_above_listed_later(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:

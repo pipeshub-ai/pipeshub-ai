@@ -1925,9 +1925,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if restores and not result.get('next_link'):
                 # The listing is done and the page before stored, so every folder above is read or found stale.
                 yield DRIVE_CHECKPOINT
-                for record_update in restores.values():
-                    if await self._inherits_stale_grants(record_update.record, drive_id):
+                for external_id, record_update in restores.items():
+                    if await self._inherits_stale_grants(record_update.record, drive_id, restores):
                         item_failed = True
+                        self._stale_grants.add(external_id)  # what is under it waits too
                     elif (written := self._to_write(record_update)) is not None:
                         yield written
                 restores.clear()
@@ -1991,9 +1992,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link')})
             url = None
 
-    async def _inherits_stale_grants(self, record: FileRecord, drive_id: str) -> bool:
+    async def _inherits_stale_grants(
+        self, record: FileRecord, drive_id: str, restores: Mapping[str, RecordUpdate],
+    ) -> bool:
         """Whether a record that inherits may take grants this run could not read: those of a folder above it, up to
-        the library's root, or of the library. Folders this run did not list keep the grants stored for them."""
+        the library's root, or of the library. Folders this run did not list keep the grants stored for them. A folder
+        still waiting in ``restores`` is not written yet: its parent is the one delta gave it."""
         # shortcut: a folder above with its own grants still counts, as the stored record does not say so; a restore
         # waits for a run that reads that folder. Upgrade if such waits show up.
         parent_id, seen = record.parent_external_record_id, set()
@@ -2002,7 +2006,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 if parent_id in self._stale_grants:
                     return True
                 seen.add(parent_id)
-                parent = await self.data_entities_processor.get_record_by_external_id(self.connector_id, parent_id)
+                waiting = restores.get(parent_id)
+                parent = waiting.record if waiting is not None else (
+                    await self.data_entities_processor.get_record_by_external_id(self.connector_id, parent_id)
+                )
                 parent_id = parent.parent_external_record_id if parent is not None else None
         except Exception as e:
             self._health.skipped(f"folders above item {record.external_record_id} of library {drive_id}", e)
