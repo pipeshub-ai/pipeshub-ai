@@ -1,4 +1,4 @@
-import asyncio
+import functools
 import io
 import json
 import logging
@@ -277,7 +277,7 @@ class GoogleDrive:
         if supports_all_drives is not None:
             kwargs["supportsAllDrives"] = supports_all_drives
         request = api.files().get_media(**kwargs)  # type: ignore
-        return await asyncio.to_thread(_execute_media_download, request)
+        return await self._download(request)
 
     async def _files_export_media_bytes(self, file_id: str, export_mime: str) -> bytes:
         api = _raw_drive_service(self.client)
@@ -285,7 +285,12 @@ class GoogleDrive:
             fileId=file_id,
             mimeType=export_mime,
         )  # type: ignore
-        return await asyncio.to_thread(_execute_media_download, request)
+        return await self._download(request)
+
+    async def _download(self, request: object) -> bytes:
+        # Through the data source's lock: the download shares its httplib2 connection with every other
+        # call of this toolset, and two threads on one TLS connection corrupt memory and crash the process.
+        return await self.client.execute(functools.partial(_execute_media_download, request))
 
     @tool(
         path="/tools/drive/get_files_list",

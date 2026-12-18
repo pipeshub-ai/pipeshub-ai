@@ -5,8 +5,11 @@ Tests the GoogleDrive agent toolset. All external dependencies
 (GoogleClient, GoogleDriveDataSource) are mocked.
 """
 
+import asyncio
 import io
 import json
+import threading
+import time
 from unittest.mock import AsyncMock, MagicMock, patch, call
 
 import pytest
@@ -1174,15 +1177,14 @@ class TestMediaBytesHelpers:
             "app.agents.actions.google.drive.drive._raw_drive_service",
             return_value=api,
         ):
-            with patch(
-                "app.agents.actions.google.drive.drive._execute_media_download",
-                return_value=fake_bytes,
-            ) as mock_dl:
-                with patch("asyncio.to_thread", new=AsyncMock(return_value=fake_bytes)) as mock_to_thread:
-                    result = await gd._files_get_media_bytes("fid")
+            gd.client.execute = AsyncMock(return_value=fake_bytes)
+            result = await gd._files_get_media_bytes("fid")
 
         api.files().get_media.assert_called_once_with(fileId="fid")
-        mock_to_thread.assert_called_once()
+        # The download runs on the data source's transport lock, not a bare worker thread.
+        (operation,), _ = gd.client.execute.call_args
+        assert operation.func is _execute_media_download
+        assert operation.args == (api.files().get_media.return_value,)
         assert result == fake_bytes
 
     @pytest.mark.asyncio
@@ -1194,10 +1196,10 @@ class TestMediaBytesHelpers:
             "app.agents.actions.google.drive.drive._raw_drive_service",
             return_value=api,
         ):
-            with patch("asyncio.to_thread", new=AsyncMock(return_value=b"")):
-                await gd._files_get_media_bytes(
-                    "fid", acknowledge_abuse=True, supports_all_drives=True
-                )
+            gd.client.execute = AsyncMock(return_value=b"")
+            await gd._files_get_media_bytes(
+                "fid", acknowledge_abuse=True, supports_all_drives=True
+            )
 
         api.files().get_media.assert_called_once_with(
             fileId="fid", acknowledgeAbuse=True, supportsAllDrives=True
@@ -1213,9 +1215,98 @@ class TestMediaBytesHelpers:
             "app.agents.actions.google.drive.drive._raw_drive_service",
             return_value=api,
         ):
-            with patch("asyncio.to_thread", new=AsyncMock(return_value=fake_bytes)) as mock_to_thread:
-                result = await gd._files_export_media_bytes("fid", "text/csv")
+            gd.client.execute = AsyncMock(return_value=fake_bytes)
+            result = await gd._files_export_media_bytes("fid", "text/csv")
 
         api.files().export_media.assert_called_once_with(fileId="fid", mimeType="text/csv")
-        mock_to_thread.assert_called_once()
+        (operation,), _ = gd.client.execute.call_args
+        assert operation.func is _execute_media_download
+        assert operation.args == (api.files().export_media.return_value,)
         assert result == fake_bytes
+
+
+# ============================================================================
+# One transport: a run's Drive calls never overlap on its httplib2 connection
+# ============================================================================
+
+class _TransportProbe:
+    """Stands in for the service's one httplib2 connection and records how many threads use it at once."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.started = threading.Event()
+
+    def use(self, result: object, seconds: float = 0.05) -> object:
+        with self._lock:
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        self.started.set()
+        try:
+            time.sleep(seconds)
+            return result
+        finally:
+            with self._lock:
+                self.in_flight -= 1
+
+
+def _drive_on_probe(probe: _TransportProbe) -> GoogleDrive:
+    """The toolset over a real GoogleDriveDataSource (and its lock), on a fake Drive service."""
+    service = MagicMock()
+    files = service.files.return_value
+    files.get_media.side_effect = lambda **kw: ("media", kw["fileId"])
+    files.export_media.side_effect = lambda **kw: ("export", kw["fileId"])
+
+    def list_request(**_kw: object) -> MagicMock:
+        request = MagicMock()
+        request.execute.side_effect = lambda **_: probe.use({"files": []})
+        return request
+
+    files.list.side_effect = list_request
+    return GoogleDrive(service)
+
+
+class TestDriveTransportExclusive:
+    """Two threads on one TLS connection corrupt memory and crash the query process (segfault in malloc).
+    Downloads must take the data source's lock like every other call of the toolset."""
+
+    @pytest.mark.asyncio
+    async def test_parallel_downloads_exports_and_searches_never_overlap(self) -> None:
+        probe = _TransportProbe()
+        gd = _drive_on_probe(probe)
+        with patch(
+            "app.agents.actions.google.drive.drive._execute_media_download",
+            side_effect=lambda request: probe.use(f"{request[0]}:{request[1]}".encode()),
+        ):
+            results = await asyncio.gather(
+                gd._files_get_media_bytes("a", supports_all_drives=True),
+                gd._files_get_media_bytes("b", supports_all_drives=True),
+                gd._files_get_media_bytes("c"),
+                gd._files_export_media_bytes("d", "text/csv"),
+                gd.client.files_list(q="name contains 'x'"),
+                gd.client.files_list(q="name contains 'y'"),
+            )
+
+        assert results[:4] == [b"media:a", b"media:b", b"media:c", b"export:d"]
+        assert results[4:] == [{"files": []}, {"files": []}]
+        assert probe.max_in_flight == 1
+
+    @pytest.mark.asyncio
+    async def test_cancelled_download_keeps_transport_until_it_returns(self) -> None:
+        # A cancelled tool call frees the asyncio lock, but its worker is still reading the connection.
+        probe = _TransportProbe()
+        gd = _drive_on_probe(probe)
+        with patch(
+            "app.agents.actions.google.drive.drive._execute_media_download",
+            side_effect=lambda request: probe.use(b"late", seconds=0.2),
+        ):
+            download = asyncio.create_task(gd._files_get_media_bytes("a"))
+            assert await asyncio.to_thread(probe.started.wait, 5)
+            download.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await download
+            assert await gd.client.files_list(q="name contains 'x'") == {"files": []}
+
+        assert probe.max_in_flight == 1
+
