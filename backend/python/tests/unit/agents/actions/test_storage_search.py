@@ -3112,9 +3112,10 @@ class TestResolvesInside:
 
     def test_no_descriptor_is_left_open(self, tmp_path, mode) -> None:
         from app.agents.actions.storage_search.storage_search import _resolves_inside
+        from tests.support.descriptors import open_under
 
         scope, _outside = self._tree(tmp_path)
-        before = len(os.listdir("/proc/self/fd"))
+        before = open_under(tmp_path)
         from app.agents.actions.storage_search.storage_search import _read_scored_record
 
         os.mkfifo(os.path.join(scope, "a", "b", "doc1", "record_4.json"))
@@ -3125,7 +3126,7 @@ class TestResolvesInside:
             _resolves_inside(os.path.join(scope, "a", "b", "doc1", "record_1.json"), scope)
             _resolves_inside(os.path.join(scope, "a", "b", "inner.json"), scope)
             _resolves_inside(os.path.join(scope, "a", "out", "doc", "record_2.json"), scope)
-        assert len(os.listdir("/proc/self/fd")) == before
+        assert open_under(tmp_path) == before
 class TestConnectorPathResolutionPerCall:
     """The records root is read once per tool; each connector then costs one lstat."""
 
