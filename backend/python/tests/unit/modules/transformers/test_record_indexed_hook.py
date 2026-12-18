@@ -68,6 +68,30 @@ async def test_a_failing_hook_does_not_undo_the_completed_write_or_skip_the_noti
     notify.assert_awaited_once()
 
 
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.asyncio
+async def test_a_cancel_after_the_completed_write_calls_the_hook_only_if_it_had_not_returned(told: bool) -> None:
+    orch, hook = _orchestrator(lands=True), AsyncMock(return_value=None)
+    ctx = SimpleNamespace(**vars(_ctx()), indexed_at_ms=1, record_indexed_told=told, reconciliation_context=None)
+    with patch.object(so, "note_record_completed", AsyncMock()), patch.object(edition_services, "record_indexed", hook):
+        await orch._finish_completed_on_cancel(ctx, "rec-1")
+    assert hook.await_count == (0 if told else 1)
+
+
+@pytest.mark.asyncio
+async def test_search_is_notified_before_the_hook_runs() -> None:
+    orch, order = _orchestrator(lands=True), []
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(so.keep_old_copy, "current_swap", return_value=None))
+        stack.enter_context(patch.object(so, "notify_record_indexed", AsyncMock(side_effect=lambda **_: order.append("notify"))))
+        stack.enter_context(patch.object(edition_services, "record_indexed", AsyncMock(side_effect=lambda *_: order.append("hook"))))
+        if hasattr(so, "parser_identity"):
+            stack.enter_context(patch.object(so.parser_identity, "indexed_parser_fields", return_value={}))
+        ctx = _ctx()
+        assert await orch._update_indexing_status(ctx) is True
+    assert order == ["notify", "hook"]
+
+
 @pytest.mark.asyncio
 async def test_the_hook_runner_logs_a_failure_or_a_timeout_and_lets_an_outer_cancel_through() -> None:
     graph = MagicMock()

@@ -1243,7 +1243,6 @@ class SinkOrchestrator(Transformer):
             "indexingStatus=COMPLETED recorded for %s", record.id
         )
         ctx.indexed_at_ms = timestamp
-        await run_record_indexed_hook(self.graph_provider, record.org_id, record.id, record.virtual_record_id)
         # The record is only searchable now, so the accessible-record map that
         # gates search is stale. Connector records arrive in bursts, so their
         # deletes are coalesced (see `on_record_indexed`).
@@ -1253,6 +1252,8 @@ class SinkOrchestrator(Transformer):
             external_record_group_id=record.external_record_group_id,
             org_id=record.org_id,
         )
+        await run_record_indexed_hook(self.graph_provider, record.org_id, record.id, record.virtual_record_id)
+        ctx.record_indexed_told = True
         return True
 
     # ------------------------------------------------------------------
@@ -1561,8 +1562,9 @@ class SinkOrchestrator(Transformer):
             await self._save_reconciliation_metadata(ctx)
             if ctx.indexed_at_ms is not None:
                 await note_record_completed(record_id, ctx.indexed_at_ms, self.logger)
-                record = ctx.record
-                await run_record_indexed_hook(self.graph_provider, record.org_id, record_id, record.virtual_record_id)
+                if not ctx.record_indexed_told:
+                    record = ctx.record
+                    await run_record_indexed_hook(self.graph_provider, record.org_id, record_id, record.virtual_record_id)
 
         try:
             await _landed(owed(), bounded=True)

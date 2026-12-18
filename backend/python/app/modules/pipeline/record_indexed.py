@@ -12,7 +12,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-RECORD_INDEXED_BUDGET_SECONDS = 30.0
+#: Under the sink's landed deadline (``_LANDED_DEADLINE_S``), so on a cancel the hook's own timeout ends it.
+RECORD_INDEXED_BUDGET_SECONDS = 5.0
 
 
 async def run_record_indexed_hook(
