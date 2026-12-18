@@ -979,7 +979,7 @@ async def _listed_bundle(graph: IGraphDBProvider, org_id: str, name: str) -> tup
     return digest, files
 
 
-@router.get("/categories", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
+@router.get("/_categories", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
 async def get_categories(request: Request) -> JSONResponse:
     manager, _ctx = await _build_manager(request)
     categories = await manager.get_categories()
@@ -987,7 +987,7 @@ async def get_categories(request: Request) -> JSONResponse:
     return JSONResponse(status_code=200, content={"categories": categories, "tags": tags})
 
 
-@router.get("/search", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
+@router.get("/_search", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_READ))])
 async def search_skills(
     request: Request, q: str = "", category: str | None = None, limit: int = Query(10, ge=1, le=100),
 ) -> JSONResponse:

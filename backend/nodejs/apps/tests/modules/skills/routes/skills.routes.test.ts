@@ -47,8 +47,8 @@ function findRoute(router: any, path: string, method: string) {
 
 const READ_ROUTES: Array<[string, string]> = [
   ['get', '/'],
-  ['get', '/categories'],
-  ['get', '/search'],
+  ['get', '/_categories'],
+  ['get', '/_search'],
   ['get', '/admin/skills'],
   ['get', '/candidates/pending'],
   ['get', '/:name'],

@@ -232,7 +232,7 @@ describe('SkillsController', () => {
 
       await searchSkills(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
-      expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/search')
+      expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/_search')
       expect(stub.firstCall.args[0].params).to.deep.equal({ q: 'hello', category: 'email' })
     })
   })
@@ -244,7 +244,7 @@ describe('SkillsController', () => {
 
       await getSkillCategories(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
-      expect(stub.firstCall.args[0].url).to.include('/categories')
+      expect(stub.firstCall.args[0].url).to.include('/_categories')
       expect(res.json.calledWith(['email', 'slack'])).to.be.true
     })
   })

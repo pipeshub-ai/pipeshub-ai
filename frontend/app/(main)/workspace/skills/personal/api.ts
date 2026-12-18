@@ -204,12 +204,12 @@ export const SkillsApi = {
   },
 
   async getCategories(): Promise<{ categories: string[]; tags: string[] }> {
-    const { data } = await apiClient.get(`${BASE_URL}/categories`);
+    const { data } = await apiClient.get(`${BASE_URL}/_categories`);
     return { categories: data?.categories ?? [], tags: data?.tags ?? [] };
   },
 
   async search(q: string, category?: string, limit = 10): Promise<SkillSearchMatch[]> {
-    const { data } = await apiClient.get(`${BASE_URL}/search`, { params: { q, category, limit } });
+    const { data } = await apiClient.get(`${BASE_URL}/_search`, { params: { q, category, limit } });
     return data?.results ?? [];
   },
 
