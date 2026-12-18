@@ -1,8 +1,8 @@
 """Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_app_drain.py'
 
 An app pod removed by a node drain or an eviction must not refuse requests. The Service and the load balancer keep
-routing to it for a few seconds after it is told to stop, and Node stops accepting at SIGTERM, so those requests failed
-with a 503 while the other pod was healthy. The chart therefore sleeps in a preStop hook (the pod keeps serving) before
+routing to it for a few seconds after it is told to stop, and at SIGTERM the process monitor stops the query service (search) while Node still accepts, so those requests
+failed with a 503 while the other pod was healthy. The chart therefore sleeps in a preStop hook (the pod keeps serving) before
 SIGTERM, holds that sleep and the app's own drain (about 280 s) in the grace period, and keeps a disruption budget that
 lets one of two pods leave at a time.
 """

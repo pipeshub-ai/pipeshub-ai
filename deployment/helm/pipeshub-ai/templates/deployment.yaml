@@ -293,8 +293,9 @@ spec:
               mountPath: /run/pxh-monitoring
             {{- end }}
           {{- if gt (int .Values.preStopSleepSeconds) 0 }}
-          # Keep serving while the Service and the load balancer take this pod out: Node stops accepting at SIGTERM, so a
-          # request still routed here in that window would be refused. The sleep runs before SIGTERM and counts in the grace period.
+          # Keep everything serving while the Service and the load balancer take this pod out. At SIGTERM the process monitor stops the
+          # query service (search) first while Node still accepts, so a request still routed here would get a 503. The sleep runs before
+          # SIGTERM and counts in the grace period. It does not cover a pod the Service keeps routing to until readiness fails.
           lifecycle:
             preStop:
               exec:
