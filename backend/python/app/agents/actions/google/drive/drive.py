@@ -103,6 +103,16 @@ def _execute_media_download(request: object) -> bytes:
     return buffer.read()
 
 
+def _name_contains(term: str) -> str:
+    """A plain-text query as Drive syntax. The model often quotes the phrase itself; wrapping that again
+    gave ``name contains ""phrase""``, which Drive rejects with 400. Inner quotes and backslashes are escaped."""
+    term = term.strip()
+    if len(term) >= 2 and term[0] == term[-1] and term[0] in "\"'":
+        term = term[1:-1].strip()
+    escaped = term.replace("\\", "\\\\").replace('"', '\\"')
+    return f'name contains "{escaped}"'
+
+
 def _is_structured_query(query: str) -> bool:
     """Return True if *query* already uses Drive query syntax."""
     q = query.lower()
@@ -362,7 +372,7 @@ class GoogleDrive:
                     logger.warning(f"Query contains unsupported operator: {query}. Ignoring query parameter.")
                     formatted_query = None
                 elif not _is_structured_query(query):
-                    formatted_query = f'name contains "{query}"'
+                    formatted_query = _name_contains(query)
                 else:
                     # Clean up the query - remove spaces around operators
                     formatted_query = query.replace(' = ', '=').replace(' =', '=').replace('= ', '=')
@@ -641,7 +651,7 @@ class GoogleDrive:
         try:
             # Convert simple text queries to proper Google Drive query syntax
             if not _is_structured_query(query):
-                formatted_query = f'name contains "{query}"'
+                formatted_query = _name_contains(query)
             else:
                 formatted_query = query
 

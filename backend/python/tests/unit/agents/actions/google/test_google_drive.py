@@ -18,6 +18,7 @@ from app.agents.actions.google.drive.drive import (
     GoogleDrive,
     _is_structured_query,
     _is_size_query,
+    _name_contains,
     _raw_drive_service,
     _execute_media_download,
     # Pydantic schemas
@@ -1310,3 +1311,37 @@ class TestDriveTransportExclusive:
 
         assert probe.max_in_flight == 1
 
+
+# ============================================================================
+# _name_contains: plain-text queries as Drive syntax
+# ============================================================================
+
+class TestNameContains:
+    @pytest.mark.parametrize("term, expected", [
+        ("report", 'name contains "report"'),
+        # The model quoted the phrase itself: one pair of quotes, not ""Change password"" (Drive answers 400).
+        ('"Change password"', 'name contains "Change password"'),
+        ("'Change password'", 'name contains "Change password"'),
+        ('  "Q3 plan"  ', 'name contains "Q3 plan"'),
+        ('say "hi" now', 'name contains "say \\"hi\\" now"'),
+        ("back\\slash", 'name contains "back\\\\slash"'),
+        ("Bob's notes", 'name contains "Bob\'s notes"'),
+        ('"', 'name contains "\\""'),
+    ])
+    def test_formats_plain_text(self, term: str, expected: str) -> None:
+        assert _name_contains(term) == expected
+
+    @pytest.mark.asyncio
+    async def test_search_files_with_a_quoted_phrase(self) -> None:
+        gd = _make_drive()
+        gd.client.files_list = AsyncMock(return_value={"files": []})
+        success, result = await gd.search_files(query='"Change password"')
+        assert success is True
+        assert gd.client.files_list.call_args[1]["q"] == 'name contains "Change password"'
+
+    @pytest.mark.asyncio
+    async def test_get_files_list_with_a_quoted_phrase(self) -> None:
+        gd = _make_drive()
+        gd.client.files_list = AsyncMock(return_value={"files": []})
+        await gd.get_files_list(query='"Change password"')
+        assert gd.client.files_list.call_args[1]["q"] == 'name contains "Change password"'
