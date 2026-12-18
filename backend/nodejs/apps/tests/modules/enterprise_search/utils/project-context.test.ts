@@ -246,6 +246,25 @@ describe('project-context', () => {
         expect(payload.strictScope).to.equal(true)
       })
 
+      it('still get the project bound when the project lists nothing below app level', () => {
+        const payload: Record<string, unknown> = { filters: { recordsExact: [ADDED] } }
+        applyProjectScope(payload, makeProject({ knowledgeScope: { apps: ['app-1'], kb: ['kb-1'] } }))
+        expect(payload.filters).to.deep.equal({ recordsExact: [ADDED], apps: ['app-1'], kb: ['kb-1'] })
+        expect(payload.allowedFilters).to.deep.equal({ apps: ['app-1', 'kb-1'], recordGroups: [], records: [] })
+      })
+
+      it('are judged on the whole filters, and the view cannot change what is sent', () => {
+        registerScopeFiltersView((filters) => {
+          const exact = filters.recordsExact
+          if (!Array.isArray(exact) || !(filters.apps as unknown[] | undefined)?.includes('app-1')) return filters
+          delete filters.recordsExact
+          return filters
+        })
+        const payload: Record<string, unknown> = { filters: { apps: ['app-1'], recordsExact: [ADDED] } }
+        applyProjectScope(payload, makeProject({ knowledgeScope: { apps: ['app-1'] } }))
+        expect(payload.filters).to.deep.equal({ recordsExact: [ADDED], apps: ['app-1'], kb: [] })
+      })
+
       it('leave a selection the caller made beside them a selection', () => {
         const payload: Record<string, unknown> = { filters: { recordsExact: [ADDED], records: ['folder-1'] } }
         applyProjectScope(

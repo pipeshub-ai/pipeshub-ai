@@ -224,9 +224,16 @@ export function applyProjectScope(
   // A selection below app level is the whole scope of the turn: an empty
   // apps/kb list then means none of them, not the whole project. Ids
   // added for a build's own search narrow the turn; they select nothing.
-  const chosen = chosenFiltersOf(requestedFilters);
+  // Read as the stored scope reads it (the whole filters), on a copy the view cannot change.
+  const chosen = chosenFiltersOf({
+    ...((aiPayload.filters as Record<string, unknown> | undefined) ?? {}),
+  });
   const hasSelection = SELECTION_FILTER_KEYS.some(
     (key) => (readIdArray(chosen[key])?.length ?? 0) > 0,
+  );
+  // Ids sent on below app level, chosen or added, still get the project bound to be checked against.
+  const forwardsBelowApps = SELECTION_FILTER_KEYS.some(
+    (key) => (readIdArray(requestedFilters[key])?.length ?? 0) > 0,
   );
   const narrow = (
     requested: string[] | undefined,
@@ -262,7 +269,7 @@ export function applyProjectScope(
         Object.entries(projectBelowApps).filter(([, ids]) => ids.length > 0),
       )
     : {};
-  if (hasSelection || Object.keys(belowApps).length > 0) {
+  if (forwardsBelowApps || Object.keys(belowApps).length > 0) {
     aiPayload.allowedFilters = {
       apps: [
         ...projectApps,
