@@ -129,7 +129,7 @@ async function openFilters(page: Page) {
   await expect(panel(page)).toBeVisible();
 }
 /** A kind's row on the filters home ("Author: Anyone", "Author: Arjun Rao"). */
-const kindRow = (page: Page, kind: string) => panel(page).getByRole('button', { name: new RegExp(`^${esc(kind)}: `) });
+const kindRow = (page: Page, kind: string) => panel(page).getByRole('option', { name: new RegExp(`^${esc(kind)}: `) });
 /** Opens the filters, then the Author view, where the people list and its own search field are. */
 async function openAuthor(page: Page) {
   await openFilters(page);
@@ -511,7 +511,7 @@ test.describe(`FILTER-C date view at 1440 (${GROUPS}, ${THEME})`, () => {
     await setup(page);
     await page.goto('/chat');
     await openFilters(page);
-    await panel(page).getByRole('button', { name: /^Date/ }).click();
+    await panel(page).getByRole('option', { name: /^Date/ }).click();
     await expect(panel(page)).toHaveAttribute('data-view', 'date');
     const days = panel(page).getByRole('button', { name: /^\d{4}-\d{2}-\d{2}$/ });
     const last = await days.last().boundingBox();

@@ -42,15 +42,15 @@ test.describe('One Filters button @smoke', () => {
     await expect(panel).toBeVisible();
     // Home: one row per kind, each saying "Anyone" or "Any time" until it holds something, and one search field.
     const home = panel.getByTestId('composer-filter-kinds');
-    await expect(home.getByRole('button', { name: 'Author: Anyone' })).toBeVisible();
-    await expect(home.getByRole('button', { name: 'Last modified by: Anyone' })).toBeVisible();
-    await expect(home.getByRole('button', { name: 'Date: Any time' })).toBeVisible();
+    await expect(home.getByRole('option', { name: 'Author: Anyone' })).toBeVisible();
+    await expect(home.getByRole('option', { name: 'Last modified by: Anyone' })).toBeVisible();
+    await expect(home.getByRole('option', { name: 'Date: Any time' })).toBeVisible();
     await expect(panel.getByRole('combobox')).toBeFocused();
     await expect(panel.getByRole('combobox')).toHaveAttribute('placeholder', 'Search people');
     await shoot(page, 'filter-c-open-empty');
 
     // The Author row opens its own view: a back arrow, the kind as its name, and a fresh focused field.
-    await home.getByRole('button', { name: 'Author: Anyone' }).click();
+    await home.getByRole('option', { name: 'Author: Anyone' }).click();
     await expect(panel).toHaveAttribute('data-view', 'author');
     await expect(panel.getByRole('button', { name: 'Back to filters' })).toBeVisible();
     const field = panel.getByRole('combobox');
@@ -84,7 +84,7 @@ test.describe('One Filters button @smoke', () => {
     // Escape steps back to home first (the rows now say who), and closes the popover from there.
     await page.keyboard.press('Escape');
     await expect(panel).toHaveAttribute('data-view', 'home');
-    await expect(home.getByRole('button', { name: /^Author: .+ and 1 more$/ })).toBeVisible();
+    await expect(home.getByRole('option', { name: /^Author: .+ and 1 more$/ })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(panel).toBeHidden();
     await expect(page.getByTestId('composer-filters-badge')).toHaveText(String(total));

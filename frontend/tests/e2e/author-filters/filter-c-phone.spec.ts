@@ -36,7 +36,7 @@ test.describe('One Filters button on a phone', () => {
     // The sheet's own title is the only one.
     await expect(page.getByText('Answer only from')).toHaveCount(1);
     // The home lists the kinds; the Author row opens the people view, whose field stays pinned at the top.
-    await panel.getByRole('button', { name: /^Author: / }).click();
+    await panel.getByRole('option', { name: /^Author: / }).click();
     await expect(panel.getByRole('button', { name: 'Back to filters' })).toBeVisible();
     // Enter acts on the active row, so the list has to be there first.
     await expect(panel.getByRole('option', { name: /Priya/ })).toBeVisible();
@@ -52,7 +52,7 @@ test.describe('One Filters button on a phone', () => {
     await page.getByRole('button', { name: 'More options' }).click();
     await page.getByTestId('mobile-composer-filters').click();
     const panel = page.getByTestId('composer-filters-panel');
-    await panel.getByRole('button', { name: /^Date/ }).click();
+    await panel.getByRole('option', { name: /^Date/ }).click();
     await expect(panel).toHaveAttribute('data-view', 'date');
     // The sheet's own back is hidden while drilled in: the panel's goes to the filters home.
     await expect(page.getByRole('button', { name: /^(Back|Back to filters)$/ })).toHaveCount(1);

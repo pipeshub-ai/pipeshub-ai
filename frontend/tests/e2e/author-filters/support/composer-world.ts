@@ -209,7 +209,7 @@ export async function closeFilters(page: Page): Promise<void> {
  */
 export async function pickAuthor(page: Page, q: string, name: string): Promise<void> {
   const panel = page.getByTestId('composer-filters-panel');
-  await panel.getByRole('button', { name: /^Author: / }).click();
+  await panel.getByRole('option', { name: /^Author: / }).click();
   await panel.getByRole('combobox', { name: 'Search people' }).fill(q);
   await panel.getByRole('option', { name: new RegExp(name) }).click();
   await panel.getByRole('button', { name: 'Back to filters' }).click();

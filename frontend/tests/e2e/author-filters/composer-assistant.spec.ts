@@ -27,7 +27,7 @@ test.describe('Composer filters in the assistant @smoke', () => {
     await pickAuthor(page, 'ar', ARJUN.name);
     expect(world.lookups.some((l) => l.q === 'ar' && !('agentKey' in l))).toBe(true);
     // Back on the home: the Author row now names who is chosen, and no kind this build lacks (Type) is offered.
-    await expect(filtersPanel(page).getByRole('button', { name: `Author: ${ARJUN.name}` })).toBeVisible();
+    await expect(filtersPanel(page).getByRole('option', { name: `Author: ${ARJUN.name}` })).toBeVisible();
     await expect(filtersPanel(page).getByRole('button', { name: /^Type: / })).toHaveCount(0);
     await shoot(page, 'assistant-popover');
     await closeFilters(page);
@@ -89,7 +89,7 @@ test.describe('Composer filters in the assistant @smoke', () => {
     await page.goto('/chat');
     await openFilters(page);
     // The home lists only the kinds; the people list is in the Author view.
-    await filtersPanel(page).getByRole('button', { name: /^Author: / }).click();
+    await filtersPanel(page).getByRole('option', { name: /^Author: / }).click();
     const list = filtersPanel(page).getByRole('listbox');
     await expect(list.getByRole('option', { name: 'Asha Rao (Contractor)' })).toBeVisible();
     await shoot(page, 'composer-large-org');
