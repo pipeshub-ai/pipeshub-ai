@@ -73,7 +73,9 @@ def _read_block_text(collector: Any, metadata: dict[str, Any]) -> str | None:  #
         for position, block in enumerate(blocks):
             if isinstance(block, dict) and block.get("id") == block_id:
                 data = block.get("data")
-                text = data if isinstance(data, str) and data else _resolve_fragment_content(blocks, position)[1]
+                # A code block holds its source in `data["text"]`, as its quote was made from it.
+                own = data.get("text") if isinstance(data, dict) else data
+                text = own if isinstance(own, str) and own else _resolve_fragment_content(blocks, position)[1]
                 return text or None
     return None
 

@@ -11,7 +11,6 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, Optional
-from uuid import uuid4
 
 if TYPE_CHECKING:
     from jinja2 import Template
@@ -4540,9 +4539,10 @@ def create_block_from_metadata(metadata: dict[str, Any],page_content: str) -> di
         else:
             data = metadata.get("blockText",page_content)
 
-        # Create the Block structure
+        block_id = metadata.get("blockId")
+        # The point's own block id, or none: a made-up id would be published as the cited block's identity.
         return {
-            "id": str(uuid4()),  # Generate unique ID
+            **({"id": block_id} if isinstance(block_id, str) and block_id else {}),
             "index": metadata.get("blockNum")[0] if metadata.get("blockNum") and len(metadata.get("blockNum")) > 0 else 0, # TODO: blockNum indexing might be different for different file types
             "type": block_type,
             "format": "txt",

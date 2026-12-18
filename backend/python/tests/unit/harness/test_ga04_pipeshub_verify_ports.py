@@ -100,3 +100,19 @@ async def test_a_citation_with_content_is_read_by_its_content() -> None:
         "metadata": {"recordId": "rec-9", "blockId": "b9", "blockType": "text", "blockText": "Revenue grew 12% in Q3."},
     }]
     assert await RunCitationSources(context).source_text(url) == "Revenue grew 12% in Q3."
+
+
+async def test_a_chat_citation_of_a_code_block_is_read_from_the_code_it_holds() -> None:
+    """A code block keeps its source in ``data["text"]``, which is what its quote was made from."""
+    from app.harness.run_gates import RunCitationSources
+    from tests.unit.agents.adapter.conftest import make_context
+
+    code = "def ship():\n    return 'May'"
+    context = make_context()
+    context.tool_state["tool_records"] = [{
+        "id": "chat:sess-c", "org_id": "org-1", "virtual_record_id": "vr-c", "record_name": "C", "record_type": "CHAT",
+        "origin": "CONNECTOR", "connector_name": "", "mime_type": "text/plain", "weburl": "",
+        "block_containers": {"blocks": [{"id": "pv-1", "index": 0, "type": "code", "data": {"text": code}}], "block_groups": []},
+    }]
+    target = "https://app.example/record/chat:sess-c/preview#blockIndex=0"
+    assert await RunCitationSources(context).source_text(target) == code
