@@ -14,6 +14,7 @@ import random
 
 import pytest
 
+from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
 from app.connectors.sources.gitlab import repos as repos_module
 
 from .test_gitlab_sim_large_delta import Killed, files, kill_after_writes, stored_blobs
@@ -52,8 +53,9 @@ async def index_capture(world, indexed: dict[str, bytes | Exception]) -> None:
         if getattr(record, "indexing_status", None) == "AUTO_INDEX_OFF":
             continue
         try:
-            response = await world.connector.stream_record(record)
-            chunks = [c async for c in response.body_iterator]
+            with streaming_for_indexing():  # as World.index reads: the git content reader serves only indexing reads
+                response = await world.connector.stream_record(record)
+                chunks = [c async for c in response.body_iterator]
             indexed[record.external_record_id] = b"".join(c if isinstance(c, bytes) else c.encode() for c in chunks)
         except Exception as e:
             indexed[record.external_record_id] = e
