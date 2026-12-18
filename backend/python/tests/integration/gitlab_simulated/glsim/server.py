@@ -419,7 +419,7 @@ class Api:
 
     def project_members_all(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
         p = self.readable_project(me, id)
-        rows = sorted(self.gl.project_member_rows(p).items())
+        rows = self.gl.sorted_member_rows(p)
         chunk, h = self.paginate(rows, q, f"/api/v4/projects/{id}/members/all")
         raise Reply(200, [self.r.member(self.gl.users[uid], m) for uid, (m, _) in chunk], h)
 
@@ -853,7 +853,7 @@ class Server:
             token = auth[7:]
         resource = re.sub(r"/\d+", "/:n", re.sub(r"/projects/[^/]+", "/projects/:id", path))
         status, headers, payload, ctype = 500, {}, b"", "application/json"
-        fault = None
+        fault, delay, started = None, 0.0, time.monotonic()
         with gl.lock:
             for f in gl.faults:
                 if f.times > 0 and f.matches(method, path, query):
@@ -884,8 +884,13 @@ class Server:
                 raise Reply(200, [], {"X-Total": "0", "X-Total-Pages": "1", "X-Page": "1", "X-Per-Page": "100"})
             if fault is not None and isinstance(fault.kind, int):
                 raise Reply(fault.kind, {"message": f"{fault.kind} simulated"}, dict(fault.headers))
+            delay = gl.behaviour.latency_for(path)
             with gl.lock:
-                result = self._dispatch(method, path, query, token, body)
+                gl.row_cache = {}
+                try:
+                    result = self._dispatch(method, path, query, token, body)
+                finally:
+                    gl.row_cache = None
             raise Reply(200, result)
         except Reply as r:
             status, headers, ctype = r.status, dict(r.headers), r.content_type
@@ -898,7 +903,12 @@ class Server:
         except Exception as e:  # a simulator bug must show, not pass as a connector failure
             gl.gaps.append(f"simulator raised on {method} {path}: {e!r}")
             status, payload = 500, json.dumps({"message": "500 simulator error"}).encode()
-        gl.calls.append(Call(method, path, query, status, token, resource, _graphql_operation(path, body)))
+        if delay:
+            # GitLab's page time includes its own work, so the simulator's work counts toward it: a page takes
+            # ``delay`` whatever the simulator spent (outside the lock, so a slow page does not stop the others).
+            time.sleep(max(0.0, delay - (time.monotonic() - started)))
+        gl.calls.append(Call(method, path, query, status, token, resource, _graphql_operation(path, body),
+                             time.monotonic() - started))
         if fault is not None and fault.kind == "truncate":
             payload = payload[: max(1, len(payload) // 2)]
         h.send_response(status)

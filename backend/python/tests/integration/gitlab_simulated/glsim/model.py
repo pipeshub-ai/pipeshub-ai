@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import itertools
+import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -56,6 +57,15 @@ class Behaviour:
     graphql_tree_page_size: int = 100
     x_total_cap: int = 10000               # above this GitLab omits x-total / x-total-pages
     rate_limit_per_minute: int | None = None  # gitlab.com: 2000 authenticated requests/min
+    # A world that is not edited while it is read (the scale worlds): a project's member rows and their sorted
+    # order are worked out once, so a members/all page costs the simulator the page, not the 50,000 members.
+    # Anything that changes membership afterwards must call ``World.membership_changed``.
+    cache_membership: bool = False
+    latency_s: dict[str, float] = field(default_factory=dict)  # path regex -> seconds each matching request takes
+
+    def latency_for(self, path: str) -> float:
+        """The seconds a request to ``path`` takes: the largest of the matching patterns, 0 when none matches."""
+        return max((s for pattern, s in self.latency_s.items() if re.search(pattern, path)), default=0.0)
 
 
 class Clock:
@@ -282,6 +292,7 @@ class Call:
     token: str | None
     resource: str
     operation: str = ""    # GraphQL only: "work_items" (the deletion check's reads) or "tree" (the repository walk)
+    served_s: float = 0.0  # the simulator's time on the request, the modelled latency included
 
 
 class World:
@@ -298,6 +309,10 @@ class World:
         self.calls: list[Call] = []
         self.gaps: list[str] = []
         self.sync_token: Token | None = None
+        # ``row_cache`` is set while the server answers a request, on the server's thread only: a reader on another
+        # thread (a test's oracle) never gets a request's snapshot.
+        self._request = threading.local()
+        self._kept_rows: dict[int, Any] = {}  # Behaviour.cache_membership: rows and sorted rows per project
         self.minute_counts: dict[tuple[str, int], int] = {}
         self.bytes_sent: dict[str, int] = {}  # upload "secret/filename" -> bytes the client actually read
         self.base_url = ""  # set by the server once it listens
@@ -468,8 +483,44 @@ class World:
                     offer(uid, Membership(min(m.access_level, cap), m.state, m.expires_at), "shared")
         return rows
 
+    @property
+    def row_cache(self) -> dict[int, dict[int, tuple[Membership, str]]] | None:
+        return getattr(self._request, "rows", None)
+
+    @row_cache.setter
+    def row_cache(self, value: dict[int, dict[int, tuple[Membership, str]]] | None) -> None:
+        self._request.rows = value
+
     def project_member_rows(self, p: Project) -> dict[int, tuple[Membership, str]]:
-        """``/projects/:id/members/all``: direct, inherited from the namespace's groups, invited groups."""
+        """``/projects/:id/members/all``: direct, inherited from the namespace's groups, invited groups.
+
+        While the server answers a request (``row_cache`` set) the rows of a project are worked out once: a
+        listing of 100,000 issues asks for the reader's role on each one, and 50,000 members make each answer slow."""
+        if self.behaviour.cache_membership:
+            if ("rows", p.id) not in self._kept_rows:
+                self._kept_rows[("rows", p.id)] = self._project_member_rows(p)
+            return self._kept_rows[("rows", p.id)]
+        cache = self.row_cache
+        if cache is not None and p.id in cache:
+            return cache[p.id]
+        rows = self._project_member_rows(p)
+        if cache is not None:
+            cache[p.id] = rows
+        return rows
+
+    def sorted_member_rows(self, p: Project) -> list[tuple[int, tuple[Membership, str]]]:
+        """The member rows in the order ``members/all`` lists them (kept with ``Behaviour.cache_membership``)."""
+        if not self.behaviour.cache_membership:
+            return sorted(self.project_member_rows(p).items())
+        if ("sorted", p.id) not in self._kept_rows:
+            self._kept_rows[("sorted", p.id)] = sorted(self.project_member_rows(p).items())
+        return self._kept_rows[("sorted", p.id)]
+
+    def membership_changed(self) -> None:
+        """Forget the rows kept under ``Behaviour.cache_membership``."""
+        self._kept_rows.clear()
+
+    def _project_member_rows(self, p: Project) -> dict[int, tuple[Membership, str]]:
         rows: dict[int, tuple[Membership, str]] = {}
 
         def offer(uid: int, m: Membership, how: str) -> None:
