@@ -287,7 +287,7 @@ def _anthropic_llm() -> Any:  # noqa: ANN401
     return ChatAnthropic(model="claude-opus-5-5", api_key="sk-test")
 
 
-ON = PromptCacheSettings()
+ON = PromptCacheSettings(openai_retention="24h")  # explicit operator opt-in
 SCOPE = CacheScope("org-1", "conv-1")
 KEY = SCOPE.key(ON.routing_shards)
 
