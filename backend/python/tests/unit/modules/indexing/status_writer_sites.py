@@ -147,7 +147,7 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/core/sql/sync_lifecycle.py", "SqlSyncLifecycleMixin._move_renamed_tables"): (EXECUTE, "sync_lifecycle.py execute_in_transaction"),
     ("connectors/core/sql/sync_lifecycle.py", "SqlSyncLifecycleMixin._move_renamed_columns"): (EXECUTE, "sync_lifecycle.py execute_in_transaction"),
     ("connectors/sources/gitlab/repos.py", "ReposSync._write_date_patches"): (EXECUTE, "repos.py execute_in_transaction"),
-    ("connectors/sources/gitlab/repos.py", "ReposSync._backfill_sizes"): (RUN, "the next sync run: a failed write leaves the records with no size, so the backfill reads them again"),
+    ("connectors/sources/gitlab/repos.py", "ReposSync._backfill_sizes"): (RUN, "the next run whose head moved: a failed write leaves no content tip, so that run fetches with none and back-fills again"),
     ("connectors/sources/gitlab/repos.py", "ReposSync._move"): (RUN, "the sync run: a failed move fails the page write, so the run keeps no checkpoint and the next run moves the records again"),
     ("connectors/sources/notion/connector.py", "NotionConnector._detach_placeholder_children"): (EXECUTE, "notion connector execute_in_transaction"),
     ("connectors/sources/notion/connector.py", "NotionConnector._rehome_children.rehome"): (EXECUTE, "notion connector execute_in_transaction"),

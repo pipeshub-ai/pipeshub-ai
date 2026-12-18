@@ -1215,10 +1215,11 @@ class ReposSync:
             return {}
         return found
 
-    async def _backfill_sizes(self, project_id: int) -> None:
+    async def _backfill_sizes(self, project_id: int) -> bool:
         """After a fetch that ran with no tip every blob of the limit or less of the head is in the cache, so a stored record that has
         no size (written before sizes were kept) learns it from there, and one whose blob is not there is over the limit: metadata only,
-        nothing is queued for indexing. Run once the run's records and checkpoint are stored, so a record the run replaced is not marked."""
+        nothing is queued for indexing. Run once the run's records and checkpoint are stored, so a record the run replaced is not marked.
+        False when it failed: the caller then leaves no tip, so the next content step fetches with none and runs it again."""
         c = self.c
         try:
             async with c.data_store_provider.transaction() as tx_store:
@@ -1234,13 +1235,13 @@ class ReposSync:
                     and n.get("externalRevisionId") and (n.get("id") or n.get("_key"))
                 ]
                 if not lacking:
-                    return
+                    return True
                 # Only what the fetch itself showed: a no-tip fetch sends every blob of the limit or less, so one it sent has a size
                 # (read from the cache; unreadable when the cache is gone, and then left alone) and one it did not send is over the limit.
                 # "Not in the cache now" is not evidence: the cache may be gone.
                 arrived = self._evidence.get(project_id)
                 if arrived is None:
-                    return
+                    return True
                 held = await self.git.content.present_sizes(
                     self.git.key_of(project_id), {str(n["externalRevisionId"]) for n in lacking} & arrived,
                 )
@@ -1265,6 +1266,8 @@ class ReposSync:
             self.logger.info("Project %s: %s stored sizes and %s over-limit marks added to existing records", project_id, len(sized), len(marked))
         except Exception as e:
             self.logger.warning("Could not add the stored sizes to the records of project %s: %s", project_id, e)
+            return False
+        return True
 
     async def _write_tip(self, project_id: int, commit_sha: str) -> None:
         """The content step of ``commit_sha`` finished and its records and checkpoint are stored: it is the tip for the next one."""
@@ -1390,11 +1393,15 @@ class ReposSync:
         cause = self._git_off_pending.pop(project_id, None)
         if cause:
             await self.git.record_lasting(project_id, cause)
+        backfilled = True
         if project_id in self._backfill_due and project_id in self._content_done:
             self._backfill_due.discard(project_id)
-            await self._backfill_sizes(project_id)
+            backfilled = await self._backfill_sizes(project_id)
         # Last: the tip is written only once the records and the checkpoint are stored (a crash before leaves the older tip, still true).
-        await self._write_tip(project_id, commit_sha)
+        if backfilled:
+            await self._write_tip(project_id, commit_sha)
+        else:
+            await self._drop_tip(project_id)
         await self._evict_settled_packs(project_id)
 
     async def _evict_settled_packs(self, project_id: int) -> None:

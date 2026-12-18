@@ -11,6 +11,7 @@ import asyncio
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -309,6 +310,39 @@ async def test_upgrade_backfills_sizes_without_reindexing(world, org) -> None:
     changed = {(m.get("payload") or {}).get("recordId") for _, m in world.producer.events if isinstance(m, dict)}
     unchanged = {stored[blob(p, path)]["id"] for path in ("a.py", "b/c.py", "e/__init__.py", "big.bin.txt")}
     assert not (changed & unchanged), "a back-filled record was queued for indexing again"
+
+
+async def test_a_failed_backfill_runs_again_on_the_next_change(world, org, monkeypatch) -> None:
+    """A back-fill that fails leaves no tip, so the next content step fetches with none again and the sizes are back-filled then."""
+    gl, p = world.gl, org["project"]
+    gl.commit(p, {"a.py": "a = 1\n" * 30, "big.bin.txt": os.urandom(LIMIT + 10)})
+    await world.sync()
+    stored = await docs(world)
+    keys = [d["id"] for k, d in stored.items() if k.endswith((".py", ".txt"))]
+    await world.graph.batch_update_nodes([{"_key": k, "sizeInBytes": None} for k in keys], CollectionNames.RECORDS.value)
+    await world.graph.batch_update_nodes([{"_key": k, "sourceOverSizeLimit": None} for k in keys], CollectionNames.CODE_FILES.value)
+    await world.connector.record_sync_point.update_sync_point(f"gitlab-code-scheme/{p.id}", {FIELD_TIP: "", "keepOnFullSync": True})
+    content = world.connector.repos.git.content
+    real, calls = content.present_sizes, [0]
+
+    async def fails_once(*args, **kwargs):  # noqa: ANN202
+        if sys._getframe(1).f_code.co_name == "_backfill_sizes":  # the fetch reads the cache the same way
+            calls[0] += 1
+            if calls[0] == 1:
+                raise ConnectionError("store unavailable")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(content, "present_sizes", fails_once)
+    gl.commit(p, {"later.py": "later = 1\n"})
+    await world.sync(index=False)
+    assert (await docs(world))[blob(p, "a.py")].get("sizeInBytes") is None
+    assert not (await read_code_scheme(world.connector.record_sync_point, p.id)).get(FIELD_TIP), "a tip would end the back-fill"
+    gl.commit(p, {"later2.py": "later = 2\n"})
+    await world.sync(index=False)
+    assert calls[0] == 2
+    assert (await docs(world))[blob(p, "a.py")]["sizeInBytes"] == len(b"a = 1\n" * 30)
+    assert (await code_file_docs(world, p))["big.bin.txt"]["sourceOverSizeLimit"] is True
+    assert (await read_code_scheme(world.connector.record_sync_point, p.id)).get(FIELD_TIP) == p.branches[p.default_branch]
 
 
 # --- cache, eviction, marker and restart cases -------------------------------------------------------------------------
