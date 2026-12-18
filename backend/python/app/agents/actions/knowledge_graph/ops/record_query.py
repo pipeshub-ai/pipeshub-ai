@@ -331,8 +331,10 @@ async def _caller_note(
     if result.total or result.approximate or not _asks_for_caller(query):
         return ""
     anyone = RecordQuery.model_validate({"where": [{"person": {"ids": [SELF_ID]}}]})
-    if [c.model_dump(exclude_none=True) for c in query.where] == [c.model_dump(exclude_none=True)
-                                                                  for c in anyone.where]:
+    # With the turn's dates holding the query, an empty answer may be the dates', so the caller's roles are counted.
+    if not query.turn_window and [c.model_dump(exclude_none=True) for c in query.where] == [
+        c.model_dump(exclude_none=True) for c in anyone.where
+    ]:
         return CALLER_HOLDS_NONE_MSG
     held = await run_record_query(state["graph_provider"], context, anyone, apps=apps,
                                   correlation_id=correlation_id, user_id=state.get("user_id") or "",

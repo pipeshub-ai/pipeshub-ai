@@ -72,3 +72,17 @@ def test_each_date_holds_its_own_turn_bounds() -> None:
     query.hold_to_turn_window({"source_created_before_ms": 30 * DAY, "source_updated_after_ms": 2 * DAY})
     pushed = pushdown(query)
     assert pushed["created"] == [4 * DAY, 30 * DAY] and pushed["updated"] == [2 * DAY, None]
+
+
+async def test_an_empty_listing_by_the_caller_inside_the_turns_dates_is_not_no_role_at_all(engine: AsyncMock) -> None:
+    # The caller holds roles, but none inside the dates: the empty answer is the dates', not a lack of roles.
+    engine.side_effect = [RecordQueryResult(total=0), RecordQueryResult(total=3)]
+    _, text = await op.execute_find_records(_state(TURN), where=[{"person": {"ids": ["me"]}}])
+    assert op.CALLER_HOLDS_NONE_MSG not in text
+    assert op.CALLER_HOLDS_OTHER_MSG.format(n=3) in text
+
+
+async def test_without_turn_dates_a_listing_by_a_caller_with_no_role_still_says_so(engine: AsyncMock) -> None:
+    _, text = await op.execute_find_records(_state(None), where=[{"person": {"ids": ["me"]}}])
+    assert op.CALLER_HOLDS_NONE_MSG in text
+    assert engine.call_count == 1

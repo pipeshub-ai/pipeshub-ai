@@ -34,6 +34,25 @@ describe('usePeopleOptions: rows belong to the field they were asked for', () =>
   });
 });
 
+describe('usePeopleOptions: rows belong to the agent they were asked for', () => {
+  it('does not offer the rows of one agent while the next agent answers', async () => {
+    let answerNext: (rows: unknown[]) => void = () => undefined;
+    searchPeople.mockImplementation((q: { agentKey?: string }) =>
+      q.agentKey === 'b' ? new Promise((resolve) => { answerNext = resolve; }) : Promise.resolve([AUTHOR]),
+    );
+    const { result, rerender } = renderHook(
+      ({ agentKey }: { agentKey: string }) => usePeopleOptions({ agentKey, query: '', role: 'author', enabled: true }),
+      { initialProps: { agentKey: 'a' } },
+    );
+    await waitFor(() => expect(result.current.people).toEqual([AUTHOR]));
+    rerender({ agentKey: 'b' });
+    expect(result.current.people).toEqual([]);
+    await waitFor(() => expect(searchPeople).toHaveBeenCalledWith(expect.objectContaining({ agentKey: 'b' }), expect.anything()));
+    await act(async () => answerNext([EDITOR]));
+    await waitFor(() => expect(result.current.people).toEqual([EDITOR]));
+  });
+});
+
 describe('the home lookups', () => {
   it('ranks you first, then people with records you can read, then the other members, three hits', () => {
     const rows = [

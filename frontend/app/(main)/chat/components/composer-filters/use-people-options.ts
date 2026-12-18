@@ -27,13 +27,14 @@ export function usePeopleOptions(opts: {
   enabled: boolean;
 }) {
   const { agentKey, query, role, enabled } = opts;
-  // `forQuery` and `forRole` are what the rows answer: rows of an older query, or of the other field, are never
-  // offered for the one now asked.
-  const [result, setResult] = useState<{ rows: PersonOption[]; forQuery: string; forRole: PeopleRole }>({
-    rows: [],
-    forQuery: '',
-    forRole: role,
-  });
+  // `forQuery`, `forRole` and `forAgentKey` are what the rows answer: rows of an older query, of the other field, or of
+  // another agent are never offered for the one now asked.
+  const [result, setResult] = useState<{
+    rows: PersonOption[];
+    forQuery: string;
+    forRole: PeopleRole;
+    forAgentKey: string | null | undefined;
+  }>({ rows: [], forQuery: '', forRole: role, forAgentKey: agentKey });
   const [status, setStatus] = useState<PeopleStatus>('idle');
   const [attempt, setAttempt] = useState(0);
 
@@ -44,7 +45,7 @@ export function usePeopleOptions(opts: {
     }
     const q = query.trim();
     if (q.length > 0 && q.length < MIN_QUERY) {
-      setResult({ rows: [], forQuery: q, forRole: role });
+      setResult({ rows: [], forQuery: q, forRole: role, forAgentKey: agentKey });
       setStatus('short');
       return undefined;
     }
@@ -54,12 +55,12 @@ export function usePeopleOptions(opts: {
       ChatApi.searchPeople({ q, agentKey, ...(role === 'editor' ? { role } : {}) }, controller.signal)
         .then((rows) => {
           if (controller.signal.aborted) return;
-          setResult({ rows, forQuery: q, forRole: role });
+          setResult({ rows, forQuery: q, forRole: role, forAgentKey: agentKey });
           setStatus('ready');
         })
         .catch(() => {
           if (controller.signal.aborted) return;
-          setResult({ rows: [], forQuery: q, forRole: role });
+          setResult({ rows: [], forQuery: q, forRole: role, forAgentKey: agentKey });
           setStatus('error');
         });
     };
@@ -72,7 +73,7 @@ export function usePeopleOptions(opts: {
     };
   }, [agentKey, query, role, enabled, attempt]);
 
-  const people = enabled && result.forQuery === query.trim() && result.forRole === role ? result.rows : EMPTY_PEOPLE;
+  const people = enabled && result.forQuery === query.trim() && result.forRole === role && result.forAgentKey === agentKey ? result.rows : EMPTY_PEOPLE;
   return { people, status, retry: () => setAttempt((n) => n + 1) };
 }
 

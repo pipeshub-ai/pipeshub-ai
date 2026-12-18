@@ -118,6 +118,24 @@ describe('composer filter store (TS-UIC-01)', () => {
     store().replay('s1', applied);
     expect(store().get('s1').people).toEqual([]);
   });
+
+  it('a newer question replacing the slot clears the refusal of the date it replaced', () => {
+    store().setDate('s1', { field: 'created', after: '2026-12-01' });
+    store().replay('s1', { apps: [], kb: [] }, 'q1');
+    store().setDate('s1', { field: 'created', after: '2026-12-02' });
+    store().markDateRefused('s1', 'refused');
+    // Another device asked a newer question: the refetch replaces this slot's filters.
+    store().replay('s1', { apps: [], kb: [], createdAfter: '2026-11-01' }, 'q2');
+    expect(store().get('s1').date).toEqual({ field: 'created', after: '2026-11-01' });
+    expect(store().dateRefused['s1']).toBeUndefined();
+  });
+
+  it('the same question refetched keeps the date and its refusal', () => {
+    store().replay('s1', { apps: [], kb: [], createdAfter: '2026-12-01' }, 'q1');
+    store().markDateRefused('s1', 'refused');
+    store().replay('s1', { apps: [], kb: [], createdAfter: '2026-12-01' }, 'q1');
+    expect(store().dateRefused['s1']).toBe('refused');
+  });
 });
 
 describe('withTurnComposerFilters (ask again)', () => {

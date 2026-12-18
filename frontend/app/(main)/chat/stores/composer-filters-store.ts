@@ -315,6 +315,8 @@ export const useComposerFiltersStore = create<ComposerFiltersStore>((set, get) =
       }
       set({
         bySlot: { ...s.bySlot, [key]: fromAppliedFilters(applied) },
+        // A refusal is about the date it answered: the restored question's filters start a new attempt.
+        dateRefused: omit(s.dateRefused, key),
         ...(questionId !== undefined ? { replayedFrom: { ...s.replayedFrom, [key]: questionId } } : {}),
       });
     },
