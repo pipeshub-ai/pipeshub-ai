@@ -827,6 +827,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         # Sites the sync filters excluded this run; what PipesHub stores for them is deleted.
         self._filtered_out_site_ids: set[str] = set()
         self._filtered_out_sites: list[Site] = []
+        # Sites, libraries and folders whose grants this run could not read: what inherits from them keeps stale access.
+        self._stale_grants: set[str] = set()
         # Every SharePoint REST read asks for a token, so a credential that stopped working is reported once a run.
         self._token_failure_notified = False
         self._discovery_complete = False
@@ -1370,14 +1372,16 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return None
         return subsites
 
-    async def _remove_deleted_sites(self, *, held: bool = False) -> None:
+    async def _remove_deleted_sites(self, *, held: bool = False) -> list[Site]:
         """Remove the sites the last complete discovery had and Graph now answers 404 for.
 
-        On a full sync, which forgets the remembered sites, the stored ones stand in for them, and one kept
-        is noted kept: one the site filter includes, or any while the filter holds (``_site_filter_held``).
+        A site Graph still reads is classed as discovery would class it: the ones the site filter includes are
+        returned, to sync with the rest so their access follows SharePoint's, and the others join the excluded ones.
+        On a full sync, which forgets the remembered sites, the stored ones stand in for them, and one that could not
+        be read is noted kept: one the site filter includes, or any while the filter holds (``_site_filter_held``).
         """
         if not getattr(self, '_discovery_complete', False):
-            return
+            return []
         tracker = ContainerTracker(self.drive_delta_sync_point, SITES_SYNC_POINT_KEY)
         known = await tracker.known()
         if self.data_entities_processor.full_sync_running(self.connector_id) is True:
@@ -1386,15 +1390,26 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             except Exception as e:
                 self._health.skipped("stored sites", e)
         keep = set(self._discovered_site_ids)
+        found: list[Site] = []
         for site_id in known - self._discovered_site_ids:
-            if await self._graph_says_gone(lambda s=site_id: self.client.sites.by_site_id(s).get()):
+            gone, site = await self._graph_probe(lambda s=site_id: self.client.sites.by_site_id(s).get())
+            if gone:
                 self.logger.info(f"🗑️ Site {site_id} is gone at the source; removing it")
                 await self.data_entities_processor.on_record_group_deleted(site_id, self.connector_id)
-            else:
-                keep.add(site_id)
-                if held or self._pass_site_ids_filters(site_id):
-                    await self._keep_stored_site(site_id)
+                continue
+            keep.add(site_id)
+            if site is not None and getattr(site, 'id', None) == site_id:
+                self._cache_site(site)
+                self._discovered_site_ids.add(site_id)
+                if self._pass_site_ids_filters(site_id):
+                    found.append(site)
+                else:
+                    self._filtered_out_site_ids.add(site_id)
+                    self._filtered_out_sites.append(site)
+            elif held or self._pass_site_ids_filters(site_id):
+                await self._keep_stored_site(site_id)
         await tracker.remember(keep)
+        return found
 
     async def _keep_stored_site(self, site_id: str) -> None:
         """Note a stored site as seen by a full sync in progress: its record group with its pages, its stored
@@ -1565,17 +1580,19 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return getattr(e, 'response_status_code', None) == GRAPH_NOT_FOUND, None
 
     async def _remove_filtered_out(
-        self, tracker_key: str, excluded_ids: set[str], forget: Callable[[str], Awaitable[None]]
+        self, tracker: ContainerTracker, excluded_ids: set[str], forget: Callable[[str], Awaitable[None]],
+        seen: set[str] | None = None,
     ) -> None:
         """Delete what PipesHub stores for sites or libraries the sync filters now exclude.
 
         They still exist at the source, so nothing reports them gone, and a full sync only unlinks what it did
         not see. Each is deleted once, when it becomes excluded: the tracker remembers the ones already removed,
         and forgets one the filters include again, so a later exclusion deletes it again. ``forget`` drops the
-        container's delta tokens, so including it again lists it in full instead of reading changes only.
+        container's delta tokens, so including it again lists it in full instead of reading changes only. With
+        ``seen``, the ones listed this run, one the listing left out stays remembered: only an inclusion forgets it.
         """
-        tracker = ContainerTracker(self.drive_delta_sync_point, tracker_key)
-        removed = await tracker.known() & excluded_ids
+        known = await tracker.known()
+        removed = known & excluded_ids if seen is None else known - (seen - excluded_ids)
         for group_id in sorted(excluded_ids - removed):
             await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id)
             await forget(group_id)
@@ -1594,15 +1611,23 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             await self._forget_library(site_id, drive_id)
         await tracker.remember(set())
 
-    async def _stored_record_groups(self, filters: dict) -> dict[str, str | None]:
-        """The stored record groups of this connector that match ``filters``, as external id to web URL."""
+    async def _stored_record_groups(self, filters: dict, *, live_only: bool = False) -> dict[str, str | None]:
+        """The stored record groups of this connector that match ``filters``, as external id to web URL. With
+        ``live_only``, not one kept only for the records it has in the trash (``isDeletedAtSource``)."""
         nodes = await self.data_entities_processor.get_nodes_by_filters(
             CollectionNames.RECORD_GROUPS.value,
             {"connectorId": self.connector_id, **filters},
-            return_fields=["externalGroupId", "webUrl"],
+            return_fields=["externalGroupId", "webUrl", "isDeletedAtSource"],
             raise_on_error=True,
         )
-        return {node["externalGroupId"]: node.get("webUrl") for node in nodes if node.get("externalGroupId")}
+        return {
+            node["externalGroupId"]: node.get("webUrl") for node in nodes
+            if node.get("externalGroupId") and not (live_only and node.get("isDeletedAtSource") is True)
+        }
+
+    def _filtered_out_sites_tracker(self) -> ContainerTracker:
+        # Kept by a full sync's prep: a site a filter removed stays removed while a held filter lasts.
+        return ContainerTracker(self.drive_delta_sync_point, FILTERED_SITES_SYNC_POINT_KEY, keep_on_full_sync=True)
 
     async def _keep_stored_record_group(self, external_group_id: str) -> None:
         """Note a stored record group and all its records as seen by a full sync in progress.
@@ -1701,10 +1726,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 drive_record_group.inherit_permissions, library_grants = await self._get_library_access(site_id, drive)
                 if library_grants is None:
                     self._health.skipped(f"permissions of library {drive_id}", "unreadable")
+                if library_grants is None or (drive_record_group.inherit_permissions and site_id in self._stale_grants):
+                    self._stale_grants.add(drive_id)
                 drive_record_groups_with_permissions.append((drive_record_group, library_grants))
 
         await self._remove_filtered_out(
-            f"sharepoint-filtered-out-libraries/{site_id}", filtered_out_drive_ids,
+            ContainerTracker(self.drive_delta_sync_point, f"sharepoint-filtered-out-libraries/{site_id}"),
+            filtered_out_drive_ids,
             lambda drive_id: self._forget_library(site_id, drive_id),
         )
         self.logger.info(f"Found {len(drive_record_groups_with_permissions)} drive record groups to process.")
@@ -2112,10 +2140,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
     async def _held_sites(self) -> list[Site]:
         """The sites a held site filter leaves out that PipesHub stores and no filter removed: they keep syncing, so
         their access follows SharePoint's while the hold lasts. Kept unsynced, a reader removed at the source would
-        keep the old grant here."""
-        removed = await ContainerTracker(self.drive_delta_sync_point, FILTERED_SITES_SYNC_POINT_KEY).known()
+        keep the old grant here. A site kept only for its records in the trash was removed: syncing it would restore
+        them."""
+        removed = await self._filtered_out_sites_tracker().known()
         try:
-            stored = await self._stored_record_groups({"groupType": RecordGroupType.SHAREPOINT_SITE.value})
+            stored = await self._stored_record_groups(
+                {"groupType": RecordGroupType.SHAREPOINT_SITE.value}, live_only=True
+            )
         except Exception as e:
             self._health.skipped("stored sites", e)
             return []
@@ -2924,6 +2955,15 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             access: tuple[bool, list[Permission]] | None = (True, [])
         else:
             access = await self._drive_item_access(item, drive_id, site_id)
+        inherits_stale = access is not None and access[0] and (
+            drive_id in self._stale_grants or self._parent_external_id(item, drive_id) in self._stale_grants
+        )
+        if access is None or inherits_stale:
+            self._stale_grants.add(external_record_id)  # what inherits from it cannot be told either
+        if restoring and inherits_stale:
+            # It would inherit grants this run could not read, which may still name a reader removed at the source:
+            # it stays in the trash, and the run is incomplete, so a later run that reads them restores it.
+            access = None
         if access is None and (is_new or not is_updated):
             # Nothing can be written without its permissions: a new item would be stored with the
             # wrong access, and an unchanged one has nothing else to write.
@@ -3582,6 +3622,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
 
             page_access = await self._get_page_access(site_id, page_id, pages_scope)
+            if restoring and page_access is not None and page_access[0] and site_id in self._stale_grants:
+                # It would inherit the site's grants this run could not read (``_process_drive_item``): it stays in
+                # the trash until a run reads them.
+                continue
             if page_access is None:
                 self._health.skipped(f"permissions of page {page_name}", "unreadable")
                 if not existing_record or not is_updated:
@@ -4236,6 +4280,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._health = SyncHealth()
         self._drive_roots = {}
         self._filtered_out_site_ids = set()
+        self._stale_grants = set()
         self._token_failure_notified = False
         self.last_sync_summary = None
         self._folder_scope = FolderIdScope()
@@ -4295,24 +4340,29 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             await self._prepare_created_by()
             sites = await self._get_all_sites()
             site_filter_held = await self._site_filter_held()
+            # Before the groups and site grants are read: a site the listing left out that Graph still has syncs too.
+            sites += await self._remove_deleted_sites(held=site_filter_held)
             held_sites = await self._held_sites() if site_filter_held else []
             sites += held_sites
             if self._disabled_set_unknown:
                 self.logger.warning("The disabled accounts are not known yet; no group is read until a trusted user listing")
             else:
                 await self._sync_user_groups(sites)
-            await self._remove_deleted_sites(held=site_filter_held)
             if site_filter_held:
                 # A site that does not exist must not decide what is removed: what was synced from the sites the filter
                 # leaves out stays. The ones synced this run are seen by it, and must not keep what the source deleted.
                 for site_id in sorted(self._filtered_out_site_ids - {site.id for site in held_sites}):
                     await self._keep_stored_site(site_id)
                 # A removed site the filter includes again is synced now, so a later exclusion must remove it again.
-                removed = ContainerTracker(self.drive_delta_sync_point, FILTERED_SITES_SYNC_POINT_KEY)
-                await removed.remember(await removed.known() & self._filtered_out_site_ids)
+                # One the discovery left out stays removed.
+                removed = self._filtered_out_sites_tracker()
+                await removed.remember(
+                    await removed.known() - (self._discovered_site_ids - self._filtered_out_site_ids)
+                )
             else:
                 await self._remove_filtered_out(
-                    FILTERED_SITES_SYNC_POINT_KEY, self._filtered_out_site_ids, self._forget_site
+                    self._filtered_out_sites_tracker(), self._filtered_out_site_ids, self._forget_site,
+                    seen=self._discovered_site_ids,
                 )
 
             site_record_groups_with_permissions = []
@@ -4338,6 +4388,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 site_permissions = await self._get_site_permissions(site.id)
                 if site_permissions is None:
                     self._health.skipped(f"permissions of site {site.display_name or site.name}", "unreadable")
+                    self._stale_grants.add(site.id)
                 site_record_groups_with_permissions.append((site_record_group, site_permissions))
 
             if site_record_groups_with_permissions:

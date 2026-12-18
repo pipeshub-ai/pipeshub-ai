@@ -320,11 +320,15 @@ class FakeRecordsDb:
         # The trash, by external id, when a test models it (``keep_trash``): a delete moves the record here, marked
         # deleted by the connector, and lookups still find it. None: a delete removes the record, as before.
         self.trash: dict[str, Any] | None = None
+        self.keep_trashed_groups = False
 
-    def keep_trash(self) -> None:
+    def keep_trash(self, *, keep_groups: bool = False) -> None:
         """Model the processor's trash: a delete keeps the record, deleted by the connector; a full write
-        (``on_new_records``) or a content update restores one the connector deleted, and nothing else does."""
+        (``on_new_records``) or a content update restores one the connector deleted, and nothing else does.
+        With ``keep_groups``, a deleted record group with records in the trash is kept too, marked
+        ``is_deleted_at_source``, as the processor keeps it; a write of the group clears the mark."""
         self.trash = {}
+        self.keep_trashed_groups = keep_groups
 
     def _remove(self, external_id: str) -> Any:  # noqa: ANN401
         record = self.records.pop(external_id)
@@ -509,7 +513,8 @@ class FakeRecordsDb:
         if collection != "recordGroups":
             return []
         return [
-            {"externalGroupId": group.external_group_id, "webUrl": group.web_url}
+            {"externalGroupId": group.external_group_id, "webUrl": group.web_url,
+             "isDeletedAtSource": group.is_deleted_at_source}
             for group in self.record_groups.values()
             if group.connector_id == filters.get("connectorId", group.connector_id)
             and getattr(group.group_type, "value", group.group_type) == filters.get("groupType", group.group_type)
@@ -517,11 +522,22 @@ class FakeRecordsDb:
         ]
 
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str, **_: object) -> bool:
-        self.record_groups.pop(external_group_id, None)
+        """Deletes the group with the groups below it (a site's libraries) and their records."""
+        doomed = {external_group_id}
+        while children := {g.external_group_id for g in self.record_groups.values()
+                           if g.parent_external_group_id in doomed} - doomed:
+            doomed |= children
         for external_id, record in list(self.records.items()):
-            if record.external_record_group_id == external_group_id:
+            if record.external_record_group_id in doomed:
                 self._remove(external_id)
                 self.deleted.append(record.id)
+        in_trash = any(r.external_record_group_id in doomed for r in (self.trash or {}).values())
+        for group_id in doomed:
+            if self.keep_trashed_groups and in_trash and group_id in self.record_groups:
+                self.record_groups[group_id] = self.record_groups[group_id].model_copy(
+                    update={"is_deleted_at_source": True})
+            else:
+                self.record_groups.pop(group_id, None)
         return True
 
     async def on_new_record_groups(self, groups: list[tuple[Any, list[Any] | None]]) -> None:

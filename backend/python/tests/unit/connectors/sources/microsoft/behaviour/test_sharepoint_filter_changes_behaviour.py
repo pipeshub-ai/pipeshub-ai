@@ -6,9 +6,11 @@ it, as the processor does.
 
 - What a filter removed comes back when the filter is widened or cleared.
 - A page the date filter leaves out is removed, as a file is.
+- A restore waits for a run that reads the grants the record inherits.
 - A Site In entry that names no site holds the filter: it removes nothing and the admin is told once, again when
   the entries not found change. The sites it leaves out that were synced keep syncing, so their access follows
-  SharePoint's.
+  SharePoint's; a site a filter removed stays removed.
+- A site the listing leaves out that Graph still has keeps syncing, so its access follows SharePoint's.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from test_sharepoint_online_sync_behaviour import (
     OPS_REST,
     OPS_ROOT,
     PAGES,
+    SITE_REST,
     delta_pages,
     rest_users,
     run_full_sync,
@@ -50,6 +53,7 @@ from test_sharepoint_online_sync_behaviour import (
 from app.config.constants.arangodb import DeleteSource
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.sync import sync_runner
+from app.connectors.sources.microsoft.sharepoint_online.connector import FILTERED_SITES_SYNC_POINT_KEY
 
 OPS_RECORDS = {f"{OPS_DRIVE}:root:{OPS_ROOT}", "o1"}
 NO_SUCH_SITE = f"{SP_HOST},{'0' * 32},{'0' * 32}"
@@ -112,6 +116,14 @@ def modified_after(epoch_ms: int) -> dict[str, Any]:
 
 def site_notices(connector: Any) -> list[dict[str, Any]]:  # noqa: ANN401
     return [n for n in connector._notification_service.sent if "site filter" in str(n.get("title"))]
+
+
+def readers(api: Any, rest: str, *users: dict[str, Any]) -> None:  # noqa: ANN401
+    api.on("GET", f"{rest}/roleassignments", rest_users(*(role_assignment(u, "Read") for u in users)))
+
+
+def site_readable_by(db: Any, site_id: str, email: str) -> bool:  # noqa: ANN401
+    return any(p.email == email for p in db.record_group_permissions[site_id])
 
 
 class TestWhatAFilterRemovedComesBack:
@@ -188,6 +200,37 @@ class TestWhatAFilterRemovedComesBack:
         assert OPS_RECORDS <= set(db.records)
         assert not OPS_RECORDS & set(db.trash)
 
+    async def test_a_file_restore_waits_for_a_run_that_reads_the_site_grants_it_inherits(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, drive_ids=ops_library(synced))
+        await run_full_sync(synced, db, checkpoints)
+        set_filters(synced)
+        api.on("GET", f"{OPS_REST}/roleassignments", graph_error(403, "accessDenied"))
+
+        await run_full_sync(synced, db, checkpoints)
+        # The Ops library inherits the site's grants, which still name whoever lost the site meanwhile.
+        assert OPS_RECORDS <= set(db.trash)
+
+        readers(api, OPS_REST, sp_user(11, "ana@contoso.com"))
+        await run_full_sync(synced, db, checkpoints)
+        assert OPS_RECORDS <= set(db.records)
+
+    async def test_a_page_restore_waits_for_a_run_that_reads_the_site_grants_it_inherits(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, modified=modified_after(JUNE_2024))
+        await run_full_sync(synced, db, checkpoints)
+        set_filters(synced)
+        api.on("GET", f"{SITE_REST}/roleassignments", graph_error(403, "accessDenied"))
+
+        await run_full_sync(synced, db, checkpoints)
+        assert {"pg1", "pg2"} <= set(db.trash)
+
+        readers(api, SITE_REST, sp_user(11, "ana@contoso.com"))
+        await run_full_sync(synced, db, checkpoints)
+        assert {"pg1", "pg2"} <= set(db.records)
+
     async def test_a_record_a_user_deleted_stays_in_the_trash(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
         record = db.records.pop("i2")
         db.trash["i2"] = record.model_copy(update={"is_deleted": True, "delete_source": DeleteSource.USER})
@@ -224,22 +267,16 @@ class TestASiteFilterEntryThatNamesNoSite:
     async def test_a_reader_removed_from_a_held_site_loses_it(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
-        def ops_readers(*users: dict[str, Any]) -> None:
-            api.on("GET", f"{OPS_REST}/roleassignments", rest_users(*(role_assignment(u, "Read") for u in users)))
-
-        def can_read(email: str) -> bool:
-            return any(p.email == email for p in db.record_group_permissions[OPS_ID])
-
-        ops_readers(sp_user(11, "ana@contoso.com"), sp_user(12, "bo@contoso.com"))
+        readers(api, OPS_REST, sp_user(11, "ana@contoso.com"), sp_user(12, "bo@contoso.com"))
         await run_full_sync(synced, db, checkpoints)
-        assert can_read("bo@contoso.com")
+        assert site_readable_by(db, OPS_ID, "bo@contoso.com")
         set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
-        ops_readers(sp_user(11, "ana@contoso.com"))
+        readers(api, OPS_REST, sp_user(11, "ana@contoso.com"))
 
         await run_full_sync(synced, db, checkpoints)
 
         assert OPS_RECORDS <= set(db.records)
-        assert can_read("ana@contoso.com") and not can_read("bo@contoso.com")
+        assert site_readable_by(db, OPS_ID, "ana@contoso.com") and not site_readable_by(db, OPS_ID, "bo@contoso.com")
 
     async def test_a_member_removed_from_a_group_of_a_held_site_loses_it(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
@@ -252,6 +289,46 @@ class TestASiteFilterEntryThatNamesNoSite:
 
         [ops_members] = [members for group_id, members in db.user_groups.items() if group_id.startswith(f"{OPS_ID}-")]
         assert ops_members == ["bo@contoso.com"]
+
+    async def test_a_site_a_filter_removed_stays_in_the_trash_while_held(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        db.keep_trashed_groups = True
+        set_filters(synced, site_ids=sites("in", SITE_ID))
+        await run_full_sync(synced, db, checkpoints)
+        assert db.record_groups[OPS_ID].is_deleted_at_source
+        assert OPS_RECORDS <= set(db.trash)
+
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_RECORDS <= set(db.trash)
+        assert not OPS_RECORDS & set(db.records)
+
+    async def test_a_site_kept_only_for_its_trash_is_restored_when_included_again(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        db.keep_trashed_groups = True
+        set_filters(synced, site_ids=sites("in", SITE_ID))
+        await run_full_sync(synced, db, checkpoints)
+
+        set_filters(synced, site_ids=sites("in", SITE_ID, OPS_ID, NO_SUCH_SITE))
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_RECORDS <= set(db.records)
+        assert not db.record_groups[OPS_ID].is_deleted_at_source
+
+    async def test_a_full_sync_that_does_not_list_a_removed_site_still_remembers_its_removal(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, site_ids=sites("in", SITE_ID))
+        await run_full_sync(synced, db, checkpoints)
+        api.on("GET", "/v1.0/sites", page([]))
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_ID in checkpoints.values_for(FILTERED_SITES_SYNC_POINT_KEY)["ids"]
 
     async def test_a_site_never_synced_is_not_added_while_held(
         self, connector: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
@@ -336,3 +413,19 @@ class TestASiteFilterEntryThatNamesNoSite:
             await run_full_sync(synced, db, checkpoints)
 
         assert [missing in n["message"] for n in site_notices(synced)] == [True, False, True]
+
+
+class TestASiteTheListingLeavesOutThatGraphStillHas:
+    async def test_a_reader_removed_from_it_loses_it(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        readers(api, OPS_REST, sp_user(11, "ana@contoso.com"), sp_user(12, "bo@contoso.com"))
+        await run_full_sync(synced, db, checkpoints)
+        assert site_readable_by(db, OPS_ID, "bo@contoso.com")
+        api.on("GET", "/v1.0/sites", page([]))
+        readers(api, OPS_REST, sp_user(11, "ana@contoso.com"))
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_RECORDS <= set(db.records)
+        assert site_readable_by(db, OPS_ID, "ana@contoso.com") and not site_readable_by(db, OPS_ID, "bo@contoso.com")
