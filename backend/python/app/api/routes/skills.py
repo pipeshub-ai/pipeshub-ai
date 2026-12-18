@@ -1504,14 +1504,16 @@ async def get_resource(request: Request, name: str, path: str = Query(..., min_l
         content = await manager.load_resource(name, path)
     except RegistryError as e:
         raise _handle_registry_error(e) from e
+    # A download, never rendered, text or not: the browser must not guess the type of what a skill author
+    # uploaded, open an `.html` or `.svg` file inline, or keep a copy of a private file in a shared cache.
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": _attachment(path.rsplit("/", 1)[-1]),
+        "Cache-Control": "private, no-store",
+    }
     if isinstance(content, bytes):
-        # A download, never rendered: the browser must not guess the type of what a skill author uploaded.
-        return Response(
-            content=content,
-            media_type="application/octet-stream",
-            headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": _attachment(path.rsplit("/", 1)[-1])},
-        )
-    return PlainTextResponse(content=content)
+        return Response(content=content, media_type="application/octet-stream", headers=headers)
+    return PlainTextResponse(content=content, headers=headers)
 
 
 def _attachment(filename: str) -> str:

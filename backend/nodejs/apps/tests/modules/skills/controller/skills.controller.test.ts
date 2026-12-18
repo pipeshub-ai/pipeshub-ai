@@ -308,7 +308,9 @@ describe('SkillsController', () => {
       expect(stub.firstCall.args[0].params).to.deep.equal({ path: 'notes.md' })
       expect(res.setHeader.calledWith('Content-Type', 'text/plain; charset=utf-8')).to.be.true
       expect(res.setHeader.calledWith('X-Content-Type-Options', 'nosniff')).to.be.true
-      expect(res.setHeader.calledWith('Content-Disposition')).to.be.false
+      // A text file is a download too (an .html or .svg must never open inline), and no file is cached.
+      expect(res.setHeader.calledWith('Content-Disposition', 'attachment')).to.be.true
+      expect(res.setHeader.calledWith('Cache-Control', 'private, no-store')).to.be.true
       expect(res.send.firstCall.args[0].toString()).to.equal('abc')
     })
 
@@ -328,6 +330,7 @@ describe('SkillsController', () => {
       expect(res.setHeader.calledWith('Content-Type', 'application/octet-stream')).to.be.true
       expect(res.setHeader.calledWith('X-Content-Type-Options', 'nosniff')).to.be.true
       expect(res.setHeader.calledWith('Content-Disposition', 'attachment')).to.be.true
+      expect(res.setHeader.calledWith('Cache-Control', 'private, no-store')).to.be.true
       expect(Buffer.compare(res.send.firstCall.args[0], bytes)).to.equal(0)
       expect(res.json.called).to.be.false
     })
