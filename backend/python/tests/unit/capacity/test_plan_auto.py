@@ -64,9 +64,9 @@ def test_default_profile_is_legacy_and_unset_flag_changes_nothing() -> None:
 
 # Contract widths for CPU-only sizing (memory large enough not to bind): C, U, held floors, widths.
 CONTRACT = {
-    4: {"c": 5, "u": 1, "floors_sum": 4, "heavy": 3, "inspect": 1, "raster": 2, "embed_slots": 2, "embed_procs": 1, "warm": 1, "dmax": 2, "llm": 24},
-    16: {"c": 18, "u": 2, "floors_sum": 14, "heavy": 14, "inspect": 2, "raster": 2, "embed_slots": 8, "embed_procs": 1, "warm": 4, "dmax": 7, "llm": 24},
-    128: {"c": 151, "u": 9, "floors_sum": 82, "heavy": 14, "inspect": 2, "raster": 2, "embed_slots": 74, "embed_procs": 3, "warm": 31, "dmax": 60, "llm": 24},
+    4: {"c": 5, "u": 1, "floors_sum": 4, "heavy": 3, "inspect": 1, "raster": 2, "embed_slots": 2, "embed_procs": 1, "warm": 1, "dmax": 2, "llm": 4},
+    16: {"c": 18, "u": 2, "floors_sum": 14, "heavy": 14, "inspect": 2, "raster": 2, "embed_slots": 8, "embed_procs": 1, "warm": 4, "dmax": 7, "llm": 4},
+    128: {"c": 151, "u": 9, "floors_sum": 82, "heavy": 14, "inspect": 2, "raster": 2, "embed_slots": 74, "embed_procs": 3, "warm": 31, "dmax": 60, "llm": 4},
 }
 
 
@@ -102,10 +102,11 @@ def test_docling_floor_and_max() -> None:
 
 
 def test_llm_member_cap_is_per_llm_calling_service() -> None:
-    assert _plan(16, 64).widths.llm_permits == 24
-    assert _plan(128, 256, {"USE_PARSING_SERVICE": "true"}).widths.llm_permits == 72
+    assert _plan(16, 64).widths.llm_permits == 4
+    assert _plan(128, 256, {"USE_PARSING_SERVICE": "true"}).widths.llm_permits == 12
     assert _plan(128, 256, {"MAX_CONCURRENT_INDEXING_LLM_CALLS": "10", "USE_PARSING_SERVICE": "true"}).widths.llm_permits == 30
-    assert _plan(1, 4, {"INDEXING_UVICORN_WORKERS": "8"}).widths.llm_permits == 24  # cells never multiply it
+    assert _plan(128, 256, {"INDEXING_LLM_MAX_CONCURRENCY": "3", "MAX_CONCURRENT_INDEXING_LLM_CALLS": "10"}).widths.llm_permits == 3
+    assert _plan(1, 4, {"INDEXING_UVICORN_WORKERS": "8"}).widths.llm_permits == 4  # cells never multiply it
 
 
 @pytest.mark.parametrize(

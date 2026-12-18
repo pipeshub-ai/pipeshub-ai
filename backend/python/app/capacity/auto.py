@@ -45,7 +45,7 @@ HEADROOM_SHARE = 0.05
 HEADROOM_MIN = 512 * (1 << 20)
 GPU_MODEL_BYTES = 2 * GIB
 EMBED_SLOTS_PER_PROCESS = 32
-LLM_PER_SERVICE = 24
+LLM_PER_SERVICE = 4  # app.utils.concurrency.DEFAULT_INDEXING_LLM_MAX_CONCURRENCY
 STAGE_PERMITS = 24
 DEFAULT_OMP = 2
 MAX_CELLS = 64
@@ -183,7 +183,8 @@ def plan_auto(facts: CapacityFacts, env: Mapping[str, str], budget: CpuMem, warn
 
     embed_slots, embed_processes = _embedding_widths(c, omp_n, embed_override, cuda=cuda, gpus=gpus)
     llm_services = 1 + (2 if (env.get("USE_PARSING_SERVICE") or "").strip().lower() == "true" else 0)
-    llm_each = _int(env, "MAX_CONCURRENT_INDEXING_LLM_CALLS") or LLM_PER_SERVICE
+    llm_override = _int(env, "INDEXING_LLM_MAX_CONCURRENCY") or _int(env, "MAX_CONCURRENT_INDEXING_LLM_CALLS")
+    llm_each = llm_override or LLM_PER_SERVICE
     widths = Widths(
         heavy_permits=per.heavy,
         parse_executor_slots=per.heavy,
@@ -239,7 +240,7 @@ def plan_auto(facts: CapacityFacts, env: Mapping[str, str], budget: CpuMem, warn
         prov[f"floor.{f.value}"] = Provenance(v, "cpu", "design arrival rate x service time / 0.55, in tokens")
     for name, value in widths.__dict__.items():
         if name == "llm_permits":
-            prov[f"widths.{name}"] = Provenance(value, "override" if _int(env, "MAX_CONCURRENT_INDEXING_LLM_CALLS") else "downstream",
+            prov[f"widths.{name}"] = Provenance(value, "override" if llm_override else "downstream",
                                                 f"{llm_each} per LLM-calling service x {llm_services}")
         elif name in ("stage_permits", "lease_redis_pool"):
             prov[f"widths.{name}"] = Provenance(value, "downstream" if name == "stage_permits" else "cell", name)

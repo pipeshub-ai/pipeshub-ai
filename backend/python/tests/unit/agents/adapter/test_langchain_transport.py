@@ -2197,3 +2197,82 @@ class TestProviderErrorLogsAreRedacted:
         assert "provider conflict" in caplog.text
         assert _KEY_SENTINEL not in caplog.text
         assert _BEARER_SENTINEL not in caplog.text
+
+
+class _FailsThenStreamsModel(_FakeModel):
+    """Fails its first ``failures`` streams before yielding anything, then streams ``text``."""
+
+    def __init__(self, exc: Exception, *, failures: int, text: str = "answer") -> None:
+        super().__init__()
+        self._exc = exc
+        self._failures = failures
+        self._text = text
+        self.stream_attempts = 0
+
+    async def astream(self, messages: list, config: Any = None) -> "AsyncIterator[AIMessageChunk]":
+        self.stream_attempts += 1
+        if self.stream_attempts <= self._failures:
+            yield AIMessageChunk(content="")  # a role-only opening chunk: the caller sees nothing
+            raise self._exc
+        yield AIMessageChunk(content=self._text)
+
+
+class TestAStreamThatBreaksBeforeAnyTextIsSentOnceMore:
+    """A chat model's stream that fails before any text, for no reason the answer could name, is sent once more; a
+    second failure, or one after text, is answered "the model is busy" (``model_busy``) instead of a generic failure."""
+
+    async def test_one_failure_before_any_text_is_resent_and_the_answer_streams(self) -> None:
+        model = _FailsThenStreamsModel(RuntimeError("stream ended without a response"), failures=1)
+        events = [e async for e in LangChainTransport(model).stream([UserMessage(content="hi")])]
+        assert model.stream_attempts == 2
+        assert [e.delta for e in events if isinstance(e, TextDeltaEvent)] == ["answer"]
+        assert events[-1].response.message.text == "answer"
+
+    async def test_a_second_failure_is_answered_model_busy_and_not_resent_again(self) -> None:
+        model = _FailsThenStreamsModel(RuntimeError("stream ended without a response"), failures=5)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 2
+        assert raised.value.code == "model_busy" and raised.value.retryable is False
+
+    async def test_a_failure_after_text_is_not_resent_and_is_answered_model_busy(self) -> None:
+        model = _FailsMidStreamModel(RuntimeError("stream ended early"), emit_before_failing=1)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 1
+        assert raised.value.code == "model_busy" and raised.value.partial_output is True
+
+    async def test_a_known_transient_drop_is_left_to_the_retry_wrapper(self) -> None:
+        import httpx
+
+        model = _FailsThenStreamsModel(httpx.RemoteProtocolError("incomplete chunked read"), failures=1)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 1 and raised.value.retryable is True
+
+    async def test_a_request_error_is_neither_resent_nor_called_busy(self) -> None:
+        exc = RuntimeError("Error code: 400 - invalid_request_error")
+        exc.status_code = 400
+        model = _FailsThenStreamsModel(exc, failures=1)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 1 and raised.value.code != "model_busy"
+
+    async def test_a_gateway_timeout_is_retryable_and_answered_model_busy(self) -> None:
+        exc = RuntimeError("Error code: 524")
+        exc.status_code = 524
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(_FakeModel(raise_on_stream=exc)).stream([UserMessage(content="hi")]):
+                pass
+        assert raised.value.retryable is True and raised.value.status_code == 524
+        assert raised.value.code == "model_busy"
+
+    def test_the_busy_answer_tells_the_user_to_try_again(self) -> None:
+        from app.agents.agent_loop.error_classification import model_failure_answer
+
+        code, text = model_failure_answer(error_code="model_busy", cut_off_text="", cpu=False)
+        assert code == "model_busy" and "busy" in text and "Try again" in text
