@@ -1,0 +1,9 @@
+# Reviewed HIGH/CRITICAL Trivy config findings in the 'default' profile render (chart_config_gate.py).
+# <check ID> <Kind>/<name>[/<container>] <justification>
+# A finding not listed fails the security gate; a line whose finding is gone fails it too.
+KSV-0109 ConfigMap/pipeshub-ai-mongodb-scripts Baseline 2026-12-19 (security programme S0): existing finding, tracked as a backlog row; delete this line when the chart is fixed.
+KSV-0014 Deployment/pipeshub-ai/model-cache Baseline 2026-12-19 (security programme S0): existing finding, tracked as a backlog row; delete this line when the chart is fixed.
+KSV-0014 Deployment/pipeshub-ai/pipeshub-ai Baseline 2026-12-19 (security programme S0): existing finding, tracked as a backlog row; delete this line when the chart is fixed.
+KSV-0014 StatefulSet/pipeshub-ai-neo4j/neo4j Baseline 2026-12-19 (security programme S0): existing finding, tracked as a backlog row; delete this line when the chart is fixed.
+KSV-0014 StatefulSet/pipeshub-ai-qdrant/qdrant Baseline 2026-12-19 (security programme S0): existing finding, tracked as a backlog row; delete this line when the chart is fixed.
+KSV-0014 StatefulSet/pipeshub-ai-qdrant/qdrant-storage-guard Baseline 2026-12-19 (security programme S0): existing finding, tracked as a backlog row; delete this line when the chart is fixed.

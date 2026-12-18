@@ -1,0 +1,281 @@
+"""The security gate's own logic, without a scanner or the network (the scanners are proved by `gate.py selftest`).
+
+    python3 -I -m unittest discover -s scripts/security -p 'test_gate.py'
+
+TC-S0-4: a pinned download with a wrong sha256, a failed download or a missing tool fails the gate, never passes it.
+TC-S0-6: the gate reads only repository-local rules and a profile set that cannot be empty.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import tarfile
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import chart_scan  # noqa: E402
+import gate  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+
+
+def make_archive(directory: Path, member: str = "faketool", body: bytes = b"#!/bin/sh\necho ok\n") -> Path:
+    archive = directory / "tool.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        info = tarfile.TarInfo(member)
+        info.size = len(body)
+        tar.addfile(info, io.BytesIO(body))
+    return archive
+
+
+class PinnedToolTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def ctx(self, url: str, sha: str, member: str = "faketool") -> gate.Ctx:
+        pins = self.tmp / "tools.json"
+        pins.write_text(json.dumps({"faketool": {"url": url, "sha256": sha, "member": member}}))
+        return gate.Ctx(repo=self.tmp, base=None, tools_dir=self.tmp / "tools", from_path=False, pins=pins)
+
+    def test_a_download_with_the_pinned_hash_is_installed(self) -> None:
+        archive = make_archive(self.tmp)
+        ctx = self.ctx(archive.as_uri(), hashlib.sha256(archive.read_bytes()).hexdigest())
+        path = Path(gate.ensure_pinned_binary(ctx, "faketool"))
+        self.assertTrue(path.is_file())
+        self.assertTrue(path.stat().st_mode & 0o100)
+
+    def test_hash_mismatch_fails_and_installs_nothing(self) -> None:
+        archive = make_archive(self.tmp)
+        ctx = self.ctx(archive.as_uri(), "0" * 64)
+        with self.assertRaisesRegex(gate.GateError, "sha256 mismatch"):
+            gate.ensure_pinned_binary(ctx, "faketool")
+        self.assertFalse((ctx.tools_dir / "bin" / "faketool").exists())
+        self.assertEqual(list(ctx.tools_dir.glob("*.download")), [])
+
+    def test_a_failed_download_fails_with_its_cause(self) -> None:
+        ctx = self.ctx((self.tmp / "absent.tar.gz").as_uri(), "0" * 64)
+        with self.assertRaisesRegex(gate.GateError, "download of .* failed"):
+            gate.ensure_pinned_binary(ctx, "faketool")
+
+    def test_a_tool_without_a_pin_fails(self) -> None:
+        ctx = self.ctx("file:///x", "0" * 64)
+        with self.assertRaisesRegex(gate.GateError, "missing tool: other has no pin"):
+            gate.ensure_pinned_binary(ctx, "other")
+
+    def test_a_missing_member_fails(self) -> None:
+        archive = make_archive(self.tmp, member="different")
+        ctx = self.ctx(archive.as_uri(), hashlib.sha256(archive.read_bytes()).hexdigest())
+        with self.assertRaisesRegex(gate.GateError, "cannot unpack"):
+            gate.ensure_pinned_binary(ctx, "faketool")
+
+    def test_a_tool_missing_from_path_fails_instead_of_skipping(self) -> None:
+        ctx = gate.Ctx(repo=self.tmp, base=None, from_path=True)
+        with mock.patch("shutil.which", return_value=None), self.assertRaisesRegex(gate.GateError, "missing tool"):
+            gate.ensure_pinned_binary(ctx, "gitleaks")
+
+    def test_a_part_that_raises_unexpectedly_is_a_failure(self) -> None:
+        ctx = gate.Ctx(repo=self.tmp, base="x")
+        with mock.patch.dict(gate.PARTS, {"gitleaks": mock.Mock(side_effect=RuntimeError("boom"))}), \
+                redirect_stdout(io.StringIO()):
+            (res,) = gate.execute(ctx, ["gitleaks"])
+        self.assertEqual(res.status, "fail")
+        self.assertIn("boom", res.detail)
+
+    def test_the_committed_pins_are_complete(self) -> None:
+        pins = json.loads((HERE / "tools.json").read_text())
+        for name, pin in pins.items():
+            self.assertRegex(pin["sha256"], r"^[0-9a-f]{64}$", name)
+            self.assertTrue(pin["url"].startswith("https://github.com/"), name)
+            self.assertIn(pin["version"], pin["url"], name)
+
+
+class CtxTest(unittest.TestCase):
+    def test_a_context_keeps_every_field_in_its_own_slot(self) -> None:
+        # Regression guard for passing a flag where a path belongs (the self-test builds contexts by keyword).
+        ctx = gate.Ctx(repo=Path("r"), base="b", full=False)
+        self.assertIs(ctx.full, False)
+        for name in ("repo", "tools_dir", "pins", "config_dir"):
+            self.assertIsInstance(getattr(ctx, name), Path, name)
+        self.assertIsInstance(ctx.from_path, bool)
+        self.assertEqual(ctx.base, "b")
+        self.assertEqual(ctx.config_dir, HERE)
+
+
+class SummaryAndBaseTest(unittest.TestCase):
+    def summary(self, content: str | None) -> int:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "result.json"
+            if content is not None:
+                path.write_text(content)
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                return gate.cmd_summary(argparse.Namespace(result=str(path)))
+
+    def test_a_missing_result_file_fails(self) -> None:
+        self.assertEqual(self.summary(None), 1)
+
+    def test_an_unreadable_or_empty_result_fails(self) -> None:
+        self.assertEqual(self.summary("{not json"), 1)
+        self.assertEqual(self.summary("[]"), 1)
+
+    def test_a_failed_part_fails_and_pass_or_skip_passes(self) -> None:
+        bad = json.dumps([{"part": "a", "status": "pass"}, {"part": "b", "status": "fail"}])
+        good = json.dumps([{"part": "a", "status": "pass"}, {"part": "b", "status": "skip"}])
+        self.assertEqual(self.summary(bad), 1)
+        self.assertEqual(self.summary(good), 0)
+
+    def test_an_unknown_status_is_not_a_pass(self) -> None:
+        self.assertEqual(self.summary(json.dumps([{"part": "a", "status": "weird"}])), 1)
+
+    def test_run_without_a_base_fails_instead_of_passing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "r.json"
+            with mock.patch.object(gate, "resolve_base", return_value=None), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc = gate.cmd_run(argparse.Namespace(base=None, full=False, result=str(out), parts=None))
+            self.assertEqual(rc, 1)
+            self.assertEqual(json.loads(out.read_text())[0]["status"], "fail")
+
+    def test_the_base_falls_back_to_the_first_parent_and_never_trusts_an_all_zero_sha(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*a: str) -> str:
+                return subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                       "-c", "commit.gpgsign=false", *a], check=True, capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q", "-b", "main")
+            (repo / "a").write_text("1")
+            git("add", "-A")
+            git("commit", "-q", "-m", "one")
+            self.assertIsNone(gate.resolve_base(repo, "0" * 40))
+            first = git("rev-parse", "HEAD")
+            (repo / "a").write_text("2")
+            git("commit", "-q", "-am", "two")
+            self.assertEqual(gate.resolve_base(repo, "0" * 40), first)
+            self.assertEqual(gate.resolve_base(repo, first), first)
+            self.assertEqual(gate.resolve_base(repo, "deadbeef" * 5), first)
+
+
+class RelevanceTest(unittest.TestCase):
+    def ctx(self, changed: list[str]) -> gate.Ctx:
+        ctx = gate.Ctx(repo=Path("."), base="b")
+        ctx.changed = lambda: changed  # type: ignore[method-assign]
+        return ctx
+
+    def test_a_docs_only_change_skips_every_scanner_part(self) -> None:
+        ctx = self.ctx(["docs/readme.md"])
+        for part in (gate.part_semgrep, gate.part_zizmor, gate.part_hardening, gate.part_charts):
+            self.assertEqual(part(ctx).status, "skip", part.__name__)
+
+    def test_chart_regex_covers_every_helm_tree_and_the_gate_files(self) -> None:
+        for path in ("deployment/helm/pipeshub-ai/values.yaml", "deployment/x/helm/values.yaml", "scripts/security/chart_scan.py",
+                     "scripts/security/tools.lock"):
+            self.assertTrue(gate.CHART_RE.match(path), path)
+        self.assertFalse(gate.CHART_RE.match("docs/deployment/helm/x.md"))
+
+    def test_workflow_regex_covers_workflows_and_local_actions_only(self) -> None:
+        for path in (".github/workflows/a.yml", ".github/workflows/b.yaml", ".github/actions/x/action.yml"):
+            self.assertTrue(gate.WORKFLOW_RE.match(path), path)
+        for path in (".github/CODEOWNERS", ".github/workflows/sub/dir/x.txt", "docs/.github/workflows/a.yml"):
+            self.assertFalse(gate.WORKFLOW_RE.match(path), path)
+
+
+class OfflineAndProfilesTest(unittest.TestCase):
+    def test_semgrep_reads_only_the_repository_pack(self) -> None:
+        source = (HERE / "gate.py").read_text()
+        configs = re.findall(r'"--config",\s*([^\n,]+)', source)
+        self.assertTrue(configs)
+        for expr in configs:
+            self.assertIn("config_dir", expr)
+        for rule_file in (HERE / "semgrep").glob("*.y*ml"):
+            text = rule_file.read_text()
+            self.assertIn("rules:", text)
+            self.assertNotRegex(text, r"(?m)^\s*(include|extends)\s*:", rule_file.name)
+
+    def test_the_scanner_installs_are_hash_pinned(self) -> None:
+        lock = (HERE / "tools.lock").read_text()
+        for name in ("semgrep", "zizmor", "pyyaml"):
+            self.assertRegex(lock, rf"(?m)^{name}==[0-9.]+ \\\n\s+--hash=sha256:[0-9a-f]{{64}}", name)
+
+    def test_every_committed_profile_loads_and_is_named_by_its_file(self) -> None:
+        profiles = chart_scan.load_profiles()
+        self.assertTrue({"default", "hardened", "eks", "dind"} <= set(profiles))
+
+    def test_an_empty_profile_set_is_an_error_not_a_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(chart_scan.ScanError, "no chart profile"):
+            chart_scan.load_profiles(Path(tmp))
+
+    def test_an_overlay_profile_adds_or_replaces_a_profile_by_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base, over = Path(tmp, "base"), Path(tmp, "over")
+            base.mkdir()
+            over.mkdir()
+            (base / "a.json").write_text('{"set": ["x=1"]}')
+            (base / "b.json").write_text('{"set": ["b=1"]}')
+            (over / "a.json").write_text('{"set": ["x=2"]}')
+            (over / "c.json").write_text('{"set": ["c=1"]}')
+            profiles = chart_scan.load_profiles(base, over)
+            self.assertEqual(sorted(profiles), ["a", "b", "c"])
+            self.assertEqual(profiles["a"]["set"], ["x=2"])
+            self.assertEqual(sorted(chart_scan.load_profiles(base, Path(tmp, "absent"))), ["a", "b"])
+
+    def test_an_unknown_profile_key_is_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "x.json").write_text('{"setz": []}')
+            with self.assertRaisesRegex(chart_scan.ScanError, "unknown key"):
+                chart_scan.load_profiles(Path(tmp))
+
+    def test_a_values_tail_with_an_unreplaced_placeholder_is_an_error(self) -> None:
+        try:
+            import yaml  # noqa: F401
+        except ImportError:
+            # PyYAML comes from tools.lock. Locally a bare Python may lack it; in CI its absence is a failure.
+            if os.environ.get("CI"):
+                self.fail("PyYAML is not installed")
+            self.skipTest("PyYAML is not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "v.yaml").write_text("keep: 1\nnet:\n  cidr: REPLACE_X\n")
+            profile = {"values_tail": {"file": "v.yaml", "from": "^net:", "replace": {}}}
+            with self.assertRaisesRegex(chart_scan.ScanError, "REPLACE_"):
+                chart_scan.helm_args(profile, repo, repo)
+            profile["values_tail"]["replace"] = {"REPLACE_X": "10.0.0.0/16"}
+            args = chart_scan.helm_args(profile, repo, repo)
+            self.assertEqual((repo / "values-tail.yaml").read_text(), "net:\n  cidr: 10.0.0.0/16\n")
+            self.assertIn("-f", args)
+
+    def test_every_profile_is_rendered_by_the_scan(self) -> None:
+        # TC-S0-7: main() scans every profile unless told otherwise; a profile cannot be left out by accident.
+        rendered: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(chart_scan, "scan_profile", side_effect=lambda n, *a, **k: rendered.append(n) or []), \
+                mock.patch("shutil.which", return_value="/bin/true"), \
+                mock.patch("subprocess.run"), redirect_stdout(io.StringIO()):
+            rc = chart_scan.main(["--out", tmp])
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(rendered), sorted(chart_scan.load_profiles()))
+
+    def test_a_missing_helm_or_trivy_fails_the_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("shutil.which", return_value=None), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(chart_scan.main(["--out", tmp]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
