@@ -1,18 +1,31 @@
-"""The people, types and dates a chat or agent turn holds every one of its searches to.
+"""The people and types a chat or agent turn holds every one of its searches to, and the dates it holds its search and
+``find_records`` to.
 
 A turn's ``filters.people`` and ``filters.types`` ride in its ``filters``; its dates arrive as the four top-level
 fields of the chat body and are carried as a ``time_range`` (the providers' ``source_*_ms`` keys) under
 ``TURN_TIME_RANGE_KEY`` in the turn's query and ``TURN_TIME_RANGE_STATE_KEY`` in its tool state. Each search the
-turn makes, the prefetch and every knowledge tool call, adds them; a tool's own date arguments intersect with the
-turn's dates and never replace them.
+turn makes (the prefetch, ``search``, the timeline search and the exact record query ``find_records``) adds them; a
+tool's own date arguments intersect with the turn's dates and never replace them. The other knowledge tools (listing,
+navigation, and the person, entity and value lookups) do not read the dates yet.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+
+
+class _DatedBody(Protocol):
+    createdAfter: str | None
+    createdBefore: str | None
+    modifiedAfter: str | None
+    modifiedBefore: str | None
+
+
+_Body = TypeVar("_Body", bound=_DatedBody)
 
 TURN_TIME_RANGE_KEY = "timeRange"
 TURN_TIME_RANGE_STATE_KEY = "turn_time_range"
@@ -44,6 +57,25 @@ def turn_time_range(
     if error is not None:
         raise ValueError("invalid turn dates")
     return time_range
+
+
+def validate_turn_dates(query: _Body) -> _Body:
+    """For a chat body's ``model_validator(mode="after")``: a date bound no search can hold is refused, in the
+    request's field names and without the rejected value, as ``/search`` refuses it."""
+    from app.agents.actions.knowledge_graph.ops.time_range import date_bounds_error
+
+    error = date_bounds_error(
+        query.createdAfter, query.createdBefore, query.modifiedAfter, query.modifiedBefore,
+    )
+    if error is not None:
+        raise ValueError(error)
+    return query
+
+
+def request_turn_time_range(query: _DatedBody) -> dict[str, int] | None:
+    """The chat body's four date fields as the turn's ``time_range`` (None without any). ``validate_turn_dates``
+    already refused a body whose dates cannot be read."""
+    return turn_time_range(query.createdAfter, query.createdBefore, query.modifiedAfter, query.modifiedBefore)
 
 
 def intersect_time_ranges(
@@ -86,5 +118,7 @@ __all__ = [
     "intersect_time_ranges",
     "token_user_id_of",
     "turn_record_filters",
+    "request_turn_time_range",
     "turn_time_range",
+    "validate_turn_dates",
 ]

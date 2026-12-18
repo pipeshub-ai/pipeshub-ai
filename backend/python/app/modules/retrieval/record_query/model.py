@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import math
-from typing import Any, Literal, Union
+from typing import TYPE_CHECKING, Any, Literal, Union
 
 from pydantic import (
     BaseModel,
@@ -35,6 +35,9 @@ from app.modules.retrieval.record_fields import (
     field,
 )
 from app.modules.retrieval.record_query.paging import NEWEST, OLDEST, decode_cursor
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 MAX_ROWS = 50
 MAX_GROUPS = 20
@@ -466,6 +469,17 @@ class RecordQuery(_Strict):
     sort: str = NEWEST
     cursor: str | None = None
     describe: list[str] = Field(default_factory=list)
+    # The chat turn's date bounds (``source_*_ms`` keys), set by the tool and never read from a caller's arguments:
+    # a private attribute is neither accepted by ``model_validate`` nor part of the tool's schema.
+    _turn_window: dict[str, int] | None = PrivateAttr(default=None)
+
+    @property
+    def turn_window(self) -> dict[str, int] | None:
+        return self._turn_window
+
+    def hold_to_turn_window(self, window: Mapping[str, int] | None) -> None:
+        """Hold every date this query pushes down inside the turn's bounds."""
+        self._turn_window = dict(window) if window else None
 
     @field_validator("sort")
     @classmethod

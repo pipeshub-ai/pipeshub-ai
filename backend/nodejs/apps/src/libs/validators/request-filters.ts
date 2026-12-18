@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { emailCheck, guidCheck, integerCheck } from '../utils/zod-formats';
 import { PERSON_ROLES } from './person-roles';
+import { turnDateFieldsSchema } from './turn-dates';
 import { redactTokens } from '../../modules/agent-harness/domain/token-redaction';
 
 /**
@@ -403,4 +404,7 @@ export const appliedFiltersSchema = z.object({
   records: z.array(appliedFilterNodeSchema).optional(),
   recordsExact: z.array(appliedFilterNodeSchema).optional(),
   people: z.array(appliedPeopleClauseSchema).max(5).optional(),
+  // The date bounds the turn ran with, for the composer's chip on replay. The turn's own top-level fields are what
+  // search holds to; the server stores these from them (stored-scope.ts), never the other way round.
+  ...turnDateFieldsSchema,
 });

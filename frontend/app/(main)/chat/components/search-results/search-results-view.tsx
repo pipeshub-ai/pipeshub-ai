@@ -300,7 +300,8 @@ export function SearchResultsView() {
         width: '100%',
         minHeight: 0,
         position: 'relative',
-        zIndex: 10,
+        // No z-index: the composer row below this panel (z-index 1 in the chat page) grows its inline panels, such
+        // as the model picker, up over the results. A z-index here painted the results over those panels.
         overflow: 'hidden',
         paddingTop: 'var(--space-6)',
       }}
