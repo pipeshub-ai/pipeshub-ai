@@ -1242,6 +1242,10 @@ class SinkOrchestrator(Transformer):
             "indexingStatus=COMPLETED recorded for %s", record.id
         )
         ctx.indexed_at_ms = timestamp
+        # Here: app.edition_services imports most of the app.
+        from app.edition_services import record_indexed
+
+        await record_indexed(self.graph_provider, record.org_id, record.id, record.virtual_record_id)
         # The record is only searchable now, so the accessible-record map that
         # gates search is stale. Connector records arrive in bursts, so their
         # deletes are coalesced (see `on_record_indexed`).
