@@ -26,7 +26,7 @@ Feature code gets a producer or consumer from `MessagingFactory`, never from a b
 | `backpressure.py` | `BackpressureCoordinator` (downstream 429s, one per process) and `BackpressureEpisode` (when a consumer logs that reads are held) |
 | `kafka/consumer/consumer.py`, `redis_streams/consumer.py` | `KafkaMessagingConsumer`, `RedisStreamsConsumer`: entity, sync and config events |
 | `kafka/consumer/indexing_consumer.py`, `redis_streams/indexing_consumer.py` | `IndexingKafkaConsumer`, `IndexingRedisStreamsConsumer`: record events |
-| `postgres/consumer.py` | `PgMessagingConsumer`: both kinds on the PostgreSQL broker (no lanes, no fair scheduler, no backpressure pause) |
+| `postgres/consumer.py` | `PgMessagingConsumer`: both kinds on the PostgreSQL broker (no lane streams, no fair scheduler, no backpressure pause; the claim itself takes orgs and connectors in turn, `queue._fair_claim`) |
 | `kafka/consumer/watermark_committer.py`, `scheduling/offset_tracker.py` | `WatermarkCommitter` (when to commit) and `PartitionOffsetTracker` (what is safe to commit) |
 | `kafka/handlers/` | The handlers: `record.py`, `entity.py`, `ai_config.py` |
 | `../../exceptions/non_retryable.py` | `NonRetryableError`: never retried, wherever it sits in the cause chain |

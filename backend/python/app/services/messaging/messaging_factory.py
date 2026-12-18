@@ -92,6 +92,7 @@ def _fair_scheduler_config_from_env() -> FairSchedulerConfig:
         max_dwell_seconds=messaging_env.fair_scheduling_max_dwell_seconds,
         parallel_partitions=messaging_env.fair_scheduling_parallel_partitions,
         max_remembered_positions=messaging_env.fair_scheduling_max_remembered_positions,
+        org_share_floor=messaging_env.fair_scheduling_org_share_floor,
     )
 
 

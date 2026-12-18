@@ -2636,6 +2636,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             self._fetch_turns += 1
             entities = entities[self._fetch_turns % len(entities):] + entities[: self._fetch_turns % len(entities)]
         for entity in entities:
+            if scheduler.over_org_share(entity):
+                # enqueue would refuse it: planning it would only take the room another org's positions need
+                continue
             free = cap - scheduler.pending_count_for(entity)
             shared = buffer_room(entity, scheduler) if buffer_room else None
             chunk = min(cap // 2, remembered.count(entity))

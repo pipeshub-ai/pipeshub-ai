@@ -80,6 +80,7 @@ from app.modules.indexing.connector_off_events import (
     SameBytesSkipPending,
     already_indexed,
     auto_indexing_turned_off,
+    begin_run_revision,
     connector_gated_event,
     connector_state,
     gating_connector_id,
@@ -151,6 +152,7 @@ from app.services.graph_db.common.record_visibility import (
     is_searchable_record,
 )
 from app.services.graph_db.common.utils import record_incarnation_write
+from app.services.graph_db.conditions import NULL_OR_LE, Cond
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,  # noqa: F401 - imported from here by the record handler's tests
 )
@@ -2717,6 +2719,8 @@ class RecordEventHandler(BaseEventService):
         # The Force reindex request this delivery serves, and whether the run reached an end that serves it.
         refresh_run: RefreshRun | None = None
         run_terminal = False
+        # When this delivery's run began: its final FAILED write is refused once a newer run has completed the record.
+        run_started_ms: int | None = None
         # The record as read after the success branch's terminal status write: the edge-build request reuses it.
         final_row: dict | None = None
         # Nothing of an earlier delivery's run survives into this one.
@@ -3311,6 +3315,9 @@ class RecordEventHandler(BaseEventService):
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
+            # Read before the download, so the COMPLETED write never names a revision newer than the bytes it indexed.
+            begin_run_revision({**record, "_key": record_id})
+            run_started_ms = get_epoch_timestamp_in_ms()
 
             if event_type in (
                 EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value
@@ -4126,6 +4133,7 @@ class RecordEventHandler(BaseEventService):
                                 else ProgressStatus.FAILED.value
                             ),
                             reason=user_reason,
+                            not_completed_since_ms=run_started_ms,
                         )
                     except Exception as status_exc:
                         # A status-write failure here must not replace the
@@ -4257,8 +4265,12 @@ class RecordEventHandler(BaseEventService):
         indexing_status: str,
         extraction_status: str,
         reason: str | None = None,
+        not_completed_since_ms: int | None = None,
     ) -> dict|None:
-        """Update document status in database"""
+        """Update document status in database.
+
+        With ``not_completed_since_ms`` the write is refused when the record was completed after that time: a run
+        that stalled past its lease must not mark FAILED a record a newer run of it has indexed meanwhile."""
         record = await self.event_processor.graph_provider.get_document(
             record_id, CollectionNames.RECORDS.value
         )
@@ -4289,6 +4301,22 @@ class RecordEventHandler(BaseEventService):
         if messaging_env.record_deferral_fields_write and record.get(RATE_LIMITED_SINCE_MS_FIELD) is not None:
             updates[RATE_LIMITED_SINCE_MS_FIELD] = None
 
+        if not_completed_since_ms is not None:
+            # In the write itself, not only on the read above: a newer run that completes between the two must not be overwritten.
+            done_at = record.get("lastIndexTimestamp")
+            if isinstance(done_at, int) and done_at > not_completed_since_ms:
+                self.logger.info("Record %s was indexed by a newer run; its status is left as it is", record_id)
+                return None
+            if not await self.event_processor.graph_provider.update_node_fields_if(
+                record_id,
+                CollectionNames.RECORDS.value,
+                shape_status_write(updates),
+                [Cond("lastIndexTimestamp", NULL_OR_LE, not_completed_since_ms)],
+            ):
+                self.logger.info("Record %s was indexed by a newer run (or is gone); its status is left as it is", record_id)
+                return None
+            self.logger.debug(f"Updated document status for record {record_id}")
+            return record
         success = await self.event_processor.graph_provider.update_node(
             record_id,
             CollectionNames.RECORDS.value,

@@ -9,13 +9,14 @@ Who holds what: a record holds the virtual record it names, and the pending one 
 (``record_visibility.holds_vrid``), so every sweep and delete that asks "does anything still hold this?" leaves a running
 copy alone, and any other end state of the record releases it.
 
-The pending write is switched on by ``INDEXING_KEEP_OLD_COPY`` (off by default) and refused unless the indexing fleet is
+The pending write is on by default (``INDEXING_KEEP_OLD_COPY=off`` turns it off) and refused unless the indexing fleet is
 confirmed to follow this protocol (``swap_allowed``).
 """
 from __future__ import annotations
 
 import logging
 import os
+import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -40,7 +41,7 @@ RETIRED_AT_FIELD = "retiredAtMs"
 
 
 def enabled() -> bool:
-    return os.getenv(ENV_ENABLED, "off").strip().lower() in {"1", "true", "yes", "on"}
+    return os.getenv(ENV_ENABLED, "on").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def grace_seconds() -> float:
@@ -57,7 +58,10 @@ def grace_seconds() -> float:
     return float(ttl) + GRACE_MARGIN_SECONDS
 
 
-ENV_PG_BROKER_CONFIRMED = "INDEXING_KEEP_OLD_COPY_FLEET_CONFIRMED"
+#: How long the PostgreSQL broker must show no claim by an older consumer before the swap is allowed: an older pod that
+#: holds no claim leaves no trace, so a rollout is taken as over once none has worked for this long.
+PG_QUIET_SECONDS = 600.0
+_pg_quiet_since: float | None = None
 _refusals_logged: set[str] = set()
 
 
@@ -71,11 +75,10 @@ def _refused(reason: str, detail: str = "") -> bool:
 
 
 async def _postgres_broker_allowed() -> bool:
-    """The PostgreSQL broker keeps no member list: a pod that holds no claim leaves no trace in its queue tables. So the answer has two
-    parts: no live claim by a consumer without the protocol tag (an older pod that is working), and the operator's statement that no
-    older pod runs at all (``INDEXING_KEEP_OLD_COPY_FLEET_CONFIRMED``), without which the swap stays refused."""
-    if os.getenv(ENV_PG_BROKER_CONFIRMED, "off").strip().lower() not in {"1", "true", "yes", "on"}:
-        return _refused("pg_broker_unconfirmed", f"set {ENV_PG_BROKER_CONFIRMED} once no older pod runs")
+    """The PostgreSQL broker keeps no member list: a pod that holds no claim leaves no trace in its queue tables. So the swap is
+    allowed only once this process has seen no live claim by a consumer without the protocol tag (an older pod that is working)
+    for ``PG_QUIET_SECONDS`` in a row; any such claim, or a read that fails, starts the wait again."""
+    global _pg_quiet_since  # noqa: PLW0603 - one process-wide clock of the quiet wait
     try:
         from app.services.messaging.membership import groups_to_check
         from app.services.messaging.postgres.fleet_claims import untagged_claimants
@@ -87,9 +90,16 @@ async def _postgres_broker_allowed() -> bool:
         # only the indexing groups: a connector service's consumers never carry the tag and must not refuse the swap
         untagged = await untagged_claimants(STORAGE_PROTOCOL_TAG, groups)
     except Exception as exc:
+        _pg_quiet_since = None
         return _refused("pg_broker_unreadable", type(exc).__name__)
     if untagged:
+        _pg_quiet_since = None
         return _refused("older_consumer", ", ".join(untagged))
+    now = time.monotonic()
+    if _pg_quiet_since is None:
+        _pg_quiet_since = now
+    if now - _pg_quiet_since < PG_QUIET_SECONDS:
+        return _refused("pg_broker_settling", f"no older consumer seen for {PG_QUIET_SECONDS:.0f}s yet")
     return True
 
 

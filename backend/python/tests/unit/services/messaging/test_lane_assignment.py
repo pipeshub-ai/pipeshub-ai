@@ -217,8 +217,9 @@ class TestPlacement:
         assert (await _map(provider))[DEFAULT_LANE_KEY].connector_class == "system"
 
     async def test_the_lane_count_the_consumer_recorded_wins_over_the_producers_own(
-        self, provider: FakeRedisConnectionProvider
+        self, provider: FakeRedisConnectionProvider, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv("INDEXING_MAX_LANES_PER_ORG", "4")  # so the org does not open lanes past the recorded count
         await write_lane_count(provider.get_client(), TOPIC, 4)
         assignments = _assignments(provider, fallback_lane_count=16)
 
@@ -418,19 +419,61 @@ class TestKnownClassAndLaneCount:
         assert await creator.lane_for(second) == moved_to[0]
         assert (await _map(provider))[second].connector_class == "personal"
 
-    async def test_a_lowered_lane_count_seen_by_any_lookup_drops_cached_lanes_past_it(
+    async def test_a_lowered_lane_count_never_shrinks_the_lanes_orgs_have_opened(
         self, provider: FakeRedisConnectionProvider
     ) -> None:
+        """Lanes past the configured count were opened by orgs and hold their connectors: a consumer started with a lower
+        count leaves them, so no connector moves."""
         client = provider.get_client()
         await write_lane_count(client, TOPIC, 8)
         assignments = _assignments(provider)
         high = next(c for c in (f"c-{i}" for i in range(100)) if stable_lane(c, 8) >= 4)
-        assert await assignments.lane_for(high) >= 4
+        lane = await assignments.lane_for(high)
+        assert lane >= 4
 
-        await write_lane_count(client, TOPIC, 4)
+        assert await write_lane_count(client, TOPIC, 4) is False
         await assignments.lane_for("another-connector")
 
-        assert await assignments.lane_for(high) < 4
+        assert await assignments.lane_for(high) == lane
+        assert (await _meta(provider))["laneCount"] == "8"
+
+
+class TestRowsFromBeforeLaneOwners:
+    """Rows written before lanes had owners (no ``org:N`` in the meta)."""
+
+    @staticmethod
+    async def _seed(provider: FakeRedisConnectionProvider, rows: dict[str, LaneEntry]) -> None:
+        client = provider.get_client()
+        await client.hset(lane_map_key(TOPIC), mapping={cid: entry.encode() for cid, entry in rows.items()})
+        meta: dict[str, str] = {"laneCount": str(LANES), "version": "1"}
+        for entry in rows.values():
+            if entry.is_live:
+                size = "large" if entry.connector_class == ConnectorClass.TEAM.value else "small"
+                meta[f"{size}:{entry.lane}"] = str(int(meta.get(f"{size}:{entry.lane}", "0")) + 1)
+        await client.hset(lane_meta_key(TOPIC), mapping=meta)
+
+    async def test_claiming_its_lane_in_place_still_corrects_a_guessed_class(self, provider: FakeRedisConnectionProvider) -> None:
+        await self._seed(provider, {"c1": LaneEntry(3, ConnectorClass.PERSONAL.value)})
+        assignments = _assignments(provider)
+
+        assert await assignments.assign("c1", ConnectorClass.TEAM, org_id="o1") == 3
+
+        assert (await _map(provider))["c1"].connector_class == ConnectorClass.TEAM.value
+        meta = await _meta(provider)
+        assert meta["org:3"] == "o1"
+        assert (meta["large:3"], meta.get("small:3", "0")) == ("1", "0")
+
+    async def test_a_deleted_connector_keeps_its_lane_beside_a_live_neighbour(self, provider: FakeRedisConnectionProvider) -> None:
+        await self._seed(provider, {
+            "gone": LaneEntry(3, ConnectorClass.TEAM.value, state="deleted"),
+            "alive": LaneEntry(3, ConnectorClass.TEAM.value),
+        })
+        assignments = _assignments(provider)
+
+        assert await assignments.lane_for("gone", LaneHint(org_id="o1")) == 3
+
+        assert (await _map(provider))["gone"].lane == 3
+        assert "org:3" not in await _meta(provider)
 
 
 class TestConcurrentPlacement:
@@ -487,7 +530,7 @@ class TestConcurrentPlacement:
         per_lane = Counter(entry.lane for entry in entries.values())
         assert max(per_lane.values()) - min(per_lane.values()) <= 1
         meta = await _meta(provider)
-        assert sum(int(meta.get(f"large:{lane}", 0)) for lane in range(LANES)) == 100
+        assert sum(int(meta.get(f"large:{lane}", 0)) for lane in range(int(meta["laneCount"]))) == 100
 
 
 class TestTheEditionHook:

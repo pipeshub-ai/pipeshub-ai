@@ -27,6 +27,7 @@ from app.modules.artifacts.models import WrittenRevision
 from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
 from app.modules.indexing import keep_old_copy
+from app.modules.indexing.connector_off_events import indexed_revision_fields
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.entity_facets import has_item_type, item_types_of
 from app.modules.indexing.parse_now_marker import (
@@ -1199,6 +1200,10 @@ class SinkOrchestrator(Transformer):
         status.update(parser_identity.indexed_parser_fields(
             getattr(ctx, "parser_identity", None), getattr(ctx, "parser_identity_source", None), at=timestamp, vrid=record.virtual_record_id,
         ))
+        if not ctx.settings.get("skip_blob"):
+            # Only a run that read the source stamps its revision: a vector-only rebuild re-embeds the stored blob, which may be older
+            # than the record's revision now, and stamping it would make the queued content update look already indexed.
+            status.update(indexed_revision_fields(record.id))
         if current_attempt() is not None:
             status.update(cleared_fields())
         # Whatever the run (parse-now, no embed attempt), the write that ends it takes the parsing-capacity wait text away.
