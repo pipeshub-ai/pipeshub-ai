@@ -60,12 +60,17 @@ UNLISTED_FLAG_DEFAULTS: dict[str, bool] = {
 
 
 def platform_flag_default(flag_name: str) -> bool:
-    """A Labs flag's release default (``PLATFORM_FLAG_DEFAULTS``); a flag the table does not list is a
-    ``KeyError``: every reader takes its default from the one table, never from a literal of its own (UX2)."""
+    """A Labs flag's release default (``PLATFORM_FLAG_DEFAULTS``, then the flags this build adds through
+    ``extra_platform_flag_defaults`` in ``app/edition.py``); a flag no table lists is a ``KeyError``: every reader
+    takes its default from these tables, never from a literal of its own (UX2)."""
+    from app import edition
+
     name = str(flag_name).upper()
     if name in UNLISTED_FLAG_DEFAULTS:
         return UNLISTED_FLAG_DEFAULTS[name]
-    return PLATFORM_FLAG_DEFAULTS[name]
+    if name in PLATFORM_FLAG_DEFAULTS:
+        return PLATFORM_FLAG_DEFAULTS[name]
+    return edition.extra_platform_flag_defaults()[name]
 
 
 async def read_platform_feature_flag(
