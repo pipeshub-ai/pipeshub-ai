@@ -1,9 +1,11 @@
 import net from 'net';
 import tls from 'tls';
 import { readFileSync } from 'fs';
+import { Agent, fetch as undiciFetch } from 'undici';
 import { hardenedProfile, securityProfile } from '../utils/security-profile';
 import { usesMongo } from '../repositories/store-select';
 import { usesInProcessCache } from '../services/redis.service';
+import { STORE_TLS_MIN_VERSION } from './store-tls';
 
 /**
  * SEC-D-06: every store the app uses must refuse a client without a credential. Compose and Helm start the bundled
@@ -190,6 +192,7 @@ export function redisAnonymousProbe(env: Env): AnonymousProbe {
             port,
             servername: host,
             ca,
+            minVersion: STORE_TLS_MIN_VERSION,
             rejectUnauthorized:
               (env.REDIS_TLS_REJECT_UNAUTHORIZED ?? 'true') !== 'false',
           })
@@ -217,27 +220,52 @@ export function redisAnonymousProbe(env: Env): AnonymousProbe {
     });
 }
 
-/** Lists collections without the API key: 200 answered anonymously, 401/403 refused. */
+/**
+ * Lists collections without the API key: 200 answered anonymously, 401/403 refused. With QDRANT_TLS_ENABLED it asks
+ * over HTTPS and verifies the server against QDRANT_TLS_CA_PATH, as the app's own client does; over plain HTTP a Qdrant
+ * serving TLS would never answer, and an open one would go unreported.
+ */
 export function qdrantAnonymousProbe(
   env: Env,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
 ): AnonymousProbe {
   return async () => {
     const host = (env.QDRANT_HOST ?? 'localhost').trim();
     const port = (env.QDRANT_PORT ?? '6333').trim();
+    const tlsOn =
+      (env.QDRANT_TLS_ENABLED ?? '').trim().toLowerCase() === 'true';
     const scheme =
-      (env.QDRANT_HTTPS ?? '').toLowerCase() === 'true' ? 'https' : 'http';
+      tlsOn || (env.QDRANT_HTTPS ?? '').toLowerCase() === 'true'
+        ? 'https'
+        : 'http';
+    let dispatcher: Agent | undefined;
     try {
-      const response = await fetchImpl(
+      if (tlsOn) {
+        const caPath = (env.QDRANT_TLS_CA_PATH ?? '').trim();
+        dispatcher = new Agent({
+          connect: {
+            ca: caPath !== '' ? readFileSync(caPath) : undefined,
+            minVersion: STORE_TLS_MIN_VERSION,
+          },
+        });
+      }
+      // The global fetch may come from another undici release than the Agent: one with the Agent uses its own.
+      const doFetch =
+        fetchImpl ??
+        (dispatcher ? (undiciFetch as unknown as typeof fetch) : fetch);
+      const response = await doFetch(
         `${scheme}://${host}:${port}/collections`,
         {
           signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+          ...(dispatcher ? { dispatcher } : {}),
         },
       );
       if (response.status === 401 || response.status === 403) return false;
       return response.ok ? true : null;
     } catch {
       return null;
+    } finally {
+      await dispatcher?.close();
     }
   };
 }

@@ -29,6 +29,7 @@ from app.services.redis.config import (
 )
 from app.services.redis.connection_provider import IRedisConnectionProvider
 from app.utils.logger import create_logger
+from app.utils.store_tls import TLS_MIN_VERSION
 
 logger = create_logger("redis_cluster_provider")
 
@@ -117,6 +118,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
         if self._config.tls:
             kwargs["ssl"] = True
             kwargs["ssl_cert_reqs"] = "required" if self._config.tls_reject_unauthorized else None
+            kwargs["ssl_min_version"] = TLS_MIN_VERSION
             if self._config.tls_ca_path:
                 kwargs["ssl_ca_certs"] = self._config.tls_ca_path
         if self._config.nat_map:

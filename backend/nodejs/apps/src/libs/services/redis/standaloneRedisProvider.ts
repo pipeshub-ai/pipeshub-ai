@@ -12,6 +12,7 @@ import {
 import { IRedisConnectionProvider } from './connectionProvider.interface';
 import { Logger } from '../logger.service';
 import { readTlsCaCertificate } from './tlsCa';
+import { STORE_TLS_MIN_VERSION } from '../../config/store-tls';
 
 const logger = Logger.getInstance({ service: 'redis-standalone-provider' });
 
@@ -98,6 +99,7 @@ export class StandaloneRedisProvider implements IRedisConnectionProvider {
       opts.tls = {
         rejectUnauthorized: this.config.tlsRejectUnauthorized,
         ca: this.caCertificate,
+        minVersion: STORE_TLS_MIN_VERSION,
       };
     }
     return opts;

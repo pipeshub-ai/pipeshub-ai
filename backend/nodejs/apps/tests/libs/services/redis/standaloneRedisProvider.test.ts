@@ -78,6 +78,13 @@ describe('StandaloneRedisProvider', () => {
     expect(options.tls).to.deep.include({ rejectUnauthorized: false });
   });
 
+  it('refuses anything below TLS 1.2', () => {
+    const provider = new StandaloneRedisProvider(config({ tls: true }));
+    provider.createClient();
+    const [options] = capture.capturedRedisArgs[0];
+    expect(options.tls.minVersion).to.equal('TLSv1.2');
+  });
+
   it('disables maxRetriesPerRequest for blocking clients', () => {
     const provider = new StandaloneRedisProvider(config());
     provider.createClient({ blocking: true });
