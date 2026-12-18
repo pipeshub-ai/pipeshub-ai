@@ -628,6 +628,7 @@ class GitLabGit:
         self._closed = False
         self._run_without_git = False  # ``start_run`` failed: the API path serves this run
         self._held: dict[RepoKey, list[Lease]] = {}  # project -> the leases of its open listings (one per open)
+        self._drop_pending: set[RepoKey] = set()  # refused copies that could not be removed yet: never leased until they are
         self.stats: dict[str, int] = {"fetches": 0, "bytes": 0, "listings": 0}
 
     def configure(self, *, cache_root: Path | None = None, ca_file: str | None = None, base_url: str | None = None) -> None:
@@ -734,6 +735,8 @@ class GitLabGit:
         - The auth configuration cannot be read, or anything raises: no git, one warning per run, nothing dropped."""
         if self._run_without_git or self._closed:
             return None
+        if key in self._drop_pending and not await self._drop(key):
+            return None
         held: Lease | None = None
         try:
             held = await self._lease(key)
@@ -825,12 +828,27 @@ class GitLabGit:
 
     async def drop_if_refused(self, key: RepoKey, failure: git_cli.GitFailure | None) -> None:
         """The host refused this account for this project (403, 404, or a 401 that a renewal did not cure): its local copy goes.
-        Nothing is removed from the graph: only the API says a project is gone."""
+        Nothing is removed from the graph: only the API says a project is gone. Never raises: the caller's fallback to the API
+        does not wait on the clean-up, and a copy that could not be removed is not leased until a later attempt removes it."""
         if failure is None or not (is_forbidden_or_missing(failure) or is_unauthorized(failure)):
             return
         logger.warning("gitlab.git_sync.cache_dropped kind=%s", failure.kind)
         self.release_held(key)  # the copy is dropped only when nothing, this run included, uses it
-        await asyncio.to_thread(CacheAccess(self.cache_root, _HEARTBEATS).drop_repo, key)
+        self._drop_pending.add(key)
+        await self._drop(key)
+
+    async def _drop(self, key: RepoKey) -> bool:
+        """One attempt to remove a refused copy. True (and no longer pending) once it is gone."""
+        try:
+            gone = await asyncio.to_thread(CacheAccess(self.cache_root, _HEARTBEATS).drop_repo, key)
+        except Exception as e:
+            error_class.log_failure(logger, "gitlab.git_sync.cache_drop_failed", e, level=logging.WARNING, include_error_text=False)
+            return False
+        if not gone:
+            logger.warning("gitlab.git_sync.cache_drop_pending: the refused copy is in use or cannot be removed; it is not used")
+            return False
+        self._drop_pending.discard(key)
+        return True
 
     async def enabled(self) -> bool:
         """False under the kill switch or when a startup probe fails: git then fails closed to the API path."""

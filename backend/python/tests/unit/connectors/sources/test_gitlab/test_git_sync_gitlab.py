@@ -330,3 +330,44 @@ class TestLeaseAfterARace:
         finally:
             for lease in held:
                 lease.release()
+
+
+class TestARefusedCopyThatCannotBeRemoved:
+    async def test_the_api_still_lists_and_the_copy_is_not_leased_until_it_is_gone(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Git answered 403 and the clean-up of the local copy failed (its lock file cannot be opened): the project still falls back to
+        the API this run, and the refused copy is never leased while it is still on disk."""
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.connectors.core.base.content_cache.access import CacheAccess
+        from app.connectors.core.base.content_cache.git_host import AUTH_FORBIDDEN
+        from app.connectors.core.base.content_cache.types import RepoKey
+        from app.connectors.sources.github_teams.git_source import ListingError
+
+        from .conftest import make_mock_connector
+
+        c = make_mock_connector()
+        c._gitlab_base_url = "https://gitlab.com"
+        git = gs.GitLabGit(SimpleNamespace(c=c), cache_root=tmp_path)  # type: ignore[arg-type]
+        key = RepoKey("org-1", "conn", "7")
+        git._scheme = AsyncMock(return_value={})  # type: ignore[method-assign]
+        git._walk_commits = AsyncMock(return_value=[])  # type: ignore[method-assign]
+        git._refresh = AsyncMock(side_effect=ListingError(git_cli.GitFailure("auth", AUTH_FORBIDDEN)))  # type: ignore[method-assign]
+        removable = False
+
+        def drop_repo(self: CacheAccess, k: RepoKey) -> bool:
+            if not removable:
+                raise PermissionError("the claim lock cannot be opened")
+            return True
+
+        monkeypatch.setattr(CacheAccess, "drop_repo", drop_repo)
+
+        opened = await git._open(7, "g/p", "a" * 40, key)
+
+        assert isinstance(opened, gs.GitApi)
+        granted = MagicMock()
+        git._lease = AsyncMock(return_value=granted)  # type: ignore[method-assign]
+        assert await git.lease(key) is None, "the refused copy is still on disk"
+        git._lease.assert_not_awaited()
+        removable = True
+        assert await git.lease(key) is granted
