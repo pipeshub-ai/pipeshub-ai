@@ -26,6 +26,8 @@ from app.agents.agent_loop.prompt_cache.strategies import (
     NoCacheStrategy,
     OpenAICacheStrategy,
 )
+from app.ai_mode.cache_params import SaltSecretMissing, cache_scope_line, random_cache_scope_line
+from harness_core.security.derived_keys import SecretKeyRingError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -85,13 +87,53 @@ def cache_strategy_for(
     model_name: str = "",
     settings: PromptCacheSettings,
     scope: CacheScope,
+    tail: bool = True,
 ) -> CacheStrategy:
+    """``tail``: the request's last block ends in a breakpoint, for prompts a
+    later call extends (a conversation, an agent run).
+
+    Every strategy, ``NoCacheStrategy`` included, opens the system prompt with
+    the scope's salt: a provider sent no cache parameter may still cache
+    prefixes on its own."""
     target = cache_target(chat_model, model_name)
+    try:
+        salt = model_scope_salt(chat_model, scope)
+    except (SaltSecretMissing, SecretKeyRingError):
+        # No salt can be derived (the deployment secret is missing or unusable). No cache parameter, and a random
+        # line first: a provider that caches prefixes on its own would otherwise serve one person's prefix to another.
+        return NoCacheStrategy(random_cache_scope_line())
     if not settings.enabled or not cache_params_allowed(target.model, target.base_url):
-        return NoCacheStrategy()
-    refused = REJECTED_CACHE_PARAMS.refused(target.model, target.base_url)
+        return NoCacheStrategy(salt)
     build = _BUILDERS.get(target.family)
-    return build(target, settings, scope).without(refused) if build else NoCacheStrategy()
+    if build is None:
+        return NoCacheStrategy(salt)
+    refused = REJECTED_CACHE_PARAMS.refused(target.model, target.base_url)
+    return build(target, settings, scope, tail=tail, salt=salt).without(refused)
+
+
+def scope_salt(scope: CacheScope) -> str:
+    """The line that opens the system prompt of a request cached under ``scope``:
+    keyed to its person, or to its org for a fixed prompt with no person (``family``).
+    None for a scope that names neither (a caller that sets each call's key
+    itself). Raises ``SaltSecretMissing`` without the deployment secret."""
+    if not (scope.principal_id or scope.family):
+        return ""
+    return cache_scope_line(scope.org_id, scope.principal_id)
+
+
+def model_scope_salt(
+    chat_model: Any,  # noqa: ANN401 - any LangChain chat model
+    scope: CacheScope,
+) -> str:
+    """``scope_salt`` for a request to ``chat_model``. None for a local model
+    server in a Private mode: its requests carry the conversation salt and the
+    org's (``app.ai_mode.cache_params``), which already keep conversations apart
+    there while letting them share the stable block the org declared."""
+    from app.ai_mode.local_wire import local_runtime_async_client
+
+    if local_runtime_async_client(chat_model) is not None:
+        return ""
+    return scope_salt(scope)
 
 
 def family_cache_strategy(
@@ -101,13 +143,18 @@ def family_cache_strategy(
     org_id: str,
     shard_key: str | None,
     model_name: str = "",
+    tail: bool = False,
 ) -> CacheStrategy:
     """The strategy for a fixed prompt sent once or a few times per record (an
     indexing prompt). Records spread over the org's shards by ``shard_key``, and
-    every shard of ``family`` shares that prompt's static prefix."""
+    every shard of ``family`` shares that prompt's static prefix.
+
+    ``tail``: off unless a later call extends the request (an agent's turns over
+    one record). A record's content is otherwise sent once: a breakpoint after it
+    would write it to the provider's cache at a premium and never read it back."""
     return cache_strategy_for(
         chat_model, model_name=model_name, settings=PromptCacheSettings.from_env(),
-        scope=CacheScope(org_id, shard_key, family),
+        scope=CacheScope(org_id, shard_key, family), tail=tail,
     )
 
 
@@ -124,24 +171,32 @@ def forget_cache_params(
     REJECTED_CACHE_PARAMS.record(target.model, target.base_url, params)
 
 
-def _anthropic(target: CacheTarget, settings: PromptCacheSettings, _scope: CacheScope) -> CacheStrategy:
-    return AnthropicCacheStrategy(settings.breakpoint, top_level=anthropic_top_level_allowed(target.base_url))
+def _anthropic(
+    target: CacheTarget, settings: PromptCacheSettings, _scope: CacheScope, *, tail: bool, salt: str,
+) -> CacheStrategy:
+    return AnthropicCacheStrategy(
+        settings.breakpoint, top_level=anthropic_top_level_allowed(target.base_url), tail=tail, salt=salt,
+    )
 
 
-def _bedrock(target: CacheTarget, _settings: PromptCacheSettings, _scope: CacheScope) -> CacheStrategy:
+def _bedrock(
+    target: CacheTarget, _settings: PromptCacheSettings, _scope: CacheScope, *, tail: bool, salt: str,
+) -> CacheStrategy:
     if _BEDROCK_CLAUDE.search(target.model):
-        return BedrockCacheStrategy(cache_tools=True)
+        return BedrockCacheStrategy(cache_tools=True, tail=tail, salt=salt)
     if _BEDROCK_NOVA.search(target.model):
-        return BedrockCacheStrategy(cache_tools=False)
-    return NoCacheStrategy()
+        return BedrockCacheStrategy(cache_tools=False, tail=tail, salt=salt)
+    return NoCacheStrategy(salt)
 
 
-def _openai(target: CacheTarget, settings: PromptCacheSettings, scope: CacheScope) -> CacheStrategy:
-    plan = openai_cache_plan(model=target.model, base_url=target.base_url, settings=settings, scope=scope)
-    return OpenAICacheStrategy(plan) if plan else NoCacheStrategy()
+def _openai(
+    target: CacheTarget, settings: PromptCacheSettings, scope: CacheScope, *, tail: bool, salt: str,
+) -> CacheStrategy:
+    plan = openai_cache_plan(model=target.model, base_url=target.base_url, settings=settings, scope=scope, salt=salt)
+    return OpenAICacheStrategy(plan, tail=tail) if plan else NoCacheStrategy(salt)
 
 
-_BUILDERS: dict[str, Callable[[CacheTarget, PromptCacheSettings, CacheScope], CacheStrategy]] = {
+_BUILDERS: dict[str, Callable[..., CacheStrategy]] = {
     "anthropic": _anthropic,
     "bedrock": _bedrock,
     "openai": _openai,
