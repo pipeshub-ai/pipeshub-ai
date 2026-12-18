@@ -379,6 +379,19 @@ class _ListedBelow:
     # out of a removal (_keep_unwritten): no found-outside removal runs for the rest of the library's run. The token
     # stays, so the next run reads these changes again and removes then.
     unprotected: bool = False
+    # Restores of records that inherit, by external id, from delta and the listings: written once the library's listing
+    # is done, as delta lists a folder after what is in it, and only when every folder above was read
+    # (_inherits_stale_grants). No token is saved while one waits, so a run that stops reads it again.
+    restores: dict[str, RecordUpdate] = field(default_factory=dict)
+
+    def holds_restore(self, external_id: str, record_update: RecordUpdate) -> bool:
+        """Hold a restore of a record that inherits until the listing is done; whether it was held."""
+        record = record_update.record
+        # Only a restore sets rewrite_permissions on a drive item (_process_drive_item).
+        if record is None or record.rewrite_permissions is not True or record.inherit_permissions is not True:
+            return False
+        self.restores[external_id] = record_update
+        return True
 
 
 @dataclass
@@ -1820,10 +1833,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         relist = False
         dates: dict[str, Any] = {"modified_after": modified_after, "modified_before": modified_before,
                                  "created_after": created_after, "created_before": created_before}
-        # Restores of records that inherit, by external id: written once the listing is done, as delta lists a folder
-        # after what is in it, and only when every folder above was read (_inherits_stale_grants). No token is saved
-        # while one waits, so a run that stops reads it again.
-        restores: dict[str, RecordUpdate] = {}
+        restores = below.restores
 
         while url:
             try:
@@ -1905,10 +1915,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     if drive_id not in unreadable_noted:
                         unreadable_noted.add(drive_id)
                         self._health.skipped(f"permissions in library {drive_id}", "unreadable")
-                record = record_update.record
-                # Only a restore sets rewrite_permissions on a drive item (_process_drive_item).
-                if record is not None and record.rewrite_permissions is True and record.inherit_permissions is True:
-                    restores[external_id] = record_update
+                if below.holds_restore(external_id, record_update):
                     continue
                 written = self._to_write(record_update)
                 if written is not None:
@@ -2428,6 +2435,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         if drive_id not in unreadable_noted:
                             unreadable_noted.add(drive_id)
                             self._health.skipped(f"permissions in library {drive_id}", "unreadable")
+                    if below.holds_restore(external_id, record_update):
+                        continue
                     written = self._to_write(record_update)
                     if written is not None:
                         yield written

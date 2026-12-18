@@ -312,6 +312,33 @@ class TestWhatAFilterRemovedComesBack:
         assert "i-sub" in db.trash and "i-sub" not in db.records
         assert stored_link(checkpoints)["deltaLink"] == delta_url("d1"), "the next run reads the file again"
 
+    async def test_a_restore_a_folder_listing_writes_waits_for_a_folder_above_listed_later(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        grandparent = finance_folder(api, readable=True)
+        parent = folder_item("f-sub", "f-fin")
+        filed = file_item("i-sub", "q4.pdf", parent_id="f-sub", path="/drive/root:/f-fin/f-sub")
+        excluded = folder_item("f-other")
+        for item in (parent, filed, excluded):
+            serve_item(api, item["id"], [])
+            api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/{item['id']}", item)
+        api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/f-sub/children", page([filed]))
+        delta_pages(api, {None: page([root_item(), grandparent, parent, filed, excluded], delta_link=delta_url("d1"))})
+        # Any folder filter: a folder written as new is listed, to write what delta does not report under it.
+        set_filters(synced, folder_ids={"operator": "not_in", "type": "list", "value": ["f-other"]})
+        await run_full_sync(synced, db, checkpoints)
+        in_connector_trash(db, "f-sub")
+        in_connector_trash(db, "i-sub")
+        finance_folder(api, readable=False)
+        delta_pages(api, {"d1": page([{**parent, "eTag": "fe2"}, grandparent], delta_link=delta_url("d2"))})
+        api.on("GET", delta_path(OPS_DRIVE), page([], delta_link=delta_url("o2", OPS_DRIVE)))
+
+        with pytest.raises(SharePointSyncIncomplete, match="permissions in library"):
+            await synced.run_sync()
+
+        assert {"f-sub", "i-sub"} <= set(db.trash)
+        assert not {"f-sub", "i-sub"} & set(db.records)
+
     async def test_a_record_a_user_deleted_stays_in_the_trash(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
         record = db.records.pop("i2")
         db.trash["i2"] = record.model_copy(update={"is_deleted": True, "delete_source": DeleteSource.USER})
