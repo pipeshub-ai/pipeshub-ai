@@ -56,6 +56,8 @@ PROVIDER_METHODS = {
 STORE_NAME_READS = {
     "get_skill", "get_resource", "get_resources", "exists", "get_status", "get_provenance",
     "list_versions", "get_version", "get_referential_usage", "sharing", "label",
+    # Whether the caller owns a skill they can see (a run on the host stages only those files): the visible doc only.
+    "owns",
     # Only names why `get_status` found nothing, for a log line: it reads the visible doc first and shows no field of any doc.
     "hidden_reason",
     # Which creation holds a name, for an agent's save to tell it from one created there since: no field of the skill

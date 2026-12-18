@@ -251,13 +251,10 @@ export const publishCommand = forwardJson(
 
 // ---- Bundled resources ------------------------------------------------------
 
-const isTextType = (contentType: string): boolean =>
-  /^(text\/|application\/json)/i.test(contentType);
-
 /**
  * GET /skills/:name/resource?path=… — a skill file as the skills service sends it: text, or the bytes of a
- * binary file. Read as bytes and never parsed, so a binary file arrives intact. A binary file is a download
- * (`Content-Disposition: attachment`) and no answer may be sniffed as another type.
+ * binary file. Read as bytes and never parsed, so a binary file arrives intact. Every file is a download
+ * (`Content-Disposition: attachment`), no answer may be sniffed as another type, and none is cached.
  */
 export const getSkillResource =
   (appConfig: AppConfig) =>
@@ -282,7 +279,8 @@ export const getSkillResource =
       passThroughStatus(res, response.status);
       res.setHeader('Content-Type', contentType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      if (response.status < 300 && !isTextType(contentType)) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (response.status < 300) {
         res.setHeader(
           'Content-Disposition',
           String(response.headers['content-disposition'] || 'attachment'),

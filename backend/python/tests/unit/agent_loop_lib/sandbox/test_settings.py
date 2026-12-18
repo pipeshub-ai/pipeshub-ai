@@ -95,6 +95,30 @@ class TestEnvSandboxSettingsLoader:
         settings = await EnvSandboxSettingsLoader().load(SandboxContext())
         assert settings.allow_network is False
 
+    @pytest.mark.parametrize(("flag", "expected"), [(None, False), ("false", False), ("true", True)])
+    async def test_e2b_internet_follows_the_network_flag(
+        self, monkeypatch: pytest.MonkeyPatch, flag: str | None, expected: bool,
+    ) -> None:
+        """E2B gives a VM the internet unless told otherwise: the loader states it, and the factory's own
+        default is off, so no path that builds the backend from these settings hands generated code egress."""
+        from app.agent_loop_lib.sandbox.coding.factories.e2b import E2BCodingSandboxFactory, E2BFactoryConfig
+        from app.agent_loop_lib.sandbox.coding.registry import build_default_registry
+        from app.agent_loop_lib.sandbox.coding.settings import SharedSandboxConfig
+
+        monkeypatch.setenv("SANDBOX_MODE", "e2b")
+        if flag is not None:
+            monkeypatch.setenv("SANDBOX_ALLOW_NETWORK", flag)
+        settings = await EnvSandboxSettingsLoader().load(SandboxContext())
+
+        assert settings.backend_options["e2b"] == {"allow_internet_access": expected}
+        assert "api_key" not in settings.backend_options["e2b"]
+        monkeypatch.setattr(E2BCodingSandboxFactory, "is_installed", lambda _self: True)
+        factory = build_default_registry(
+            shared_config=SharedSandboxConfig(), backend_options=settings.backend_options,
+        ).get("e2b")
+        assert factory.config.allow_internet_access is expected
+        assert E2BFactoryConfig().allow_internet_access is False
+
     async def test_env_loader_custom_limits(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

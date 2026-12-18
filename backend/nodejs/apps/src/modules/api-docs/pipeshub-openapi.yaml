@@ -84345,8 +84345,9 @@ paths:
       description: |
         Returns a bundled resource file (e.g. `scripts/run.py`) as it is stored: a text file
         as `text/plain; charset=utf-8`, a binary file (one the deployment admitted, e.g. a
-        document template) as `application/octet-stream` with `Content-Disposition: attachment`.
-        Every answer carries `X-Content-Type-Options: nosniff`.
+        document template) as `application/octet-stream`. Every file is a download
+        (`Content-Disposition: attachment`), and every answer carries
+        `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`.
       operationId: getSkillResource
       security:
         - bearerAuth: []
@@ -84374,9 +84375,13 @@ paths:
                 enum: [nosniff]
             Content-Disposition:
               description: |
-                For a binary file, `attachment; filename="<file name>"` (RFC 6266). A name that is not plain ASCII, or holds a quote or backslash, is sent as `filename*=UTF-8''<percent-encoded name>` after an ASCII `filename` in which those characters are `_`. Absent for a text file.
+                `attachment; filename="<file name>"` (RFC 6266), for a text file and a binary file alike. A name that is not plain ASCII, or holds a quote or backslash, is sent as `filename*=UTF-8''<percent-encoded name>` after an ASCII `filename` in which those characters are `_`.
               schema:
                 type: string
+            Cache-Control:
+              schema:
+                type: string
+                enum: ['private, no-store']
           content:
             text/plain:
               schema:

@@ -283,8 +283,9 @@ class TestDownloadHeaders:
         assert resp.media_type == "application/octet-stream"
         assert resp.headers["x-content-type-options"] == "nosniff"
         assert resp.headers["content-disposition"].endswith("filename*=UTF-8''%E6%A8%A1%E6%9D%BF.pdf")
+        assert resp.headers["cache-control"] == "private, no-store"
 
-    async def test_script_bearing_text_is_served_as_plain_text(
+    async def test_script_bearing_text_is_a_plain_text_download(
         self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
         await _personal_skill(graph)
@@ -295,7 +296,10 @@ class TestDownloadHeaders:
         assert resp.body == svg
         assert resp.media_type == "text/plain"
         assert resp.headers["content-type"] == "text/plain; charset=utf-8"
-        assert "content-disposition" not in resp.headers
+        # Never opened inline (an `.svg` or `.html` would run its script), never sniffed, never cached.
+        assert resp.headers["content-disposition"] == 'attachment; filename="logo.svg"'
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        assert resp.headers["cache-control"] == "private, no-store"
 
 
 # --- A file of a binary kind is never let in as text -----------------------------------------------------------
