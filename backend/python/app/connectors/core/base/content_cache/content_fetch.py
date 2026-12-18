@@ -661,22 +661,26 @@ class ContentCache:
         self._servers.pop(key, None)
         return None
 
-    def _drop_server(self, key: RepoKey) -> None:
-        server = self._servers.pop(key, None)
-        if server is not None:
-            kill_group(server.process.pid)
-            task = asyncio.ensure_future(server.aclose())  # reaped and its pipes closed in the background
-            self._closing.add(task)
-            task.add_done_callback(self._closing.discard)
-
-    async def restart_server(self, key: RepoKey) -> None:
+    def _drop_server(self, key: RepoKey) -> asyncio.Future[None] | None:
         server = self._servers.pop(key, None)
         if server is None:
+            return None
+        kill_group(server.process.pid)
+        task = asyncio.ensure_future(server.aclose())  # reaped and its pipes closed in the background
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+        return task
+
+    async def restart_server(self, key: RepoKey) -> None:
+        if key not in self._servers:
             return
-        lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            kill_group(server.process.pid)
-            await server.aclose()
+        # The server stays tracked until the lock is held (a cancel while waiting leaves it to close()); once it is killed, its
+        # clean-up is tracked in ``_closing`` even if this wait is cancelled.
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            closing = self._drop_server(key)
+            if closing is None:
+                return
+            await asyncio.shield(closing)
         self.server_restarts += 1
 
     async def trim_servers(self, at_most: int, *, keep: RepoKey | None = None) -> None:
