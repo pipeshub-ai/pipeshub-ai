@@ -76,6 +76,7 @@ import { ConnectorRepositoryToolsets } from '../../agent-harness/adapters/connec
 import { ConnectorToolRuleWriter } from '../../agent-harness/adapters/connector-tool-rule-writer';
 import { QueryPublicationAuthority } from '../../agent-harness/adapters/query-publication-authority';
 import { recordEventStreams } from '../../agent-harness/adapters/messaging/broker-trigger-source';
+import { IDLE_GROUP_S } from '../../../libs/services/pg-queue.service';
 import {
   createCitationVerifyMessageConsumer,
   createDedicatedMessageConsumer,
@@ -305,12 +306,17 @@ export class EnterpriseSearchAgentContainer {
         this.citationEvents = citationEvents;
         void citationEvents.startWithRetry();
       } else {
-        // Switched off, no consumer reads the group: on PostgreSQL its durable rows would keep collecting a delivery per event.
-        void dropCitationVerifyGroup().catch((error: unknown) => {
-          this.logger.warn('citation_verify.group_not_dropped', {
-            error_class: classifyError(error),
+        // Switched off, no consumer here reads the group: on PostgreSQL its durable rows would keep collecting a delivery
+        // per event. Dropped once idle; tried again after the idle window, when a process just stopped may have left it.
+        const drop = (): void => {
+          dropCitationVerifyGroup().catch((error: unknown) => {
+            this.logger.warn('citation_verify.group_not_dropped', {
+              error_class: classifyError(error),
+            });
           });
-        });
+        };
+        drop();
+        setTimeout(drop, (IDLE_GROUP_S + 60) * 1000).unref();
       }
       const modelAccountVault = createModelAccountVault(keyValueStoreService);
       const queryServiceEraser = new HarnessArtifactEraser(() => ({

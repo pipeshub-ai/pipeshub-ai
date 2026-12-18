@@ -46,6 +46,22 @@ describe('MEM-V2-CIT-3b QueryCitationVerifier', () => {
     expect(claims).to.not.have.property('userId');
   });
 
+  it('QA-CIT3b3-4: the caller\'s signal reaches the request in flight, and an aborted caller sends nothing more', async () => {
+    const calls = capture((body) => ({ statusCode: 200, data: { results: body.citations.map((c) => result(c.citationId)) } }));
+    const abort = new AbortController();
+    await new QueryCitationVerifier(() => config).verify('org-1', [{ citationId: 'c1' }], abort.signal);
+    expect((calls[0] as unknown as { signal?: AbortSignal }).signal).to.equal(abort.signal);
+    abort.abort(new Error('deadline'));
+    let failed: unknown;
+    try {
+      await new QueryCitationVerifier(() => config).verify('org-1', [{ citationId: 'c2' }], abort.signal);
+    } catch (error) {
+      failed = error;
+    }
+    expect(failed).to.be.instanceOf(Error);
+    expect(calls).to.have.length(1);
+  });
+
   it('asks nothing for no citations, and in batches of the route bound', async () => {
     const calls = capture((body) => ({ statusCode: 200, data: { results: body.citations.map((c) => result(c.citationId)) } }));
     expect(await new QueryCitationVerifier(() => config).verify('org-1', [])).to.deep.equal([]);

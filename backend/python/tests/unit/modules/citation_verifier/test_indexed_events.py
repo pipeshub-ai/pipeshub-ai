@@ -152,3 +152,32 @@ async def test_the_platforms_entity_consumer_acknowledges_it_without_work() -> N
 
     service = EntityEventService.__new__(EntityEventService)
     assert await service._dispatch(RECORD_INDEXED, {"orgId": "org-1", "recordId": "rec-1"}) is True
+
+
+@pytest.mark.parametrize("failure", ["raises", "hangs"])
+async def test_a_producer_whose_start_fails_or_hangs_is_closed_and_not_kept(failure: str) -> None:
+    """QA-CIT3b3-8: no half-started producer per publish window."""
+    made: list[MagicMock] = []
+
+    def create_producer(**_: object) -> MagicMock:
+        producer = MagicMock()
+        if failure == "raises":
+            producer.initialize = AsyncMock(side_effect=ConnectionError("broker down"))
+        else:
+            async def hang() -> None:
+                await asyncio.Event().wait()
+
+            producer.initialize = AsyncMock(side_effect=hang)
+        producer.cleanup = AsyncMock()
+        made.append(producer)
+        return producer
+
+    with patch("app.services.messaging.messaging_factory.MessagingFactory.create_producer", side_effect=create_producer), \
+            patch("app.services.messaging.utils.MessagingUtils.create_producer_config_from_service", AsyncMock(return_value={})), \
+            patch("app.services.messaging.config.get_message_broker_type", return_value="kafka"):
+        source = indexed_events.lazy_producer(MagicMock(), logging.getLogger("t"))
+        for _ in range(2):
+            with pytest.raises((ConnectionError, TimeoutError)):
+                await asyncio.wait_for(source(), 0.05)
+    assert len(made) == 2
+    assert all(p.cleanup.await_count == 1 for p in made)

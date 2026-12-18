@@ -12,6 +12,7 @@ import {
 import { defaultOrgEraseHooks, type OrgEraseHooks } from '../../../../src/libs/services/org-erase/hooks';
 import type { OrgEraseProgress } from '../../../../src/libs/repositories/org-erase/types';
 import { SESSION_ENDED_PREFIX } from '../../../../src/libs/utils/session-ended-marker';
+import { CITATION_PARKED_PREFIX } from '../../../../src/libs/utils/citation-parked-keys';
 
 const ORG = 'o1';
 const NOW = new Date('2026-11-26T12:00:00Z');
@@ -180,6 +181,16 @@ describe('OrgEraser', () => {
     repo.markChecked = sinon.stub().callsFake(async () => {
       expect(kv.has(mine[0]!)).to.equal(true);
     });
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(mine.filter((key) => kv.has(key))).to.deep.equal([]);
+    expect(kv.has(other)).to.equal(true);
+  });
+
+  it('MEM-V2-CIT-3b: once erased, removes the org\'s parked citation records, and no other org\'s', async () => {
+    const mine = [`${CITATION_PARKED_PREFIX}${ORG}/rec-1/5.5.00aa11bb22cc33dd`, `${CITATION_PARKED_PREFIX}${ORG}/rec-2/6.6.00aa11bb22cc33de`];
+    const other = `${CITATION_PARKED_PREFIX}o2/rec-1/5.5.00aa11bb22cc33dd`;
+    for (const key of [...mine, other]) kv.set(key, '1');
     answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
     expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
     expect(mine.filter((key) => kv.has(key))).to.deep.equal([]);

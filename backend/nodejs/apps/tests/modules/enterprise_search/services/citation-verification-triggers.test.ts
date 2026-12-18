@@ -18,7 +18,13 @@ import {
   CITATION_SWEEP_TASK,
   EVENT_MEMORY_BUDGET,
   EVENT_PAGE,
+  EVENT_ABORT_GRACE_MS,
+  EVENT_ATTEMPT_DEADLINE_MS,
+  EVENT_PARK_DEADLINE_MS,
+  EVENT_RETRY_DELAYS_MS,
   KeyValueParkedRecords,
+  PARKED_PER_PASS,
+  PARKED_TTL_MS,
   RecordIndexedSubscriber,
   dropCitationVerifyGroup,
   type RecordIndexedTiming,
@@ -38,6 +44,7 @@ import {
 } from '../../../../src/modules/enterprise_search/services/citation-verification-triggers';
 import type { JanitorContext } from '../../../../src/libs/services/janitor/types';
 import { MessageBrokerType } from '../../../../src/libs/types/messaging.types';
+import { CITATION_VERIFY_LIVENESS_MS } from '../../../../src/libs/services/message-broker.factory';
 
 const ORG = 'org-1';
 /** Called as the conversation route calls it: inside the viewer's request context. */
@@ -89,10 +96,23 @@ class FakeVerifier {
   asked: string[][] = [];
   hold: Promise<void> | null = null;
   failing = false;
+  inFlight = 0;
+  peak = 0;
 
-  async verify(_org: string, citations: readonly VerifierCitation[]): Promise<CitationVerificationResult[]> {
+  async verify(_org: string, citations: readonly VerifierCitation[], signal?: AbortSignal): Promise<CitationVerificationResult[]> {
     this.asked.push(citations.map((c) => c.citationId));
-    if (this.hold) await this.hold;
+    this.inFlight += 1;
+    this.peak = Math.max(this.peak, this.inFlight);
+    try {
+      // As the real client: an aborted call stops at once.
+      if (this.hold)
+        await Promise.race([
+          this.hold,
+          new Promise<never>((_r, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
+        ]);
+    } finally {
+      this.inFlight -= 1;
+    }
     if (this.failing) throw new Error('query service at 10.0.0.7 refused');
     return citations.map((c) => ({
       citationId: c.citationId, status: 'verified', verifiedRevision: null, checks: [], policy: { mode: 'on_event', maxAgeMs: null },
@@ -121,27 +141,34 @@ class FakeMemories {
   }
 }
 
-class FakeParking {
-  keys = new Set<string>();
+/** The key-value calls the parking lot makes, in memory; `down` refuses them, `hang` never answers a `set`. */
+class MemKv {
+  map = new Map<string, unknown>();
   down = false;
+  hang = false;
 
-  async park(org: string, record: string): Promise<void> {
+  async set(key: string, value: unknown): Promise<void> {
     if (this.down) throw new Error('kv down');
-    this.keys.add(`${org}/${record}`);
+    if (this.hang) await new Promise(() => undefined);
+    this.map.set(key, value);
   }
 
-  async parked(org: string, limit: number): Promise<string[]> {
-    return [...this.keys].filter((k) => k.startsWith(`${org}/`)).map((k) => k.slice(org.length + 1)).sort().slice(0, limit);
+  async delete(key: string): Promise<void> {
+    if (this.down) throw new Error('kv down');
+    this.map.delete(key);
   }
 
-  async unpark(org: string, record: string): Promise<void> {
-    this.keys.delete(`${org}/${record}`);
+  async listKeysInDirectory(dir: string): Promise<string[]> {
+    if (this.down) throw new Error('kv down');
+    return [...this.map.keys()].filter((k) => k.startsWith(dir));
   }
 }
 
 const timing = (slept: number[] = []): RecordIndexedTiming => ({
   retryDelaysMs: [1, 2],
   attemptDeadlineMs: 60_000,
+  abortGraceMs: 1_000,
+  parkDeadlineMs: 60_000,
   startRetryDelaysMs: [1],
   sleep: async (ms) => {
     slept.push(ms);
@@ -161,14 +188,17 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
   let verifier: FakeVerifier;
   let memories: FakeMemories;
   let on: { harness: boolean; memory: boolean };
-  let parking: FakeParking;
+  let kv: MemKv;
+  let parking: KeyValueParkedRecords;
+  const parkedIds = async (): Promise<string[]> => (await parking.parked(ORG, 100)).map((r) => r.recordId);
 
   beforeEach(() => {
     writer = new FakeWriter();
     verifier = new FakeVerifier();
     memories = new FakeMemories();
     on = { harness: true, memory: true };
-    parking = new FakeParking();
+    kv = new MemKv();
+    parking = new KeyValueParkedRecords(kv as never, () => NOW);
     configureCitationTriggers({
       verifier,
       writer: () => writer,
@@ -349,7 +379,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       await new RecordIndexedSubscriber(unused, timing(slept)).handle(recordIndexed('rec-1'));
       expect(verifier.asked).to.have.length(3);
       expect(slept).to.deep.equal([1, 2]);
-      expect(await parking.parked(ORG, 10)).to.deep.equal(['rec-1']);
+      expect(await parkedIds()).to.deep.equal(['rec-1']);
       const lines = warn.getCalls().filter((c) => c.args[0] === 'citation_verify.indexed_check_parked');
       expect(lines).to.have.length(1);
       expect(JSON.stringify(lines[0]!.args)).to.not.include('10.0.0.7');
@@ -364,7 +394,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
         return verify(org, citations);
       };
       await new RecordIndexedSubscriber(unused, timing()).handle(recordIndexed('rec-1'));
-      expect(await parking.parked(ORG, 10)).to.deep.equal([]);
+      expect(await parkedIds()).to.deep.equal([]);
       expect(writer.rows.has(`${ORG}:c1`)).to.equal(true);
     });
 
@@ -372,14 +402,44 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       memories.memories = [memory('m1', [cite('c1')])];
       verifier.hold = new Promise(() => undefined);
       sinon.stub(Logger.prototype, 'warn');
-      await new RecordIndexedSubscriber(unused, { ...timing(), attemptDeadlineMs: 1 }).handle(recordIndexed('rec-1'));
-      expect(await parking.parked(ORG, 10)).to.deep.equal(['rec-1']);
+      await new RecordIndexedSubscriber(unused, { ...timing(), attemptDeadlineMs: 1, abortGraceMs: 1 }).handle(recordIndexed('rec-1'));
+      expect(await parkedIds()).to.deep.equal(['rec-1']);
+    });
+
+    it('QA-CIT3b3-4: an attempt past its deadline is aborted before the next starts: a slow verifier has at most one check in flight', async () => {
+      memories.memories = [memory('m1', [cite('c1')])];
+      verifier.hold = new Promise(() => undefined);
+      sinon.stub(Logger.prototype, 'warn');
+      await new RecordIndexedSubscriber(unused, { ...timing(), attemptDeadlineMs: 5 }).handle(recordIndexed('rec-1'));
+      expect(verifier.asked).to.have.length(3);
+      expect(verifier.peak).to.equal(1);
+      expect(await parkedIds()).to.deep.equal(['rec-1']);
+    });
+
+    it('QA-CIT3b3-5: a park that hangs is bounded like an attempt: the handler throws, so the broker delivers again', async () => {
+      memories.memories = [memory('m1', [cite('c1')])];
+      verifier.failing = true;
+      kv.hang = true;
+      let thrown: unknown;
+      try {
+        await new RecordIndexedSubscriber(unused, { ...timing(), parkDeadlineMs: 5 }).handle(recordIndexed('rec-1'));
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).to.be.instanceOf(Error);
+    });
+
+    it('the whole handler, park included, fits inside the consumer\'s liveness', () => {
+      const attempts = EVENT_RETRY_DELAYS_MS.length + 1;
+      const worst = attempts * (EVENT_ATTEMPT_DEADLINE_MS + EVENT_ABORT_GRACE_MS) +
+        EVENT_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0) + EVENT_PARK_DEADLINE_MS;
+      expect(worst).to.be.below(CITATION_VERIFY_LIVENESS_MS);
     });
 
     it('a park the store refuses throws, so the broker delivers the event again: an outage is never acknowledged', async () => {
       memories.memories = [memory('m1', [cite('c1')])];
       verifier.failing = true;
-      parking.down = true;
+      kv.down = true;
       let thrown: unknown;
       try {
         await new RecordIndexedSubscriber(unused, timing()).handle(recordIndexed('rec-1'));
@@ -489,7 +549,7 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       };
       sinon.stub(Logger.prototype, 'warn');
       const batch = await task().runBatch(ctx({}));
-      expect(await parking.parked(ORG, 10)).to.deep.equal(['rec-bad']);
+      expect(await parkedIds()).to.deep.equal(['rec-bad']);
       expect(writer.rows.has(`${ORG}:c1`)).to.equal(true);
       expect(batch.failed).to.equal(1);
     });
@@ -524,6 +584,70 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
       }
     });
 
+    it('QA-CIT3b3-2: parked records rotate: records that keep failing go to the back, and the others are reached', async () => {
+      let now = 1_000;
+      parking = new KeyValueParkedRecords(kv as never, () => now);
+      configureCitationTriggers({ parking });
+      const bad = Array.from({ length: PARKED_PER_PASS }, (_, i) => `a${String(i).padStart(2, '0')}`);
+      memories.memories = [...bad, 'zz-good'].map((r, i) => memory(`m${i}`, [cite(`c-${r}`, r)]));
+      for (const r of [...bad, 'zz-good']) await parking.park(ORG, r);
+      const verify = verifier.verify.bind(verifier);
+      verifier.verify = async (org, citations, signal) => {
+        if (citations.some((c) => String(c.recordId).startsWith('a'))) throw new Error('down for this record');
+        return verify(org, citations, signal);
+      };
+      sinon.stub(Logger.prototype, 'warn');
+      for (let pass = 0; pass < 3; pass += 1) {
+        now += 1_000;
+        await task().runBatch(ctx({}));
+      }
+      expect(verifier.asked.flat()).to.include('c-zz-good');
+      expect(await parkedIds()).to.not.include('zz-good');
+      expect(await parkedIds()).to.have.length(PARKED_PER_PASS);
+    });
+
+    it('QA-CIT3b3-11: an org\'s parked records are retried once a pass, on its first page only', async () => {
+      const ids = Array.from({ length: 205 }, (_, i) => `o${String(i).padStart(4, '0')}`);
+      for (const id of ids) writer.seed(ORG, id, NOW);
+      memories.memories = [memory('p', [cite('c-parked', 'rec-parked')])];
+      await parking.park(ORG, 'rec-parked');
+      const verify = verifier.verify.bind(verifier);
+      let parkedChecks = 0;
+      verifier.verify = async (org, citations, signal) => {
+        if (citations.some((c) => c.recordId === 'rec-parked')) {
+          parkedChecks += 1;
+          throw new Error('still down');
+        }
+        return verify(org, citations, signal);
+      };
+      sinon.stub(Logger.prototype, 'warn');
+      const first = await task().runBatch(ctx({}));
+      await task().runBatch(ctx(first.cursor!));
+      expect(parkedChecks).to.equal(1);
+    });
+
+    it('a parked record whose re-check fails stays parked, even when its attempt cannot be written', async () => {
+      memories.memories = [memory('p', [cite('c-parked', 'rec-parked')])];
+      await parking.park(ORG, 'rec-parked');
+      verifier.verify = async () => {
+        kv.down = true;
+        throw new Error('still down');
+      };
+      sinon.stub(Logger.prototype, 'warn');
+      await task().runBatch(ctx({})).catch(() => undefined);
+      kv.down = false;
+      expect(await parkedIds()).to.deep.equal(['rec-parked']);
+    });
+
+    it('an org whose checks are off leaves its parked records unread and in place', async () => {
+      on.memory = false;
+      await parking.park(ORG, 'rec-1');
+      const listed = sinon.spy(kv, 'listKeysInDirectory');
+      await task().runBatch(ctx({}));
+      expect(listed.called).to.equal(false);
+      expect(kv.map.size).to.equal(1);
+    });
+
     it('in dry run deletes nothing and checks nothing, and counts what it would delete', async () => {
       memories.memories = [memory('m1', [cite('mem-stale')])];
       writer.seed(ORG, 'mem-stale', 0);
@@ -543,32 +667,58 @@ describe('MEM-V2-CIT-3b citation verification triggers', () => {
 describe('MEM-V2-CIT-3b parked records and the switched-off group', () => {
   afterEach(() => sinon.restore());
 
-  it('KeyValueParkedRecords keeps one key per org and record, lists an org\'s only, and unparks', async () => {
-    const store = new Map<string, unknown>();
-    const kv = {
-      set: async (key: string, value: unknown) => void store.set(key, value),
-      delete: async (key: string) => void store.delete(key),
-      listKeysInDirectory: async (dir: string) => [...store.keys()].filter((k) => k.startsWith(dir)),
-    };
-    const lot = new KeyValueParkedRecords(kv as never, () => 42);
+  it('KeyValueParkedRecords lists an org\'s own records, least recently attempted first, and unparks exactly what it read', async () => {
+    const kv = new MemKv();
+    let now = 100;
+    const lot = new KeyValueParkedRecords(kv as never, () => now);
     await lot.park('o1', 'r2');
+    now = 200;
     await lot.park('o1', 'r1');
     await lot.park('o2', 'r9');
-    expect(await lot.parked('o1', 10)).to.deep.equal(['r1', 'r2']);
-    expect(await lot.parked('o1', 1)).to.deep.equal(['r1']);
-    expect(store.get('/services/citationVerify/parked/o1/r1')).to.deep.equal({ parkedAt: 42 });
-    await lot.unpark('o1', 'r1');
-    expect(await lot.parked('o1', 10)).to.deep.equal(['r2']);
+    expect((await lot.parked('o1', 10)).map((r) => r.recordId)).to.deep.equal(['r2', 'r1']);
+    expect((await lot.parked('o1', 1)).map((r) => r.recordId)).to.deep.equal(['r2']);
+    // r2 fails again: to the back of the queue
+    now = 300;
+    await lot.attempted('o1', (await lot.parked('o1', 1))[0]!);
+    expect((await lot.parked('o1', 10)).map((r) => r.recordId)).to.deep.equal(['r1', 'r2']);
+    await lot.unpark('o1', (await lot.parked('o1', 1))[0]!);
+    expect((await lot.parked('o1', 10)).map((r) => r.recordId)).to.deep.equal(['r2']);
+    expect((await lot.parked('o2', 10)).map((r) => r.recordId)).to.deep.equal(['r9']);
+  });
+
+  it('QA-CIT3b3-3: an unpark never removes a park written after the read', async () => {
+    const kv = new MemKv();
+    let now = 1;
+    const lot = new KeyValueParkedRecords(kv as never, () => now);
+    await lot.park('o1', 'r1');
+    const read = (await lot.parked('o1', 10))[0]!;
+    now = 2;
+    await lot.park('o1', 'r1'); // a newer recordIndexed failed and parked the record again
+    await lot.unpark('o1', read);
+    expect((await lot.parked('o1', 10)).map((r) => [r.recordId, r.parkedAt])).to.deep.equal([['r1', 2]]);
+  });
+
+  it(`QA-CIT3b3-6: a park older than ${PARKED_TTL_MS / 86_400_000} days is dropped, and keys of other shapes are never read as records`, async () => {
+    const kv = new MemKv();
+    let now = 1_000;
+    const lot = new KeyValueParkedRecords(kv as never, () => now);
+    await lot.park('o1', 'old');
+    now = 1_000 + PARKED_TTL_MS + 1;
+    await lot.park('o1', 'fresh');
+    kv.map.set('/services/citationVerify/parked/o1/../x/1.1.0011223344556677', 1);
+    kv.map.set('/services/citationVerify/parked/o1/r3', 1);
+    expect((await lot.parked('o1', 10)).map((r) => r.recordId)).to.deep.equal(['fresh']);
+    expect([...kv.map.keys()].some((k) => k.includes('/old/'))).to.equal(false);
   });
 
   it('switched off, the citation-verify group is dropped on PostgreSQL, where it would keep collecting deliveries', async () => {
-    const dropGroup = sinon.stub().resolves();
-    await dropCitationVerifyGroup(MessageBrokerType.POSTGRES, () => ({ dropGroup }));
-    expect(dropGroup.calledOnceWithExactly('citation-verify', 'entity-events')).to.equal(true);
-    dropGroup.resetHistory();
-    await dropCitationVerifyGroup(MessageBrokerType.KAFKA, () => ({ dropGroup }));
-    await dropCitationVerifyGroup(MessageBrokerType.REDIS, () => ({ dropGroup }));
-    expect(dropGroup.called).to.equal(false);
+    const dropIdleGroup = sinon.stub().resolves(true);
+    expect(await dropCitationVerifyGroup(MessageBrokerType.POSTGRES, () => ({ dropIdleGroup }))).to.equal(true);
+    expect(dropIdleGroup.calledOnceWithExactly('citation-verify', 'entity-events')).to.equal(true);
+    dropIdleGroup.resetHistory();
+    await dropCitationVerifyGroup(MessageBrokerType.KAFKA, () => ({ dropIdleGroup }));
+    await dropCitationVerifyGroup(MessageBrokerType.REDIS, () => ({ dropIdleGroup }));
+    expect(dropIdleGroup.called).to.equal(false);
   });
 });
 

@@ -38,7 +38,9 @@ import type {
   IMessageConsumer,
   StreamMessage,
 } from '../../../libs/types/messaging.types';
+import { randomBytes } from 'crypto';
 import type { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { CITATION_PARKED_PREFIX } from '../../../libs/utils/citation-parked-keys';
 import {
   CITATION_VERIFY_CONSUMER_GROUP,
   getMessageBrokerType,
@@ -71,10 +73,22 @@ type CitedMemories = Pick<MemoryStore, 'citing' | 'citationsByIds'>;
 type OrgPredicate = (orgId: string) => Promise<boolean>;
 
 /** Records whose `recordIndexed` check kept failing, kept for the sweep to check again (never lost). */
+/** One parked record as read: the keys read for it, so a later park (a key of its own) is never taken with them. */
+export interface ParkedRecord {
+  recordId: string;
+  keys: readonly string[];
+  parkedAt: number;
+  attemptedAt: number;
+}
+
 export interface ParkedRecords {
   park(orgId: string, recordId: string): Promise<void>;
-  parked(orgId: string, limit: number): Promise<string[]>;
-  unpark(orgId: string, recordId: string): Promise<void>;
+  /** The org's parked records, least recently attempted first (a record that keeps failing goes to the back). */
+  parked(orgId: string, limit: number): Promise<ParkedRecord[]>;
+  /** Another failed attempt: the record moves to the back of the queue. */
+  attempted(orgId: string, record: ParkedRecord): Promise<void>;
+  /** Removes exactly the keys read, never a park written since. */
+  unpark(orgId: string, record: ParkedRecord): Promise<void>;
 }
 
 export interface CitationTriggerDeps {
@@ -145,9 +159,11 @@ async function checkAndRecord(
   orgId: string,
   citations: readonly VerifierCitation[],
   deps: CitationTriggerDeps = service.deps,
+  signal?: AbortSignal,
 ): Promise<number> {
   if (citations.length === 0 || deps.verifier === null) return 0;
-  const results = await deps.verifier.verify(orgId, citations);
+  const results = await deps.verifier.verify(orgId, citations, signal);
+  signal?.throwIfAborted();
   return (await recordVerificationResults(orgId, results, deps.writer()))
     .written;
 }
@@ -273,6 +289,7 @@ export async function checkOnView(
 export async function checkRecordIndexed(
   orgId: string,
   recordId: string,
+  signal?: AbortSignal,
 ): Promise<number> {
   const { deps } = service;
   const memories = service.citedMemories();
@@ -281,6 +298,7 @@ export async function checkRecordIndexed(
     const cited = new Map<string, VerifierCitation>();
     let after: string | undefined;
     for (let read = 0; read < EVENT_MEMORY_BUDGET; read += EVENT_PAGE) {
+      signal?.throwIfAborted();
       const page = await memories.citing(orgId, recordId, {
         limit: EVENT_PAGE,
         ...(after !== undefined ? { after } : {}),
@@ -294,7 +312,7 @@ export async function checkRecordIndexed(
       if (page.length < EVENT_PAGE) break;
       after = page.at(-1)?.memoryId;
     }
-    return checkAndRecord(orgId, [...cited.values()], deps);
+    return checkAndRecord(orgId, [...cited.values()], deps, signal);
   });
 }
 
@@ -381,15 +399,18 @@ export function createCitationVerificationTask(
       return forOrg(orgId, job, async () => {
         // An org's pass starts with the records whose `recordIndexed` check was parked; one kept failing stays parked.
         if (after === undefined && deps.parking !== null && !ctx.task.dryRun) {
-          for (const recordId of await deps.parking.parked(
+          for (const record of await deps.parking.parked(
             orgId,
             PARKED_PER_PASS,
           )) {
             try {
-              await checkRecordIndexed(orgId, recordId);
-              await deps.parking.unpark(orgId, recordId);
+              await checkRecordIndexed(orgId, record.recordId);
+              await deps.parking.unpark(orgId, record);
             } catch (error) {
               result.failed += 1;
+              await deps.parking
+                .attempted(orgId, record)
+                .catch(() => undefined);
               ctx.logger.warn('citation_verify.parked_check_failed', {
                 org_id: orgId,
                 error_class: classifyError(error),
@@ -497,16 +518,23 @@ export function recordIndexedOf(
     : null;
 }
 
-/** Retries of a failed `recordIndexed` check before it is parked, and how long each attempt may take. */
-export const EVENT_RETRY_DELAYS_MS = [1_000, 5_000];
-/** Three attempts of 30 s and the delays stay inside the consumer's 120 s liveness (`createCitationVerifyMessageConsumer`). */
-export const EVENT_ATTEMPT_DEADLINE_MS = 30_000;
+/**
+ * The handler's time budget, park included, inside the consumer's 120 s liveness (`CITATION_VERIFY_LIVENESS_MS`: the
+ * Kafka session and the Redis claim idle): 3 attempts of at most 25 s, each aborted at its deadline and given 2 s to
+ * stop, 5 s of backoff, and a park of at most 10 s, 96 s in all (QA-CIT3b3-4/5).
+ */
+export const EVENT_RETRY_DELAYS_MS = [1_000, 4_000];
+export const EVENT_ATTEMPT_DEADLINE_MS = 25_000;
+export const EVENT_ABORT_GRACE_MS = 2_000;
+export const EVENT_PARK_DEADLINE_MS = 10_000;
 /** How long a failed start waits before the next, the last one repeating. */
 export const START_RETRY_DELAYS_MS = [1_000, 5_000, 30_000, 120_000];
 
 export interface RecordIndexedTiming {
   retryDelaysMs: readonly number[];
   attemptDeadlineMs: number;
+  abortGraceMs: number;
+  parkDeadlineMs: number;
   startRetryDelaysMs: readonly number[];
   sleep: (ms: number) => Promise<void>;
 }
@@ -514,6 +542,8 @@ export interface RecordIndexedTiming {
 const realTiming: RecordIndexedTiming = {
   retryDelaysMs: EVENT_RETRY_DELAYS_MS,
   attemptDeadlineMs: EVENT_ATTEMPT_DEADLINE_MS,
+  abortGraceMs: EVENT_ABORT_GRACE_MS,
+  parkDeadlineMs: EVENT_PARK_DEADLINE_MS,
   startRetryDelaysMs: START_RETRY_DELAYS_MS,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
@@ -539,8 +569,15 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T> {
 /**
  * Follows `recordIndexed` on `entity-events` in a work-queue group of its own (one Node process handles each event).
  * A failed check is tried again with backoff, each attempt within a deadline; still failing, the record is parked for
- * the sweep, and only then is the message acknowledged. A park that fails (the store is out) throws, so every broker
+ * the sweep, and only then is the message acknowledged. A park that fails (the store is out) throws, so the broker
  * delivers the message again: an outage never acknowledges it as done (QA-CIT3b2-4).
+ *
+ * What a key-value outage that outlasts the retries costs differs by broker (QA-CIT3b3-1/7), and is accepted:
+ * - Kafka retries for as long as the outage lasts, and nothing is lost; but the consumer holds there, so every org's
+ *   events behind it wait until the store answers again.
+ * - Redis Streams and PostgreSQL redeliver a bounded number of times (3 deliveries: about 6 and 5 minutes of outage),
+ *   then set the event aside or mark it dead, the poison-message bound. The record is then checked again only by the
+ *   sweep (its rows once `maxAge` old) and, for memory citations written later, V1.2's check on write.
  */
 export class RecordIndexedSubscriber {
   private consumer: IMessageConsumer | null = null;
@@ -588,24 +625,37 @@ export class RecordIndexedSubscriber {
   async handle(message: StreamMessage<unknown>): Promise<void> {
     const event = recordIndexedOf(message.value);
     if (event === null) return;
-    const { retryDelaysMs, attemptDeadlineMs, sleep } = this.timing;
+    const {
+      retryDelaysMs,
+      attemptDeadlineMs,
+      abortGraceMs,
+      parkDeadlineMs,
+      sleep,
+    } = this.timing;
     let failure: unknown;
     for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+      const abort = new AbortController();
+      const check = checkRecordIndexed(
+        event.orgId,
+        event.recordId,
+        abort.signal,
+      );
       try {
-        await within(
-          checkRecordIndexed(event.orgId, event.recordId),
-          attemptDeadlineMs,
-        );
+        await within(check, attemptDeadlineMs);
         return;
       } catch (error) {
         failure = error;
+        // The attempt is stopped, not left running beside the next one: at most one check of the record in flight.
+        abort.abort(error);
+        await within(check, abortGraceMs).catch(() => undefined);
         const delay = retryDelaysMs[attempt];
         if (delay !== undefined) await sleep(delay);
       }
     }
     const parking = service.deps.parking;
     if (parking === null) throw failure;
-    await parking.park(event.orgId, event.recordId);
+    // Bounded like the attempts: a store that hangs throws as one that refuses does, inside the consumer's liveness.
+    await within(parking.park(event.orgId, event.recordId), parkDeadlineMs);
     logger.warn('citation_verify.indexed_check_parked', {
       org_id: event.orgId,
       error_class: classifyError(failure),
@@ -613,9 +663,16 @@ export class RecordIndexedSubscriber {
   }
 }
 
-const PARKED_DIRECTORY = '/services/citationVerify/parked';
+/** Parked records older than this are dropped: the sweep's own max age re-checks their rows by then (QA-CIT3b3-6). */
+export const PARKED_TTL_MS = SWEEP_MAX_AGE_MS;
+const PARK_NAME = /^(\d+)\.(\d+)\.[0-9a-f]{8,32}$/;
 
-/** The parked records in the key-value store, one key per org and record, holding when it was parked. */
+/**
+ * The parked records in the key-value store. Each park is a key of its own, never rewritten: its name carries when it
+ * was last attempted and when it was parked. So a record is moved to the back of the queue by writing a new key and
+ * deleting the one read, and an unpark deletes exactly the keys it read: a park written meanwhile is a key nobody read,
+ * and stays (QA-CIT3b3-3). No compare-and-set is needed for that, so it holds on etcd too.
+ */
 export class KeyValueParkedRecords implements ParkedRecords {
   constructor(
     private readonly kv: Pick<
@@ -625,35 +682,88 @@ export class KeyValueParkedRecords implements ParkedRecords {
     private readonly now: () => number = Date.now,
   ) {}
 
-  async park(orgId: string, recordId: string): Promise<void> {
-    await this.kv.set(`${PARKED_DIRECTORY}/${orgId}/${recordId}`, {
-      parkedAt: this.now(),
-    });
+  private key(
+    orgId: string,
+    recordId: string,
+    attemptedAt: number,
+    parkedAt: number,
+  ): string {
+    return `${CITATION_PARKED_PREFIX}${orgId}/${recordId}/${String(attemptedAt)}.${String(parkedAt)}.${randomBytes(8).toString('hex')}`;
   }
 
-  async parked(orgId: string, limit: number): Promise<string[]> {
-    const prefix = `${PARKED_DIRECTORY}/${orgId}/`;
-    return (await this.kv.listKeysInDirectory(prefix))
-      .map((key) => (key.startsWith(prefix) ? key.slice(prefix.length) : key))
-      .filter((recordId) => ID.test(recordId))
-      .sort()
+  async park(orgId: string, recordId: string): Promise<void> {
+    const now = this.now();
+    await this.kv.set(this.key(orgId, recordId, now, now), 1);
+  }
+
+  async parked(orgId: string, limit: number): Promise<ParkedRecord[]> {
+    const prefix = `${CITATION_PARKED_PREFIX}${orgId}/`;
+    const expired = this.now() - PARKED_TTL_MS;
+    const records = new Map<string, ParkedRecord & { keys: string[] }>();
+    for (const key of await this.kv.listKeysInDirectory(prefix)) {
+      const [recordId, name, ...rest] = (
+        key.startsWith(prefix) ? key.slice(prefix.length) : key
+      ).split('/');
+      const parsed = name === undefined ? null : PARK_NAME.exec(name);
+      if (
+        recordId === undefined ||
+        !ID.test(recordId) ||
+        rest.length > 0 ||
+        !parsed
+      )
+        continue;
+      const attemptedAt = Number(parsed[1]);
+      const parkedAt = Number(parsed[2]);
+      if (parkedAt < expired) {
+        await this.kv.delete(key);
+        continue;
+      }
+      const record = records.get(recordId) ?? {
+        recordId,
+        keys: [],
+        parkedAt,
+        attemptedAt,
+      };
+      record.keys.push(key);
+      record.parkedAt = Math.min(record.parkedAt, parkedAt);
+      record.attemptedAt = Math.max(record.attemptedAt, attemptedAt);
+      records.set(recordId, record);
+    }
+    return [...records.values()]
+      .sort(
+        (a, b) =>
+          a.attemptedAt - b.attemptedAt || (a.recordId < b.recordId ? -1 : 1),
+      )
       .slice(0, limit);
   }
 
-  async unpark(orgId: string, recordId: string): Promise<void> {
-    await this.kv.delete(`${PARKED_DIRECTORY}/${orgId}/${recordId}`);
+  async attempted(orgId: string, record: ParkedRecord): Promise<void> {
+    await this.kv.set(
+      this.key(orgId, record.recordId, this.now(), record.parkedAt),
+      1,
+    );
+    for (const key of record.keys) await this.kv.delete(key);
+  }
+
+  async unpark(_orgId: string, record: ParkedRecord): Promise<void> {
+    for (const key of record.keys) await this.kv.delete(key);
   }
 }
 
 /**
  * With the harness switched off nothing reads the `citation-verify` group. On PostgreSQL a durable group keeps a delivery
- * row for every event on its topic, so it is dropped; Kafka and Redis keep only an offset or a pending list for a group.
+ * row for every event on its topic, so it is dropped once no consumer of it has been seen for the queue's idle window: a
+ * process still reading it (a rolling switch change) keeps it (QA-CIT3b3-10). Kafka and Redis keep only an offset or a
+ * pending list for a group. Answers whether the group went.
  */
 export async function dropCitationVerifyGroup(
   brokerType: MessageBrokerType = getMessageBrokerType(),
-  admin: () => Pick<PgQueueAdminService, 'dropGroup'> = () =>
+  admin: () => Pick<PgQueueAdminService, 'dropIdleGroup'> = () =>
     new PgQueueAdminService(),
-): Promise<void> {
-  if (brokerType !== MessageBrokerType.POSTGRES) return;
-  await admin().dropGroup(CITATION_VERIFY_CONSUMER_GROUP, ENTITY_EVENTS_TOPIC);
+): Promise<boolean> {
+  if (brokerType !== MessageBrokerType.POSTGRES) return false;
+  return admin().dropIdleGroup(
+    CITATION_VERIFY_CONSUMER_GROUP,
+    ENTITY_EVENTS_TOPIC,
+  );
 }

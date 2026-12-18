@@ -322,6 +322,8 @@ export function createNotificationMessageConsumer(
 }
 
 export const CITATION_VERIFY_CONSUMER_GROUP = 'citation-verify';
+/** The citation consumer's liveness: the Kafka session and rebalance, the Redis claim idle. Its handler stays inside. */
+export const CITATION_VERIFY_LIVENESS_MS = NOTIFICATION_CONSUMER_LIVENESS_MS;
 
 /**
  * The citation checks' `recordIndexed` consumer (MEM-V2-CIT-3b), a work queue in a group of its own on every broker.

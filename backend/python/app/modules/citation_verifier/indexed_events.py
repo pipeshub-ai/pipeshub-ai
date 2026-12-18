@@ -95,7 +95,7 @@ async def publish_record_indexed(org_id: str | None, record_id: str, config_serv
 def lazy_producer(config_service: Any, log: logging.Logger) -> ProducerSource:  # noqa: ANN401
     """One broker producer for the process, made on the first event (a process that indexes nothing for a harness org
     never connects one)."""
-    import asyncio
+    import contextlib
 
     from app.services.messaging.config import get_message_broker_type
     from app.services.messaging.messaging_factory import MessagingFactory
@@ -111,7 +111,14 @@ def lazy_producer(config_service: Any, log: logging.Logger) -> ProducerSource:  
             if "producer" not in made:
                 config = await MessagingUtils.create_producer_config_from_service(config_service, "record_indexed_events")
                 producer = MessagingFactory.create_producer(broker_type=get_message_broker_type(), logger=log, config=config)
-                await producer.initialize()
+                try:
+                    await producer.initialize()
+                except BaseException:
+                    # A start that failed, or was cut by the publish's timeout, leaves no half-started producer behind:
+                    # the next publish makes a fresh one (QA-CIT3b3-8).
+                    with contextlib.suppress(Exception):
+                        await asyncio.shield(producer.cleanup())
+                    raise
                 made["producer"] = producer
         return made["producer"]
 

@@ -90,6 +90,12 @@ const SQL = {
     WHERE group_id = $1 AND topic = ANY($2::text[])`,
   dropDeliveries: `/* pipeshub:queue.dropdeliveries */ DELETE FROM platform.queue_deliveries WHERE group_id = $1 AND topic = $2`,
   dropGroup: `/* pipeshub:queue.dropgroup */ DELETE FROM platform.queue_groups WHERE group_id = $1 AND topic = $2`,
+  groupExists: `/* pipeshub:queue.groupexists */ SELECT count(*) AS n FROM platform.queue_groups WHERE group_id = $1 AND topic = $2`,
+  dropIdleGroup: `/* pipeshub:queue.dropidlegroup */
+    WITH gone AS (DELETE FROM platform.queue_groups
+      WHERE group_id = $1 AND topic = $2 AND seen_at < now() - make_interval(secs => $3::double precision)
+      RETURNING group_id, topic)
+    DELETE FROM platform.queue_deliveries d USING gone WHERE d.group_id = gone.group_id AND d.topic = gone.topic`,
   sweepGroups: `/* pipeshub:queue.sweepgroups */
     WITH gone AS (DELETE FROM platform.queue_groups WHERE ephemeral AND seen_at < now() - make_interval(secs => $1::double precision)
                   RETURNING group_id, topic)
@@ -246,6 +252,8 @@ const HANDBACK_TABLE_MAX = 10_000; // hand-back counts kept in memory
 const SAFETY_NET_MS = 300_000; // longest an idle consumer with a LISTEN connection sleeps
 const POLL_MS = 1000; // without LISTEN
 const SWEEP_EVERY_MS = 60_000;
+/** A group no consumer has touched for this long (ten sweep beats) has no consumer left. */
+export const IDLE_GROUP_S = 600;
 const SWEEP_BATCH = 5000;
 const SWEEP_MAX_BATCHES = 40; // per sweep: bounds one tick, the next carries on
 
@@ -728,13 +736,30 @@ export class PgQueueAdminService implements IMessageAdmin {
   }
 
   /**
-   * Removes a durable group and its deliveries from a topic: a group whose consumer no longer runs (its feature switched
-   * off) would otherwise collect a delivery for every message on the topic.
+   * Removes a durable group and its deliveries from a topic once no consumer of it has been seen for `idleS` (a durable
+   * consumer touches its group every minute): a group whose feature was switched off would otherwise collect a delivery
+   * for every message on the topic, and a group a process still reads (a rolling switch change) is left alone. One
+   * statement. Answers whether the group went.
    */
-  async dropGroup(groupId: string, topic: string): Promise<void> {
-    await unit(true, async (tx) => {
-      await tx.query(SQL.dropDeliveries, [groupId, topic]);
-      await tx.query(SQL.dropGroup, [groupId, topic]);
+  async dropIdleGroup(
+    groupId: string,
+    topic: string,
+    idleS: number = IDLE_GROUP_S,
+  ): Promise<boolean> {
+    return unit(true, async (tx) => {
+      const before = await tx.query<{ n: string }>(SQL.groupExists, [
+        groupId,
+        topic,
+      ]);
+      await tx.query(SQL.dropIdleGroup, [groupId, topic, idleS]);
+      const after = await tx.query<{ n: string }>(SQL.groupExists, [
+        groupId,
+        topic,
+      ]);
+      return (
+        Number(before.rows[0]?.n ?? 0) > 0 &&
+        Number(after.rows[0]?.n ?? 0) === 0
+      );
     });
   }
 

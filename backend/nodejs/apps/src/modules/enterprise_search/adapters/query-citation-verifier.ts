@@ -24,6 +24,7 @@ export interface CitationVerifierPort {
   verify(
     orgId: string,
     citations: readonly VerifierCitation[],
+    signal?: AbortSignal,
   ): Promise<CitationVerificationResult[]>;
 }
 
@@ -59,6 +60,7 @@ export class QueryCitationVerifier implements CitationVerifierPort {
   async verify(
     orgId: string,
     citations: readonly VerifierCitation[],
+    signal?: AbortSignal,
   ): Promise<CitationVerificationResult[]> {
     const results: CitationVerificationResult[] = [];
     if (citations.length === 0) return results;
@@ -71,6 +73,8 @@ export class QueryCitationVerifier implements CitationVerifierPort {
       TOKEN_TTL,
     );
     for (let at = 0; at < citations.length; at += CITATIONS_PER_REQUEST) {
+      // A caller that stopped waiting (its deadline passed) sends nothing more, and its request in flight is aborted.
+      signal?.throwIfAborted();
       const response = await new AIServiceCommand<unknown>({
         uri: `${config.aiBackend}/api/v1/citations/internal/verify`,
         method: HttpMethod.POST,
@@ -80,6 +84,7 @@ export class QueryCitationVerifier implements CitationVerifierPort {
         },
         body: { citations: citations.slice(at, at + CITATIONS_PER_REQUEST) },
         timeoutMs: this.timeoutMs,
+        ...(signal !== undefined ? { signal } : {}),
       }).execute();
       if (response.statusCode !== 200) {
         throw new Error(

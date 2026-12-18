@@ -11,6 +11,8 @@ import { runPartition } from '../../helpers/kafka-partition';
 import {
   CITATION_VERIFY_CONSUMER_GROUP,
   createCitationVerifyMessageConsumer,
+  createNotificationMessageConsumer,
+  NOTIFICATION_CONSUMER_GROUP,
 } from '../../../src/libs/services/message-broker.factory';
 
 const appConfig = { kafka: { brokers: ['localhost:9092'] }, redis: { host: 'localhost', port: 6379 } } as never;
@@ -53,6 +55,15 @@ describe('MEM-V2-CIT-3b: the citation-verify consumer', () => {
     const config = configOf('postgres');
     expect(config).to.deep.include({ groupId: CITATION_VERIFY_CONSUMER_GROUP, clientId: CITATION_VERIFY_CONSUMER_GROUP });
     expect(config.ephemeral).to.not.equal(true);
+  });
+
+  it('the notification consumer keeps exactly its own PostgreSQL group, with nothing of the citation tuning', () => {
+    process.env.MESSAGE_BROKER = 'postgres';
+    const consumer = createNotificationMessageConsumer(appConfig, createMockLogger() as never);
+    expect((consumer as unknown as { config: Record<string, unknown> }).config).to.deep.equal({
+      clientId: 'notification-consumer',
+      groupId: NOTIFICATION_CONSUMER_GROUP,
+    });
   });
 
   it('Kafka: a handler that throws leaves its offset uncommitted, so the event comes again; one that returns commits', async () => {
