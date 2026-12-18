@@ -30,6 +30,7 @@ import type {
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importSearchDocs } from './pg-import';
 import { kernelTx } from '../pg';
+import { dropVerificationsOf } from '../citation-verification/pg';
 import { redactableRecordIds } from '../conversation/record-redaction';
 
 interface SearchRow {
@@ -393,11 +394,12 @@ export class PgSemanticSearchRepository
       [k.orgId, ids],
     );
     const hits = oidsOf(gone.rows.flatMap((r) => r.citation_ids));
-    if (hits.length)
-      await k.query(
-        '/* pipeshub:search.delete_hits */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
-        [k.orgId, hits],
-      );
+    if (!hits.length) return;
+    await k.query(
+      '/* pipeshub:search.delete_hits */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
+      [k.orgId, hits],
+    );
+    await dropVerificationsOf(k, hits);
   }
 
   async delete(

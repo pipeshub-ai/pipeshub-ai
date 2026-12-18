@@ -3740,7 +3740,7 @@ class BlobStorage(Transformer):
         self, org_id: str, record_id: str, virtual_record_id: str, metadata_dict: dict,
         document_path: str | None = None,
         *, connector_id: str | None = None, record_group_id: str | None = None,
-        create_if_missing: bool = True,
+        create_if_missing: bool = True, require_mapping: bool = False,
     ) -> str | None:
         """
         On first call, creates a new document. On subsequent calls, overrides in place.
@@ -3760,6 +3760,10 @@ class BlobStorage(Transformer):
                 at a guessed path (no document means no stale state to reset).
                 Raises StorageLookupUnavailableError when the existing one could
                 not be updated, so the caller retries.
+            require_mapping: True when the record's mapping must already exist
+                (the run that saves wrote it): with none, nothing is saved and
+                None is returned, and no mapping is created, so a save racing the
+                record's delete does not bring back what the delete removed.
 
         Returns:
             str | None: metadata document_id if successful
@@ -3773,8 +3777,12 @@ class BlobStorage(Transformer):
                 # As for the record document: a failed lookup must not create a
                 # second metadata document beside the unreferenced first one.
                 doc = await self.graph_provider.get_document(
-                    virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+                    virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+                    # A failed read is not "no mapping": the save would be skipped and COMPLETED written without it.
+                    **({"raise_on_error": True} if require_mapping else {}),
                 )
+                if doc is None and require_mapping:
+                    return None
                 if doc and doc.get("record_metadata_doc_id"):
                     existing_metadata_doc_id = doc["record_metadata_doc_id"]
                 else:
@@ -3835,7 +3843,9 @@ class BlobStorage(Transformer):
                 )
 
             if metadata_document_id and self.graph_provider:
-                await self._map_reconciliation_document(org_id, virtual_record_id, metadata_document_id)
+                await self._map_reconciliation_document(
+                    org_id, virtual_record_id, metadata_document_id, create_mapping=not require_mapping,
+                )
                 self.logger.debug(
                     "✅ Stored metadata mapping: %s -> record_metadata_doc_id=%s",
                     virtual_record_id, metadata_document_id
@@ -3852,7 +3862,7 @@ class BlobStorage(Transformer):
             raise e
 
     async def _map_reconciliation_document(
-        self, org_id: str, virtual_record_id: str, metadata_document_id: str
+        self, org_id: str, virtual_record_id: str, metadata_document_id: str, *, create_mapping: bool = True,
     ) -> None:
         """Name the metadata document on the mapping.
 
@@ -3893,6 +3903,8 @@ class BlobStorage(Transformer):
             "record_metadata_doc_id": metadata_document_id,
             "updatedAt": get_epoch_timestamp_in_ms(),
         }
+        if node is None and not create_mapping:
+            return
         if node is None and await self.graph_provider.create_node_if_absent(
             virtual_record_id, collection,
             {"id": virtual_record_id, "orgId": org_id, "virtualRecordId": virtual_record_id, **fields},

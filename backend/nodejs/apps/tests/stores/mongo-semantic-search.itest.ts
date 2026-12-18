@@ -15,6 +15,8 @@ import { MongoSemanticSearchRepository } from '../../src/libs/repositories/seman
 import Citation from '../../src/modules/enterprise_search/schema/citation.schema';
 import EnterpriseSemanticSearch from '../../src/modules/enterprise_search/schema/search.schema';
 import { describeSemanticSearchContract } from './contract/semantic-search.contract';
+import { MongoCitationVerificationStore } from '../../src/libs/repositories/citation-verification/mongo';
+import { CitationVerificationModel } from '../../src/modules/enterprise_search/schema/citation.verification.schema';
 import { inOrg } from './pg-store-harness';
 
 function requireEnv(name: string): string {
@@ -41,6 +43,7 @@ describe('MongoSemanticSearchRepository against a real MongoDB', function () {
     // Collections must exist before a transaction touches them.
     await EnterpriseSemanticSearch.createCollection();
     await Citation.createCollection();
+    await CitationVerificationModel.createCollection();
   });
 
   after(async () => {
@@ -61,6 +64,7 @@ describe('MongoSemanticSearchRepository against a real MongoDB', function () {
         { $set: { createdAt: at } },
       );
     },
+    verifications: new MongoCitationVerificationStore(),
   });
 
   describe('a record redaction while a search is saved (Mongo, no transaction)', () => {

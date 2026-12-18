@@ -39,6 +39,7 @@ import * as durableRows from './durable-rows/mongo';
 import * as lists from './list/mongo';
 import { CHAT_SOURCE_KIND } from './citation-fields';
 import { unusedCitationIds } from './citations';
+import { dropVerificationsOf } from '../citation-verification/mongo';
 import {
   REDACT_PAGE,
   namesGraphRecord,
@@ -1632,6 +1633,7 @@ export class MongoConversationRepository implements ConversationRepository {
         { _id: { $in: citationIds }, orgId: actor.orgId },
         opts(tx),
       );
+      await dropVerificationsOf(actor.orgId, citationIds, opts(tx));
     }
     // row-writer-exempt: a purged temporary chat's rows go with it; nobody reads them again
     await ChatSessionMessage.deleteMany(
@@ -2079,6 +2081,7 @@ export class MongoConversationRepository implements ConversationRepository {
       { _id: { $in: oids(gone) }, 'metadata.orgId': orgId },
       opts(tx),
     );
+    await dropVerificationsOf(orgId, gone, opts(tx));
   }
 
   async deleteMessages(
@@ -2650,6 +2653,7 @@ export class MongoConversationRepository implements ConversationRepository {
       { _id: { $in: oids(valid) }, 'metadata.orgId': orgId },
       opts(tx),
     );
+    await dropVerificationsOf(orgId, valid, opts(tx));
     return deleted.deletedCount;
   }
 

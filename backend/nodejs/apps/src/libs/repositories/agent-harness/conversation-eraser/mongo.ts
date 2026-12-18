@@ -20,6 +20,7 @@ import { AgentConversation } from '../../../../modules/enterprise_search/schema/
 import { Notifications } from '../../../../modules/notification/schema/notification.schema';
 import { getConversationRepository } from '../../conversation';
 import { unusedCitationIds } from '../../conversation/citations';
+import { dropVerificationsOf } from '../../citation-verification/mongo';
 
 const BATCH = 1_000;
 const MAJORITY = { writeConcern: { w: 'majority' as const } };
@@ -151,6 +152,7 @@ export class HarnessConversationEraser
         },
         MAJORITY,
       );
+      await dropVerificationsOf(orgId, gone, MAJORITY);
       citations += deleted.deletedCount;
     }
     // row-writer-exempt: an erased chat's rows go with it; nobody reads them again

@@ -19,6 +19,18 @@ def _content_hash(data: Any, title: str | None) -> str:  # noqa: ANN401 - block 
     return hashlib.sha256(payload).hexdigest() + ":" + hashlib.md5(payload).hexdigest()
 
 
+#: The metadata's key for the index run that wrote it. Readers that decide anything from the metadata must find all three
+#: equal to the record (``virtualRecordId``, ``lastIndexTimestamp``) and to its mapping (``storedRun``): otherwise the
+#: metadata may describe another run's blocks.
+INDEX_RUN = "indexRun"
+
+
+def index_run_stamp(*, virtual_record_id: str | None, indexed_at_ms: int, stored_run: str | None) -> dict[str, Any]:
+    """The run's stamp. ``indexed_at_ms`` is the ``lastIndexTimestamp`` the same run's COMPLETED write stores;
+    ``stored_run`` the run its stored copy was written under (None when the run wrote none, so it never matches)."""
+    return {"virtualRecordId": virtual_record_id, "indexedAt": indexed_at_ms, "storedRun": stored_run}
+
+
 def _legacy_code_group_hash(text: str) -> str:
     """A code class's hash as code_file_parser wrote it before EMBED_UNITS_VERSION was folded in."""
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()

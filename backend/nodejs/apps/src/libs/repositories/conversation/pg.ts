@@ -137,6 +137,7 @@ import {
   redactedCitationMetadata,
 } from './record-redaction';
 import { kernelTx } from '../pg';
+import { dropVerificationsOf } from '../citation-verification/pg';
 
 const ACTIVE_RUN_WINDOW_MS = 10 * 60 * 1000;
 const ACTIVE_RUN_SETTLE_MS = 15_000;
@@ -2203,6 +2204,7 @@ export class PgConversationRepository
           '/* pipeshub:conversation.delete_temporary_citations */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
           [k.orgId, citationIds],
         );
+        await dropVerificationsOf(k, citationIds);
       }
       await k.query(
         '/* pipeshub:conversation.hard_delete_temporary */ DELETE FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text',
@@ -2891,6 +2893,7 @@ export class PgConversationRepository
       '/* pipeshub:conversation.drop_citations */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
       [k.orgId, gone],
     );
+    await dropVerificationsOf(k, gone);
   }
 
   async deleteMessages(
@@ -3515,6 +3518,7 @@ export class PgConversationRepository
         '/* pipeshub:conversation.delete_citations */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
         [k.orgId, want],
       );
+      await dropVerificationsOf(k, want);
       return r.rowCount ?? 0;
     });
   }

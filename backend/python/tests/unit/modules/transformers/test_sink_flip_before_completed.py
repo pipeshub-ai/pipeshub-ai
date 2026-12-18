@@ -132,3 +132,34 @@ async def test_a_flip_in_the_entity_sync_cancels_the_prefetched_reads() -> None:
         await orch.index(TransformContext(record=_record()))
     await asyncio.sleep(0)
     assert seen and seen[0].cancelled()
+
+
+async def test_the_metadata_is_stamped_with_the_run_that_wrote_the_stored_copy_and_completed_it() -> None:
+    """CIT-3b prerequisite: the saved reconciliation metadata names the run's stored write and the lastIndexTimestamp its
+    COMPLETED write stores, so a reader can tell it from metadata another run left behind."""
+    from app.modules.reconciliation.service import INDEX_RUN
+    from app.modules.transformers.stored_write import STORED_WRITE
+    from app.modules.transformers.transformer import ReconciliationContext
+
+    orch = _sink("NOT_STARTED")
+    orch._save_reconciliation_metadata = type(orch)._save_reconciliation_metadata.__get__(orch)
+    orch._update_indexing_status = type(orch)._update_indexing_status.__get__(orch)
+    orch.graph_provider.update_node_fields_if = AsyncMock(return_value=True)
+    ctx = TransformContext(record=_record())
+    ctx.reconciliation_context = ReconciliationContext(new_metadata={"hash_to_block_ids": {"h": ["b1"]}})
+    clock = iter(range(1_000, 2_000))  # every read of the clock a new time: the stamp must be the one COMPLETED stores
+    with patch.object(sink_module, "notify_record_indexed", AsyncMock()), \
+            patch.object(sink_module, "get_epoch_timestamp_in_ms", lambda: next(clock)):
+        await orch.index(ctx)
+
+    saved = orch.blob_storage.save_reconciliation_metadata.await_args
+    completed = orch.graph_provider.update_node_fields_if.await_args.args[2]
+    assert saved.args[3][INDEX_RUN] == {
+        "virtualRecordId": "vr-1",
+        "indexedAt": completed["lastIndexTimestamp"],
+        "storedRun": ctx.settings[STORED_WRITE].run,
+    }
+    assert saved.args[3]["hash_to_block_ids"] == {"h": ["b1"]}
+    assert INDEX_RUN not in ctx.reconciliation_context.new_metadata  # the run's own copy is not changed
+    assert saved.kwargs["require_mapping"] is True
+    assert orch.blob_storage.save_reconciliation_metadata.await_count == 1

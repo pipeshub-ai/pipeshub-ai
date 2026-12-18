@@ -6,6 +6,7 @@ import EnterpriseSemanticSearch, {
 import { BadRequestError } from '../../errors/http.errors';
 import { ambientOrgId, sessionOf } from '../mongo';
 import { toPlain } from '../plain';
+import { dropVerificationsOf } from '../citation-verification/mongo';
 import { redactableRecordIds } from '../conversation/record-redaction';
 import type { Tx } from '../uow';
 import type {
@@ -249,6 +250,11 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     });
     if (doc === null) return null;
     await Citation.deleteMany({ _id: { $in: doc.citationIds } }, { session });
+    await dropVerificationsOf(
+      orgId,
+      doc.citationIds.map(String),
+      session && { session },
+    );
     return dto(doc);
   }
 
@@ -267,6 +273,11 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     const citationIds = searches.flatMap((search) => search.citationIds);
     await EnterpriseSemanticSearch.deleteMany(filter, { session });
     await Citation.deleteMany({ _id: { $in: citationIds } }, { session });
+    await dropVerificationsOf(
+      orgId,
+      citationIds.map(String),
+      session && { session },
+    );
     return searches.length;
   }
 

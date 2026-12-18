@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2156,
  "claimedTestFiles": 4593,
- "claimedTests": 50246,
+ "claimedTests": 50247,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -16992,7 +16992,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 421,
+   "tests": 422,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -17003,7 +17003,7 @@
    "testsByLevel": {
     "cohesion": 15,
     "contract": 58,
-    "integration": 85,
+    "integration": 86,
     "integration-docker": 16,
     "unit": 247
    },
@@ -17083,7 +17083,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/conversation-erasure.mongo.itest.ts",
      "level": "integration",
      "markers": [],
-     "tests": 2
+     "tests": 3
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/conversation-erasure.pg.itest.ts",

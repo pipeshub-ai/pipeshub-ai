@@ -10,6 +10,7 @@ import type { ConversationListPart, ConversationRepository, ListAccess, MessageD
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
 import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
+import { unverified, type CitationVerificationResult, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 
 export interface ConversationFixture {
   repo: ConversationRepository;
@@ -29,6 +30,8 @@ export interface ConversationFixture {
   storeRawAppliedFilters(sessionId: string, appliedFilters: Record<string, unknown>): Promise<void>;
   /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
   stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
+  /** The same store's citation verification rows (CIT-3b: they go with their citations). */
+  verifications: CitationVerificationWriter;
 }
 
 const CHAT: SessionScope = { kind: 'chat' };
@@ -862,6 +865,48 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.findMessage(s._id, fx.newId(), a!._id)).to.equal(null);
       expect(await repo.deleteMessages([b!._id], org)).to.equal(1);
       expect(await repo.deleteMessages([], org)).to.equal(0);
+    });
+
+    describe('CIT-3b: a citation erased takes its verification row with it', () => {
+      const verified = (citationId: string): CitationVerificationResult => ({
+        citationId, status: 'verified', verifiedRevision: 'r1', checks: [], policy: { mode: 'on_event', maxAgeMs: null },
+      });
+      const verify = async (org: string, ...ids: string[]) => {
+        for (const id of ids) expect(await fx.verifications.recordVerification(org, verified(id), unverified(id, 'on_event'))).to.equal(true);
+      };
+      const rowsOf = async (org: string, ids: string[]) => [...(await fx.verifications.getVerifications(org, ids)).keys()].sort();
+      const cite = (org: string, n: number) =>
+        repo.createCitations(Array.from({ length: n }, (_, i) => ({
+          content: `c${i}`, chunkIndex: i, citationType: 't', metadata: { orgId: org, mimeType: 'm', recordId: 'r', recordName: 'n', origin: 'o' },
+        })));
+
+      it('deleteMessages and deleteCitations: the rows of erased citations go; one another chat still names, and another org\'s, stay', async () => {
+        const org = fx.newId(), user = fx.newId(), other = fx.newId();
+        const [c1, c2, c3] = (await cite(org, 3)).map((c) => c._id);
+        const s1 = await open(org, user);
+        const s2 = await open(org, user);
+        const [m1] = await repo.appendMessages(s1._id, org, [botMsg('a', { citations: [{ citationId: c1! }, { citationId: c3! }] })]);
+        await repo.appendMessages(s2._id, org, [botMsg('b', { citations: [{ citationId: c3! }] })]);
+        await verify(org, c1!, c2!, c3!);
+        await verify(other, c1!);
+
+        expect(await repo.deleteMessages([m1!._id], org)).to.equal(1);
+        expect(await rowsOf(org, [c1!, c2!, c3!])).to.deep.equal([c2!, c3!].sort());
+        expect(await repo.deleteCitations([c2!], org)).to.equal(1);
+        expect(await rowsOf(org, [c1!, c2!, c3!])).to.deep.equal([c3!]);
+        expect(await rowsOf(other, [c1!])).to.deep.equal([c1!]);
+      });
+
+      it('hardDeleteTemporary: the rows of the purged chat\'s citations go with it', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const [c1, c2] = (await cite(org, 2)).map((c) => c._id);
+        const s = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+        await repo.appendMessages(s._id, org, [botMsg('a', { citations: [{ citationId: c1! }] })]);
+        await verify(org, c1!, c2!);
+
+        expect(await repo.hardDeleteTemporary(s._id, actor(org, user))).to.not.equal(null);
+        expect(await rowsOf(org, [c1!, c2!])).to.deep.equal([c2!]);
+      });
     });
 
     it('deleteMessages given a session deletes only that session’s rows', async () => {

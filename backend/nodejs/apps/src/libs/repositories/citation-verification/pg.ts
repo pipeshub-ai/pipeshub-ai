@@ -1,5 +1,6 @@
 /** `conversation.citation_verifications`, the twin of `./mongo.ts`. */
 import type { Tx } from '../uow';
+import type { Tx as PgKernelTx } from '../../db';
 import { kernelTx } from '../pg';
 import { asOrg, inUnit } from '../pg-util';
 import {
@@ -48,6 +49,22 @@ const verificationOf = (r: StoredRow): CitationVerification => ({
     r.last_attempt_status as CitationVerification['lastAttemptStatus'],
   version: Number(r.version),
 });
+
+/**
+ * Deletes the verification rows of citations being erased, in the caller's unit: the same transaction as the citations'
+ * own delete, so a row never outlives its citation (QA-CIT2-7). Not a verifier write: a row with no citation is read by
+ * no one.
+ */
+export async function dropVerificationsOf(
+  k: PgKernelTx,
+  citationIds: readonly string[],
+): Promise<void> {
+  if (!citationIds.length) return;
+  await k.query(
+    '/* pipeshub:conversation.citation_verifications_drop */ DELETE FROM conversation.citation_verifications WHERE org_id = $1 AND id = ANY($2::text[])',
+    [k.orgId, [...new Set(citationIds)].map((id) => rowId(k.orgId, id))],
+  );
+}
 
 export class PgCitationVerificationStore
   implements CitationVerificationWriter, Importable

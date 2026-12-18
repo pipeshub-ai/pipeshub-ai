@@ -242,6 +242,58 @@ class TestSaveReconciliationMetadata:
         assert (node["id"], node["virtualRecordId"], node["record_metadata_doc_id"]) == ("vr", "vr", "meta-new")
 
     @pytest.mark.asyncio
+    async def test_a_required_mapping_that_is_gone_saves_nothing_and_creates_none(self) -> None:
+        """A save before COMPLETED requires the mapping its run wrote: a record deleted meanwhile gets no mapping back."""
+        graph_provider = AsyncMock()
+        graph_provider.get_document = AsyncMock(return_value=None)
+        bs = _make_bs(graph_provider=graph_provider)
+        bs._create_metadata_document = AsyncMock(return_value="meta-new")
+        bs._find_unmapped_record_document = AsyncMock(return_value=None)
+
+        assert await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}, require_mapping=True) is None
+
+        bs._create_metadata_document.assert_not_awaited()
+        bs._find_unmapped_record_document.assert_not_awaited()
+        graph_provider.create_node_if_absent.assert_not_awaited()
+        assert graph_provider.get_document.await_args.kwargs == {"raise_on_error": True}
+
+    @pytest.mark.asyncio
+    async def test_a_required_mapping_whose_read_fails_raises_and_saves_nothing(self) -> None:
+        """An outage is not an absent mapping: the save fails, so COMPLETED is not written after it."""
+        graph_provider = AsyncMock()
+        graph_provider.get_document = AsyncMock(side_effect=RuntimeError("graph down"))
+        bs = _make_bs(graph_provider=graph_provider)
+        bs._create_metadata_document = AsyncMock(return_value="meta-new")
+
+        with pytest.raises(RuntimeError):
+            await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}, require_mapping=True)
+        bs._create_metadata_document.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_required_mapping_deleted_during_the_save_is_not_brought_back(self) -> None:
+        """The mapping is there at the first read and gone when the metadata id is written: no mapping is created."""
+        graph_provider = AsyncMock()
+        graph_provider.get_document = AsyncMock(side_effect=[{"record_doc_id": "rec-doc"}, None])
+        bs = _make_bs(graph_provider=graph_provider)
+        bs._find_unmapped_record_document = AsyncMock(return_value=None)
+        bs._create_metadata_document = AsyncMock(return_value="meta-new")
+
+        await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}, require_mapping=True)
+
+        graph_provider.create_node_if_absent.assert_not_awaited()
+        graph_provider.batch_update_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_required_mapping_that_exists_is_saved_as_before(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_document = AsyncMock(return_value={"record_metadata_doc_id": "existing"})
+        bs = _make_bs(graph_provider=graph_provider)
+        bs._update_metadata_buffer = AsyncMock(return_value=("existing", 1))
+
+        assert await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}, require_mapping=True) == "existing"
+        bs._update_metadata_buffer.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_existing_mapping_uploads_next_version(self):
         graph_provider = AsyncMock()
         graph_provider.get_document = AsyncMock(

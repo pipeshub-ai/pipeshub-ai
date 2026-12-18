@@ -33,6 +33,26 @@ const verificationOf = (doc: ICitationVerification): CitationVerification => ({
   version: doc.version,
 });
 
+/**
+ * Deletes the verification rows of citations being erased, in the caller's session: the same transaction as the
+ * citations' own delete, so a row never outlives its citation (QA-CIT2-7). Not a verifier write: a row with no
+ * citation is read by no one.
+ */
+export async function dropVerificationsOf(
+  orgId: string,
+  citationIds: readonly string[],
+  options?: Parameters<typeof CitationVerificationModel.deleteMany>[1],
+): Promise<void> {
+  if (!citationIds.length) return;
+  await CitationVerificationModel.deleteMany(
+    {
+      _id: { $in: [...new Set(citationIds)].map((id) => rowId(orgId, id)) },
+      orgId,
+    },
+    options,
+  );
+}
+
 /** `citationVerifications`, by `<orgId>:<citationId>`. */
 export class MongoCitationVerificationStore implements CitationVerificationWriter {
   async getVerifications(
