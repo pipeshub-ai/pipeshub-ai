@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2154,
- "claimedTestFiles": 4591,
- "claimedTests": 50247,
+ "harnessTestFiles": 2155,
+ "claimedTestFiles": 4592,
+ "claimedTests": 50250,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3812
+  "unit": 3813
  },
  "components": [
   {
@@ -4598,8 +4598,8 @@
    "id": "WRK",
    "name": "Worker, claimer and loop kernel",
    "status": "built",
-   "files": 280,
-   "tests": 1868,
+   "files": 281,
+   "tests": 1871,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4608,7 +4608,7 @@
     "gate-slow": 1,
     "integration": 2,
     "replay": 17,
-    "unit": 221
+    "unit": 222
    },
    "testsByLevel": {
     "cohesion": 8,
@@ -4618,7 +4618,7 @@
     "gate-slow": 9,
     "integration": 21,
     "replay": 75,
-    "unit": 1389
+    "unit": 1392
    },
    "markers": {
     "fault": 11,
@@ -6108,6 +6108,12 @@
      "level": "unit",
      "markers": [],
      "tests": 7
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/durable/test_tool_result_non_ascii.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness_core/durable/test_ux1_sink_tags.py",
