@@ -215,7 +215,13 @@ export function SearchResultsView() {
     const state = useChatStore.getState();
     const activeSlot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
     const scope = searchScopeOf(state, activeSlot?.threadAgentId?.trim() || null);
-    const request = narrowingToSearchFields(scope.filters, asked, searchResults, Boolean(scope.projectId));
+    // Inside a project, the apps it lists whole (none known before its details load).
+    const projectApps = scope.projectId
+      ? state.projectScope?.projectId === scope.projectId
+        ? state.projectScope.knowledgeDefaults.apps
+        : []
+      : undefined;
+    const request = narrowingToSearchFields(scope.filters, asked, searchResults, projectApps);
     // The picked sources are all outside what this search may read: nothing can match, so nothing is asked.
     if (request === null) {
       widenAbort.current = null;

@@ -14156,6 +14156,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -14632,6 +14640,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -14875,6 +14891,8 @@ components:
           question, the answer is regenerated for it and the stored question is
           replaced once the new answer is saved; a failed run keeps the original
         - `filters` — optional `{ apps?, kb? }` filter object
+        - `noSources` — optional; the question was asked in a project with every
+          one of its sources turned off, so only the project's own files are searched
         - `chatMode` — optional; one of the assistant's modes, the same the stream routes take
         - `modelKey`, `modelName`, `modelFriendlyName` —
           optional non-empty model override fields
@@ -14888,6 +14906,14 @@ components:
         - `answers` — optional changed answers to the question card the reply
           followed; the turn is re-run with them and they replace the saved ones
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -15086,6 +15112,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -15359,6 +15393,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -17657,6 +17699,14 @@ components:
         `outsideDates` is omitted.
       required: [query]
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1

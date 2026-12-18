@@ -180,11 +180,16 @@ describe('narrowingToSearchFields', () => {
   });
 
   // A project may reach an app only through some of its folders: a whole-app pick would lose those records.
-  it("inside a project a source is narrowed in the browser, and the project's scope is sent as it was", () => {
-    const inProject = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'], authorIds: ['u-priya'] }), results, true);
+  it("inside a project a source it lists only in part is narrowed in the browser, with the project's scope as it was", () => {
+    const inProject = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'], authorIds: ['u-priya'] }), results, []);
     expect(inProject?.sourcesInBrowser).toBe(true);
     expect(inProject?.fields.filters).not.toHaveProperty('apps');
     expect(inProject?.fields.filters.people).toEqual([{ roles: ['author'], ids: ['u-priya'] }]);
+  });
+
+  it('inside a project a source it lists whole is sent, and still narrowed in the browser for the project files', () => {
+    const inProject = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), results, ['sp-1']);
+    expect(inProject).toMatchObject({ fields: { filters: { apps: ['sp-1'] } }, sourcesInBrowser: true });
   });
 
   it('never widens the scope the search was asked with', () => {
