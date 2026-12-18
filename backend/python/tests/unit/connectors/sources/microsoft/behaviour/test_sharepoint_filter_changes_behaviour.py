@@ -6,7 +6,8 @@ it, as the processor does.
 
 - What a filter removed comes back when the filter is widened or cleared.
 - A page the date filter leaves out is removed, as a file is.
-- A Site In entry that names no site holds the filter: it removes nothing and the admin is told once.
+- A Site In entry that names no site holds the filter: it removes nothing and the admin is told once, again when
+  the entries not found change.
 """
 
 from __future__ import annotations
@@ -15,11 +16,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 import pytest
-from ms_graph_fakes import page
+from ms_graph_fakes import graph_error, page
 from sharepoint_behaviour_fakes import (
     DRIVE_ID,
     SITE_ID,
     SP_HOST,
+    delta_url,
     drive_path,
     drive_payload,
     ready_connector,
@@ -33,16 +35,19 @@ from test_sharepoint_online_sync_behaviour import (
     OPS_ID,
     OPS_ROOT,
     PAGES,
+    delta_pages,
     run_full_sync,
     serve_eng_and_ops,
     site_page,
 )
 
 from app.config.constants.arangodb import DeleteSource
+from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.sync import sync_runner
 
 OPS_RECORDS = {f"{OPS_DRIVE}:root:{OPS_ROOT}", "o1"}
 NO_SUCH_SITE = f"{SP_HOST},{'0' * 32},{'0' * 32}"
+NOR_THIS_SITE = f"{SP_HOST},{'9' * 32},{'9' * 32}"
 JUNE_2024 = int(datetime(2024, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
 
 
@@ -50,6 +55,11 @@ JUNE_2024 = int(datetime(2024, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
 def no_retry_owed(monkeypatch: pytest.MonkeyPatch) -> None:
     # An incomplete full sync leaves the connector id in this module-level set for the rest of the process.
     monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+
+
+@pytest.fixture(autouse=True)
+def fresh_notice_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(BaseConnector, "_notification_cache", {})
 
 
 @pytest.fixture
@@ -205,3 +215,55 @@ class TestASiteFilterEntryThatNamesNoSite:
 
         assert set(db.records) == before
         assert site_notices(synced) == []
+
+    async def test_a_site_listed_no_more_that_graph_still_has_is_kept_while_the_filter_holds(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        api.on("GET", "/v1.0/sites", page([]))
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+
+        unlinked = await run_full_sync(synced, db, checkpoints)
+
+        assert unlinked == set()
+
+    async def test_a_site_removed_then_included_while_held_is_removed_again_by_a_later_exclusion(
+        self, synced: Any, api: Any, db: Any,  # noqa: ANN401
+    ) -> None:
+        delta_pages(api, {"d1": page([], delta_link=delta_url("d1"))})
+        set_filters(synced, site_ids=sites("in", SITE_ID))
+        await synced.run_sync()
+        assert OPS_ID not in db.record_groups
+
+        set_filters(synced, site_ids=sites("in", SITE_ID, OPS_ID, NO_SUCH_SITE))
+        await synced.run_sync()
+        assert OPS_ID in db.record_groups
+
+        set_filters(synced, site_ids=sites("in", SITE_ID))
+        await synced.run_sync()
+
+        assert OPS_ID not in db.record_groups
+
+    @pytest.mark.parametrize("between", [{}, {"site_ids": sites("not_in", NO_SUCH_SITE)}], ids=["cleared", "not_in"])
+    async def test_an_entry_told_is_told_again_after_the_filter_left_in(
+        self, synced: Any, db: Any, checkpoints: Any, between: dict[str, Any],  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, site_ids=sites("in", NO_SUCH_SITE))
+        await run_full_sync(synced, db, checkpoints)
+        set_filters(synced, **between)
+        await run_full_sync(synced, db, checkpoints)
+        assert len(site_notices(synced)) == 1
+
+        set_filters(synced, site_ids=sites("in", NO_SUCH_SITE))
+        await run_full_sync(synced, db, checkpoints)
+
+        assert len(site_notices(synced)) == 2
+
+    async def test_each_change_of_the_entries_not_found_is_told_even_back_to_one_told_before(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        for missing in (NO_SUCH_SITE, NOR_THIS_SITE, NO_SUCH_SITE):
+            set_filters(synced, site_ids=sites("in", missing))
+            await run_full_sync(synced, db, checkpoints)
+
+        assert [missing in n["message"] for n in site_notices(synced)] == [True, False, True]

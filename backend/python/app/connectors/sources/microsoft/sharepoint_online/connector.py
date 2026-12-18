@@ -1367,11 +1367,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return None
         return subsites
 
-    async def _remove_deleted_sites(self) -> None:
+    async def _remove_deleted_sites(self, *, held: bool = False) -> None:
         """Remove the sites the last complete discovery had and Graph now answers 404 for.
 
         On a full sync, which forgets the remembered sites, the stored ones stand in for them, and one kept
-        is noted kept.
+        is noted kept: one the site filter includes, or any while the filter holds (``_site_filter_held``).
         """
         if not getattr(self, '_discovery_complete', False):
             return
@@ -1389,7 +1389,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 await self.data_entities_processor.on_record_group_deleted(site_id, self.connector_id)
             else:
                 keep.add(site_id)
-                if self._pass_site_ids_filters(site_id):
+                if held or self._pass_site_ids_filters(site_id):
                     await self._keep_stored_site(site_id)
         await tracker.remember(keep)
 
@@ -2077,13 +2077,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         deleted site would otherwise remove every other site. The admin is told once which entries were not found,
         after a complete discovery; an incomplete one holds without telling, as the run reports what it missed."""
         site_filter = self.sync_filters.get(SyncFilterKey.SITE_IDS)
-        if site_filter is None or site_filter.is_empty() or not isinstance(site_filter.value, list):
-            return False
-        operator = site_filter.get_operator()
-        if (operator.value if hasattr(operator, 'value') else str(operator)) != FilterOperator.IN:
-            return False
+        operator = site_filter.get_operator() if site_filter is not None else None
+        under_in = (
+            site_filter is not None and not site_filter.is_empty() and isinstance(site_filter.value, list)
+            and (operator.value if hasattr(operator, 'value') else str(operator)) == FilterOperator.IN
+        )
+        # Cleared, or not In: nothing is missing, so the notice is reset and a later In tells its entries again.
         not_found = [(position, str(value)) for position, value in enumerate(site_filter.value, start=1)
-                     if value not in self._discovered_site_ids]
+                     if value not in self._discovered_site_ids] if under_in else []
         complete = getattr(self, '_discovery_complete', False)
         if complete:
             await self._tell_sites_not_found(not_found)
@@ -2139,6 +2140,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 severity=NotificationSeverity.WARNING,
                 title=title,
                 message=message,
+                # The record below decides what is told once; a repeat after a change must not wait out a back-off.
+                suppress_repeats=False,
             )
             if outcome is not NotificationOutcome.SENT:
                 return
@@ -4277,12 +4280,16 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 self.logger.warning("The disabled accounts are not known yet; no group is read until a trusted user listing")
             else:
                 await self._sync_user_groups(sites)
-            await self._remove_deleted_sites()
-            if await self._site_filter_held():
+            site_filter_held = await self._site_filter_held()
+            await self._remove_deleted_sites(held=site_filter_held)
+            if site_filter_held:
                 # A site that does not exist must not decide what is removed: the sites the filter leaves out are not
                 # synced, but what was synced from them stays.
                 for site_id in sorted(self._filtered_out_site_ids):
                     await self._keep_stored_site(site_id)
+                # A removed site the filter includes again is synced now, so a later exclusion must remove it again.
+                removed = ContainerTracker(self.drive_delta_sync_point, FILTERED_SITES_SYNC_POINT_KEY)
+                await removed.remember(await removed.known() & self._filtered_out_site_ids)
             else:
                 await self._remove_filtered_out(
                     FILTERED_SITES_SYNC_POINT_KEY, self._filtered_out_site_ids, self._forget_site
