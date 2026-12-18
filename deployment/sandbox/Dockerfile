@@ -47,9 +47,12 @@ RUN npm ci --prefix /opt/tsx --omit=dev --ignore-scripts --no-audit --no-fund &&
 # Python data-science and document-generation packages (requirements.in), installed from the hashed
 # lock: wheels only, every file checked against its sha256, nothing resolved at build time (SEC-SC-07).
 COPY requirements.lock /tmp/requirements.lock
-RUN pip install --no-cache-dir --root-user-action=ignore --disable-pip-version-check \
+# pip reaches PyPI with Groups limited to classic curves: OpenSSL 3.5 also offers ML-KEM, which makes the
+# ClientHello span two packets, and some networks drop that handshake to PyPI's CDN so pip times out.
+RUN printf 'openssl_conf=c\n[c]\nssl_conf=s\n[s]\nsystem_default=d\n[d]\nGroups=X25519:secp256r1:secp384r1\n' > /tmp/no-mlkem.cnf && export OPENSSL_CONF=/tmp/no-mlkem.cnf && \
+    pip install --no-cache-dir --root-user-action=ignore --disable-pip-version-check \
         --require-hashes --only-binary=:all: --no-deps -r /tmp/requirements.lock && \
-    rm /tmp/requirements.lock
+    rm /tmp/requirements.lock /tmp/no-mlkem.cnf
 
 # Non-root user. The runtime also pins this user explicitly so an image built
 # on this one cannot silently replace the image default with root.
