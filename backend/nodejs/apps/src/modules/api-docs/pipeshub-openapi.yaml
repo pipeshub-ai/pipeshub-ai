@@ -66210,7 +66210,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: The `projectId` names a project that does not exist or that the caller cannot see, or, where the agent harness serves the chat, no agent with this key is one the caller may use ("Agent not found") (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
+          description: The `projectId` names a project that does not exist or that the caller cannot see, or no agent with this key is one the caller may use ("Agent not found"; a missing agent and one the caller cannot see answer alike, and no conversation is created) (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
           content:
             application/json:
               schema:
@@ -68465,12 +68465,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            `projectId` names no project the caller can see (refused before a
-            conversation is saved), or the AI backend has no agent with this key
-            or the caller has no access to it (an agent not shared with a
-            member is not a 403):
-            that turn fails after the user message is saved, the conversation is
-            kept with status `Failed`, and `X-Conversation-Id` names it.
+            `projectId` names no project the caller can see, or no agent with this
+            key is one the caller may use (an agent not shared with a member is
+            not a 403, and a missing agent answers alike). Both are refused before
+            a conversation is saved, so none is created. An agent removed while
+            the turn runs fails it after the user message is saved: the
+            conversation is kept with status `Failed`, and `X-Conversation-Id`
+            names it.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
