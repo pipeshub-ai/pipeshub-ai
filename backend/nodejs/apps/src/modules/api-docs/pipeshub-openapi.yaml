@@ -14928,7 +14928,9 @@ components:
           replaced once the new answer is saved; a failed run keeps the original
         - `filters` — optional `{ apps?, kb? }` filter object
         - `createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore` — optional date bounds the
-          regenerated answer's searches stay inside, as the stream routes take them
+          regenerated answer's searches stay inside, as the stream routes take them. Like `filters`, they are
+          taken as sent: a bound that is omitted is not reused from the original message, and the regenerated
+          answer's searches have no bound on that date
         - `chatMode` — optional; one of the assistant's modes, the same the stream routes take
         - `modelKey`, `modelName`, `modelFriendlyName` —
           optional non-empty model override fields

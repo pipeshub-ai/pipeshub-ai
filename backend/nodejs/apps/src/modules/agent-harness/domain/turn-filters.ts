@@ -12,6 +12,13 @@ import {
  */
 export const TURN_FILTERS_FEATURE: WorkerFeature = 'turn_filters';
 
+/**
+ * A chat turn's date bounds, which the exact record query of the run holds to as its search does. A worker that does so
+ * advertises `turn_dates`. Never guarded: a worker without it lists records outside the dates, so such a run waits for one
+ * that reads it.
+ */
+export const TURN_DATES_FEATURE: WorkerFeature = 'turn_dates';
+
 const TURN_RECORD_FILTER_KEYS = ['people'] as const;
 
 /** The run input's date bounds: a chat turn's `createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore`. */
@@ -39,6 +46,13 @@ export function turnRecordFiltersOf(
     if (value !== undefined && value !== null) kept[key] = value;
   }
   return kept;
+}
+
+/** Whether a run's input holds its searches to dates. */
+export function carriesTurnDates(
+  input: RunInputSnapshot | null | undefined,
+): boolean {
+  return input != null && Object.keys(turnDatesOfInput(input)).length > 0;
 }
 
 /** Whether a run's input holds its searches to people or to dates. */
