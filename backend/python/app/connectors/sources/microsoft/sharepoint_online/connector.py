@@ -2929,6 +2929,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             permissions: list[Permission] = []
         else:
             file_record.inherit_permissions, permissions = access
+            # A restore replaces the grants: one revoked at the source while the item was in the trash goes, as on a
+            # full sync's first write.
+            if restoring:
+                file_record.rewrite_permissions = True
 
         return RecordUpdate(
             record=file_record,
@@ -3573,6 +3577,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 permissions = []
             else:
                 page_record.inherit_permissions, permissions = page_access
+                if restoring:  # as a restored file's grants (_process_drive_item)
+                    page_record.rewrite_permissions = True
             if not self.indexing_filters.is_enabled(IndexingFilterKey.PAGES, default=True):
                 page_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 

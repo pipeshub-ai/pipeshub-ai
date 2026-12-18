@@ -113,6 +113,21 @@ class TestWhatAFilterRemovedComesBack:
         assert OPS_RECORDS <= set(db.records)
         assert not OPS_RECORDS & set(db.trash)
 
+    async def test_a_restore_replaces_the_grants_and_any_other_write_adds(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, drive_ids=ops_library(synced))
+        await run_full_sync(synced, db, checkpoints)
+        set_filters(synced)
+        writes = len(db.record_batches)
+
+        await synced.run_sync()
+
+        written = {r.external_record_id: r for batch in db.record_batches[writes:] for r in batch}
+        # A grant revoked at the source while it was in the trash must not outlive the restore, on any run.
+        assert all(written[external_id].rewrite_permissions for external_id in OPS_RECORDS)
+        assert not any(r.rewrite_permissions for external_id, r in written.items() if external_id not in OPS_RECORDS)
+
     async def test_pages_left_out_by_a_date_filter_are_removed_and_restored_when_it_is_cleared(
         self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
