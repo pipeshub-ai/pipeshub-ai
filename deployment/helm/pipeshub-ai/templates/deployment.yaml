@@ -28,6 +28,8 @@ spec:
   selector:
     matchLabels:
       {{- include "pipeshub-ai.selectorLabels" . | nindent 6 }}
+      {{- /* The component: without it this selector also matched the store and broker pods, which share the other two labels. */}}
+      app.kubernetes.io/component: main
   template:
     metadata:
       {{- $podAnnotations := deepCopy (.Values.podAnnotations | default dict) }}

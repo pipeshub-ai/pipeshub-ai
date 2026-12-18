@@ -2993,3 +2993,20 @@ does not fit. Takes: opts, limit (a Kubernetes memory quantity), what (for the e
   value: "-Xmx{{ div $mib 2 }}m -Xms{{ div $mib 2 }}m"
 {{- end }}
 {{- end -}}
+
+{{/*
+Whether this upgrade must first replace the app Deployment (selectorMigration): the live Deployment exists and its
+selector does not name the component. The lookup answers nothing under `helm template` and on a first install, so no
+hook renders there. selectorMigration.force renders it regardless.
+*/}}
+{{- define "pipeshub-ai.selectorMigrationNeeded" -}}
+{{- if .Values.selectorMigration.enabled -}}
+{{- $live := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
+{{- if .Values.selectorMigration.force -}}
+true
+{{- else if hasKey $live "spec" -}}
+{{- $match := dig "spec" "selector" "matchLabels" dict $live -}}
+{{- if not (hasKey $match "app.kubernetes.io/component") -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}

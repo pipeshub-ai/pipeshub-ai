@@ -19,6 +19,26 @@ rollingUpdate:
   maxUnavailable: 0
 terminationGracePeriodSeconds: 300
 
+# A Deployment's selector cannot be changed, so a release made before the app Deployment's selector named its component
+# ("app.kubernetes.io/component: main") needs the Deployment object replaced once, without touching its pods. On
+# `helm upgrade` such a release runs a pre-upgrade hook Job that deletes the Deployment with `--cascade=orphan`: the
+# ReplicaSet and pods keep serving, and the new Deployment Helm then creates adopts them and rolls as usual
+# (rollingUpdate above), so nothing restarts for the selector. The hook is rendered only when the live Deployment lacks
+# the component (a lookup, so never by `helm template`, a first install or an already migrated release).
+# Without Helm hooks (--no-hooks, Argo CD or Flux rendering with `helm template`) run the same step yourself before the
+# upgrade: kubectl -n <namespace> delete deployment <release fullname> --cascade=orphan
+selectorMigration:
+  enabled: true
+  # Render the hook whatever the live Deployment looks like (tests, and the one way to rehearse it on `helm template`).
+  force: false
+  # kubectl in a minimal image; mirrored with global.imageRegistry like every other image.
+  image:
+    registry: registry.k8s.io
+    repository: kubectl
+    tag: v1.33.0
+    digest: "sha256:f34045623d83213df513fe9b395b793ebe29941bf3836e3496bd3600ae7677ee"
+    pullPolicy: IfNotPresent
+
 # The security profile (ADR-OPS-07; PIPESHUB_HARDENED in the app). false (the default) keeps what a release of the
 # chart before the security programme rendered, so `helm upgrade` of an existing release changes no network policy,
 # store identity, root filesystem or wire protocol, and the services keep their earlier behaviour (the table in
