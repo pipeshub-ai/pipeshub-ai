@@ -510,6 +510,12 @@ class MissBatcher:
             failure = git_cli.GitFailure("other", type(e).__name__)
         if failure is not None:
             self.failures[key] = failure
+            # The batch applies a refusal itself: every caller may have stopped waiting. Its own claim goes first (a drop leaves a
+            # copy in use), and the copy is marked refused before any caller gets its answer.
+            if batch.lease is not None:
+                batch.lease.release()
+                batch.lease = None
+            await self.content.git.drop_if_refused(key, failure)
         for sha, future in batch.shas.items():
             if not future.done():
                 future.set_result(sha in done)

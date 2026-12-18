@@ -3010,11 +3010,9 @@ class ReposSync:
                 return None  # the cache is not known to be this account's (or another process uses it): the raw read decides
             # The batch owns the lease from here: it holds it until its last chunk is fetched, whether or not this caller still waits.
             if not await self.content.batcher.want(key, project_path, sha, size=size, synced=lambda: self._synced_info(pid), lease=lease):
-                failure = self.content.batcher.failures.pop(key, None)
-                if failure is not None:
-                    await git.drop_if_refused(key, failure)
-                    if verdict_for(failure).rate_limited:
-                        raise self._git_paused(max(git.rate_limit_wait(), 1.0))
+                failure = self.content.batcher.failures.pop(key, None)  # a refusal the batch has applied already
+                if failure is not None and verdict_for(failure).rate_limited:
+                    raise self._git_paused(max(git.rate_limit_wait(), 1.0))
                 return None
             return await self._read_leased(key, project_path, sha)
         except BlobTooLarge as e:

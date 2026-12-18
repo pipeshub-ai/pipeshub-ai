@@ -341,13 +341,12 @@ async def test_git_off_reads_raw_as_before() -> None:
     raw.assert_awaited_once()
 
 
-async def test_a_failed_batch_falls_to_the_raw_read_and_drops_a_refused_cache() -> None:
+async def test_a_failed_batch_falls_to_the_raw_read() -> None:
     cache = _Cache(fetch_ok=False)
     key = RepoKey("org-1", "conn", "7")
     cache.failures[key] = git_cli.GitFailure("not_found")
     repos, raw = _world(cache)
     assert await _read(repos, _record(size=10)) == b"raw bytes"
-    repos.git.drop_if_refused.assert_awaited_once()  # type: ignore[attr-defined]
     raw.assert_awaited_once()
 
 
@@ -1386,6 +1385,27 @@ class TestTheLeaseIsHeldWhileGitIsUsed(TestCacheAccess):
         await asyncio.gather(*list(batcher._tasks))
         assert seen == [True], "the batch fetched without a lease once its caller was gone"
         assert not _other_account_checks(tmp_path)
+
+    async def test_a_batch_refused_after_its_caller_gave_up_still_drops_the_copy(self, tmp_path, monkeypatch) -> None:
+        """Nobody waits for the answer any more: the batch itself applies the refusal, so a later cache hit cannot serve the bytes."""
+        repos, key, batcher = await self._batcher(tmp_path, monkeypatch)
+        started, go = asyncio.Event(), asyncio.Event()
+
+        async def fetch(k, path, shas, sizes, synced):
+            started.set()
+            await go.wait()
+            return set(), git_cli.GitFailure("auth", "403")
+
+        batcher._fetch = fetch  # type: ignore[method-assign]
+        lease = await repos.git.lease(key)
+        caller = asyncio.ensure_future(batcher.want(key, "g/p", A, size=1, synced=AsyncMock(return_value=("h" * 40, 1)), lease=lease))
+        await started.wait()
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        go.set()
+        await asyncio.gather(*list(batcher._tasks))
+        assert not (tmp_path / "org1" / "conn1" / "7" / "content.git").exists(), "the refused copy outlived a batch nobody waited for"
 
     async def test_a_cancelled_read_does_not_cancel_another_read_of_the_same_blob(self, tmp_path, monkeypatch) -> None:
         """Two files with the same content wait on one blob: the first read is cancelled while the batch still takes callers, and
