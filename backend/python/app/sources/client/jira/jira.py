@@ -255,6 +255,8 @@ class JiraClient(IClient):
         config_service: ConfigurationService,
         connector_instance_id: Optional[str] = None,
         connector_type: str = "Jira",
+        *,
+        public_only: bool = True,
     ) -> "JiraClient":
         """Build JiraClient using configuration service
         Args:
@@ -264,6 +266,9 @@ class JiraClient(IClient):
             connector_type: Registry name of the calling connector. Selects which
                 ``/services/oauth/<type>`` list the shared OAuth app is read from —
                 a Cloud Personal instance's app id is not in the workspace Jira list.
+            public_only: Send requests to public addresses only. The default is strict: a
+                caller that builds a client for a team connector passes
+                ``public_only_for_scope(scope)`` (see ``app.connectors.core.address_policy``)
         Returns:
             JiraClient instance
         """
@@ -367,6 +372,8 @@ class JiraClient(IClient):
         else:
             raise ValueError(f"Invalid auth type: {auth_type}")
 
+        if public_only:
+            client.require_public_addresses()
         jira_client = cls(client)
         jira_client.site_url = (site_url or "").rstrip("/") or None
         return jira_client

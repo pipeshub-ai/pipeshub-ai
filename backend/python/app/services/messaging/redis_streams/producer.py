@@ -39,13 +39,17 @@ class RedisStreamsProducer(IMessagingProducer):
         self._owner_loop: asyncio.AbstractEventLoop | None = None
         self._lock = asyncio.Lock()
 
-    def _xadd_trim(self) -> dict[str, object]:
-        """Producer-side trimming applies only in legacy ``maxlen`` mode.
+    def _xadd_trim(self, topic: str) -> dict[str, object]:
+        """Producer-side trimming applies to a topic with its own cap
+        (``topic_max_len``), and otherwise only in legacy ``maxlen`` mode.
 
         By default nothing is trimmed on write: ``MAXLEN`` ignores consumer
         progress and drops unconsumed events. ``StreamRetention`` trims
         behind the consumer groups instead.
         """
+        cap = self.config.topic_max_len.get(topic)
+        if cap is not None:
+            return {"maxlen": cap, "approximate": True}
         if self.config.retention_mode != "maxlen":
             return {}
         return {"maxlen": self.config.max_len, "approximate": True}
@@ -135,7 +139,7 @@ class RedisStreamsProducer(IMessagingProducer):
             await self.redis.xadd(  # type: ignore
                 topic,
                 fields,
-                **self._xadd_trim(),
+                **self._xadd_trim(topic),
             )
 
             self.logger.debug("Message successfully published to Redis stream %s", topic)
@@ -185,7 +189,7 @@ class RedisStreamsProducer(IMessagingProducer):
                 pipeline.xadd(
                     topic,
                     fields,
-                    **self._xadd_trim(),
+                    **self._xadd_trim(topic),
                 )
             # Per-message results, not one all-or-nothing raise: callers use
             # them to record exactly which records were accepted.

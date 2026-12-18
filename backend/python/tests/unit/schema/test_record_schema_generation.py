@@ -77,9 +77,13 @@ APPS_PINNED = {
     6: "135532f980ebbb86e7298eca7d23c0104be023edc7702c251084bc155bce6575",  # + entityFacetsState, Phase, AfterKey, Errors, Exhausted
     # Builds with the property sweep stamped 6 for their own rule (5 + propSweepEpoch, propSweep); 7 is above both.
     7: "f126a589f37741f194a8c265c4a163d255d2eb2107cda444064cda2276e94c7e",  # 6 + propSweepEpoch, propSweep
-    # This change's own builds stamped 7 for their rule (f0f5912ff2fe5e812fd418f99cd5e0f21697c9f8e32d05767bcb45f121840237: 6 + the
-    # sync progress fields), which collides with main's 7 above; 8 is above both.
-    8: "18608a56d3e0530838d25f7d8bc2c76d73596ce7f6f08ae2207cae9f04cb26d3",  # 7 + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
+    8: "416aa83ffdeec758e5f44f469d735453043fc77e2632bfa8a2412c3c91042ae6",  # + bootResumeToken
+    9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore (round 14's rule: a database a round-14 build raised to 9 must be widened by 10)
+    10: "70bf61d6e62d196528d7a8dc2c66d00d72f96faea9b53b269e3d336617581b00",  # + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt
+    # This change's own builds stamped 7, then 8, for their rule (f0f5912ff2fe5e812fd418f99cd5e0f21697c9f8e32d05767bcb45f121840237
+    # and 18608a56d3e0530838d25f7d8bc2c76d73596ce7f6f08ae2207cae9f04cb26d3: the sync progress fields on main's 6, then 7), which
+    # collide with main's own; 11 is above them all.
+    11: "69c5efaddb33fed512d86a8f15a65914e56979e40fca8aac21fd2be662ddd461",  # 10 + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
 }
 
 # The shared pins, before a build adds its own: only these go in schema_pins.ledger.

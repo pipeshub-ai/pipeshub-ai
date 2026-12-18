@@ -77,6 +77,7 @@ from app.services.graph_db.common.utils import (
     kh_author_edges,
     record_status_field,
 )
+from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
 from app.utils.db_query_log import expecting
 
 if TYPE_CHECKING:
@@ -1520,13 +1521,9 @@ _BYTE_UNITS = {"": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**
 
 def _virtual_id_map(rows: list[dict[str, Any]]) -> dict[str, str]:
     """virtualRecordId -> recordId from a ``collect([vid, rid]) AS pairs`` row,
-    first seen winning. One row, not one per record: the driver builds and
-    converts a record object per row, which dominated these maps' cost."""
-    out: dict[str, str] = {}
-    for vid, rid in (rows[0].get("pairs") or []) if rows else ():
-        if vid and rid and vid not in out:
-            out[vid] = rid
-    return out
+    the smallest record id winning, so that readers who reach one content through different grants cite the same record.
+    One row, not one per record: the driver builds and converts a record object per row, which dominated these maps' cost."""
+    return smallest_per_virtual_id((rows[0].get("pairs") or []) if rows else ())
 
 
 class _TransientContainers(Exception):
@@ -9890,6 +9887,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         reason: str | None = None,
         *,
         entities_owed: bool = False,
+        promoted_ids: list[str] | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -9900,6 +9898,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             new_indexing_status (str): The new indexing status to set
             virtual_record_id (Optional[str]): Optional virtual record ID to set
             transaction (Optional[str]): Optional transaction ID
+            promoted_ids (Optional[list[str]]): When given, the ids of the duplicates updated are appended to it
 
         Returns:
             int: Number of records updated
@@ -10048,7 +10047,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 if not bookkeeping_ok:
                     return -1
 
-            promoted = await self._promote_queued_copies(updated_records, transaction)
+            promoted = await self._promote_queued_copies(updated_records, transaction, promoted_ids)
             self.logger.debug(
                 f"✅ Updated {promoted} of {len(queued_records)} QUEUED duplicate record(s) to status {new_indexing_status}"
             )
@@ -10062,9 +10061,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="update_queued_duplicates_status")
             return -1
 
-    async def _promote_queued_copies(self, updates: list[dict], transaction: str | None) -> int:
+    async def _promote_queued_copies(
+        self, updates: list[dict], transaction: str | None, promoted_ids: list[str] | None = None
+    ) -> int:
         """Write each copy's new status only while it is still QUEUED and holds no Force reindex request, in the statement that
-        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written."""
+        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written;
+        ``promoted_ids``, when given, gets their ids."""
         if not updates:
             return 0
         collection = CollectionNames.RECORDS.value
@@ -10084,7 +10086,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             parameters={"nodes": _in_lock_order(nodes, _by_id)},
             txn_id=transaction,
         )
-        return len(rows or [])
+        written = rows or []
+        if promoted_ids is not None:
+            promoted_ids.extend(row["id"] for row in written)
+        return len(written)
 
     async def copy_document_relationships(
         self,
@@ -10634,11 +10639,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 rows = [DatedRow(*payload) for payload in dict.fromkeys(tuple(p) for p in found)]
                 return rows if limit is None else rows[:limit]
 
-            # Build virtualRecordId -> recordId map (first seen wins for dedup)
-            virtual_id_to_record_id: dict[str, str] = {}
-            for payload in found:
-                if payload[0] and payload[1]:
-                    virtual_id_to_record_id.setdefault(payload[0], payload[1])
+            # Build virtualRecordId -> recordId map (the smallest record id wins for dedup)
+            virtual_id_to_record_id = smallest_per_virtual_id((payload[0], payload[1]) for payload in found)
 
             elapsed_time = time.time() - start_time
             self.logger.debug(
@@ -10664,10 +10666,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         raise_on_error: bool = False,
         with_dates: bool = False,
         limit: int | None = None,
+        exclude_app_ids: frozenset[str] = frozenset(),
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
         With ``with_dates``, every row instead, with its dates (``dated_scope``); with ``limit`` too, at most that many.
+        A KB in ``exclude_app_ids`` is left out, even when named in ``kb_ids``.
 
         Args:
             user_id: The userId field value
@@ -10691,17 +10695,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # file collection) are excluded so they never surface in
             # unscoped search. An explicit kb_ids list — how a project chat
             # reaches its own hidden KB — is honoured as-is.
-            kb_filter_clause = ""
-            if kb_ids:
-                kb_filter_clause = f" WHERE {cypher_app_in_org('kb', '$orgId')} AND kb.id IN $kb_ids"
-            else:
-                kb_filter_clause = f" WHERE {cypher_app_in_org('kb', '$orgId')} AND coalesce(kb.isHidden, false) = false"
+            kb_scope = " AND kb.id IN $kb_ids" if kb_ids else " AND coalesce(kb.isHidden, false) = false"
+            kb_filter_clause = f" WHERE {cypher_app_in_org('kb', '$orgId')}{kb_scope} AND NOT kb.id IN $exclude_app_ids"
 
             # Prepare parameters (populated further below, and mutated by time-range conditions)
             parameters = {
                 "userId": user_id,
                 "orgId": org_id,
-                "completedStatus": ProgressStatus.COMPLETED.value
+                "completedStatus": ProgressStatus.COMPLETED.value,
+                "exclude_app_ids": sorted(exclude_app_ids),
             }
 
             if kb_ids:
@@ -10737,7 +10739,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 WHERE ute.type = "USER"
                 OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {{type: "KB"}})
                 // Only a team and a collection of the request's organization count
-                WHERE tke.type = "TEAM" AND {cypher_team_of_org('team', '$orgId')} AND {cypher_app_in_org('kb', '$orgId')}{' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'}
+                WHERE tke.type = "TEAM" AND {cypher_team_of_org('team', '$orgId')} AND {cypher_app_in_org('kb', '$orgId')}{' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'} AND NOT kb.id IN $exclude_app_ids
                 OPTIONAL MATCH (r:Record)-[:BELONGS_TO]->(kb)
                 WHERE {cypher_searchable_record("r")}
                   AND {live_record}
@@ -10764,7 +10766,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return _dated_rows(await self.client.execute_query(query, parameters=parameters))
             results = await self.client.execute_query(query, parameters=parameters, plain=True)
 
-            # Build virtualRecordId -> recordId map (first seen wins for dedup)
+            # Build virtualRecordId -> recordId map (the smallest record id wins for dedup)
             virtual_id_to_record_id = _virtual_id_map(results)
 
             elapsed_time = time.time() - start_time
@@ -11125,8 +11127,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         kb_ids: list[str] | None,
         *,
         raise_on_error: bool = False,
+        exclude_app_ids: frozenset[str] = frozenset(),
     ) -> dict[str, str]:
-        """KB half of the accessible map: live access check, cached contents.
+        """KB half of the accessible map: live access check, cached contents. A KB in ``exclude_app_ids`` is left out.
 
         Only valid for an unfiltered request — the cached per-KB maps carry no
         metadata filter or time range, so the caller must have ruled both out.
@@ -11139,8 +11142,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             accessible = await self._get_accessible_kb_ids(
                 user_id, org_id, include_hidden=bool(kb_ids)
             )
-            accessible_set = set(accessible)
-            targets = [kb for kb in kb_ids if kb in accessible_set] if kb_ids else accessible
+            accessible_set = set(accessible) - exclude_app_ids
+            targets = [kb for kb in (kb_ids or accessible) if kb in accessible_set]
 
             if not targets:
                 return {}
@@ -11155,21 +11158,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return_exceptions=True,
             )
 
-            # Iterated in `targets` order so the merge stays first-seen-wins,
-            # matching what the single uncached query returns.
+            # The smallest record id wins for a virtualRecordId held by several Collections, as in the single uncached query.
             merged: dict[str, str] = {}
             for result in maps:
                 if isinstance(result, Exception):
                     raise result
-                for vid, rid in result.items():
-                    if vid not in merged:
-                        merged[vid] = rid
+                merge_smallest(merged, result)
             return merged
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                     op="_get_kb_virtual_ids_cached", step="cache_lookup")
             return await self._get_kb_virtual_ids(
-                user_id, org_id, kb_ids, None, raise_on_error=raise_on_error
+                user_id, org_id, kb_ids, None, raise_on_error=raise_on_error, exclude_app_ids=exclude_app_ids,
             )
 
     async def get_accessible_connector_types(
@@ -11623,16 +11623,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
+                kb_read = functools.partial(self._get_kb_virtual_ids, exclude_app_ids=exclude_app_ids)
                 if copies and row_limit is not None:
-                    return lambda: self._get_kb_virtual_ids(  # type: ignore[return-value]
+                    return lambda: kb_read(  # type: ignore[return-value]
                         user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
                         raise_on_error=True, with_dates=True, limit=row_limit,
                     )
                 if copies:
                     return rows_within(
                         shared,
-                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
-                        lambda span: self._get_kb_virtual_ids(
+                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
+                        lambda span: kb_read(
                             user_id, org_id, kb_filter, metadata_filters, time_range=span,
                             raise_on_error=True, with_dates=True,
                         ),
@@ -11640,19 +11641,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     )
                 if use_cache:
                     return self._get_kb_virtual_ids_cached(
-                        user_id, org_id, kb_filter, raise_on_error=raise_on_error
+                        user_id, org_id, kb_filter, raise_on_error=raise_on_error, exclude_app_ids=exclude_app_ids,
                     )
                 if shared is not None:
                     return read_within(
                         shared,
-                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
-                        lambda: self._get_kb_virtual_ids(
+                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
+                        lambda: kb_read(
                             user_id, org_id, kb_filter, metadata_filters, time_range=shared.span,
                             raise_on_error=True, with_dates=True,
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
                     )
-                return self._get_kb_virtual_ids(
+                return kb_read(
                     user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
                     raise_on_error=raise_on_error,
                 )
@@ -11665,8 +11666,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 tasks.extend(connector_task(cid) for cid in connector_app_ids_set)
                 tasks.append(kb_task(None))
             else:
-                # Scope order, so a virtualRecordId shared by two scoped apps
-                # resolves to the one named first.
                 connectors_to_query = [cid for cid in scope if cid in connector_app_ids_set]
                 tasks.extend(connector_task(cid) for cid in connectors_to_query)
                 # Every other id may be a Collection. The KB query matches only
@@ -11710,16 +11709,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if copies:
                 return copies_of([r for r in results if not isinstance(r, Exception)])
 
-            # Step 6: Merge all virtualRecordId -> recordId dicts (first seen wins)
+            # Step 6: Merge all virtualRecordId -> recordId dicts. The smallest record id wins, whichever task answered first (task order follows a set).
             virtual_id_to_record_id: dict[str, str] = {}
             for i, result in enumerate(results):
                 if isinstance(result, Exception):
                     self.logger.error(f"Task {i} failed: {str(result)}")
                     continue
                 if result:
-                    for vid, rid in result.items():
-                        if vid not in virtual_id_to_record_id:
-                            virtual_id_to_record_id[vid] = rid
+                    merge_smallest(virtual_id_to_record_id, result)
 
             total_time = time.time() - start_time
 
@@ -26563,6 +26560,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             """
         else:
             # Without a total only the page is read: a row of it the check refuses is dropped and the page read again (the caller's loop).
+            # The sorted rows are collected and cut as a list, as the counted page does, never ended by `LIMIT`: the planner turns ORDER BY + LIMIT
+            # into a Top operator, which on a connector of tens of thousands of rows runs past the per-query memory cap (a sort holds a small fraction of it).
             sort = self._kh_v2_sort_cypher(
                 sort_field, sort_dir, carry=probe_carry, where=keyset, reverse=direction == "prev",
                 lowered=state,
@@ -26570,8 +26569,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             tail = f"""
         {filter_clause}
         {sort}
-        LIMIT $kh_limit
-        WITH collect({{id: node.id, sortKey: sortKey, nullRank: nullRank{probe_field}}}) AS page
+        WITH collect({{id: node.id, sortKey: sortKey, nullRank: nullRank{probe_field}}}) AS rows
+        WITH rows[0..$kh_limit] AS page
         WITH page, null AS total, null AS nRecord, null AS nFolder, null AS nGroup, {probes_of.format("page")} AS khProbes
             """
         enrich = f"""

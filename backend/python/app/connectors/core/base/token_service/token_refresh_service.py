@@ -690,7 +690,8 @@ class TokenRefreshService:
         oauth_flow_config[AuthFieldKeys.CLIENT_ID] = client_id
         oauth_flow_config[AuthFieldKeys.CLIENT_SECRET] = client_secret
 
-        return self._with_address_rule(oauth_flow_config, connector_scope, shared_oauth_config)
+        # The URLs and credentials here are the connector's own, not the org app's: it vouches for none of them.
+        return self._with_address_rule(oauth_flow_config, connector_scope, {})
 
     @staticmethod
     def _with_address_rule(

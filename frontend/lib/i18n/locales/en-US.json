@@ -878,6 +878,7 @@
     "emptyCollection": "This collection is empty",
     "addFirstItem": "Add your first item to get started",
     "folderEmpty": "This folder is empty",
+    "emptyPageMore": "No items on this page. More may follow.",
     "itemStats": "You have {{collections}} Collections, {{files}} Files inside this collection folder",
     "searchPlaceholder": "eg: Sales Docs",
     "searchMinChars": "Minimum 2 characters required for search",
@@ -887,6 +888,7 @@
     "noRecords": "No records found",
     "collectionsLoadFailed": "We couldn't load your collections. Check your connection, then select {{action}}.",
     "searchEmptyHint": "Couldn't find what you are searching for. Try searching for something else.",
+    "filtersUnread": "Some filters could not be checked yet. This list loads as soon as they can be, or clear the filters to see everything.",
     "adjustFiltersHint": "Select a different source or adjust your filters",
     "addFromCollectionsHint": "You can add your company files or folders from the Collections",
     "addFilesHint": "Add your files or folders",
@@ -3510,7 +3512,7 @@
           "CAPS_TOO_LOW": "The local model servers are too small for this mode.",
           "SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
           "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses.",
-          "BELOW_DEPLOYMENT_FLOOR": "This deployment is set to a Private mode, so this mode can't be chosen."
+          "BELOW_DEPLOYMENT_FLOOR": "This server was installed to require a Private mode, so Cloud models can't be chosen here. Only whoever runs the server can change it."
         },
         "liveness": {
           "live": "Live",
@@ -3527,7 +3529,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Private modes are not turned on for this deployment.",
           "AI_MODE_CONTRACT_MISMATCH": "The server's mode settings have changed. Reload the page and try again.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "This deployment doesn't allow that mode.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "This server was installed to require a Private mode, so Cloud models can't be chosen here. Only whoever runs the server can change it.",
           "AI_MODE_CARD_BLOCKED": "This mode can't be chosen yet.",
           "AI_MODE_SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
           "AI_MODE_DIFF_CHANGED": "The AI model settings changed since this preview. Review the updated changes and confirm again.",
@@ -3645,7 +3647,8 @@
             "keepMax": "Results kept",
             "sparseList": "Keyword search lists"
           }
-        }
+        },
+        "howToChange": "How to change this"
       },
       "locality": {
         "label": "Runs on this network (local)",
@@ -4222,6 +4225,7 @@
         "saveSuccessDescription": "You can change the limit in the future",
         "languageSaveSuccess": "Response language saved",
         "languageSaveSuccessDescription": "New answers use it from the next message",
+        "saveWarning": "Saved, with a warning",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"

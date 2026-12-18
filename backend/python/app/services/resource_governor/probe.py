@@ -997,7 +997,7 @@ class SystemResourceProbe:
                 log_failure,  # imported here: the lane child processes import this module and must print nothing
             )
 
-            log_failure(logger, "probe.peek_failed", exc, note="falling back to a default snapshot")
+            log_failure(logger, "probe.peek_failed", exc, include_error_text=False, note="falling back to a default snapshot")
             return ResourceSnapshot(
                 cpu_quota=1.0, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None,
                 mem_limit_bytes=None, mem_working_set_bytes=None, source="error",

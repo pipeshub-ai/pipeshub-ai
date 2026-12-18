@@ -91,6 +91,9 @@ if TYPE_CHECKING:
 # `turn_filters`: a run whose input carries the chat turn's `filters.people` / `filters.types` or its date bounds, which
 # every knowledge search of this worker's runs holds to. Never guarded: run without them its searches would widen.
 # Every worker of this build.
+# `resolved_notes`: this worker folds `context.noted`, a resolved note (MEM-V2 V1.5, fold version 9). Node names the event
+# on a claim only while every live worker advertises this, so a mixed fleet never strands a session. Every worker of
+# this build.
 # Each is a name of the contract's `WorkerFeature`, which Node reads too.
 PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "agent_code",
@@ -122,6 +125,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "region_aware",
     "release_pin",
     "resolved_config",
+    "resolved_notes",
     "run_gates",
     "run_surface",
     "sandbox_command",

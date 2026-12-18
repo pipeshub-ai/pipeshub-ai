@@ -15,6 +15,7 @@ import { ProjectService } from '../../projects/services/project.service';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
 import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
+import { chosenFiltersOf } from './stored-scope';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 
@@ -221,8 +222,24 @@ export function applyProjectScope(
     records: context.knowledgeScope?.records ?? [],
   };
   // A selection below app level is the whole scope of the turn: an empty
-  // apps/kb list then means none of them, not the whole project.
+  // apps/kb list then means none of them, not the whole project. Ids
+  // added for a build's own search narrow the turn; they select nothing.
+  // Read as the stored scope reads it (the whole filters), on a copy the view cannot change.
+  const chosen = chosenFiltersOf(
+    Object.fromEntries(
+      Object.entries(
+        (aiPayload.filters as Record<string, unknown> | undefined) ?? {},
+      ).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? (value as unknown[]).slice() : value,
+      ]),
+    ),
+  );
   const hasSelection = SELECTION_FILTER_KEYS.some(
+    (key) => (readIdArray(chosen[key])?.length ?? 0) > 0,
+  );
+  // Ids sent on below app level, chosen or added, still get the project bound to be checked against.
+  const forwardsBelowApps = SELECTION_FILTER_KEYS.some(
     (key) => (readIdArray(requestedFilters[key])?.length ?? 0) > 0,
   );
   const narrow = (
@@ -256,10 +273,21 @@ export function applyProjectScope(
     !hasSelection && !requestedApps?.length && !requestedKb?.length;
   const belowApps = requestedNothing
     ? Object.fromEntries(
-        Object.entries(projectBelowApps).filter(([, ids]) => ids.length > 0),
+        // A list the request still carries (ids a build added) joins the project's, which is searched too.
+        Object.entries(projectBelowApps)
+          .filter(([, ids]) => ids.length > 0)
+          .map(([key, ids]) => [
+            key,
+            [
+              ...new Set([
+                ...(readIdArray(requestedFilters[key]) ?? []),
+                ...ids,
+              ]),
+            ],
+          ]),
       )
     : {};
-  if (hasSelection || Object.keys(belowApps).length > 0) {
+  if (forwardsBelowApps || Object.keys(belowApps).length > 0) {
     aiPayload.allowedFilters = {
       apps: [
         ...projectApps,

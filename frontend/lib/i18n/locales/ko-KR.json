@@ -875,6 +875,7 @@
     "emptyCollection": "이 컬렉션은 비어 있습니다",
     "addFirstItem": "첫 번째 항목을 추가하여 시작하세요",
     "folderEmpty": "이 폴더는 비어 있습니다",
+    "emptyPageMore": "이 페이지에는 항목이 없습니다. 다음 페이지에 더 있을 수 있습니다.",
     "itemStats": "이 컬렉션 폴더에는 컬렉션 {{collections}}개, 파일 {{files}}개가 있습니다",
     "searchPlaceholder": "예: 영업 문서",
     "searchMinChars": "검색하려면 최소 2자 이상 입력해야 합니다",
@@ -884,6 +885,7 @@
     "noRecords": "레코드를 찾을 수 없습니다",
     "collectionsLoadFailed": "컬렉션을 불러오지 못했습니다. 연결을 확인한 다음 \"{{action}}\"을(를) 선택하세요.",
     "searchEmptyHint": "찾으시는 항목이 없습니다. 다른 검색어로 시도해 보세요.",
+    "filtersUnread": "일부 필터를 아직 확인하지 못했습니다. 확인되는 즉시 이 목록이 로드되며, 필터를 지우면 모든 항목을 볼 수 있습니다.",
     "adjustFiltersHint": "다른 소스를 선택하거나 필터를 조정하세요",
     "addFromCollectionsHint": "컬렉션에서 회사 파일이나 폴더를 추가할 수 있습니다",
     "addFilesHint": "파일이나 폴더를 추가하세요",
@@ -3474,7 +3476,7 @@
           "CAPS_TOO_LOW": "로컬 모델 서버가 이 모드에 비해 너무 작습니다.",
           "SETTINGS_LOCKED": "이 워크스페이스의 AI 모델 설정은 다른 곳에서 관리되며 여기서는 읽기 전용입니다.",
           "PRIVATE_ENDPOINTS_BLOCKED": "모델 엔드포인트 정책이 사설 네트워크 주소를 차단합니다.",
-          "BELOW_DEPLOYMENT_FLOOR": "이 배포는 비공개 모드로 설정되어 있어 이 모드를 선택할 수 없습니다."
+          "BELOW_DEPLOYMENT_FLOOR": "이 서버는 비공개 모드를 요구하도록 설치되어 여기서는 클라우드 모델을 선택할 수 없습니다. 서버를 운영하는 사람만 변경할 수 있습니다."
         },
         "liveness": {
           "live": "즉시",
@@ -3491,7 +3493,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "이 배포에서는 비공개 모드가 켜져 있지 않습니다.",
           "AI_MODE_CONTRACT_MISMATCH": "서버의 모드 설정이 변경되었습니다. 페이지를 새로 고친 후 다시 시도하세요.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "이 배포에서는 해당 모드를 허용하지 않습니다.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "이 서버는 비공개 모드를 요구하도록 설치되어 여기서는 클라우드 모델을 선택할 수 없습니다. 서버를 운영하는 사람만 변경할 수 있습니다.",
           "AI_MODE_CARD_BLOCKED": "이 모드는 아직 선택할 수 없습니다.",
           "AI_MODE_SETTINGS_LOCKED": "이 워크스페이스의 AI 모델 설정은 다른 곳에서 관리되며 여기서는 읽기 전용입니다.",
           "AI_MODE_DIFF_CHANGED": "이 미리보기 이후 AI 모델 설정이 변경되었습니다. 업데이트된 변경 사항을 검토하고 다시 확인하세요.",
@@ -3609,7 +3611,8 @@
             "keepMax": "유지할 결과 수",
             "sparseList": "키워드 검색 목록"
           }
-        }
+        },
+        "howToChange": "변경 방법"
       },
       "locality": {
         "label": "이 네트워크에서 실행(로컬)",
@@ -4185,6 +4188,7 @@
         "saveSuccessDescription": "나중에 제한을 변경할 수 있습니다",
         "languageSaveSuccess": "응답 언어가 저장되었습니다",
         "languageSaveSuccessDescription": "다음 메시지부터 새 답변에 적용됩니다",
+        "saveWarning": "저장되었지만 경고가 있습니다",
         "saveError": "Labs 설정 업데이트에 실패했습니다",
         "discardSuccess": "편집 내용을 취소했습니다",
         "discardSuccessDescription": "변경 사항이 되돌려졌습니다"

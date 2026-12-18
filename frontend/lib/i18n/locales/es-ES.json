@@ -868,6 +868,7 @@
     "emptyCollection": "Esta colección está vacía",
     "addFirstItem": "Agrega tu primer elemento para comenzar",
     "folderEmpty": "Esta carpeta está vacía",
+    "emptyPageMore": "No hay elementos en esta página. Puede haber más.",
     "itemStats": "Tienes {{collections}} colecciones, {{files}} archivos dentro de esta carpeta de colección",
     "searchPlaceholder": "ej: Documentos de ventas",
     "searchMinChars": "La búsqueda requiere al menos 2 caracteres",
@@ -877,6 +878,7 @@
     "noRecords": "No se han encontrado registros",
     "collectionsLoadFailed": "No se han podido cargar sus colecciones. Compruebe su conexión y, a continuación, seleccione «{{action}}».",
     "searchEmptyHint": "No se ha encontrado lo que busca. Pruebe a buscar otra cosa.",
+    "filtersUnread": "Aún no se han podido comprobar algunos filtros. Esta lista se carga en cuanto se puedan comprobar, o quita los filtros para verlo todo.",
     "adjustFiltersHint": "Seleccione otra fuente o ajuste los filtros",
     "addFromCollectionsHint": "Puede añadir los archivos o las carpetas de su empresa desde Colecciones",
     "addFilesHint": "Añada sus archivos o carpetas",
@@ -3456,7 +3458,7 @@
           "CAPS_TOO_LOW": "Los servidores de modelos locales son demasiado pequeños para este modo.",
           "SETTINGS_LOCKED": "La configuración de modelos de IA de este espacio de trabajo se gestiona en otro lugar y aquí es de solo lectura.",
           "PRIVATE_ENDPOINTS_BLOCKED": "La política de endpoints de modelos bloquea las direcciones de red privadas.",
-          "BELOW_DEPLOYMENT_FLOOR": "Esta implementación está configurada en un modo privado, por lo que no se puede elegir este modo."
+          "BELOW_DEPLOYMENT_FLOOR": "Este servidor se instaló para exigir un modo privado, así que aquí no se pueden elegir Modelos en la nube. Solo quien administra el servidor puede cambiarlo."
         },
         "liveness": {
           "live": "Inmediato",
@@ -3473,7 +3475,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Los modos privados no están activados en esta implementación.",
           "AI_MODE_CONTRACT_MISMATCH": "La configuración de modos del servidor ha cambiado. Recarga la página e inténtalo de nuevo.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Esta implementación no permite ese modo.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Este servidor se instaló para exigir un modo privado, así que aquí no se pueden elegir Modelos en la nube. Solo quien administra el servidor puede cambiarlo.",
           "AI_MODE_CARD_BLOCKED": "Este modo aún no se puede elegir.",
           "AI_MODE_SETTINGS_LOCKED": "La configuración de modelos de IA de este espacio de trabajo se gestiona en otro lugar y aquí es de solo lectura.",
           "AI_MODE_DIFF_CHANGED": "La configuración de modelos de IA cambió desde esta vista previa. Revisa los cambios actualizados y vuelve a confirmar.",
@@ -3591,7 +3593,8 @@
             "keepMax": "Resultados conservados",
             "sparseList": "Listas de búsqueda por palabras clave"
           }
-        }
+        },
+        "howToChange": "Cómo cambiarlo"
       },
       "locality": {
         "label": "Se ejecuta en esta red (local)",
@@ -4159,6 +4162,7 @@
         "saveSuccessDescription": "Podrás cambiar el límite más adelante",
         "languageSaveSuccess": "Idioma de respuesta guardado",
         "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
+        "saveWarning": "Guardado, con una advertencia",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Cambios descartados",
         "discardSuccessDescription": "Se han revertido tus cambios"

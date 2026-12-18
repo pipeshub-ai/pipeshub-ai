@@ -902,6 +902,7 @@
     "emptyCollection": "Tato kolekce je prázdná",
     "addFirstItem": "Začněte přidáním první položky",
     "folderEmpty": "Tato složka je prázdná",
+    "emptyPageMore": "Na této stránce nejsou žádné položky. Mohou následovat další.",
     "itemStats": "V této složce kolekce máte {{collections}} kolekcí a {{files}} souborů",
     "searchPlaceholder": "např. Obchodní dokumenty",
     "searchMinChars": "Pro vyhledávání jsou potřeba alespoň 2 znaky",
@@ -911,6 +912,7 @@
     "noRecords": "Nebyly nalezeny žádné záznamy",
     "collectionsLoadFailed": "Nepodařilo se načíst vaše kolekce. Zkontrolujte připojení a poté vyberte {{action}}.",
     "searchEmptyHint": "Nepodařilo se najít, co hledáte. Zkuste vyhledat něco jiného.",
+    "filtersUnread": "Některé filtry zatím nešlo ověřit. Seznam se načte, jakmile to půjde, nebo zrušte filtry a zobrazte vše.",
     "adjustFiltersHint": "Vyberte jiný zdroj nebo upravte filtry",
     "addFromCollectionsHint": "Firemní soubory nebo složky můžete přidat z kolekcí",
     "addFilesHint": "Přidejte své soubory nebo složky",
@@ -3634,7 +3636,7 @@
           "CAPS_TOO_LOW": "Místní servery modelů jsou pro tento režim příliš malé.",
           "SETTINGS_LOCKED": "Nastavení modelů AI tohoto pracovního prostoru se spravuje jinde a zde je jen pro čtení.",
           "PRIVATE_ENDPOINTS_BLOCKED": "Zásada pro koncové body modelů blokuje soukromé síťové adresy.",
-          "BELOW_DEPLOYMENT_FLOOR": "Toto nasazení je nastaveno na soukromý režim, proto tento režim nelze zvolit."
+          "BELOW_DEPLOYMENT_FLOOR": "Tento server byl nainstalován tak, aby vyžadoval soukromý režim, proto zde nelze zvolit Cloudové modely. Změnit to může jen ten, kdo server spravuje."
         },
         "liveness": {
           "live": "Okamžitě",
@@ -3651,7 +3653,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Soukromé režimy nejsou pro toto nasazení zapnuté.",
           "AI_MODE_CONTRACT_MISMATCH": "Nastavení režimů na serveru se změnilo. Načtěte stránku znovu a zkuste to znovu.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Toto nasazení tento režim nepovoluje.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Tento server byl nainstalován tak, aby vyžadoval soukromý režim, proto zde nelze zvolit Cloudové modely. Změnit to může jen ten, kdo server spravuje.",
           "AI_MODE_CARD_BLOCKED": "Tento režim zatím nelze zvolit.",
           "AI_MODE_SETTINGS_LOCKED": "Nastavení modelů AI tohoto pracovního prostoru se spravuje jinde a zde je jen pro čtení.",
           "AI_MODE_DIFF_CHANGED": "Nastavení modelů AI se od tohoto náhledu změnilo. Zkontrolujte aktualizované změny a potvrďte znovu.",
@@ -3769,7 +3771,8 @@
             "keepMax": "Ponechané výsledky",
             "sparseList": "Seznamy hledání podle klíčových slov"
           }
-        }
+        },
+        "howToChange": "Jak to změnit"
       },
       "locality": {
         "label": "Běží v této síti (místní)",
@@ -4348,6 +4351,7 @@
         "saveSuccessDescription": "Limit můžete kdykoli později změnit",
         "languageSaveSuccess": "Jazyk odpovědí uložen",
         "languageSaveSuccessDescription": "Nové odpovědi ho použijí od další zprávy",
+        "saveWarning": "Uloženo s upozorněním",
         "saveError": "Nepodařilo se aktualizovat nastavení Labs",
         "discardSuccess": "Úpravy byly zahozeny",
         "discardSuccessDescription": "Vaše změny byly vráceny zpět"

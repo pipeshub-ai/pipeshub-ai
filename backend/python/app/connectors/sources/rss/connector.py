@@ -33,6 +33,7 @@ from app.connectors.sources.web.fetch_strategy import (
     fetch_url_with_fallback,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -196,6 +197,8 @@ class RSSConnector(BaseConnector):
 
         # HTTP session
         self.session: Optional[aiohttp.ClientSession] = None
+        # WEB_CONNECTOR_ALLOWED_HOSTS opens internal hosts to an admin's (team) feeds, never a member's.
+        self._operator_hosts = not public_only_for_scope(self.scope)
 
         # Tracking state
         self.processed_urls: Set[str] = set()
@@ -213,6 +216,7 @@ class RSSConnector(BaseConnector):
             timeout = aiohttp.ClientTimeout(total=30)
             self.session = create_guarded_session(
                 via_proxy=True,
+                operator_hosts=self._operator_hosts,
                 timeout=timeout,
                 headers={
                     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
@@ -619,6 +623,7 @@ class RSSConnector(BaseConnector):
 
         try:
             result = await fetch_url_with_fallback(
+                operator_hosts=self._operator_hosts,
                 url=feed_url, session=self.session, logger=self.logger, max_size_mb=MAX_FETCH_SIZE_MB
             )
             if result is None or result.status_code >= HttpStatusCode.BAD_REQUEST.value:
@@ -680,6 +685,7 @@ class RSSConnector(BaseConnector):
             seen.add(page_url)
             try:
                 result = await fetch_url_with_fallback(
+                    operator_hosts=self._operator_hosts,
                     url=page_url, session=self.session, logger=self.logger, max_size_mb=MAX_FETCH_SIZE_MB
                 )
                 if result is None or result.status_code >= HttpStatusCode.BAD_REQUEST.value:
@@ -836,6 +842,7 @@ class RSSConnector(BaseConnector):
         """
         try:
             result = await fetch_url_with_fallback(
+                operator_hosts=self._operator_hosts,
                 url=url, session=self.session, logger=self.logger, max_size_mb=MAX_FETCH_SIZE_MB
             )
             if result is None or result.status_code >= HttpStatusCode.BAD_REQUEST.value:

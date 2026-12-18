@@ -856,6 +856,7 @@
     "emptyCollection": "Diese Sammlung ist leer",
     "addFirstItem": "Fügen Sie Ihr erstes Element hinzu, um loszulegen",
     "folderEmpty": "Dieser Ordner ist leer",
+    "emptyPageMore": "Keine Elemente auf dieser Seite. Es können weitere folgen.",
     "itemStats": "Sie haben {{collections}} Sammlungen, {{files}} Dateien in diesem Sammlungsordner",
     "searchPlaceholder": "z.B.: Vertriebsdokumente",
     "searchMinChars": "Für die Suche sind mindestens 2 Zeichen erforderlich",
@@ -865,6 +866,7 @@
     "noRecords": "Keine Datensätze gefunden",
     "collectionsLoadFailed": "Ihre Sammlungen konnten nicht geladen werden. Prüfen Sie Ihre Verbindung und wählen Sie dann „{{action}}“.",
     "searchEmptyHint": "Keine passenden Ergebnisse gefunden. Versuchen Sie einen anderen Suchbegriff.",
+    "filtersUnread": "Einige Filter konnten noch nicht geprüft werden. Die Liste lädt, sobald sie geprüft werden können. Oder setzen Sie die Filter zurück, um alles zu sehen.",
     "adjustFiltersHint": "Wählen Sie eine andere Quelle oder passen Sie Ihre Filter an",
     "addFromCollectionsHint": "Sie können Unternehmensdateien oder -ordner über die Sammlungen hinzufügen",
     "addFilesHint": "Fügen Sie Ihre Dateien oder Ordner hinzu",
@@ -3396,7 +3398,7 @@
           "CAPS_TOO_LOW": "Die lokalen Modellserver sind für diesen Modus zu klein.",
           "SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
           "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen.",
-          "BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung ist auf einen privaten Modus festgelegt, daher kann dieser Modus nicht gewählt werden."
+          "BELOW_DEPLOYMENT_FLOOR": "Dieser Server wurde so installiert, dass er einen privaten Modus verlangt, daher können Cloud-Modelle hier nicht gewählt werden. Nur wer den Server betreibt, kann das ändern."
         },
         "liveness": {
           "live": "Sofort",
@@ -3413,7 +3415,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Private Modi sind für diese Bereitstellung nicht aktiviert.",
           "AI_MODE_CONTRACT_MISMATCH": "Die Moduseinstellungen des Servers haben sich geändert. Laden Sie die Seite neu und versuchen Sie es erneut.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung erlaubt diesen Modus nicht.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Dieser Server wurde so installiert, dass er einen privaten Modus verlangt, daher können Cloud-Modelle hier nicht gewählt werden. Nur wer den Server betreibt, kann das ändern.",
           "AI_MODE_CARD_BLOCKED": "Dieser Modus kann noch nicht gewählt werden.",
           "AI_MODE_SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
           "AI_MODE_DIFF_CHANGED": "Die KI-Modelleinstellungen haben sich seit dieser Vorschau geändert. Prüfen Sie die aktualisierten Änderungen und bestätigen Sie erneut.",
@@ -3531,7 +3533,8 @@
             "keepMax": "Behaltene Ergebnisse",
             "sparseList": "Stichwort-Suchlisten"
           }
-        }
+        },
+        "howToChange": "So ändern Sie das"
       },
       "locality": {
         "label": "Läuft in diesem Netzwerk (lokal)",
@@ -4108,6 +4111,7 @@
         "saveSuccessDescription": "Sie können das Limit später ändern",
         "languageSaveSuccess": "Antwortsprache gespeichert",
         "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
+        "saveWarning": "Gespeichert, mit einer Warnung",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"

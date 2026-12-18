@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Badge, Box, Button, Callout, Flex, Grid, Heading, Text } from '@radix-ui/themes';
+import { Badge, Box, Button, Callout, Flex, Grid, Heading, Link, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
@@ -28,6 +28,11 @@ import { ModeDiffDialog } from './mode-diff-dialog';
 import { ModeAdvancedDrawer } from './mode-advanced-drawer';
 
 const NO_OVERRIDES: AiModeOverrides = {};
+
+/** A reason the workspace admin cannot fix on this page: where the docs say who can, and how. */
+const REASON_DOCS: Readonly<Record<string, string>> = {
+  BELOW_DEPLOYMENT_FLOOR: 'https://docs.pipeshub.com/ai-models/ai-modes#holding-a-deployment-to-a-private-mode',
+};
 
 const STATE_COLOR: Record<AiModeCardState, 'jade' | 'gray' | 'amber' | 'red'> = {
   current: 'jade',
@@ -179,6 +184,11 @@ export function ModeCardRow({
                               {/* A card that can be chosen has nothing blocking it: its reasons are advice. */}
                               <Text size="1" color={choosable ? 'gray' : 'amber'}>{term.text}</Text>
                               <AiModeRawId term={term} />
+                              {REASON_DOCS[reason] ? (
+                                <Link size="1" href={REASON_DOCS[reason]} target="_blank" rel="noopener noreferrer">
+                                  {t('workspace.aiModels.aiMode.howToChange')}
+                                </Link>
+                              ) : null}
                             </Flex>
                           </li>
                         );

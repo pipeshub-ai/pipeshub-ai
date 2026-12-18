@@ -315,6 +315,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -329,7 +330,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -342,7 +343,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -514,6 +515,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -528,7 +530,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -541,7 +543,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -1848,6 +1850,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -1862,7 +1865,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -1875,7 +1878,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -1955,6 +1958,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -1969,7 +1973,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -1982,7 +1986,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2069,6 +2073,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -2083,7 +2088,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -2096,7 +2101,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2205,6 +2210,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -2219,7 +2225,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -2232,7 +2238,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2319,6 +2325,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -2333,7 +2340,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -2346,7 +2353,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2433,6 +2440,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -2447,7 +2455,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -2460,7 +2468,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2547,6 +2555,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -2561,7 +2570,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -2574,7 +2583,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2683,6 +2692,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -2697,7 +2707,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -2710,7 +2720,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "875",
+     "content-length": "892",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2799,6 +2809,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -2813,7 +2824,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -2826,7 +2837,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "875",
+     "content-length": "892",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2981,6 +2992,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -2995,7 +3007,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -3008,7 +3020,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -3195,6 +3207,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -3209,7 +3222,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -3222,7 +3235,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -3387,6 +3400,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -3401,7 +3415,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -3414,7 +3428,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -3579,6 +3593,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -3593,7 +3608,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -3606,7 +3621,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -3770,6 +3785,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -3784,7 +3800,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -3797,7 +3813,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -3961,6 +3977,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -3975,7 +3992,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -3988,7 +4005,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4121,6 +4138,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -4135,7 +4153,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -4148,7 +4166,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4284,6 +4302,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -4298,7 +4317,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -4311,7 +4330,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4434,6 +4453,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -4448,7 +4468,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -4461,7 +4481,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4596,6 +4616,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -4610,7 +4631,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -4623,7 +4644,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4763,6 +4784,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -4777,7 +4799,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -4790,7 +4812,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4912,6 +4934,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -4926,7 +4949,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -4939,7 +4962,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5067,6 +5090,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -5081,7 +5105,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -5094,7 +5118,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5275,6 +5299,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -5289,7 +5314,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -5302,7 +5327,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5438,6 +5463,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -5452,7 +5478,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -5465,7 +5491,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5602,6 +5628,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -5616,7 +5643,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -5629,7 +5656,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5780,6 +5807,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -5794,7 +5822,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -5807,7 +5835,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5956,6 +5984,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -5970,7 +5999,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -5983,7 +6012,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -6119,6 +6148,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -6133,7 +6163,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -6146,7 +6176,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -6266,6 +6296,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -6280,7 +6311,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -6293,7 +6324,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -6434,6 +6465,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -6448,7 +6480,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -6461,7 +6493,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -6608,6 +6640,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -6622,7 +6655,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -6635,7 +6668,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -6781,6 +6814,7 @@
        "region_aware",
        "release_pin",
        "resolved_config",
+       "resolved_notes",
        "run_gates",
        "run_surface",
        "sandbox_command",
@@ -6795,7 +6829,7 @@
        "vendor_signin",
        "workspace_forks"
       ],
-      "foldVersion": 8,
+      "foldVersion": 9,
       "harnessMajor": 2,
       "supportedSchemaVersions": [
        2,
@@ -6808,7 +6842,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "879",
+     "content-length": "896",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },

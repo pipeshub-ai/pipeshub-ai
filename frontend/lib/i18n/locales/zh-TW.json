@@ -875,6 +875,7 @@
     "emptyCollection": "此集合是空的",
     "addFirstItem": "新增您的第一個項目以開始使用",
     "folderEmpty": "此資料夾是空的",
+    "emptyPageMore": "此頁沒有項目，後面可能還有。",
     "itemStats": "此集合資料夾內共有 {{collections}} 個集合、{{files}} 個檔案",
     "searchPlaceholder": "例如：銷售文件",
     "searchMinChars": "搜尋至少需要 2 個字元",
@@ -884,6 +885,7 @@
     "noRecords": "找不到記錄",
     "collectionsLoadFailed": "無法載入您的集合。請檢查網路連線，然後選取「{{action}}」。",
     "searchEmptyHint": "找不到您要尋找的內容。請嘗試搜尋其他項目。",
+    "filtersUnread": "部分篩選條件暫時無法檢查。可檢查後此清單會立即載入，也可以清除篩選條件查看全部內容。",
     "adjustFiltersHint": "請選擇其他來源或調整篩選條件",
     "addFromCollectionsHint": "您可以從集合中新增公司的檔案或資料夾",
     "addFilesHint": "新增您的檔案或資料夾",
@@ -3474,7 +3476,7 @@
           "CAPS_TOO_LOW": "本機模型伺服器對此模式來說太小。",
           "SETTINGS_LOCKED": "此工作區的 AI 模型設定由其他地方管理，在這裡為唯讀。",
           "PRIVATE_ENDPOINTS_BLOCKED": "模型端點政策封鎖了私人網路位址。",
-          "BELOW_DEPLOYMENT_FLOOR": "此部署已設為私人模式，因此無法選擇此模式。"
+          "BELOW_DEPLOYMENT_FLOOR": "此伺服器安裝時要求使用私人模式，因此這裡無法選擇雲端模型。只有執行該伺服器的人可以變更。"
         },
         "liveness": {
           "live": "即時",
@@ -3491,7 +3493,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "此部署未開啟私有模式。",
           "AI_MODE_CONTRACT_MISMATCH": "伺服器的模式設定已變更。請重新載入頁面後再試。",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此部署不允許該模式。",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此伺服器安裝時要求使用私人模式，因此這裡無法選擇雲端模型。只有執行該伺服器的人可以變更。",
           "AI_MODE_CARD_BLOCKED": "暫時無法選擇此模式。",
           "AI_MODE_SETTINGS_LOCKED": "此工作區的 AI 模型設定由其他地方管理，在這裡為唯讀。",
           "AI_MODE_DIFF_CHANGED": "自此預覽以來 AI 模型設定已變更。請檢視更新後的變更並再次確認。",
@@ -3609,7 +3611,8 @@
             "keepMax": "保留結果數",
             "sparseList": "關鍵字搜尋清單"
           }
-        }
+        },
+        "howToChange": "如何變更"
       },
       "locality": {
         "label": "在此網路上執行（本機）",
@@ -4185,6 +4188,7 @@
         "saveSuccessDescription": "您日後仍可變更此限制",
         "languageSaveSuccess": "回覆語言已儲存",
         "languageSaveSuccessDescription": "從下一則訊息起，新的回答將使用該語言",
+        "saveWarning": "已儲存，但有一則警告",
         "saveError": "更新實驗室設定失敗",
         "discardSuccess": "已捨棄編輯",
         "discardSuccessDescription": "您的變更已還原"

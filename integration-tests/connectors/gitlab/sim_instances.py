@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import copy
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 # The sync account is the login the suite runs PipesHub as: the connector's creator is that PipesHub user, and a
@@ -85,6 +85,19 @@ def base_instance(**overrides: Any) -> dict[str, Any]:
         "sync_account": "admin"}
     doc.update(overrides)
     return copy.deepcopy(doc)
+
+
+def settled_instance() -> dict[str, Any]:
+    """The base instance for a test that deletes the issue ``closed`` or the merge request ``mr1``. Both were last changed
+    an hour ago, because the connector does not look up an item changed in the last 15 minutes. A second merge request
+    stays behind: a project GitLab lists no merge request of at all keeps the stored ones for 24 hours."""
+    doc = base_instance()
+    widgets = next(p for p in doc["projects"] if p["key"] == "widgets")
+    hour_ago = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    for item in (next(i for i in widgets["issues"] if i["key"] == "closed"), widgets["mrs"][0]):
+        item.update(created_at=hour_ago, updated_at=hour_ago)
+    widgets["mrs"].append({"key": "mr2", "title": "Staying change", "author": "dev"})
+    return doc
 
 
 def issues(n: int, *, prefix: str = "Issue", project: str = "widgets") -> list[dict[str, Any]]:

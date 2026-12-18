@@ -29,6 +29,9 @@ from app.config.constants.service import (
     TokenScopes,
     config_node_constants,
 )
+from app.connectors.core.base.data_processor.indexing_off_deindex import (
+    manual_indexing_on,
+)
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.services.conversation_redaction_intents import (
     record_redaction_intent,
@@ -76,6 +79,7 @@ from app.modules.indexing.connector_off_events import (
     RecordHeldForDelete,
     SameBytesSkipPending,
     already_indexed,
+    auto_indexing_turned_off,
     connector_gated_event,
     connector_state,
     gating_connector_id,
@@ -1882,6 +1886,28 @@ class RecordEventHandler(BaseEventService):
             record_group_id,
         )
 
+    async def _parked_while_off_on_manual(self, record: dict, payload: dict) -> bool:
+        """Whether a record parked while its connector was off belongs to a connector with manual indexing on. Unknown
+        is not "auto" while the stranded sweep can send the record again once the mode reads; with the sweep off nothing
+        would (the turn-on re-queue marks the record QUEUED after it publishes), so it is indexed as before. An event the
+        turn-on sent because it could not read the mode (sweep off) is indexed too: held now, it would stay QUEUED."""
+        connector_id = gating_connector_id(record)
+        if (
+            payload.get("indexingModeUnread") is True
+            or record.get("reason") != CONNECTOR_OFF or connector_id is None
+            or record.get("indexingStatus") != ProgressStatus.AUTO_INDEX_OFF.value
+        ):
+            return False
+        try:
+            return await manual_indexing_on(self.config_service, connector_id)
+        except Exception as e:
+            hold = messaging_env.stranded_record_republish_after_seconds > 0
+            self.logger.warning(
+                "Could not read the indexing mode of connector %s (%s): %s",
+                connector_id, "left for the stranded sweep" if hold else "indexing the record", e,
+            )
+            return hold
+
     async def _trigger_next_queued_duplicate(
         self, record_id: str, virtual_record_id, *, fail_copies_on_error: bool = True,
     ) -> None:
@@ -3378,6 +3404,27 @@ class RecordEventHandler(BaseEventService):
 
 
 
+            # A Force reindex the event is, or the record holds, was asked for and runs. A fields-only record costs
+            # nothing: it is marked done below.
+            asked_for = refresh_run is not None and (refresh_run.refresh or refresh_run.seen or refresh_run.intent_id)
+            if (
+                not parse_now and not asked_for and record.get("recordType") not in FIELDS_ONLY_RECORD_TYPES
+                and auto_indexing_turned_off(
+                    event_type, payload, record, held_for_manual=await self._parked_while_off_on_manual(record, payload),
+                )
+            ):
+                self.logger.debug("Skipping indexing for record %s: automatic indexing was turned off after it was queued", record_id)
+                note(outcome="skipped", reason="auto_index_off")
+                # The finally block releases no copies from AUTO_INDEX_OFF: a copy on a connector that indexes gets its
+                # own turn, as after a refusal.
+                await self._trigger_next_queued_duplicate(
+                    record_id, record.get("virtualRecordId"),
+                    fail_copies_on_error=messaging_env.stranded_record_republish_after_seconds <= 0,
+                )
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
+
             if parse_now:
                 refusal = await self._parse_now_refusal(record, payload)
                 if refusal is not None:
@@ -3554,7 +3601,7 @@ class RecordEventHandler(BaseEventService):
                 reason = (
                     file_too_large_to_read(decision.limited_as)
                     if decision.refusal == "too_large"
-                    else unsupported_file_type(decision.judged_extension)
+                    else unsupported_file_type(decision.judged_extension, envelope=decision.envelope)
                 )
                 await self.__update_document_status(
                     record_id=record_id,

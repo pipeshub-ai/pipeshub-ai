@@ -381,6 +381,10 @@ PORTS: dict[str, tuple[str, str]] = {
         "harness_core.kernel.durable.transcript.PlainImportedHistory",
         "harness_core.testing.contracts.durable_ports.ImportedHistoryContract",
     ),
+    "harness_core.kernel.durable.ports.NoteResolver": (
+        "harness_core.kernel.durable.transcript.NoNoteResolver",
+        "harness_core.testing.contracts.durable_ports.NoteResolverContract",
+    ),
     "harness_core.kernel.durable.ports.TurnShaper": (
         "harness_core.testing.durable_ports.PassThroughTurnShaper",
         "harness_core.testing.contracts.durable_turns.TurnShaperContract",

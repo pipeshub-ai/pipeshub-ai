@@ -592,7 +592,7 @@ class TestHeartbeat:
         # The live progress snapshot goes through the same fenced write; only the touches are the heartbeat.
         beat = next(c for c in gp.update_node_fields_if_match.await_args_list if "updatedAtTimestamp" in c.args[2])
         assert beat.args[0] == "c1"
-        assert set(beat.args[2]) == {"updatedAtTimestamp"}
+        assert set(beat.args[2]) == {"updatedAtTimestamp", "syncHeartbeatClock", "syncHeartbeatSeen", "syncHeartbeatSeenAt"}  # the beat and the clock it is on
         assert beat.args[3] == {"lastSyncStartedAtTimestamp": start["lastSyncStartedAtTimestamp"], "status": AppStatus.SYNCING.value}
         beats = gp.update_node_fields_if_match.await_count
         assert gp.update_node_fields_if_match.await_count == beats  # the heartbeat ended with the run

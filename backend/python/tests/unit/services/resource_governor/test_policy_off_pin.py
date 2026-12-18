@@ -142,11 +142,16 @@ EDITED = {
         # not failed as a bad file: a read of an exception's cause chain, and the existing wording as a name. No gate,
         # permit or memory charge.
         "admission_wait_in", "assign:NOT_ADMITTED", "ParseAdmissionTimeout.waits_for_capacity",
+        # The dispatch budget only: a light backlog leaves heavy its share of the room. No memory gate, permit or charge
+        # (test_fair_scheduling_limits.py::test_light_backlog_queued_first_leaves_room_for_heavy).
+        "_reserve_bounded_share",
     },
     "controller.py": {
         "ResourceGovernor.__init__", "ResourceGovernor._sample_once", "ResourceGovernor.stats",
         # The memory-only look before the first full sample (policy.startup_brake): reads the probe and writes the registry, drains nothing.
         "ResourceGovernor._startup_brake_once", "assign:STARTUP_BRAKE_STEPS",
+        # Committed memory: each reading goes to the ledger, and the gates are woken to read it (reads and a wake, nothing drained).
+        "ResourceGovernor._observe_committed",
         # Adaptive record concurrency: all of it is behind ``record_sources`` (None = static, today's limits; the golden test pins the
         # limits), and ``stats`` gains one read-only section, ``records``.
         "ResourceGovernor.run", "ResourceGovernor._run_record_ticks", "ResourceGovernor.record_tick", "ResourceGovernor.record_mode",
@@ -170,6 +175,8 @@ EDITED = {
         # (_sample_once, report_memory_incident) and shown in admission_explain: no limit, state or
         # admission outcome changes. Reason: load notifications must not miss an entry a delayed read skipped.
         "ResourceGovernor._count_brake_entries",
+        # The pod memory guard's view of the probe this governor already owns: a read, no limit or admission change.
+        "ResourceGovernor.memory_view",
         # Read-only: how long the oldest queued event has waited, registered by a consumer and shown as stats()["waiting"] (absent until
         # a source registers). No limit, state or admission outcome changes.
         "ResourceGovernor.add_waiting_source", "ResourceGovernor._waiting_stats",
