@@ -88,7 +88,7 @@ def clean_driver_env(env: Mapping[str, str]) -> dict[str, str]:
     return cleaned
 
 
-# Playwright 1.66 renamed ``_impl/_transport.py`` to ``_impl/transport.py``; older releases (and patchright
+# Playwright 1.65 renamed ``_impl/_transport.py`` to ``_impl/transport.py``; older releases (and patchright
 # so far) still use the underscore name. The module that launches the driver is whichever one exists.
 _TRANSPORT_MODULES = ("transport", "_transport")
 

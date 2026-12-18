@@ -209,7 +209,7 @@ def test_driver_start_still_asks_the_hook_point_for_its_env(package: str, monkey
 
 @pytest.mark.parametrize("layout", ["transport", "_transport"])
 def test_install_wraps_the_module_that_exists_in_either_layout(layout: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Playwright >=1.66 has _impl/transport.py, older releases _impl/_transport.py; both must be hooked."""
+    """Playwright >=1.65 has _impl/transport.py, older releases _impl/_transport.py; both must be hooked."""
     name = f"fakeengine_{layout.strip('_')}_{'u' if layout.startswith('_') else 'p'}"
     pkg = tmp_path / name
     (pkg / "_impl").mkdir(parents=True)
