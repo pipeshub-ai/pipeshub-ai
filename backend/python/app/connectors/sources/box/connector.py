@@ -803,6 +803,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._seen: dict[str, tuple[Ancestry | None, dict | None]] = {}
         # Stored records this run met out of scope: the removal helper looks at them, and at what is stored under them.
         self._candidates: set[str] = set()
+        # Stored files this run met that the file type or date filter now leaves out (``_remove_filtered_files``).
+        self._filtered_files: set[str] = set()
         # Box id to login, for the Box IDs the owner filter names: learned by runs (kept in KV) and by this one.
         self._owner_logins: dict[str, str] = {}
         # (item, owner) pairs whose owner read failed this run (``_owner_view``).
@@ -1093,6 +1095,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._seers_raised = False
         self._seen = {}
         self._candidates = set()
+        self._filtered_files = set()
         self._owner_view_failed = set()
         self._owner_reads = {}
         self._item_reads = {}
@@ -1196,10 +1199,17 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                                         scope=scope):
                 return None
 
-            # Apply file extension filter for files
+            # Apply the file type and date filters to files
             if entry_type == 'file' and not self._should_include_file(entry):
-                self.logger.debug(f"File {entry_name} filtered out by extension filter")
+                self.logger.debug(f"File {entry_name} filtered out by the file type or date filter")
+                # One synced before goes (``_remove_filtered_files``), as the folder and owner filters remove theirs:
+                # only for what it holds (a missing date is no verdict), and never on a reindex, which reads no more.
+                if scope is None and apply_indexing_switches and not self._should_include_file(
+                    entry, missing_date_excludes=False
+                ):
+                    self._filtered_files.add(entry_id)
                 return None
+            self._filtered_files.discard(entry_id)
 
             path_collection = entry.get('path_collection', {}).get('entries', [])
             path_parts = [p.get('name') for p in path_collection if p.get('name')]
@@ -3650,6 +3660,34 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             self._removing_owners = False
             vars(self).pop("folder_scope_filter", None)
 
+    async def _remove_filtered_files(self) -> None:
+        """Remove the stored files this run met that the file type or date filter leaves out now: the filter was
+        changed after they were synced, or they were changed after it (a rename to another type, say). Each is deleted as
+        Box's own deletes are, so writing it again (the filter cleared) brings it back. Folders are never removed by
+        these filters. A delete that fails is met again by the next run that reads the file."""
+        filtered, self._filtered_files = self._filtered_files, set()
+        removed = 0
+        for external_id in sorted(filtered):
+            try:
+                record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, external_id)
+                if record is None or record.mime_type == MimeTypes.FOLDER.value:
+                    continue
+                await self.data_entities_processor.on_record_deleted(record_id=record.id)
+                removed += 1
+            except Exception as e:
+                error_class.log_failure(
+                    self.logger, "box.file_filter.removal_failed", e, include_error_text=False, item_id=external_id,
+                )
+        if removed:
+            self.logger.info("box.file_filter.removed", extra={"records_removed": removed})
+            await self.notify(
+                type=NotificationType.CONNECTOR_INFO,
+                severity=NotificationSeverity.INFO,
+                title=f"{self.connector_instance_name or 'Box'}: removed content the filters leave out",
+                message=(f"{removed} file(s) synced before are outside the connector's file type or date filter now, "
+                         "and were removed from PipesHub."),
+            )
+
     async def _report_scope(self, results: list[ScopeRemoval], *, hold_on_failure: bool) -> None:
         """Tell the admin how many records the filters removed. In an event batch, a removal that is not complete keeps
         the stream position, so the changes it was for are reported again."""
@@ -4096,6 +4134,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     return
             reported = await self._apply_found_after_walk()
             await self._remove_out_of_scope(full_pass=True)
+            await self._remove_filtered_files()
             await self._save_owner_state()
             await self._report_held(full=True, scope=reported)
 
@@ -4575,6 +4614,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     await self._owe_scope_reads(reconciler, set(self._candidates))
                     await reconciler.save()
                 self._candidates.clear()
+        # What the events (and the reads they owed) met that the file type or date filter leaves out.
+        await self._remove_filtered_files()
 
     async def _stream_position(self) -> Optional[Anchor]:
         """Where the stream goes on from: v1's position, or v2's while marks that narrow access are pending. Raises
@@ -5497,12 +5538,14 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
         return modified_after, modified_before, created_after, created_before
 
-    def _should_include_file(self, entry: Dict) -> bool:
+    def _should_include_file(self, entry: Dict, *, missing_date_excludes: bool = True) -> bool:
         """
         Determines if a file should be included based on the file extension filter and date filters.
 
         Args:
             entry: Box file entry dict
+            missing_date_excludes: False to judge only by the values the entry holds: a date a date filter needs but
+                the entry lacks does not exclude it.
 
         Returns:
             True if the file should be included, False otherwise
@@ -5540,12 +5583,12 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 self.logger.debug(f"Could not parse created_at for {entry.get('name')}: {e}")
 
         # Validate: If date filter is configured but file has no date, exclude it
-        if modified_after or modified_before:
+        if (modified_after or modified_before) and missing_date_excludes:
             if not modified_at:
                 self.logger.debug(f"Skipping {entry.get('name')}: no modified date available")
                 return False
 
-        if created_after or created_before:
+        if (created_after or created_before) and missing_date_excludes:
             if not created_at:
                 self.logger.debug(f"Skipping {entry.get('name')}: no created date available")
                 return False
