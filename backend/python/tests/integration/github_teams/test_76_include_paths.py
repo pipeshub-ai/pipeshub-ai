@@ -61,7 +61,7 @@ async def test_changing_the_list_prunes_what_it_drops_and_sends_the_delete_event
     removed_ids = {(await world.record(f"/{repo.id}/blob/{p}")).id for p in ("docs/guide.md", "src/util/helpers.py")}
     mark = len(world.deleted_records())
 
-    assert world.set_includes([f"{repo.full_name}:src/app.py"]) is True  # an include edit is a full resync
+    assert world.set_includes([f"{repo.full_name}:src/app.py"]) is False  # an include edit owes no full sync: the repository lists itself
     await world.sync()
 
     assert await _code(world) == _ids(repo, "src/app.py")
@@ -143,3 +143,106 @@ async def test_an_exclude_without_a_trailing_slash_excludes_the_files_below_it(w
     assert diff.clean(), diff
     assert f"/{repo.id}/blob/lib/core.py" not in await _code(world)
     assert f"/{repo.id}/tree/lib" not in await world.by_type("FILE")
+
+
+def _tree_calls(world, repo, since: int) -> int:
+    return len([c for c in world.api_calls(since=since) if f"/repos/{repo.full_name}/git/trees/" in c.path or f"/repositories/{repo.id}/git/trees/" in c.path])
+
+
+@pytest.fixture
+def other(world, org, repo):  # noqa: ANN201 - a second repository of the same org
+    r = world.gh.add_repo(org["org"], "gadgets", files={"g/a.py": "a = 1\n", "h/b.py": "b = 1\n"})
+    world.configure([repo, r])
+    return r
+
+
+async def test_editing_one_repositorys_include_lists_only_that_repository(world, repo, other) -> None:
+    world.set_includes([f"{repo.full_name}:src/", f"{other.full_name}:g/"])
+    await world.sync()
+    assert await _code(world) == _ids(repo, "src/app.py", "src/util/helpers.py") | _ids(other, "g/a.py")
+    mark = len(world.gh.calls)
+
+    assert world.set_includes([f"{repo.full_name}:src/app.py", f"{other.full_name}:g/"]) is False
+    await world.sync()
+
+    assert await _code(world) == _ids(repo, "src/app.py") | _ids(other, "g/a.py")
+    assert _tree_calls(world, repo, mark) > 0, "the repository whose entry changed was listed"
+    assert _tree_calls(world, other, mark) == 0, "the one whose entries did not change was not"
+    diff = await world.diff(check_missing=False)
+    assert diff.clean(), diff
+
+
+async def test_a_change_of_anything_else_still_lists_every_repository(world, repo, other) -> None:
+    world.set_includes([f"{repo.full_name}:src/", f"{other.full_name}:g/"])
+    await world.sync()
+    mark = len(world.gh.calls)
+
+    assert world.set_excludes(["*.md"]) is True  # an Exclude is the connector's: a full sync
+    await world.sync()
+
+    assert _tree_calls(world, repo, mark) > 0 and _tree_calls(world, other, mark) > 0
+
+
+async def test_removing_a_repositorys_include_returns_it_to_its_whole_file_set(world, repo, other) -> None:
+    world.set_includes([f"{repo.full_name}:src/", f"{other.full_name}:g/"])
+    await world.sync()
+    mark = len(world.gh.calls)
+
+    assert world.set_includes([f"{other.full_name}:g/"]) is False
+    await world.sync()
+
+    whole = {p for p in FILES if p != "README.md" and not p.endswith(".md")}
+    assert {r for r in await _code(world) if r.startswith(f"/{repo.id}/")} >= _ids(repo, *whole)
+    assert _tree_calls(world, other, mark) == 0
+    assert not (await world.checkpoint(f"{repo.id}-code-repository")).get("included")
+
+
+async def test_a_run_cut_short_after_the_filters_were_saved_finds_the_change_again(world, repo, monkeypatch) -> None:
+    from app.connectors.sources.github_teams.repos import ReposSync
+
+    world.set_includes([f"{repo.full_name}:src/", f"{repo.full_name}:docs/"])
+    await world.sync()
+    world.set_includes([f"{repo.full_name}:src/app.py"])  # saved; the run that should apply it dies first
+    real, calls = ReposSync._full_sync, []
+
+    async def dying(self: ReposSync, *a: object, **k: object) -> bool:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the process stopped")
+        return await real(self, *a, **k)
+
+    monkeypatch.setattr(ReposSync, "_full_sync", dying)
+    await world.sync(expect_error=True)
+    assert (await world.checkpoint(f"{repo.id}-code-repository"))["included"] == ["src/", "docs/"]  # still the entries it was last listed under
+
+    await world.sync()  # the next run, with nothing owed, lists again
+
+    assert await _code(world) == _ids(repo, "src/app.py")
+    assert (await world.checkpoint(f"{repo.id}-code-repository"))["included"] == ["src/app.py"]
+
+
+def _stored_include(world) -> dict:
+    return world.config["filters"]["sync"]["values"]["include_paths"]
+
+
+@pytest.mark.parametrize("damage", ["operator_empty", "no_type", "operator_unknown"])
+async def test_an_unreadable_stored_include_row_stops_the_run_and_never_widens_the_repository(world, repo, damage) -> None:
+    """The entries are still stored; only their filter row is one a lenient read would skip, and a skipped row reads as removed entries."""
+    world.set_includes([f"{repo.full_name}:src/"])
+    await world.sync()
+    narrowed = await _code(world)
+    assert narrowed == _ids(repo, "src/app.py", "src/util/helpers.py")
+    row = _stored_include(world)
+    if damage == "operator_empty":
+        row["operator"] = ""
+    elif damage == "no_type":
+        row.pop("type")
+    else:
+        row["operator"] = "contains"
+    world.gh.commit(repo, {"src/app.py": "print('v2')\n"})      # the commit moves, as it does between runs
+
+    exc = await world.sync(expect_error=True)
+
+    assert exc is not None
+    assert await _code(world) == narrowed, "the repository was widened"
+    assert (await world.checkpoint(f"{repo.id}-code-repository"))["included"] == ["src/"]
