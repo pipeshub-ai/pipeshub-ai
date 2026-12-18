@@ -1189,8 +1189,9 @@ export interface ConversationRepository {
     opts?: { onlyDeleted?: boolean },
   ): Promise<{ sessions: number; messages: number }>;
   /**
-   * Hard-deletes a temporary chat the actor owns: session, messages and
-   * citations. Null when the row is missing, not theirs, or not temporary.
+   * Hard-deletes a temporary chat the actor owns: session, messages, and the
+   * citations no other chat names (with their verification rows); `citationIds`
+   * are all its messages named. Null when the row is missing, not theirs, or not temporary.
    */
   hardDeleteTemporary(
     id: string,

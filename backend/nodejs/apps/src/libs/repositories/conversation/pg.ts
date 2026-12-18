@@ -2199,12 +2199,18 @@ export class PgConversationRepository
       const citationIds = rows
         .flatMap((r) => r.citations.map((c) => c.citationId))
         .filter((x): x is string => !!x);
-      if (citationIds.length) {
+      // Only the citations no other chat names, as every other path drops them (`dropCitations`).
+      const gone = oidsOf(
+        await unusedCitationIds(citationIds, (wanted) =>
+          namedCitations(k, wanted, oid),
+        ),
+      );
+      if (gone.length) {
         await k.query(
           '/* pipeshub:conversation.delete_temporary_citations */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
-          [k.orgId, citationIds],
+          [k.orgId, gone],
         );
-        await dropVerificationsOf(k, citationIds);
+        await dropVerificationsOf(k, gone);
       }
       await k.query(
         '/* pipeshub:conversation.hard_delete_temporary */ DELETE FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text',

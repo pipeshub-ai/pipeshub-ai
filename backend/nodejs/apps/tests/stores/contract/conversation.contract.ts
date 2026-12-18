@@ -908,6 +908,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await rowsOf(other, [theirs!])).to.deep.equal([theirs]);
       });
 
+      it('QA-CIT3b-I1: hardDeleteTemporary keeps a citation another chat still names, and its row', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const [own, shared] = (await cite(org, 2)).map((c) => c._id);
+        const temporary = await open(org, user, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+        await repo.appendMessages(temporary._id, org, [botMsg('a', { citations: [{ citationId: own! }, { citationId: shared! }] })]);
+        const other = await open(org, user);
+        await repo.appendMessages(other._id, org, [botMsg('b', { citations: [{ citationId: shared! }] })]);
+        await verify(org, own!, shared!);
+        expect(await repo.hardDeleteTemporary(temporary._id, actor(org, user))).to.not.equal(null);
+        expect((await repo.getCitations([own!, shared!], org)).map((c) => c._id)).to.deep.equal([shared]);
+        expect(await rowsOf(org, [own!, shared!])).to.deep.equal([shared]);
+      });
+
       it('hardDeleteTemporary: the rows of the purged chat\'s citations go with it', async () => {
         const org = fx.newId(), user = fx.newId();
         const [c1, c2] = (await cite(org, 2)).map((c) => c._id);

@@ -1628,13 +1628,17 @@ export class MongoConversationRepository implements ConversationRepository {
     const citationIds = messages.flatMap((msg) =>
       (msg.citations ?? []).map((citation) => String(citation.citationId)),
     );
-    if (citationIds.length > 0) {
+    // Only the citations no other chat names, as every other path drops them (`dropCitations`).
+    const gone = await unusedCitationIds(citationIds, (wanted) =>
+      this.citationIdsInUse(actor.orgId, wanted, { exceptSession: id }, tx),
+    );
+    if (gone.length > 0) {
       // Citations carry their org only in metadata (a top-level `orgId` is stripped by strictQuery and pins nothing).
       await Citation.deleteMany(
-        { _id: { $in: citationIds }, 'metadata.orgId': actor.orgId },
+        { _id: { $in: oids(gone) }, 'metadata.orgId': actor.orgId },
         opts(tx),
       );
-      await dropVerificationsOf(actor.orgId, citationIds, opts(tx));
+      await dropVerificationsOf(actor.orgId, gone, opts(tx));
     }
     // row-writer-exempt: a purged temporary chat's rows go with it; nobody reads them again
     await ChatSessionMessage.deleteMany(
