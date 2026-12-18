@@ -101,3 +101,20 @@ async def test_the_manifest_names_what_each_pack_served(tmp_path) -> None:
     assert json.loads(manifest.read_text())["members"] == {a: [a]}
     await cache.evict_packs(key, [pack.pack])
     assert cache.pack_members(key) == [] and await cache.present_sizes(key, [a, b]) == {}
+
+
+async def test_admit_names_the_hash_for_a_git_that_crashes_without_it(tmp_path) -> None:
+    """git 2.47 (the image's Debian 13 git) segfaults in ``show-index`` outside a repository when no hash is given: every pack was
+    refused and no file was ever served from git. This git does the same, so the test fails wherever the hash is left out."""
+    shim = tmp_path / "git-247"
+    shim.write_text(
+        '#!/bin/sh\n'
+        'for a in "$@"; do case "$a" in --git-dir=*|--object-format=*) exec git "$@";; esac; done\n'
+        'for a in "$@"; do [ "$a" = show-index ] && kill -SEGV $$; done\n'
+        'exec git "$@"\n'
+    )
+    shim.chmod(0o755)
+    cache = ContentCache(tmp_path / "cache", _no_remote, git_bin=str(shim))
+    stage, [sha] = _staged(tmp_path, "s", b"served from git\n" * 30)
+    arrived, moved, _ = await cache.admit_staged(RepoKey("o", "c", "1"), stage)
+    assert sha in arrived and len(moved) == 1

@@ -543,8 +543,10 @@ class ContentCache:
         moved: list[str] = []
         received = 0
         for idx in indexes:
+            # Outside a repository git 2.47 (Debian 13) segfaults in show-index unless it is told the hash; staging is always sha1.
             listed = await run_git(
-                ["show-index"], env=git_env(self._home, reads=True), stdin=(pack_dir / idx).read_bytes(), git_bin=self._git
+                ["show-index", "--object-format=sha1"], env=git_env(self._home, reads=True), stdin=(pack_dir / idx).read_bytes(),
+                git_bin=self._git,
             )
             if listed.returncode != 0:
                 raise OSError("show_index")
