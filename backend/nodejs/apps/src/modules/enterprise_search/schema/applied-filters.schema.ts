@@ -42,6 +42,11 @@ export const appliedFiltersSchema = new Schema(
       ],
       default: undefined,
     },
+    // The date bounds the turn ran with. Unset when it had none, so an older message reads back unchanged.
+    createdAfter: String,
+    createdBefore: String,
+    modifiedAfter: String,
+    modifiedBefore: String,
   },
   { _id: false },
 );

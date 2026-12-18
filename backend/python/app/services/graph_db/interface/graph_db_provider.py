@@ -8133,10 +8133,11 @@ class IGraphDBProvider(ABC):
         names_only: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
         author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """The root listing (Apps), and a global search's Apps partition.
 
-        An App has no author, so ``author_ids`` leaves no row.
+        An App has no author or last editor, so ``author_ids`` and ``modifier_ids`` leave no row.
 
         Returns the partitioned envelope every v2 read returns:
         ``{"partitions": [{partitionId, partitionKind, appId, rows, hasMore,
@@ -9329,7 +9330,7 @@ class IGraphDBProvider(ABC):
     # it never matches one.
     _KH_CONTENT_FILTERS = (
         "search_query", "node_types", "record_types", "indexing_status",
-        "created_at", "updated_at", "size", "origins", "author_ids",
+        "created_at", "updated_at", "size", "origins", "author_ids", "modifier_ids",
     )
 
     @classmethod

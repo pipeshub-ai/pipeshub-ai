@@ -1367,6 +1367,11 @@ def _content_pairs(system: str | None, messages: Iterable[object]) -> list[tuple
         role = str(getattr(getattr(message, "role", ""), "value", getattr(message, "role", "")))
         text = getattr(message, "text", None)
         content = text() if callable(text) else text if isinstance(text, str) else getattr(message, "content", "")
+        if refs := getattr(message, "note_refs", None):
+            from harness_core.context.notes import note_reference
+
+            # A resolved note: its references, never its text (the journal holds none either).
+            content = note_reference(refs)
         pairs.append((role, content if isinstance(content, str) else str(content)))
     return pairs
 

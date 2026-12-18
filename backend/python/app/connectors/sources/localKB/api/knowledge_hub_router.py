@@ -69,7 +69,11 @@ from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingTooLarge
 from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import names_below_apps
-from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS, author_people
+from app.services.graph_db.common.utils import (
+    RECORDS_MATCHING_MAX_IDS,
+    author_people,
+    modifier_people,
+)
 from app.utils import error_class
 from app.utils.request_deadline import deadline_after, knowledge_hub_deadline_seconds
 from app.utils.user_lookup import raise_if_unavailable
@@ -154,18 +158,18 @@ def _parse_comma_separated_str(value: Optional[str]) -> Optional[List[str]]:
         )
     return items if items else None
 
-def _parse_author_ids(value: Optional[str]) -> Optional[list[str]]:
-    """``author_ids`` as distinct ids in the order sent: at most ``MAX_AUTHOR_IDS``, each an id."""
+def _parse_author_ids(value: Optional[str], label: str = "author") -> Optional[list[str]]:
+    """``author_ids`` (or ``modifier_ids``, ``label`` "modifier") as distinct ids in the order sent: at most ``MAX_AUTHOR_IDS``, each an id."""
     if not value:
         return None
     items = list(dict.fromkeys(item.strip() for item in value.split(",") if item.strip()))
     if len(items) > MAX_AUTHOR_IDS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Too many author ids (max: {MAX_AUTHOR_IDS})",
+            detail=f"Too many {label} ids (max: {MAX_AUTHOR_IDS})",
         )
     if any(not _AUTHOR_ID.match(item) for item in items):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid author id format")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid {label} id format")
     return items or None
 
 def _validate_uuid_format(value: Optional[str], field_name: str) -> None:
@@ -290,6 +294,7 @@ async def get_knowledge_hub_root_nodes(
     origins: Optional[str] = Query(None, description="Comma-separated origins: COLLECTION, CONNECTOR"),
     connector_ids: Optional[str] = Query(None, description="Comma-separated connector instance IDs"),
     author_ids: Optional[str] = Query(None, description=f"Comma-separated user or person ids, at most {MAX_AUTHOR_IDS}: records with an author edge to any of them"),
+    modifier_ids: Optional[str] = Query(None, description=f"Comma-separated user or person ids, at most {MAX_AUTHOR_IDS}: records last modified by any of them"),
     indexing_status: Optional[str] = Query(None, description="Comma-separated indexing statuses"),
     created_at: Optional[str] = Query(None, description="Created date range: gte:timestamp,lte:timestamp"),
     updated_at: Optional[str] = Query(None, description="Updated date range: gte:timestamp,lte:timestamp"),
@@ -321,6 +326,7 @@ async def get_knowledge_hub_root_nodes(
         origins=origins,
         connector_ids=connector_ids,
         author_ids=author_ids,
+        modifier_ids=modifier_ids,
         indexing_status=indexing_status,
         created_at=created_at,
         updated_at=updated_at,
@@ -356,6 +362,7 @@ async def get_knowledge_hub_children_nodes(
     origins: Optional[str] = Query(None, description="Comma-separated origins: COLLECTION, CONNECTOR"),
     connector_ids: Optional[str] = Query(None, description="Comma-separated connector instance IDs"),
     author_ids: Optional[str] = Query(None, description=f"Comma-separated user or person ids, at most {MAX_AUTHOR_IDS}: records with an author edge to any of them"),
+    modifier_ids: Optional[str] = Query(None, description=f"Comma-separated user or person ids, at most {MAX_AUTHOR_IDS}: records last modified by any of them"),
     indexing_status: Optional[str] = Query(None, description="Comma-separated indexing statuses"),
     created_at: Optional[str] = Query(None, description="Created date range: gte:timestamp,lte:timestamp"),
     updated_at: Optional[str] = Query(None, description="Updated date range: gte:timestamp,lte:timestamp"),
@@ -392,6 +399,7 @@ async def get_knowledge_hub_children_nodes(
         origins=origins,
         connector_ids=connector_ids,
         author_ids=author_ids,
+        modifier_ids=modifier_ids,
         indexing_status=indexing_status,
         created_at=created_at,
         updated_at=updated_at,
@@ -425,6 +433,7 @@ async def _handle_get_nodes(
     include: Optional[str],
     cursor: Optional[str] = None,
     author_ids: Optional[str] = None,
+    modifier_ids: Optional[str] = None,
 ) -> Union[KnowledgeHubNodesResponse, Dict[str, Any]]:
     """Shared handler for both root and children node retrieval."""
     try:
@@ -472,6 +481,7 @@ async def _handle_get_nodes(
             q, node_types, record_types = carried.get("q"), carried.get("node_types"), carried.get("record_types")
             origins, connector_ids = carried.get("origins"), carried.get("connector_ids")
             author_ids = carried.get("author_ids")
+            modifier_ids = carried.get("modifier_ids")
             outer_ext = carried.get("listing_ext")
             if outer_ext is not None and (bounded.issued_at <= 0 or time.time() - bounded.issued_at > EXT_CURSOR_MAX_AGE):
                 # As short-lived as the service's extended cursor: its offset counts rows of a scope read long ago.
@@ -501,6 +511,7 @@ async def _handle_get_nodes(
         parsed_origins = _parse_comma_separated_str(origins)
         parsed_connector_ids = _parse_comma_separated_str(connector_ids)
         parsed_author_ids = _parse_author_ids(author_ids)
+        parsed_modifier_ids = _parse_author_ids(modifier_ids, "modifier")
         parsed_indexing_status = _parse_comma_separated_str(indexing_status)
         parsed_include = _parse_comma_separated_str(include)
 
@@ -555,6 +566,7 @@ async def _handle_get_nodes(
             "q": (q or None) if listing.active else q, "sort_by": sort_by, "sort_order": sort_order, "node_types": node_types,
             "record_types": record_types, "origins": origins, "connector_ids": connector_ids,
             "author_ids": ",".join(parsed_author_ids) if parsed_author_ids else None,
+            "modifier_ids": ",".join(parsed_modifier_ids) if parsed_modifier_ids else None,
             "indexing_status": indexing_status, "created_at": created_at, "updated_at": updated_at,
             "size": size, "only_containers": only_containers, "flattened": flattened,
             "listing_ext": ext if listing.active else None,
@@ -578,6 +590,7 @@ async def _handle_get_nodes(
             "origins": parsed_origins,
             "connector_ids": parsed_connector_ids,
             "author_ids": parsed_author_ids,
+            "modifier_ids": parsed_modifier_ids,
             "indexing_status": parsed_indexing_status,
             "created_at": parsed_created_at,
             "updated_at": parsed_updated_at,
@@ -887,11 +900,11 @@ async def _root_inside_connection(
         if query["page"] > _MAX_PAGE_WALK:
             raise _page_walk_refused()
         flattened = query["flattened"]
-        # As the service decides it: an Author filter always searches.
-        searching = True if query["author_ids"] or "listing" in query else flattened if flattened is not None else service._has_flattening_filters(
+        # As the service decides it: a people filter always searches.
+        searching = True if query["author_ids"] or query["modifier_ids"] or "listing" in query else flattened if flattened is not None else service._has_flattening_filters(
             query["q"], query["node_types"], query["record_types"], query["origins"],
             query["connector_ids"], query["indexing_status"], query["created_at"],
-            query["updated_at"], query["size"], author_ids=query["author_ids"],
+            query["updated_at"], query["size"], author_ids=query["author_ids"], modifier_ids=query["modifier_ids"],
         )
         mode, seen, position = ("search" if searching else "browse"), 0, Position()
     if mode == "search" and not cursor and query["page"] > _MAX_BOUNDED_SEARCH_PAGE:
@@ -924,11 +937,11 @@ def _admits(
     item: NodeItem, query: dict[str, Any], authored: frozenset[str] = frozenset(), admitted: frozenset[str] | None = None, *, record_types_hold_folders: bool = True,
 ) -> bool:
     """Whether ``item`` passes the request's filters, as the listing query applies them. ``authored``: the
-    records among the items with an Author-facet edge to one of ``author_ids`` (:func:`_authored`). ``admitted``: with an
+    records among the items with an Author-facet edge to one of ``author_ids`` and a Last modified by edge to one of ``modifier_ids``, for each one sent (:func:`_authored`). ``admitted``: with an
     active listing, the ids its scope admits; a row outside it is never listed."""
     if admitted is not None and item.id not in admitted:
         return False
-    if query.get("author_ids") and not (item.nodeType == "record" and item.id in authored):
+    if (query.get("author_ids") or query.get("modifier_ids")) and not (item.nodeType == "record" and item.id in authored):
         return False
     q = query["q"]
     if q and q.casefold() not in (item.name or "").casefold():
@@ -961,13 +974,13 @@ def _admits(
 
 
 async def _authored(graph_provider: Any, query: dict[str, Any], org_id: str, items: list[NodeItem]) -> frozenset[str]:  # noqa: ANN401
-    """The record items with an Author-facet edge to one of the request's ``author_ids``, read as the listing reads
-    them: of the request's org, to a user or a person node of it."""
-    author_ids = query.get("author_ids")
+    """The record items with an Author-facet edge to one of the request's ``author_ids`` and a Last modified by edge to one of its
+    ``modifier_ids`` (each clause only when sent), read as the listing reads them: of the request's org, to a user or a person node of it."""
+    people = [*(author_people(query["author_ids"]) if query.get("author_ids") else []),
+              *(modifier_people(query["modifier_ids"]) if query.get("modifier_ids") else [])]
     record_ids = [item.id for item in items if item.nodeType == "record"]
-    if not author_ids or not record_ids:
+    if not people or not record_ids:
         return frozenset()
-    people = author_people(author_ids)
     found: set[str] = set()
     for start in range(0, len(record_ids), RECORDS_MATCHING_MAX_IDS):
         found |= await graph_provider.get_record_ids_matching(
@@ -1345,6 +1358,7 @@ async def _leading_apps(
         node_types=query["node_types"], record_types=query["record_types"], origins=query["origins"],
         connector_ids=query["connector_ids"], indexing_status=query["indexing_status"], created_at=query["created_at"],
         updated_at=query["updated_at"], size=query["size"], only_containers=query["only_containers"], author_ids=query["author_ids"],
+        modifier_ids=query["modifier_ids"],
     )
     if rows:
         admitted = await listing.admits(rows)
@@ -1374,14 +1388,14 @@ async def _page_meta(
     user_id = query["user_id"]
     filters = FiltersInfo(applied=await service._applied_filters(
         None, user_id, org_id, q=query["q"], node_types=query["node_types"], record_types=query["record_types"],
-        origins=query["origins"], connector_ids=query["connector_ids"], author_ids=query["author_ids"],
+        origins=query["origins"], connector_ids=query["connector_ids"], author_ids=query["author_ids"], modifier_ids=query["modifier_ids"],
         indexing_status=query["indexing_status"], created_at=query["created_at"], updated_at=query["updated_at"],
         size=query["size"], sort_by=query["sort_by"], sort_order=query["sort_order"],
     ))
     if not extras:
         return filters, None
     first = await service.get_nodes(
-        **{**query, "page": 1, "limit": 1, "cursor": None, "flattened": True, "include": extras, "author_ids": None},
+        **{**query, "page": 1, "limit": 1, "cursor": None, "flattened": True, "include": extras, "author_ids": None, "modifier_ids": None},
         **({"within_app_ids": await _within_apps(request, org_id, user_id)} if limited else {}),
     )
     if not first.success:
