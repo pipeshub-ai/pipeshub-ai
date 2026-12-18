@@ -675,3 +675,43 @@ class TestEmptyProofOffTheLoop:
         release.set()
         assert await proof is False
         assert on_loop == [False]
+
+
+class TestSweepOfADeletedConnector:
+    """The sweeper removes a connector's cache directory only when ``live`` answers None (gone) or DELETING. A deleted connector's
+    document is gone, so its directory must be answered None, or its cache stays on disk for ever."""
+
+    @staticmethod
+    async def _status(tmp_path, monkeypatch: pytest.MonkeyPatch, doc: object, exists: bool) -> object:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from app.connectors.core.base.content_cache import sweeper
+        from app.connectors.services import connector_intents
+
+        from .conftest import make_mock_connector
+
+        c = make_mock_connector()
+        c.data_entities_processor.org_id, c.connector_id = "org-1", "conn"
+        graph = SimpleNamespace(get_document=AsyncMock(return_value=doc))
+        c.data_entities_processor.data_store_provider = SimpleNamespace(graph_provider=graph)
+        monkeypatch.setattr(connector_intents, "exists_in_any_org", AsyncMock(return_value=exists))
+        seen: dict[str, object] = {}
+
+        async def run_once(self, now: float, live) -> None:
+            seen["status"] = await live("org-1", "deleted-conn")
+
+        monkeypatch.setattr(sweeper.Sweeper, "run_once", run_once)
+        git = gs.GitLabGit(SimpleNamespace(c=c), cache_root=tmp_path)  # type: ignore[arg-type]
+        await git.sweep()
+        return seen["status"]
+
+    async def test_a_connector_no_org_holds_is_gone(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert await self._status(tmp_path, monkeypatch, None, exists=False) is None
+
+    async def test_a_connector_another_org_holds_stays_live(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert await self._status(tmp_path, monkeypatch, None, exists=True) == "ACTIVE"
+
+    async def test_a_present_connector_answers_its_status(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert await self._status(tmp_path, monkeypatch, {"status": "DELETING"}, exists=True) == "DELETING"
+        assert await self._status(tmp_path, monkeypatch, {}, exists=True) == "ACTIVE"

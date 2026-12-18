@@ -1129,7 +1129,13 @@ class GitLabGit:
             if graph is None:
                 return "ACTIVE"
             doc = await graph.get_document(connector, CollectionNames.APPS.value, raise_on_error=True)
-            return "ACTIVE" if doc is None else (doc.get("status") or "ACTIVE")
+            if doc is None:
+                # None here can also be a connector of another org (a store that scopes reads by org): only a connector no
+                # org holds is gone, so the sweeper removes its directory.
+                from app.connectors.services.connector_intents import exists_in_any_org
+
+                return "ACTIVE" if await exists_in_any_org(graph, connector) else None
+            return doc.get("status") or "ACTIVE"
 
         try:
             await Sweeper(
