@@ -237,12 +237,20 @@ _MODEL_BUSY = "model_busy"  # error_classification.MODEL_BUSY (imported lazily t
 _GATEWAY_TIMEOUT = 524
 
 
-def _no_named_cause(exc: Exception) -> bool:
-    """Whether a failure carries nothing the chat answer could name instead of "busy": no refusal, content filter,
-    key, quota or request problem, only a provider or connection failure or an error nothing recognises."""
-    from app.agents.agent_loop.error_classification import classify_exception
+def _model_busy(exc: Exception, context: str) -> bool:
+    """Whether the chat answers the failure "the model is busy, try again": a gateway gave up waiting on the model
+    (524), or a stream broke with no HTTP error answered and nothing the answer could name instead (a refusal, a
+    content filter, a key, quota or request problem)."""
+    from app.agents.agent_loop.error_classification import (
+        _answered_status,
+        classify_exception,
+    )
+    from app.utils.error_class import _chain
 
-    return classify_exception(exc)[0] in ("server_error", "unknown")
+    errors = [s for s in (_answered_status(link) for link in _chain(exc)) if s is not None and s >= 400]
+    if errors:
+        return errors[0] == _GATEWAY_TIMEOUT
+    return context == "stream" and classify_exception(exc)[0] in ("server_error", "unknown")
 
 
 def _is_transient_provider_error(exc: Exception) -> bool:
@@ -597,7 +605,6 @@ class LangChainTransport(LLMTransport):
         # unknown failure).
         from app.agents.agent_loop.error_classification import model_call_failure_kind
 
-        busy = status_code == _GATEWAY_TIMEOUT or (context == "stream" and not http_failed and _no_named_cause(exc))
         return TransportError(
             f"LangChain transport error ({context}): {type(exc).__name__}: {exc}",
             # A stream's opening 200 is not the failure's status; with None the retry wrapper uses `retryable`.
@@ -607,7 +614,7 @@ class LangChainTransport(LLMTransport):
             # Timed out, slots busy or never connected, by the exception's types: the chat answer names which. A
             # stream that broke for no reason the answer could name, or a gateway that gave up waiting on the model,
             # is answered "the model is busy, try again" rather than a generic failure.
-            code=model_call_failure_kind(exc) or (_MODEL_BUSY if busy else None),
+            code=model_call_failure_kind(exc) or (_MODEL_BUSY if _model_busy(exc, context) else None),
         )
 
     def _api_shape_fallback(self, exc: Exception) -> tuple[BaseChatModel, str] | None:
