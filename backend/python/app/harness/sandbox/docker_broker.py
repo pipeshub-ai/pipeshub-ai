@@ -1820,12 +1820,13 @@ class DockerSandboxBroker:
                 raise
             self._log.info("broker.erase_nothing_to_erase", reason="volume_absent", volume=self._data_volume)
             return 3
-        if not await self._provider.ensure_image(image):
-            await self._provider.pull_image(image)
         return await self._run_helper(image, ["sh", "-c", _ERASE, "erase", folder])
 
     async def _run_helper(self, image: str, command: list[str]) -> int:
-        """Run ``command`` once in a helper with the data volume at ``/data`` (no network, sandbox user)."""
+        """Run ``command`` once in a helper with the data volume at ``/data`` (no network, sandbox user). The image
+        is pulled first when the daemon lacks it, for every caller."""
+        if not await self._provider.ensure_image(image):
+            await self._provider.pull_image(image)
         host_config = self._client().api.create_host_config(
             mounts=[{"Type": "volume", "Source": self._data_volume, "Target": _HELPER_MOUNT, "VolumeOptions": {"NoCopy": True}}],
             read_only=True,

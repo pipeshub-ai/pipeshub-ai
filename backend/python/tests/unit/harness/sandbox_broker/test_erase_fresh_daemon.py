@@ -161,3 +161,16 @@ async def test_erase_fresh_daemon_4b_a_failed_eraser_pre_pull_is_logged_not_rais
     provider = _Provider(_Api(volume=True))
     provider.pull_error = RuntimeError("no route")
     assert await _broker(provider).prepull_engine_images() == ()
+
+
+async def test_erase_fresh_daemon_the_over_quota_eraser_pulls_the_image_too() -> None:
+    provider = _Provider(_Api(volume=True, exit_code=0))
+    assert await _broker(provider)._erase_cache("o1/s1/workspace") is True  # pyright: ignore[reportPrivateUsage]
+    assert provider.pull_calls == 1
+    assert provider.api.created == [IMAGE]
+
+
+async def test_erase_fresh_daemon_the_over_quota_eraser_on_an_absent_volume_is_done() -> None:
+    provider = _Provider(_Api(volume=False))
+    assert await _broker(provider)._erase_cache("o1/s1/workspace") is True  # pyright: ignore[reportPrivateUsage]
+    assert provider.api.created == []
