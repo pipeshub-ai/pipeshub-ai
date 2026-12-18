@@ -320,6 +320,8 @@ class DRRScheduler(Generic[T]):
             >= self._config.max_per_entity_messages
         ):
             return EnqueueResult.ENTITY_FULL
+        if self._over_org_share(key):
+            return EnqueueResult.ENTITY_FULL
         if self._room is not None:
             left = self._room(key)
             if left is not None and left[1] <= 0:
@@ -327,6 +329,18 @@ class DRRScheduler(Generic[T]):
 
         self._root.push(key, _Entry(item=item, not_before=not_before))
         return EnqueueResult.ACCEPTED
+
+    def _over_org_share(self, key: FairnessKey) -> bool:
+        """The key's org holds its share of the buffer already (``FairSchedulerConfig.org_share_floor``)."""
+        floor = self._config.org_share_floor
+        if floor <= 0 or self._entity_depth < 2:
+            return False
+        cap = self._config.max_buffered_messages
+        floor = min(floor, cap // 2)
+        held = self.pending_count_for(key[:1])
+        orgs = self.active_count_at(0) + (0 if held else 1)
+        share = cap - floor if orgs <= 1 else max(floor, cap // orgs)
+        return held >= share
 
     def dequeue(
         self,
