@@ -185,8 +185,7 @@ async def test_a_skill_the_caller_cannot_see_answers_as_a_missing_one(world, pri
     if _may_see(principal, skill):
         assert seen.status_code == 200, (seen.status_code, seen.text)
         return
-    # `versions` answers an empty history for a missing name; every other route is a 404.
-    assert missing.status_code == (200 if surface == "versions" else 404)
+    assert missing.status_code == 404
     assert seen.status_code == missing.status_code, (seen.status_code, seen.text)
     assert seen.json() == json.loads(missing.text.replace("no-such-skill", skill))
     assert seen_calls == missing_calls, "an invisible skill costs other reads than a missing one"
