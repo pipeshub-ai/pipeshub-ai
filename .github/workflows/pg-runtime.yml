@@ -159,6 +159,9 @@ on:
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
+      # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
+      - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
+      - 'backend/python/app/connectors/sources/drupal_wiki/**'
       - 'backend/python/tests/integration/graph_db/fresh_org_support.py'
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
       # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
