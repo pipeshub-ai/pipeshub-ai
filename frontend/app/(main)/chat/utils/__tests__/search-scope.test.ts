@@ -24,11 +24,15 @@ function state(overrides: Partial<SearchScopeState> = {}): SearchScopeState {
 }
 
 describe('searchScopeOf', () => {
-  it("inside a project sends its id and its whole scope when nothing is narrowed (null is the whole project)", () => {
-    expect(searchScopeOf(state(), null)).toEqual({
-      projectId: 'p-alpha',
-      filters: { apps: ['app-1'], kb: ['kb-1'], records: ['folder-1'] },
-    });
+  it('inside a project with nothing narrowed sends its id and no source, which the server expands to the whole project', () => {
+    expect(searchScopeOf(state(), null)).toEqual({ projectId: 'p-alpha', filters: { apps: [], kb: [] } });
+  });
+
+  // A project at the 200-source limit plus a person filter was refused when its defaults were copied into the request.
+  it("never spends the request's id limit on the project's own sources", () => {
+    const full = { projectId: 'p-alpha', knowledgeDefaults: { apps: Array.from({ length: 200 }, (_, i) => `app-${i}`), kb: [] } };
+    const out = searchScopeOf(state({ projectScope: full }), null);
+    expect(out.filters).toEqual({ apps: [], kb: [] });
   });
 
   it('sends the narrowing picked in the chat instead of the whole project', () => {
@@ -39,6 +43,18 @@ describe('searchScopeOf', () => {
   it("takes the open chat's project first, as a chat question does", () => {
     const out = searchScopeOf(state({ activeSlotId: 's1', slots: { s1: { projectId: 'p-slot' } } }), null);
     expect(out.projectId).toBe('p-slot');
+  });
+
+  it("does not pair the open chat's project with another project's narrowing", () => {
+    const out = searchScopeOf(
+      state({
+        activeSlotId: 's1',
+        slots: { s1: { projectId: 'p-slot' } },
+        projectKnowledgeScope: { apps: ['app-1'], kb: [] },
+      }),
+      null,
+    );
+    expect(out).toEqual({ projectId: 'p-slot', filters: { apps: [], kb: [] } });
   });
 
   it("a chat in a project whose sources have not loaded yet sends no source, which the server reads as the whole project", () => {

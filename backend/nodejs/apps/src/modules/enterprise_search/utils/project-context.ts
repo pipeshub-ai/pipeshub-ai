@@ -176,8 +176,9 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *    with `projectId`, the project they came from: an answer given them is
  *    labelled with that project, so only people who can open it read the answer.
  *  - `filters.apps`/`filters.kb` — `requested ∩ project.knowledgeScope`,
- *    falling back to the *whole* project set when the request carried none
- *    for that dimension. `filters.kb` additionally always includes the
+ *    falling back to the *whole* project set only when the request named no
+ *    source at all; once it names one, an empty dimension stays empty (the
+ *    caller deselected it). `filters.kb` additionally always includes the
  *    project's own hidden linked Collection id, once it exists.
  *  - `filters.recordGroups`/`filters.records` — what the request selected
  *    below app level, or, for a request that selected nothing at all, what
@@ -242,16 +243,23 @@ export function applyProjectScope(
   const forwardsBelowApps = SELECTION_FILTER_KEYS.some(
     (key) => (readIdArray(requestedFilters[key])?.length ?? 0) > 0,
   );
+  const requested = aiPayload.filters as Record<string, unknown> | undefined;
+  const requestedApps = readIdArray(requested?.apps);
+  const requestedKb = readIdArray(requested?.kb);
+  // Once the request names any source, an empty dimension is one the caller
+  // deselected (only a Collection, or only a connector): it stays empty.
+  // Only a request naming nothing at all is the whole project.
+  const namesSources =
+    hasSelection ||
+    (requestedApps?.length ?? 0) > 0 ||
+    (requestedKb?.length ?? 0) > 0;
   const narrow = (
     requested: string[] | undefined,
     projectSet: string[],
   ): string[] =>
-    hasSelection
+    namesSources
       ? (requested ?? []).filter((id) => projectSet.includes(id))
       : narrowToProjectScope(requested, projectSet);
-  const requested = aiPayload.filters as Record<string, unknown> | undefined;
-  const requestedApps = readIdArray(requested?.apps);
-  const requestedKb = readIdArray(requested?.kb);
   // A collection may be sent under `apps` like any other app.
   const collectionsUnderApps = (requestedApps ?? []).filter((id) =>
     projectKb.includes(id),

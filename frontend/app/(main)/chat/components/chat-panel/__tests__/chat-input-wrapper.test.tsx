@@ -196,7 +196,7 @@ describe('ChatInputWrapper search inside a project', () => {
     useChatStore.setState({ projectScope: null, projectKnowledgeScope: null });
   });
 
-  it("sends the project's id and its whole scope when nothing is narrowed", async () => {
+  it("sends the project's id and no source when nothing is narrowed: the server searches the whole project", async () => {
     render(<ChatInputWrapper />);
 
     await send('GRANITE-5528');
@@ -204,7 +204,7 @@ describe('ChatInputWrapper search inside a project', () => {
     expect(search).toHaveBeenCalledTimes(1);
     const [body] = search.mock.calls[0];
     expect(body).toMatchObject({ query: 'GRANITE-5528', projectId: PROJECT_ID });
-    expect(body.filters).toEqual({ apps: [APP], kb: [KB], recordGroups: [GROUP] });
+    expect(body.filters).toEqual({ apps: [], kb: [] });
   });
 
   it('sends the narrowing picked in this chat, not the whole project', async () => {

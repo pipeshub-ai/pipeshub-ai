@@ -6,7 +6,7 @@ export interface SearchScopeState {
   settings: { filters: ChatKnowledgeFilters };
   activeSlotId: string | null;
   slots: Record<string, { projectId?: string | null } | undefined>;
-  projectScope: Pick<ProjectChatScope, 'projectId' | 'knowledgeDefaults'> | null;
+  projectScope: Pick<ProjectChatScope, 'projectId'> | null;
   projectKnowledgeScope: ChatKnowledgeFilters | null;
   /** The project in the page's URL: known before the project's details load, and after they fail to. */
   activeProjectId: string | null;
@@ -23,9 +23,11 @@ export interface SearchScopeFields {
  * What a search sends for its scope, worked out as a chat's question is (`buildStreamChatRequestForSlot`).
  *
  * Inside a project (and not with an agent) the composer shows the project's sources, not the global filters,
- * so the search sends the project's id and the project's own sources, or the narrowing picked for this
- * chat (`projectKnowledgeScope`; `null` is the whole project). The server checks the project and keeps the
- * search inside it whatever is sent. Anywhere else the composer's filters are sent, as before.
+ * so the search sends the project's id and only what the caller picked for this chat (`projectKnowledgeScope`).
+ * Nothing picked (`null`) sends no source: the server expands that to the whole project, so the project's own
+ * sources never count against the request's id limit. The narrowing is sent only with the project it was picked
+ * in. The server checks the project and keeps the search inside it whatever is sent. Anywhere else the
+ * composer's filters are sent, as before.
  */
 export function searchScopeOf(state: SearchScopeState, agentId: string | null): SearchScopeFields {
   if (agentId) return { filters: buildAssistantApiFilters(state.settings.filters) };
@@ -33,9 +35,6 @@ export function searchScopeOf(state: SearchScopeState, agentId: string | null): 
   const slot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
   const projectId = slot?.projectId ?? projectScope?.projectId ?? state.activeProjectId ?? null;
   if (!projectId) return { filters: buildAssistantApiFilters(state.settings.filters) };
-  // Before the project's sources have loaded, nothing is picked: the server reads that as the whole project.
-  const knowledge = projectScope
-    ? (state.projectKnowledgeScope ?? projectScope.knowledgeDefaults)
-    : { apps: [], kb: [] };
-  return { filters: buildAssistantApiFilters(knowledge), projectId };
+  const picked = projectScope?.projectId === projectId ? state.projectKnowledgeScope : null;
+  return { filters: buildAssistantApiFilters(picked ?? { apps: [], kb: [] }), projectId };
 }

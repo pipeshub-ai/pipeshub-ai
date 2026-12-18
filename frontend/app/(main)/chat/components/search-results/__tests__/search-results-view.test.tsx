@@ -327,7 +327,8 @@ describe('SearchResultsView inside a project', () => {
     useChatStore.setState({ projectScope: null, projectKnowledgeScope: null });
   });
 
-  it("Search everything sends the project's id and its sources, not the composer's filters", async () => {
+  // A project at the 200-source limit: copying its sources beside a person was refused by the server's id limit.
+  it("Search everything sends the project's id and the person, not the project's sources or the composer's filters", async () => {
     setResults(fifty());
     useChatStore.setState((s) => ({
       settings: { ...s.settings, filters: { apps: ['elsewhere'], kb: [] } },
@@ -335,7 +336,7 @@ describe('SearchResultsView inside a project', () => {
         projectId: 'p-alpha',
         connectors: [],
         knowledgeCollectionRows: [],
-        knowledgeDefaults: { apps: ['sp-1'], kb: [] },
+        knowledgeDefaults: { apps: Array.from({ length: 200 }, (_, i) => `sp-${i}`), kb: [] },
         linkedKnowledgeBaseId: 'kb-alpha-files',
         toolGroups: [],
         mcpGroups: [],
@@ -352,6 +353,6 @@ describe('SearchResultsView inside a project', () => {
     expect(search).toHaveBeenCalledTimes(1);
     const [body] = search.mock.calls[0];
     expect(body).toMatchObject({ query: 'pricing', projectId: 'p-alpha', saveHistory: false });
-    expect(body.filters).toEqual({ apps: ['sp-1'], people: [{ roles: ['author'], ids: ['u-priya'] }] });
+    expect(body.filters).toEqual({ people: [{ roles: ['author'], ids: ['u-priya'] }] });
   });
 });
