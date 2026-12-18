@@ -757,8 +757,17 @@ _NPM_REBUILD = re.compile(r"\bnpm\s+rebuild\b(?P<names>[^&|;]*)")
 
 def check_install_scripts(repo: Path) -> list[Finding]:
     """SEC-SC-08: an image build or a CI job runs no npm install script but those named in install-scripts.json."""
-    path = repo / INSTALL_SCRIPTS
-    contract = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"packages": {}, "scriptedInstalls": []}
+    contract: dict = {"packages": {}, "scriptedInstalls": []}
+    source: dict[tuple[str, str], str] = {}  # (lock, package) -> the contract file that lists it
+    # A build that adds files of its own lists their classification in a file of the same name under EXTRA_CONTRACTS.
+    for rel_contract in (INSTALL_SCRIPTS, EXTRA_CONTRACTS / INSTALL_SCRIPTS.name):
+        path = repo / rel_contract
+        if path.exists():
+            part = json.loads(path.read_text(encoding="utf-8"))
+            for lock, pkgs in part.get("packages", {}).items():
+                contract["packages"].setdefault(lock, {}).update(pkgs)
+                source.update({(lock, name): str(rel_contract) for name in pkgs})
+            contract["scriptedInstalls"] += part.get("scriptedInstalls", [])
     findings = []
     for rel, data in _node_locks(repo):
         scripted = {key.rsplit("node_modules/", 1)[-1] for key, pkg in data.get("packages", {}).items()
@@ -767,7 +776,8 @@ def check_install_scripts(repo: Path) -> list[Finding]:
         for name in sorted(scripted - listed):
             findings.append(Finding("NODE-SCRIPTS", rel, f"{name} has an install script; list it in {INSTALL_SCRIPTS}"))
         for name in sorted(listed - scripted):
-            findings.append(Finding("NODE-SCRIPTS", str(INSTALL_SCRIPTS), f"{rel}: {name} has no install script now; drop it"))
+            findings.append(Finding("NODE-SCRIPTS", source.get((rel, name), str(INSTALL_SCRIPTS)),
+                                    f"{rel}: {name} has no install script now; drop it"))
     rebuild = {name for pkgs in contract["packages"].values() for name, how in pkgs.items() if how["run"] == "rebuild"}
     allowed = {(item["file"], item["command"]) for item in contract["scriptedInstalls"]}
     for path in _install_script_files(repo):
