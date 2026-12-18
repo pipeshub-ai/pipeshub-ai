@@ -6,6 +6,7 @@ import importlib
 import logging
 import os
 import uuid
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -13,12 +14,15 @@ from app.services.messaging.config import MessageBrokerType, RedisStreamsConfig
 from app.services.messaging.lanes.assignment import read_lane_map
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
 LOG = logging.getLogger("recev-lanes")
 TOPIC = "record-events"
 
 
 @pytest.fixture
-async def redis_world(monkeypatch):
+async def redis_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[object, object]]:
     from redis.asyncio import Redis
 
     url = os.environ.get("REDIS_RUNTIME_TEST_URL")

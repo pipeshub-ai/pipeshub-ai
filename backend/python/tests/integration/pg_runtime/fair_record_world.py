@@ -1,6 +1,6 @@
 """A stateful world for the real record handler, and one rig per broker.
 
-Not part of the repo's suite (dev QA only). The world is the handler's `Harness` (tests/support/record_event_harness.py)
+The world is the handler's `Harness` (tests/support/record_event_harness.py)
 with a graph that remembers records and connector apps, and an `on_event` that does what the indexing sink does at the
 end of a run (COMPLETED + lastIndexTimestamp + indexedRevisionId, and one entry in a fake vector index). Every name the
 tests create starts with `recev-`.
@@ -8,7 +8,6 @@ tests create starts with `recev-`.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import threading
 import time
@@ -19,12 +18,17 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from app.config.constants.arangodb import CollectionNames, EventTypes, ProgressStatus
+
 try:
     from app.modules.indexing.connector_off_events import indexed_revision_fields
 except ImportError:  # the baseline has no revision stamp
-    def indexed_revision_fields(record_id: str) -> dict:  # noqa: ARG001
+    def indexed_revision_fields(record_id: str) -> dict:
         return {}
-from app.services.messaging.config import IndexingEvent, PipelineEvent, PipelineEventData
+from app.services.messaging.config import (
+    IndexingEvent,
+    PipelineEvent,
+    PipelineEventData,
+)
 from app.services.messaging.kafka.handlers import record as record_module
 from app.services.resource_governor.models import ParseTier
 from tests.support.record_event_harness import Harness
@@ -94,7 +98,7 @@ class World(Harness):
             return None
 
         def __getattr__(self, name: str) -> Any:  # noqa: ANN401
-            async def noop(*a: Any, **k: Any) -> None:
+            async def noop(*a: object, **k: object) -> None:
                 return None
 
             return noop
@@ -103,7 +107,7 @@ class World(Harness):
             self.w.paid_deletes.append(rid)
 
     # --- connector side -------------------------------------------------------------------------------------------
-    def put(self, rid: str, rev: str, vrid: str | None = None, **extra: Any) -> None:
+    def put(self, rid: str, rev: str, vrid: str | None = None, **extra: object) -> None:
         """What a connector's write does: the record at a revision, queued."""
         old = self.records.get(rid, {})
         self.records[rid] = {
@@ -118,7 +122,7 @@ class World(Harness):
     def purge(self, rid: str) -> None:
         self.records.pop(rid, None)
 
-    def payload(self, rid: str, tag: str, **extra: Any) -> dict[str, Any]:
+    def payload(self, rid: str, tag: str, **extra: object) -> dict[str, Any]:
         rec = self.records.get(rid) or {}
         return {"recordId": rid, "orgId": ORG, "connectorId": self.conn, "connectorName": "DRIVE", "mimeType": "text/plain",
                 "extension": "txt", "virtualRecordId": rec.get("virtualRecordId") or f"vr-{rid}", "qaTag": tag, **extra}
@@ -217,7 +221,7 @@ class World(Harness):
             async with aclosing(self.handler.process_event(event_type, p)) as events:
                 async for _ in events:
                     pass
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             self.raised[tag].append(type(e).__name__)
             return type(e).__name__
         self.finished[tag] += 1
@@ -258,7 +262,7 @@ class World(Harness):
         return [r for r in self.runs if r["rid"] == rid]
 
 
-async def until(cond, timeout: float = 40.0, what="condition") -> None:  # noqa: ANN001
+async def until(cond, timeout: float = 40.0, what="condition") -> None:
     end = time.monotonic() + timeout
     while not cond():
         if time.monotonic() > end:

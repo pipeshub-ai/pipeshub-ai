@@ -9,12 +9,23 @@ from __future__ import annotations
 import asyncio
 import threading
 import uuid
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
 from tests.integration.pg_runtime.fair_record_rigs import KafkaRig, PgRig, RedisRig
-from tests.integration.pg_runtime.fair_record_world import DELETE, NEW, REINDEX, UPDATE, World, until
+from tests.integration.pg_runtime.fair_record_world import (
+    DELETE,
+    NEW,
+    REINDEX,
+    UPDATE,
+    World,
+    until,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Iterator
 
 pytestmark = pytest.mark.timeout(600)  # the poison-event and lease tests wait out real retry back-offs
 
@@ -23,14 +34,14 @@ BROKERS = ["postgres", "redis", "kafka"]
 
 
 @pytest.fixture
-def w():
+def w() -> Iterator[World]:
     world = World()
     with world.installed():
         yield world
 
 
 @pytest.fixture(params=BROKERS)
-async def rig(request, monkeypatch, runtime, w):  # `w` first: its patches must outlive the consumers' shutdown
+async def rig(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, runtime: object, w: World) -> AsyncIterator[PgRig | RedisRig | KafkaRig]:  # `w` first: its patches must outlive the consumers' shutdown
     sfx = uuid.uuid4().hex[:6]
     if request.param == "postgres":
         r = PgRig(runtime, sfx, monkeypatch)
@@ -47,7 +58,7 @@ async def settle(rig, w: World, tags: list[str], timeout: float = 60.0) -> None:
     await until_async(rig.drained, timeout, "broker drained")
 
 
-async def until_async(fn, timeout: float, what: str) -> None:  # noqa: ANN001
+async def until_async(fn, timeout: float, what: str) -> None:
     end = asyncio.get_running_loop().time() + timeout
     while not await fn():
         if asyncio.get_running_loop().time() > end:
