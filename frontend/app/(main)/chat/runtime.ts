@@ -388,8 +388,14 @@ export function buildStreamChatRequestForSlot(
   const projectUnnarrowed = !isAgent && unnarrowed && !resent && mentionIds.size === 0;
   const sentFilters: ChatKnowledgeFilters = projectUnnarrowed ? { apps: [], kb: [], ...turnFilters } : resolvedFilters;
   // Every project source turned off is not nothing picked: the server then searches only the project's own files.
+  // A retry reads it back from the question, which keeps an empty scope for it (nothing narrowed keeps the defaults).
   const projectPick = !isAgent && projectScope && !isWebSearch ? currentState.projectKnowledgeScope : null;
-  const noSources = Boolean(projectPick && !hasAnyFilter(projectPick) && !resent && mentionIds.size === 0);
+  const noSources =
+    !isAgent &&
+    Boolean(projectScope) &&
+    !isWebSearch &&
+    mentionIds.size === 0 &&
+    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(projectPick)));
   const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
     ids
       .filter((id) => id.trim().length > 0)
@@ -421,7 +427,7 @@ export function buildStreamChatRequestForSlot(
           ? { recordsExact: buildAppliedFilterNodes(resolvedFilters.recordsExact) }
           : {}),
       }
-    : isAgent || hasComposerFilters
+    : isAgent || hasComposerFilters || noSources
       ? { apps: [], kb: [] }
       : undefined;
   // A resent question carries the people it was first sent with; otherwise the composer's go with it.

@@ -1329,6 +1329,15 @@ describe('enterprise_search/validators/es_validators', () => {
       messageId: '507f1f77bcf86cd799439012',
     }
 
+    // The route passes it to applyProjectScope, as a send does: without it the turn is the whole project again.
+    it('keeps noSources on the regenerate body', () => {
+      const result = regenerateAnswersParamsSchema.safeParse({
+        params: regenParams,
+        body: { filters: { apps: [], kb: [] }, noSources: true },
+      })
+      expect(result.success && result.data.body.noSources).to.equal(true)
+    })
+
     it('keeps an edited question on the regenerate body', () => {
       const result = regenerateAnswersParamsSchema.safeParse({
         params: regenParams,

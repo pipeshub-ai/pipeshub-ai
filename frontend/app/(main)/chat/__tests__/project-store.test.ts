@@ -346,6 +346,8 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
     const request = buildStreamChatRequestForSlot(slotId, 'hello');
     expect(request?.filters).toEqual({ apps: [], kb: [] });
     expect(request?.noSources).toBe(true);
+    // Kept on the question, so a retry or a regenerate asks the same way.
+    expect(request?.appliedFilters).toEqual({ apps: [], kb: [] });
   });
 
   it('sends the per-turn narrowed project scope when set', () => {

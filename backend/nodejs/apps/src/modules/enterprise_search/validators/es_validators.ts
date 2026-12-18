@@ -1333,6 +1333,8 @@ const regenerateBodySchema = z.object({
     })
     .optional(),
   filters: filtersSchema,
+  // The question was asked with every project source turned off: only the project's own files are searched again.
+  noSources: z.boolean().optional(),
   // New answers to the question card this reply followed: regenerating then re-runs the turn with them.
   answers: z
     .string()

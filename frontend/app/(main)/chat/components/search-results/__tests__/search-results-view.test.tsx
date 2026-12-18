@@ -284,7 +284,15 @@ describe('SearchResultsView narrowing', () => {
     useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: [], kb: ['k-1'] } } }));
     const jiraNoAuthor = hit(201, { connector: 'JIRA', connectorId: 'jira-1' });
     delete (jiraNoAuthor.metadata as Partial<SearchResultMetadata>).author;
-    search.mockResolvedValueOnce({ searchResponse: { searchResults: [hit(200), jiraNoAuthor] } });
+    search.mockResolvedValueOnce({
+      searchResponse: {
+        searchResults: [hit(200), jiraNoAuthor],
+        unindexedMatches: [
+          { recordId: 'n-1', recordName: 'Jira name match', connector: 'JIRA' },
+          { recordId: 'n-2', recordName: 'SharePoint name match', connector: 'SHAREPOINT ONLINE' },
+        ],
+      },
+    });
     renderView();
     fireEvent.click(screen.getByRole('button', { name: 'Source' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Jira' }));
@@ -294,6 +302,9 @@ describe('SearchResultsView narrowing', () => {
     });
     expect(search.mock.calls[0][0].filters).toEqual({ kb: ['k-1'] });
     expect(cards().map((c) => c.textContent)).toEqual(['Doc 201']);
+    // The name-only matches are narrowed by source too.
+    expect(screen.getByText('Jira name match')).toBeTruthy();
+    expect(screen.queryByText('SharePoint name match')).toBeNull();
   });
 
   it('an error while searching everything shows the error and keeps the chips', async () => {

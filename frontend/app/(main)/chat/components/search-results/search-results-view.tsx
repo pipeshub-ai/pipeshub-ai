@@ -162,7 +162,10 @@ export function SearchResultsView() {
   const responseNow = (widenedNow ? widenedNow.response : searchResponseMeta?.searchResponse) as
     | { unindexedMatches?: UnindexedMatch[]; accessNotices?: unknown; searchDegraded?: boolean }
     | undefined;
-  const unindexedMatches = responseNow?.unindexedMatches ?? [];
+  // A Source filter the page applies itself applies to the name-only matches too.
+  const unindexedMatches = (responseNow?.unindexedMatches ?? []).filter(
+    (m) => !widenedNow?.sourcesInBrowser || !narrowing.sources.length || narrowing.sources.includes(m.connector ?? ''),
+  );
   const accessNotices = readAccessNotices(responseNow?.accessNotices);
   // "Nothing to search yet" is only true of a connector that has never finished a sync; a resync gets the banner and the usual no-match text.
   const syncing = accessNotices.find((n) => n.code === 'connector_syncing' && n.firstSync === true);
