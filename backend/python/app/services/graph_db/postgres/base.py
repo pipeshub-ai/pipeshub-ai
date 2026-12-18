@@ -91,27 +91,14 @@ def _timeout_ms(timeout: float | None) -> int | None:
     return max(1, int(timeout * 1000)) if timeout is not None else None
 
 
-class _ParallelEdgeFields(dict[str, tuple[str, ...]]):
-    """Edge collection -> the fields that make an edge a row of its own beside the pair's plain edge: an edge that sets one (not null or
-    false) is keyed by the first such field (``_ekey``), so a write of the pair's plain edge (a sync rewriting a user's link to an app) never
-    replaces it, and the pair's single-row readers read the plain row (``ekey = ''``). A collection whose edges already have keys of their
-    own (a hierarchy edge is the pair's ``ekey = ''`` row) is refused here, when it is named."""
-
-    def __setitem__(self, coll: str, fields: tuple[str, ...]) -> None:
-        if coll in _KEYED_COLLECTIONS:
-            raise ValueError(f"{coll} edges have keys of their own; no field can key a parallel edge there")
-        super().__setitem__(coll, tuple(fields))
-
-    def update(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
-        for coll, fields in dict(*args, **kwargs).items():
-            self[coll] = fields
-
-
+# Edge collection -> the fields that make an edge a row of its own beside the pair's plain edge: an edge that sets one (not null or false) is
+# keyed by the first such field (``_ekey``), so a write of the pair's plain edge (a sync rewriting a user's link to an app) never replaces it, and
+# the pair's single-row readers read the plain row (``ekey = ''``). One module-level registry for the process, none here: a module that keeps
+# such edges names its collection's fields when it is imported (``PARALLEL_EDGE_FIELDS[coll] = (...)``), before its provider writes one.
+PARALLEL_EDGE_FIELDS: dict[str, tuple[str, ...]] = {}
+# Collections whose edges have keys of their own (a hierarchy edge is its pair's ``ekey = ''`` row): ``_ekey`` refuses fields named for one.
 _KEYED_COLLECTIONS = frozenset({"permission", CollectionNames.AUTHENTICATED_AS.value, CollectionNames.ENTITY_RELATIONS.value,
                                 CollectionNames.NODE_RELATIONS.value})
-# Module-level, one for the process: none here. A module that keeps such edges names its collection's fields when it is imported
-# (``PARALLEL_EDGE_FIELDS[coll] = (...)``), before its provider writes one.
-PARALLEL_EDGE_FIELDS = _ParallelEdgeFields()
 
 
 def _ekey(coll: str, props: dict) -> str:
@@ -119,6 +106,8 @@ def _ekey(coll: str, props: dict) -> str:
     the same record are two edges), an authenticated-as link's connector (one link per connector, as on the other stores), an entity relation's type (a record
     created by and assigned to one user holds two edges, as ``batch_create_entity_relations`` merges on Neo4j), the field of ``PARALLEL_EDGE_FIELDS`` an
     edge sets (an edge of its own beside the pair's plain one); empty for the rest, one edge per pair."""
+    if coll in PARALLEL_EDGE_FIELDS and coll in _KEYED_COLLECTIONS:      # checked here, however the registry was filled
+        raise ValueError(f"{coll} edges have keys of their own; no field can key a parallel edge there")
     if coll == "permission":
         return str(props.get("type") or "")
     if coll == CollectionNames.AUTHENTICATED_AS.value:      # a directory link and an authenticator link of one pair are two edges

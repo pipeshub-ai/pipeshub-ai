@@ -52,14 +52,26 @@ async def _rows(pg_db, org: str) -> list[tuple[str, str | None]]:
     return [(r["ekey"], r["s"]) for r in rows]
 
 
-def test_a_collection_with_keys_of_its_own_is_refused() -> None:
-    for coll in ("nodeRelations", "permission", "authenticatedAs", "entityRelations"):
-        with pytest.raises(ValueError, match="keys of their own"):
-            base.PARALLEL_EDGE_FIELDS[coll] = ("pinned",)
-        with pytest.raises(ValueError, match="keys of their own"):
-            base.PARALLEL_EDGE_FIELDS.update({coll: ("pinned",)})
-        assert coll not in base.PARALLEL_EDGE_FIELDS
-    assert base._ekey("nodeRelations", {"relationshipType": "PARENT_CHILD", "pinned": True}) == ""      # a hierarchy edge stays the pair's plain row
+@pytest.mark.parametrize("fill", ["setitem", "setdefault", "update", "ior"])
+@pytest.mark.parametrize("coll", ["nodeRelations", "permission", "authenticatedAs", "entityRelations"])
+async def test_a_collection_with_keys_of_its_own_is_refused_when_its_key_is_read(pg_provider, org, org_ctx, monkeypatch, coll, fill) -> None:
+    """However the registry was filled, a field named for a collection whose edges have keys of their own (a hierarchy edge is its pair's
+    plain row) fails the key read and the write, instead of moving the edge out of the reach of the pair's readers."""
+    registry: dict = dict(base.PARALLEL_EDGE_FIELDS)
+    monkeypatch.setattr(base, "PARALLEL_EDGE_FIELDS", registry)
+    if fill == "setitem":
+        registry[coll] = ("pinned",)
+    elif fill == "setdefault":
+        registry.setdefault(coll, ("pinned",))
+    elif fill == "update":
+        registry.update({coll: ("pinned",)})
+    else:
+        registry |= {coll: ("pinned",)}
+    with pytest.raises(ValueError, match="keys of their own"):
+        base._ekey(coll, {"relationshipType": "PARENT_CHILD", "type": "USER", "pinned": True})
+    with org_ctx(org), pytest.raises(ValueError, match="keys of their own"):
+        await pg_provider.batch_create_edges([{"from_collection": "records", "from_id": "r1", "to_collection": "records", "to_id": "r2",
+                                               "relationshipType": "PARENT_CHILD", "type": "USER", "pinned": True}], coll)
 
 
 async def test_with_no_field_named_a_pair_holds_one_edge_and_the_last_write_wins(pg_provider, pg_db, org, org_ctx) -> None:
