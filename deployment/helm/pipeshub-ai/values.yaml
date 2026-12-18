@@ -21,7 +21,7 @@ rollingUpdate:
 # and counts in this period. Keep it at least 280 + preStopSleepSeconds.
 terminationGracePeriodSeconds: 330
 # Seconds the app pod keeps serving after it is told to stop, before SIGTERM, so the Service and the load balancer stop sending
-# to it first (a pod removed by a node drain or an eviction would otherwise refuse the requests still routed to it). 0 turns it off.
+# to it first, cut to what terminationGracePeriodSeconds leaves after the drain (a pod removed by a node drain or an eviction would otherwise refuse the requests still routed to it). 0 turns it off.
 preStopSleepSeconds: 20
 
 # The security profile (ADR-OPS-07; PIPESHUB_HARDENED in the app). false (the default) keeps what a release of the

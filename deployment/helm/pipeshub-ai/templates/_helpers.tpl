@@ -2952,3 +2952,15 @@ does not fit. Takes: opts, limit (a Kubernetes memory quantity), what (for the e
   value: "-Xmx{{ div $mib 2 }}m -Xms{{ div $mib 2 }}m"
 {{- end }}
 {{- end -}}
+
+{{/*
+The app's preStop sleep: preStopSleepSeconds, cut to what the grace period leaves after the app's own drain
+(max(40, shutdownTaskTimeout + 20) + 20 s, the stop sequence of process_monitor.sh). A values file that keeps an explicit
+terminationGracePeriodSeconds from an earlier release therefore still renders, with the sleep shortened (0 when nothing is
+left), so the drain is never cut short by the sleep. NOTES says when it was shortened.
+*/}}
+{{- define "pipeshub-ai.preStopSleep" -}}
+{{- $drain := add (max 40 (add (int .Values.config.shutdownTaskTimeout) 20)) 20 -}}
+{{- $room := sub (int .Values.terminationGracePeriodSeconds) $drain -}}
+{{- max 0 (min (int .Values.preStopSleepSeconds) $room) -}}
+{{- end -}}

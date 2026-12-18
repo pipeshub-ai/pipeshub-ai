@@ -6,6 +6,11 @@ To learn more about the release, try:
 
   $ helm get all {{ .Release.Name }}
 
+{{- if lt (include "pipeshub-ai.preStopSleep" . | int) (int .Values.preStopSleepSeconds) }}
+
+WARNING: terminationGracePeriodSeconds ({{ .Values.terminationGracePeriodSeconds }}) leaves {{ include "pipeshub-ai.preStopSleep" . }} s for the app pod's preStop sleep, not the
+{{ .Values.preStopSleepSeconds }} s asked for, after the app's own drain. Raise terminationGracePeriodSeconds (the chart's is 330) to get the full sleep.
+{{- end }}
 {{- if and .Values.podDisruptionBudget.enabled (le (include "pipeshub-ai.minReplicas" . | int) 1) }}
 
 The application can run as a single replica (its minimum is one), and then its

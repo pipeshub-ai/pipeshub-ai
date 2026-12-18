@@ -36,6 +36,14 @@ class AppDrain(unittest.TestCase):
         grace = deployment["spec"]["template"]["spec"]["terminationGracePeriodSeconds"]
         self.assertGreaterEqual(grace, sleep + APP_DRAIN_SECONDS)
 
+    def test_an_explicit_older_grace_period_shortens_the_sleep_to_fit_the_drain(self) -> None:
+        deployment = render("--set", "terminationGracePeriodSeconds=295")
+        sleep = int(app_container(deployment)["lifecycle"]["preStop"]["exec"]["command"][1])
+        self.assertEqual(sleep, 295 - APP_DRAIN_SECONDS)
+
+    def test_a_grace_period_with_no_room_renders_no_sleep(self) -> None:
+        self.assertNotIn("lifecycle", app_container(render("--set", "terminationGracePeriodSeconds=280")))
+
     def test_sleep_can_be_turned_off(self) -> None:
         self.assertNotIn("lifecycle", app_container(render("--set", "preStopSleepSeconds=0")))
 
