@@ -133,7 +133,7 @@ export interface NarrowedSearch {
  *
  * Inside a project the Source is sent as what the project lists under it: the apps it lists whole that showed the
  * source, and the record groups, folders and records it lists whose connector type is the source's. Where a result
- * of the source came through neither, the search's scope is sent as it was. Either way the page narrows by source
+ * of the source may have come through neither, the search's scope is sent as it was. Either way the page narrows by source
  * too, since the server always adds the project's own files.
  */
 export function narrowingToSearchFields(
@@ -181,12 +181,19 @@ export function narrowingToSearchFields(
   return { fields: { filters }, sourcesInBrowser };
 }
 
+// Confluence Data Center Personal files its records as CONFLUENCE DATA CENTER, so here the two are one source.
+const SAME_SOURCE: Readonly<Record<string, string>> = { 'CONFLUENCE DATA CENTER PERSONAL': 'CONFLUENCE DATA CENTER' };
+const sourceType = (kind: string): string => {
+  const k = kind.trim().toUpperCase();
+  return SAME_SOURCE[k] ?? k;
+};
+
 /**
  * The picked sources inside a project's scope (the sources the search ran with, or the whole project when it named
- * none): the apps it lists whole that showed them, and the record groups, folders and records it lists of the same
- * connector type. A project row names the type in any case; a result's `connector` is that type in capitals. A node
- * of no known type is kept: it is in the project, and the page still narrows by source. `null` when a source shows
- * an app the scope does not list whole and the scope lists no node of that source.
+ * none): the apps it lists whole of their connector type, and the record groups, folders and records it lists of that
+ * type. A project row names the type in any case; a result's `connector` is that type in capitals. `null` when a
+ * source shows an app the scope does not list whole and the scope lists no node of that type, or a node of no known
+ * type, which could be the one it came through.
  */
 function projectSourceFilters(
   base: ChatKnowledgeFilters,
@@ -198,21 +205,22 @@ function projectSourceFilters(
     ...project.connectors.map((c) => [c.id, c.connectorKind] as const),
     ...project.knowledgeCollectionRows.map((r) => [r.id, r.sourceType ?? 'KB'] as const),
   ]);
-  // A Confluence Data Center Personal app files its records as CONFLUENCE DATA CENTER, so a longer type counts too.
-  const isOf = (id: string, source: string) => {
-    const kind = (kindOf.get(id) ?? '').trim().toUpperCase();
-    return kind === '' || kind === source || kind.startsWith(`${source} `);
-  };
-  const listedWhole = new Set(scope.apps ?? []);
+  const typeOf = (id: string) => sourceType(kindOf.get(id) ?? '');
+  const listedWhole = scope.apps ?? [];
+  const listedGroups = scope.recordGroups ?? [];
+  const listedRecords = scope.records ?? [];
+  const untyped = [...listedGroups, ...listedRecords].some((id) => typeOf(id) === '');
   const apps = new Set<string>();
   const recordGroups = new Set<string>();
   const records = new Set<string>();
   for (const source of new Set(picked.map((r) => sourceKeyOf(r.metadata)))) {
+    const type = sourceType(source);
+    const ofType = (id: string) => typeOf(id) === type;
     const shown = picked.filter((r) => sourceKeyOf(r.metadata) === source).map((r) => r.metadata.connectorId as string);
-    const groups = (scope.recordGroups ?? []).filter((id) => isOf(id, source.toUpperCase()));
-    const nodes = (scope.records ?? []).filter((id) => isOf(id, source.toUpperCase()));
-    if (shown.some((a) => !listedWhole.has(a)) && groups.length + nodes.length === 0) return null;
-    for (const a of shown) if (listedWhole.has(a)) apps.add(a);
+    const groups = listedGroups.filter(ofType);
+    const nodes = listedRecords.filter(ofType);
+    if (shown.some((a) => !listedWhole.includes(a)) && (untyped || groups.length + nodes.length === 0)) return null;
+    for (const a of listedWhole) if (ofType(a) || shown.includes(a)) apps.add(a);
     groups.forEach((id) => recordGroups.add(id));
     nodes.forEach((id) => records.add(id));
   }

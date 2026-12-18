@@ -207,18 +207,31 @@ describe('narrowingToSearchFields', () => {
     expect(out?.fields.filters).toEqual({ apps: ['sp-1'], records: ['f-sp'] });
   });
 
-  it('inside a project a node of no known type is kept, and a longer type of the same source counts', () => {
-    const out = narrowingToSearchFields(base, n({ sources: ['CONFLUENCE DATA CENTER'] }), [hit('c', { connector: 'CONFLUENCE DATA CENTER', connectorId: 'cdc-1' })],
-      project([], ['f-cdc', 'f-unknown', 'f-sp'], { 'f-cdc': 'Confluence Data Center Personal', 'f-unknown': '' }));
-    expect(out?.fields.filters).toEqual({ records: ['f-cdc', 'f-unknown'] });
+  it('inside a project only the same connector type is sent: a longer name is another source, Personal Data Center is Data Center', () => {
+    const jira = [hit('j', { connector: 'JIRA', connectorId: 'jira-2' })];
+    const jiraOut = narrowingToSearchFields(base, n({ sources: ['JIRA'] }), jira, project([], ['f-jira', 'f-jdc'], { 'f-jira': 'Jira', 'f-jdc': 'Jira Data Center' }));
+    expect(jiraOut?.fields.filters).toEqual({ records: ['f-jira'] });
+    const cdc = [hit('c', { connector: 'CONFLUENCE DATA CENTER', connectorId: 'cdc-1' })];
+    const cdcOut = narrowingToSearchFields(base, n({ sources: ['CONFLUENCE DATA CENTER'] }), cdc,
+      project([], ['f-cdc', 'f-conf'], { 'f-cdc': 'Confluence Data Center Personal', 'f-conf': 'Confluence' }));
+    expect(cdcOut?.fields.filters).toEqual({ records: ['f-cdc'] });
   });
 
-  it("inside a project a source it reaches through no node it can name keeps the project's scope as it was", () => {
-    const out = narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), results, project([], ['f-jira'], { 'f-jira': 'Jira' }));
-    expect(out).toEqual({ fields: { filters: {} }, sourcesInBrowser: true });
-    // Before the project's details load nothing is known: the same.
-    expect(narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), results, { connectors: [], knowledgeCollectionRows: [], knowledgeDefaults: { apps: [], kb: [] } }))
-      .toEqual({ fields: { filters: {} }, sourcesInBrowser: true });
+  it('inside a project a node of no known type is never sent; a source that may come through it keeps the scope as it was', () => {
+    const typedAndUntyped = project(['sp-9'], ['f-sp', 'f-unknown'], { 'f-unknown': '' });
+    typedAndUntyped.connectors.push({ id: 'sp-9', label: 'SP', connectorKind: 'SharePoint Online' });
+    // Reached through a folder, and the untyped one could be it.
+    expect(narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), results, typedAndUntyped)?.fields.filters).toEqual({});
+    // Reached through an app listed whole: the untyped node does not matter and is not sent.
+    const whole = [hit('w', { connectorId: 'sp-9' })];
+    expect(narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), whole, typedAndUntyped)?.fields.filters)
+      .toEqual({ apps: ['sp-9'], records: ['f-sp'] });
+  });
+
+  it('inside a project every app of the source it lists whole is sent, not only those on the first page', () => {
+    const scope = project(['sp-1', 'sp-2', 'jira-1'], []);
+    scope.connectors.push({ id: 'sp-1', label: 'SP', connectorKind: 'SharePoint Online' }, { id: 'sp-2', label: 'SP 2', connectorKind: 'SharePoint Online' });
+    expect(narrowingToSearchFields(base, n({ sources: ['SHAREPOINT ONLINE'] }), results, scope)?.fields.filters).toEqual({ apps: ['sp-1', 'sp-2'] });
   });
 
   it('inside a project the sources the search ran with bound what is sent', () => {
