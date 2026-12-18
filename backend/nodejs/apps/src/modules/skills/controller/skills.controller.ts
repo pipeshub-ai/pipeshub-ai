@@ -516,6 +516,8 @@ export const exportSkill =
 
       passThroughStatus(res, response.status);
       res.setHeader('Content-Type', String(response.headers['content-type'] || 'text/markdown'));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
       if (response.headers['content-disposition']) {
         res.setHeader('Content-Disposition', String(response.headers['content-disposition']));
       }

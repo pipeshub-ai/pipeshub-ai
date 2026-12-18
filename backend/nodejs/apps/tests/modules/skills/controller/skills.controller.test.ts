@@ -669,6 +669,8 @@ describe('SkillsController', () => {
       expect(res.setHeader.calledWith('Content-Type', 'text/markdown')).to.be.true
       expect(res.setHeader.calledWith('Content-Disposition', 'attachment; filename="my-skill.md"')).to.be.true
       expect(res.send.calledWith('# My Skill\nDoes stuff.')).to.be.true
+      expect(res.setHeader.calledWith('X-Content-Type-Options', 'nosniff')).to.be.true
+      expect(res.setHeader.calledWith('Cache-Control', 'private, no-store')).to.be.true
     })
 
     it('should default content-type to text/markdown when absent', async () => {
