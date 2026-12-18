@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2155,
- "claimedTestFiles": 4596,
- "claimedTests": 50363,
+ "harnessTestFiles": 2158,
+ "claimedTestFiles": 4601,
+ "claimedTests": 50407,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3817
+  "unit": 3822
  },
  "components": [
   {
@@ -2888,7 +2888,7 @@
    "name": "Journal, execution store, outbox and sweepers",
    "status": "built",
    "files": 157,
-   "tests": 1063,
+   "tests": 1064,
    "filesByLevel": {
     "cohesion": 3,
     "component": 2,
@@ -2903,7 +2903,7 @@
     "contract": 181,
     "fault": 1,
     "integration": 209,
-    "unit": 636
+    "unit": 637
    },
    "markers": {
     "fault": 1,
@@ -3230,7 +3230,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/internal-controller.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 14
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/internal-listener.test.ts",
@@ -4599,7 +4599,7 @@
    "name": "Worker, claimer and loop kernel",
    "status": "built",
    "files": 281,
-   "tests": 1871,
+   "tests": 1874,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4613,7 +4613,7 @@
    "testsByLevel": {
     "cohesion": 8,
     "component": 23,
-    "contract": 293,
+    "contract": 296,
     "fault": 50,
     "gate-slow": 9,
     "integration": 21,
@@ -5835,7 +5835,7 @@
      "path": "backend/python/tests/unit/harness_core/durable/test_durable_port_contracts.py",
      "level": "contract",
      "markers": [],
-     "tests": 97
+     "tests": 100
     },
     {
      "path": "backend/python/tests/unit/harness_core/durable/test_fg2_read_sinks.py",
@@ -6625,15 +6625,15 @@
    "id": "CTX",
    "name": "Context compiler",
    "status": "built, default off (HARNESS_CONTEXT_COMPILER)",
-   "files": 26,
-   "tests": 162,
+   "files": 28,
+   "tests": 182,
    "filesByLevel": {
     "contract": 3,
-    "unit": 23
+    "unit": 25
    },
    "testsByLevel": {
     "contract": 25,
-    "unit": 137
+    "unit": 157
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -6724,6 +6724,12 @@
      "tests": 1
     },
     {
+     "path": "backend/python/tests/unit/harness_core/context/test_fold8_request_goldens.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/context/test_fold_context.py",
      "level": "unit",
      "markers": [],
@@ -6776,6 +6782,12 @@
      "level": "unit",
      "markers": [],
      "tests": 5
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/context/test_resolved_notes.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 19
     },
     {
      "path": "backend/python/tests/unit/harness_core/context/test_result_footers.py",
@@ -18052,15 +18064,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 974,
-   "tests": 20845,
+   "files": 975,
+   "tests": 20850,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 955
+    "unit": 956
    },
    "testsByLevel": {
     "contract": 93,
@@ -18068,7 +18080,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20664
+    "unit": 20669
    },
    "markers": {
     "ai_agents": 6,
@@ -19900,6 +19912,12 @@
      "level": "unit",
      "markers": [],
      "tests": 9
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_find_records_turn_dates.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_find_records_work_items.py",
@@ -23963,19 +23981,19 @@
    "id": "CON",
    "name": "Cross-language contracts and codegen",
    "status": "built",
-   "files": 67,
-   "tests": 296,
+   "files": 68,
+   "tests": 303,
    "filesByLevel": {
     "cohesion": 12,
     "contract": 3,
     "integration": 2,
-    "unit": 50
+    "unit": 51
    },
    "testsByLevel": {
     "cohesion": 48,
     "contract": 11,
     "integration": 0,
-    "unit": 237
+    "unit": 244
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24082,6 +24100,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/mem-v2-resolved-notes-fleet.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/perfa-commit-limit.test.ts",
@@ -24605,15 +24629,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 691,
-   "tests": 6720,
+   "files": 692,
+   "tests": 6728,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 610
+    "unit": 611
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6365
+    "unit": 6373
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -25925,7 +25949,7 @@
      "path": "frontend/app/(main)/chat/components/composer-filters/__tests__/composer-filters.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 80
+     "tests": 81
     },
     {
      "path": "frontend/app/(main)/chat/components/composer-filters/__tests__/copy.test.ts",
@@ -25944,6 +25968,12 @@
      "level": "unit",
      "markers": [],
      "tests": 8
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/composer-filters/__tests__/use-people-options.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "frontend/app/(main)/chat/components/composer/__tests__/textarea-composer-input.test.tsx",
@@ -27329,7 +27359,7 @@
      "path": "frontend/app/(main)/chat/stores/__tests__/composer-filters-store.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 29
+     "tests": 31
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/artifact-version-after-fork.test.ts",
@@ -27377,7 +27407,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/date-refusal.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/export-conversation.test.ts",
