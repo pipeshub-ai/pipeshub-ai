@@ -66,6 +66,7 @@ from app.utils import error_class
 from harness_core.repos import git_cli
 
 from .code_scheme import read_code_scheme, write_code_scheme
+from .git_destination import REFUSED, GitDestination, GitDestinationRefused, client_rule
 from .walk_state import read_walk
 
 if TYPE_CHECKING:
@@ -612,6 +613,8 @@ class GitLabGit:
         self.ca_file = ca_file
         self.base_override = base_url  # a test seam: git is served from another address than the API
         self.host = GitLabHost(self._base, self._token, self._renew)
+        # Git reaches only the addresses the connector's REST client may reach (see ``git_destination``).
+        self.destination = GitDestination(self._base, lambda: client_rule(self.c))
         self.tombstones = Tombstones(self.cache_root)
         self._enabled: bool | None = None
         self._blocked_until = 0.0  # monotonic: the account's git rate limit was refused until then
@@ -684,7 +687,7 @@ class GitLabGit:
             self.git_bin, self.host.url_for(project_path), self._token, self.cache_root / ".git-home",
             on_spawn=beat.on_spawn, ca_file=self.ca_file, user=self.host.basic_user, classify=self.host.classify,
             refresh_token=self.host.refresh_token, fsize_bytes=self._fsize, limits=lambda: LISTING_LIMITS,
-            filter_spec=filter_spec, tip=tip,
+            filter_spec=filter_spec, tip=tip, resolve=self.destination.pinned(),
         )
 
     # -- who the cache belongs to -----------------------------------------------------------------------------------
@@ -847,6 +850,7 @@ class GitLabGit:
             self.git_bin, url, self._token, self.cache_root / ".git-home",
             on_spawn=beat.on_spawn, ca_file=self.ca_file, user=self.host.basic_user, classify=self.host.classify,
             refresh_token=self.host.refresh_token, fsize_bytes=self._fsize, limits=lambda: LISTING_LIMITS,
+            resolve=self.destination.pinned(),
         )
         return ListingRepo(self.cache_root, runner, git_bin=self.git_bin, home=self.cache_root / ".git-home", claim=lifecycle.claim)
 
@@ -908,6 +912,11 @@ class GitLabGit:
             return GitApi("spaced", spaced=True)
         if time.monotonic() < self._blocked_until:
             return GitDefer("rate_limit")
+        try:
+            await self.destination.check()
+        except GitDestinationRefused as refused:
+            logger.warning("gitlab.git_sync.destination_refused project=%s cause=%s", project_id, refused.cause)
+            return GitApi(refused.cause, lasting=refused.cause == REFUSED)
         failure: git_cli.GitFailure | None = None
         verdict = Verdict(Action.DEFER, "other", transient=True)
         waits = TRANSIENT_WAITS
@@ -1013,7 +1022,10 @@ class GitLabGit:
     def content(self) -> ContentCache:
         if self._content is None:
             async def remote_for(key: RepoKey) -> GitRemote:
-                return GitRemote(self.host.url_for(self._paths.get(key) or ""), self._token(), self.host.basic_user)
+                return GitRemote(
+                    self.host.url_for(self._paths.get(key) or ""), self._token(), self.host.basic_user,
+                    resolve=await self.destination.check(),
+                )
 
             self._content = ContentCache(
                 self.cache_root, remote_for, git_bin=self.git_bin, ca_file=self.ca_file,

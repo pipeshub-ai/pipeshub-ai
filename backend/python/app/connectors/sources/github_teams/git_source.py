@@ -149,8 +149,10 @@ class GitFetchRunner:
         user: str = DEFAULT_BASIC_USER,
         classify: Callable[..., git_cli.GitFailure] = git_cli.classify_failure,
         refresh_token: Callable[[str | None], Awaitable[str | None]] | None = None,
+        resolve: Sequence[str] = (),
     ) -> None:
-        """``user``, ``classify`` and ``refresh_token`` are the host's (``GitHost.basic_user``, ``classify``, ``refresh_token``):
+        """``resolve``: ``http.curloptResolve`` entries that hold the fetch to checked addresses (``fetch_config``).
+        ``user``, ``classify`` and ``refresh_token`` are the host's (``GitHost.basic_user``, ``classify``, ``refresh_token``):
         a 401 renews the token once and runs the fetch again, a second 401 stands. ``fsize_bytes`` (the disk the fetch may write) and ``limits`` (the first-byte wait and the whole-fetch deadline,
         ``source_choice.fetch_limits``) are numbers or callables read when the fetch starts: both come from measurements of
         the moment. The observation it emits carries no ``units``: the entry count of a listing is known only after it has been
@@ -162,6 +164,7 @@ class GitFetchRunner:
         self.observer = observer
         self.depth, self.kind, self.sample_memory = depth, kind, sample_memory
         self.user, self.classify, self.refresh_token = user, classify, refresh_token
+        self.resolve = tuple(resolve)
 
     def git_args(self, repo: Path, sha: str) -> list[str]:
         """The arguments after the spawn chain: the config pairs come from ``fetch_config`` (housekeeping off).
@@ -173,7 +176,7 @@ class GitFetchRunner:
         chunk fetch (``git_spawn.FSCK_TOLERATED`` / ``FSCK_FATAL``): one policy for both. A history fetch (``depth=None``,
         ``git_history``) is not checked at all: only its path names are read, nothing is checked out and no blob is read."""
         return [
-            *fetch_config(repo, self.remote_url, threads=self.threads, ca_file=self.ca_file),
+            *fetch_config(repo, self.remote_url, threads=self.threads, ca_file=self.ca_file, resolve=self.resolve),
             *git_cli.config_args((("fetch.fsckObjects", "false"), ("transfer.fsckObjects", "false"))),
             f"--git-dir={repo}",
             "fetch",

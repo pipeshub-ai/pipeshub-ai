@@ -167,7 +167,7 @@ class FilteredFetch(GitFetchRunner):
 
     def git_args(self, repo: Path, sha: str) -> list[str]:
         return [
-            *fetch_config(repo, self.remote_url, threads=self.threads, ca_file=self.ca_file),
+            *fetch_config(repo, self.remote_url, threads=self.threads, ca_file=self.ca_file, resolve=self.resolve),
             *git_cli.config_args((("fetch.fsckObjects", "false"), ("transfer.fsckObjects", "false"))),
             f"--git-dir={repo}",
             "fetch",

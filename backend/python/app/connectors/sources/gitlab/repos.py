@@ -119,6 +119,7 @@ from .git_content import (
     usable_tip,
 )
 from .git_dates import FALLBACK_PAGE_CAP, GitLabDates
+from .git_destination import GitDestinationRefused
 from .git_sync import (
     EMPTY_BLOB,
     GITATTRIBUTES,
@@ -2973,6 +2974,10 @@ class ReposSync:
         wait = git.rate_limit_wait()
         if wait > 0:
             raise self._git_paused(wait)
+        try:
+            await git.destination.check()
+        except GitDestinationRefused:
+            return None  # not an address git may reach: the raw read, whose client checks it
         try:
             data = await self._read_leased(key, project_path, sha)
             if data is not None:

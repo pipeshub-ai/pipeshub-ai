@@ -103,9 +103,12 @@ def fsck_check_args() -> list[str]:
     )
 
 
-def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None = None) -> list[str]:
+def fetch_config(
+    git_dir: Path, url: str, *, threads: int, ca_file: str | None = None, resolve: Sequence[str] = (),
+) -> list[str]:
     """``-c`` pairs of a blob-by-sha fetch. No ``core.bigFileThreshold`` (git's default is kept); a pack is always
-    kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only."""
+    kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only. ``resolve``:
+    ``http.curloptResolve`` entries (``host:port:address[,address]``) that hold the connection to checked addresses."""
     pairs = [
         *fetch_config_pairs(),
         ("pack.threads", str(threads)),
@@ -115,6 +118,7 @@ def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None =
     ]
     if ca_file:
         pairs.append(("http.sslCAInfo", ca_file))
+    pairs.extend(("http.curloptResolve", entry) for entry in resolve)
     require_housekeeping_off(pairs)
     return [*config_args(pairs), "-c", f"remote.origin.url={url}"]
 

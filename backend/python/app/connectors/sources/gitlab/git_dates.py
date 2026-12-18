@@ -36,6 +36,8 @@ from app.connectors.core.base.content_cache.tombstone import default_cache_root
 from app.connectors.sources.github_teams import git_history
 from app.connectors.sources.github_teams.git_history import CommitHistory
 
+from .git_destination import GitDestination, GitDestinationRefused, client_rule
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
     from pathlib import Path
@@ -375,6 +377,7 @@ class GitLabDates:
         self._history: GitLabCommitHistory | None = None
         self._cache_root, self._git_bin, self._ca_file = cache_root, git_bin, ca_file
         self._environ = dict(os.environ if environ is None else environ)
+        self.destination = GitDestination(self._base, lambda: client_rule(self.c))
 
     @property
     def git(self) -> GitSync:
@@ -386,7 +389,10 @@ class GitLabDates:
             env[gs.MODE_ENV] = (env.get(MODE_ENV) or "auto").strip().lower()
             self._git = gitlab_history_sync(gs.GitSync, self._base)(
                 self.r, cache_root=self._cache_root or default_cache_root(), git_bin=self._git_bin, ca_file=self._ca_file, environ=env,
-                remote_for=lambda r: GitRemote(self.host.url_for(r.full_name), self._token(), self.host.basic_user), host=self.host,
+                remote_for=lambda r: GitRemote(
+                    self.host.url_for(r.full_name), self._token(), self.host.basic_user, resolve=self.destination.pinned(),
+                ),
+                host=self.host,
             )
         return self._git
 
@@ -439,6 +445,11 @@ class GitLabDates:
         is read as valid UTF-8 (itself) or left undated. No call to the API is made here."""
         if self._token() is None:
             return DateOutcome("api", reason="no_token")
+        try:
+            await self.destination.check()
+        except GitDestinationRefused as refused:
+            # Not an address git may reach: the per-file path, whose client checks each request, dates what it can.
+            return DateOutcome("api", reason=refused.cause)
         key = self.git.key_of(project_id)
         self.history.note_size(key, size_bytes)
         repo = RepoRef(project_id, project_path)

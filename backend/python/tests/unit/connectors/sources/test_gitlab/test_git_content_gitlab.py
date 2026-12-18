@@ -247,6 +247,7 @@ def _world(cache: _Cache, *, mode: str = "auto", raw: bytes | None = b"raw bytes
     git = SimpleNamespace(
         mode=mode, enabled=AsyncMock(return_value=True), key_of=lambda pid: RepoKey("org-1", "conn", str(pid)), path_of=lambda key: "g/p",
         lease=AsyncMock(side_effect=lambda key: _FakeLease()), rate_limit_wait=lambda: 0.0, drop_if_refused=AsyncMock(), stats={},
+        destination=SimpleNamespace(check=AsyncMock(return_value=()), pinned=lambda: ()),
     )
     repos.git, repos.content = git, cache  # type: ignore[assignment]
     repos._synced_info = AsyncMock(return_value=("c" * 40, 1000))  # type: ignore[method-assign]

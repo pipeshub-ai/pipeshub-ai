@@ -24,8 +24,8 @@ COMMITS = [C(1, 1000, ops=[("a.py", b"a\n")]), C(2, 2000, parent=1, ops=[("a.py"
 
 
 @pytest.fixture
-async def rig(tmp_path: Path) -> AsyncIterator[DatesRig]:
-    r, host = await make_rig(tmp_path)
+async def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[DatesRig]:
+    r, host = await make_rig(tmp_path, monkeypatch)
     try:
         yield r
     finally:

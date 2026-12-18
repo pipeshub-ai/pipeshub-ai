@@ -23,8 +23,8 @@ NON_UTF8 = b"caf\xe9/y.py"  # a raw git path GitLab stores as ``caf/y.py`` (a fo
 
 
 @pytest.fixture
-async def rig(tmp_path: Path) -> AsyncIterator[DatesRig]:
-    r, host = await make_rig(tmp_path)
+async def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[DatesRig]:
+    r, host = await make_rig(tmp_path, monkeypatch)
     try:
         yield r
     finally:
@@ -92,6 +92,23 @@ async def test_walk_dates(rig: DatesRig) -> None:
 
     assert out.action == "git", out
     assert out.dates == {**{p: (c * MS, u * MS) for p, (c, u) in EXPECTED.items()}, "caf/y.py": (1000 * MS, 1000 * MS)}
+
+
+async def test_git_never_reaches_an_address_the_connector_may_not(rig: DatesRig) -> None:
+    """The same live host named as loopback: the REST client refuses that address, so git does too. The per-file path dates the files
+    and no request reaches the host. The tests above reach it only under a name that resolves nowhere, through the checked address
+    git was pinned to."""
+    head = rig.put(history())
+    rig._base_override = f"https://localhost:{rig.host.port}"
+    dates = rig.dates()
+    served = rig.host._served
+    try:
+        out = await dates.dates_for(rig.project.id, rig.project.path_with_namespace, head, list(EXPECTED))
+    finally:
+        await dates.close()
+
+    assert (out.action, out.reason) == ("api", "address_refused")
+    assert rig.host._served == served
 
 
 async def test_a_non_utf8_name_without_the_id_map_is_left_undated(rig: DatesRig) -> None:

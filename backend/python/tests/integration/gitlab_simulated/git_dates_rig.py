@@ -18,10 +18,13 @@ from tests.integration.gitlab_simulated.glsim.git_host import (
     GitLabMirror,
 )
 from tests.integration.gitlab_simulated.glsim.model import REPORTER, World
+from tests.integration.gitlab_simulated.helpers import GIT_HOST_NAME, allow_the_git_host, git_host_url
 from tests.support.git_host import https_pki
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    import pytest
 
 _ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 
@@ -96,6 +99,7 @@ class _AuthOnlyConfig:
 class DatesRig:
     def __init__(self, tmp: Path, world: World, host: GitLabGitHost, ca: str) -> None:
         self.tmp, self.world, self.host, self.ca = tmp, world, host, ca
+        self._base_override: str | None = None  # a test names the host another way
         self.owner = world.add_user("maya", "maya@example.test")
         self.group = world.add_group("acme", members={self.owner: REPORTER})
         self.project = world.add_project(self.group, "widgets", files={"README.md": "x\n"})
@@ -107,7 +111,7 @@ class DatesRig:
 
     @property
     def base_url(self) -> str:
-        return f"https://localhost:{self.host.port}"
+        return self._base_override or git_host_url(self.host.port)
 
     def connector(self, token: str | None = None, *, runtime: object | None = None) -> SimpleNamespace:
         secret = token if token is not None else self.token
@@ -128,8 +132,8 @@ class DatesRig:
         return import_history(self.bare, commits)
 
 
-async def make_rig(tmp: Path) -> tuple[DatesRig, GitLabGitHost]:
-    ca, cert, key = https_pki(["localhost"])
+async def make_rig(tmp: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[DatesRig, GitLabGitHost]:
+    ca, cert, key = https_pki([GIT_HOST_NAME])
     for name, text in (("ca", ca), ("cert", cert), ("key", key)):
         (tmp / f"{name}.pem").write_text(text)
     tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
@@ -138,4 +142,5 @@ async def make_rig(tmp: Path) -> tuple[DatesRig, GitLabGitHost]:
     world.git_mirror = GitLabMirror(tmp / "srv")
     host = GitLabGitHost(tmp / "srv", world)
     await host.start("127.0.0.1", tls=tls)
+    allow_the_git_host(monkeypatch, host.port)
     return DatesRig(tmp, world, host, str(tmp / "ca.pem")), host

@@ -17,6 +17,7 @@ from tests.integration.gitlab_simulated.glsim.git_host import (
     GitLabGitHost,
     GitLabMirror,
 )
+from tests.integration.gitlab_simulated.helpers import GIT_HOST_NAME, allow_the_git_host, git_host_url
 from tests.integration.gitlab_simulated.world import acme
 from tests.support.git_host import https_pki
 from tests.support.setpriv import needs_setpriv
@@ -31,7 +32,7 @@ pytestmark = [needs_setpriv]
 @pytest.fixture
 async def git_host(world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[GitLabGitHost]:
     """Every commit the simulator makes from here on is in a git repository the host serves; the connector's date machinery reads it."""
-    ca, cert, key = https_pki(["localhost"])
+    ca, cert, key = https_pki([GIT_HOST_NAME])
     for name, text in (("ca", ca), ("cert", cert), ("key", key)):
         (tmp_path / f"{name}.pem").write_text(text)
     tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
@@ -39,12 +40,13 @@ async def git_host(world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> As
     world.gl.git_mirror = GitLabMirror(tmp_path / "srv")
     host = GitLabGitHost(tmp_path / "srv", world.gl)
     await host.start("127.0.0.1", tls=tls)
+    allow_the_git_host(monkeypatch, host.port)
 
     def dates(self: ReposSync) -> GitLabDates:
         if self._dates is None:
             self._dates = GitLabDates(
                 self, cache_root=tmp_path / "cache", ca_file=str(tmp_path / "ca.pem"),
-                base_url=f"https://localhost:{host.port}", environ={"GITLAB_GIT_MODE": "git"},
+                base_url=git_host_url(host.port), environ={"GITLAB_GIT_MODE": "git"},
             )
         return self._dates
 

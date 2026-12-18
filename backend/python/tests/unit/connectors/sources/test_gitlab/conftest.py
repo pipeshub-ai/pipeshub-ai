@@ -284,6 +284,21 @@ def _runtime(c: MagicMock, fake_time: FakeTime) -> RuntimeHelper:
 
 
 @pytest.fixture(autouse=True)
+def _gitlab_resolves_to_a_public_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git checks the GitLab host before it connects (``git_destination``); no test here looks a name up. A test of the check
+    patches the resolver itself."""
+    import ipaddress
+
+    from app.connectors.sources.gitlab import git_destination
+    from app.utils.url_fetcher import PublicTarget
+
+    monkeypatch.setattr(
+        git_destination, "resolve_public_http_target",
+        lambda url, **_: PublicTarget("https", "gitlab.test", 443, (ipaddress.ip_address("198.51.100.7"),)),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _api_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     """These suites test the API path; the git path has its own (``test_git_sync_gitlab.py`` and the git glsim tests)."""
     monkeypatch.setenv("GITLAB_GIT_MODE", "api")

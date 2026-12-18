@@ -89,6 +89,7 @@ class GitRemote:
     url: str
     token: str | None = field(default=None, repr=False)  # never in a log line or a traceback
     user: str = DEFAULT_BASIC_USER  # the Basic user the token is sent under (the host's ``GitHost.basic_user``)
+    resolve: tuple[str, ...] = ()  # ``http.curloptResolve`` entries: the checked addresses git may connect to (see ``fetch_config``)
 
 
 RemoteFor = Callable[[RepoKey], Awaitable[GitRemote]]
@@ -297,7 +298,7 @@ class ContentCache:
         try:
             await self._init(staging)
             args = [
-                *fetch_config(staging, remote.url, threads=self._threads, ca_file=self._ca),
+                *fetch_config(staging, remote.url, threads=self._threads, ca_file=self._ca, resolve=remote.resolve),
                 *fsck_args(),
                 f"--git-dir={staging}",
                 "fetch",

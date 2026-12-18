@@ -288,7 +288,9 @@ class World:
 
         self.git_dir = Path(tempfile.mkdtemp(prefix="glsim-git-"))
         self._rmtree = shutil.rmtree
-        ca, cert, key = https_pki(["localhost"])
+        from tests.integration.gitlab_simulated.helpers import GIT_HOST_NAME
+
+        ca, cert, key = https_pki([GIT_HOST_NAME])
         for name, text in (("ca", ca), ("cert", cert), ("key", key)):
             (self.git_dir / f"{name}.pem").write_text(text)
         tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
@@ -300,6 +302,10 @@ class World:
 
     def _patch(self, monkeypatch: Any) -> None:  # noqa: ANN401
         world, gl = self, self.gl
+        if self.git_host is not None:
+            from tests.integration.gitlab_simulated.helpers import allow_the_git_host
+
+            allow_the_git_host(monkeypatch, self.git_host.port)
 
         # python-gitlab's retry and Retry-After waits run on GitLab's clock, not the wall's.
         def _sleep(delay: float) -> None:
@@ -456,7 +462,9 @@ class World:
 
             from app.connectors.sources.gitlab.git_dates import GitLabDates
 
-            git_url = f"https://localhost:{self.git_host.port}"
+            from tests.integration.gitlab_simulated.helpers import git_host_url
+
+            git_url = git_host_url(self.git_host.port)
             connector.repos.git.configure(cache_root=Path(self.git_dir) / "cache", ca_file=self.git_ca, base_url=git_url)
             # The history for file dates reads the same host and cache as the listing, as it does against GitLab itself.
             connector.repos._dates = GitLabDates(

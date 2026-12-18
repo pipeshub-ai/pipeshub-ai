@@ -305,7 +305,7 @@ class CommitHistory:
                 git.git_bin, remote.url, lambda: git._remote(repo).token, git.cache_root / ".git-home",
                 ca_file=git.ca_file, on_spawn=spawned, fsize_bytes=lambda: git._measure().disk_bytes,
                 limits=lambda: self._limits(key, size_kb), observer=observed.append, depth=None, kind="history", sample_memory=True,
-                user=git.host.basic_user, classify=git.host.classify, refresh_token=git.host.refresh_token,
+                user=git.host.basic_user, classify=git.host.classify, refresh_token=git.host.refresh_token, resolve=remote.resolve,
             )
             result = await runner(work, head_sha, stop=run)
             if result.failure is not None or result.filter_ignored:
