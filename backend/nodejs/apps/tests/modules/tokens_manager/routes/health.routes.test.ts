@@ -2206,6 +2206,18 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(res.setHeader.calledWith('Cache-Control', 'no-store')).to.be.true
     })
 
+    it('reports a check\'s reason code beside its detail', () => {
+      addServiceHealthCheck({ name: 'optional', critical: false, view: () => ({ status: 'degraded', detail: 'waiting', reason: 'not_configured' }) })
+      addServiceHealthCheck({ name: 'quiet', critical: false, view: () => ({ status: 'ok' }) })
+      const res = { ...mockRes(), setHeader: sinon.stub() }
+      extraRoute().stack.at(-1).handle({}, res, sinon.stub())
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        services: { optional: 'unhealthy', quiet: 'healthy' },
+        details: { optional: 'waiting' },
+        reasons: { optional: 'not_configured' },
+      })
+    })
+
     it('answers an empty list when nothing was added', () => {
       const res = { ...mockRes(), setHeader: sinon.stub() }
       extraRoute().stack.at(-1).handle({}, res, sinon.stub())

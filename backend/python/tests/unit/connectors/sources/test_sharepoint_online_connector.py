@@ -2622,7 +2622,8 @@ class TestRunSync:
 
     @pytest.mark.asyncio
     async def test_site_filter_excludes(self):
-        """SITE_IDS sync filter runs inside _get_all_sites; excluded scope yields no record groups."""
+        """SITE_IDS sync filter runs inside _get_all_sites; excluded scope yields no record groups. (Under In, an entry
+        that names no discovered site holds the filter instead: test_sharepoint_filter_changes_behaviour.)"""
         c = _make_connector()
         c._reinitialize_credential_if_needed = AsyncMock()
         _mock_run_sync_state(c)
@@ -2631,7 +2632,7 @@ class TestRunSync:
         c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         c._sync_user_groups = AsyncMock()
 
-        # Real _get_all_sites path: discover one root site, then drop it via SITE_IDS IN (other ids only)
+        # Real _get_all_sites path: discover one root site, then drop it via SITE_IDS NOT_IN
         c.client = MagicMock()
         c.rate_limiter = AsyncMock()
         c.rate_limiter.__aenter__ = AsyncMock()
@@ -2639,7 +2640,6 @@ class TestRunSync:
         c.enable_subsite_discovery = False
 
         discovered_site_id = "host.com," + "a" * 36 + "," + "b" * 36
-        inclusion_list_other_only = "host.com," + "c" * 36 + "," + "d" * 36
         root_site = _make_site(site_id=discovered_site_id, display_name="Root")
         search_empty = MagicMock()
         search_empty.value = []
@@ -2651,8 +2651,8 @@ class TestRunSync:
                 Filter(
                     key=SyncFilterKey.SITE_IDS.value,
                     type=FilterType.MULTISELECT,
-                    operator=MultiselectOperator.IN,
-                    value=[inclusion_list_other_only],
+                    operator=MultiselectOperator.NOT_IN,
+                    value=[discovered_site_id],
                 )
             ]
         )
