@@ -332,12 +332,13 @@ class AnswerFinalizer:
         )
 
         segments = normalized_combined.split(delimiter)
+        if len(segments) != len(text_entries):  # never with a random boundary; never write one part's text into another
+            return "", citations
         all_segments: list[str] = []
         for seg_idx, (part, nested) in enumerate(text_entries):
-            if seg_idx < len(segments):
-                part["content"] = segments[seg_idx]
-                if not nested:
-                    all_segments.append(segments[seg_idx])
+            part["content"] = segments[seg_idx]
+            if not nested:
+                all_segments.append(segments[seg_idx])
 
         return "\n\n".join(all_segments), citations
 
@@ -713,7 +714,6 @@ class AnswerFinalizer:
                 error_code, answer = model_failure_answer(error_code=failure_code, cut_off_text="", cpu=cpu) or (
                     error_code, _USER_MESSAGES["unknown"],
                 )
-                citations = []
         error_response = {
             "answer": answer,
             "citations": citations,
@@ -757,6 +757,21 @@ class AnswerFinalizer:
         clean, _ = parse_confidence_from_answer(text)
         # As a finished answer is: no marker the model wrote, no half-written confidence trailer.
         clean = _strip_llm_authored_markers(strip_partial_confidence_trailer(clean)).rstrip()
+        collector = self._context.transcript_collector
+        if collector is not None:
+            # A sub-agent's text is saved with this answer: its numbers come from the same pass as a stop's do.
+            from app.utils.streaming import strip_llm_authored_markers_in_parts
+
+            collector.replace_final_text(clean)
+            strip_llm_authored_markers_in_parts(collector.parts)
+            removed = _keep_turn_citations_in_parts(collector.parts, ref_mapper, self._context)
+            _, citations = self._normalize_all_parts_citations(
+                collector.parts, self._collector.final_results, self._collector.tool_records,
+                ref_mapper.ref_to_url if ref_mapper is not None else None,
+                self._collector.virtual_records, self._collector.web_records, dropped_before=removed,
+            )
+            final = next(p for p in reversed(collector.parts) if p.get("isFinal") and p.get("type") == "text")
+            return final["content"], citations
         kept, removed = _kept_turn_citations(clean, ref_mapper, self._context)
         return normalize_citations_and_chunks(
             kept, self._collector.final_results,
@@ -866,8 +881,9 @@ def _keep_turn_citations_in_parts(parts: list[dict[str, Any]], ref_mapper: objec
     """`_keep_turn_citations` on every text part; how many citation ids it removed in all."""
     removed = 0
     for part, _ in _text_parts(parts):
-        part["content"], dropped = _kept_turn_citations(part["content"], ref_mapper, context)
-        removed += dropped
+        if part.get("type") == "text" and part.get("content"):
+            part["content"], dropped = _kept_turn_citations(part["content"], ref_mapper, context)
+            removed += dropped
     return removed
 
 

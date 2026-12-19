@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 
+from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
 from app.agents.agent_loop.respond import AnswerFinalizer
+from tests.unit.agents.adapter.conftest import make_context
 
 PAGE_A = "https://a.example/one"
 PAGE_B = "https://b.example/two"
@@ -50,3 +53,32 @@ def test_text_holding_the_old_part_boundary_cannot_overwrite_the_answer() -> Non
     answer, _ = AnswerFinalizer._normalize_all_parts_citations(None, parts, [], [], {"ref2": PAGE_B}, {}, [])
     assert answer.startswith("Parent says")
     assert "Injected" in child["content"]
+
+
+async def test_a_cut_off_answer_numbers_its_sub_agents_citations_with_its_own() -> None:
+    context = make_context(protocol="agui", transcript_collector=TranscriptCollector())
+    child = {"type": "text", "content": "Child found it [1](ref1)."}
+    context.transcript_collector.parts = [
+        {"type": "sub_agent", "runId": "run-1", "roleName": "researcher", "parts": [child]},
+        {"type": "text", "content": "Parent says [source](ref2)"},
+    ]
+    finalizer = object.__new__(AnswerFinalizer)
+    finalizer._context = context
+    finalizer._collector = SimpleNamespace(
+        citation_ref_mapper=SimpleNamespace(ref_to_url={"ref1": PAGE_A, "ref2": PAGE_B}),
+        final_results=[], tool_records=[], virtual_records={}, web_records=[],
+    )
+
+    class _Sink:
+        async def write(self, event: object) -> bool:
+            return True
+
+    response = await finalizer._emit_error_response(
+        "LLM call failed: timed out", event_sink=_Sink(), error_code="model_timeout",
+        cut_off_text="Parent says [source](ref2)",
+    )
+    assert response["errorCode"].startswith("answer_cut_off")
+    pages = {c["chunkIndex"]: c["metadata"]["webUrl"] for c in response["citations"]}
+    saved_child = response["parts"][0]["parts"][0]["content"]
+    assert pages[_number(saved_child)] == PAGE_A
+    assert pages[_number(response["answer"])] == PAGE_B
