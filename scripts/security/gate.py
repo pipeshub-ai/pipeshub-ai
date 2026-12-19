@@ -382,9 +382,10 @@ def execute(ctx: Ctx, parts: list[str]) -> list[Result]:
 
 # ---------------------------------------------------------------- run / summary
 
-def resolve_base(repo: Path, base: str | None) -> str | None:
-    """The commit the change is measured from: --base when it exists here, else the first parent of a merge commit (the
-    pull request checkout). A linear commit gets no fallback: its parent would hide the earlier commits of a push."""
+def resolve_base(repo: Path, base: str | None, pull_request: bool = False) -> str | None:
+    """The commit the change is measured from: --base when it exists here; else, on a pull request event only, the first
+    parent of the merge commit GitHub checks out (the base branch). A push gets no fallback: HEAD's parent would hide its
+    earlier commits, so the run fails for want of a base."""
     def exists(ref: str) -> bool:
         return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{ref}^{{commit}}"], capture_output=True).returncode == 0
 
@@ -392,7 +393,7 @@ def resolve_base(repo: Path, base: str | None) -> str | None:
         return subprocess.run(["git", "-C", str(repo), "rev-parse", base], capture_output=True, text=True).stdout.strip()
     parents = subprocess.run(["git", "-C", str(repo), "rev-list", "--parents", "-n", "1", "HEAD"],
                              capture_output=True, text=True).stdout.split()
-    if len(parents) >= 3:  # HEAD, first parent, second parent
+    if pull_request and len(parents) >= 3:  # HEAD, first parent, second parent
         return parents[1]
     return None
 
@@ -409,7 +410,8 @@ def write_summary(results: list[Result], full: bool) -> None:
 
 def cmd_run(args: argparse.Namespace) -> int:
     repo = REPO
-    base = None if args.full else resolve_base(repo, args.base)
+    base = None if args.full else resolve_base(repo, args.base,
+                                               pull_request=os.environ.get("GITHUB_EVENT_NAME") == "pull_request")
     ctx = Ctx(repo=repo, base=base, full=args.full)
     if not args.full and base is None:
         print("security-gate: no base commit (shallow checkout?); scanning the whole tree and failing on nothing is not a "

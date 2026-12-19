@@ -161,6 +161,7 @@ class CypherRuleTest(unittest.TestCase):
         'q = f"""MATCH (n)\nWHERE n.id = $id\nAND n.kind = {kind}\n"""',
         'q = f"OPTIONAL MATCH (n) WHERE n.id = {x}"',
         'q = f"MATCH (n {{active: true}}) WHERE n.id = {x}"',
+        'q = f"MATCH (n {{{key}: $value}}) RETURN n"',
     )
     CLEAN = (
         'q = "MATCH (n {name: $name}) RETURN n"',
@@ -244,8 +245,11 @@ class SummaryAndBaseTest(unittest.TestCase):
             git("checkout", "-q", "main")
             main_tip = git("rev-parse", "HEAD")
             git("merge", "-q", "--no-ff", "-m", "merge", "topic")
-            self.assertEqual(gate.resolve_base(repo, "0" * 40), main_tip)
-            self.assertEqual(gate.resolve_base(repo, ""), main_tip)
+            self.assertEqual(gate.resolve_base(repo, "0" * 40, pull_request=True), main_tip)
+            self.assertEqual(gate.resolve_base(repo, "", pull_request=True), main_tip)
+            # A push that ends in a merge commit is not a pull request checkout: no fallback there either.
+            self.assertIsNone(gate.resolve_base(repo, "0" * 40))
+            self.assertIsNone(gate.resolve_base(repo, "deadbeef" * 5, pull_request=False))
 
 
 class RelevanceTest(unittest.TestCase):
