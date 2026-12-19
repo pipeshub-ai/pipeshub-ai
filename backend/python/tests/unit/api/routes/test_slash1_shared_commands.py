@@ -428,6 +428,26 @@ class TestAnAgentGivesOnlyWhatItsOwnerStillSees:
         await _share(graph, "runbook")
         assert await self._cys_offer(graph) == (set(), set())
 
+    async def test_the_runners_own_share_does_not_keep_an_assignment_its_owner_lost(self, graph) -> None:
+        await self._bos_agent(graph, ShareEntry(target="user", id="bo"))
+        await _share(graph, "runbook", ShareEntry(target="user", id="bo"), ShareEntry(target="user", id="cy"))
+        assert await self._cys_offer(graph) == ({"runbook"}, {"runbook"})
+        await _share(graph, "runbook", ShareEntry(target="user", id="cy"))  # Bo's share goes, Cy's stays
+        assert await self._cys_offer(graph) == (set(), set())
+        assert not await self._cys_run_sees(graph)
+
+    async def test_the_runners_own_skill_is_not_offered_once_the_agents_owner_lost_it(self, graph) -> None:
+        await create_skill(_req(graph, "cy"), SkillWriteRequest(name="runbook", description="d", body="b"))
+        await _share(graph, "runbook", ShareEntry(target="user", id="bo"), owner="cy")
+        graph._col("agentInstances")["agent-bo"] = {"_key": "agent-bo", "name": "Bo's", "createdBy": "bo-key", "orgId": ORG}
+        await graph.batch_create_edges([{
+            "from_id": "agent-bo", "from_collection": "agentInstances", "to_id": f"{ORG}_runbook",
+            "to_collection": "agentSkills", "skillName": "runbook",
+        }], "agentHasSkill")
+        assert await self._cys_offer(graph) == ({"runbook"}, {"runbook"})
+        await _share(graph, "runbook", owner="cy")
+        assert await self._cys_offer(graph) == (set(), set())
+
     async def test_the_owner_leaving_the_team_ends_its_offer_to_the_agents_runs(self, graph) -> None:
         await self._bos_agent(graph, ShareEntry(target="team", id="ops"))
         assert await self._cys_offer(graph) == ({"runbook"}, {"runbook"})

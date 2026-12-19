@@ -896,6 +896,13 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         sees only those and the builtins, never the person's own or those shared with them."""
         if self._granted(doc) or self._created_here(doc):
             return True
+        owner = self._agent_owner
+        if owner is not None and owner.viewers and doc.get("name") in self._also_visible and not self.is_builtin(doc):
+            # Assigned by an agent with an owner: given by that owner alone (`in_force`), not by the person's own
+            # access. shortcut: an agent with no resolvable owner (gone, or the assistant, which has no agent
+            # document) is told apart by nothing here, so its run still sees the person's own; `in_force` refuses an
+            # assignment of a gone owner at the pinned read.
+            return False
         if not self._own_skills:
             return self.is_builtin(doc)
         return self._visibility.allows(doc)
