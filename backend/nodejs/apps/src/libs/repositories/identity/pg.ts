@@ -319,12 +319,21 @@ export class PgIdentityPort implements IdentityPort, Importable {
     );
     if (updated > 0) return;
     if (ip === null) throw new ValidationError('ipAddress is required', []);
-    await this.createWithPassword({
+    const outcome = await this.createWithPassword({
       userId,
       orgId,
       hashedPassword,
       ipAddress: ip,
     });
+    if (outcome === 'created') return;
+    // A row appeared between the update and the insert (an OTP was saved): the password goes onto it.
+    await this.changed(
+      userId,
+      orgId,
+      `/* pipeshub:identity.credential_save_password */ UPDATE identity.user_credentials SET password_hash = $3,
+         ip_address = COALESCE($4, ip_address), updated_at = now() WHERE org_id = $1 AND user_id = $2::text`,
+      [hashedPassword, ip],
+    );
   }
 
   async createWithPassword(input: {

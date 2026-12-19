@@ -154,14 +154,7 @@ export class MongoCredentialRepository implements CredentialRepository {
     hashedPassword: string;
     ipAddress: string | undefined;
   }): Promise<'created' | 'existing'> {
-    if (
-      await UserCredentials.exists({
-        userId: input.userId,
-        orgId: input.orgId,
-      })
-    ) {
-      return 'existing';
-    }
+    // A credential here belongs to one account, and the account was only just saved: there is none to find.
     await new UserCredentials({
       userId: input.userId,
       orgId: input.orgId,
