@@ -1470,6 +1470,29 @@ class TestKeptScopeAndRecordsIndexedMidTurn:
             del RECORD_NODES["r-late"]
 
 
+    async def test_a_scope_another_call_refreshed_meanwhile_is_used(self, predicate: FakePeoplePredicate) -> None:
+        """Calls of one turn share the kept scope. If another call reads it again while this one classifies its ids,
+        this call answers by the newer scope, not by the one it started with."""
+        from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+        state = self._state(predicate)
+        await turn_people_scope(state)
+        RECORD_NODES["r-late"] = {"id": "r-late", "isFile": True, "mimeType": "text/html", "indexingStatus": "COMPLETED",
+                                  "lastIndexTimestamp": get_epoch_timestamp_in_ms() + 1}
+        state["retrieval_service"].late.add("r-late")
+
+        async def rows_while_another_call_refreshes(*args: Any, **kwargs: Any) -> list[dict]:  # noqa: ANN401
+            await turn_people_scope(state, fresh=True)
+            return _record_rows(*args, **kwargs)
+
+        state["graph_provider"].get_nodes_by_field_in = AsyncMock(side_effect=rows_while_another_call_refreshes)
+        try:
+            held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-late"])
+        finally:
+            del RECORD_NODES["r-late"]
+        assert held == {"r-late"}
+
+
 class TestIdsWithANulByte:
     """No stored id holds a NUL byte (PostgreSQL text refuses one): such an id is refused as unknown, before any read,
     so it never fails a store's read and never counts as a failed check."""
