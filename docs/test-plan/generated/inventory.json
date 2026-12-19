@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
  "claimedTestFiles": 4611,
- "claimedTests": 50609,
+ "claimedTests": 50610,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -4599,7 +4599,7 @@
    "name": "Worker, claimer and loop kernel",
    "status": "built",
    "files": 281,
-   "tests": 1874,
+   "tests": 1875,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4618,7 +4618,7 @@
     "gate-slow": 9,
     "integration": 21,
     "replay": 75,
-    "unit": 1392
+    "unit": 1393
    },
    "markers": {
     "fault": 11,
@@ -5085,7 +5085,7 @@
      "path": "backend/python/tests/unit/harness/assembly/test_grounding_people_scope.py",
      "level": "unit",
      "markers": [],
-     "tests": 1
+     "tests": 2
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_handoffctx_code_task.py",
