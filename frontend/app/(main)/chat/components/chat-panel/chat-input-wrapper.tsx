@@ -9,11 +9,8 @@ import { useEffectiveAgentId } from '@/chat/hooks/use-effective-agent-id';
 import { fetchModelsForContext } from '@/chat/utils/fetch-models-for-context';
 import { ChatApi } from '@/chat/api';
 import { useComposerPrefill } from '@/chat/commands';
-import {
-  buildAssistantApiFilters,
-  type AttachmentRef,
-  type SearchRequest,
-} from '@/chat/types';
+import { type AttachmentRef, type SearchRequest } from '@/chat/types';
+import { searchScopeOf } from '@/chat/utils/search-scope';
 import {
   isRequestCancelledError,
   isSearchNoAccessibleDocumentsNotFound,
@@ -104,10 +101,11 @@ export function ChatInputWrapper() {
     // The query first, so the heading shows while loading and a closed search can be told apart.
     store.setSearchResults([], null, query);
 
+    // Inside a project, the project's sources and its id, as a chat question there sends them.
     const request: SearchRequest = {
       query,
       limit: SEARCH_FETCH_LIMIT,
-      filters: buildAssistantApiFilters(store.settings.filters),
+      ...searchScopeOf(store, effectiveAgentId ?? null),
     };
 
     // Closing search (clearSearchResults) or a newer search makes this answer stale.
