@@ -135,7 +135,7 @@ class WorkloadSelectors(unittest.TestCase):
 
 REPO = Path(__file__).resolve().parents[3]
 APP_DEPLOY_EXEC = re.compile(
-    r"kubectl\b[^\n]*\b(?:exec|logs|attach|cp)\b[^\n]*[\s\"'`]deploy(?:ment)?/"
+    r"kubectl\b[^\n]*\b(?:exec|logs|attach|cp)\b[^\n]*[\s\"'`]deploy(?:ment)?/[\"']?"
     r"(?:<release>-pipeshub-ai|<release(?: fullname)?>|pipeshub-ai|\$(?:\{RELEASE\}|RELEASE)|\{self\.env\[.E2E_APP_DEPLOYMENT.\]\})"
     r"(?![\w-])"
 )
