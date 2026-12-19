@@ -261,7 +261,7 @@ def register_skill_tools(
         tool_registry.register_tool(LoadSkillTool(
             manager, materializer=StagingSkillMaterializer(run_skill_files, owns=owns), code_execution=code_execution,
         ))
-        tool_registry.register_tool(LoadSkillResourceTool(manager, code_execution=code_execution))
+        tool_registry.register_tool(LoadSkillResourceTool(manager, code_execution=code_execution, owns=owns))
         tool_registry.register_tool(SkillSearchTool(manager))
         tool_registry.register_tool(SkillManageTool(manager))
     except (DuplicateToolNameError, DuplicateToolPathError):

@@ -37,6 +37,8 @@ from app.agent_loop_lib.tools.tags import (
 from harness_core.context.results import RESULT_CAP_CHARS
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.agent_loop_lib.core.types import ToolResult as CoreToolResult
     from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
 
@@ -61,6 +63,11 @@ _logger = logging.getLogger(__name__)
 
 
 # Said in place of a sandbox path when this conversation can't run code: nothing a skill bundles can be opened here.
+# Code that runs on the host gets only the files of the caller's own skills (`StagingSkillMaterializer`'s `owns`).
+NOT_ON_HOST_NOTE = (
+    "Code runs on this server's host, so the bundled files of skills you do not own (shared with you) are not "
+    "available to run_code."
+)
 NO_CODE_EXECUTION_NOTE = (
     "Code execution is not available in this conversation, so this skill's bundled files (scripts, templates, "
     "assets) can't be opened or run here. If its instructions need them, tell the user that the skill can't be "
@@ -421,9 +428,11 @@ class LoadSkillTool(Tool):
             "allowed_tools": skill.metadata.allowed_tools,
             "sandbox_root": skill_mount_path(name),
             "sandbox_note": (
-                "Bundled files are available to run_code under sandbox_root. "
-                "Relative paths resolve from the sandbox working directory — "
-                "prefix with sandbox_root or cd there first."
+                (
+                    "Bundled files are available to run_code under sandbox_root. "
+                    "Relative paths resolve from the sandbox working directory — "
+                    "prefix with sandbox_root or cd there first."
+                ) if name not in withheld else NOT_ON_HOST_NOTE
             ) if self._code_execution or not skill.resources else NO_CODE_EXECUTION_NOTE,
             "category": skill.metadata.category,
             "subcategory": skill.metadata.subcategory,
@@ -444,8 +453,7 @@ class LoadSkillTool(Tool):
             # Code runs on the host here, so only the caller's own skills' files are put where it runs.
             data["files_not_in_sandbox"] = withheld
             data["files_not_in_sandbox_note"] = (
-                "Code runs on this server's host, so the bundled files of skills you do not own (shared with you) "
-                "are not available to run_code. Read them with load_skill_resource instead, and tell the user if "
+                f"{NOT_ON_HOST_NOTE} Read their text files with load_skill_resource instead, and tell the user if "
                 "the task needs to run them."
             )
         if skill.metadata.status == SkillStatus.DEPRECATED:
@@ -479,10 +487,15 @@ class LoadSkillResourceTool(Tool):
     """`load_skill_resource` — level-3 progressive disclosure: a specific
     bundled file (script/reference/asset) a loaded skill's body pointed to."""
 
-    def __init__(self, manager: "SkillManager", *, code_execution: bool = True) -> None:
+    def __init__(
+        self, manager: "SkillManager", *, code_execution: bool = True,
+        owns: Callable[[str], Awaitable[bool]] | None = None,
+    ) -> None:
         self._manager = manager
         # Whether this conversation can run code: only then is a bundled file in a sandbox the agent can use.
         self._code_execution = code_execution
+        # Set when code runs on the host: `load_skill` stages only the files of the caller's own skills there.
+        self._owns = owns
 
     @property
     def name(self) -> str:
@@ -527,13 +540,19 @@ class LoadSkillResourceTool(Tool):
             content = await self._manager.load_resource(name, path)
         except RegistryError as e:
             return ToolOutput(success=True, data=error_data(e))
+        if not self._code_execution:
+            not_there = NO_CODE_EXECUTION_NOTE
+        elif self._owns is not None and not await self._owns(name):
+            not_there = NOT_ON_HOST_NOTE
+        else:
+            not_there = None
         if isinstance(content, bytes):
             return ToolOutput(success=True, data={
                 "name": name, "path": path, "binary": True, "size": len(content),
                 "note": (
                     f"Binary file, not shown here. After load_skill it is in the sandbox at "
                     f"{skill_mount_path(name)}/{path}."
-                ) if self._code_execution else f"Binary file, not shown here. {NO_CODE_EXECUTION_NOTE}",
+                ) if not_there is None else f"Binary file, not shown here. {not_there}",
             })
         if len(content) > RESOURCE_CONTENT_MAX_CHARS:
             # A text file can be MBs (a data table, a long reference); the model gets its start and where the rest is.
@@ -543,7 +562,7 @@ class LoadSkillResourceTool(Tool):
                 "note": (
                     f"Only the first {RESOURCE_CONTENT_MAX_CHARS} characters are shown. After load_skill the whole "
                     f"file is in the sandbox at {skill_mount_path(name)}/{path}; read the parts you need there."
-                ) if self._code_execution else f"Only the first {RESOURCE_CONTENT_MAX_CHARS} characters are shown.",
+                ) if not_there is None else f"Only the first {RESOURCE_CONTENT_MAX_CHARS} characters are shown.",
             })
         return ToolOutput(success=True, data={"name": name, "path": path, "content": content})
 

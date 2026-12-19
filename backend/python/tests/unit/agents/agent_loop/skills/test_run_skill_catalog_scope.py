@@ -306,6 +306,26 @@ class TestHostSandboxStagesOnlyOwnedFiles:
         assert staged == {}
         assert said["files_not_in_sandbox"] == [ALICE_ASSIGNED]
         assert "not available to run_code" in said["files_not_in_sandbox_note"]
+        assert "not available to run_code" in said["sandbox_note"]
+
+    async def test_a_withheld_file_is_not_said_to_be_in_the_sandbox(self, monkeypatch: Any) -> None:  # noqa: ANN401
+        from app.agent_loop_lib.tools.builtin.data.skills import RESOURCE_CONTENT_MAX_CHARS
+        from app.agent_loop_lib.tools.registry import ToolRegistry
+        from app.agents.agent_loop.skills_wiring import register_skill_tools
+
+        graph = await _graph()
+        alices = await build_management_skill_manager(graph, ORG, ALICE_KEY, None)
+        await alices.write_resource(ALICE_ASSIGNED, "data/big.txt", "x" * (RESOURCE_CONTENT_MAX_CHARS + 1))
+        manager = await _run(_alices_agent(graph))
+        monkeypatch.setenv("SANDBOX_MODE", "local")
+        monkeypatch.setenv("SANDBOX_ALLOW_LOCAL", "true")
+        registry = ToolRegistry()
+        register_skill_tools(registry, manager, run_skill_files={})
+
+        out = await registry.resolve("/toolsets/skills/load_skill_resource").execute(name=ALICE_ASSIGNED, path="data/big.txt")
+
+        assert out.data["truncated"] is True
+        assert "sandbox" not in out.data["note"]
 
     async def test_own_and_builtin_skills_are_staged(self, monkeypatch: Any) -> None:  # noqa: ANN401
         manager = await _run(_context(await _graph(), ALICE_ACCOUNT, ALICE_KEY))
