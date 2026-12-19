@@ -343,25 +343,26 @@ async def test_a_time_range_keeps_only_the_matched_records_inside_it(graph) -> N
         }
         for record_id, ts in stamps.items()
     ], RECORDS)
-    (theirs,) = await _records(provider, other_org, 1)
-    writer = _writer(provider)
-    for record_id in stamps:
-        await writer.write(org_id, record_id, [_org(org_id, "Acme Robotics")])
-    await writer.write(other_org, theirs, [_org(other_org, "Acme Robotics")])
-    await provider.batch_upsert_nodes([{
-        "id": theirs, "orgId": other_org, "recordName": theirs, "externalRecordId": theirs, "recordType": "FILE",
-        "origin": "CONNECTOR", "connectorId": f"{other_org}-conn", "virtualRecordId": f"v-{theirs}",
-        "createdAtTimestamp": 1, "sourceCreatedAtTimestamp": 1_500, "sourceLastModifiedTimestamp": 1_500,
-    }], RECORDS)
-    by_name = NamedEntityQuery(kinds=["organization"], name_prefix="acme")
-    window = {"source_created_after_ms": 1_000, "source_created_before_ms": 2_000}
-
-    async def found(org: str = org_id, **options: object) -> set[str]:
-        out = await provider.get_records_for_named_entities(org, options.pop("ids", None), options.pop("q", by_name), **options)
-        assert out["truncated"] is False
-        return {hit["recordId"] for hit in out["hits"]}
-
+    # Cleaned up whatever fails below, the other org's records too.
     try:
+        (theirs,) = await _records(provider, other_org, 1)
+        writer = _writer(provider)
+        for record_id in stamps:
+            await writer.write(org_id, record_id, [_org(org_id, "Acme Robotics")])
+        await writer.write(other_org, theirs, [_org(other_org, "Acme Robotics")])
+        await provider.batch_upsert_nodes([{
+            "id": theirs, "orgId": other_org, "recordName": theirs, "externalRecordId": theirs, "recordType": "FILE",
+            "origin": "CONNECTOR", "connectorId": f"{other_org}-conn", "virtualRecordId": f"v-{theirs}",
+            "createdAtTimestamp": 1, "sourceCreatedAtTimestamp": 1_500, "sourceLastModifiedTimestamp": 1_500,
+        }], RECORDS)
+        by_name = NamedEntityQuery(kinds=["organization"], name_prefix="acme")
+        window = {"source_created_after_ms": 1_000, "source_created_before_ms": 2_000}
+
+        async def found(org: str = org_id, **options: object) -> set[str]:
+            out = await provider.get_records_for_named_entities(org, options.pop("ids", None), options.pop("q", by_name), **options)
+            assert out["truncated"] is False
+            return {hit["recordId"] for hit in out["hits"]}
+
         assert await found() == set(stamps)
         assert await found(time_range=window) == {inside}
         assert await found(time_range={"source_created_after_ms": 1_000}) == {inside, outside}

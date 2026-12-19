@@ -310,6 +310,8 @@ class ScopedListing:
     connector_ids: tuple[str, ...] = ()
     # The turn's dates as ``fetch`` passes them (``created_at``, ``updated_at``); a cursor issued outside them must not resume.
     dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None
+    # A root listing (sources alone), which the dates do not bound.
+    root: bool = False
 
 
 async def plan_listing(
@@ -523,10 +525,8 @@ async def plan_listing(
     )
     # The turn's dates hold every record listed, in the service's query. A root listing names only the sources,
     # which are not records: the dates are not theirs to meet.
-    created_at, updated_at = (
-        (None, None) if flattened is False and parent_id is None
-        else records_only(*time_range_to_kh_filters(turn_window(state)))
-    )
+    root = flattened is False and parent_id is None
+    created_at, updated_at = (None, None) if root else records_only(*time_range_to_kh_filters(turn_window(state)))
     dates = {
         **({"created_at": created_at} if created_at else {}), **({"updated_at": updated_at} if updated_at else {}),
     }
@@ -563,6 +563,7 @@ async def plan_listing(
         in_selection=selection_search and parent_id is None,
         connector_ids=tuple(use_connector_ids),
         dates=(created_at, updated_at) if dates else None,
+        root=root,
     )
 
 
@@ -628,7 +629,7 @@ async def execute_list_files(
             turn_dates = turn_window(state)
             if (
                 cursor and turn_dates and response.success
-                and not cursor_page_held_to_dates(response, *time_range_to_kh_filters(turn_dates))
+                and not cursor_page_held_to_dates(response, *time_range_to_kh_filters(turn_dates), root=planned.root)
             ):
                 # Nor one issued outside the turn's dates, whatever this call would list.
                 return False, _NOT_THIS_LISTING_CURSOR
@@ -682,8 +683,9 @@ async def execute_list_files(
         )
         if unnamed_sources:
             text = f"{text}\n{unnamed_sources_note(unnamed_sources)}"
-        if planned.dates and len(response.items or []) < 3:
-            # "No items" inside the dates is not "no items".
+        completed = response.success and not (not response.items and getattr(response, "preparing", None) is True)
+        if planned.dates and completed and len(response.items or []) < 3:
+            # "No items" inside the dates is not "no items"; a failed or unfinished read looked at nothing.
             text = f"{text}\n{TURN_DATES_NOTE}"
         return True, "\n".join(part for part in (planned.note, text, hint) if part)
 

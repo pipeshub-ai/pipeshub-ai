@@ -16,6 +16,7 @@ cache entry and are dropped (search) or require an explicit type (find).
 """
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -85,10 +86,18 @@ def dates_note(context: EntityAccessContext) -> str:
 
 
 _WINDOW_MARK = "~"
+_TAG_LENGTH = 10
+# Only a tag this module printed ends a cursor: a "~" elsewhere (inside a JSON cursor) is part of the offset.
+_WINDOW_SUFFIX = re.compile(rf"{re.escape(_WINDOW_MARK)}([0-9a-f]{{{_TAG_LENGTH}}})$")
 
 
 def _window_tag(context: EntityAccessContext) -> str:
-    return canonical_sha256(dict(context.time_range or {}))[:10]
+    return canonical_sha256(dict(context.time_range or {}))[:_TAG_LENGTH]
+
+
+def _split_tag(cursor: str) -> tuple[str, str | None]:
+    found = _WINDOW_SUFFIX.search(cursor)
+    return (cursor[:found.start()], found.group(1)) if found else (cursor, None)
 
 
 def dated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
@@ -101,21 +110,22 @@ def dated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None
 
 def offset_of(cursor: str | None) -> str | None:
     """The offset part of a printed cursor, whatever dates it names."""
-    return cursor.partition(_WINDOW_MARK)[0] if cursor else cursor
+    return _split_tag(cursor)[0] if cursor else cursor
 
 
 def undated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
     """The offset a printed cursor holds, refused when it was issued under other dates than ``context``'s (or under
-    dates when the turn has none): its offset counts a different set of records, so it would skip some."""
+    dates when the turn has none): its offset counts a different set of records, so it would skip some. On an undated
+    turn an untagged cursor is returned as given, so the listing parses (and refuses) it as it did before."""
     if not cursor:
         return cursor
-    offset, mark, tag = cursor.strip().partition(_WINDOW_MARK)
-    if (bool(mark) != bool(context.time_range)) or (mark and tag != _window_tag(context)):
+    offset, tag = _split_tag(cursor.strip())
+    if (tag is not None) != bool(context.time_range) or (tag is not None and tag != _window_tag(context)):
         raise ValueError(
             f"Invalid cursor {cursor!r} - it was issued for other dates than this conversation's. "
             "Omit it to start from the first page."
         )
-    return offset
+    return offset if tag is not None else cursor
 
 
 async def load_entity_access_context(

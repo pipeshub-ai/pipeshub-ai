@@ -457,8 +457,9 @@ async def resolve_entity_virtual_ids(
     each ``(entity_id, entity_type)`` of a type the request's policy allows, used
     to scope ``search(entity_ids=[...])``.
     Bounded per call; raises ``EntityAccessError`` on failure so search never
-    silently widens to an unscoped query."""
-    context = await load_entity_access_context(state)
+    silently widens to an unscoped query. The turn's dates hold the records listed, so its newest records outside them
+    never fill the scope before the ones inside."""
+    context = await load_entity_access_context(state, turn_dates=True)
     graph_provider = state["graph_provider"]
     allowed_types = knowledge_graph_policy_in(state).scope_types
     seen: set[str] = set()

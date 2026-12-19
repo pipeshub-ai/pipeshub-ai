@@ -24,6 +24,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Mapping, Sequence
 
+from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD
+from app.modules.retrieval.turn_filters import TURN_DATES_NOTE, turn_window
+from app.services.graph_db.dated_scope import DatedRow, row_in_time_range
 from app.services.graph_db.interface.graph_db_provider import (
     SCOPE_CARRIED_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
@@ -34,6 +37,7 @@ from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
+    from app.modules.retrieval.selection_scope import NamedNode
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
@@ -510,6 +514,7 @@ SELECTION_ALONE_MESSAGE = (
     "That item is part of this conversation on its own; what is under it is not."
 )
 _SELECTED_KINDS = {"apps": "app", "kb": "collection", "recordGroups": "record group"}
+_SELECTED_RECORD_KEYS = frozenset({"records", "recordsExact"})
 
 
 async def selection_browse_refusal(
@@ -610,12 +615,23 @@ async def list_selected_nodes(
     held = await ids_by_turn_people(state, graph_provider, org_id, [named.id for named in named_nodes])
     if held is not None:
         named_nodes = [named for named in named_nodes if named.id in held]
+    window = turn_window(state)
+    if window is not None:
+        # The turn's dates hold a selected record as they hold every record listed; a selected container is listed
+        # whatever its own dates, as the listings below it are.
+        before = len(named_nodes)
+        named_nodes = [named for named in named_nodes if not _dated_out(named, window)]
+        dates_dropped = len(named_nodes) != before
+    else:
+        dates_dropped = False
     for named in named_nodes:
         kind = _SELECTED_KINDS.get(named.key) or named.node_type
         alone = " (this item only, nothing under it)" if named.key == "recordsExact" else ""
         lines.append(f"- {named.name} [{kind}] id={named.id}{alone}")
     if not lines:
-        return "Nothing this conversation is limited to is available."
+        return " ".join(filter(None, (
+            "Nothing this conversation is limited to is available.", TURN_DATES_NOTE if dates_dropped else "",
+        )))
     page_size = max(1, page_size)
     try:
         start = _selection_offset(cursor) if cursor else 0
@@ -655,4 +671,18 @@ async def list_selected_nodes(
         )
     elif cursor:
         parts.append("This is the last page.")
+    if dates_dropped:
+        parts.append(TURN_DATES_NOTE)
     return "\n".join(parts)
+
+
+def _dated_out(named: "NamedNode", window: dict) -> bool:
+    """Whether ``named`` is a selected record the turn's dates leave out (the stores' rule, ``row_in_time_range``)."""
+    if named.key not in _SELECTED_RECORD_KEYS:
+        return False
+    doc = named.doc or {}
+    row = DatedRow(
+        str(doc.get("virtualRecordId") or named.id), named.id, doc.get("sourceCreatedAtTimestamp"),
+        doc.get("sourceLastModifiedTimestamp"), doc.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
+    )
+    return not row_in_time_range(row, window)

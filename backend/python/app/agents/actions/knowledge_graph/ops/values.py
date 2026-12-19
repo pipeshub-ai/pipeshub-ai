@@ -18,9 +18,11 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    dated_cursor,
     dates_note,
     limited_scope_note,
     load_entity_access_context,
+    undated_cursor,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     LOOKUP_FAILED_MSG,
@@ -200,10 +202,6 @@ async def execute_find_records_by_value(
     if wanted_sources:
         given["source_ids"] = wanted_sources
     bounded_limit = min(max(1, limit or _DEFAULT_LIMIT), _MAX_LIMIT)
-    try:
-        resume = _parse_resume(cursor)
-    except ValueError as exc:
-        return False, str(exc)
     org_id = state.get("org_id") or ""
     user_id = knowledge_user_id_of(state)
     graph = state["graph_provider"]
@@ -214,10 +212,18 @@ async def execute_find_records_by_value(
         # The turn's dates hold the name's link and every matched record, in the store's query.
         context = await load_entity_access_context(state, turn_dates=True)
         window = dict(context.time_range) if context.time_range else None
+        try:
+            # A cursor is a place in one window's hits: in another it would skip the hits before it.
+            resume = _parse_resume(undated_cursor(cursor, context))
+        except ValueError as exc:
+            return False, str(exc)
         if name:
             linked, failure, caveats = await _link_name(state, graph, context, name, kinds)
             if failure:
-                return False, failure
+                # A name that links to nothing inside the dates may link outside them; a slow or failed lookup, or a
+                # name that could not be read, says nothing of the dates.
+                unresolved = failure.startswith(_UNLINKED_PREFIX)
+                return False, " ".join(filter(None, (failure, dates_note(context) if unresolved else "")))
             ids.extend(linked)
             # Later pages list the same entities without linking the name again.
             given["entity_ids"] = list(dict.fromkeys([*asked_ids, *linked]))
@@ -324,7 +330,7 @@ async def execute_find_records_by_value(
     lines.append("")
     if next_cursor is not None:
         more = "More records may match" if budget_spent else "More records match"
-        lines.append(f"{more}: {_continue_call(given, bounded_limit, next_cursor)}")
+        lines.append(f"{more}: {_continue_call(given, bounded_limit, dated_cursor(next_cursor, context))}")
     elif cursor:
         lines.append("That was the last page.")
     else:
@@ -336,6 +342,9 @@ async def execute_find_records_by_value(
         "knowledgegraph__navigate(node_id=...) to see where a record sits."
     )
     return True, "\n".join(lines)
+
+
+_UNLINKED_PREFIX = "name was not used: "
 
 
 async def _link_name(
@@ -373,7 +382,7 @@ async def _link_name(
     options = [*result.namesakes, *result.unchecked]
     ids = "; ".join(f'{linking.names.get(c.entity_id, c.name)}: "{c.entity_id}"' for c in options)
     return [], (
-        f"name was not used: {unlinked_line(result, linking.names).removeprefix('- ')} "
+        f"{_UNLINKED_PREFIX}{unlinked_line(result, linking.names).removeprefix('- ')} "
         + (f"To use one, pass its id as entity_ids: {ids}." if ids else "Or pass entity_ids an entity search returned.")
     ), ""
 

@@ -5,9 +5,11 @@ A turn's ``filters.people`` and ``filters.types`` ride in its ``filters``; its d
 fields of the chat body and are carried as a ``time_range`` (the providers' ``source_*_ms`` keys) under
 ``TURN_TIME_RANGE_KEY`` in the turn's query and ``TURN_TIME_RANGE_STATE_KEY`` in its tool state. Each search the
 turn makes (the prefetch, ``search``, the timeline search and the exact record query ``find_records``) adds them; a
-tool's own date arguments intersect with the turn's dates and never replace them. Navigation, the file listing and the
-person, entity and value lookups (``find_records_by_*``, ``search_by_entities``) hold their records to the same dates
-inside their graph queries (``turn_window``). A lookup by an explicit id or url does not.
+tool's own date arguments intersect with the turn's dates and never replace them. Navigation, the file listing, the
+person, entity and value lookups (``find_records_by_*``, ``search_by_entities``), ``search_entities``,
+``find_co_mentioned_entities`` and the record scope ``search(entity_ids=...)`` and the timeline search build hold
+their records to the same dates inside their graph queries (``turn_window``). A lookup by an explicit id or url does
+not.
 """
 
 from __future__ import annotations

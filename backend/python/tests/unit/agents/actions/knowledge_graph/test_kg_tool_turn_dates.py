@@ -12,6 +12,7 @@ store's date filter follows); the stores themselves are tested in ``tests/integr
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -101,7 +102,8 @@ def _entity_state(candidates: dict[str, list[dict]], *, users: list[dict] = (), 
 
 @pytest.fixture(autouse=True)
 def _wiring(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entity_filters, "get_entity_access_context", AsyncMock(return_value=CONTEXT))
+    # A fresh context per test: its access cache (``_resolved_access``) must not carry one test's reads into another.
+    monkeypatch.setattr(entity_filters, "get_entity_access_context", AsyncMock(side_effect=lambda *_a, **_k: replace(CONTEXT, _resolved_access={})))
     for module in (people, entity_records):
         monkeypatch.setattr(module, "resolve_frontend_url", AsyncMock(return_value=None))
         monkeypatch.setattr(module, "cite_listed_records", AsyncMock(return_value={}))
@@ -570,3 +572,241 @@ class TestBulkExport:
     async def test_a_dated_turn_exports_only_records_inside_its_dates(self) -> None:
         call = await _export_call(TURN)
         assert call.kwargs["created_at"] == {"gte": D10, "lte": D20, RECORDS_ONLY: True}
+
+
+# ---- the other entity readers, value cursors, selections and notes ---------------------------------------------
+
+def _scoped_record(key: str, created: int) -> dict[str, Any]:
+    return {**_record(key, created), "virtualRecordId": f"v-{key}"}
+
+
+class TestEntityScopeOfSearchAndTimeline:
+    """``search(entity_ids=...)`` and the timeline search list the entity's records once and search only those: under
+    the turn's dates its newest records outside them must not fill that list before the ones inside."""
+
+    async def test_a_dated_turn_scopes_to_the_records_inside_its_dates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(entity_records, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
+        rows = {"t1": [_scoped_record("new", D30), _scoped_record("in1", D15)]}
+        state = _entity_state(rows, turn=TURN)
+        scope = await entity_records.resolve_entity_virtual_ids(state, [("t1", "topic")])
+        assert scope.virtual_ids == ["v-in1"]
+        assert _time_ranges(state) and all(tr == TURN for tr in _time_ranges(state))
+
+    async def test_an_undated_turn_is_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(entity_records, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
+        state = _entity_state({"t1": [_scoped_record("new", D30), _scoped_record("in1", D15)]})
+        scope = await entity_records.resolve_entity_virtual_ids(state, [("t1", "topic")])
+        assert scope.virtual_ids == ["v-new", "v-in1"]
+        assert all("time_range" not in c.kwargs for c in state["graph_provider"].get_permitted_entity_records.call_args_list)
+
+
+class TestSearchEntities:
+    async def _run(self, monkeypatch: pytest.MonkeyPatch, turn: dict | None) -> tuple[EntityAccessContext, dict]:
+        from app.agents.actions.knowledge_graph.ops import entity_discovery
+
+        seen: list[EntityAccessContext] = []
+
+        async def search(_store: object, _graph: object, context: EntityAccessContext, _query: str, **_: object) -> list:
+            seen.append(context)
+            return []
+
+        monkeypatch.setattr(entity_discovery, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
+        monkeypatch.setattr(entity_discovery, "search_entities_for_user", search)
+        state = {"org_id": "org-1", "user_id": "user-1", "graph_provider": MagicMock(), "entity_vector_store": MagicMock()}
+        if turn is not None:
+            state[TURN_TIME_RANGE_STATE_KEY] = turn
+        ok, text = await entity_discovery.execute_search_entities(state, "Acme")
+        assert ok
+        import json
+        return seen[0], json.loads(text)
+
+    async def test_a_dated_turn_reads_hits_and_previews_inside_its_dates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        context, payload = await self._run(monkeypatch, TURN)
+        assert context.time_range == TURN and payload["datesNote"] == TURN_DATES_NOTE
+
+    async def test_an_undated_turn_is_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        context, payload = await self._run(monkeypatch, None)
+        assert context.time_range is None and "datesNote" not in payload
+
+
+class TestCoMentions:
+    async def _run(self, monkeypatch: pytest.MonkeyPatch, turn: dict | None) -> tuple[EntityAccessContext, str]:
+        from app.agents.actions.knowledge_graph.ops import co_mentions
+
+        seen: list[EntityAccessContext] = []
+
+        async def fill(_graph: object, context: EntityAccessContext, *_: object) -> None:
+            seen.append(context)
+
+        monkeypatch.setattr(co_mentions, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
+        monkeypatch.setattr(co_mentions, "_fill_readable", fill)
+        graph = MagicMock()
+        graph.resolve_named_entity_redirects = AsyncMock(return_value={})
+        state = {"org_id": "org-1", "user_id": "user-1", "graph_provider": graph}
+        if turn is not None:
+            state[TURN_TIME_RANGE_STATE_KEY] = turn
+        ok, text = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=["ne-1"])
+        assert ok
+        return seen[0], text
+
+    async def test_a_dated_turn_reads_the_records_inside_its_dates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agents.actions.knowledge_graph.ops.co_mentions import NO_RECORDS_MSG
+
+        context, text = await self._run(monkeypatch, TURN)
+        assert context.time_range == TURN and text == f"{NO_RECORDS_MSG} {TURN_DATES_NOTE}"
+
+    async def test_an_undated_turn_is_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agents.actions.knowledge_graph.ops.co_mentions import NO_RECORDS_MSG
+
+        context, text = await self._run(monkeypatch, None)
+        assert context.time_range is None and text == NO_RECORDS_MSG
+
+
+class TestValueCursorsKeepTheirDates:
+    """A value cursor is a place in one window's hits: in another it would skip the hits that sort before it."""
+
+    ROWS = [_record("a", D15), _record("b", D15 - DAY), _record("out", D30)]
+
+    @pytest.fixture(autouse=True)
+    def _values(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(values, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
+        monkeypatch.setattr(values, "resolve_frontend_url", AsyncMock(return_value=None))
+        monkeypatch.setattr(values, "cite_listed_records", AsyncMock(return_value={}))
+
+    def _state(self, turn: dict | None) -> dict:
+        state = {"graph_provider": _value_graph(self.ROWS), "org_id": "org-1", "user_id": "user-1",
+                 "config_service": object()}
+        if turn is not None:
+            state[TURN_TIME_RANGE_STATE_KEY] = turn
+        return state
+
+    async def _page(self, turn: dict | None, cursor: str | None = None) -> tuple[bool, str]:
+        return await values.execute_find_records_by_value(self._state(turn), amount_min=10, currency="USD", limit=1,
+                                                          cursor=cursor)
+
+    async def test_a_dated_cursor_resumes_in_its_window(self) -> None:
+        ok, first = await self._page(TURN)
+        assert ok and "record_id=a" in first
+        ok, text = await self._page(TURN, _cursor_of(first))
+        assert ok and "record_id=b" in text and "record_id=a" not in text
+
+    async def test_a_cursor_from_an_undated_turn_is_refused_in_a_dated_one_and_back(self) -> None:
+        _, undated = await self._page(None)
+        assert "~" not in _cursor_of(undated)       # an undated turn prints the cursor it printed before
+        ok, text = await self._page(TURN, _cursor_of(undated))
+        assert not ok and "other dates" in text and "record_id" not in text
+        _, dated = await self._page(TURN)
+        ok, text = await self._page(None, _cursor_of(dated))
+        assert not ok and "other dates" in text
+
+    async def test_a_cursor_from_other_dates_is_refused(self) -> None:
+        _, other = await self._page(OTHER_TURN)
+        ok, text = await self._page(TURN, _cursor_of(other))
+        assert not ok and "other dates" in text
+
+    async def test_a_name_that_links_to_nothing_says_the_dates_held_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        unlinked = AsyncMock(return_value=([], f"{values._UNLINKED_PREFIX}- Acme: no match.", ""))
+        monkeypatch.setattr(values, "_link_name", unlinked)
+        ok, text = await values.execute_find_records_by_value(self._state(TURN), name="Acme")
+        assert not ok and text.endswith(TURN_DATES_NOTE)
+        ok, text = await values.execute_find_records_by_value(self._state(None), name="Acme")
+        assert not ok and TURN_DATES_NOTE not in text
+        monkeypatch.setattr(values, "_link_name", AsyncMock(return_value=([], values.NAME_TOO_SLOW_MSG, "")))
+        ok, text = await values.execute_find_records_by_value(self._state(TURN), name="Acme")
+        assert not ok and text == values.NAME_TOO_SLOW_MSG
+
+
+class TestCursorTags:
+    def test_a_json_cursor_holding_a_tilde_is_kept_on_an_undated_turn(self) -> None:
+        cursor = '{"offset":1,"label":"~"}'
+        assert entity_filters.undated_cursor(cursor, CONTEXT) == cursor
+        assert entity_filters.offset_of(cursor) == cursor
+
+    def test_an_untagged_cursor_is_passed_on_as_given_on_an_undated_turn(self) -> None:
+        assert entity_filters.undated_cursor(" ", CONTEXT) == " "
+
+    async def test_a_blank_cursor_is_still_refused_on_an_undated_turn(self) -> None:
+        ok, text = await execute_find_records_by_entity(_entity_state(TOPIC), "t1", entity_type="topic", cursor=" ")
+        assert not ok and "cursor" in text.lower()
+
+    def test_a_tag_is_taken_only_from_the_end(self) -> None:
+        ctx = replace(CONTEXT, time_range=TURN)
+        printed = entity_filters.dated_cursor('{"offset":1,"label":"~"}', ctx)
+        assert entity_filters.undated_cursor(printed, ctx) == '{"offset":1,"label":"~"}'
+
+
+class TestSelectedRecords:
+    """A selection's records are records: under the turn's dates one outside them is not listed; a selected container
+    is listed whatever its own dates."""
+
+    async def _list(self, monkeypatch: pytest.MonkeyPatch, turn: dict | None) -> str | None:
+        from app.agents.actions.knowledge_graph.ops import scope as scope_mod
+        from app.agents.actions.knowledge_graph.ops import turn_people
+        from app.modules.retrieval import selection_scope
+        from app.modules.retrieval.selection_scope import NamedNode
+
+        nodes = [
+            NamedNode("recordGroups", "rg-1", {"groupName": "Old space", "createdAtTimestamp": 1}),
+            NamedNode("records", "r-in", {"recordName": "Inside", "sourceCreatedAtTimestamp": D15}),
+            NamedNode("records", "r-out", {"recordName": "Outside", "sourceCreatedAtTimestamp": D30}),
+        ]
+        monkeypatch.setattr(selection_scope, "resolve_user_key", AsyncMock(return_value="uk"))
+        monkeypatch.setattr(selection_scope, "resolve_request_scopes", AsyncMock(return_value=(None, [])))
+        monkeypatch.setattr(selection_scope, "readable_named_nodes", AsyncMock(return_value=nodes))
+        monkeypatch.setattr(turn_people, "ids_by_turn_people", AsyncMock(return_value=None))
+        state = {"org_id": "org-1", "user_id": "user-1",
+                 "filters": {"recordGroups": ["rg-1"], "records": ["r-in", "r-out"]}}
+        if turn is not None:
+            state[TURN_TIME_RANGE_STATE_KEY] = turn
+        with patch("app.modules.agents.privacy.ledger.note_named"):
+            return await scope_mod.list_selected_nodes(state, MagicMock(), "user-1", "org-1")
+
+    async def test_a_dated_turn_leaves_out_a_selected_record_outside_its_dates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        text = await self._list(monkeypatch, TURN)
+        assert text and "id=rg-1" in text and "id=r-in" in text and "id=r-out" not in text and TURN_DATES_NOTE in text
+
+    async def test_an_undated_turn_is_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        text = await self._list(monkeypatch, None)
+        assert text and "id=r-out" in text and TURN_DATES_NOTE not in text
+
+
+class TestListingNotes:
+    async def test_a_failed_dated_listing_does_not_say_the_dates_were_looked_at(self) -> None:
+        failed = _listing(items=0)
+        failed.success, failed.error = False, "Failed to browse knowledge files"
+        ok, text, _ = await _list(failed, TURN, source_ids=["app1"])
+        assert TURN_DATES_NOTE not in text
+
+    async def test_a_preparing_dated_listing_does_not_say_the_dates_were_looked_at(self) -> None:
+        preparing = _listing(items=0)
+        preparing.preparing = True
+        _, text, _ = await _list(preparing, TURN, source_ids=["app1"])
+        assert TURN_DATES_NOTE not in text
+
+
+async def test_a_root_cursor_whose_last_page_is_empty_is_not_refused() -> None:
+    resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
+    resp.items = []
+    (ok, text), _ = await _navigate(_nav_state(TURN), resp, cursor="tok")
+    assert ok and "Invalid cursor" not in text
+
+
+async def test_an_empty_page_below_the_root_from_an_undated_cursor_is_still_refused() -> None:
+    resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
+    (ok, text), _ = await _navigate(_nav_state(TURN), resp, node_id="space-1", cursor="tok")
+    assert not ok and "Invalid cursor" in text
+
+
+async def test_an_empty_root_page_that_offers_more_is_still_refused() -> None:
+    resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
+    resp.pagination.hasNext, resp.pagination.nextCursor = True, "tok2"
+    (ok, text), _ = await _navigate(_nav_state(TURN), resp, cursor="tok")
+    assert not ok and "Invalid cursor" in text
+
+
+async def test_a_root_list_files_cursor_whose_last_page_is_empty_is_not_refused() -> None:
+    empty = _listing(SimpleNamespace(connectorIds=["app1"], createdAt=None, updatedAt=None), items=0)
+    ok, text, _ = await _list(empty, TURN, cursor="tok")
+    assert ok and "Invalid cursor" not in text
+    ok, _text, _ = await _list(empty, TURN, source_ids=["app1"], cursor="tok")
+    assert not ok

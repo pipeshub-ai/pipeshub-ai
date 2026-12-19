@@ -77,6 +77,8 @@ def cursor_page_held_to_dates(
     response: KnowledgeHubNodesResponse,
     created_at: dict[str, int | None] | None,
     updated_at: dict[str, int | None] | None,
+    *,
+    root: bool = False,
 ) -> bool:
     """Whether a page read by cursor may be shown in a turn held to these dates: its cursor kept them, or the page is
     a root listing of apps alone, which the dates never bound. A cursor resumes its own listing whatever the call asks
@@ -84,7 +86,12 @@ def cursor_page_held_to_dates(
     if cursor_keeps_dates(response, created_at, updated_at):
         return True
     items = response.items or []
-    return bool(items) and all(getattr(item.nodeType, "value", item.nodeType) == "app" for item in items)
+    if not items:
+        # A root listing's (``root``) last page may be empty (its last apps went between reads): it lists nothing and
+        # offers no further page. Any other empty page of a cursor issued outside the dates is still refused.
+        pagination = getattr(response, "pagination", None)
+        return root and not getattr(pagination, "hasNext", False) and not getattr(pagination, "nextCursor", None)
+    return all(getattr(item.nodeType, "value", item.nodeType) == "app" for item in items)
 
 
 # All RecordRelations that represent containment (excluded from "Related" section)
@@ -445,7 +452,8 @@ class GraphNavigator:
         if cursor and connector_ids and not cursor_keeps_to(response, connector_ids):
             # The cursor's own filters decide the page, so one issued for wider sources must not resume here.
             raise ListingFailedError("Invalid cursor: issued for a different listing", 400)
-        if cursor and cursor_dates and not cursor_page_held_to_dates(response, *cursor_dates):
+        root = node_id is None and depth == 1 and not author_ids and not everywhere
+        if cursor and cursor_dates and not cursor_page_held_to_dates(response, *cursor_dates, root=root):
             # A cursor issued outside the turn's dates would list what they leave out.
             raise ListingFailedError("Invalid cursor: issued for a different listing", 400)
         if crumbs_wanted:
