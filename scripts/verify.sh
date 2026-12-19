@@ -184,6 +184,11 @@ run python "journey registry coverage" \
   'exists scripts/journey_matrix.py && have python3' \
   bash -c "python3 -I -m unittest discover -s scripts -p 'test_journey_matrix.py' && python3 -I scripts/journey_matrix.py --check && python3 -I scripts/owner_shape.py --check"
 
+# The security gate's own logic (scripts/security/gate.py): pinned downloads, hash checks, the part verdicts.
+run python "security gate" \
+  'exists scripts/security/gate.py && have python3' \
+  bash -c "python3 -I -m unittest discover -s scripts/security -p 'test_*.py'"
+
 run python "python unit tests" \
   "exists backend/python/tests/unit && have $PY && has_pytest $PY" \
   bash -c "cd backend/python && $PY -m pytest tests/unit -q --disable-warnings"

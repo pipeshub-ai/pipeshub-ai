@@ -1,0 +1,49 @@
+name: security-gate
+
+# One always-reporting check that fans in the fast security checks of a pull request (scripts/security/gate.py):
+# secrets in the commits it adds (gitleaks), findings it adds under the repository's own Semgrep rules, high workflow
+# findings it adds (zizmor), the workflow hardening rules, and every Helm profile rendered, scanned and gated. It starts
+# on every pull request and every push to main, with no path filter and no label, and a change with nothing to scan
+# (docs only) still reports, as a pass. A scanner that cannot be installed or fails its hash fails the check; it is
+# never skipped. Every scanner is pinned (scripts/security/tools.json, tools.lock) and no rule registry is read.
+#
+# The nightly full-tree report and the check that each part can fail are security-gate-selftest.yml.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-gate:
+    name: security-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout, with full history so the gate can measure the change from its base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tool directory
+        run: echo "GATE_TOOLS_DIR=$RUNNER_TEMP/security-gate-tools" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Run the gate
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          RESULT_FILE: ${{ runner.temp }}/security-gate-result.json
+        run: python3 -I scripts/security/gate.py run --base "$BEFORE_SHA" --result "$RESULT_FILE"
+      - name: Verdict (a run that did not finish is a failure)
+        if: always()
+        env:
+          RESULT_FILE: ${{ runner.temp }}/security-gate-result.json
+        run: python3 -I scripts/security/gate.py summary "$RESULT_FILE"

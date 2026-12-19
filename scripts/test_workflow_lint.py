@@ -369,6 +369,10 @@ class TestTriggersAndOwners(LintCase):
         self.assertEqual(sorted(f.message for f in found),
                          ["/contracts/supply-chain/ has no owner", "/deployment/ has no owner"])
 
+    def test_sec_d_12_the_security_gate_rules_pins_and_exceptions_need_an_owner(self) -> None:
+        # scripts/security/ decides the security-gate check (rules, tool pins, accepted chart findings).
+        self.assertIn("/scripts/security/", wl.OWNED_PATHS)
+
 
 class TestThisRepository(unittest.TestCase):
     def test_sec_d_12_this_repository_passes_every_rule(self) -> None:

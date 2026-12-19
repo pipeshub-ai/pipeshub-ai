@@ -50,7 +50,7 @@ UNSAFE_TRIGGERS = ("pull_request_target", "issue_comment", "pull_request_review_
 #: Paths whose change alters what CI, a release or an install trusts.
 OWNED_PATHS = ("/.github/", "/.github/workflows/", "/contracts/supply-chain/", "/backend/python/requirements/",
                "/backend/python/harness_engines/vendor_rules.py", "/backend/python/harness_engines/trust_roots.py",
-               "/deployment/", "/scripts/supply_chain.py", "/scripts/workflow_lint.py")
+               "/deployment/", "/scripts/supply_chain.py", "/scripts/workflow_lint.py", "/scripts/security/")
 
 _EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 # Text an outsider (or anyone who can dispatch a workflow) chooses. Numbers, SHAs and ids are not text.
