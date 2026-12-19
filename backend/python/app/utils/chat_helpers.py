@@ -984,6 +984,9 @@ _GRAPH_DATE_FIELDS: dict[str, str] = {
 }
 
 
+_GRAPH_OWNED_FIELDS = ("source_version_at", "source_version_revision", "source_version_pending_at", "stated_document_at")
+
+
 def graph_record_dates(base_doc: dict[str, Any]) -> dict[str, Any]:
     """The record-dict date fields a graph record document sets."""
     return {
@@ -998,6 +1001,11 @@ def _put_graph_dates(record: dict[str, Any], base_doc: dict[str, Any], *, copy_o
     to another record keeps none of its own, even where the graph has none."""
     if copy_of_another:
         for name in _GRAPH_DATE_FIELDS.values():
+            record.pop(name, None)
+    else:
+        # Written by the graph after the blob was stored (a read lands, a marker goes, a stated day changes): the graph's
+        # value or nothing, never the blob's.
+        for name in _GRAPH_OWNED_FIELDS:
             record.pop(name, None)
     record.update(graph_record_dates(base_doc))
 

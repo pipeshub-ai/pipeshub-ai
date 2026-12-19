@@ -325,7 +325,7 @@ class RecordDates:
         lines: list[str] = []
         if self.version_ms:
             lines.append(f"Version Date: {full(self.version_ms)} (when the source saved this version)")
-        if self.stated_document_at:
+        if self.stated_document_at is not None:  # 0 is 1970-01-01, a day like any other
             lines.append(f"Document Date: {iso_day(self.stated_document_at)} (stated by the uploader)")
         return lines
 

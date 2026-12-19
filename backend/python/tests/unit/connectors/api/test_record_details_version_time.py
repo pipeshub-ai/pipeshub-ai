@@ -138,6 +138,15 @@ async def test_a_recorded_answer_validates_against_the_spec() -> None:
     jsonschema.validate(record, schema)
 
 
+async def test_an_answer_whose_stated_origin_is_null_validates_against_the_spec() -> None:
+    kb = {**FILE, **VALID, "statedDocumentTimestamp": 1_779_926_400_000, "statedDocumentDateVia": None}
+    record = (await _details(kb))["record"]
+    assert record["statedDocumentDateVia"] is None
+    jsonschema.validate(record, _openapi_to_jsonschema(_record_schema()))
+    record_schema = _openapi_to_jsonschema(openapi_spec()["components"]["schemas"]["Record"])
+    jsonschema.validate({"statedDocumentDateVia": None}, {**record_schema, "required": []})
+
+
 def _openapi_to_jsonschema(node: Any) -> Any:  # noqa: ANN401
     """Enough of OpenAPI 3.0 for this schema: `nullable` becomes a null type, `$ref` is resolved."""
     if isinstance(node, list):
@@ -148,11 +157,9 @@ def _openapi_to_jsonschema(node: Any) -> Any:  # noqa: ANN401
         name = node["$ref"].rsplit("/", 1)[1]
         return _openapi_to_jsonschema(openapi_spec()["components"]["schemas"][name])
     out = {k: _openapi_to_jsonschema(v) for k, v in node.items() if k not in ("nullable", "example", "format")}
-    if node.get("nullable"):
-        if "type" in out:
-            out["type"] = [out["type"], "null"]
-        if "enum" in out:
-            out["enum"] = [*out["enum"], None]
+    if node.get("nullable") and "type" in out:
+        # As OpenAPI 3.0 validators read it: `nullable` admits null for the type, not for an `enum`, which must list null itself.
+        out["type"] = [out["type"], "null"]
     return out
 
 
@@ -214,3 +221,21 @@ def test_a_stated_day_stays_the_same_day_for_a_client_west_of_utc(monkeypatch: p
 def test_a_stored_value_that_is_no_stated_day_is_not_answered() -> None:
     for bad in (1_797_638_400_001, 1_797_638_400_000.5, float("nan"), float("inf"), "2026-12-19", True, None):
         assert "statedDocumentDate" not in api_record({**FILE, "statedDocumentTimestamp": bad})
+
+
+async def test_a_reader_admitted_by_a_publication_notes_the_record_too() -> None:
+    """A full publication admits a reader without a grant: the record is served to them, so it is noted like any other."""
+    noted = AsyncMock()
+    graph = AsyncMock()
+    stored = {"_key": RECORD_ID, "connectorId": "conn-1", "sourceVersionPendingAt": 5}
+    graph.get_document = AsyncMock(return_value=stored)
+    InMemoryRecordAccess().readable("u1", "org-1", RECORD_ID, **FILE).serve(graph)
+    container = SimpleNamespace(logger=lambda: MagicMock(), config_service=lambda: MagicMock())
+    request = SimpleNamespace(state=SimpleNamespace(user={"userId": "u2", "orgId": "org-1"}), app=SimpleNamespace(container=container), headers={})
+    with patch.object(router_mod, "refuse_hidden_demo_record", new=AsyncMock()), \
+            patch.object(router_mod, "refuse_outside_connection", new=AsyncMock()), \
+            patch.object(router_mod, "_publication_raw_read", new=AsyncMock(return_value=None)), \
+            patch.object(router_mod, "_published_record_details", return_value={"record": {"_key": RECORD_ID}}), \
+            patch.object(router_mod, "note_version_time_demand", new=noted):
+        await router_mod.get_record_by_id(RECORD_ID, request, x_record_content_open=None, graph_provider=graph)
+    noted.assert_awaited_once_with([stored])

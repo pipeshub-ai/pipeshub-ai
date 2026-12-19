@@ -20,11 +20,11 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.version_time import (
-    DEMAND_KEY,
-    DEMAND_TTL_S,
     READ_TIMEOUT_S,
     VersionRead,
     _redis,
+    add_to_lane,
+    demand_key,
 )
 from app.connectors.core.constants import ConnectorStateKeys
 from app.models.source_dates import (
@@ -85,16 +85,28 @@ def reads_per_hour(pending: int, ceiling: int | None = None) -> int:
 
 
 class _Budget:
-    """An hourly counter per credential in Redis, and a stop for the rest of the hour after a throttle."""
+    """An hourly counter per credential in Redis, and a stop for the rest of the hour after a throttle. The hour is the
+    current one at each call: a run that crosses an hour spends the new hour's counter, as an instance started then does."""
 
-    def __init__(self, redis: Any, credential: str, now_ms: int) -> None:  # noqa: ANN401
+    def __init__(self, redis: Any, credential: str, now_ms: int, namespace: str = "") -> None:  # noqa: ANN401
         # Hashed: the key names an account, and Redis keys show up in monitoring.
         cred = hashlib.sha256(credential.encode()).hexdigest()[:32]
+        prefix = f"{namespace}:{_KEY_PREFIX}" if namespace else _KEY_PREFIX
         self.redis = redis
-        self.hour = now_ms // _HOUR_MS
-        self.count_key = f"{_KEY_PREFIX}:reads:{cred}:{self.hour}"
-        self.last_hour_key = f"{_KEY_PREFIX}:reads:{cred}:{self.hour - 1}"
-        self.stop_key = f"{_KEY_PREFIX}:stop:{cred}:{self.hour}"
+        self._reads = f"{prefix}:reads:{cred}"
+        self._stop = f"{prefix}:stop:{cred}"
+        self._now_ms, self._started = now_ms, time.monotonic()
+
+    def _hour(self) -> int:
+        return (self._now_ms + int((time.monotonic() - self._started) * 1000)) // _HOUR_MS
+
+    @property
+    def count_key(self) -> str:
+        return f"{self._reads}:{self._hour()}"
+
+    @property
+    def stop_key(self) -> str:
+        return f"{self._stop}:{self._hour()}"
 
     async def stopped(self) -> bool:
         return bool(await self.redis.exists(self.stop_key))
@@ -102,18 +114,23 @@ class _Budget:
     async def stop(self) -> None:
         await self.redis.set(self.stop_key, "1", ex=_BUDGET_TTL_S)
 
-    async def take(self, limit: int) -> bool:
-        used = int(await self.redis.incr(self.count_key))
+    async def take(self, limit: int) -> str | None:
+        """The counter a read was taken from, or None when the hour's budget is spent."""
+        key = self.count_key
+        used = int(await self.redis.incr(key))
         if used == 1:
-            await self.redis.expire(self.count_key, _BUDGET_TTL_S)
+            await self.redis.expire(key, _BUDGET_TTL_S)
         if used > limit:
-            await self.redis.decr(self.count_key)
-            return False
-        return True
+            await self.redis.decr(key)
+            return None
+        return key
+
+    async def give_back(self, key: str) -> None:
+        await self.redis.decr(key)
 
     async def observed(self) -> int:
         """Reads per hour as last seen: the previous full hour, else this one so far."""
-        last = await self.redis.get(self.last_hour_key)
+        last = await self.redis.get(f"{self._reads}:{self._hour() - 1}")
         return int(last) if last else int(await self.redis.get(self.count_key) or 0)
 
 
@@ -132,7 +149,10 @@ async def _mark_old_records(graph: IGraphDBProvider, connector_id: str, app: dic
             await graph.update_node(connector_id, CollectionNames.APPS.value, updates)
             app.update(updates)
             return
+        handled = after
         for doc in page:
+            if halted():
+                break
             if (
                 not doc.get("isDeleted")
                 and doc.get("externalRevisionId")  # no revision, no read to bind: never marked
@@ -144,9 +164,12 @@ async def _mark_old_records(graph: IGraphDBProvider, connector_id: str, app: dic
                     doc["_key"], CollectionNames.RECORDS.value, {SOURCE_VERSION_PENDING_FIELD: at},
                     {"externalRevisionId": doc.get("externalRevisionId"), SOURCE_VERSION_PENDING_FIELD: None},
                 )
+            handled = doc["_key"]
         done += len(page)
-        after = page[-1]["_key"]
-        await graph.update_node(connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VERSION_TIME_MARK_AFTER_KEY: after})
+        if handled != after:
+            # Resumed after the last record handled: a stop inside a page leaves the rest of it to the next run.
+            after = handled
+            await graph.update_node(connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VERSION_TIME_MARK_AFTER_KEY: after})
 
 
 async def _read_one(connector: Any, graph: IGraphDBProvider, doc: dict[str, Any]) -> VersionRead:  # noqa: ANN401
@@ -171,16 +194,15 @@ async def _read_one(connector: Any, graph: IGraphDBProvider, doc: dict[str, Any]
     return read
 
 
-async def _owed_demand(redis: Any, graph: IGraphDBProvider, connector_id: str, limit: int, halted: Callable[[], bool]) -> list[dict[str, Any]]:  # noqa: ANN401
-    lane = DEMAND_KEY.format(connector_id=connector_id)
+async def _owed_demand(
+    redis: Any, graph: IGraphDBProvider, lane: str, connector_id: str, limit: int, halted: Callable[[], bool],  # noqa: ANN401
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The owed records among the ids taken from the lane, and the ids taken but not fetched (a stop came first)."""
     ids = sorted(await redis.spop(lane, limit) or []) if limit > 0 else []
     docs = []
     for i, key in enumerate(ids):
         if halted():
-            # Stopped mid-fetch: what was taken and not fetched goes back, so it keeps its place for the next run.
-            await redis.sadd(lane, *ids[i:])
-            await redis.expire(lane, DEMAND_TTL_S)
-            break
+            return docs, ids[i:]
         doc = await graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True)
         if (
             doc and doc.get("connectorId") == connector_id and not doc.get("isDeleted")
@@ -188,7 +210,17 @@ async def _owed_demand(redis: Any, graph: IGraphDBProvider, connector_id: str, l
         ):
             # Under the key it was asked for: a provider's get_document may answer it as ``id`` (ArangoDB does).
             docs.append({**doc, "_key": key})
-    return docs
+    return docs, []
+
+
+async def _restore_demand(redis: Any, lane: str, keys: set[str]) -> None:  # noqa: ANN401
+    """Ids taken from the lane and not finished go back, so they keep their place for the next run. Never raises."""
+    if not keys:
+        return
+    try:
+        await add_to_lane(redis, lane, sorted(keys))
+    except Exception as error:
+        log_event(logger, "version_time.demand_not_restored", level=logging.DEBUG, error_class=type(error).__name__)
 
 
 async def run_version_times(
@@ -197,6 +229,7 @@ async def run_version_times(
     graph: IGraphDBProvider,
     *,
     redis: Any = None,  # noqa: ANN401
+    namespace: str = "",
     now_ms: int | None = None,
     should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any] | None:
@@ -213,9 +246,9 @@ async def run_version_times(
         credential = keyf()
         if not credential:
             return None
-        client = redis if redis is not None else _redis()
+        client, namespace = (redis, namespace) if redis is not None else _redis()
         now = now_ms if now_ms is not None else int(time.time() * 1000)
-        budget = _Budget(client, str(credential), now)
+        budget = _Budget(client, str(credential), now, namespace)
         deadline = time.monotonic() + RUN_TIME_LIMIT_S
 
         def halted() -> bool:
@@ -229,40 +262,49 @@ async def run_version_times(
         if limit > 0 and not halted() and not await budget.stopped():
             # A record read once in a run is not read again in it, whatever the outcome.
             attempted: set[str] = set()
-            demand = await _owed_demand(client, graph, connector_id, limit, halted)
-            before: tuple[int, str] | None = None
-            while True:
-                page = demand or await graph.get_version_time_pending_page(connector_id, SEEK_PAGE_SIZE, before)
-                if not page:
-                    break
-                outcome: bool | None = False
-                for doc in page:
-                    if doc["_key"] in attempted:
-                        continue
-                    attempted.add(doc["_key"])
-                    if halted():
-                        outcome = None
+            lane = demand_key(connector_id, namespace)
+            demand, unfetched = await _owed_demand(client, graph, lane, connector_id, limit, halted)
+            # Ids taken from the lane that no read has settled yet: they go back when the run ends.
+            lane_left = {d["_key"] for d in demand} | set(unfetched)
+            try:
+                before: tuple[int, str] | None = None
+                while True:
+                    page = demand or await graph.get_version_time_pending_page(connector_id, SEEK_PAGE_SIZE, before)
+                    if not page:
                         break
-                    if doc.get("isDeleted") or not doc.get("externalRevisionId"):
-                        # In the trash, or with no revision a read could be bound to: nothing to read; the marker goes, so the
-                        # connector can read as drained. A record that later gets a revision is marked again when written.
-                        await graph.update_node_fields_if_match(
-                            doc["_key"], CollectionNames.RECORDS.value, {SOURCE_VERSION_PENDING_FIELD: None},
-                            {SOURCE_VERSION_PENDING_FIELD: doc.get(SOURCE_VERSION_PENDING_FIELD)}, unset=(SOURCE_VERSION_PENDING_FIELD,),
-                        )
-                        continue
-                    outcome = await _spend(connector, graph, budget, limit, doc)
-                    if outcome is None:
+                    outcome: bool | None = False
+                    for doc in page:
+                        if doc["_key"] in attempted:
+                            continue
+                        attempted.add(doc["_key"])
+                        if halted():
+                            outcome = None
+                            break
+                        if doc.get("isDeleted") or not doc.get("externalRevisionId"):
+                            # In the trash, or with no revision a read could be bound to: nothing to read; the marker goes, so the
+                            # connector can read as drained. A record that later gets a revision is marked again when written.
+                            await graph.update_node_fields_if_match(
+                                doc["_key"], CollectionNames.RECORDS.value, {SOURCE_VERSION_PENDING_FIELD: None},
+                                {SOURCE_VERSION_PENDING_FIELD: doc.get(SOURCE_VERSION_PENDING_FIELD)}, unset=(SOURCE_VERSION_PENDING_FIELD,),
+                            )
+                            lane_left.discard(doc["_key"])
+                            continue
+                        outcome, finished = await _spend(connector, graph, budget, limit, doc, halted)
+                        if outcome is None:
+                            break
+                        reads += 1
+                        if finished:
+                            lane_left.discard(doc["_key"])
+                        if outcome:
+                            break
+                    if outcome is None or outcome:
                         break
-                    reads += 1
-                    if outcome:
-                        break
-                if outcome is None or outcome:
-                    break
-                if not demand:
-                    last = page[-1]
-                    before = (last[SOURCE_VERSION_PENDING_FIELD], last["_key"])
-                demand = []
+                    if not demand:
+                        last = page[-1]
+                        before = (last[SOURCE_VERSION_PENDING_FIELD], last["_key"])
+                    demand = []
+            finally:
+                await _restore_demand(client, lane, lane_left)
         pending = await graph.count_version_time_pending(connector_id)
         if pending == 0 and app.get(ConnectorStateKeys.VERSION_TIME_MARK_DONE) and not app.get(ConnectorStateKeys.VERSION_TIME_BACKFILLED):
             await graph.update_node(connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VERSION_TIME_BACKFILLED: True})
@@ -281,13 +323,23 @@ async def run_version_times(
         return None
 
 
-async def _spend(connector: Any, graph: IGraphDBProvider, budget: _Budget, limit: int, doc: dict[str, Any]) -> bool | None:  # noqa: ANN401
-    """Read one record within the budget. None: the budget is spent (nothing read); True: stop the run after this read
-    (a throttle); False: go on."""
-    if not await budget.take(limit):
-        return None
+async def _spend(
+    connector: Any, graph: IGraphDBProvider, budget: _Budget, limit: int, doc: dict[str, Any], halted: Callable[[], bool],  # noqa: ANN401
+) -> tuple[bool | None, bool]:
+    """Read one record within the budget: (what next, whether the read settled the record). What next: None, nothing was
+    read (the hour's budget is spent, the credential was stopped by any instance, or this run was stopped meanwhile); True,
+    stop the run after this read (a throttle); False, go on."""
+    if await budget.stopped():
+        return None, False
+    key = await budget.take(limit)
+    if key is None:
+        return None, False
+    if halted():
+        # Stopped while the budget call was awaited: no read starts, and the read taken is given back.
+        await budget.give_back(key)
+        return None, False
     read = await _read_one(connector, graph, doc)
     if read.throttled:
         await budget.stop()
-        return True
-    return False
+        return True, False
+    return False, read.state is not VersionTimeState.PENDING

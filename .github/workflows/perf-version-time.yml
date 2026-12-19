@@ -77,12 +77,13 @@ jobs:
       - name: Run the bench
         working-directory: backend/python
         run: |
+          # By node id: `-k` would match both cases of the Neo4j and ArangoDB bench, whose name holds both store names.
           case "${{ matrix.store }}" in
-            postgres) select="test_runner_cost_postgres" ;;
-            *) select="test_runner_cost_neo4j_arango and ${{ matrix.store }}" ;;
+            postgres) test="tests/perf/test_version_time_runner_cost.py::test_runner_cost_postgres" ;;
+            *) test="tests/perf/test_version_time_runner_cost.py::test_runner_cost_neo4j_arango[${{ matrix.store }}]" ;;
           esac
           # A skip here is a failure: the bench did not run.
-          pytest tests/perf/test_version_time_runner_cost.py -m integration -k "$select" -v -rs -s --timeout=7200 --junitxml="$RUNNER_TEMP/vt.xml"
+          pytest "$test" -m integration -v -rs -s --timeout=7200 --junitxml="$RUNNER_TEMP/vt.xml"
           python3 ../../scripts/assert_no_skips.py "$RUNNER_TEMP/vt.xml"
 
       - name: Keep the numbers

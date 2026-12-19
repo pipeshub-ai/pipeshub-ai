@@ -558,5 +558,157 @@ async def test_ids_taken_from_the_lane_go_back_when_the_run_stops_while_fetching
     await run_version_times(connector, CONNECTOR, graph, redis=redis, now_ms=NOW_MS, should_stop=lambda: len(fetched) >= 2)
     assert len(fetched) == 2 and connector.asked == []
     lane = f"version_time:hot:{CONNECTOR}"
-    assert await redis.smembers(lane) == set(keys) - set(fetched)
+    assert await redis.smembers(lane) == set(keys)   # fetched or not, none was read
     assert 0 < await redis.ttl(lane) <= 7 * 24 * 3600
+
+
+LANE = f"version_time:hot:{CONNECTOR}"
+
+
+async def _noted(redis, graph: FakeGraph, keys: list[str]) -> None:
+    await note_version_time_demand([graph.records[k] for k in keys], redis=redis)
+
+
+async def test_lane_ids_not_read_go_back_when_the_budget_is_spent(redis) -> None:
+    """Another instance spent the credential's hour: nothing is read, and every id taken from the lane goes back."""
+    from app.connectors.core.sync.version_time_runner import _Budget
+
+    keys = ["k-1", "k-2", "k-3"]
+    graph = FakeGraph([_pending(k, i) for i, k in enumerate(keys, 1)], app=_marked_done())
+    await _noted(redis, graph, keys)
+    await redis.set(_Budget(redis, "graph:t1:app1", NOW_MS).count_key, 5_000)
+    connector = FakeConnector()
+    await _run(connector, graph, redis)
+    assert connector.asked == []
+    assert await redis.smembers(LANE) == set(keys)
+
+
+async def test_lane_ids_not_finished_go_back_after_a_throttle(redis) -> None:
+    """The first read is throttled: it and the ids after it are not finished, so all go back; nothing else is read."""
+    keys = ["k-1", "k-2", "k-3"]
+    graph = FakeGraph([_pending(k, i) for i, k in enumerate(keys, 1)], app=_marked_done())
+    await _noted(redis, graph, keys)
+    connector = FakeConnector(answers={"k-1": VersionRead(VersionTimeState.PENDING, throttled=True)})
+    await _run(connector, graph, redis)
+    assert connector.asked == ["k-1"]
+    assert await redis.smembers(LANE) == set(keys)
+
+
+async def test_lane_ids_read_stay_out_and_the_rest_go_back_after_a_stop(redis) -> None:
+    keys = ["k-1", "k-2", "k-3"]
+    graph = FakeGraph([_pending(k, i) for i, k in enumerate(keys, 1)], app=_marked_done())
+    await _noted(redis, graph, keys)
+    connector = FakeConnector()
+    await run_version_times(connector, CONNECTOR, graph, redis=redis, now_ms=NOW_MS, should_stop=lambda: len(connector.asked) >= 1)
+    assert connector.asked == ["k-1"]
+    assert await redis.smembers(LANE) == {"k-2", "k-3"}
+
+
+async def test_the_marking_scan_stops_between_records(redis, monkeypatch) -> None:
+    """A stop during a marking page ends it at the record it reached; the cursor resumes after the last record handled."""
+    graph = FakeGraph([_doc(f"old-{i}") for i in range(1, 6)])
+    marked: list[str] = []
+    real = graph.update_node_fields_if_match
+
+    async def counting(key: str, *a: object, **k: object) -> bool:
+        marked.append(key)
+        return await real(key, *a, **k)
+
+    graph.update_node_fields_if_match = counting
+    await run_version_times(FakeConnector(), CONNECTOR, graph, redis=redis, now_ms=NOW_MS, should_stop=lambda: len(marked) >= 2)
+    assert marked == ["old-1", "old-2"]
+    assert graph.app[ConnectorStateKeys.VERSION_TIME_MARK_AFTER_KEY] == "old-2"
+
+
+async def test_a_throttle_seen_by_another_instance_stops_this_one(redis) -> None:
+    """Instances on one credential share its stop: a stop set while this run reads ends it before its next read."""
+    from app.connectors.core.sync.version_time_runner import _Budget
+
+    graph = FakeGraph([_pending(f"k-{i}", i) for i in range(1, 5)], app=_marked_done())
+    stop_key = _Budget(redis, "graph:t1:app1", NOW_MS).stop_key
+
+    class StopsAfterFirst(FakeConnector):
+        async def read_version_time(self, record_doc: dict) -> VersionRead:
+            await redis.set(stop_key, "1")      # another instance on this credential was throttled meanwhile
+            return await super().read_version_time(record_doc)
+
+    connector = StopsAfterFirst()
+    await _run(connector, graph, redis)
+    assert len(connector.asked) == 1
+
+
+async def test_a_stop_during_the_budget_call_starts_no_read_and_spends_nothing(redis) -> None:
+    from app.connectors.core.sync.version_time_runner import _Budget
+
+    graph = FakeGraph([_pending("k-1", 1)], app=_marked_done())
+    stopped = {"now": False}
+    real_take = _Budget.take
+
+    async def take_then_stop(self: _Budget, limit: int) -> bool:
+        ok = await real_take(self, limit)
+        stopped["now"] = True                  # the lease is lost while the budget call was awaited
+        return ok
+
+    connector = FakeConnector()
+    import unittest.mock as um
+
+    with um.patch.object(_Budget, "take", take_then_stop):
+        await run_version_times(connector, CONNECTOR, graph, redis=redis, now_ms=NOW_MS, should_stop=lambda: stopped["now"])
+    assert connector.asked == []
+    assert int(await redis.get(_Budget(redis, "graph:t1:app1", NOW_MS).count_key) or 0) == 0
+
+
+async def test_a_run_that_crosses_the_hour_spends_the_new_hours_budget(redis, monkeypatch) -> None:
+    from app.connectors.core.sync import version_time_runner as vtr
+
+    graph = FakeGraph([_pending(f"k-{i}", i) for i in range(1, 3)], app=_marked_done())
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(vtr.time, "monotonic", lambda: clock["t"])
+
+    class LongRead(FakeConnector):
+        async def read_version_time(self, record_doc: dict) -> VersionRead:
+            clock["t"] += 3600                 # the first read ends in the next hour
+            return await super().read_version_time(record_doc)
+
+    monkeypatch.setattr(vtr, "RUN_TIME_LIMIT_S", 10_000.0)
+    await _run(LongRead(), graph, redis)
+    budget = vtr._Budget(redis, "graph:t1:app1", NOW_MS)
+    later = vtr._Budget(redis, "graph:t1:app1", NOW_MS + HOUR_MS)
+    assert int(await redis.get(budget.count_key)) == 1 and int(await redis.get(later.count_key)) == 1
+
+
+async def test_lane_and_budget_keys_carry_the_redis_namespace(redis) -> None:
+    from app.connectors.core.base.version_time import drop_version_time_demand
+    from app.connectors.core.sync.version_time_runner import _Budget
+
+    graph = FakeGraph([_pending("k-1", 1)], app=_marked_done())
+    await note_version_time_demand([graph.records["k-1"]], redis=redis, namespace="ns")
+    assert await redis.smembers(f"ns:{LANE}") == {"k-1"} and not await redis.exists(LANE)
+    connector = FakeConnector()
+    await run_version_times(connector, CONNECTOR, graph, redis=redis, namespace="ns", now_ms=NOW_MS)
+    assert connector.asked == ["k-1"]
+    assert await redis.exists(f"ns:{_Budget(redis, 'graph:t1:app1', NOW_MS).count_key}")
+    await note_version_time_demand([{**graph.records["k-1"], "sourceVersionPendingAt": 9}], redis=redis, namespace="ns")
+    await drop_version_time_demand([CONNECTOR], redis=redis, namespace="ns")
+    assert not await redis.exists(f"ns:{LANE}")
+
+
+class _ExpireFails(fakeredis.aioredis.FakeRedis):
+    """A Redis whose separate EXPIRE call fails (a dropped connection between two commands)."""
+
+    async def expire(self, *a: object, **k: object) -> bool:
+        raise ConnectionError("lost between the two commands")
+
+
+async def test_a_lane_entry_never_outlives_the_lanes_expiry() -> None:
+    """Membership and expiry are written as one: no lane is left without its TTL, whether noted or given back."""
+    redis = _ExpireFails(decode_responses=True)
+    graph = FakeGraph([_pending("k-1", 1), _pending("k-2", 2)], app=_marked_done())
+    await note_version_time_demand([graph.records["k-1"]], redis=redis)
+    assert await redis.smembers(LANE) == {"k-1"} and 0 < await redis.ttl(LANE) <= 7 * 24 * 3600
+    await redis.delete(LANE)
+    await note_version_time_demand([graph.records["k-2"]], redis=fakeredis.aioredis.FakeRedis(decode_responses=True))
+    from app.connectors.core.sync.version_time_runner import _restore_demand
+
+    await _restore_demand(redis, LANE, {"k-2"})
+    assert await redis.smembers(LANE) == {"k-2"} and 0 < await redis.ttl(LANE) <= 7 * 24 * 3600

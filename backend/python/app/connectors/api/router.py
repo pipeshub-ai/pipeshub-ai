@@ -2780,6 +2780,10 @@ async def get_record_by_id(
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
         if x_record_content_open == "1":
             await _refuse_connector_state_for_open(graph_provider, doc)
+        if doc:
+            # Admitted (a grant or a publication) and inside the connection's limit: a record opened while its version time is
+            # still owed is read first by its connector's next run.
+            await note_version_time_demand([doc])
         if not has_access:
             return _published_record_details(record_id, doc)
         await hide_record_parents_outside_connection(
@@ -2792,9 +2796,6 @@ async def get_record_by_id(
                 record = await _record_as_of(graph_provider, record, served)
             has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **api_record(record)}
         has_access["stageStates"] = await _stage_states_of(graph_provider, record)
-        if doc:
-            # A record opened while its version time is still owed is read first by its connector's next run.
-            await note_version_time_demand([doc])
         return has_access
     except HTTPException:
         raise

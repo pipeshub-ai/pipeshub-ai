@@ -162,3 +162,21 @@ def test_a_connector_pair_in_seconds_is_never_stored(stored: str | None, at: int
     carry_version_time(record, None if stored is None else _file("r2"))
     assert record.source_version_at is None and record.source_version_revision is None
     assert record.source_version_pending_at == MODIFIED
+
+
+def test_a_listing_at_the_same_revision_keeps_the_settled_time() -> None:
+    """A full listing marks every record it writes without a read; at an unchanged revision the stored time is still the
+    content's own, so it stays and no read is owed."""
+    for stored in (_file("r2", source_version_at=SAVED, source_version_revision="r2"), _file("r2", source_version_revision="r2")):
+        record = _file("r2")
+        mark_version_time_pending(record)
+        carry_version_time(record, stored)
+        assert (record.source_version_at, record.source_version_revision, record.source_version_pending_at) == (
+            stored.source_version_at, "r2", None)
+
+
+def test_a_listing_at_a_new_revision_owes_a_read() -> None:
+    record = _file("r3")
+    mark_version_time_pending(record)
+    carry_version_time(record, _file("r2", source_version_at=SAVED, source_version_revision="r2"))
+    assert record.source_version_at is None and record.source_version_pending_at == MODIFIED

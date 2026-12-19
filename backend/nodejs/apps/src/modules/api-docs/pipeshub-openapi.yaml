@@ -10655,7 +10655,7 @@ components:
         statedDocumentDateVia:
           type: string
           nullable: true
-          enum: [user, app]
+          enum: [user, app, null]
           description: |
             How statedDocumentDate was stated: `user` through a person's session or
             personal access token, `app` through an app or service token.
@@ -10982,7 +10982,7 @@ components:
             statedDocumentDateVia:
               type: string
               nullable: true
-              enum: [user, app]
+              enum: [user, app, null]
               description: |
                 How statedDocumentDate was stated: `user` through a person's session or
                 personal access token, `app` through an app or service token.

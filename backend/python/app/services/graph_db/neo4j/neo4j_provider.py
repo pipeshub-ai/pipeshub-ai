@@ -7168,7 +7168,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             parameters["limit"] = size - len(rows)
             rows += await self._execute_hinted(
                 cypher_pending_page(after=after, hint=NEO4J_PENDING_HINT), cypher_pending_page(after=after),
-                dict(parameters), transaction, index=NEO4J_PENDING_INDEX_NAME,
+                dict(parameters), transaction, index=NEO4J_PENDING_INDEX_NAME, background=True,
             ) or []
             if len(rows) >= size:
                 break
@@ -7177,7 +7177,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def count_version_time_pending(self, connector_id: str, transaction: str | None = None) -> int:
         rows = await self._execute_hinted(
             cypher_pending_count(NEO4J_PENDING_HINT), cypher_pending_count(), {"connector_id": connector_id}, transaction,
-            index=NEO4J_PENDING_INDEX_NAME,
+            index=NEO4J_PENDING_INDEX_NAME, background=True,
         )
         return int(rows[0]["n"]) if rows else 0
 

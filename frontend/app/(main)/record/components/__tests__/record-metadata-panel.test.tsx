@@ -59,7 +59,8 @@ describe('RecordMetadataPanel version date', () => {
   });
 
   it('shows the Version date between Created and Updated, formatted like them', () => {
-    const at = Date.UTC(2024, 2, 15, 12);
+    // Noon of 15 March in the zone the test runs in: the panel formats a timestamp in the reader's zone, as Created and Updated.
+    const at = new Date(2024, 2, 15, 12).getTime();
     renderPanel({ sourceVersionTimestamp: at });
     expect(screen.getByText('Version date')).toBeTruthy();
     const labels = Array.from(document.querySelectorAll('span, p'))

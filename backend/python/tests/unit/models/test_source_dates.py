@@ -357,7 +357,7 @@ class TestVersionAndStatedDateLines:
         import fakeredis.aioredis
 
         redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
-        monkeypatch.setattr("app.connectors.core.base.version_time._redis", lambda: redis)
+        monkeypatch.setattr("app.connectors.core.base.version_time._redis", lambda: (redis, ""))
         copy = {
             "id": "rec-1", "virtual_record_id": "vr-1", "org_id": "org-1", "record_name": "a.pdf", "record_type": "FILE",
             "version": 1, "origin": "CONNECTOR", "connector_name": "DRIVE", "connector_id": "c-1",
@@ -368,3 +368,20 @@ class TestVersionAndStatedDateLines:
                        externalRevisionId="rev-2", sourceVersionPendingAt=SAVED)
         await get_record("vr-1", {}, store, "org-1", {"vr-1": owed})
         assert await redis.smembers("version_time:hot:c-1") == {"rec-1"}
+
+
+class TestGraphOwnedVersionFields:
+    """The graph owns the version-time fields and the stated day; a blob keeps what the record had when it was indexed."""
+
+    def test_a_blob_written_while_a_read_was_owed_takes_the_graphs_settled_time(self) -> None:
+        from app.utils.chat_helpers import _put_graph_dates
+
+        blob = {"id": "rec-1", "external_revision_id": "r1", "source_version_pending_at": 5, "stated_document_at": 0}
+        graph_doc = {"externalRevisionId": "r1", "sourceVersionTimestamp": 1_780_000_000_000, "sourceVersionRevisionId": "r1"}
+        _put_graph_dates(blob, graph_doc, copy_of_another=False)
+        assert "source_version_pending_at" not in blob and "stated_document_at" not in blob
+        assert blob["source_version_at"] == 1_780_000_000_000 and blob["source_version_revision"] == "r1"
+
+    def test_a_stated_day_of_1970_01_01_is_shown(self) -> None:
+        lines = _kb_record(stated_document_at=0, stated_document_date_via="user").to_llm_context().splitlines()
+        assert "Document Date: 1970-01-01 (stated by the uploader)" in lines

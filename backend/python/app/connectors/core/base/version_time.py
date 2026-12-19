@@ -186,7 +186,17 @@ def carry_version_time(record: Record, stored: Record | Mapping[str, Any] | None
     if fresh:
         record.source_version_pending_at = None
         return
-    if record.source_version_pending_at is None and view is not None and rev and rev == getattr(view, "external_revision_id", None):
+    same_rev = view is not None and bool(rev) and rev == getattr(view, "external_revision_id", None)
+    settled = same_rev and view.source_version_revision == rev and view.source_version_pending_at is None and (
+        view.source_version_at is None or version_time(view.source_version_at) is not None
+    )
+    if settled:
+        # A settled pair for this very revision is the content's own, whatever the writer says (a full listing marks every
+        # record it writes without a read): it stays, and nothing is owed.
+        record.source_version_at = view.source_version_at
+        record.source_version_revision = rev
+        record.source_version_pending_at = None
+    elif record.source_version_pending_at is None and same_rev:
         record.source_version_at = view.source_version_at
         record.source_version_revision = view.source_version_revision
         record.source_version_pending_at = view.source_version_pending_at
@@ -201,13 +211,42 @@ def carry_version_time(record: Record, stored: Record | Mapping[str, Any] | None
         record.source_version_pending_at = _pending_order(record, view)
 
 
-def _redis() -> Any:  # noqa: ANN401
+def _redis() -> tuple[Any, str]:
+    """The shared Redis client and the deployment's key namespace (``REDIS_KEY_NAMESPACE``), which callers prepend."""
     from app.services.redis.connection_provider_factory import get_redis_provider
 
-    return get_redis_provider().get_client()
+    provider = get_redis_provider()
+    return provider.get_client(), provider.key_namespace or ""
 
 
-async def note_version_time_demand(docs: Iterable[Mapping[str, Any]], *, redis: Any = None) -> None:  # noqa: ANN401
+# Adds ids to a lane, up to the cap, and sets its expiry, in one step: a lane is never left without its TTL. ARGV: TTL, cap, ids.
+_ADD_TO_LANE = """
+local room = tonumber(ARGV[2]) - redis.call('SCARD', KEYS[1])
+local added = 0
+local i = 3
+while i <= #ARGV and room > 0 do
+  local n = redis.call('SADD', KEYS[1], ARGV[i])
+  added = added + n
+  room = room - n
+  i = i + 1
+end
+redis.call('EXPIRE', KEYS[1], ARGV[1])
+return added
+"""
+
+
+async def add_to_lane(client: Any, lane: str, keys: Iterable[str]) -> None:  # noqa: ANN401
+    ids = list(keys)
+    if ids:
+        await client.eval(_ADD_TO_LANE, 1, lane, DEMAND_TTL_S, DEMAND_CAP, *ids)
+
+
+def demand_key(connector_id: str, namespace: str = "") -> str:
+    key = DEMAND_KEY.format(connector_id=connector_id)
+    return f"{namespace}:{key}" if namespace else key
+
+
+async def note_version_time_demand(docs: Iterable[Mapping[str, Any]], *, redis: Any = None, namespace: str = "") -> None:  # noqa: ANN401
     """Put the owed records among ``docs`` (records-collection documents) first in line for their connector's next run.
     Only records with a marker are noted, so a connector that reads no version times costs nothing. Never raises.
 
@@ -226,26 +265,22 @@ async def note_version_time_demand(docs: Iterable[Mapping[str, Any]], *, redis: 
     if not owed:
         return
     try:
-        client = redis if redis is not None else _redis()
+        client, namespace = (redis, namespace) if redis is not None else _redis()
         for connector_id, keys in owed.items():
-            lane = DEMAND_KEY.format(connector_id=connector_id)
-            room = DEMAND_CAP - int(await client.scard(lane))
-            if room > 0:
-                await client.sadd(lane, *keys[:room])
-                await client.expire(lane, DEMAND_TTL_S)
+            await add_to_lane(client, demand_key(connector_id, namespace), keys)
     except Exception as error:
         log_event(logger, "version_time.demand_not_noted", level=logging.DEBUG, error_class=type(error).__name__)
 
 
-async def drop_version_time_demand(connector_ids: Iterable[str], *, redis: Any = None) -> bool:  # noqa: ANN401
+async def drop_version_time_demand(connector_ids: Iterable[str], *, redis: Any = None, namespace: str = "") -> bool:  # noqa: ANN401
     """Remove the demand lanes of ``connector_ids`` (a deleted connector's, or every connector of an org being erased).
     Returns whether the delete was confirmed; never raises (a lane left behind expires with its TTL)."""
-    lanes = [DEMAND_KEY.format(connector_id=c) for c in connector_ids if isinstance(c, str) and c]
-    if not lanes:
+    ids = [c for c in connector_ids if isinstance(c, str) and c]
+    if not ids:
         return True
     try:
-        client = redis if redis is not None else _redis()
-        await client.delete(*lanes)
+        client, namespace = (redis, namespace) if redis is not None else _redis()
+        await client.delete(*[demand_key(c, namespace) for c in ids])
         return True
     except Exception as error:
         log_event(logger, "version_time.demand_not_dropped", level=logging.DEBUG, error_class=type(error).__name__)
