@@ -401,6 +401,12 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     return fake
 
 
+def _files_write_in_place() -> bool:
+    """Whether the store `skill_store` opens writes a file into the live version (the shared store) or makes each
+    file change a new version."""
+    return type(skill_store(FakeGraphProvider(), "o", "u")).write_resource is GraphSkillStore.write_resource
+
+
 def _strip_generations(graph: FakeGraphProvider) -> None:
     """Make the stored skills and revisions look as they did before generations existed."""
     for collection in ("agentSkills", "agentSkillVersions"):
@@ -887,10 +893,16 @@ class TestAWriteThatLosesItsCommitArchivesNothingOverTheWinner:
         with pytest.raises(SkillConflictError):
             await loser.update_skill(_NAME, _OTHER_MD.replace("entirely", "by the loser"))
 
-        # The loser archived the 1.0.0 it read, the same row the winner's file write archived: nothing over it.
-        assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "X"
-        assert (await loser.content_files(_NAME, "1.0.1"))["notes.md"] == "Y"
-        assert sorted(v.version for v in await loser.list_versions(_NAME)) == ["1.0.0", "1.0.1"]
+        if _files_write_in_place():
+            # The loser archived the 1.0.0 it read, the same row the winner's file write archived: nothing over it.
+            assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "X"
+            assert (await loser.content_files(_NAME, "1.0.1"))["notes.md"] == "Y"
+            assert sorted(v.version for v in await loser.list_versions(_NAME)) == ["1.0.0", "1.0.1"]
+        else:
+            # Each file change is a version of its own: 1.0.0 keeps X, the winner's file write is 1.0.1.
+            assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "X"
+            assert (await loser.content_files(_NAME, "1.0.1"))["notes.md"] == "Y"
+            assert {v.version for v in await loser.list_versions(_NAME)} == {"1.0.0", "1.0.1"}
 
     async def test_a_resource_write_alone_wins_and_the_loser_archives_nothing(self) -> None:
         graph = _OthersWriteBeforeTheCommit()
@@ -905,6 +917,12 @@ class TestAWriteThatLosesItsCommitArchivesNothingOverTheWinner:
         with pytest.raises(SkillConflictError):
             await loser.update_skill(_NAME, _OTHER_MD.replace("entirely", "by the loser"))
 
+        if not _files_write_in_place():
+            # The winner's file write is version 1.0.1; 1.0.0 is history and keeps the X it held.
+            assert [v.version for v in await loser.list_versions(_NAME)] == ["1.0.0"]
+            assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "X"
+            assert (await loser.content_files(_NAME))["notes.md"] == "Y"
+            return
         # The loser archived the 1.0.0 it read before its commit failed: the row the winner's write archived too.
         assert [v.version for v in await loser.list_versions(_NAME)] == ["1.0.0"]
         assert await loser.content_versions(_NAME) == ["1.0.1", "1.0.0"]

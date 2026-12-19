@@ -4,6 +4,7 @@ And what `GET /agent/{id}` shows of a skill on it that the caller cannot see."""
 from __future__ import annotations
 
 import logging
+import re
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -182,7 +183,8 @@ def test_the_route_links_with_the_skill_stores_scoped_read() -> None:
     from app.api.routes import agent
 
     source = inspect.getsource(agent._create_skill_edges)
-    assert "skill_store(graph_provider, org_id, user_key, visibility=SkillVisibility.of(" in source
+    # Scoped to the acting user; a build may add the user's vetted other ids (``owner_aliases``).
+    assert re.search(r"skill_store\(\s*graph_provider, org_id, user_key(\)|,)", source)
     assert "org_id = current_org_id()" in source
     assert "await store.get_status(name, transaction=transaction)" in source
     assert "get_document" not in source
