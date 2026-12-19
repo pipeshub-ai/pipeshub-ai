@@ -38,6 +38,8 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 TURN_PEOPLE_SCOPE_KEY = "_kg_turn_people_scope"
+# The turn's people as the stores' person refs, read once per turn for the records the scope misses.
+TURN_PEOPLE_REFS_KEY = "_kg_turn_people_refs"
 
 _NOTHING_MATCHED = frozenset({Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value})
 
@@ -114,10 +116,62 @@ async def ids_by_turn_people(
     app always, since none of them has an author and they lead to the records that do. It only narrows: the
     caller still applies its own access check.
 
+    The scope is read once per turn and holds only records indexed by then (it is keyed by virtual record id). A
+    record it misses is asked about directly (``get_record_ids_matching``), so a record by the turn's people that
+    was indexed later, or is not indexed yet, is still admitted.
+
     Raises:
         PermissionVerificationUnavailableError: the scope or the node kinds could not be read.
     """
-    return await ids_by_people_scope(await turn_people_scope(state), state, graph_provider, org_id, node_ids)
+    ids = [i for i in dict.fromkeys(node_ids) if i]
+    held = await ids_by_people_scope(await turn_people_scope(state), state, graph_provider, org_id, ids)
+    missed = [i for i in ids if held is not None and i not in held]
+    if missed:
+        held |= await _matching_turn_people(state, graph_provider, org_id, missed)
+    return held
+
+
+async def _matching_turn_people(
+    state: dict[str, Any] | None, graph_provider: IGraphDBProvider, org_id: str, record_ids: list[str],
+) -> set[str]:
+    """Of ``record_ids``, the records that pass the turn's people, read from each record's own edges. No access check
+    and no indexing gate: the caller applies its own access check, as for the scope's records.
+
+    Raises:
+        PermissionVerificationUnavailableError: the people or the records could not be read.
+    """
+    from app.agents.actions.knowledge_graph.ops.people_args import (
+        _org_bound,
+        _self_user_id,
+    )
+    from app.modules.retrieval.people_filter import resolve_people_refs
+    from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS
+
+    clauses = turn_people_clauses(state)
+    if clauses is None or state is None:
+        return set()
+    user_id = _self_user_id(state)
+    key = json.dumps([org_id, clauses, user_id], sort_keys=True, default=str)
+    cached = state.get(TURN_PEOPLE_REFS_KEY)
+    found: set[str] = set()
+    try:
+        with _org_bound(org_id):
+            if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:
+                refs = cached[1]
+            else:
+                refs = await resolve_people_refs(graph_provider, org_id=org_id, user_id=user_id, clauses=clauses)
+                state[TURN_PEOPLE_REFS_KEY] = (key, refs)
+            if refs is None:
+                return set()
+            for start in range(0, len(record_ids), RECORDS_MATCHING_MAX_IDS):
+                found |= await graph_provider.get_record_ids_matching(
+                    record_ids[start:start + RECORDS_MATCHING_MAX_IDS], org_id, people=refs,
+                )
+    except PermissionVerificationUnavailableError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    return found
 
 
 async def ids_by_people_scope(

@@ -1,11 +1,17 @@
-"""The dates a user sets on a chat turn hold for the knowledge tools that reach a record by id.
+"""The filters a user sets on a chat turn (its dates, its people) hold for the knowledge tools that reach a record by id.
 
-Search held a dated turn to its dates, but ``fetch_record``, ``lookup_record`` and the record ``navigate`` opens did
-not, so an answer could cite a record from outside the dates whenever the model took one of those paths. A record
-outside the dates now reads as one that is not there, as a record outside the turn's people already does.
+Dates: search held a dated turn to its dates, but ``fetch_record``, ``lookup_record`` and the record ``navigate``
+opens did not, so an answer could cite a record from outside the dates whenever the model took one of those paths.
+
+People: the turn's people scope is read once per turn from what was indexed then, so a record by the turn's people
+indexed later (or not yet) was refused all turn, and a refused record read as one that does not exist.
+
+A record the user can read that only those filters leave out is said to be outside them: a normal answer, not a
+failure. One the user cannot read still reads as an id that does not exist.
 """
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -14,13 +20,20 @@ import pytest
 
 from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 from app.agents.actions.knowledge_graph.models import NavigationView, NodeRef
-from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
+from app.agents.actions.knowledge_graph.ops.fetch import (
+    OUTSIDE_FILTERS,
+    execute_fetch_record,
+)
 from app.agents.actions.knowledge_graph.ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
+    OUTSIDE_FILTERS_MESSAGE,
     ids_by_turn_dates,
     ids_within_scope,
 )
+from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.retrieval.allowed_scope import frozen_scope
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
@@ -28,7 +41,9 @@ DAY = 86_400_000
 D10, D15, D20, D30 = (1_760_000_000_000 + n * DAY for n in (10, 15, 20, 30))
 TURN = {"source_created_after_ms": D10, "source_created_before_ms": D20}
 JIRA = "jira-1"
-IN, OUT, FOLDER, ATTACHED = "r-in", "r-out", "folder-1", "r-att"
+IN, OUT, FOLDER, ATTACHED, HIDDEN = "r-in", "r-out", "folder-1", "r-att", "r-hidden"
+# Dominic wrote r-in and r-new; r-new was not indexed when the turn's people scope was read. Robert wrote r-out.
+NEW = "r-new"
 
 
 def _file(key: str, created: int, **extra: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -40,10 +55,13 @@ def _file(key: str, created: int, **extra: Any) -> dict[str, Any]:  # noqa: ANN4
 
 RECORDS = {
     IN: _file(IN, D15),
+    NEW: _file(NEW, D15),
     OUT: _file(OUT, D30),
+    HIDDEN: _file(HIDDEN, D30),
     FOLDER: {"id": FOLDER, "isFile": False, "orgId": "org-1"},
     ATTACHED: _file(ATTACHED, D30, origin="UPLOAD", connectorId="attachments_org-1"),
 }
+AUTHORED = {"u-dom": {IN, NEW}, "u-rob": {OUT, HIDDEN}}
 
 
 def _rows(_collection: str, _field: str, ids: list[str], **_: object) -> list[dict]:
@@ -51,8 +69,23 @@ def _rows(_collection: str, _field: str, ids: list[str], **_: object) -> list[di
 
 
 def _grant(_user_key: str, _org_id: str, node_ids: Any = (), **_: object) -> AccessCheck:  # noqa: ANN401
-    ids = frozenset(i for i in (node_ids or ()) if i)
+    ids = frozenset(i for i in (node_ids or ()) if i and i != HIDDEN)
     return AccessCheck(node_ids=ids, node_ids_in_scope=ids)
+
+
+class PeopleScope:
+    """The record-filter engine for the turn's people: their records that were indexed when it ran (not r-new)."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def allowed_scope(self, *args: Any, **_: Any) -> Any:  # noqa: ANN401
+        self.calls += 1
+        people = {r for c in args[2]["people"] for p in c.get("ids", []) for r in AUTHORED.get(p, set())} - {NEW}
+        if not people:
+            return frozen_scope(early={"status": Status.EMPTY_RESPONSE.value, "message": "nothing"})
+        checked = {f"v-{r}": r for r in sorted(people)}
+        return frozen_scope(checked=checked, accessible=checked, record_level=True, people_filtered=True)
 
 
 def _graph() -> MagicMock:
@@ -64,16 +97,31 @@ def _graph() -> MagicMock:
     graph.get_selection_nodes = AsyncMock(return_value={"groups": [], "records": []})
     graph.get_knowledge_hub_breadcrumbs = AsyncMock(return_value=[])
     graph.get_knowledge_hub_node_access = AsyncMock(return_value=None)
+
+    async def matching(ids: list[str], _org: str, *, people: list[dict]) -> frozenset[str]:
+        return frozenset(i for i in ids for ref in people for p in ref["userIds"] if i in AUTHORED.get(p, set()))
+
+    graph.get_record_ids_matching = AsyncMock(side_effect=matching)
     return graph
 
 
-def _state(*, dates: dict | None = None, attached: list[str] = ()) -> dict[str, Any]:
+def _state(*, dates: dict | None = None, person: str | None = None, attached: list[str] = ()) -> dict[str, Any]:
     return {
         "org_id": "org-1", "user_id": "user-1", "graph_provider": _graph(), "logger": MagicMock(),
         "agent_knowledge": [{"connectorId": JIRA, "type": "JIRA"}], "has_knowledge": True,
-        "filters": {"kb": []}, "attachments": [{"recordId": r} for r in attached],
+        "filters": {"kb": [], **({"people": [{"roles": ["author"], "ids": [person]}]} if person else {})},
+        "retrieval_service": PeopleScope(), "attachments": [{"recordId": r} for r in attached],
         **({TURN_TIME_RANGE_STATE_KEY: dates} if dates else {}),
     }
+
+
+@pytest.fixture(autouse=True)
+def _people_refs(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    refs = AsyncMock(side_effect=lambda _g, *, org_id, user_id, clauses: [
+        {"userIds": list(c["ids"]), "personIds": [], "edgeTypes": ["AUTHORED_BY"]} for c in clauses
+    ])
+    monkeypatch.setattr("app.modules.retrieval.people_filter.resolve_people_refs", refs)
+    return refs
 
 
 async def _fetch(state: dict[str, Any], ids: list[str]) -> tuple[Any, AsyncMock]:
@@ -129,17 +177,24 @@ class TestDatesGate:
 
 
 class TestFetchUnderDates:
-    async def test_a_record_outside_the_dates_is_not_read(self) -> None:
+    async def test_a_record_outside_the_dates_is_not_read_and_said_to_be_outside_the_filters(self) -> None:
         output, read = await _fetch(_state(dates=TURN), [IN, OUT])
         assert output.success
         assert read.await_args.kwargs["record_ids"] == [IN]
         assert f"content of {IN}" in output.data and f"content of {OUT}" not in output.data
-        assert OUT in output.data
+        assert OUT in output.data and "outside the filters" in output.data
 
-    async def test_only_records_outside_the_dates_read_as_not_found(self) -> None:
+    async def test_only_records_outside_the_dates_is_a_normal_answer_not_a_failure(self) -> None:
         output, read = await _fetch(_state(dates=TURN), [OUT])
         read.assert_not_awaited()
+        assert output.success
+        body = json.loads(output.data)
+        assert body["status"] == OUTSIDE_FILTERS and body["recordIds"] == [OUT]
+
+    async def test_a_record_the_user_cannot_read_still_reads_as_not_found(self) -> None:
+        output, _ = await _fetch(_state(dates=TURN), [HIDDEN])
         assert not output.success and output.error_code == "not_found"
+        assert "outside the filters" not in output.error
 
     async def test_an_attachment_outside_the_dates_is_read(self) -> None:
         output, read = await _fetch(_state(dates=TURN, attached=[ATTACHED]), [ATTACHED])
@@ -160,7 +215,7 @@ def _opened(record_id: str) -> NavigationView:
     )
 
 
-class TestNavigateUnderDates:
+class TestNavigateUnderFilters:
     async def _open(self, state: dict[str, Any], record_id: str) -> tuple[bool, str]:
         with patch(
             "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate",
@@ -168,9 +223,60 @@ class TestNavigateUnderDates:
         ):
             return await KnowledgeGraph(state=state).navigate(node_id=record_id)
 
-    async def test_opening_a_record_outside_the_dates_reads_as_not_found(self) -> None:
-        assert await self._open(_state(dates=TURN), OUT) == (False, NODE_NOT_FOUND_MESSAGE)
+    async def test_opening_a_record_outside_the_dates_says_so_and_is_not_a_failure(self) -> None:
+        assert await self._open(_state(dates=TURN), OUT) == (True, OUTSIDE_FILTERS_MESSAGE)
+
+    async def test_opening_a_record_outside_the_people_says_so_and_is_not_a_failure(self) -> None:
+        assert await self._open(_state(person="u-dom"), OUT) == (True, OUTSIDE_FILTERS_MESSAGE)
+
+    async def test_a_record_the_user_cannot_read_still_reads_as_not_found(self) -> None:
+        assert await self._open(_state(person="u-dom"), HIDDEN) == (False, NODE_NOT_FOUND_MESSAGE)
 
     async def test_a_record_inside_the_dates_opens(self) -> None:
         ok, text = await self._open(_state(dates=TURN), IN)
-        assert ok and text != NODE_NOT_FOUND_MESSAGE
+        assert ok and text != OUTSIDE_FILTERS_MESSAGE
+
+
+# ---------------------------------------------------------------------------
+# The turn's people
+# ---------------------------------------------------------------------------
+
+
+class TestPeopleScopeMisses:
+    async def test_a_record_by_the_people_indexed_after_the_scope_was_read_is_admitted(self, _people_refs) -> None:
+        state = _state(person="u-dom")
+        graph = state["graph_provider"]
+        assert await ids_by_turn_people(state, graph, "org-1", [IN, NEW, OUT, FOLDER]) == {IN, NEW, FOLDER}
+        # Asked about only the records the scope missed, and the people are resolved once per turn.
+        assert await ids_by_turn_people(state, graph, "org-1", [NEW]) == {NEW}
+        assert [c.args[0] for c in graph.get_record_ids_matching.await_args_list] == [[NEW, OUT], [NEW]]
+        assert _people_refs.await_count == 1
+        assert state["retrieval_service"].calls == 1
+
+    async def test_people_that_cannot_be_read_fail_closed(self) -> None:
+        state = _state(person="u-dom")
+        state["graph_provider"].get_record_ids_matching = AsyncMock(side_effect=RuntimeError("graph down"))
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await ids_by_turn_people(state, state["graph_provider"], "org-1", [NEW])
+
+    async def test_a_turn_without_people_asks_nothing(self) -> None:
+        state = _state()
+        assert await ids_by_turn_people(state, state["graph_provider"], "org-1", [IN, NEW]) is None
+        state["graph_provider"].get_record_ids_matching.assert_not_awaited()
+
+    async def test_people_naming_no_one_in_the_org_admit_nothing_more(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.modules.retrieval.people_filter.resolve_people_refs", AsyncMock(return_value=None))
+        state = _state(person="u-dom")
+        assert await ids_by_turn_people(state, state["graph_provider"], "org-1", [NEW]) == set()
+
+
+class TestFetchUnderPeople:
+    async def test_a_record_by_the_people_not_indexed_when_the_turn_began_is_read(self) -> None:
+        output, read = await _fetch(_state(person="u-dom"), [NEW])
+        assert read.await_args.kwargs["record_ids"] == [NEW]
+        assert output.success and f"content of {NEW}" in output.data
+
+    async def test_a_record_outside_the_people_is_said_to_be_outside_the_filters_not_missing(self) -> None:
+        output, read = await _fetch(_state(person="u-dom"), [OUT])
+        read.assert_not_awaited()
+        assert output.success and json.loads(output.data)["status"] == OUTSIDE_FILTERS

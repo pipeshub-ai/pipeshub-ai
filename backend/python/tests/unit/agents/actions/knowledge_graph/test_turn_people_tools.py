@@ -43,6 +43,7 @@ from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
 from app.agents.actions.knowledge_graph.ops.people_args import PeopleArgs
 from app.agents.actions.knowledge_graph.ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
+    OUTSIDE_FILTERS_MESSAGE,
     ids_outside_scope,
     ids_within_scope,
     list_selected_nodes,
@@ -121,6 +122,8 @@ def _entity_state(person: str | None, candidates: dict[str, list[str]], **extra:
 @pytest.fixture(autouse=True)
 def _wiring(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(entity_filters, "get_entity_access_context", AsyncMock(return_value=CONTEXT))
+    # Every record here was indexed when the turn began, so the scope misses none (test_turn_filters_by_id covers one it misses).
+    monkeypatch.setattr(turn_people, "_matching_turn_people", AsyncMock(return_value=set()))
     monkeypatch.setattr(entity_records, "resolve_frontend_url", AsyncMock(return_value=None))
     monkeypatch.setattr(entity_records, "cite_listed_records", AsyncMock(return_value={}))
 
@@ -227,6 +230,8 @@ class TestFetchRecord:
             "retrieval_service": FakeRecordFilter(), "attachments": [{"recordId": r} for r in attached],
         }
         graph = AsyncMock()
+        graph.check_access = AsyncMock(side_effect=_grant_asked)
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
         # ``uploads`` are the ids the graph holds as this org's chat uploads.
         graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _coll, _field, ids, **_: [
             {"id": r, "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"}
@@ -255,9 +260,9 @@ class TestFetchRecord:
         assert read.await_args.kwargs["record_ids"] == [DOM_REC]
         assert f"content of {DOM_REC}" in str(output.data)
         assert f"content of {ROB_REC}" not in str(output.data)
-        # Answered as an id that does not exist, without saying why.
-        assert "not available" in str(output.data) and ROB_REC in str(output.data)
-        assert "people" not in str(output.data).lower() and "author" not in str(output.data).lower()
+        # A record the user can read that the turn's people leave out is said to be outside the filters.
+        assert "outside the filters" in str(output.data) and ROB_REC in str(output.data)
+        assert "author" not in str(output.data).lower()
 
     async def test_a_filter_naming_nobody_reads_nothing(self) -> None:
         output, read, _ = await self._run(NOBODY)
@@ -390,7 +395,7 @@ class TestNavigate:
         assert ok, text
         assert ROB_REC not in text
 
-    async def test_opening_a_record_outside_the_turns_people_reads_as_not_found(self) -> None:
+    async def test_opening_a_record_outside_the_turns_people_says_it_is_outside_the_filters(self) -> None:
         state = _kg_state(DOMINIC)
         view = NavigationView(
             current=NodeRef(id=ROB_REC, name="Runbook", node_type="record", sub_type="TICKET", is_record=True),
@@ -400,7 +405,7 @@ class TestNavigate:
             "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view),
         ):
             ok, text = await KnowledgeGraph(state=state).navigate(node_id=ROB_REC)
-        assert (ok, text) == (False, NODE_NOT_FOUND_MESSAGE)
+        assert (ok, text) == (True, OUTSIDE_FILTERS_MESSAGE)
 
 
 class TestNavigateAndLookupTextKeepToThePeople:
@@ -479,8 +484,17 @@ class TestNavigateById:
         ):
             return await KnowledgeGraph(state=state).navigate(node_id=node_id)
 
-    async def test_a_record_outside_the_people_is_refused_as_not_found_before_listing(self) -> None:
-        assert await self._open(DOMINIC, ROB_REC) == (False, NODE_NOT_FOUND_MESSAGE)
+    async def test_a_record_outside_the_people_is_refused_before_listing(self) -> None:
+        assert await self._open(DOMINIC, ROB_REC) == (True, OUTSIDE_FILTERS_MESSAGE)
+
+    async def test_a_record_the_user_cannot_open_reads_as_not_found(self) -> None:
+        state = _kg_state(DOMINIC)
+        state["graph_provider"].check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset()))
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate",
+            new=AsyncMock(side_effect=AssertionError("must be refused before the listing")),
+        ):
+            assert await KnowledgeGraph(state=state).navigate(node_id=ROB_REC) == (False, NODE_NOT_FOUND_MESSAGE)
 
     async def test_a_copy_found_by_key_outside_the_people_is_not_named(self) -> None:
         state = _kg_state(DOMINIC)

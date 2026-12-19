@@ -80,6 +80,7 @@ from .ops.record_query import work_guide as _record_work_guide
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
+    OUTSIDE_FILTERS_MESSAGE,
     _has_selection,
     browsable_app_ids,
     ids_by_turn_dates,
@@ -662,7 +663,7 @@ class KnowledgeGraph:
 
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
         if refusal:
-            return False, refusal
+            return refusal == OUTSIDE_FILTERS_MESSAGE, refusal
 
         navigator = GraphNavigator(
             graph_provider=graph_provider,
@@ -722,8 +723,8 @@ class KnowledgeGraph:
             held = await ids_by_turn_people(state, graph_provider, org_id, current) if current else None
             dated = await ids_by_turn_dates(state, graph_provider, org_id, current) if current else None
             if any(kept is not None and current[0] not in kept for kept in (held, dated)):
-                # The turn's people and dates hold for the node opened too: outside them, it reads as not existing.
-                return False, NODE_NOT_FOUND_MESSAGE
+                # The turn's people and dates hold for the node opened too; the listing opened it, so the user can.
+                return True, OUTSIDE_FILTERS_MESSAGE
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not

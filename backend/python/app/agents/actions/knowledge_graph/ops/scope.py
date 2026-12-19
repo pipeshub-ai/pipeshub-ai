@@ -418,6 +418,35 @@ async def ids_by_turn_dates(
     }
 
 
+async def ids_refused_by_turn_filters(
+    state: "Mapping[str, object]",
+    graph_provider: "IGraphDBProvider",
+    user_key: str,
+    org_id: str,
+    node_ids: Sequence[str],
+    *,
+    caller_key: str | None = None,
+) -> set[str]:
+    """Of ``node_ids`` (refused by ``ids_within_scope``), those refused only by the filters the user set on the turn
+    (its people or dates): inside its sources, and readable by the reader (and by the caller, on a caller's behalf).
+    Saying such a record is outside the filters names nothing the user could not open; any other refusal still
+    reads as an id that does not exist.
+
+    Raises:
+        PermissionVerificationUnavailableError: the access check failed.
+    """
+    from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_clauses
+
+    ids = [i for i in dict.fromkeys(node_ids) if i]
+    if not ids or (turn_people_clauses(state) is None and turn_dates_of(state) is None):
+        return set()
+    inside = await ids_within_scope(state, graph_provider, user_key, org_id, ids, with_people=False)
+    readable = await ids_the_user_can_read(graph_provider, user_key, org_id, [i for i in ids if i in inside])
+    if caller_key and caller_key != user_key and readable:
+        readable &= await ids_the_user_can_read(graph_provider, caller_key, org_id, sorted(readable))
+    return readable
+
+
 async def ids_the_user_can_read(
     graph_provider: "IGraphDBProvider",
     user_key: str,
@@ -580,6 +609,12 @@ NODE_ID_HINT = (
 # would show a connected app what exists beyond what it may see.
 SELECTION_OUTSIDE_MESSAGE = f"No item with that id is inside what this conversation is limited to. {NODE_ID_HINT}"
 NODE_NOT_FOUND_MESSAGE = f"No item this user can open has that id. {NODE_ID_HINT}"
+# A record the user can open that the filters they set on this conversation (people, dates) leave out: a normal
+# answer, not a failure, so the model neither retries it nor reads it as missing.
+OUTSIDE_FILTERS_MESSAGE = (
+    "That record is outside the filters set on this conversation (its people or dates), so it is not used here. "
+    "Do not cite it; answer from records inside the filters, or tell the user it falls outside them."
+)
 SELECTION_ALONE_MESSAGE = (
     "That item is part of this conversation on its own; what is under it is not."
 )
@@ -607,11 +642,14 @@ async def selection_browse_refusal(
             ids_by_turn_people,
         )
 
-        # A node outside the turn's people or dates reads as one that does not exist, never as outside a limit: the
-        # sources decide first, so an id the user cannot open gets the same answer with or without those filters.
+        # The sources decide first. A node outside only the turn's people or dates is said to be, when the user can
+        # open it; one they cannot open reads as one that does not exist, with or without those filters.
         held = await ids_by_turn_people(state, graph_provider, org_id, [node_id])
         dated = await ids_by_turn_dates(state, graph_provider, org_id, [node_id])
-        return None if all(kept is None or node_id in kept for kept in (held, dated)) else NODE_NOT_FOUND_MESSAGE
+        if all(kept is None or node_id in kept for kept in (held, dated)):
+            return None
+        readable = await ids_the_user_can_read(graph_provider, user_key, org_id, [node_id])
+        return OUTSIDE_FILTERS_MESSAGE if node_id in readable else NODE_NOT_FOUND_MESSAGE
     if not node_id:
         return SELECTION_BROWSE_HINT
     from app.modules.retrieval.selection_scope import resolve_request_scopes
