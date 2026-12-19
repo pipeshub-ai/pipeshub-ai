@@ -31,6 +31,7 @@ export async function sendEveryKind(
     async (m) => {
       sent.push(m.type);
       payloads[m.type] = m;
+      return true;
     },
   );
   for (const def of registry.list()) {
