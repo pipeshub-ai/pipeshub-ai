@@ -18,8 +18,10 @@ replicaRange:
 # pod. maxUnavailable is always 0 and maxSurge at least 1 whatever is set here (templates pipeshub-ai.appRollout): a one-pod app
 # that could remove its only Ready pod first is down for about 3 minutes. Except when the app pod mounts a disk of its own (a
 # ReadWriteOnce data volume: persistence on, no ReadWriteMany; or sandbox.dind.storage.existingClaim with the DinD sidecar in the
-# app pod, whatever its access mode): a new pod on another node cannot attach the disk the old pod holds, so these values are used
-# as given, and maxSurge 0 with maxUnavailable 1 releases the disk first (the app is down until the new pod is Ready).
+# app pod, whatever its access mode; or a persistentVolumeClaim in volumes / extraVolumes): a new pod on another node cannot attach
+# the disk the old pod holds, so these values are used as given, and maxSurge 0 with maxUnavailable 1 releases the disk first (the
+# app is down until the new pod is Ready). The same when at most one app pod keeps a data volume, even ReadWriteMany (local blob
+# storage, which the app allows only while one pod serves). 0, 0.0, -0.0 and 0% are zero.
 rollingUpdate:
   maxSurge: 1
   maxUnavailable: 0

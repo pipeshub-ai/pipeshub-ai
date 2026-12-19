@@ -86,8 +86,8 @@ CASES = {
         *NO_DISK, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "replicaCount=2"),
     "old eks override, 1 pod": set_args(
         *NO_DISK, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "replicaCount=1"),
-    "old eks override, 1 pod, shared volume": set_args(
-        *RWX, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "replicaCount=1"),
+    "old eks override, 2 pods, shared volume": set_args(
+        *RWX, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "replicaCount=2"),
     "old eks override, scaler owns count": set_args(
         *NO_DISK, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "autoscaling.enabled=true",
         "autoscaling.minReplicas=1", "autoscaling.maxReplicas=1"),
@@ -156,6 +156,37 @@ class AppRollout(unittest.TestCase):
             decimal = Path(tmp) / "decimal.yaml"
             decimal.write_text("rollingUpdate:\n  maxSurge: 0.0\n  maxUnavailable: 1\n")
             self.assertEqual(strategy(CHART, *set_args(*NO_DISK), "-f", str(decimal)), {"maxSurge": 1, "maxUnavailable": 0})
+        # The same zeros as text ("0.0" quoted in a values file, or --set-string) must not pass for a non-zero value.
+        self.assertEqual(strategy(CHART, *set_args(*NO_DISK), "--set-string", "rollingUpdate.maxSurge=0.0",
+                                  "--set-string", "rollingUpdate.maxUnavailable=0.00%"), {"maxSurge": 1, "maxUnavailable": 0})
+
+    def test_one_pod_with_a_data_volume_keeps_the_values_as_given(self) -> None:
+        # One pod with a data volume is how local blob storage runs, which the app allows only while one pod serves
+        # (PIPESHUB_APP_MAX_REPLICAS): a forced surge would have two pods serve the same files. Its stop-first stays.
+        given = ("rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1")
+        self.assertEqual(strategy(CHART, *set_args(*RWX, "replicaCount=1", *given)), {"maxSurge": 0, "maxUnavailable": 1})
+        self.assertNotIn("maxSurge", notes(*set_args(*RWX, "replicaCount=1", *given)))
+        # unless it asks for nothing: the defaults roll surge-first
+        self.assertEqual(strategy(CHART, *set_args(*RWX, "replicaCount=1")), {"maxSurge": 1, "maxUnavailable": 0})
+        # two pods already share the volume, so the surge is forced as without one
+        self.assertEqual(strategy(CHART, *set_args(*RWX, "replicaCount=2", *given)), {"maxSurge": 1, "maxUnavailable": 0})
+
+    def test_a_claim_in_extra_volumes_keeps_the_values_as_given(self) -> None:
+        # pipeshub-ai.appHoldsADisk: a persistentVolumeClaim in extraVolumes is a disk the app pod holds (any claim counts).
+        given = ("rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1", "replicaCount=2")
+        claim = ("extraVolumes[0].name=cache", "extraVolumes[0].persistentVolumeClaim.claimName=cache")
+        self.assertEqual(strategy(CHART, *set_args(*NO_DISK, *claim, *given)), {"maxSurge": 0, "maxUnavailable": 1})
+
+    def test_a_signed_zero_is_zero(self) -> None:
+        for value in ("-0", "-0.0", "-0%"):
+            with self.subTest(value):
+                self.assertEqual(strategy(CHART, *set_args(*NO_DISK, "replicaCount=2"), "--set-string",
+                                          f"rollingUpdate.maxSurge={value}"), {"maxSurge": 1, "maxUnavailable": 0})
+        with tempfile.TemporaryDirectory() as tmp:
+            signed = Path(tmp) / "signed.yaml"
+            signed.write_text("rollingUpdate:\n  maxSurge: -0.0\n  maxUnavailable: 1\n")
+            self.assertEqual(strategy(CHART, *set_args(*NO_DISK, "replicaCount=2"), "-f", str(signed)),
+                             {"maxSurge": 1, "maxUnavailable": 0})
 
     def test_a_readwriteonce_volume_keeps_the_values_as_given(self) -> None:
         # A surge pod on another node cannot attach the disk the old pod holds: forcing surge would stall the rollout.
