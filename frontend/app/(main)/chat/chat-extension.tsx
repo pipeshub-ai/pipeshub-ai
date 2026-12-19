@@ -168,6 +168,8 @@ export interface ChatExtension {
     isOnScreen(slot: ChatSlot, activeSlotId: string | null): boolean;
     /** The slot of the chat this one is shown inside, if any: its finished answers open, and mark, that chat. */
     hostOf(slot: ChatSlot): string | undefined;
+    /** A run of this chat goes on that the slot does not stream (a group chat's member watching another's run). */
+    runGoing(slot: ChatSlot): boolean;
   };
   send: {
     /** `true` when the send was taken over (held for later); nothing is streamed now. */
@@ -313,6 +315,7 @@ export const defaultChatExtension: ChatExtension = {
     isRetired: () => false,
     isOnScreen: () => false,
     hostOf: () => undefined,
+    runGoing: () => false,
   },
   send: {
     hold: () => false,
