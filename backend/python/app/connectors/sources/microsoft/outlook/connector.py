@@ -2389,6 +2389,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         mailbox_external_id: str | None = None,
         *,
         own_readers: bool = False,
+        shown_alone: bool = False,
     ) -> RecordGroup | None:
         """
         Transform Outlook mail folder to RecordGroup entity.
@@ -2398,6 +2399,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             user: AppUser who owns this mailbox
             is_top_level: Whether this folder hangs directly under the mailbox
             own_readers: Whether its folder permissions let in people beyond the mailbox's audience
+            shown_alone: Whether people who can't open the mailbox read it: they see it with no mailbox above
+                it, so its name says whose it is ("Inbox (sales@contoso.com)")
 
         Returns:
             RecordGroup object or None if transformation fails
@@ -2406,6 +2409,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # folder is a MailFolder Pydantic object
             folder_id = folder.id
             folder_name = folder.display_name or OutlookDefaults.FOLDER_NAME
+            name = f"{folder_name} ({user.email})" if shown_alone and user.email else folder_name
 
             if not folder_id:
                 return None
@@ -2419,7 +2423,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             return RecordGroup(
                 org_id=self.data_entities_processor.org_id,
-                name=folder_name,
+                name=name,
                 short_name=folder_name,
                 description=description,
                 external_group_id=folder_id,
@@ -2508,7 +2512,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 if folder.id and (own is None or extra):
                     opened.add(folder.id)
                 record_group = self._transform_folder_to_record_group(
-                    folder, user, is_top_level, mailbox_external_id, own_readers=own is None or bool(extra)
+                    folder, user, is_top_level, mailbox_external_id, own_readers=own is None or bool(extra),
+                    shown_alone=bool(extra),
                 )
                 if record_group:
                     record_groups.append((record_group, None if own is None else [*mailbox_grants, *(
