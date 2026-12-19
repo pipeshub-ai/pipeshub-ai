@@ -134,7 +134,12 @@ class _DropsEmptyListsInPlace(ChatExtension):
         return requested_filters
 
 
-@pytest.mark.parametrize("hook", [_DropsEmptyLists, _DropsEmptyListsInPlace])
+class _DropsEmptyListsInPlaceAndReturnsNone(_DropsEmptyListsInPlace):
+    async def prepare_requested_filters(self, requested_filters, **kwargs: object) -> object:
+        await super().prepare_requested_filters(requested_filters, **kwargs)
+
+
+@pytest.mark.parametrize("hook", [_DropsEmptyLists, _DropsEmptyListsInPlace, _DropsEmptyListsInPlaceAndReturnsNone])
 @pytest.mark.parametrize("agent_id", ["agentIdPlaceholder", "custom-agent-1"])
 async def test_under_strict_scope_a_list_sent_empty_stays_empty_whatever_the_hook_does(agent_id: str, hook: type) -> None:
     """A project with no sources sends empty lists: dropped, the agent's sources fill them and the chat reads all."""

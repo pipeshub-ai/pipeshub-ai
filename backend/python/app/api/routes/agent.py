@@ -935,8 +935,10 @@ async def _resolve_turn_filters(
     resolved_request = await get_chat_extension().prepare_requested_filters(
         requested_filters, agent_id=agent_id, org_id=org_id, caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
     )
-    if sent_empty and resolved_request is not None:
-        resolved_request = {**resolved_request, **{key: [] for key in sent_empty if resolved_request.get(key) is None}}
+    if sent_empty:
+        # A hook that returns None leaves the request as it edited it.
+        base = resolved_request if resolved_request is not None else (requested_filters or {})
+        resolved_request = {**base, **{key: [] for key in sent_empty if base.get(key) is None}}
     scope = resolve_agent_filters(
         agent_knowledge,
         dict(resolved_request) if resolved_request is not None else requested_filters,
