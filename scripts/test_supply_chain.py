@@ -382,6 +382,16 @@ class TestSecSc10NodeInstalls(SupplyChainCase):
         self.fx.write("scripts/vendor.sh", 'cd web && npm install --package-lock-only --ignore-scripts "file:x.tgz"\n')
         self.assertEqual(self.fx.rules(), [])
 
+    def test_sec_sc_10_a_lock_only_install_that_may_run_scripts_or_installs_fails(self) -> None:
+        self.fx.write("scripts/vendor.sh", (
+            "npm install --package-lock-only\n"
+            "npm install --package-lock-only=false --ignore-scripts\n"
+            "npm install --package-lock-only-ish --ignore-scripts\n"
+            "npm install --package-lock-only --ignore-scripts=false\n"
+        ))
+        findings = self.assertOnly("NODE-CI")
+        self.assertEqual(sorted(f.path for f in findings), [f"scripts/vendor.sh:{n}" for n in range(1, 5)])
+
     def test_sec_sc_10_a_lock_entry_without_integrity_fails(self) -> None:
         del self.fx.lock_json["packages"]["node_modules/left-pad"]["integrity"]
         self.fx.write_node_lock()
