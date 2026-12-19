@@ -114,7 +114,7 @@ from app.agents.agent_loop.skills.resource_blobs import (
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import org_of
 from app.modules.agents.privacy.ledger import SkillOrigin
-from app.services.skills.binary_resources import file_warning
+from app.services.skills.binary_resources import AdmittedBytes, file_warning
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -1506,13 +1506,18 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
                 ref = known.get((sha, ctype))
                 if ref is not None and verify and ref.document_id not in stored and not await self._still_holds(ref):
                     ref = None
-                if ref is None:
+                # A warning is per path: a blob reused from another path keeps its document, not that path's warning.
+                own = (reuse or {}).get(path)
+                if own is not None and own.sha256 == sha and not isinstance(data, AdmittedBytes):
+                    warning = own.warning  # the same file, unchanged: checked when it was stored
+                else:
                     # The route's verdict rides on admitted bytes (`AdmittedBytes`); other bytes are checked here.
                     warning = await asyncio.to_thread(file_warning, path, data) if isinstance(content, bytes) else ""
+                if ref is None:
                     document_id = await skill_resource_blobs().put(self._org_id, self._key(name), path, data, ctype)
                     stored.add(document_id)
                     ref = known[(sha, ctype)] = _ResourceRef(document_id, len(data), sha, ctype, warning)
-                refs[path] = ref
+                refs[path] = ref if ref.warning == warning else replace(ref, warning=warning)
         except BaseException:
             # A later file failed: the ones this call already stored are named by nothing.
             await self._purge_unreferenced(stored)

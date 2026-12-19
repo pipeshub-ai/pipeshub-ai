@@ -638,6 +638,20 @@ class TestReasonsAndWarnings:
         skill = json.loads((await routes.get_skill(asha, "deck")).body)
         assert skill["fileWarnings"] == {"assets/deck.warn": "contains macros"}
 
+    async def test_the_same_bytes_at_another_path_get_that_path_s_own_warning(
+        self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        await _personal_skill(graph)
+        asha = _req(graph, "asha")
+        with patch(_POLICY_AT, return_value=_Verdicts()):
+            await upload_resource(asha, "deck", path="assets/deck.warn", file=_file(_BINARY))
+            await upload_resource(asha, "deck", path="assets/copy.bin", file=_file(_BINARY))
+        doc = _doc(graph, "deck")
+        assert dict(zip(doc["resourcePaths"], doc["resourceWarnings"], strict=True)) == {
+            "assets/deck.warn": "contains macros", "assets/copy.bin": "",
+        }
+        assert len(set(doc["resourceDocIds"])) == 1  # one blob for both
+
     async def test_an_upload_is_checked_once_and_stored_with_that_verdict(
         self, graph: _LifecycleGraphProvider, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
