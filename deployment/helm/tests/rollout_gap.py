@@ -22,6 +22,7 @@ input, an errored poll, too few polls, or no Ready pod in the first poll.
 import argparse
 from datetime import datetime, timezone
 import json
+import math
 import os
 import subprocess
 import sys
@@ -29,34 +30,41 @@ import time
 
 DEFAULT_INTERVAL = 2.0
 DEFAULT_MIN_SAMPLES = 10
-# How long one poll's selector read may take before it counts as failed.
+# How long one poll's reads may take before the poll counts as failed: the app pods (selector), then every pod of the
+# namespace (for OOMs).
 SELECTOR_TIMEOUT_S = 30
-# Longest gap between two polls a run may have and still be judged: the interval plus a selector read that answered just
-# inside its timeout, so a slow but healthy API server does not fail the run. A longer gap could hold an outage that
-# began and ended between two answers. kind_smoke.sh passes the same bound for the interval it samples at.
-DEFAULT_MAX_GAP = SELECTOR_TIMEOUT_S + DEFAULT_INTERVAL
+NAMESPACE_TIMEOUT_S = 15
+# A poll's t is when its selector read answered, so the gap between two polls is the time the app went unobserved. Longest
+# gap a run may have and still be judged: the interval, then the next poll's namespace read and selector read, each
+# answering just inside its timeout, so a slow but healthy API server does not fail the run (a read that times out is an
+# error row, and the run is unobserved). A longer gap could hold an outage that began and ended between two observations.
+# kind_smoke.sh passes the same bound for the interval it samples at.
+DEFAULT_MAX_GAP = DEFAULT_INTERVAL + NAMESPACE_TIMEOUT_S + SELECTOR_TIMEOUT_S
 ERROR_POLLS_TO_STOP = 3
 APP_CONTAINER = "pipeshub-ai"
 
 
 def observe(namespace: str, selector: str) -> dict:
-    """One poll. Anything that is not a clean answer with at least one pod is an error, never a zero."""
-    now = int(time.time())
+    """One poll. Anything that is not a clean answer with at least one pod is an error, never a zero.
+
+    The namespace read comes first, so ``t`` is taken when the selector read answered: the row says what the app's pods
+    were at ``t``, and the gap between two rows is the time the app went unobserved."""
+    try:
+        # Every pod of the namespace for OOMs (a store pod OOMKilled and replaced mid-rollout is gone before the window check).
+        everyone = _kubectl_json(namespace, "pods", timeout=NAMESPACE_TIMEOUT_S)["items"]
+    except Exception as exc:  # noqa: BLE001 - every failure is "unknown"
+        return {"t": int(time.time()), "err": str(exc)[:200]}
     try:
         out = subprocess.run(
             ["kubectl", "get", "pods", "-n", namespace, "-l", selector, "-o", "json"],
             capture_output=True, text=True, timeout=SELECTOR_TIMEOUT_S, check=True,
         ).stdout
+        now = int(time.time())
         items = json.loads(out)["items"]
-    except Exception as exc:  # noqa: BLE001 - every failure is "unknown"
-        return {"t": now, "err": str(exc)[:200]}
+    except Exception as exc:  # noqa: BLE001
+        return {"t": int(time.time()), "err": str(exc)[:200]}
     if not items:
         return {"t": now, "err": "selector matched no pods"}
-    try:
-        # Every pod of the namespace for OOMs (a store pod OOMKilled and replaced mid-rollout is gone before the window check).
-        everyone = _kubectl_json(namespace, "pods")["items"]
-    except Exception as exc:  # noqa: BLE001
-        return {"t": now, "err": str(exc)[:200]}
     ready = terminating = 0
     restarts = {}
     ooms = {}
@@ -111,9 +119,9 @@ def _when(text) -> "datetime":
     return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
 
 
-def _kubectl_json(namespace: str, *args: str) -> dict:
+def _kubectl_json(namespace: str, *args: str, timeout: float = 60) -> dict:
     out = subprocess.run(["kubectl", "get", *args, "-n", namespace, "-o", "json"],
-                         capture_output=True, text=True, timeout=60, check=True).stdout
+                         capture_output=True, text=True, timeout=timeout, check=True).stdout
     return json.loads(out)
 
 
@@ -209,7 +217,9 @@ def _valid_poll(row) -> bool:
     """A poll row has a numeric t, non-negative integer ready and terminating, and a restarts mapping of integers."""
     def count(v):
         return isinstance(v, int) and not isinstance(v, bool) and v >= 0
-    if not isinstance(row, dict) or not isinstance(row.get("t"), (int, float)):
+    t = row.get("t") if isinstance(row, dict) else None
+    # A boolean is an int to isinstance, and NaN or infinity would slip past every gap comparison.
+    if not isinstance(t, (int, float)) or isinstance(t, bool) or not math.isfinite(t):
         return False
     if "err" in row:
         return isinstance(row["err"], str)

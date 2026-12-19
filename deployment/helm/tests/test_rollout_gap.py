@@ -58,11 +58,17 @@ class Judge(unittest.TestCase):
         self.assertEqual(code, 2, message)
 
     def test_polls_too_far_apart_are_not_observed(self) -> None:
-        rows = [row(t, 2) for t in range(0, 400, 40)]   # each poll Ready, 40 s apart: an outage could fit between two
+        rows = [row(t, 2) for t in range(0, 500, 50)]   # each poll Ready, 50 s apart: an outage could fit between two
         code, message = rollout_gap.judge(rows, 3)
         self.assertEqual(code, 2, message)
-        self.assertIn("40 s apart", message)
+        self.assertIn("50 s apart", message)
         self.assertEqual(rollout_gap.judge([row(t, 2) for t in range(0, 40, 4)], 3)[0], 0)
+
+    def test_a_single_poll_with_a_non_finite_or_boolean_time_is_malformed(self) -> None:
+        for t in (float("nan"), float("inf"), True):
+            with self.subTest(t=t):
+                code, message = rollout_gap.judge([{"t": t, "ready": 1, "terminating": 0, "restarts": {}}], 1)
+                self.assertEqual(code, 2, message)
 
     def test_a_backward_or_nan_poll_gap_is_not_observed(self) -> None:
         rows = [row(t, 2) for t in range(0, 20, 2)]
@@ -159,8 +165,10 @@ FAKE_KUBECTL = """#!/usr/bin/env python3
 import os, sys
 d = os.environ["FAKE_DIR"]
 open(os.path.join(d, "args"), "a").write(" ".join(sys.argv[1:]) + "\\n")
-# One poll is a selector read then a namespace-wide read (OOMs): both answer the same poll's pods.
-n = sum(1 for line in open(os.path.join(d, "args")).read().splitlines() if " -l " in f" {line} ")
+# One poll is a namespace-wide read (OOMs) then a selector read: both answer the same poll's pods, so a namespace read
+# belongs to the poll whose selector read comes next.
+selector_reads = sum(1 for line in open(os.path.join(d, "args")).read().splitlines() if " -l " in f" {line} ")
+n = selector_reads if " -l " in " " + " ".join(sys.argv[1:]) + " " else selector_reads + 1
 if os.environ.get("STOP_DURING_READ") and not os.path.exists(os.environ["STOP_DURING_READ"]):
     open(os.environ["STOP_DURING_READ"], "w").close()  # the rollout finishes while this poll is still reading
 if os.path.exists(os.path.join(d, "fail")):
@@ -281,7 +289,7 @@ class Sampler(unittest.TestCase):
     def test_selector_and_namespace_are_passed_to_kubectl(self) -> None:
         self.pods(0, pod("a"))
         self.sample()
-        args = (self.dir / "args").read_text().splitlines()[0]
+        args = next(line for line in (self.dir / "args").read_text().splitlines() if " -l " in f" {line} ")
         self.assertIn("-n ns", args)
         self.assertIn("-l app=x,rel=y", args)
 
@@ -315,8 +323,28 @@ class Sampler(unittest.TestCase):
         self.assertEqual(len(out.read_text().splitlines()), 2)
 
     def test_the_smoke_passes_a_gap_that_fits_a_slow_poll(self) -> None:
-        self.assertGreaterEqual(rollout_gap.DEFAULT_MAX_GAP, rollout_gap.SELECTOR_TIMEOUT_S + rollout_gap.DEFAULT_INTERVAL)
-        self.assertIn('--max-gap "$max_gap"', (HERE / "kind_smoke.sh").read_text())
+        """Between two app observations come the interval, the next poll's namespace read and its selector read: a healthy
+        poll that answers inside both timeouts never exceeds the bound, and the smoke passes the same bound."""
+        self.assertEqual(rollout_gap.DEFAULT_MAX_GAP,
+                         rollout_gap.DEFAULT_INTERVAL + rollout_gap.NAMESPACE_TIMEOUT_S + rollout_gap.SELECTOR_TIMEOUT_S)
+        smoke = (HERE / "kind_smoke.sh").read_text()
+        self.assertIn('--max-gap "$max_gap"', smoke)
+        self.assertIn(f"print({rollout_gap.NAMESPACE_TIMEOUT_S + rollout_gap.SELECTOR_TIMEOUT_S} + float(sys.argv[1]))", smoke)
+
+    def test_a_poll_is_stamped_when_the_app_pods_were_read_and_the_namespace_read_is_bounded(self) -> None:
+        """t is when the selector read answered (what the row says about the app), not when the poll began."""
+        self.pods(0, pod("a"), pod("b"))
+        args = self.dir / "args"
+        import time as _time
+        before = _time.time()
+        rows = self.sample()
+        self.assertGreaterEqual(rows[0]["t"], int(before))
+        self.assertLess(rollout_gap.NAMESPACE_TIMEOUT_S, 60)
+        text = (HERE / "rollout_gap.py").read_text()
+        observe = text.split("def observe(", 1)[1].split("\ndef ", 1)[0]
+        self.assertLess(observe.index('"-l", selector'), observe.index("now = "), "t must be taken after the selector read")
+        self.assertIn("timeout=NAMESPACE_TIMEOUT_S", observe)
+        self.assertTrue(args.exists())
 
     def test_a_stuck_terminating_pod_cannot_hang_the_run(self) -> None:
         self.pods(0, pod("a"), pod("b", terminating=True))
@@ -650,7 +678,7 @@ class SmokeBehaviour(unittest.TestCase):
 
     def test_the_check_gets_the_polls_floor_the_step_sets_and_the_sampler_the_interval(self) -> None:
         _, calls = self.run_step("fake", ROLLOUT_MIN_POLLS="7", ROLLOUT_POLL_INTERVAL="0.5")
-        self.assertTrue(any(c.startswith("tool check ") and c.endswith("--min-samples 7 --max-gap 30.5") for c in calls), calls)
+        self.assertTrue(any(c.startswith("tool check ") and c.endswith("--min-samples 7 --max-gap 45.5") for c in calls), calls)
         self.assertTrue(any(c.startswith("tool sample ") and c.endswith("--interval 0.5") for c in calls), calls)
 
     def test_the_step_prints_disk_and_memory(self) -> None:

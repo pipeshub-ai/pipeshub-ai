@@ -494,8 +494,9 @@ rollout_keeps_ready() {
   local samples="$WORK/rollout.jsonl" stop="$WORK/rollout.stop" window="$WORK/rollout.window.json" tool
   tool="${ROLLOUT_GAP_TOOL:-$(dirname "${BASH_SOURCE[0]}")/rollout_gap.py}"
   local interval="${ROLLOUT_POLL_INTERVAL:-2}" min_polls="${ROLLOUT_MIN_POLLS:-10}" max_gap
-  # Two polls may be the interval plus one slow selector read apart (rollout_gap.py DEFAULT_MAX_GAP).
-  max_gap="$(python3 -c 'import sys; print(30 + float(sys.argv[1]))' "$interval")"
+  # Two app observations may be the interval plus one slow namespace read (15 s) and selector read (30 s) apart
+  # (rollout_gap.py DEFAULT_MAX_GAP).
+  max_gap="$(python3 -c 'import sys; print(45 + float(sys.argv[1]))' "$interval")"
   helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
     "${ROLLOUT_SCALE_ARGS[@]}" \
     --wait --timeout "$HELM_TIMEOUT" >/dev/null || die "rollout_keeps_ready: scaling the app to 2 replicas failed"
