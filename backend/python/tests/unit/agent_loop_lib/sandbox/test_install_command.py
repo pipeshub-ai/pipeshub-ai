@@ -63,7 +63,7 @@ def test_rc11_only_the_missing_requirements_reach_pip_staged_on_the_install_moun
     code, lines, leftover = _run(_command(["pytest", "no-such-dist-p511", "pytest==1.0"], tmp_path), tmp_path)
     assert code == 0
     args, tmpdir, listed = lines
-    assert args == f"install --quiet --no-cache-dir --target {tmp_path}/deps --index-url {INDEX} no-such-dist-p511 pytest==1.0"
+    assert args == f"install --quiet --no-cache-dir --only-binary=:all: --target {tmp_path}/deps --index-url {INDEX} no-such-dist-p511 pytest==1.0"
     # pip's staging is under the install mount (not the /tmp tmpfs) and gone afterwards.
     assert tmpdir == listed == f"{tmp_path}/deps/.pip-tmp"
     assert not leftover
@@ -119,7 +119,7 @@ def _npm(
     return done.returncode, log.read_text().splitlines() if log.exists() else []
 
 
-NPM_ARGS = "install --prefix {}/install --no-save --loglevel=error --registry=https://npm.example"
+NPM_ARGS = "install --ignore-scripts --prefix {}/install --no-save --loglevel=error --registry=https://npm.example"
 
 
 def test_npm_packages_the_image_ships_are_not_installed(tmp_path: Path) -> None:

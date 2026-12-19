@@ -201,7 +201,7 @@ _PIP_INSTALL_SCRIPT = (
     "trap 'rm -rf \"$TMPDIR\"' EXIT; "
     'need=$(python3 -c "$filter" "$@") || exit $?; '
     '[ -z "$need" ] && exit 0; '
-    'pip install --quiet --no-cache-dir --target /deps --index-url "$index" $need'
+    'pip install --quiet --no-cache-dir --only-binary=:all: --target /deps --index-url "$index" $need'
 )
 
 # `sh -c SCRIPT IMAGE_MODULES REGISTRY AUTH SPEC...`: /node_modules sits ahead of the image's tree on NODE_PATH and
@@ -213,7 +213,7 @@ _NPM_INSTALL_SCRIPT = (
     'case "${spec#@}" in *@*) ;; *) [ -n "$image" ] && [ -f "$image/$spec/package.json" ] && continue ;; esac; '
     'need="$need $spec"; done; '
     '[ -z "$need" ] && exit 0; '
-    'mkdir -p /install && npm install --prefix /install --no-save --loglevel=error --registry="$registry" $auth $need'
+    'mkdir -p /install && npm install --ignore-scripts --prefix /install --no-save --loglevel=error --registry="$registry" $auth $need'
 )
 
 _NETWORK_UNAVAILABLE_NOTE = (
