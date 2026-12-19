@@ -125,7 +125,7 @@ async def test_every_skill_of_theirs_moves_to_the_heir_shared_ones_with_their_sh
     assert (team["createdBy"], team["scope"], team["teamId"]) == ("hk", "team", "t1")
 
 
-def _changed_before_the_move(g: FakeGraph, change) -> None:  # noqa: ANN001
+def _changed_before_the_move(g: FakeGraph, change) -> None:
     """Runs ``change`` on the skill once, between the transfer's read and its write."""
     write = g.update_node_fields_if_match
 

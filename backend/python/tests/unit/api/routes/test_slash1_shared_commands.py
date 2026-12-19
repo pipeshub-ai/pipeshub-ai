@@ -68,7 +68,7 @@ from tests.unit.api.routes.test_skills_custom_lifecycle import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Awaitable, Callable, Iterator
     from unittest.mock import MagicMock
 
 ORG, OTHER_ORG = "org-1", "org-2"
@@ -410,7 +410,11 @@ class TestAnAgentGivesOnlyWhatItsOwnerStillSees:
     async def _cys_offer(graph) -> tuple[set[str], set[str]]:
         """What admission offers Cy's run of Bo's agent, and what the run definition it pins then grants."""
         from app.agents.agent_loop.skills.offer import offered_skills
-        from app.agents.run_definition import AgentRunDefinition, RunDefinitionSkill, with_offered_skills
+        from app.agents.run_definition import (
+            AgentRunDefinition,
+            RunDefinitionSkill,
+            with_offered_skills,
+        )
 
         agent = AgentRunDefinition(agentKey="agent-bo", definitionVersion=1, skills=(RunDefinitionSkill(name="runbook"),))
         with patch("app.agents.agent_loop.skills.manager_factory.reconcile_builtin_skills", new=AsyncMock()):
@@ -461,7 +465,7 @@ class TestAnAgentGivesOnlyWhatItsOwnerStillSees:
         assert (exc.value.detail["usedByAgents"], exc.value.detail["otherAgentCount"]) == ([], 1)
 
 
-def _unreadable(answer: object, *, only: str | None = None, read=None):
+def _unreadable(answer: object, *, only: str | None = None, read=None) -> Callable[..., Awaitable[object]]:
     """A graph read that fails as the providers do: raises with ``raise_on_error``, else answers ``answer`` (the
     same as nothing there). ``only``: fail only for that collection, else ``read``."""
 
@@ -485,7 +489,10 @@ class TestAnUnreadableGraphIsAFailureNotAnAbsence:
             await member_teams(graph, ORG, ["bo-key"])  # type: ignore[arg-type]
 
     async def test_the_agent_owner_lookup_raises(self, graph) -> None:
-        from app.agents.agent_loop.skills.manager_factory import agent_grant, agent_grant_owners
+        from app.agents.agent_loop.skills.manager_factory import (
+            agent_grant,
+            agent_grant_owners,
+        )
 
         assert await agent_grant_owners(graph, ORG, "bo") == ("bo-key", "bo")  # type: ignore[arg-type]
         graph.get_user_by_user_id = _unreadable(None)

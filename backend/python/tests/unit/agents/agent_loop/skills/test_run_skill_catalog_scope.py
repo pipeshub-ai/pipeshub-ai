@@ -309,7 +309,9 @@ class TestHostSandboxStagesOnlyOwnedFiles:
         assert "not available to run_code" in said["sandbox_note"]
 
     async def test_a_withheld_file_is_not_said_to_be_in_the_sandbox(self, monkeypatch: Any) -> None:  # noqa: ANN401
-        from app.agent_loop_lib.tools.builtin.data.skills import RESOURCE_CONTENT_MAX_CHARS
+        from app.agent_loop_lib.tools.builtin.data.skills import (
+            RESOURCE_CONTENT_MAX_CHARS,
+        )
         from app.agent_loop_lib.tools.registry import ToolRegistry
         from app.agents.agent_loop.skills_wiring import register_skill_tools
 
