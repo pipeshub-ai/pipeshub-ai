@@ -493,7 +493,9 @@ rollout_keeps_ready() {
   local label="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main"
   local samples="$WORK/rollout.jsonl" stop="$WORK/rollout.stop" window="$WORK/rollout.window.json" tool
   tool="${ROLLOUT_GAP_TOOL:-$(dirname "${BASH_SOURCE[0]}")/rollout_gap.py}"
-  local interval="${ROLLOUT_POLL_INTERVAL:-2}" min_polls="${ROLLOUT_MIN_POLLS:-10}"
+  local interval="${ROLLOUT_POLL_INTERVAL:-2}" min_polls="${ROLLOUT_MIN_POLLS:-10}" max_gap
+  # Two polls may be the interval plus one slow selector read apart (rollout_gap.py DEFAULT_MAX_GAP).
+  max_gap="$(python3 -c 'import sys; print(30 + float(sys.argv[1]))' "$interval")"
   helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
     "${ROLLOUT_SCALE_ARGS[@]}" \
     --wait --timeout "$HELM_TIMEOUT" >/dev/null || die "rollout_keeps_ready: scaling the app to 2 replicas failed"
@@ -533,7 +535,7 @@ rollout_keeps_ready() {
   wait "$sampler" || die "rollout_keeps_ready: the sampler failed"
   BG_PIDS=()
   [[ "$rc" -eq 0 ]] || die "rollout_keeps_ready: the upgrade did not complete (${rc})"
-  python3 "$tool" check "$samples" --min-samples "$min_polls" || die "rollout_keeps_ready: the rollout was not available or not observed (exit $?)"
+  python3 "$tool" check "$samples" --min-samples "$min_polls" --max-gap "$max_gap" || die "rollout_keeps_ready: the rollout was not available or not observed (exit $?)"
   # Only this window counts: an install-time OOM that recovered, or an old eviction event, is history.
   python3 "$tool" window-check "$NAMESPACE" "$window" "$samples" \
     || die "rollout_keeps_ready: a pod was evicted or OOMKilled during the rollout (exit $?)"

@@ -29,9 +29,12 @@ import time
 
 DEFAULT_INTERVAL = 2.0
 DEFAULT_MIN_SAMPLES = 10
-# Longest gap between two polls a run may have and still be judged: a 2 s interval plus a slow kubectl answer. A longer gap
-# could hold an outage that began and ended between two answers.
-DEFAULT_MAX_GAP = 15.0
+# How long one poll's selector read may take before it counts as failed.
+SELECTOR_TIMEOUT_S = 30
+# Longest gap between two polls a run may have and still be judged: the interval plus a selector read that answered just
+# inside its timeout, so a slow but healthy API server does not fail the run. A longer gap could hold an outage that
+# began and ended between two answers. kind_smoke.sh passes the same bound for the interval it samples at.
+DEFAULT_MAX_GAP = SELECTOR_TIMEOUT_S + DEFAULT_INTERVAL
 ERROR_POLLS_TO_STOP = 3
 APP_CONTAINER = "pipeshub-ai"
 
@@ -42,7 +45,7 @@ def observe(namespace: str, selector: str) -> dict:
     try:
         out = subprocess.run(
             ["kubectl", "get", "pods", "-n", namespace, "-l", selector, "-o", "json"],
-            capture_output=True, text=True, timeout=30, check=True,
+            capture_output=True, text=True, timeout=SELECTOR_TIMEOUT_S, check=True,
         ).stdout
         items = json.loads(out)["items"]
     except Exception as exc:  # noqa: BLE001 - every failure is "unknown"
@@ -86,6 +89,9 @@ def sample(namespace: str, selector: str, out: str, stop_file: str, interval: fl
     errors = 0
     with open(out, "w", encoding="utf-8") as handle:  # a fresh file: rows of an earlier run must not be judged
         while True:
+            # Only a poll that began after the rollout ended may end sampling: one that began earlier can answer with
+            # what was true before the rollout's last change, as long before as its reads took.
+            began_after_stop = os.path.exists(stop_file)
             row = observe(namespace, selector)
             handle.write(json.dumps(row) + "\n")
             handle.flush()
@@ -93,7 +99,7 @@ def sample(namespace: str, selector: str, out: str, stop_file: str, interval: fl
             if os.path.exists(stop_file):
                 stopped_at = stopped_at or time.time()
                 # Polls that keep failing say nothing about Terminating pods; stop and let `check` call the run unobserved.
-                if row.get("terminating") == 0 or errors >= ERROR_POLLS_TO_STOP:
+                if (began_after_stop and row.get("terminating") == 0) or errors >= ERROR_POLLS_TO_STOP:
                     return 0
                 if time.time() - stopped_at >= settle:
                     handle.write(json.dumps({"t": int(time.time()), "settle_cap": True}) + "\n")
@@ -221,6 +227,10 @@ def _judge(rows: list, min_samples: int, max_gap: float = DEFAULT_MAX_GAP) -> tu
         if "err" in row:
             return 2, f"a poll failed at {row['t']}: {row['err']}"
     gaps = [(b["t"] - a["t"], a["t"]) for a, b in zip(rows, rows[1:])]
+    # A negative gap (the wall clock stepped back) or a NaN one hides the real interval; `not g >= 0` catches both.
+    backward = [t for g, t in gaps if not g >= 0]
+    if backward:
+        return 2, f"poll times go backward (or are not numbers) after {backward[0]}; the run was not observed"
     wide = [(g, t) for g, t in gaps if g > max_gap]
     if wide:
         g, t = max(wide)

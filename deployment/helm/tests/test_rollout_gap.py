@@ -58,11 +58,21 @@ class Judge(unittest.TestCase):
         self.assertEqual(code, 2, message)
 
     def test_polls_too_far_apart_are_not_observed(self) -> None:
-        rows = [row(t, 2) for t in range(0, 300, 31)]   # each poll Ready, 31 s apart: an outage could fit between two
+        rows = [row(t, 2) for t in range(0, 400, 40)]   # each poll Ready, 40 s apart: an outage could fit between two
         code, message = rollout_gap.judge(rows, 3)
         self.assertEqual(code, 2, message)
-        self.assertIn("31 s apart", message)
+        self.assertIn("40 s apart", message)
         self.assertEqual(rollout_gap.judge([row(t, 2) for t in range(0, 40, 4)], 3)[0], 0)
+
+    def test_a_backward_or_nan_poll_gap_is_not_observed(self) -> None:
+        rows = [row(t, 2) for t in range(0, 20, 2)]
+        rows[5]["t"] = -40   # the wall clock stepped back between two polls: the real interval is unknown
+        code, message = rollout_gap.judge(rows, 3)
+        self.assertEqual(code, 2, message)
+        self.assertIn("backward", message)
+        rows = [row(t, 2) for t in range(0, 20, 2)]
+        rows[5]["t"] = float("nan")
+        self.assertEqual(rollout_gap.judge(rows, 3)[0], 2)
 
     def test_no_ready_pod_in_a_poll_is_a_gap(self) -> None:
         code, message = rollout_gap.judge(series(2, 1, 0, 0, 1, 2), 3)
@@ -151,6 +161,8 @@ d = os.environ["FAKE_DIR"]
 open(os.path.join(d, "args"), "a").write(" ".join(sys.argv[1:]) + "\\n")
 # One poll is a selector read then a namespace-wide read (OOMs): both answer the same poll's pods.
 n = sum(1 for line in open(os.path.join(d, "args")).read().splitlines() if " -l " in f" {line} ")
+if os.environ.get("STOP_DURING_READ") and not os.path.exists(os.environ["STOP_DURING_READ"]):
+    open(os.environ["STOP_DURING_READ"], "w").close()  # the rollout finishes while this poll is still reading
 if os.path.exists(os.path.join(d, "fail")):
     sys.stderr.write("the server is unavailable"); sys.exit(1)
 names = sorted(f for f in os.listdir(d) if f.startswith("pods."))
@@ -291,6 +303,20 @@ class Sampler(unittest.TestCase):
         self.pods(2, pod("a"), pod("c"))
         rows = self.sample()
         self.assertEqual([r["terminating"] for r in rows], [1, 1, 0])
+
+    def test_a_poll_that_began_before_the_rollout_ended_does_not_end_sampling(self) -> None:
+        """Its answer can predate the end of the rollout by as long as its reads took, so one more poll is taken."""
+        self.pods(0, pod("a"), pod("b"))
+        out, stop = self.dir / "out.jsonl", self.dir / "stop"
+        env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}", "FAKE_DIR": str(self.dir),
+               "STOP_DURING_READ": str(stop)}
+        subprocess.run([sys.executable, TOOL, "sample", "ns", "app=x,rel=y", str(out), str(stop), "--interval", "0.01"],
+                       env=env, check=True, timeout=60)
+        self.assertEqual(len(out.read_text().splitlines()), 2)
+
+    def test_the_smoke_passes_a_gap_that_fits_a_slow_poll(self) -> None:
+        self.assertGreaterEqual(rollout_gap.DEFAULT_MAX_GAP, rollout_gap.SELECTOR_TIMEOUT_S + rollout_gap.DEFAULT_INTERVAL)
+        self.assertIn('--max-gap "$max_gap"', (HERE / "kind_smoke.sh").read_text())
 
     def test_a_stuck_terminating_pod_cannot_hang_the_run(self) -> None:
         self.pods(0, pod("a"), pod("b", terminating=True))
@@ -624,7 +650,7 @@ class SmokeBehaviour(unittest.TestCase):
 
     def test_the_check_gets_the_polls_floor_the_step_sets_and_the_sampler_the_interval(self) -> None:
         _, calls = self.run_step("fake", ROLLOUT_MIN_POLLS="7", ROLLOUT_POLL_INTERVAL="0.5")
-        self.assertTrue(any(c.startswith("tool check ") and c.endswith("--min-samples 7") for c in calls), calls)
+        self.assertTrue(any(c.startswith("tool check ") and c.endswith("--min-samples 7 --max-gap 30.5") for c in calls), calls)
         self.assertTrue(any(c.startswith("tool sample ") and c.endswith("--interval 0.5") for c in calls), calls)
 
     def test_the_step_prints_disk_and_memory(self) -> None:

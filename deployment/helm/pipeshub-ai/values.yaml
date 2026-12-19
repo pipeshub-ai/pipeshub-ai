@@ -328,9 +328,11 @@ affinity: {}
 # Prefer one app replica per node, matching this release's own pods (soft: a
 # pod is never left Pending for it). On by default because an app pod starting
 # beside a serving one can take the node's CPU for about two minutes. Ignored
-# when affinity is set, and when the app pod holds a disk only one node can
-# attach (a ReadWriteOnce data volume, or a DinD existingClaim in the app pod):
-# a replacement steered to another node would wait for that disk.
+# when affinity is set, and when the app pod holds a claim (a ReadWriteOnce data
+# volume, a DinD existingClaim in the app pod, or any persistentVolumeClaim in
+# volumes or extraVolumes, ReadWriteMany included: the chart cannot see that
+# claim's access mode): a replacement steered to another node could wait for a
+# disk only one node can attach.
 spreadAcrossNodes: true
 
 # Pod Disruption Budget for High Availability
