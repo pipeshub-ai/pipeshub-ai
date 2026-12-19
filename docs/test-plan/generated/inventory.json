@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2159,
- "claimedTestFiles": 4610,
- "claimedTests": 50567,
+ "harnessTestFiles": 2160,
+ "claimedTestFiles": 4611,
+ "claimedTests": 50571,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3830
+  "unit": 3831
  },
  "components": [
   {
@@ -18076,15 +18076,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 979,
-   "tests": 20951,
+   "files": 980,
+   "tests": 20952,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 960
+    "unit": 961
    },
    "testsByLevel": {
     "contract": 93,
@@ -18092,7 +18092,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20770
+    "unit": 20771
    },
    "markers": {
     "ai_agents": 6,
@@ -21884,6 +21884,12 @@
      "tests": 3
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/test_sub_agent_citation_numbers.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/test_subagent_context.py",
      "level": "unit",
      "markers": [],
@@ -24666,14 +24672,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 694,
-   "tests": 6764,
+   "tests": 6767,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 613
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6409
+    "unit": 6412
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -27425,7 +27431,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/bgui13-cited-answer.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 18
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/build-chat-artifact.test.ts",
@@ -33122,14 +33128,14 @@
    "name": "Background-agent kit and in-chat job card (classic look)",
    "status": "built (BGUI-1 kit, BGUI-2 card and board)",
    "files": 21,
-   "tests": 168,
+   "tests": 171,
    "filesByLevel": {
     "e2e-browser": 4,
     "unit": 17
    },
    "testsByLevel": {
     "e2e-browser": 9,
-    "unit": 159
+    "unit": 162
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -33229,7 +33235,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/bgui13-cited-answer.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 18
     },
     {
      "path": "frontend/app/components/harness-jobs/__tests__/bgui1-kit.test.tsx",
@@ -33450,6 +33456,7 @@
   "backend/python/tests/cohesion/test_wp18_ux06_next_actions.py",
   "backend/python/tests/cohesion/test_wp56_priority_docs.py",
   "backend/python/tests/contracts/test_golden_patches.py",
-  "backend/python/tests/contracts/test_ma1_role_child_journal.py"
+  "backend/python/tests/contracts/test_ma1_role_child_journal.py",
+  "backend/python/tests/unit/harness/test_run_citation_sources.py"
  ]
 }
