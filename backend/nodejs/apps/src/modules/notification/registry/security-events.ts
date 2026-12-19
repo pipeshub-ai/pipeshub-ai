@@ -1,6 +1,5 @@
 import type { NotificationEventDefinition } from './notification-event.registry';
 import { membershipsOf } from '../utils/memberships';
-import { minuteBucket } from './audiences';
 import { notify } from './notifier';
 
 export const AUTH_PASSWORD_CHANGED = 'auth.passwordChanged';
@@ -70,7 +69,8 @@ export function notifyEachMembership(
   type: string,
   account?: { orgId: string; userId: string },
 ): void {
-  const bucket = minuteBucket();
+  // One per saved change: two changes in a minute are two security mails.
+  const bucket = String(Date.now());
   const tell = ({ orgId, userId }: { orgId: string; userId: string }): void => {
     void notify(type, {
       orgId,

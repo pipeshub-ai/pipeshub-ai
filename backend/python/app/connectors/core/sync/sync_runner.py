@@ -517,8 +517,9 @@ async def _finalize(
     )
     if isinstance(action_items, list):
         ended[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(action_items)
+    # Read first: ownership is judged after this await, right before the write.
+    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
     owns_status = not superseded and (lease is None or not lease.lost.is_set())
-    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome) if owns_status else None
     if streak is not None:
         ended[ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] = streak
     if owns_status:

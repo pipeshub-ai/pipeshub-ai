@@ -18,6 +18,7 @@ export async function sendEveryKind(
       publishEvent: async (e: any) => {
         sent.push(e.payload.type);
         payloads[e.payload.type] = e.payload;
+        return true;
       },
     },
     {

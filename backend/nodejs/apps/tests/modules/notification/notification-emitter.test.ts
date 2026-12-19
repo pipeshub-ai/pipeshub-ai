@@ -24,6 +24,7 @@ function setup(env: NodeJS.ProcessEnv = {}, gate?: () => boolean) {
     start: async () => undefined,
     publishEvent: async (e: any) => {
       published.push(e.payload);
+      return true;
     },
   };
   const logger = {
