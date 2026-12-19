@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/unbound-method -- AuthMiddleware handlers follow the repository's Express middleware contract and are registered by reference. */
 import { requireConfirmedStorageIn } from '../../configuration_manager/utils/require-confirmed-storage';
+import { requireChatModelForRunIn } from '../../enterprise_search/utils/default-chat-model';
 import { RequestHandler, Router } from 'express';
 import { scanAfterAuthentication } from './pasted-secret-guard';
 import { createKeyedRateLimiter } from '../../../libs/middlewares/rate-limit.middleware';
@@ -312,11 +313,14 @@ function createHarnessSessionRouter(
     ? '/:agentKey/conversations/:sessionId'
     : '/:sessionId';
 
+  const chatModel = requireChatModelForRunIn(container);
+
   router.post(
     createPath,
     auth.authenticate,
     requireScopes(executeScope),
     requireIdentifiedCaller,
+    chatModel,
     ValidationMiddleware.validate(
       isAgent ? createSessionRunSchema : createChatSessionRunSchema,
       {
@@ -330,6 +334,7 @@ function createHarnessSessionRouter(
     auth.authenticate,
     requireScopes(executeScope),
     requireIdentifiedCaller,
+    chatModel,
     ValidationMiddleware.validate(
       isAgent ? submitSessionRunSchema : submitChatSessionRunSchema,
       {

@@ -53968,8 +53968,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '424':
-          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal server error.
@@ -66763,6 +66761,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -93181,6 +93181,8 @@ paths:
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks conversation:chat }
         '409': { description: 'Idempotency conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503': { description: Rollout settings could not be read }
 
   /conversations/{sessionId}/runs:
@@ -93217,6 +93219,8 @@ paths:
         '403': { description: "OAuth token lacks conversation:chat; or the message to the running task names an attachment or record the caller cannot read (nothing is queued); a participant who may not send this turn is refused with their role's code (`HTTP_AGENT_HARNESS_VIEWER_READ_ONLY`; `HTTP_AGENT_HARNESS_COLLABORATOR_TURNS_DISABLED` when the organization has not turned on collaborator turns; or `HTTP_AGENT_HARNESS_SHARED_SESSION_ENGINE` when the run would start engine work, which only the session's owner may)" }
         '404': { description: Session was not found in the authorized scope }
         '409': { description: 'Idempotency or harness-version conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503': { description: 'Rollout settings could not be read, or who may start engine work in the session could not be verified' }
 
   /conversations/{sessionId}/runs/{runId}:
@@ -94160,6 +94164,8 @@ paths:
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '429':
           description: Two uploads of the caller's are still being received
           content:
@@ -94553,6 +94559,8 @@ paths:
         '403': { description: "OAuth token lacks agent:execute, or an operator has stopped this agent (`HTTP_AGENT_HARNESS_OPERATOR_STOPPED`; the details name the scope and the reason); nothing is written" }
         '404': { description: "No agent with this key that the caller may use (`Agent not found`); nothing is written" }
         '409': { description: 'Idempotency conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503': { description: 'Rollout settings could not be read, or agent access could not be verified' }
 
   /agents/{agentKey}/conversations/{sessionId}/runs:
@@ -94590,6 +94598,8 @@ paths:
         '403': { description: "OAuth token lacks agent:execute, or an operator has stopped this agent or conversation (`HTTP_AGENT_HARNESS_OPERATOR_STOPPED`; the details name the scope and the reason), or the message to the running task names an attachment or record the caller cannot read; a participant who may not send this turn is refused with their role's code (`HTTP_AGENT_HARNESS_VIEWER_READ_ONLY`; `HTTP_AGENT_HARNESS_COLLABORATOR_TURNS_DISABLED` when the organization has not turned on collaborator turns; or `HTTP_AGENT_HARNESS_SHARED_SESSION_ENGINE` when the run would start engine work, which only the session's owner may); nothing is written" }
         '404': { description: "Session was not found in the authorized scope, or no agent with this key that the caller may use (`Agent not found`)" }
         '409': { description: 'Idempotency or harness-version conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503': { description: 'Rollout settings could not be read, agent access could not be verified, or who may start engine work in the session could not be verified' }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}:
@@ -95561,6 +95571,8 @@ paths:
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '429':
           description: Two uploads of the caller's are still being received
           content:

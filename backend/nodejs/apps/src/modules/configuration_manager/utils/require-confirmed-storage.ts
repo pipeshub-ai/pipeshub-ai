@@ -80,6 +80,14 @@ export const setupRequired = async (
   return new SetupRequiredError(missing, canFix, locked);
 };
 
+let storageChooser: (orgId: string) => Promise<string> = (orgId) =>
+  Promise.resolve(orgId);
+
+/** For a build where the install's boot storage is another organization's to choose. */
+export const useStorageChooserOrg = (next: typeof storageChooser): void => {
+  storageChooser = next;
+};
+
 /**
  * Whether no admin has chosen the file storage yet. The server writes a bare `local` at first boot;
  * a save adds `local` details (or another type). Finishing the old setup wizard counts as a choice too.
@@ -98,7 +106,9 @@ export const isStoragePending = async (
     return false;
   if (!orgId) return true;
   const org = await withTimeout(
-    getOrgRepository().getOnboardingStatus(orgId),
+    storageChooser(orgId).then((chooser) =>
+      getOrgRepository().getOnboardingStatus(chooser),
+    ),
     FAIL_FAST_CACHE_TIMEOUT_MS,
   );
   return org?.onBoardingStatus !== 'configured';

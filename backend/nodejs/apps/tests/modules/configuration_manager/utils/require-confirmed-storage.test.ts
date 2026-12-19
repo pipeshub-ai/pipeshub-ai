@@ -9,6 +9,7 @@ import {
   requireConfirmedStorageIn,
   setupRequired,
   useSetupLockedReader,
+  useStorageChooserOrg,
 } from '../../../../src/modules/configuration_manager/utils/require-confirmed-storage';
 
 const BARE = JSON.stringify({ storageType: 'local' });
@@ -29,6 +30,23 @@ describe('requireConfirmedStorage', () => {
       getOnboardingStatus: async () => ({ onBoardingStatus }),
     } as never);
   afterEach(() => sinon.restore());
+
+  it("asks the choosing organization's wizard, where the build names another one", async () => {
+    const asked: string[] = [];
+    useStorageChooserOrg(async () => 'root');
+    sinon.stub(orgRepo, 'getOrgRepository').returns({
+      getOnboardingStatus: async (id: string) => {
+        asked.push(id);
+        return { onBoardingStatus: id === 'root' ? 'notConfigured' : 'configured' };
+      },
+    } as never);
+    try {
+      expect(await run(async () => BARE, 'child')).to.be.instanceOf(SetupRequiredError);
+      expect(asked).to.deep.equal(['root']);
+    } finally {
+      useStorageChooserOrg(async (orgId) => orgId);
+    }
+  });
 
   it('refuses while nobody has chosen the storage, on a new or an older install', async () => {
     for (const status of ['notConfigured', 'skipped', undefined]) {

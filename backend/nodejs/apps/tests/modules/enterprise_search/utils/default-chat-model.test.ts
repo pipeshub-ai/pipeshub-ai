@@ -1,4 +1,5 @@
 import 'reflect-metadata'
+import { requireChatModelForRunIn } from '../../../../src/modules/enterprise_search/utils/default-chat-model'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Request } from 'express'
@@ -195,5 +196,35 @@ describe('enterprise_search/utils/default-chat-model', () => {
       sinon.stub(configUtil, 'readStoredAiModelsConfig').rejects(new Error('kv down'))
       expect(await call()).to.equal(undefined)
     })
+  })
+})
+
+describe('requireChatModelForRunIn', () => {
+  beforeEach(() => {
+    sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [] })
+  })
+  afterEach(() => sinon.restore())
+
+  const run = async (body: Record<string, unknown>) => {
+    const container = {
+      isBound: () => true,
+      get: () => ({ get: async () => null }),
+    }
+    let passed: unknown = 'not called'
+    await requireChatModelForRunIn(container as never)(
+      { body, user: undefined } as never,
+      {} as never,
+      (error?: unknown) => { passed = error },
+    )
+    return passed
+  }
+
+  it('refuses a run on the org model while there is none', async () => {
+    expect(await run({ query: 'hi' })).to.have.property('statusCode', 424)
+  })
+
+  it('lets a run on its own model account, or answering a run, through', async () => {
+    expect(await run({ modelAccountId: 'users/me/anthropic' })).to.equal(undefined)
+    expect(await run({ answers: 'run-1' })).to.equal(undefined)
   })
 })

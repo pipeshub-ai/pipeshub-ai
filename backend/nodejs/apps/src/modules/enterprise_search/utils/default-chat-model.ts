@@ -1,4 +1,5 @@
 import { NextFunction, Request, RequestHandler, Response } from 'express';
+import { Container } from 'inversify';
 import {
   requireConfirmedStorage,
   setupRequired,
@@ -170,6 +171,28 @@ export const requireChatModel =
     }
     next(hasNoLlm(aiModels) ? await setupRequired(req, ['llm']) : undefined);
   };
+
+/**
+ * `requireChatModel` for a harness run, built from the app container. A run on a model account of its own,
+ * or one answering an earlier run's question, does not need the org's chat model.
+ */
+export const requireChatModelForRunIn = (
+  container: Container,
+): RequestHandler => {
+  const gate = requireChatModel(
+    container.isBound('KeyValueStoreService')
+      ? container.get<KeyValueStoreService>('KeyValueStoreService')
+      : undefined,
+  );
+  return (req, res, next) => {
+    const body = req.body as
+      | { modelAccountId?: unknown; answers?: unknown }
+      | undefined;
+    return body?.modelAccountId || body?.answers
+      ? next()
+      : gate(req, res, next);
+  };
+};
 
 // Spreadsheets and images are read by a model while they are indexed, so without one they only fail there.
 const NEEDS_MODEL =
