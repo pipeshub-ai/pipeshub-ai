@@ -39,8 +39,8 @@ Admins see a notice on **Workspace → Authentication** that names the methods t
   # Docker Compose
   docker compose exec pipeshub-ai sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
 
-  # Kubernetes (Helm): use your release's deployment name
-  kubectl exec deploy/<release>-pipeshub-ai -- sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
+  # Kubernetes (Helm): use your release's Service name (it selects only the app pods)
+  kubectl exec svc/<release>-pipeshub-ai -c pipeshub-ai -- sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
   ```
 
   The link works once and expires after the same time as a "Forgot password" email (`PASSWORD_RESET_LINK_EXPIRY`). This is also how an admin who only ever used SAML, and has no license key that covers SSO, gets back in.
