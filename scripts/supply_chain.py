@@ -587,9 +587,9 @@ def check_node_locks(repo: Path) -> list[Finding]:
 # --- install commands -----------------------------------------------------------------------------------------
 
 def _npm_flag_on(cmd: str, flag: str) -> bool:
-    """The flag as npm reads it: bare or `=true` is on, any other value off, and the last occurrence wins."""
-    values = re.findall(rf"(?:^|\s)--{re.escape(flag)}(=\S*)?(?=\s|$)", cmd)
-    return bool(values) and values[-1] in ("", "=true")
+    """The flag as npm reads it: bare or `=true` is on, any other value or `--no-<flag>` off; the last one wins."""
+    found = re.findall(rf"(?:^|\s)--(no-)?{re.escape(flag)}(=\S*)?(?=\s|$)", cmd)
+    return bool(found) and not found[-1][0] and found[-1][1] in ("", "=true")
 
 
 _NPM_INSTALL = re.compile(r"\b(?:npm\s+(?:install|i|add)|yarn\s+(?:install|add)|pnpm\s+(?:install|i|add))(?=\s|$)|^\s*yarn\s*$")
