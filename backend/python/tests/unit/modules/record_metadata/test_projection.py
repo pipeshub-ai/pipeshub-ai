@@ -488,13 +488,32 @@ async def test_a_cleared_projection_is_projected_again_from_what_is_stored_now(s
     assert graph.props(t.id) == {"status": "OPEN", "priority": "HIGH", "sourceStatus": "In progress"}
 
 
-async def test_a_record_never_projected_is_not_written() -> None:
+async def test_a_record_never_projected_reports_nothing_dropped_but_moves_its_counter() -> None:
     graph = FakeGraph()
     t = ticket()
     add_ticket(graph, t)
 
     assert await proj.clear_projection(graph, graph.records[t.id]) is False
-    assert graph.write_calls == 0
+    assert graph.write_calls == 1 and graph.records[t.id]["propsVer"] == 1 and graph.props(t.id) == {}
+
+
+async def test_a_first_projection_that_read_the_old_values_cannot_land_after_the_clear() -> None:
+    """Nothing is projected yet, so the counter alone fences a projection that read the ticket before the rewrite."""
+    graph = FakeGraph()
+    t = ticket(labels=["vip"])
+    add_ticket(graph, t)
+    reg, _ = registry()
+
+    async def rewrite_and_clear(n: int) -> None:
+        if n == 1:
+            _rewrite_ticket_in_place(graph, t.id, labels=[])
+            assert await proj.clear_projection(graph, graph.records[t.id]) is False
+
+    graph.before_write = rewrite_and_clear
+    result = await project(graph, reg, ScopeUnionCache(), t.id)
+
+    assert result.status == WRITTEN and len(graph.refused) == 1
+    assert "labels" not in graph.props(t.id)
 
 
 async def test_a_projection_that_read_the_old_values_cannot_land_after_the_clear() -> None:

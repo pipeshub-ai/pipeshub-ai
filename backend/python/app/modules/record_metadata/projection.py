@@ -559,7 +559,7 @@ class ProjectionClearContention(RuntimeError):
 
 
 async def clear_projection(graph: Any, record_doc: Mapping[str, Any]) -> bool:  # noqa: ANN401 - an IGraphDBProvider
-    """Drop a record's projected values and controls, so it reads as never projected; True when a write applied.
+    """Drop a record's projected values and controls, so it reads as never projected; True when it held a projection.
 
     For a writer that changed a record's stored values while its source stamp stayed where it was: ``project_properties``
     answers such a record CURRENT and keeps what it projected before, and the sweep never selects it. Once cleared, the
@@ -573,8 +573,9 @@ async def clear_projection(graph: Any, record_doc: Mapping[str, Any]) -> bool:  
         if not doc:
             return False
         names = existing_names(doc)
-        if not names and all(doc.get(control) is None for control in (PROPS_SET, PROPS_GEN, PROPS_SRC)):
-            return False
+        held = bool(names) or any(doc.get(control) is not None for control in (PROPS_SET, PROPS_GEN, PROPS_SRC))
+        # Written even with nothing to drop: a first projection that read the values before the rewrite holds
+        # only "counter unset", and would land the old values once this returned without moving it.
         seen = doc.get(PROPS_VER)
         seen = int(seen) if isinstance(seen, (int, float)) and not isinstance(seen, bool) else None
         applied = await graph.set_record_properties(
@@ -585,6 +586,6 @@ async def clear_projection(graph: Any, record_doc: Mapping[str, Any]) -> bool:  
             conditions=[Cond(PROPS_VER, IS_NULL) if seen is None else Cond(PROPS_VER, EQ, seen)],
         )
         if applied:
-            return True
+            return held
         doc = await graph.get_document(record_id, _RECORDS, raise_on_error=True)
     raise ProjectionClearContention(record_id)

@@ -29,6 +29,7 @@ from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.sources.zendesk.connector import (
     ALL_TICKETS_GROUP_ID,
+    ARTICLE_CONTENT_MODEL,
     ARTICLES_SYNC_POINT_KEY,
     DEFAULT_INCREMENTAL_START_TIME,
     MAX_INLINE_IMAGE_BYTES,
@@ -579,7 +580,7 @@ class TestTicketToRecord:
         edited = [{"id": 1, "body": "hello again", "attachments": [{"id": 5}]}]
 
         def revision(ticket, ticket_comments):
-            return ZendeskConnector._ticket_content_revision(ticket, ticket_comments)
+            return zendesk_connector._ticket_content_revision(ticket, ticket_comments)
 
         assert revision(base, comments) == revision(renamed, comments)
         assert revision(base, comments) != revision(base, edited)
@@ -1147,6 +1148,47 @@ class TestWhatARequesterReads:
 
         assert "Comment by Sam from Support" in blocks
         assert "Agent Smith" not in blocks
+
+    COMMENTS = [
+        {"id": 1, "public": True, "author_id": 10, "body": "Laptop will not boot"},
+        {"id": 2, "public": True, "author_id": 20, "body": "Try holding the power button"},
+    ]
+    # What a ticket indexed before aliases were shown was stored with: its headings named the agent.
+    INDEXED_REVISION = ZendeskConnector._content_revision([
+        (comment["id"], comment["body"], []) for comment in COMMENTS
+    ])
+
+    @staticmethod
+    def _saved_over_indexed(record):
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        stored = record.model_copy(update={
+            "external_revision_id": TestWhatARequesterReads.INDEXED_REVISION,
+            "indexing_status": ProgressStatus.COMPLETED.value,
+        })
+        return DataSourceEntitiesProcessor._saved_indexing(record, stored, reindex_restored=False)
+
+    async def test_a_ticket_indexed_under_an_agents_name_is_indexed_again_once_it_shows_their_alias(
+        self, connector
+    ) -> None:
+        """Indexing stored the "Comment by" headings, and the model refresh rewrites a ticket whose source time did not
+        move: only a new revision re-queues the content that still names the agent."""
+        connector._user_id_to_data["20"]["alias"] = "Sam from Support"
+
+        record, _ = await connector._ticket_to_record(self.TICKET, comments=self.COMMENTS)
+        saved = self._saved_over_indexed(record)
+
+        assert record.external_revision_id != self.INDEXED_REVISION
+        assert (saved.keeps, saved.status) == (False, ProgressStatus.NOT_STARTED.value)
+
+    async def test_a_ticket_whose_headings_show_no_alias_keeps_its_index(self, connector) -> None:
+        record, _ = await connector._ticket_to_record(self.TICKET, comments=self.COMMENTS)
+        saved = self._saved_over_indexed(record)
+
+        assert record.external_revision_id == self.INDEXED_REVISION
+        assert (saved.keeps, saved.status) == (True, ProgressStatus.COMPLETED.value)
 
     async def test_a_requester_who_submitted_is_the_creator_by_name_only(self, connector) -> None:
         record, _ = await connector._ticket_to_record({**self.TICKET, "submitter_id": 10})
@@ -4076,12 +4118,46 @@ class TestArticleSyncPoint:
         datasource = self._one_article(zendesk_connector)
         _stateful_sync_points(
             zendesk_connector,
-            {ARTICLES_SYNC_POINT_KEY: {"lastEndTime": 1700000000}},
+            {ARTICLES_SYNC_POINT_KEY: {"lastEndTime": 1700000000, "articleModel": ARTICLE_CONTENT_MODEL}},
         )
 
         await zendesk_connector._sync_help_center_articles()
 
         assert datasource.incremental_articles.await_args.kwargs["start_time"] == 1700000000
+
+    async def test_articles_an_older_model_indexed_are_read_again_once(self, zendesk_connector) -> None:
+        """Their comment headings were stored naming staff by name; an unchanged article is not in an incremental read."""
+        datasource = self._one_article(zendesk_connector, end_time=1700000500)
+        states = _stateful_sync_points(
+            zendesk_connector, {ARTICLES_SYNC_POINT_KEY: {"lastEndTime": 1700000000}},
+        )
+
+        await zendesk_connector._sync_help_center_articles()
+
+        assert datasource.incremental_articles.await_args.kwargs["start_time"] == DEFAULT_INCREMENTAL_START_TIME
+        assert states[ARTICLES_SYNC_POINT_KEY]["articleModel"] == ARTICLE_CONTENT_MODEL
+
+    async def test_an_article_indexed_by_an_older_model_is_queued_again(
+        self, zendesk_connector, mock_tx_store
+    ) -> None:
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        article = {"id": 9, "title": "Unchanged", "body": "<p>body</p>", "updated_at": "2026-01-02T00:00:00Z"}
+        stored = MagicMock()
+        stored.id, stored.version, stored.source_updated_at = "rec-2", 2, 1767312000000
+        stored.indexing_status = ProgressStatus.COMPLETED.value
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+
+        record, _ = await zendesk_connector._article_to_record(article, include_unchanged=True)
+        indexed = record.model_copy(update={
+            "external_revision_id": ZendeskConnector._content_revision("<p>body</p>"),
+            "indexing_status": ProgressStatus.COMPLETED.value,
+        })
+        saved = DataSourceEntitiesProcessor._saved_indexing(record, indexed, reindex_restored=False)
+
+        assert (saved.keeps, saved.status) == (False, ProgressStatus.NOT_STARTED.value)
 
     async def test_articles_use_their_own_key_not_the_ticket_one(self, zendesk_connector) -> None:
         self._one_article(zendesk_connector, end_time=1700000500)
@@ -6054,6 +6130,32 @@ class TestRunSyncAdditions:
         assert states[SYNC_POINT_KEY]["lastCursor"] == "c1"
         assert states[SYNC_POINT_KEY]["grantModel"] == stamped
 
+    @pytest.mark.parametrize("stored_before, stamped", [(True, None), (False, TICKET_GRANT_MODEL)])
+    async def test_a_rebuild_over_stored_tickets_counts_only_once_it_finishes(
+        self, zendesk_connector, mock_tx_store, stored_before, stamped
+    ) -> None:
+        """A reset sync point forgot which model the stored tickets were written by. Cut short, the next run must
+        re-read them all and clear their projections, not resume as if they were current; a first sync just resumes."""
+        datasource = _ready(zendesk_connector)
+        ticket = {"id": 5, "subject": "Stored", "status": "open", "updated_at": "2026-01-02T00:00:00Z"}
+        datasource.incremental_tickets = AsyncMock(side_effect=[
+            _make_response(data={"tickets": [ticket], "end_of_stream": False, "after_cursor": "c1"}),
+            _make_response(success=False, status_code=400, error="cut short"),
+        ])
+        if stored_before:
+            stored = MagicMock()
+            stored.id, stored.version, stored.source_updated_at = "rec-5", 3, 1767312000000
+            stored.indexing_status = ProgressStatus.COMPLETED.value
+            mock_tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        states = _stateful_sync_points(zendesk_connector)
+        zendesk_connector._rebuild_ticket_edges = True
+
+        await zendesk_connector._sync_tickets()
+
+        assert states[SYNC_POINT_KEY]["lastCursor"] == "c1"
+        assert states[SYNC_POINT_KEY].get("grantModel") == stamped
+        assert await zendesk_connector._ticket_grants_outdated() is stored_before
+
     async def test_a_ticket_set_aside_has_its_grants_replaced_when_retried(self, zendesk_connector) -> None:
         """It missed the grant changes of the run it failed in, and an unchanged ticket's
         grants are otherwise only added to."""
@@ -6897,6 +6999,19 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
 
         assert done is True
         assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+
+    async def test_a_ticket_left_out_of_the_export_and_unanswered_is_retried_by_id(self, graph) -> None:
+        """Kept as stored, it still holds what the model it was written by kept; the retry by id rewrites it (or,
+        gone, removes it) and clears its projection, after the model was recorded."""
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.tenant.fail.add("show_multiple_tickets")
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, sorted(unlinked)) == (True, [])
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert {"101", "102"} <= set(graph.states[SYNC_POINT_KEY]["pendingTicketIds"])
 
     async def test_a_ticket_looked_up_by_id_grants_the_people_only_that_answer_names(
         self, graph

@@ -189,6 +189,10 @@ FOLDER_CUSTOMER_GROUPS_DROPPED_AT = 3
 # 3: no tags, agent-only status label, assignee or submitting agent; staff named as end users see
 # them. A requester given READ reads the ticket's one stored copy.
 TICKET_GRANT_MODEL = 3
+# Bumped when what indexing stores for an article changes while its body does not (2: a staff
+# comment author is named by their alias). Part of the revision, so the articles an earlier model
+# indexed are re-read once and, their revision moving, indexed again.
+ARTICLE_CONTENT_MODEL = 2
 # Base64 inflates by a third and the result is held in the record body.
 MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 IMG_SRC_PATTERN = re.compile(r'(<img\b[^>]*?\bsrc=["\'])([^"\']+)(["\'])', re.IGNORECASE)
@@ -373,6 +377,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._rebuild_article_edges = False
         self._refresh_ticket_grants = False
         self._clear_ticket_projections = False
+        self._rebuilt_stored_tickets = False
         self._role_ticket_access: dict[str, str] = {}
         self._roles_complete = False
         self._custom_status_labels: dict[str, str] = {}
@@ -929,6 +934,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
     async def _sync_tickets(self) -> int:
         self._ticket_sync_complete = False
+        self._rebuilt_stored_tickets = False
         synced = 0
         removed = 0
         start_time = await self._get_start_time(ignore_checkpoint=self._refresh_ticket_grants)
@@ -1037,10 +1043,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         "resetId": reset_id,
                         "pendingTicketIds": sorted(pending_ticket_ids),
                         # New pages carry the current grants, so a resumed first sync
-                        # need not start over; a refresh counts only once it finishes.
+                        # need not start over. A refresh counts only once it finishes, and
+                        # so does a rebuild that met stored tickets: the reset forgot their
+                        # model, and resumed as current they would keep what it stored.
                         "grantModel": (
                             saved_state.get("grantModel")
-                            if self._refresh_ticket_grants
+                            if self._refresh_ticket_grants or self._rebuilt_stored_tickets
                             else TICKET_GRANT_MODEL
                         ),
                         "updatedAt": get_epoch_timestamp_in_ms(),
@@ -1088,7 +1096,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return synced
         if self._rebuild_ticket_edges:
             removed += await self._remove_records_outside_date_filters(RecordType.TICKET)
-            page_synced, page_removed, failed_ids = await self._sync_tickets_missing_from_export(
+            (
+                page_synced, page_removed, failed_ids, unanswered_ids,
+            ) = await self._sync_tickets_missing_from_export(
                 set(seen_ticket_updated) | rewritten_ids
             )
             synced += page_synced
@@ -1096,6 +1106,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             pending_ticket_ids.update(failed_ids)
             if failed_ids:
                 self._skip("some tickets")
+            # Kept as stored, they still hold what the model they were written by kept: retried
+            # by id until Zendesk answers, which rewrites or removes them.
+            pending_ticket_ids.update(unanswered_ids)
         await self.records_sync_point.update_sync_point(
             SYNC_POINT_KEY,
             {
@@ -1172,6 +1185,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             if record_tuple:
                 records_with_permissions.append(record_tuple)
         if records_with_permissions:
+            if self._rebuild_ticket_edges and any(
+                record.version > 0 for record, _ in records_with_permissions
+            ):
+                self._rebuilt_stored_tickets = True
             for start in range(0, len(records_with_permissions), BATCH_PROCESSING_SIZE):
                 await self.data_entities_processor.on_new_records(
                     records_with_permissions[start:start + BATCH_PROCESSING_SIZE]
@@ -1258,7 +1275,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
     async def _sync_tickets_missing_from_export(
         self, exported_ids: set[str]
-    ) -> tuple[int, int, list[str]]:
+    ) -> tuple[int, int, list[str], list[str]]:
         """Settle each stored ticket a complete full-sync export did not return.
 
         Absence alone is not deletion: the export holds back the last minute, so a ticket
@@ -1266,7 +1283,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         Returned: it is synced like the rest. Not returned: it is gone, and the unlink
         after the full sync takes it. No answer: it is kept as stored.
 
-        Returns (stored, removed, ids set aside because their comments failed).
+        Returns (stored, removed, ids set aside because their comments failed, ids kept
+        unanswered).
         """
         try:
             async with self.data_store_provider.transaction() as tx_store:
@@ -1278,7 +1296,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 f"Zendesk: could not list stored tickets; this full sync unlinks nothing: {e}"
             )
             self._skip("tickets")
-            return 0, 0, []
+            return 0, 0, [], []
         missing = {
             record.external_record_id: record
             for record in held
@@ -1286,10 +1304,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             and str(record.external_record_id).isdigit()
         }
         if not missing:
-            return 0, 0, []
+            return 0, 0, [], []
         synced = 0
         removed = 0
         failed_ids: list[str] = []
+        unanswered_ids: list[str] = []
         datasource = await self._get_fresh_datasource()
         ids = sorted(missing, key=int)
         for start in range(0, len(ids), SHOW_MANY_TICKETS_LIMIT):
@@ -1315,6 +1334,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     "export; keeping them as stored"
                 )
                 await self._keep_tickets([missing[ticket_id] for ticket_id in chunk])
+                unanswered_ids.extend(chunk)
                 continue
             self._cache_sideloads(payload)
             await self._add_sideloaded_org_members(payload)
@@ -1324,7 +1344,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             synced += chunk_synced
             removed += chunk_removed
             failed_ids.extend(chunk_failed)
-        return synced, removed, failed_ids
+        return synced, removed, failed_ids, unanswered_ids
 
     async def _keep_tickets(self, records: list[Record]) -> None:
         """Keep unanswered stored tickets and their attachments through a full sync's unlink.
@@ -1638,9 +1658,21 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         if not await self._sync_help_center_sections():
             return 0
 
-        start_time = await self._get_start_time(ARTICLES_SYNC_POINT_KEY)
         article_state = await self.records_sync_point.read_sync_point(
             ARTICLES_SYNC_POINT_KEY
+        )
+        # Incremental reads only return changed articles, so an unchanged one would keep what an
+        # older model indexed for it.
+        model_outdated = bool(article_state.get("lastEndTime")) and (
+            article_state.get("articleModel") != ARTICLE_CONTENT_MODEL
+        )
+        if model_outdated:
+            self.logger.info(
+                "Zendesk: articles were indexed by an older article model — re-reading every "
+                "article once to index them again"
+            )
+        start_time = await self._get_start_time(
+            ARTICLES_SYNC_POINT_KEY, ignore_checkpoint=model_outdated
         )
         reset_id = str(article_state.get("resetId") or uuid4())
         if article_state.get("resetId") != reset_id:
@@ -1755,6 +1787,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             {
                 "lastEndTime": max_end_time,
                 "resetId": reset_id,
+                "articleModel": ARTICLE_CONTENT_MODEL,
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
         )
@@ -2400,7 +2433,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             record_name=article_data.get("title") or f"Zendesk article {article_id}",
             record_type=RecordType.WEBPAGE,
             external_record_id=f"article_{article_id}",
-            external_revision_id=self._content_revision(article_data.get("body") or ""),
+            external_revision_id=self._content_revision(
+                article_data.get("body") or "", ARTICLE_CONTENT_MODEL
+            ),
             external_record_group_id=external_group_id,
             record_group_type=RecordGroupType.KB if external_group_id else None,
             version=version,
@@ -3557,21 +3592,34 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             json.dumps(parts, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
 
-    @classmethod
     def _ticket_content_revision(
-        cls, ticket_data: dict[str, Any], comments: list[dict[str, Any]]
+        self, ticket_data: dict[str, Any], comments: list[dict[str, Any]]
     ) -> str:
         if not comments:
             # The streamed body falls back to the subject, so it is the content here.
-            return cls._content_revision(ticket_data.get("subject") or "")
-        return cls._content_revision([
+            return self._content_revision(ticket_data.get("subject") or "")
+        return self._content_revision([
             (
                 comment.get("id"),
                 comment.get("html_body") or comment.get("body") or "",
                 [attachment.get("id") for attachment in comment.get("attachments") or []],
+                *self._heading_alias(comment.get("author_id")),
             )
             for comment in comments
         ])
+
+    def _heading_alias(self, author_id: object) -> tuple[str, ...]:
+        """The alias a comment heading shows in place of its author's name, when it shows one.
+
+        Indexing stores the heading, so a heading that changed must change the revision, or the
+        stored one keeps naming the agent. Only an alias is hashed: hashing every author's name
+        would re-index every ticket once.
+        """
+        if str(author_id) == "-1":
+            return ()
+        author = self._user_data(author_id)
+        shown = self._name_end_users_see(author)
+        return (shown,) if shown and shown != author.get("name") else ()
 
     @staticmethod
     def _attachment_mime_type(attachment: dict[str, Any]) -> str:
