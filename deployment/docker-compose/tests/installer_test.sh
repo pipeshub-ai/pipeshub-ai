@@ -398,6 +398,7 @@ check "reconfigure keeps the private-address switch" "$inner" 'get_existing_val 
 check "the private-address switch is written to .env" "$inner" 'optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
 check "reconfigure keeps the page-fetch proxy switch" "$inner" 'get_existing_val PIPESHUB_WEB_FETCH_VIA_PROXY'
 check "the page-fetch proxy switch is written to .env" "$inner" 'optional_env_line PIPESHUB_WEB_FETCH_VIA_PROXY'
+check "the page-render switch in .env reaches the app" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'WEB_FETCH_RENDER_JS=${WEB_FETCH_RENDER_JS:-}'
 # The installer reads .env at load time (ARANGO_MEMORY_LIMIT_WAS), so every helper that read uses must be
 # defined above that line: replay the file's function definitions in order up to it, then the line itself.
 _load_env="$(mktemp)"
