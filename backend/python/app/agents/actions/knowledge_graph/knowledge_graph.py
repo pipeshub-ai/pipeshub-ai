@@ -960,7 +960,7 @@ class KnowledgeGraph:
             "  • A record whose content is not indexed yet has no text to search. When its name "
             "matches the query it is listed after the content blocks, in a block of its own, "
             "labelled 'content not indexed yet'. Unless its note says its content cannot be read, read "
-            "it with fetch_record before answering from it (the first read can take up to a minute); "
+            "it with fetch_record before answering from it (the first read can take a minute or more); "
             "use only its name and link when that read says it cannot be read.\n\n"
             "When to combine with other tools:\n"
             "  - Call navigate() on any returned Record ID to see its children, siblings, "
