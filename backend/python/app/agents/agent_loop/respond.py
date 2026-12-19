@@ -332,8 +332,20 @@ class AnswerFinalizer:
         )
 
         segments = normalized_combined.split(delimiter)
-        if len(segments) != len(text_entries):  # never with a random boundary; never write one part's text into another
-            return "", citations
+        if len(segments) != len(text_entries):
+            # A link written across a part boundary joins two parts' text: the answer alone, so the text and citations
+            # it returns come from one pass, and no part's text lands in another.
+            roots = [part for part, nested in text_entries if not nested]
+            if not roots:
+                return "", []
+            normalized, citations = normalize_citations_and_chunks(
+                roots[-1]["content"], final_results, records,
+                ref_to_url=ref_to_url,
+                virtual_record_id_to_result=virtual_record_id_to_result,
+                web_records=web_records,
+            )
+            roots[-1]["content"] = normalized
+            return normalized, citations
         all_segments: list[str] = []
         for seg_idx, (part, nested) in enumerate(text_entries):
             part["content"] = segments[seg_idx]

@@ -1,9 +1,11 @@
 import logging
+import os
 import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.models.blocks import BlockType, GroupType
 from app.utils.chat_helpers import (
@@ -956,10 +958,22 @@ def _try_append_web_citation(
 
 def _minted_web_pages(ref_to_url: Mapping[str, str] | None) -> set[str]:
     """The web pages a tool gave the model a ref for: an http(s) URL that is not a record's page."""
+    urls = [url for url in (ref_to_url or {}).values() if url.startswith(("https://", "http://"))]
+    # A record's page is on the app's origin: `/record/42` on another site is a web page. The app's origin is the
+    # configured one and that of any block preview link; with neither known, every `/record/` link stays a record's.
+    app_origins = {_origin(url) for url in urls if re.search(r"/record/[^/]+/preview", url)}
+    if frontend := os.getenv("FRONTEND_PUBLIC_URL"):
+        app_origins.add(_origin(frontend))
     return {
-        url for url in (ref_to_url or {}).values()
-        if url.startswith(("https://", "http://")) and _extract_record_id_from_url(url) is None
+        url for url in urls
+        if _extract_record_id_from_url(url) is None
+        or (app_origins and _origin(url) not in app_origins and not re.search(r"/record/[^/]+/preview", url))
     }
+
+
+def _origin(url: str) -> tuple[str, str]:
+    parts = urlsplit(url)
+    return parts.scheme.lower(), parts.netloc.lower()
 
 
 def _cite_minted_web_page(

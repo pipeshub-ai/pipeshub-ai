@@ -2761,6 +2761,25 @@ class TestMintedWebPageWithoutRecordKeepsItsLink:
         )
         assert cites == [] and "record" not in text
 
+    @pytest.mark.parametrize("frontend", [None, BASE])
+    def test_a_record_path_on_another_site_is_a_web_page(self, monkeypatch, frontend) -> None:
+        if frontend is None:
+            monkeypatch.delenv("FRONTEND_PUBLIC_URL", raising=False)
+        else:
+            monkeypatch.setenv("FRONTEND_PUBLIC_URL", frontend)
+        page = "https://catalog.example/record/42"
+        # With no configured origin, a block preview link in the same turn says which origin is the app's.
+        refs = {self.REF: page, "ref8": _url("rec-other", 0)}
+        text, cites = normalize_citations_and_chunks(f"Cap [source]({self.REF}).", [], records=[], ref_to_url=refs)
+        assert [c["metadata"]["webUrl"] for c in cites] == [page]
+
+    def test_a_record_landing_page_on_the_apps_origin_is_still_a_record(self, monkeypatch) -> None:
+        monkeypatch.setenv("FRONTEND_PUBLIC_URL", BASE)
+        text, cites = normalize_citations_and_chunks(
+            f"Cap [source]({self.REF}).", [], records=[], ref_to_url={self.REF: f"{BASE}/record/rec-gone"},
+        )
+        assert cites == [] and "record" not in text
+
     def test_an_invented_ref_is_still_dropped(self) -> None:
         text, cites = normalize_citations_and_chunks(
             "Deaths were 610,000 [source](https://ref9.xyz).", [], records=[],

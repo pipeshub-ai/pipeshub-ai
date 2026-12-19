@@ -82,3 +82,17 @@ async def test_a_cut_off_answer_numbers_its_sub_agents_citations_with_its_own() 
     saved_child = response["parts"][0]["parts"][0]["content"]
     assert pages[_number(saved_child)] == PAGE_A
     assert pages[_number(response["answer"])] == PAGE_B
+
+
+def test_a_link_across_a_part_boundary_keeps_the_answers_text_and_citations_together() -> None:
+    parts = [
+        {"type": "sub_agent", "runId": "run-1", "parts": [{"type": "text", "content": "Child [source"}]},
+        {"type": "text", "content": "](ref1) Parent [1](ref2)"},
+    ]
+    answer, citations = AnswerFinalizer._normalize_all_parts_citations(
+        None, parts, [], [], {"ref1": PAGE_A, "ref2": PAGE_B}, {}, [],
+    )
+    pages = {c["chunkIndex"]: c["metadata"]["webUrl"] for c in citations}
+    chips = re.findall(r"\[(\d+)\]\((https?://[^)]+)\)", answer)
+    assert parts[1]["content"] == answer
+    assert chips and all(pages[int(num)] == url for num, url in chips)
