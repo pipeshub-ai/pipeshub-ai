@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import ANY
+
 import pytest
 
 from app.agents.agent_loop.skills.graph_store import move_skills, transfer_skill_author
@@ -220,3 +222,38 @@ async def test_a_skill_from_before_generations_has_its_history_stamped_before_it
     assert await transfer_skill_author(g, ORG, ["uk", "u1"], "hk") == (1, 0)
     skill, version = g.docs["agentSkills"]["org-1_mine"], g.docs["agentSkillVersions"]["mine_v1"]
     assert skill["createdBy"] == "hk" and skill["generation"] and version["generation"] == skill["generation"]
+
+
+async def test_a_move_stopped_before_its_edges_is_finished_by_running_it_again() -> None:
+    g = _owned_by_uk()
+    create = g.batch_create_edges
+
+    async def crash(*_: object, **__: object) -> bool:
+        raise ConnectionError("stopped after the author write")
+
+    g.batch_create_edges = crash  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await move_skills(g, ORG, ["uk", "u1"], "hk")
+    assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "hk" and _edges_unmoved(g)
+    g.batch_create_edges = create  # type: ignore[method-assign]
+    assert await move_skills(g, ORG, ["uk", "u1"], "hk") == 0  # nothing left to move, only its edges
+    assert g.edge("permission", "users", "hk", "agentSkills", "org-1_mine") == {
+        "type": "USER", "role": "OWNER", "createdAtTimestamp": ANY, "updatedAtTimestamp": ANY,
+    }
+    assert g.edge("permission", "users", "uk", "agentSkills", "org-1_mine") is None
+
+
+async def test_a_skill_created_again_by_its_old_owner_before_the_edges_keeps_its_own() -> None:
+    """The heir deletes what moved to them and the previous owner creates the name again, all before the edge writes."""
+    g = _owned_by_uk()
+    write = g.update_node_fields_if_match
+
+    async def then_recreated(*args: object, **kwargs: object) -> bool:
+        landed = await write(*args, **kwargs)  # type: ignore[arg-type]
+        g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk", generation="gen-2", updatedAtTimestamp=9)
+        return landed
+
+    g.update_node_fields_if_match = then_recreated  # type: ignore[method-assign]
+    assert await move_skills(g, ORG, ["uk", "u1"], "hk") == 1
+    assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
+    assert _edges_unmoved(g)

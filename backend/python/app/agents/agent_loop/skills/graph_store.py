@@ -2813,13 +2813,41 @@ async def move_skills(
     if not ids:
         return 0
     moved = 0
-    personal = [
+    docs = [
         (key, doc) for doc in await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id}, raise_on_error=True)
-        if (key := _doc_id(doc)) is not None
-        and doc.get("source") != SkillSource.BUILTIN.value
-        and doc.get("createdBy") in ids
+        if (key := _doc_id(doc)) is not None and doc.get("source") != SkillSource.BUILTIN.value
     ]
+    personal = [(key, doc) for key, doc in docs if doc.get("createdBy") in ids]
+    # A move that stopped between the author write and the edge writes: the heir is the author, and a previous
+    # author still holds its OWNER edge. Running the move again finishes those edges.
+    held = set()
+    for a in ids:
+        for edge in await graph.get_edges_from_node(f"{_USERS}/{a}", _PERMISSION, raise_on_error=True):
+            target = str(edge.get("_to") or "")
+            if target.startswith(f"{_SKILLS}/") and edge.get("role") == "OWNER":
+                held.add(target.split("/", 1)[1])
+    unfinished = [(key, doc) for key, doc in docs if doc.get("createdBy") == heir_key and key in held]
     now = get_epoch_timestamp_in_ms()
+
+    async def move_edges(key: str, generation: object) -> None:
+        """The OWNER edges follow the author, only while the skill is still the creation that moved to the heir: one
+        the heir deleted and someone created again under the name keeps its own."""
+        current = await graph.get_document(key, _SKILLS, raise_on_error=True)
+        if current is None or current.get("createdBy") != heir_key or current.get("generation") != generation:
+            return
+        # shortcut: checked just before, not bound to the edge writes: a delete-and-recreate landing between this read
+        # and the writes still gets its edges changed. Upgrade to a conditional edge write if the graph gets one.
+        await graph.batch_create_edges([{
+            "from_id": heir_key, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS,
+            "type": "USER", "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now,
+        }], _PERMISSION)
+        await graph.batch_delete_edges(
+            [{"from_id": a, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS} for a in ids if a != heir_key],
+            _PERMISSION,
+        )
+
+    for key, doc in unfinished:
+        await move_edges(key, doc.get("generation"))
 
     def heirs_share(doc: Mapping[str, Any]) -> dict[str, Any]:
         shares = _shares_of(doc)
@@ -2868,18 +2896,8 @@ async def move_skills(
             raise RuntimeError(f"Skill {key} kept changing while it was transferred; try again")
         if doc is None or doc.get("createdBy") not in ids or doc.get("generation") not in creation:
             continue  # deleted, recreated or given to someone else meanwhile: its edges are not this move's
-        # The edges follow the author only once it moved, bound to the same creation.
-        # shortcut: a crash between the author write and these edge writes leaves the old OWNER edges; the
-        # author field governs access, and the leaver's edges go with their node. Upgrade to a transaction if
-        # the edges ever gate access on their own.
-        await graph.batch_create_edges([{
-            "from_id": heir_key, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS,
-            "type": "USER", "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now,
-        }], _PERMISSION)
-        await graph.batch_delete_edges(
-            [{"from_id": a, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS} for a in ids if a != heir_key],
-            _PERMISSION,
-        )
+        # The edges follow the author only once it moved. A stop before they do is finished by the next run.
+        await move_edges(key, generation)
     return moved
 
 
