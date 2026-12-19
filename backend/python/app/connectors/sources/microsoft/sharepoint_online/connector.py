@@ -3594,7 +3594,16 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         return record is not None and record.is_deleted and record.delete_source == DeleteSource.CONNECTOR
 
     def _page_in_scope(self, page: SitePage) -> bool:
-        return self._pass_page_date_filters(page) and not self._is_system_page(page)
+        return self._page_in_chosen_place(page) and self._pass_page_date_filters(page) and not self._is_system_page(page)
+
+    def _page_in_chosen_place(self, page: SitePage) -> bool:
+        """A page is in its site's Site Pages library and in no folder: folders chosen under In leave it out, and the
+        library filter judges it as that library. A held folder filter writes what it finds, so a mistyped folder
+        removes nothing."""
+        if not self._folder_scope.is_everything and not self._folder_scope.exclude and not self._folder_scope_held:
+            return False
+        library = re.match(r"(?i)(.*?/sitepages)(?:/|$)", getattr(page, 'web_url', None) or '')
+        return library is None or self._pass_drive_key_filters(self._normalize_document_library_url(library.group(1)))
 
     @staticmethod
     def _is_system_page(page: SitePage) -> bool:
@@ -3622,7 +3631,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             existing_record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, page_id)
             if not self._page_in_scope(page):
                 if existing_record is not None and not existing_record.is_deleted:
-                    # Synced before, and the date filters leave it out now: it leaves PipesHub as a file does.
+                    # Synced before, and the filters leave it out now: it leaves PipesHub as a file does.
                     yield (None, [], RecordUpdate(
                         record=None, external_record_id=page_id, is_new=False, is_updated=False, is_deleted=True,
                         metadata_changed=False, content_changed=False, permissions_changed=False,

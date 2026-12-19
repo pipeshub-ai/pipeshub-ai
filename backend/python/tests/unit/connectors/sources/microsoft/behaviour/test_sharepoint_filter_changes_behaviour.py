@@ -28,6 +28,7 @@ from sharepoint_behaviour_fakes import (
     LIBRARY_REST,
     ROOT_ITEM_ID,
     SITE_ID,
+    SITE_URL,
     SP_HOST,
     delta_path,
     delta_url,
@@ -199,6 +200,21 @@ def a_child_grant_unread(api: Any) -> None:  # noqa: ANN401
 
 def the_children_unlisted(api: Any) -> None:  # noqa: ANN401
     api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/f-sub/children", graph_error(403, "accessDenied"))
+
+
+class TestPagesUnderTheLibraryFilter:
+    @pytest.mark.parametrize(("library", "operator", "kept"), [
+        ("Ops Docs", "in", False), ("Ops Docs", "not_in", True), ("SitePages", "in", True), ("SitePages", "not_in", False),
+    ])
+    async def test_a_page_is_judged_as_its_site_pages_library(
+        self, synced: Any, db: Any, checkpoints: Any, library: str, operator: str, kept: bool,  # noqa: ANN401
+    ) -> None:
+        url = synced._normalize_document_library_url(f"{SITE_URL}/{library}")
+        set_filters(synced, drive_ids={"operator": operator, "value": [url], "type": "multiselect"})
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert ({"pg1", "pg2"} <= set(db.records)) is kept
 
 
 class TestWhatAFilterRemovedComesBack:
