@@ -307,6 +307,22 @@ class TestPagesLeftOutByWhereTheyAre:
             assert (HOME in stored(db)) is kept
 
 
+    @pytest.mark.parametrize("mode", EVERY_MODE)
+    async def test_a_page_in_a_folder_named_sitepages_is_kept_by_its_site_pages_library(
+        self, connector: SharePointConnector, api: Any, db: Any, mode: str,  # noqa: ANN401
+    ) -> None:
+        url = f"{SITE_URL}/SitePages/SitePages/home.aspx"
+        db.records[HOME].weburl = url
+        api.on("GET", f"{PAGES}/{HOME}", {**home_page(), "webUrl": url})
+        library = connector._normalize_document_library_url(f"{SITE_URL}/SitePages")
+        saved(connector, sync={"drive_ids": {"operator": "in", "type": "multiselect", "value": [library]}})
+        writes = len(db.record_batches)
+
+        await reindex(connector, db, mode, [HOME])
+
+        assert HOME in indexed(db, writes)
+
+
 class TestSavedFiltersUnreadable:
     @pytest.mark.parametrize("mode", EVERY_MODE)
     async def test_a_failed_read_stops_the_reindex_before_any_status_changes(

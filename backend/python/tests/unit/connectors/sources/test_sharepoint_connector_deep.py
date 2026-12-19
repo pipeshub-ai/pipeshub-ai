@@ -631,6 +631,29 @@ class TestGetDocumentLibraryOptions:
         assert 'contentclass:STS_List_WebPageLibrary' in str(c.msgraph_client.search_query.await_args)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("summary", "view"), [("WebPageLibrary", ""), ("", "/Forms/AllPages.aspx")])
+    async def test_a_wiki_library_is_not_offered(self, summary: str, view: str) -> None:
+        """The page-library search finds wiki libraries too; only Site Pages is offered of those."""
+        c, *_ = _make_connector()
+        c.msgraph_client = MagicMock()
+        raw = MagicMock()
+        raw.additional_data = {'value': [{'hitsContainers': [{'total': 1, 'hits': [{
+            'resource': {
+                'id': 'lib-wiki',
+                'webUrl': f'https://contoso.sharepoint.com/sites/test/Wiki{view}',
+                'name': 'Wiki',
+                'displayName': 'Wiki',
+                'parentReference': {'siteId': 's1'},
+            },
+            'summary': summary,
+        }]}]}]}
+        c.msgraph_client.search_query = AsyncMock(return_value=raw)
+
+        result = await c._get_document_library_options(page=1, limit=10, search="")
+
+        assert result.options == []
+
+    @pytest.mark.asyncio
     async def test_site_pages_chosen_is_still_not_synced_as_a_file_library(self) -> None:
         c, dep, *_ = _make_connector()
         drive = MagicMock()

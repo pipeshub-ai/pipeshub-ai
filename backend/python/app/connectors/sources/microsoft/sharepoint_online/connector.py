@@ -1503,7 +1503,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             async for item_tuple in self._process_site_drives(site_id, internal_site_record_group_id=site_record_group.id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
                 await consume(item_tuple)
             await flush()
-            async for item_tuple in self._process_site_pages(site_id, site_name, modified_after, modified_before, created_after, created_before):
+            async for item_tuple in self._process_site_pages(
+                site_id, site_name, modified_after, modified_before, created_after, created_before,
+                site_url=site_record_group.web_url,
+            ):
                 await consume(item_tuple)
             await flush()
             self.logger.info(f"Completed sync for site '{site_name}' - processed {total_processed} items")
@@ -2526,7 +2529,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         scope = self.folder_scope(sync_filters)
         created_by, created_by_applied = await self._reindex_created_by_scope(sync_filters)
         by_file = self._narrows_files(sync_filters)
-        by_library = (libraries := sync_filters.get(SyncFilterKey.DRIVE_IDS)) is not None and not libraries.is_empty()
+        by_library = self._narrows_libraries(sync_filters)
         if scope.is_everything and created_by.is_everything and not by_file and not by_library:
             return SyncFilterCheck()
         reads: dict[str, DriveItem] = {}
@@ -2550,12 +2553,17 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             check = SyncFilterCheck(outside, (check.unsure | by_dates.unsure) - outside)
         if by_library:
             # A page is judged as its site's Site Pages library, by its stored address: a page never changes site.
-            outside = check.outside | {
-                record.id for record in records
-                if getattr(record.record_type, "value", record.record_type) == RecordType.SHAREPOINT_PAGE.value
-                and not self._page_in_chosen_library(record.weburl, sync_filters)
-            }
-            check = SyncFilterCheck(outside, check.unsure - outside)
+            site_urls: dict[str, str | None] = {}
+            outside = set(check.outside)
+            for record in records:
+                if getattr(record.record_type, "value", record.record_type) != RecordType.SHAREPOINT_PAGE.value:
+                    continue
+                site_id = record.external_record_group_id or ""
+                if site_id not in site_urls:
+                    site_urls[site_id] = await self._stored_site_url(site_id)
+                if not self._page_in_chosen_library(record.weburl, sync_filters, site_urls[site_id]):
+                    outside.add(record.id)
+            check = SyncFilterCheck(frozenset(outside), check.unsure - outside)
         _REINDEX_READS.set(reads)
         _REINDEX_PLACES.set(places)
         return check
@@ -2840,6 +2848,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             kept = scope.as_applied(await resolved_key(self.config_service, self.connector_id))
             return scope.located(users).kept_with(kept), False
         return applied, applied.found_among(users)
+
+    @staticmethod
+    def _narrows_libraries(sync_filters: FilterCollection) -> bool:
+        """Whether a library filter is saved."""
+        return (libraries := sync_filters.get(SyncFilterKey.DRIVE_IDS)) is not None and not libraries.is_empty()
 
     @staticmethod
     def _narrows_files(sync_filters: FilterCollection) -> bool:
@@ -3571,7 +3584,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return None
         return pages
 
-    async def _remove_deleted_pages(self, site_id: str, listed_page_ids: set[str]) -> None:
+    async def _remove_deleted_pages(self, site_id: str, listed_page_ids: set[str], site_url: str | None = None) -> None:
         """Remove the stored pages of a site that its complete page listing no longer has.
 
         One the source still has is noted kept for a full sync in progress, unless the filters or the system-page
@@ -3598,7 +3611,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if gone:
                 self.logger.info(f"🗑️ Page {record.record_name} is gone at the source; removing it")
                 await self.data_entities_processor.on_record_deleted(record_id=record.id)
-            elif source_page is None or self._page_in_scope(source_page):
+            elif source_page is None or self._page_in_scope(source_page, site_url):
                 self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
             elif not record.is_deleted:
                 await self._handle_record_updates(self._page_removed(record.external_record_id))
@@ -3609,29 +3622,44 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         source deleted it): writing it again restores it. One a user deleted stays in the trash."""
         return record is not None and record.is_deleted and record.delete_source == DeleteSource.CONNECTOR
 
-    def _page_in_scope(self, page: SitePage) -> bool:
-        return self._page_in_chosen_place(page) and self._pass_page_date_filters(page) and not self._is_system_page(page)
+    def _page_in_scope(self, page: SitePage, site_url: str | None = None) -> bool:
+        return (
+            self._page_in_chosen_place(page, site_url) and self._pass_page_date_filters(page)
+            and not self._is_system_page(page)
+        )
 
-    def _page_in_chosen_place(self, page: SitePage) -> bool:
+    def _page_in_chosen_place(self, page: SitePage, site_url: str | None = None) -> bool:
         """A page is in its site's Site Pages library and in no folder: folders chosen under In leave it out, and the
         library filter judges it as that library. A held folder filter writes what it finds, so a mistyped folder
         removes nothing."""
         if self._folders_leave_out_pages(self._folder_scope) and not self._folder_scope_held:
             return False
-        return self._page_in_chosen_library(getattr(page, 'web_url', None))
+        return self._page_in_chosen_library(getattr(page, 'web_url', None), site_url=site_url)
 
     @staticmethod
     def _folders_leave_out_pages(scope: FolderIdScope) -> bool:
         """Folders chosen under In hold no page: a page is in no folder."""
         return not scope.is_everything and not scope.exclude
 
-    def _page_in_chosen_library(self, web_url: str | None, filters: FilterCollection | None = None) -> bool:
-        """The library filter's answer for a page, judged as its site's Site Pages library: the URL up to its last
-        SitePages segment, as a site may itself be named sitepages."""
-        library = re.match(r"(?i)(.*/sitepages)/", web_url or '')
-        return library is None or self._pass_drive_key_filters(
-            self._normalize_document_library_url(library.group(1)), filters
-        )
+    def _page_in_chosen_library(
+        self, web_url: str | None, filters: FilterCollection | None = None, site_url: str | None = None,
+    ) -> bool:
+        """The library filter's answer for a page, judged as its site's Site Pages library: the site's address and
+        /SitePages. Where the site is not known, the first SitePages segment after the site's path: a site may be
+        named sitepages, and so may a folder in the library."""
+        page = self._normalize_document_library_url(web_url or '')
+        site = self._normalize_document_library_url(site_url or '')
+        if site and page.startswith(f"{site}/sitepages/"):
+            return self._pass_drive_key_filters(f"{site}/sitepages", filters)
+        library = re.match(r"([^/]+(?:/(?:sites|teams)/[^/]+)?.*?/sitepages)/", page)
+        return library is None or self._pass_drive_key_filters(library.group(1), filters)
+
+    async def _stored_site_url(self, site_id: str | None) -> str | None:
+        """The address of a synced site, as its record group holds it."""
+        group = await self.data_entities_processor.get_record_group_by_external_id(
+            self.connector_id, site_id
+        ) if site_id else None
+        return getattr(group, 'web_url', None)
 
     @staticmethod
     def _page_removed(page_id: str) -> RecordUpdate:
@@ -3647,7 +3675,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         display_name = getattr(user_identity, 'display_name', '') or '' if user_identity else ''
         return display_name.lower() == 'system account'
 
-    async def _process_site_pages(self, site_id: str, site_name: str, modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None) -> AsyncGenerator[Tuple[Record, List[Permission], RecordUpdate], None]:
+    async def _process_site_pages(self, site_id: str, site_name: str, modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None, *, site_url: str | None = None) -> AsyncGenerator[Tuple[Record, List[Permission], RecordUpdate], None]:
         """The site's pages: new and changed ones (by eTag), and deletions once the listing is complete."""
         pages = await self._list_site_pages(site_id)
         if pages is None:
@@ -3664,7 +3692,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 continue
             listed.add(page_id)
             existing_record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, page_id)
-            if not self._page_in_scope(page):
+            if not self._page_in_scope(page, site_url):
                 if existing_record is not None and not existing_record.is_deleted:
                     # Synced before, and the filters leave it out now: it leaves PipesHub as a file does.
                     yield (None, [], self._page_removed(page_id))
@@ -3720,7 +3748,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             pages_processed_count += 1
 
         yield DRIVE_CHECKPOINT
-        await self._remove_deleted_pages(site_id, listed)
+        await self._remove_deleted_pages(site_id, listed, site_url)
         self.logger.info(f"✅ Processed {pages_processed_count} pages for site {site_name}")
 
     async def _create_page_record(self, page: SitePage, site_id: str, site_name: str, existing_record: Optional[SharePointPageRecord] = None) -> Optional[SharePointPageRecord]:
@@ -5096,8 +5124,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 return None
 
             saved = await within.get() if within is not None else None
+            site_url = await self._stored_site_url(site_id) if saved is not None and self._narrows_libraries(
+                saved.sync_filters
+            ) else None
             if saved is not None and not (
-                self._page_in_chosen_library(getattr(page, 'web_url', None), saved.sync_filters)
+                self._page_in_chosen_library(getattr(page, 'web_url', None), saved.sync_filters, site_url)
                 and self._pass_page_date_filters(page, saved.sync_filters)
             ):
                 return await self._remove_reindexed_record(record)
@@ -5624,7 +5655,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 return None
 
             normalized_url = self._normalize_document_library_url(web_url)
-            is_document_library = 'DocumentLibrary' in summary or not summary or normalized_url.endswith('/sitepages')
+            # A hit does not carry its content class: a page library is known by its summary or its All Pages view,
+            # and only Site Pages is offered (wiki libraries are page libraries too).
+            page_library = 'WebPageLibrary' in summary or '/forms/allpages.aspx' in web_url.lower()
+            is_document_library = normalized_url.endswith('/sitepages') or (
+                not page_library and ('DocumentLibrary' in summary or not summary)
+            )
             if not is_document_library:
                 return None
             if '/Lists/' in web_url:

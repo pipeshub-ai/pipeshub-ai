@@ -231,6 +231,28 @@ class TestPagesUnderTheLibraryFilter:
 
         assert synced._page_in_chosen_place(SimpleNamespace(web_url=f"{site}/SitePages/home.aspx")) is kept
 
+    @pytest.mark.parametrize(("operator", "kept"), [("in", True), ("not_in", False)])
+    async def test_a_page_in_a_folder_named_sitepages_is_judged_by_its_site_pages_library(
+        self, synced: Any, operator: str, kept: bool,  # noqa: ANN401
+    ) -> None:
+        library = synced._normalize_document_library_url(f"{SITE_URL}/SitePages")
+        synced.sync_filters = FilterCollection.from_dict(
+            {"drive_ids": {"operator": operator, "value": [library], "type": "multiselect"}}
+        )
+
+        assert synced._page_in_chosen_place(SimpleNamespace(web_url=f"{SITE_URL}/SitePages/SitePages/home.aspx")) is kept
+
+    async def test_a_subsite_named_sitepages_is_judged_by_its_own_library_where_the_site_is_known(
+        self, synced: Any,  # noqa: ANN401
+    ) -> None:
+        subsite = f"{SITE_URL}/sitepages"
+        library = synced._normalize_document_library_url(f"{subsite}/SitePages")
+        synced.sync_filters = FilterCollection.from_dict(
+            {"drive_ids": {"operator": "in", "value": [library], "type": "multiselect"}}
+        )
+
+        assert synced._page_in_chosen_place(SimpleNamespace(web_url=f"{subsite}/SitePages/home.aspx"), subsite)
+
 
 class TestWhatAFilterRemovedComesBack:
     async def test_a_library_excluded_then_included_again_is_restored(
