@@ -61,7 +61,7 @@ export function isNewer(latest: string, current: string | null): boolean {
   return b.pre && !a.pre;
 }
 
-// GitHub's answer crosses a trust boundary: keep only a well-formed version and a link to this repository's releases.
+// GitHub's answer crosses a trust boundary: keep only a well-formed version, and link to it on this repository's releases.
 export function parseRelease(body: unknown): Release | null {
   if (body === null || typeof body !== 'object') return null;
   const r = body as Record<string, unknown>;
@@ -69,10 +69,8 @@ export function parseRelease(body: unknown): Release | null {
   const tag = typeof r.tag_name === 'string' ? r.tag_name.trim() : '';
   const parsed = parseVersion(tag);
   if (!parsed || parsed.pre) return null;
-  const url =
-    typeof r.html_url === 'string' && r.html_url.startsWith(RELEASE_PAGE_PREFIX)
-      ? r.html_url
-      : `${RELEASE_PAGE_PREFIX}tag/${encodeURIComponent(tag)}`;
+  // Built from the checked tag, never taken from html_url, so it can't point anywhere else.
+  const url = `${RELEASE_PAGE_PREFIX}tag/${encodeURIComponent(tag)}`;
   const version = tag.replace(/^v/, '');
   const name =
     typeof r.name === 'string' && r.name.trim() !== ''

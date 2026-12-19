@@ -24,14 +24,9 @@ const PLANS_PAGE = '/workspace/license/';
 
 export const upgradeCommand = (version: string): string => `./install.sh --upgrade --version ${version}`;
 
-const fetchStatus = async (): Promise<UpdateStatus | null> => {
-  try {
-    return (await apiClient.get<UpdateStatus>('/api/v1/health/updates', { suppressErrorToast: true })).data;
-  } catch {
-    // Not an admin of the install, or the check failed: no notice.
-    return null;
-  }
-};
+// A failure rejects, so SWR keeps the last answer (or shows nothing if there is none).
+const fetchStatus = async (): Promise<UpdateStatus> =>
+  (await apiClient.get<UpdateStatus>('/api/v1/health/updates', { suppressErrorToast: true })).data;
 
 const readDismissed = (): string | null => {
   try {
@@ -48,7 +43,7 @@ export function UpdateBanner() {
   const { data } = useSWR(isAdmin ? [SWR_NS.updateStatus] : null, fetchStatus, SWR_POLICY.list30s);
   const [dismissed, setDismissed] = useState(readDismissed);
   const [showSteps, setShowSteps] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
 
   const latest = data?.updateAvailable ? data.latest : null;
   if (!isAdmin || !latest || dismissed === latest.version) return null;
@@ -66,7 +61,7 @@ export function UpdateBanner() {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(command);
-      setCopied(true);
+      setCopiedCommand(command);
     } catch {
       // The command stays on screen to copy by hand.
     }
@@ -100,8 +95,8 @@ export function UpdateBanner() {
               <Text size="2" as="div">{t('updateNotice.composeSteps')}</Text>
               <Flex align="center" gap="2" mt="1" wrap="wrap">
                 <Code size="2" variant="ghost" data-testid="update-command">{command}</Code>
-                <Button size="1" variant="soft" onClick={copy}>
-                  {copied ? t('updateNotice.copied') : t('updateNotice.copy')}
+                <Button size="1" variant="soft" className="touch-hit" onClick={copy}>
+                  {copiedCommand === command ? t('updateNotice.copied') : t('updateNotice.copy')}
                 </Button>
               </Flex>
               <Text size="1" as="div" mt="1" style={{ color: 'var(--slate-11)' }}>
@@ -110,7 +105,7 @@ export function UpdateBanner() {
             </Box>
           )}
         </Box>
-        <IconButton size="1" variant="ghost" color="gray" onClick={dismiss} aria-label={t('updateNotice.dismiss')}>
+        <IconButton size="1" variant="ghost" color="gray" className="touch-hit" onClick={dismiss} aria-label={t('updateNotice.dismiss')}>
           <MaterialIcon name="close" size={16} />
         </IconButton>
       </Flex>

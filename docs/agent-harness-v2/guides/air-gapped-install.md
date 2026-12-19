@@ -272,7 +272,8 @@ run on hardened runc (`PIPESHUB_ENGINES_WITHOUT_GVISOR=true`); keep gVisor in pr
   Turn it off on an air-gapped install.
 - **The update check** asks GitHub once a day, when an admin opens the app, whether a newer release is out, and
   sends no data about the install. It is on unless you set `UPDATE_CHECK=off` (Helm: `updateCheck.enabled: "off"`).
-  Turn it off on an air-gapped install; without a route out it only fails quietly and retries hourly.
+  Turn it off on an air-gapped install; without a route out it only fails quietly and retries hourly. `install.sh`
+  does not save it, so put `UPDATE_CHECK=off` in your `PIPESHUB_ENV_EXTRA` file on a first install, or add the line to `.env`.
 - **Skill import** from npm, GitHub, the skill catalog or a URL is refused with `SKILL_IMPORT_FROM_INTERNET=false`
   (Helm: `config.skillImportFromInternet: "false"`). Uploading a skill as a `.zip` or `.tar.gz` still works. The
   installer does not write this key, and a value exported in your shell is lost when the installer re-runs itself

@@ -61,8 +61,13 @@ describe('update-check.utils', () => {
     })
 
     it('never links anywhere but this repository on GitHub', () => {
-      const parsed = parseRelease(release('v1.4.0', { html_url: 'https://evil.example/releases/v1.4.0' }))
-      expect(parsed?.url).to.equal('https://github.com/pipeshub-ai/pipeshub-ai/releases/tag/v1.4.0')
+      for (const html_url of [
+        'https://evil.example/releases/v1.4.0',
+        'https://github.com/pipeshub-ai/pipeshub-ai/releases/../../../evil',
+      ]) {
+        const parsed = parseRelease(release('v1.4.0', { html_url }))
+        expect(parsed?.url).to.equal('https://github.com/pipeshub-ai/pipeshub-ai/releases/tag/v1.4.0')
+      }
     })
 
     it('falls back to the version for a missing name and to null for a bad date', () => {

@@ -33189,9 +33189,10 @@ paths:
       summary: Whether a newer release is available
       description: |
         Compares the running version with the latest published release of
-        `pipeshub-ai/pipeshub-ai` on GitHub, for the admin's update notice. GitHub is asked at most
-        once a day (once an hour after a failure), only when this route is called, with no
-        information about the install. `UPDATE_CHECK=off` turns the check off: nothing is sent and
+        `pipeshub-ai/pipeshub-ai` on GitHub, for the admin's update notice. Each app process asks
+        GitHub at most once a day (once an hour after a failure), only when this route is called,
+        with no information about the install; replicas keep separate answers and a restart clears
+        them. `UPDATE_CHECK=off` turns the check off: nothing is sent and
         `enabled` is false. `updateAvailable` is false when the running version is not a release
         (a local build). Guarded by `platformAdminCheck`. Answered with `Cache-Control: no-store`.
       operationId: getUpdateStatus
