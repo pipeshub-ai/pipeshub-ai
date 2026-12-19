@@ -587,9 +587,13 @@ describe('user and group audit lines (HTTP)', function () {
       publishFails = true;
       expect((await call('POST', U, ada, { fullName: 'Dora Demo', email: DEMO, password: PASSWORD })).status).to.equal(500);
       expect(credentialDiscards).to.equal(1);
+      // An existing row for a brand-new account means the starting password was not stored: the create fails
+      // rather than answering 201 for an account that cannot sign in, and discards nothing it did not write.
+      publishFails = false;
       credentialOutcome = 'existing';
       expect((await call('POST', U, ada, { fullName: 'Dora Demo', email: DEMO, password: PASSWORD })).status).to.equal(500);
       expect(credentialDiscards).to.equal(1);
+      expect(users.some((u) => u.email === DEMO)).to.equal(false);
     });
 
     it('T4 invite two new addresses → one user.invite per invitee', async () => {

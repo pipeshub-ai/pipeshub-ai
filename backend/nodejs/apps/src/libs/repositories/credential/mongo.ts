@@ -1,4 +1,5 @@
 import { UserCredentials } from '../../../modules/auth/schema/userCredentials.schema';
+import { ValidationError } from '../../errors/validation.error';
 import { toPlain } from '../plain';
 import type { CredentialDto, CredentialRepository } from './types';
 
@@ -154,6 +155,9 @@ export class MongoCredentialRepository implements CredentialRepository {
     hashedPassword: string;
     ipAddress: string | undefined;
   }): Promise<'created' | 'existing'> {
+    // updateOne skips the schema's `required` check, which the create used to get from save().
+    if (input.ipAddress === undefined || input.ipAddress === '')
+      throw new ValidationError('ipAddress is required', []);
     // One atomic step: written only when the account has no credential row, so a row that exists (an OTP row, or
     // one a concurrent request wrote) is never written over. There is no unique index on (userId, orgId): two
     // simultaneous upserts for the same account could both insert, which a create cannot cause (its account id is
@@ -166,9 +170,7 @@ export class MongoCredentialRepository implements CredentialRepository {
           orgId: input.orgId,
           isDeleted: false,
           hashedPassword: input.hashedPassword,
-          ...(input.ipAddress !== undefined
-            ? { ipAddress: input.ipAddress }
-            : {}),
+          ipAddress: input.ipAddress,
         },
       },
       { upsert: true },

@@ -344,17 +344,16 @@ export class PgIdentityPort implements IdentityPort, Importable {
   }): Promise<'created' | 'existing'> {
     if (input.ipAddress === undefined || input.ipAddress === '')
       throw new ValidationError('ipAddress is required', []);
-    // Read first: a credential already stored for the account is never written over.
-    if ((await this.find(input.userId, input.orgId)) !== null)
-      return 'existing';
-    await this.changed(
+    // One statement: a credential already stored for the account is never written over, and a row that appears
+    // concurrently gives the same answer rather than a key violation.
+    const inserted = await this.changed(
       input.userId,
       input.orgId,
       `/* pipeshub:identity.credential_create */ INSERT INTO identity.user_credentials (org_id, user_id, password_hash, ip_address)
-        VALUES ($1, $2, $3, $4)`,
+        VALUES ($1, $2, $3, $4) ON CONFLICT (org_id, user_id) DO NOTHING`,
       [input.hashedPassword, stripNul(input.ipAddress, 'identity', 'ip')],
     );
-    return 'created';
+    return inserted > 0 ? 'created' : 'existing';
   }
 
   touchOnRefresh(

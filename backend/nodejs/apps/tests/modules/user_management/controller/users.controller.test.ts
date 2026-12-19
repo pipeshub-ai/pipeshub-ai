@@ -4986,6 +4986,8 @@ describe('UserController', () => {
   // -----------------------------------------------------------------------
   describe('createUser - success', () => {
     beforeEach(() => {
+      // Every request has an address; the credential store requires it for a starting password.
+      req.ip = '10.0.0.1';
       // A sample-account address looks for removed leftovers first; none here.
       sinon.stub(getUserRepository(), 'listRemovedIdsByEmail').resolves([]);
     });

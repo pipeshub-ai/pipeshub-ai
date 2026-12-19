@@ -1186,6 +1186,13 @@ export class UserController {
           credentialWritten =
             (await saveStartingCredential(newUser, hashedPassword, req.ip)) ===
             'created';
+          // This route's credentials belong to the account just saved, so one already there means the starting
+          // password was not stored: answering 201 would leave an account that cannot sign in.
+          if (!credentialWritten) {
+            throw new InternalServerError(
+              'The starting password could not be stored',
+            );
+          }
         } catch (credentialError) {
           await undoSavedAccount('its credential was not');
           throw credentialError;

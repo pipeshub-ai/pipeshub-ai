@@ -24,4 +24,16 @@ describe('MongoCredentialRepository.createWithPassword', () => {
     sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 0, matchedCount: 1 } as never);
     expect(await new MongoCredentialRepository().createWithPassword(input)).to.equal('existing');
   });
+
+  it('refuses a missing ip address, which updateOne would not validate', async () => {
+    const update = sinon.stub(UserCredentials, 'updateOne').resolves({ upsertedCount: 1 } as never);
+    let error: unknown;
+    try {
+      await new MongoCredentialRepository().createWithPassword({ ...input, ipAddress: undefined });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).to.be.instanceOf(Error);
+    expect(update.called).to.equal(false);
+  });
 });
