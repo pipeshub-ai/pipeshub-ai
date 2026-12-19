@@ -84,6 +84,7 @@ from .ops.scope import (
     _has_selection,
     browsable_app_ids,
     ids_by_turn_dates,
+    ids_refused_by_turn_filters,
     ids_within_scope,
     navigation_nameable_ids,
     resolve_scope,
@@ -652,6 +653,13 @@ class KnowledgeGraph:
                     # A connected app's limit is the most it may learn about: a copy
                     # beyond it reads exactly like no copy at all. So does a copy
                     # outside the turn's people, which may not be named.
+                    if turn_people_clauses(state) is not None or turn_dates_of(state) is not None:
+                        # A copy the person can open that only the turn's people or dates leave out is said to be.
+                        refused = await ids_refused_by_turn_filters(
+                            state, graph_provider, user_key, org_id, [match.id for match in result.matches],
+                        )
+                        if refused:
+                            return True, OUTSIDE_FILTERS_MESSAGE
                     if (
                         connection_sources_of(state.get("filters")) is not None
                         or turn_people_clauses(state) is not None
@@ -723,8 +731,10 @@ class KnowledgeGraph:
             held = await ids_by_turn_people(state, graph_provider, org_id, current) if current else None
             dated = await ids_by_turn_dates(state, graph_provider, org_id, current) if current else None
             if any(kept is not None and current[0] not in kept for kept in (held, dated)):
-                # The turn's people and dates hold for the node opened too; the listing opened it, so the user can.
-                return True, OUTSIDE_FILTERS_MESSAGE
+                # The turn's people and dates hold for the node opened too. The listing opened it as the reader; the
+                # person the run acts for may not open it, and then it reads as not there.
+                refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, current)
+                return (True, OUTSIDE_FILTERS_MESSAGE) if refused else (False, NODE_NOT_FOUND_MESSAGE)
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not

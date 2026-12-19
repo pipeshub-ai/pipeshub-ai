@@ -149,6 +149,20 @@ OUTSIDE_FILTERS_NOTE = (
 )
 
 
+def is_unread_answer(data: object) -> bool:
+    """Whether a successful fetch's text is a typed answer that read nothing (``outside_filters``,
+    ``index_not_ready``): a result for the model, never document text."""
+    from app.utils.not_indexed import INDEX_NOT_READY
+
+    if not isinstance(data, str) or not data.startswith("{"):
+        return False
+    try:
+        body = json.loads(data)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("status") in (OUTSIDE_FILTERS, INDEX_NOT_READY)
+
+
 def _unavailable_note(
     not_available: list[str],
     reasons: dict[str, str],

@@ -134,8 +134,9 @@ async def ids_by_turn_people(
 async def _matching_turn_people(
     state: dict[str, Any] | None, graph_provider: IGraphDBProvider, org_id: str, record_ids: list[str],
 ) -> set[str]:
-    """Of ``record_ids``, the records that pass the turn's people, read from each record's own edges. No access check
-    and no indexing gate: the caller applies its own access check, as for the scope's records.
+    """Of ``record_ids``, the records that pass the turn's people, read from each record's own edges, and that the
+    person a run acts for can open (the scope's records are checked for them too). No other access check and no
+    indexing gate: the caller applies its own reader check, as for the scope's records.
 
     Raises:
         PermissionVerificationUnavailableError: the people or the records could not be read.
@@ -167,11 +168,32 @@ async def _matching_turn_people(
                 found |= await graph_provider.get_record_ids_matching(
                     record_ids[start:start + RECORDS_MATCHING_MAX_IDS], org_id, people=refs,
                 )
+            found = await _caller_can_open(state, graph_provider, org_id, found)
     except PermissionVerificationUnavailableError:
         raise
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
     return found
+
+
+async def _caller_can_open(
+    state: dict[str, Any], graph_provider: IGraphDBProvider, org_id: str, record_ids: set[str],
+) -> set[str]:
+    """``record_ids`` less those the person a service-account run acts for cannot open; all of them without one."""
+    from app.agents.actions.knowledge_graph.ops.scope import (
+        ids_the_user_can_read,
+        turn_caller_key,
+    )
+    from app.harness.knowledge.caller import UNRESOLVED_CALLER
+
+    if not record_ids:
+        return record_ids
+    caller_key = await turn_caller_key(state, graph_provider, org_id)
+    if caller_key is None:
+        return record_ids
+    if caller_key == UNRESOLVED_CALLER:
+        return set()
+    return record_ids & await ids_the_user_can_read(graph_provider, caller_key, org_id, sorted(record_ids))
 
 
 async def ids_by_people_scope(

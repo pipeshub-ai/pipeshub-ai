@@ -428,23 +428,69 @@ async def ids_refused_by_turn_filters(
     caller_key: str | None = None,
 ) -> set[str]:
     """Of ``node_ids`` (refused by ``ids_within_scope``), those refused only by the filters the user set on the turn
-    (its people or dates): inside its sources, and readable by the reader (and by the caller, on a caller's behalf).
-    Saying such a record is outside the filters names nothing the user could not open; any other refusal still
-    reads as an id that does not exist.
+    (its people or dates): inside its sources, outside a switched-off demo app, and readable by the reader and by
+    the person a run acts for (``caller_key``, else the turn's ``callerUserId``). Saying such a record is outside
+    the filters names nothing the person could not open; any other refusal still reads as an id that does not exist.
 
     Raises:
         PermissionVerificationUnavailableError: the access check failed.
     """
     from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_clauses
+    from app.harness.knowledge.caller import UNRESOLVED_CALLER
 
     ids = [i for i in dict.fromkeys(node_ids) if i]
     if not ids or (turn_people_clauses(state) is None and turn_dates_of(state) is None):
         return set()
     inside = await ids_within_scope(state, graph_provider, user_key, org_id, ids, with_people=False)
-    readable = await ids_the_user_can_read(graph_provider, user_key, org_id, [i for i in ids if i in inside])
+    shown = await _ids_not_in_hidden_apps(state, graph_provider, [i for i in ids if i in inside])
+    readable = await ids_the_user_can_read(graph_provider, user_key, org_id, shown)
+    caller_key = caller_key or await turn_caller_key(state, graph_provider, org_id)
+    if caller_key == UNRESOLVED_CALLER:
+        return set()
     if caller_key and caller_key != user_key and readable:
         readable &= await ids_the_user_can_read(graph_provider, caller_key, org_id, sorted(readable))
     return readable
+
+
+async def turn_caller_key(
+    state: "Mapping[str, object]", graph_provider: "IGraphDBProvider", org_id: str,
+) -> str | None:
+    """The graph key of the person a service-account run acts for (``callerUserId``): None without one, and
+    ``UNRESOLVED_CALLER`` when one is named but not found, so nothing reads as theirs."""
+    from app.harness.knowledge.caller import UNRESOLVED_CALLER, caller_user_id_of
+    from app.utils.fetch_slack_thread import resolve_user_key
+
+    caller = caller_user_id_of(state.get("user_info"))
+    if not caller:
+        return None
+    return await resolve_user_key(graph_provider, caller, org_id) or UNRESOLVED_CALLER
+
+
+async def _ids_not_in_hidden_apps(
+    state: "Mapping[str, object]", graph_provider: "IGraphDBProvider", record_ids: list[str],
+) -> list[str]:
+    """``record_ids`` less the records of a switched-off demo app, which every browse treats as not there.
+
+    Raises:
+        PermissionVerificationUnavailableError: the records could not be read.
+    """
+    from app.config.constants.arangodb import CollectionNames
+    from app.exceptions.graph_db_exceptions import (
+        PermissionVerificationUnavailableError,
+    )
+    from app.modules.demo_data.chat import excluded_app_ids
+
+    hidden = excluded_app_ids(dict(state))
+    if not hidden or not record_ids:
+        return record_ids
+    try:
+        rows = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "id", record_ids, return_fields=["id", "connectorId"], raise_on_error=True,
+        )
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    out = {str(row.get("id")) for row in rows or [] if isinstance(row, dict) and row.get("connectorId") in hidden}
+    return [i for i in record_ids if i not in out]
 
 
 async def ids_the_user_can_read(
@@ -622,6 +668,24 @@ _SELECTED_KINDS = {"apps": "app", "kb": "collection", "recordGroups": "record gr
 _SELECTED_RECORD_KEYS = frozenset({"records", "recordsExact"})
 
 
+async def turn_filters_refusal(
+    state: "ChatState", graph_provider: object, user_key: str, org_id: str, node_id: str,
+) -> str | None:
+    """Why the turn's people or dates refuse a browse of ``node_id`` (already inside its sources), or None. A node
+    only those filters leave out is said to be, when the person can open it (``ids_refused_by_turn_filters``); any
+    other reads as one that does not exist. A chat attachment and a container always pass."""
+    from app.agents.actions.knowledge_graph.ops.turn_people import (
+        ids_by_turn_people,
+    )
+
+    held = await ids_by_turn_people(state, graph_provider, org_id, [node_id])
+    dated = await ids_by_turn_dates(state, graph_provider, org_id, [node_id])
+    if all(kept is None or node_id in kept for kept in (held, dated)):
+        return None
+    refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, [node_id])
+    return OUTSIDE_FILTERS_MESSAGE if node_id in refused else NODE_NOT_FOUND_MESSAGE
+
+
 async def selection_browse_refusal(
     state: "ChatState", graph_provider: object, user_key: str, org_id: str, node_id: str | None,
 ) -> str | None:
@@ -638,18 +702,7 @@ async def selection_browse_refusal(
         inside = await ids_within_scope(state, graph_provider, user_key, org_id, [node_id], with_people=False)
         if node_id not in inside:
             return SELECTION_OUTSIDE_MESSAGE
-        from app.agents.actions.knowledge_graph.ops.turn_people import (
-            ids_by_turn_people,
-        )
-
-        # The sources decide first. A node outside only the turn's people or dates is said to be, when the user can
-        # open it; one they cannot open reads as one that does not exist, with or without those filters.
-        held = await ids_by_turn_people(state, graph_provider, org_id, [node_id])
-        dated = await ids_by_turn_dates(state, graph_provider, org_id, [node_id])
-        if all(kept is None or node_id in kept for kept in (held, dated)):
-            return None
-        readable = await ids_the_user_can_read(graph_provider, user_key, org_id, [node_id])
-        return OUTSIDE_FILTERS_MESSAGE if node_id in readable else NODE_NOT_FOUND_MESSAGE
+        return await turn_filters_refusal(state, graph_provider, user_key, org_id, node_id)
     if not node_id:
         return SELECTION_BROWSE_HINT
     from app.modules.retrieval.selection_scope import resolve_request_scopes
@@ -661,6 +714,10 @@ async def selection_browse_refusal(
 
     if not await inside(filters):
         return SELECTION_OUTSIDE_MESSAGE
+    # A selected node is held to the turn's people and dates too, as without a selection.
+    refusal = await turn_filters_refusal(state, graph_provider, user_key, org_id, node_id)
+    if refusal:
+        return refusal
     if node_id in (filters.get("recordsExact") or []):
         # Still browsable when something else selected covers it with its subtree.
         others = {key: value for key, value in filters.items() if key != "recordsExact"}

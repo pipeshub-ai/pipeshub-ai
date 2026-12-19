@@ -496,7 +496,7 @@ class TestNavigateById:
         ):
             assert await KnowledgeGraph(state=state).navigate(node_id=ROB_REC) == (False, NODE_NOT_FOUND_MESSAGE)
 
-    async def test_a_copy_found_by_key_outside_the_people_is_not_named(self) -> None:
+    async def test_a_copy_found_by_key_outside_the_people_is_said_to_be_outside_and_not_named(self) -> None:
         state = _kg_state(DOMINIC)
         match = SimpleNamespace(id=ROB_REC, name="Robert's runbook", connector_name="Jira")
         with patch(
@@ -504,8 +504,9 @@ class TestNavigateById:
             new=AsyncMock(return_value=SimpleNamespace(matches=[match])),
         ):
             ok, text = await KnowledgeGraph(state=state).navigate(node_id="OPS-12")
-        assert not ok
-        assert ROB_REC not in text and "runbook" not in text and "outside" not in text
+        # The person can open it, so the answer is the one a read by id gets; it still names nothing.
+        assert (ok, text) == (True, OUTSIDE_FILTERS_MESSAGE)
+        assert ROB_REC not in text and "runbook" not in text
 
 
 class TestListFiles:

@@ -29,10 +29,12 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     OUTSIDE_FILTERS_MESSAGE,
     ids_by_turn_dates,
     ids_within_scope,
+    selection_browse_refusal,
 )
 from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.demo_data.chat import EXCLUDED_APP_IDS_STATE_KEY
 from app.modules.retrieval.allowed_scope import frozen_scope
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
@@ -280,3 +282,106 @@ class TestFetchUnderPeople:
         output, read = await _fetch(_state(person="u-dom"), [OUT])
         read.assert_not_awaited()
         assert output.success and json.loads(output.data)["status"] == OUTSIDE_FILTERS
+
+
+# ---------------------------------------------------------------------------
+# Who may be told a record is outside the filters
+# ---------------------------------------------------------------------------
+
+CALLER = "caller-1"
+
+
+def _on_behalf(state: dict[str, Any]) -> dict[str, Any]:
+    """A service-account run for a person who cannot open r-out or r-new (the reader can)."""
+    graph = state["graph_provider"]
+
+    async def user(*args: object, **kwargs: object) -> dict:
+        return {"_key": "ckey" if CALLER in (*args, kwargs.get("user_id")) else "ukey"}
+
+    def grant(user_key: str, _org_id: str, node_ids: Any = (), **_: object) -> AccessCheck:  # noqa: ANN401
+        ids = frozenset(i for i in (node_ids or ()) if i and i != HIDDEN and not (user_key == "ckey" and i in (OUT, NEW)))
+        return AccessCheck(node_ids=ids, node_ids_in_scope=ids)
+
+    graph.get_user_by_user_id = AsyncMock(side_effect=user)
+    graph.check_access = AsyncMock(side_effect=grant)
+    state["user_info"] = {"callerUserId": CALLER}
+    return state
+
+
+async def _open(state: dict[str, Any], record_id: str) -> tuple[bool, str]:
+    with patch(
+        "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate",
+        new=AsyncMock(return_value=_opened(record_id)),
+    ):
+        return await KnowledgeGraph(state=state).navigate(node_id=record_id)
+
+
+class TestWhoIsTold:
+    async def test_a_record_the_caller_cannot_open_reads_as_not_found_on_navigate(self) -> None:
+        assert await _open(_on_behalf(_state(dates=TURN)), OUT) == (False, NODE_NOT_FOUND_MESSAGE)
+        assert await _open(_on_behalf(_state(person="u-dom")), OUT) == (False, NODE_NOT_FOUND_MESSAGE)
+
+    async def test_a_record_the_caller_can_open_is_still_said_to_be_outside(self) -> None:
+        state = _on_behalf(_state(dates=TURN))
+        state["user_info"] = {"callerUserId": "someone-else"}
+        assert await _open(state, OUT) == (True, OUTSIDE_FILTERS_MESSAGE)
+
+    async def test_the_people_lookup_admits_nothing_the_caller_cannot_open(self) -> None:
+        state = _on_behalf(_state(person="u-dom"))
+        assert await ids_by_turn_people(state, state["graph_provider"], "org-1", [NEW]) == set()
+
+    async def test_a_switched_off_demo_record_reads_as_not_found(self) -> None:
+        state = _state(dates=TURN)
+        state[EXCLUDED_APP_IDS_STATE_KEY] = frozenset({JIRA})
+        assert await _open(state, OUT) == (False, NODE_NOT_FOUND_MESSAGE)
+
+
+class TestSelectedRecordUnderFilters:
+    async def test_a_selected_record_outside_the_dates_is_refused_before_listing(self) -> None:
+        state = _state(dates=TURN)
+        state["filters"] = {"recordGroups": ["group-1"]}
+        with patch(
+            "app.modules.retrieval.selection_scope.resolve_request_scopes", AsyncMock(return_value=(None, [])),
+        ):
+            assert await selection_browse_refusal(
+                state, state["graph_provider"], "ukey", "org-1", OUT,
+            ) == OUTSIDE_FILTERS_MESSAGE
+            assert await selection_browse_refusal(state, state["graph_provider"], "ukey", "org-1", IN) is None
+
+
+class TestNavigateByLink:
+    async def test_a_link_to_a_readable_record_outside_the_dates_says_so(self) -> None:
+        resolver = MagicMock()
+        resolver.resolve_many = AsyncMock(return_value=SimpleNamespace(matches=[SimpleNamespace(id=OUT)]))
+        with patch("app.agents.actions.knowledge_graph.knowledge_graph.RecordResolver", return_value=resolver):
+            assert await KnowledgeGraph(state=_state(dates=TURN)).navigate(node_id="ABC-12") == (
+                True, OUTSIDE_FILTERS_MESSAGE,
+            )
+
+    async def test_a_link_to_a_record_the_user_cannot_open_finds_nothing(self) -> None:
+        resolver = MagicMock()
+        resolver.resolve_many = AsyncMock(return_value=SimpleNamespace(matches=[SimpleNamespace(id=HIDDEN)]))
+        with patch("app.agents.actions.knowledge_graph.knowledge_graph.RecordResolver", return_value=resolver):
+            ok, text = await KnowledgeGraph(state=_state(dates=TURN)).navigate(node_id="ABC-12")
+        assert not ok and text != OUTSIDE_FILTERS_MESSAGE
+
+
+class TestWholeReadOfAnAnswerThatReadNothing:
+    @pytest.mark.parametrize("body", [
+        {"status": OUTSIDE_FILTERS, "recordIds": [OUT], "message": "outside"},
+        {"status": "index_not_ready", "records": [{"recordId": OUT, "name": "Runbook", "indexingStatus": "QUEUED"}]},
+    ])
+    async def test_the_prefetch_keeps_the_hint_and_never_pastes_the_answer(self, body: dict) -> None:
+        import logging
+
+        from app.agents.agent_loop.private_turn import WHOLE_READ_TARGET_STATE_KEY
+        from app.agents.chat_modes.setup import WHOLE_DOCUMENT_HINT, read_whole_target
+
+        context = SimpleNamespace(tool_state={WHOLE_READ_TARGET_STATE_KEY: OUT}, attachment_image_blocks=[])
+        goal = SimpleNamespace(attachment_text="", constraints=[])
+        output = SimpleNamespace(success=True, data=json.dumps(body))
+        with patch("app.agents.actions.knowledge_graph.ops.fetch.execute_fetch_record",
+                   AsyncMock(return_value=(output, None))), \
+             patch("app.agents.agent_loop.private_turn.shrink_history_for_read", AsyncMock(return_value=False)):
+            await read_whole_target(context, goal, log=logging.getLogger("test"))
+        assert goal.attachment_text == WHOLE_DOCUMENT_HINT
