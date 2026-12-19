@@ -59,6 +59,53 @@ async def test_a_purge_that_fails_still_deletes_the_skill(skill_blobs: InMemoryS
     assert graph._col(_SKILLS) == {}
 
 
+async def test_a_failed_purge_leaves_the_versions_for_the_janitor_which_then_removes_them_and_the_files(
+    skill_blobs: InMemorySkillResourceBlobs,
+) -> None:
+    from app.services.janitor.tasks.skill_orphans import SkillOrphansTask
+    from tests.unit.services.janitor.support import DAY, NOW, FakeGraph, make_ctx
+
+    graph = FakeGraphProvider()
+    store = await _skill_with_history(graph)
+    with patch.object(type(skill_blobs), "purge", new=AsyncMock(side_effect=OSError("storage down"))):
+        assert await store.delete_skill(NAME) is True
+    left = dict(graph._col(_VERSIONS))
+    assert left and skill_blobs.documents, "the versions still name the files the purge could not take"
+
+    janitor_graph = FakeGraph(orgs=["org-1"])
+    for key, version in left.items():
+        janitor_graph.put(_VERSIONS, key, **{**version, "createdAtTimestamp": NOW - 10 * DAY})
+    await SkillOrphansTask().run_batch(make_ctx(janitor_graph))
+
+    assert janitor_graph.docs[_VERSIONS] == {}
+    assert skill_blobs.documents == {}
+
+
+async def test_a_name_created_again_during_the_delete_keeps_its_own_history(
+    skill_blobs: InMemorySkillResourceBlobs,
+) -> None:
+    """The delete reads the name's live skill after removing its own; one created (and edited) right after that read
+    is not the deleted creation, so its versions and files stay."""
+    graph = FakeGraphProvider()
+    store = await _skill_with_history(graph)
+    other = GraphSkillStore(graph, "org-1", "user-2")
+    read = store._get_unscoped_org_doc
+
+    async def read_then_race(name: str, **kwargs: object) -> dict | None:
+        doc = await read(name, **kwargs)
+        if kwargs.get("raise_on_error") and doc is None:
+            await other.create_skill(NAME, _SKILL_MD, resources={"notes.md": "theirs"})
+            await other.update_skill(NAME, _SKILL_MD.replace("Push it.", "Push it gently."))
+        return doc
+
+    with patch.object(store, "_get_unscoped_org_doc", new=read_then_race):
+        assert await store.delete_skill(NAME) is True
+
+    assert len(await other.list_versions(NAME)) == 1
+    assert list(skill_blobs.documents.values()) == [b"theirs"]
+    assert await other.get_resource(NAME, "notes.md") == "theirs"
+
+
 async def test_a_run_that_pinned_the_deleted_skill_gets_a_clear_refusal(skill_blobs: InMemorySkillResourceBlobs) -> None:
     from app.agents.agent_loop.skills.bundle_source import (
         GraphSkillSource,

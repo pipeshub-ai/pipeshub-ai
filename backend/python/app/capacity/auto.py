@@ -183,7 +183,9 @@ def plan_auto(facts: CapacityFacts, env: Mapping[str, str], budget: CpuMem, warn
 
     embed_slots, embed_processes = _embedding_widths(c, omp_n, embed_override, cuda=cuda, gpus=gpus)
     llm_services = 1 + (2 if (env.get("USE_PARSING_SERVICE") or "").strip().lower() == "true" else 0)
-    llm_override = _int(env, "INDEXING_LLM_MAX_CONCURRENCY") or _int(env, "MAX_CONCURRENT_INDEXING_LLM_CALLS")
+    # As the runtime reads it (app.utils.concurrency): the first name set wins, and 0 or less means 1.
+    llm_set = [v for v in (_int(env, "INDEXING_LLM_MAX_CONCURRENCY"), _int(env, "MAX_CONCURRENT_INDEXING_LLM_CALLS")) if v is not None]
+    llm_override = max(llm_set[0], 1) if llm_set else None
     llm_each = llm_override or LLM_PER_SERVICE
     widths = Widths(
         heavy_permits=per.heavy,

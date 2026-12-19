@@ -1822,10 +1822,11 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         # The node goes with every edge touching it, agent assignments included.
         if not await self._graph.delete_node_if_match(self._key(name), _SKILLS, self._bound_to(doc)):
             raise await self._missed(name, doc)
-        # Its versions and stored files go now. A run that pinned its content is refused at its next read.
+        # Its versions and stored files go now; a purge that fails leaves the versions to the janitor. A run that pinned
+        # its content is refused at its next read.
         try:
             live = await self._get_unscoped_org_doc(name, raise_on_error=True)  # one created again keeps its own
-            await _erase_skill(self._graph, self._org_id, name, None, live=live)
+            await _erase_skill(self._graph, self._org_id, name, None, live=live, deleted=doc)
         except Exception:
             logger.warning("skill %s deleted; its versions or files are left for the orphan cleanup", self._key(name), exc_info=True)
         return True
@@ -2463,16 +2464,21 @@ def _of_creation(org_id: str, version: Mapping[str, Any], skill_doc: Mapping[str
 
 async def _erase_skill(
     graph: IGraphDBProvider, org_id: str, name: str, skill_doc: Mapping[str, Any] | None,
-    *, live: Mapping[str, Any] | None = None,
+    *, live: Mapping[str, Any] | None = None, deleted: Mapping[str, Any] | None = None,
 ) -> set[str]:
-    """A skill and the versions it archived (``skill_doc``), or a deleted skill's version log (``skill_doc`` None;
-    when the name was created again since, ``live``, only the versions archived before that), then the files only
-    they name: a skill of the same name before or after keeps its own history and files. The graph goes first: a
-    failed purge raises and leaves files nothing names, never a document naming purged files. Returns the keys of
-    the versions erased."""
+    """A skill and the versions it archived (``skill_doc``); or, of a skill just deleted (``deleted``, its node as
+    read before the delete), the versions it archived and those of earlier creations no live skill owns; or a
+    deleted skill's version log (``skill_doc`` and ``deleted`` None; when the name was created again since,
+    ``live``, only the versions archived before that). Then the files only they name: a skill of the same name
+    before or after keeps its own history and files. The skill node goes first, then the files, and the versions
+    last: a failed purge raises and leaves the versions naming the files, for the skill-orphans janitor task to
+    purge and remove. Returns the keys of the versions erased."""
     versions = await graph.get_nodes_by_filters(_VERSIONS, {"orgId": org_id, "name": name}, raise_on_error=True)
     if skill_doc is not None:
         erased = [v for v in versions if _of_creation(org_id, v, skill_doc)]
+    elif deleted is not None:
+        # Not every version under the name: one created again since (even after `live` was read) keeps its own.
+        erased = [v for v in versions if _of_creation(org_id, v, deleted) or _predecessor(org_id, v, deleted, live)]
     elif live is not None:
         erased = [v for v in versions if not _of_creation(org_id, v, live)]
     else:
@@ -2483,13 +2489,23 @@ async def _erase_skill(
     # A rollback across the two can name one file from both: it stays while a kept document names it.
     document_ids = _document_ids([*([skill_doc] if skill_doc is not None else []), *erased]) - _document_ids(kept)
     version_keys = [k for k in (_doc_id(v) for v in erased) if k]
-    if version_keys:
-        await graph.delete_nodes(version_keys, _VERSIONS)
     key = _doc_id(dict(skill_doc)) if skill_doc is not None else None
     if key is not None:
         await graph.delete_nodes_and_edges([key], _SKILLS)
     await purge_many(org_id, document_ids)
+    if version_keys:
+        await graph.delete_nodes(version_keys, _VERSIONS)
     return set(version_keys)
+
+
+def _predecessor(
+    org_id: str, version: Mapping[str, Any], deleted: Mapping[str, Any], live: Mapping[str, Any] | None,
+) -> bool:
+    """A version an earlier creation of ``deleted``'s name archived: no live skill's, and archived before ``deleted``
+    was created, which a creation made after the delete cannot have done."""
+    if live is not None and _of_creation(org_id, version, live):
+        return False
+    return int(version.get("createdAtTimestamp") or 0) < int(deleted.get("createdAtTimestamp") or 0)
 
 
 # A version's owner columns (`_OWNERSHIP_FIELDS`), read without its content.
