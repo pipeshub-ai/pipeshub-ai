@@ -73,12 +73,14 @@ from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterField,
     FilterOptionsResponse,
+    FilterSettingsUnavailableError,
     FilterType,
     IndexingFilterKey,
     OptionSourceType,
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.registry.strict_filter_rows import explained
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.github_teams.common.apps import GitHubTeamsApp
 from app.connectors.sources.github_teams.common.utils import (
@@ -440,9 +442,14 @@ class GitHubTeamsConnector(BaseConnector):
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitHub Teams sync")
             await self.runtime.log_rate_budget()
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "githubteams", self.connector_id, self.logger
-            )
+            # Read strictly: a saved row the lenient read skips (an empty operator, no type) would read as absent, and an Include row that reads
+            # as absent reads as "the admin removed the entries": the repository would be widened to every file. An unreadable row stops the run.
+            try:
+                self.sync_filters, self.indexing_filters = await load_connector_filters(
+                    self.config_service, "githubteams", self.connector_id, self.logger, strict=True,
+                )
+            except FilterSettingsUnavailableError as why:
+                raise explained(why) from why
             self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
             self._require_scope_filter()
             self.logger.info("Starting sync of GitHub org members")
