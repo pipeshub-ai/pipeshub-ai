@@ -44,7 +44,8 @@ def unpack(input_path: str, output_dir: str) -> None:
                 "name": info.filename,
                 "compress_type": info.compress_type,
             })
-            data = zf.read(info.filename)
+            # By its own entry: a name read resolves to the last entry of that name, so duplicates would read it again each.
+            data = zf.read(info)
             dest_path = dest_paths[info.filename]
             os.makedirs(os.path.dirname(dest_path), exist_ok=True)
 
