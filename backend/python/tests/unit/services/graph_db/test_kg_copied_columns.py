@@ -518,8 +518,6 @@ def listing_statements() -> list[str]:
     # a turn's dates hold records only: a group or a folder is listed whatever its own dates
     dated = {**filters, "created_at": {"gte": 1, "lte": 2, KH_DATES_RECORDS_ONLY: True}, "updated_at": {"lte": 2, KH_DATES_RECORDS_ONLY: True}}
     out += [kgl.scan_sql(kgl.filters_sql(dated, kgl.Params([None, None, None])), "$4")]
-    # a collection's records are dated by when they were added
-    out += [kgl.scan_sql(kgl.filters_sql(dated, kgl.Params([None, None, None]), collection=True), "$4")]
     out += [kgl.scan_sql(where, "$4"), kgl.undecided_sql(where, "$4"), kgl.count_sql(where, "$4", "$5", "$6", "$7"), kgl.count_sql(where, "$4", "$5", "$6", "$7", by_sk=True), kgl.arrows_sql(kgl.class_admit("c", p, viewer))]
     # a browse: a node's children by its own ranges, and by the keys of its linked children and chain-tops ($5)
     for links in (None, "$5"):

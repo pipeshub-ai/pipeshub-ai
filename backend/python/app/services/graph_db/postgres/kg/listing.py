@@ -227,10 +227,9 @@ def name_pattern(query: str | None) -> str | None:
     return pattern if any(len(p) >= 3 for p in pieces) and len(pattern) <= 2000 else None
 
 
-def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False, collection: bool = False) -> str:
+def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> str:
     """The content filters of a listing as conditions on a row ``r``. ``connector_ids`` and ``origins`` are the connector's, decided by the caller. ``browse``: a browse's, whose
-    sidebar (``only_containers``) also reads the records that have a hierarchy child, for the browse to keep those whose arrow is on (``_kh_browse``). ``collection``: the
-    connector is a collection, whose records a date window reads by when they were added, as the other stores date a collection item (``_cypher_kh_date``)."""
+    sidebar (``only_containers``) also reads the records that have a hierarchy child, for the browse to keep those whose arrow is on (``_kh_browse``)."""
     out: list[str] = []
     if q := filters.get("search_query"):
         name = "r.name_key"
@@ -248,16 +247,13 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False, col
         # OFFSET 0: a probe of each row's node by its key, in the window's order; as a join the plan read every node of the organisation to keep one window
         out.append("(r.kind = 3 AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = r.org_id AND n.coll = 'records' AND n.id = r.id "
                    f"AND n.doc->>'indexingStatus' = ANY({p.add(list(st))}::text[]) OFFSET 0))")
-    for label, col, added in (("created_at", "created_ms", "doc_created_ms"), ("updated_at", "updated_ms", "doc_updated_ms")):
+    for label, col in (("created_at", "created_ms"), ("updated_at", "updated_ms")):
         w = filters.get(label) or {}
         bounds = []
-        # In a collection, a collection item (connector name KB) is dated by when it was added (a missing time is 0, a stored 0 stays 0), as the other stores do; a
-        # record whose times kg could not copy (kb_odd) has no date here, so no bound admits it: it is left out rather than dated by another clock.
-        date = (f"(CASE WHEN r.kind = 3 AND r.kb_odd THEN NULL WHEN r.connector_name = 'KB' THEN coalesce(r.{added}, 0) ELSE r.{col} END)" if collection else f"r.{col}")
         if w.get("gte") is not None:
-            bounds.append(f"{date} >= {p.add(int(w['gte']))}::bigint")
+            bounds.append(f"r.{col} >= {p.add(int(w['gte']))}::bigint")
         if w.get("lte") is not None:
-            bounds.append(f"{date} <= {p.add(int(w['lte']))}::bigint")
+            bounds.append(f"r.{col} <= {p.add(int(w['lte']))}::bigint")
         if bounds and w.get(KH_DATES_RECORDS_ONLY):       # a group or a folder is listed whatever its own dates
             # joined as at the end of this function: a bare " AND " string reads as a statement fragment to the copied-columns scan
             held = bounds[0] + "".join(f" AND {b}" for b in bounds[1:])

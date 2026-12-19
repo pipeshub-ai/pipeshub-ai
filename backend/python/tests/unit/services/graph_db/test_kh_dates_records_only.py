@@ -58,18 +58,3 @@ def test_a_mark_without_bounds_adds_nothing() -> None:
     assert _neo4j(created_at={KH_DATES_RECORDS_ONLY: True}) == []
     assert _arango(created_at={KH_DATES_RECORDS_ONLY: True}) == []
     assert filters_sql({"created_at": {KH_DATES_RECORDS_ONLY: True}}, Params()) == ""
-
-
-@pytest.mark.parametrize(("label", "col", "added"), [("created_at", "created_ms", "doc_created_ms"), ("updated_at", "updated_ms", "doc_updated_ms")])
-def test_postgres_dates_a_collections_records_by_when_they_were_added(label: str, col: str, added: str) -> None:
-    """As Neo4j and ArangoDB date a collection item (``_cypher_kh_date``: the ingest time, else 0): a missing time is 0, a stored 0 stays 0, and a record whose times kg
-    could not copy (``kb_odd``) has no date, so no bound admits it. Other rows (a group, a record of another connector) keep the listing's own date. A connector
-    listing is unchanged."""
-    date = f"(CASE WHEN r.kind = 3 AND r.kb_odd THEN NULL WHEN r.connector_name = 'KB' THEN coalesce(r.{added}, 0) ELSE r.{col} END)"
-    p = Params()
-    assert filters_sql({label: {**WINDOW, KH_DATES_RECORDS_ONLY: True}}, p, collection=True) == (
-        f" AND (r.kind <> 3 OR r.folder OR ({date} >= $1::bigint AND {date} <= $2::bigint))"
-    )
-    assert p.values == [10, 20]
-    assert filters_sql({label: WINDOW}, Params(), collection=False) == f" AND r.{col} >= $1::bigint AND r.{col} <= $2::bigint"
-    assert filters_sql({}, Params(), collection=True) == ""

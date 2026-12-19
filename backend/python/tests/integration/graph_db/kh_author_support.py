@@ -443,10 +443,31 @@ async def check_dates_hold_records_not_containers(kit: Kit) -> None:
     assert "OLDF" not in unmarked and "F1" not in unmarked, unmarked
 
 
-async def check_collection_items_are_dated_by_when_they_were_added(kit: Kit) -> None:
-    """A date window reads a Collection item by when it was added (``createdAtTimestamp``/``updatedAtTimestamp``), not its file's own
-    date, on every store: KSRCOUT (file dated before the window, added inside it) is listed, KSRCIN (file dated inside, added before)
-    is not, and KZERO (a stored added time of 0) reads as 0. Marked records-only (a chat turn's dates) or not, after-bound or before."""
+async def _dated_rows(kit: Kit, *, page_size: int, sort_by: str, sort_order: str, **filters: Any) -> list[tuple[str, int, int]]:  # noqa: ANN401
+    """Every row of Arjun's flat listing of the Collection as (name, createdAt, updatedAt), in page order, ``page_size`` rows a page by cursor."""
+    hub = KnowledgeHubService(logger, kit.provider, _Config())
+    rows: list[tuple[str, int, int]] = []
+    cursor: str | None = None
+    for _ in range(100):
+        with kit.scope(kit.org_a):
+            page = await hub.get_nodes(
+                user_id=f"tok-{kit.id('arjun')}", org_id=kit.org_a, limit=page_size, sort_by=sort_by, sort_order=sort_order,
+                **({"cursor": cursor} if cursor else {"parent_id": kit.id("kb"), "parent_type": "app", "flattened": True, **filters}),
+            )
+        assert page.success, page.error
+        rows += [(kit.name_of(item.id), item.createdAt, item.updatedAt) for item in page.items]
+        cursor = page.pagination.nextCursor
+        if not cursor:
+            return rows
+    raise AssertionError("the listing did not end")
+
+
+async def check_dated_listing_keeps_one_clock(kit: Kit, *, page_size: int = 2) -> None:
+    """A dated listing filters, prints and sorts each row by one date: every row it keeps shows a date inside the window, and the
+    page order is the order of the printed dates. Collection items carry a file date (``sourceCreatedAtTimestamp``) and an added
+    date (``createdAtTimestamp``) that disagree: KSRCOUT (file 100, added 5000), KSRCIN (file 5000, added 100), KZERO (file 5000,
+    added 0). Whichever date the store reads, a filter on one date with the other printed or sorted fails here. Marked records-only
+    (a chat turn's dates) or not, created and updated, each sort direction. ``page_size``: rows a page (2 pages the order by cursor too)."""
     stamps = {"KSRCOUT": (100, 5000), "KSRCIN": (5000, 100), "KZERO": (5000, 0)}
 
     async def extra(k: Kit, without: frozenset[str]) -> None:
@@ -465,11 +486,15 @@ async def check_collection_items_are_dated_by_when_they_were_added(kit: Kit) -> 
     await load(kit, extra=extra)
     for marked in (True, False):
         mark = {KH_DATES_RECORDS_ONLY: True} if marked else {}
-        for label in ("created_at", "updated_at"):
-            after = await _browse(kit, "arjun", parent="kb", parent_type="app", flattened=True, **{label: {"gte": 4000, **mark}})
-            assert set(after) & {*stamps, "C1"} == {"KSRCOUT"}, (label, marked, after)
-            before = await _browse(kit, "arjun", parent="kb", parent_type="app", flattened=True, **{label: {"lte": 50, **mark}})
-            assert set(before) & {*stamps, "C1"} == {"KZERO", "C1"}, (label, marked, before)
+        for label, field_, at in (("created_at", "createdAt", 1), ("updated_at", "updatedAt", 2)):
+            for window, inside in (({"gte": 4000}, lambda v: v >= 4000), ({"lte": 3000}, lambda v: v <= 3000)):
+                for order in ("asc", "desc"):
+                    rows = [r for r in await _dated_rows(kit, page_size=page_size, sort_by=field_, sort_order=order, **{label: {**window, **mark}}) if r[0] in {*stamps, "C1"}]
+                    case = (label, window, marked, order, rows)
+                    assert rows, case          # the fixture puts rows on both sides of each window, by either date
+                    assert all(inside(r[at]) for r in rows), case
+                    dates = [r[at] for r in rows]
+                    assert dates == sorted(dates, reverse=order == "desc"), case
 
 
 async def check_record_rows_carry_people(kit: Kit) -> None:
