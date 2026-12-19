@@ -56,6 +56,13 @@ def _int(env: Mapping[str, str], name: str) -> int | None:
     return None if v is None else int(v)  # type: ignore[call-overload]
 
 
+def _lenient_int(env: Mapping[str, str], name: str) -> int | None:
+    try:
+        return int((env.get(name) or "").strip())
+    except ValueError:
+        return None
+
+
 def _float(env: Mapping[str, str], name: str, default: float, warnings: list[str], *,
            minimum: float = 0.0, maximum: float = math.inf) -> float:
     """A calibration value: positive and finite (and within ``minimum`` .. ``maximum``), else the default with a warning."""
@@ -183,9 +190,13 @@ def plan_auto(facts: CapacityFacts, env: Mapping[str, str], budget: CpuMem, warn
 
     embed_slots, embed_processes = _embedding_widths(c, omp_n, embed_override, cuda=cuda, gpus=gpus)
     llm_services = 1 + (2 if (env.get("USE_PARSING_SERVICE") or "").strip().lower() == "true" else 0)
-    # As the runtime reads it (app.utils.concurrency): the first name set wins, and 0 or less means 1.
-    llm_set = [v for v in (_int(env, "INDEXING_LLM_MAX_CONCURRENCY"), _int(env, "MAX_CONCURRENT_INDEXING_LLM_CALLS")) if v is not None]
-    llm_override = max(llm_set[0], 1) if llm_set else None
+    # As the runtime reads it (app.utils.concurrency, `env_int`): the first name holding a whole number wins (one
+    # that does not is unset), and 0 or less means 1.
+    llm_set = next(
+        (v for n in ("INDEXING_LLM_MAX_CONCURRENCY", "MAX_CONCURRENT_INDEXING_LLM_CALLS") if (v := _lenient_int(env, n)) is not None),
+        None,
+    )
+    llm_override = max(llm_set, 1) if llm_set is not None else None
     llm_each = llm_override or LLM_PER_SERVICE
     widths = Widths(
         heavy_permits=per.heavy,

@@ -109,6 +109,10 @@ def test_llm_member_cap_is_per_llm_calling_service() -> None:
     # 0 is read as the runtime reads it (app.utils.concurrency): clamped to 1, not taken as unset.
     assert _plan(128, 256, {"INDEXING_LLM_MAX_CONCURRENCY": "0", "MAX_CONCURRENT_INDEXING_LLM_CALLS": "10"}).widths.llm_permits == 1
     assert _plan(128, 256, {"MAX_CONCURRENT_INDEXING_LLM_CALLS": "0"}).widths.llm_permits == 1
+    # A value that is not a whole number is unset, as the runtime reads it: the older name, else the default.
+    assert _plan(128, 256, {"INDEXING_LLM_MAX_CONCURRENCY": "abc", "MAX_CONCURRENT_INDEXING_LLM_CALLS": "10"}).widths.llm_permits == 10
+    assert _plan(128, 256, {"INDEXING_LLM_MAX_CONCURRENCY": "3", "MAX_CONCURRENT_INDEXING_LLM_CALLS": "abc"}).widths.llm_permits == 3
+    assert _plan(16, 64, {"INDEXING_LLM_MAX_CONCURRENCY": "abc"}).widths.llm_permits == 4
     assert _plan(1, 4, {"INDEXING_UVICORN_WORKERS": "8"}).widths.llm_permits == 4  # cells never multiply it
 
 
