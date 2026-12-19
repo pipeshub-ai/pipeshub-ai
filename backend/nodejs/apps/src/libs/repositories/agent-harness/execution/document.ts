@@ -79,4 +79,11 @@ export interface WorkspaceHeadDocument {
     revision: number | null;
     status: string;
   } | null;
+  /**
+   * A session root whose owner changed, until its tree's manifests, fork and skill heads and write leases are
+   * deleted (the sealed objects and the session key stay).
+   */
+  retired?: boolean;
+  /** The session root's only principal once its owner changed. */
+  principal?: string | null;
 }

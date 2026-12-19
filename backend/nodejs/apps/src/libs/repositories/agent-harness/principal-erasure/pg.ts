@@ -153,13 +153,19 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       nextAttemptAt: request.requestedAt,
       lastErrorType: null,
     };
-    // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it.
+    // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it, and starts it
+    // again from its first step: the new transfers' workspaces and whatever the person made since need every step.
+    // `journaled` is kept, so moves already journaled are not journaled twice.
     await orgOrJobsUnit(tx, request.orgId, REASON, { write: true }, (k) =>
       k.query(
         `/* pipeshub:harness.principal_erasures_request_user */ INSERT INTO harness.principal_erasures AS j
            (org_id, id, doc, region) VALUES ($1, $2, $3::jsonb, $4)
          ON CONFLICT (org_id, id) DO UPDATE
-           SET doc = jsonb_set(j.doc, '{transfers}', (j.doc->'transfers') || (EXCLUDED.doc->'transfers'))`,
+           SET doc = jsonb_set(
+             j.doc || jsonb_build_object(
+               'step', EXCLUDED.doc->'step', 'cursor', 'null'::jsonb, 'failures', 0,
+               'nextAttemptAt', EXCLUDED.doc->'nextAttemptAt', 'lastErrorType', 'null'::jsonb),
+             '{transfers}', (j.doc->'transfers') || (EXCLUDED.doc->'transfers'))`,
         [
           request.orgId,
           userErasureJobId(request.orgId, request.userId),
@@ -220,8 +226,14 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       const { rowCount } = await k.query(
         `/* pipeshub:harness.principal_erasures_progress */ UPDATE harness.principal_erasures
             SET doc = doc || $4::jsonb
-          WHERE org_id = $1 AND id = $2 AND step = $3`,
-        [job.orgId, jobId(job), expectedStep, docParam(progress)],
+          WHERE org_id = $1 AND id = $2 AND step = $3 AND jsonb_array_length(doc->'transfers') = $5`,
+        [
+          job.orgId,
+          jobId(job),
+          expectedStep,
+          docParam(progress),
+          job.transfers.length,
+        ],
       );
       return rowCount === 1;
     });
@@ -231,8 +243,8 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
     await orgOrJobsUnit(undefined, job.orgId, REASON, { write: true }, (k) =>
       k.query(
         `/* pipeshub:harness.principal_erasures_remove */ DELETE FROM harness.principal_erasures
-          WHERE org_id = $1 AND id = $2`,
-        [job.orgId, jobId(job)],
+          WHERE org_id = $1 AND id = $2 AND jsonb_array_length(doc->'transfers') = $3`,
+        [job.orgId, jobId(job), job.transfers.length],
       ),
     );
   }

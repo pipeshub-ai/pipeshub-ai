@@ -10369,7 +10369,8 @@
         "notAttachment": "These files are in the sandbox's folder for code to use. They are not attached to your next message.",
         "tooLarge": "Too large: up to 100 MiB a file, 512 MiB an upload and 2 GiB in the workspace.",
         "refusedPath": "These files can't go there: a name some computers can't use (such as CON, or one that ends in a dot), an engine's settings folder, or a path that leaves the workspace.",
-        "failed": "Could not add the files to the workspace. Try again."
+        "failed": "Could not add the files to the workspace. Try again.",
+        "ownerChanging": "This chat's files are being prepared for you as its new owner. Wait a few minutes, then try again. If it still fails after an hour, ask whoever runs PipesHub for your organization to check it."
       },
       "engine": {
         "heading": "Coding engine for this chat",

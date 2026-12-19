@@ -33,6 +33,13 @@ export interface WorkspaceHeadRecord {
   mergeBase: number | null;
   /** The fork's last keyed merge (P6.4). */
   lastMerge?: MergeRecord | null;
+  /**
+   * A session root's: its tree's manifests were written under a previous owner's access and are not yet deleted, so
+   * no run and no person reaches the session's workspace or its forks until `reopenRetired` empties it.
+   */
+  retired?: boolean;
+  /** A session root's, set when its owner changed: the only actor whose runs and views reach it. */
+  principal?: string | null;
 }
 
 /** One revision; the file list is sealed with the org key (`workspace.manifest`). */
@@ -58,6 +65,8 @@ export interface WorkspaceAppend {
   expectedRevision: number;
   /** Creating a fork: recorded on its head row, with merge base = its first revision. */
   forkOf?: ForkOrigin;
+  /** Reopening a retired root (`reopenRetired`): the head moves only while it is retired, and stops being retired. */
+  reopen?: boolean;
   /** A merge: the fork's merge base (and its keyed record) move in the same transaction. */
   mergedFork?: {
     workspaceId: string;
@@ -71,7 +80,7 @@ export interface WorkspaceAppend {
  * `expectedRevision` (else `WORKSPACE_CONFLICT`), and the manifest and any
  * fork bookkeeping land with it or not at all.
  */
-export interface WorkspaceRepository {
+export interface WorkspaceRepository<Tx = unknown> {
   head(orgId: string, workspaceId: string): Promise<WorkspaceHeadRecord | null>;
   manifest(
     orgId: string,
@@ -95,6 +104,33 @@ export interface WorkspaceRepository {
     mergeBase: number,
     record?: MergeRecord,
   ): Promise<void>;
+  /**
+   * The sessions' owner changed to `principal`: each session's root (`ws:{sessionId}`) is retired and names them,
+   * created at revision 0 where it has no head yet, in the caller's transaction. A head that does not move while
+   * retired keeps any writer out until it is reopened.
+   */
+  retireRoots(
+    orgId: string,
+    sessionIds: readonly string[],
+    principal: string,
+    at: number,
+    tx?: Tx,
+  ): Promise<number>;
+  /**
+   * Deletes a retired root tree's records: every manifest of the root, and the heads, manifests and write leases
+   * of every `ws:{sessionId}:*` workspace (forks, skill bundles) except the participants' own (`ws:{sessionId}:p:*`).
+   * The sealed file objects and the session's key are not touched: no manifest names those objects any more. The
+   * root's head stays, retired, until `append` with `reopen` moves it. Nothing on a root that is not retired.
+   */
+  eraseRetired(
+    orgId: string,
+    sessionId: string,
+  ): Promise<{ manifests: number; heads: number; writers: number }>;
+  /**
+   * Reopens a retired root that was never written (its head at 0): it stays at 0, keeps its principal, and the first
+   * commit creates it. false when the root is not retired at 0.
+   */
+  reopenUnwritten(orgId: string, sessionId: string): Promise<boolean>;
 }
 
 /** One workspace's write lease (P6.4); the holder is a run of its session. */

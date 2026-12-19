@@ -14532,6 +14532,7 @@
       "jobs": "MongoPrincipalErasureJobs",
       "logger": "fake:logger",
       "orgSteps": "ImmediateOrgErasureSteps",
+      "ownerWorkspaces": "WorkspaceService",
       "recorder": "SessionParticipantJournal",
       "transaction": "function",
       "unsent": "null"

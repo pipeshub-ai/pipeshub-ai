@@ -28,6 +28,7 @@ export const ORG_ERASURE_STEPS = [
 
 export const USER_ERASURE_STEPS = [
   'journal_transfers',
+  'owner_workspaces',
   'unsent_uploads',
   'control_plane',
   'cost_ledger',

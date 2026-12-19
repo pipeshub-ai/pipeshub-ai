@@ -30,6 +30,7 @@ import {
   PINNED_HISTORY,
   planMerge,
   principalWorkspaceId,
+  RETIRED_ROOT_HOLDER,
   sessionWorkspaceId,
   sortedFiles,
   validateChanges,
@@ -37,6 +38,8 @@ import {
   WorkspaceError,
   WorkspaceFileEntry,
   WorkspaceFiles,
+  workspaceInRootTree,
+  WORKSPACE_OWNER_CHANGING_MESSAGE,
   workspaceInSession,
   WorkspaceManifestView,
   workspaceOfPrincipal,
@@ -167,6 +170,25 @@ export interface SessionWorkspaceScope {
   sessionId: string;
 }
 
+/** A person looking at the session workspace: its owner, whom the routes checked. */
+export interface SessionWorkspaceViewer extends SessionWorkspaceScope {
+  actorId: string;
+}
+
+/**
+ * Whether an actor reaches a session's root tree: `other` when the root names another principal, `retired` for the
+ * new owner while the root tree still holds the previous owner's manifests (`reopenRetired` has not run).
+ */
+type RootAccess = 'reachable' | 'retired' | 'other';
+
+/** What reopening a retired root (`reopenRetired`) deleted, and whether it reopened it. */
+export interface ReopenedRoot {
+  manifests: number;
+  workspaces: number;
+  writers: number;
+  reopened: boolean;
+}
+
 export interface RestoreWorkspaceVersion extends SessionWorkspaceScope {
   actorId: string;
   revision: number;
@@ -284,11 +306,12 @@ const versionView = (row: ManifestSummary): WorkspaceVersionView => ({
     : { runId: row.runId }),
 });
 
-/** Holders that are a person's action or a fork, never a run. */
+/** Holders that are a person's action, a fork or an owner change, never a run. */
 const PERSON_HOLDER_PREFIXES = [
   RESTORE_HOLDER_PREFIX,
   UPLOAD_HOLDER_PREFIX,
   SESSION_FORK_HOLDER_PREFIX,
+  RETIRED_ROOT_HOLDER,
 ];
 
 const filesOf = (
@@ -772,10 +795,13 @@ export class WorkspaceService {
 
   /** The session workspace's revisions, newest first (U3); metadata only. */
   async versions(
-    scope: SessionWorkspaceScope,
+    scope: SessionWorkspaceViewer,
     page: { limit: number; before?: number },
   ): Promise<WorkspaceVersions> {
     const workspaceId = sessionWorkspaceId(scope.sessionId);
+    if ((await this.rootAccess(scope)) !== 'reachable') {
+      return { workspaceId, head: 0, versions: [] };
+    }
     const [head, rows] = await Promise.all([
       this.repository.head(scope.orgId, workspaceId),
       this.repository.revisions(scope.orgId, workspaceId, page),
@@ -818,10 +844,15 @@ export class WorkspaceService {
 
   /** The session workspace's files at `revision` (0: none yet), or at its head; for a person's view (SLASH2 `/diff`). */
   async sessionFiles(
-    scope: SessionWorkspaceScope,
+    scope: SessionWorkspaceViewer,
     revision?: number,
   ): Promise<WorkspaceManifestView> {
     const workspaceId = sessionWorkspaceId(scope.sessionId);
+    if ((await this.rootAccess(scope)) !== 'reachable') {
+      if (revision === undefined || revision === 0)
+        return emptyView(workspaceId);
+      throw notFound(workspaceId, revision);
+    }
     const bound = sessionBound(scope, 'viewer');
     return revision === undefined
       ? this.headView(bound, workspaceId)
@@ -835,9 +866,10 @@ export class WorkspaceService {
    * nothing was written, or when a person's restore or a fork wrote the head.
    */
   async lastTurn(
-    scope: SessionWorkspaceScope,
+    scope: SessionWorkspaceViewer,
   ): Promise<{ from: number; to: number } | null> {
     const workspaceId = sessionWorkspaceId(scope.sessionId);
+    if ((await this.rootAccess(scope)) !== 'reachable') return null;
     let runId: string | null = null;
     let from = 0;
     let to = 0;
@@ -852,7 +884,8 @@ export class WorkspaceService {
         if (runId === null) {
           if (
             row.runId.startsWith(RESTORE_HOLDER_PREFIX) ||
-            row.runId.startsWith(SESSION_FORK_HOLDER_PREFIX)
+            row.runId.startsWith(SESSION_FORK_HOLDER_PREFIX) ||
+            row.runId === RETIRED_ROOT_HOLDER
           ) {
             return null;
           }
@@ -907,6 +940,9 @@ export class WorkspaceService {
       return error;
     };
     if (request.revision < 1) {
+      throw refuse(notFound(workspaceId, request.revision));
+    }
+    if ((await this.rootAccess(request)) !== 'reachable') {
       throw refuse(notFound(workspaceId, request.revision));
     }
     let target: WorkspaceManifestView;
@@ -1009,6 +1045,25 @@ export class WorkspaceService {
       .digest('hex')
       .slice(0, 32)}`;
     const bound = sessionBound(request, holder);
+    const access = await this.rootAccess(request);
+    if (access !== 'reachable') {
+      this.refused(
+        bound,
+        access === 'retired' ? 'retired' : 'other_principal',
+        {
+          workspaceId,
+        },
+      );
+      throw access === 'retired'
+        ? new WorkspaceError(
+            'WORKSPACE_OWNER_CHANGING',
+            WORKSPACE_OWNER_CHANGING_MESSAGE,
+          )
+        : new WorkspaceError(
+            'WORKSPACE_FORBIDDEN',
+            'The workspace belongs to another person in this conversation',
+          );
+    }
     const head = await this.headView(bound, workspaceId);
     if (head.revision !== request.baseRevision) {
       const replay = await this.repository.manifest(
@@ -1082,6 +1137,16 @@ export class WorkspaceService {
         files: first?.fileCount ?? 0,
         replayed: true,
       };
+    }
+    // Files written under a previous owner's access never move into the new conversation.
+    if (
+      (await this.rootAccess({
+        orgId: request.orgId,
+        sessionId: request.fromSessionId,
+        actorId: request.actorId,
+      })) !== 'reachable'
+    ) {
+      return null;
     }
     const source = await this.headView(
       sessionBound(
@@ -1161,6 +1226,12 @@ export class WorkspaceService {
       principalWorkspaceId(await this.principalOf(scope)),
       childRunId,
     );
+    if (
+      workspaceInRootTree(forkId, scope.sessionId) &&
+      (await this.rootAccess(scope)) !== 'reachable'
+    ) {
+      return null;
+    }
     const fork = await this.repository.head(scope.orgId, forkId);
     const record = fork?.lastMerge ?? null;
     if (record === null) return null;
@@ -1240,6 +1311,7 @@ export class WorkspaceService {
     const run = await this.runs.get(attempt.orgId, attempt.runId);
     if (run === null) throw new HarnessNotFoundError();
     const bound = { run, attempt };
+    let rootAccess: RootAccess | undefined;
     const allowed =
       access === 'write'
         ? attemptOwnsRun(run, attempt)
@@ -1267,8 +1339,95 @@ export class WorkspaceService {
           'The workspace belongs to another person in this conversation',
         );
       }
+      // The session's root tree never follows a change of owner: a previous owner's files stay out of reach.
+      if (workspaceInRootTree(workspaceId, run.sessionId)) {
+        rootAccess ??= await this.rootAccess(run);
+        if (rootAccess !== 'reachable') {
+          this.refused(
+            bound,
+            rootAccess === 'retired' ? 'retired' : 'other_principal',
+            { workspaceId },
+          );
+          throw rootAccess === 'retired'
+            ? new WorkspaceError(
+                'WORKSPACE_OWNER_CHANGING',
+                WORKSPACE_OWNER_CHANGING_MESSAGE,
+              )
+            : new WorkspaceError(
+                'WORKSPACE_FORBIDDEN',
+                'The workspace belongs to another person in this conversation',
+              );
+        }
+      }
     }
     return bound;
+  }
+
+  /** Whether `actorId` reaches the session's root tree (`RootAccess`). */
+  private async rootAccess(scope: {
+    orgId: string;
+    sessionId: string;
+    actorId: string;
+  }): Promise<RootAccess> {
+    const root = await this.repository.head(
+      scope.orgId,
+      sessionWorkspaceId(scope.sessionId),
+    );
+    if (
+      root?.principal !== undefined &&
+      root.principal !== null &&
+      root.principal !== scope.actorId
+    ) {
+      return 'other';
+    }
+    return root?.retired === true ? 'retired' : 'reachable';
+  }
+
+  /**
+   * After a change of the session's owner: deletes the root tree's manifests, fork and skill-bundle heads and write
+   * leases (every participant's own workspace stays) and reopens the root, empty, to the new owner. The sealed file
+   * objects and the session's key stay; no product path names them afterwards. Idempotent; a root that is
+   * not retired is left as it is. A writer that moved the head meanwhile fails it with `WORKSPACE_CONFLICT`, and
+   * the caller's retry erases again.
+   */
+  async reopenRetired(orgId: string, sessionId: string): Promise<ReopenedRoot> {
+    const workspaceId = sessionWorkspaceId(sessionId);
+    const erased = await this.repository.eraseRetired(orgId, sessionId);
+    const head = await this.repository.head(orgId, workspaceId);
+    const result = {
+      manifests: erased.manifests,
+      workspaces: erased.heads,
+      writers: erased.writers,
+    };
+    if (head?.retired !== true) return { ...result, reopened: false };
+    if (head.revision === 0) {
+      // Never written: it stays without a revision, and the new owner's first commit creates it.
+      if (!(await this.repository.reopenUnwritten(orgId, sessionId))) {
+        throw new WorkspaceError(
+          'WORKSPACE_CONFLICT',
+          'The workspace moved while it was reopened',
+        );
+      }
+    } else {
+      await this.append(
+        sessionBound({ orgId, sessionId }, RETIRED_ROOT_HOLDER),
+        { ...emptyView(workspaceId), revision: head.revision },
+        new Map(),
+        'rollback',
+        { reopen: true },
+      );
+    }
+    this.logger.info(
+      'workspace.root_reopened',
+      harnessLogMeta('workspace.root_reopened', {
+        orgId,
+        sessionId,
+        workspaceId,
+        revision: head.revision === 0 ? 0 : head.revision + 1,
+        ...result,
+      }),
+    );
+    return { ...result, reopened: true };
   }
 
   /**
@@ -1360,7 +1519,7 @@ export class WorkspaceService {
     head: WorkspaceManifestView,
     files: WorkspaceFiles,
     reason: StoredManifest['reason'],
-    extra: Pick<WorkspaceAppend, 'forkOf' | 'mergedFork'> = {},
+    extra: Pick<WorkspaceAppend, 'forkOf' | 'mergedFork' | 'reopen'> = {},
   ): Promise<WorkspaceManifestView> {
     const { orgId, runId } = bound.run;
     const revision = head.revision + 1;

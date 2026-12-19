@@ -23,8 +23,26 @@ Likely contradiction, with no recorded decision: with `ENABLE_COLLABORATOR_TURNS
 
 ## Owner amendments
 
-None. Collaborator turns stay behind the Labs flag `ENABLE_COLLABORATOR_TURNS` (default off).
+None. Collaborator turns come with the Labs flag "Agent harness" (`ENABLE_AGENT_HARNESS`, default off; [FLAGS.md](../FLAGS.md) CTL-5); their own flag, `ENABLE_COLLABORATOR_TURNS`, is retired.
 
 ## Status
 
 **Accepted** (2026-10-26). Built for v1 in WP-07: a collaborator's run, and its children, work in the collaborator's own workspace (`ws:{sessionId}:p:{actorId}`); Node's workspace routes refuse a run any other principal's workspace.
+
+A workspace never follows a change of the conversation's owner. When a deleted person's shared conversation moves to
+an admin, the handover's transaction retires the session's workspace (`WorkspaceRepository.retireRoots`): from then
+on no run and no person reaches it or its forks, whoever asks; the new owner is told the files are being prepared
+(`WORKSPACE_OWNER_CHANGING`, retryable), anyone else that they belong to another person. The user erasure job's
+`owner_workspaces` step then deletes the root tree's records: every manifest of the session's workspace, and the
+heads, manifests and write leases of its forks and skill bundles, every participant's own workspace kept. It reopens
+the workspace empty to the admin (`WorkspaceService.reopenRetired`); a failure is retried and, until then, the files
+stay out of reach. Only the new owner reaches it afterwards: a previous owner's run still at work is refused.
+
+This is not a complete erasure. The sealed file objects stay in the blob store, and the session's data key stays,
+because the key is one per session and the participants' own workspaces still use it. No manifest names those objects
+after the step, so no product path reaches them, but an operator holding the blob store and the key could still read
+them. They become unreadable only once each principal tree (the root with its forks and skill bundles, and each
+`ws:{s}:p:{actor}`) has a key of its own and an owner change shreds the root tree's; that is a planned follow-up, and
+until it ships nothing may describe an owner change as erasing the previous owner's files. Tested in
+`backend/nodejs/apps/tests/modules/agent-harness/owner-change-workspace.test.ts` and the workspace stores contract
+(`support/workspace-repository-contract.ts`, in memory, MongoDB and PostgreSQL).

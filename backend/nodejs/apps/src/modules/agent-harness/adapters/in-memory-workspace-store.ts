@@ -1,5 +1,9 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
-import { WorkspaceError } from '../domain/workspace';
+import {
+  sessionWorkspaceId,
+  WorkspaceError,
+  workspaceInRootTree,
+} from '../domain/workspace';
 import {
   ManifestSummary,
   MergeRecord,
@@ -20,6 +24,9 @@ const key = (...parts: Array<string | number>): string => JSON.stringify(parts);
 export class InMemoryWorkspaceRepository implements WorkspaceRepository {
   readonly heads = new Map<string, WorkspaceHeadRecord>();
   readonly manifests = new Map<string, StoredManifest>();
+
+  /** `writers`: the leases `eraseRetired` drops with the workspaces they guard. */
+  constructor(private readonly writers?: InMemoryWorkspaceWriterStore) {}
 
   async head(
     orgId: string,
@@ -58,7 +65,10 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
     const { orgId, workspaceId, revision } = write.manifest;
     const headKey = key(orgId, workspaceId);
     const current = this.heads.get(headKey);
-    if ((current?.revision ?? 0) !== write.expectedRevision) {
+    if (
+      (current?.revision ?? 0) !== write.expectedRevision ||
+      (current?.retired === true) !== (write.reopen === true)
+    ) {
       throw new WorkspaceError(
         'WORKSPACE_CONFLICT',
         'Workspace HEAD moved since the expected revision',
@@ -80,6 +90,7 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
       mergeBase:
         current?.mergeBase ?? (write.forkOf === undefined ? null : revision),
       lastMerge: current?.lastMerge ?? null,
+      ...(current?.principal != null ? { principal: current.principal } : {}),
     });
     if (fork !== undefined && write.mergedFork !== undefined) {
       fork.mergeBase = write.mergedFork.mergeBase;
@@ -87,6 +98,71 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
         fork.lastMerge = { ...write.mergedFork.record };
       }
     }
+  }
+
+  async retireRoots(
+    orgId: string,
+    sessionIds: readonly string[],
+    principal: string,
+    _at: number,
+  ): Promise<number> {
+    for (const sessionId of sessionIds) {
+      const workspaceId = sessionWorkspaceId(sessionId);
+      const current = this.heads.get(key(orgId, workspaceId));
+      this.heads.set(key(orgId, workspaceId), {
+        ...(current ?? {
+          orgId,
+          workspaceId,
+          revision: 0,
+          forkOf: null,
+          mergeBase: null,
+          lastMerge: null,
+        }),
+        retired: true,
+        principal,
+      });
+    }
+    return sessionIds.length;
+  }
+
+  async eraseRetired(
+    orgId: string,
+    sessionId: string,
+  ): Promise<{ manifests: number; heads: number; writers: number }> {
+    const root = sessionWorkspaceId(sessionId);
+    if (this.heads.get(key(orgId, root))?.retired !== true) {
+      return { manifests: 0, heads: 0, writers: 0 };
+    }
+    let manifests = 0;
+    let heads = 0;
+    for (const [at, manifest] of this.manifests) {
+      if (
+        manifest.orgId === orgId &&
+        workspaceInRootTree(manifest.workspaceId, sessionId)
+      ) {
+        this.manifests.delete(at);
+        manifests += 1;
+      }
+    }
+    for (const [at, head] of this.heads) {
+      if (
+        head.orgId === orgId &&
+        head.workspaceId !== root &&
+        workspaceInRootTree(head.workspaceId, sessionId)
+      ) {
+        this.heads.delete(at);
+        heads += 1;
+      }
+    }
+    const writers = this.writers?.eraseRootTree(orgId, sessionId) ?? 0;
+    return { manifests, heads, writers };
+  }
+
+  async reopenUnwritten(orgId: string, sessionId: string): Promise<boolean> {
+    const head = this.heads.get(key(orgId, sessionWorkspaceId(sessionId)));
+    if (head?.retired !== true || head.revision !== 0) return false;
+    delete head.retired;
+    return true;
   }
 
   async setMergeBase(
@@ -140,6 +216,21 @@ export class InMemoryWorkspaceWriterStore implements WorkspaceWriterStore {
     if (this.leases.get(leaseKey)?.runId !== runId) return false;
     this.leases.delete(leaseKey);
     return true;
+  }
+
+  /** Drops the leases of a session's root tree (`workspaceInRootTree`); how many. */
+  eraseRootTree(orgId: string, sessionId: string): number {
+    let erased = 0;
+    for (const [at, lease] of this.leases) {
+      if (
+        lease.orgId === orgId &&
+        workspaceInRootTree(lease.workspaceId, sessionId)
+      ) {
+        this.leases.delete(at);
+        erased += 1;
+      }
+    }
+    return erased;
   }
 }
 

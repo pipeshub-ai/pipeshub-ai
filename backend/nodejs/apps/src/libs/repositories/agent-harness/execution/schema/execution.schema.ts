@@ -396,6 +396,8 @@ const workspaceHeadSchema = new Schema<WorkspaceHeadDocument>(
       default: undefined,
     },
     mergeBase: { type: Number, required: false },
+    retired: { type: Boolean, required: false },
+    principal: { type: String, required: false },
     lastMerge: {
       type: new Schema(
         {

@@ -35,6 +35,7 @@ import {
 import type { ErasureJobStore } from '../ports/session-erasure';
 import { createSessionStoreEraser } from '../../../libs/repositories/agent-harness/session-store-eraser';
 import { ExecutionService } from '../application/execution-service';
+import type { WorkspaceService } from '../application/workspace-service';
 import { RetentionSweeper } from '../application/retention-sweeper';
 import {
   SessionErasureRunner,
@@ -73,6 +74,7 @@ import {
   AGENT_HARNESS_SESSION_RETENTION,
   AGENT_HARNESS_SNAPSHOT_TTL,
   AGENT_HARNESS_SESSION_PARTICIPANTS,
+  AGENT_HARNESS_WORKSPACES,
 } from './tokens';
 import {
   createOrgData,
@@ -292,6 +294,10 @@ function principalErasureRunner(
           }
         : null,
     controlPlane: controlPlaneUserEraser(container),
+    ownerWorkspaces: boundOrNull<WorkspaceService>(
+      container,
+      AGENT_HARNESS_WORKSPACES,
+    ),
     costs: costEraserOf(container),
     engineChoices,
     transaction: inDurableTransaction,

@@ -10305,7 +10305,8 @@
         "notAttachment": "Diese Dateien liegen im Ordner der Sandbox, damit Code sie nutzen kann. Sie werden Ihrer nächsten Nachricht nicht angehängt.",
         "tooLarge": "Zu groß: höchstens 100 MiB pro Datei, 512 MiB pro Upload und 2 GiB im Arbeitsbereich.",
         "refusedPath": "Diese Dateien können dort nicht hin: ein Name, den manche Computer nicht zulassen (etwa CON oder ein Name mit Punkt am Ende), ein Einstellungsordner einer Engine oder ein Pfad außerhalb des Arbeitsbereichs.",
-        "failed": "Die Dateien konnten nicht zum Arbeitsbereich hinzugefügt werden. Versuchen Sie es erneut."
+        "failed": "Die Dateien konnten nicht zum Arbeitsbereich hinzugefügt werden. Versuchen Sie es erneut.",
+        "ownerChanging": "Die Dateien dieses Chats werden für Sie als neuen Eigentümer vorbereitet. Warten Sie einige Minuten und versuchen Sie es dann erneut. Wenn es nach einer Stunde noch immer fehlschlägt, bitten Sie die Person, die PipesHub für Ihre Organisation betreibt, es zu prüfen."
       },
       "engine": {
         "heading": "Coding-Engine für diesen Chat",

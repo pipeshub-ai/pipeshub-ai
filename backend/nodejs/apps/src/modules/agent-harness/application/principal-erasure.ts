@@ -1,6 +1,9 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import type { CostEraser } from '../ports/cost-ledger';
-import { HarnessConflictError } from '../domain/errors';
+import {
+  HarnessConflictError,
+  HarnessUnavailableError,
+} from '../domain/errors';
 import { DAY_MS } from '../domain/session-retention';
 import {
   nextPrincipalStep,
@@ -10,6 +13,7 @@ import {
 } from '../domain/principal-erasure';
 import {
   ATTACHMENT_ERASE_PAGE,
+  ERASURE_ALERT_AFTER_FAILURES,
   erasureBackoffMs,
 } from '../domain/session-erasure';
 import {
@@ -30,6 +34,7 @@ import {
 } from '../ports/session-erasure';
 import type { CodingEnginePreferences } from '../ports/coding-engines';
 import { ExecutionService } from './execution-service';
+import type { WorkspaceService } from './workspace-service';
 import {
   harnessLogMeta,
   HarnessLogger,
@@ -91,6 +96,8 @@ export interface PrincipalErasureDependencies<Tx> {
   controlPlane?: UserControlPlaneEraser | null;
   /** A deleted person's spend rows; absent: none are kept here. */
   costs?: Pick<CostEraser, 'eraseUser'> | null;
+  /** The moved conversations' workspaces, reopened to their new owner; absent: no workspaces here. */
+  ownerWorkspaces?: Pick<WorkspaceService, 'reopenRetired'> | null;
   /** The person's default-chat coding engine (ENGPICK); absent: no coding engines here. */
   engineChoices?: Pick<CodingEnginePreferences, 'eraseUser'> | null;
   transaction: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>;
@@ -164,15 +171,20 @@ export class PrincipalErasureRunner<Tx> {
           lastErrorType: errorType(error),
         };
         await this.deps.jobs.writeProgress(failed, step);
-        this.logger.warn(
-          'principal_erasure.retry',
-          harnessLogMeta('principal_erasure.retry', {
-            ...this.ids(job),
-            step,
-            failures,
-            errorType: errorType(error),
-          }),
-        );
+        const fields = harnessLogMeta('principal_erasure.retry', {
+          ...this.ids(job),
+          step,
+          failures,
+          errorType: errorType(error),
+          retryInMs: erasureBackoffMs(failures),
+        });
+        // As session erasure: a step stuck this long holds the later steps (and, at `owner_workspaces`, the new
+        // owner's files), so it is raised to the operator; it is still retried.
+        if (failures >= ERASURE_ALERT_AFTER_FAILURES) {
+          this.logger.error('principal_erasure.retry', fields);
+        } else {
+          this.logger.warn('principal_erasure.retry', fields);
+        }
         return finished;
       }
       if (outcome.kind === 'wait') {
@@ -234,6 +246,7 @@ export class PrincipalErasureRunner<Tx> {
       (job: PrincipalErasureJob) => Promise<Outcome>
     > = {
       journal_transfers: (j) => this.journalTransfers(j),
+      owner_workspaces: (j) => this.ownerWorkspaces(j),
       unsent_uploads: (j) => this.unsentUploads(j, now),
       control_plane: (j) => this.controlPlane(j),
       cost_ledger: async (j) => {
@@ -321,6 +334,38 @@ export class PrincipalErasureRunner<Tx> {
       counts: { ownersChanged: current.transfers.length },
       patch: { journaled: current.journaled },
     };
+  }
+
+  /**
+   * Each moved conversation's workspace, retired when it moved, loses its tree's manifests, fork and skill-bundle
+   * heads and write leases, and opens, empty, to the admin it moved to. The sealed file objects and the session's key
+   * stay. A failure is retried; until then nobody reaches those files.
+   */
+  private async ownerWorkspaces(job: PrincipalErasureJob): Promise<Outcome> {
+    const workspaces = this.deps.ownerWorkspaces;
+    if (job.transfers.length === 0) return { kind: 'done' };
+    // Unlike an optional store, a missing one here leaves every moved conversation's files held: the step is
+    // retried (and raised to an error after a few tries), never passed as done.
+    if (workspaces === undefined || workspaces === null) {
+      throw new HarnessUnavailableError(
+        'The workspaces of the moved conversations cannot be reopened here',
+      );
+    }
+    const counts = {
+      workspacesReopened: 0,
+      workspaceManifests: 0,
+      workspaceForks: 0,
+    };
+    for (const transfer of job.transfers) {
+      const reopened = await workspaces.reopenRetired(
+        job.orgId,
+        transfer.sessionId,
+      );
+      if (reopened.reopened) counts.workspacesReopened += 1;
+      counts.workspaceManifests += reopened.manifests;
+      counts.workspaceForks += reopened.workspaces;
+    }
+    return { kind: 'done', counts };
   }
 
   private async controlPlane(job: PrincipalErasureJob): Promise<Outcome> {

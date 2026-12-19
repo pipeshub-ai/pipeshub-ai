@@ -288,10 +288,9 @@ class RunContext(_Frozen):
     def workspace_id(self) -> str:
         """The workspace this run's principal owns in its session (OWD-16): a collaborator's run never the owner's.
 
-        A run whose host pinned its history (a group chat turn) works in its asker's own one, the owner's too: the
-        session's is its first owner's, and after the chat's owner changed it holds files fetched under the previous
-        owner's access, which today's loop (no session workspace) shows nobody. Node's ``principalWorkspaceId`` names
-        the same."""
+        A run whose host pinned its history (a group chat turn) works in its asker's own one, the owner's too. When
+        the chat's owner changes, Node retires the session's until its tree's manifests, heads and write leases are
+        deleted (the sealed objects and the session's key stay), and refuses it meanwhile. Node's ``principalWorkspaceId`` names the same."""
         collaborator = self.audience is not None and self.audience.session_role == "collaborator"
         return principal_workspace_id(self.session_id, self.actor_id, collaborator=collaborator or self.history_pinned)
 

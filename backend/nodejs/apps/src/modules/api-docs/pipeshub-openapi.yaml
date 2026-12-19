@@ -94096,7 +94096,7 @@ paths:
                   paths: { type: array, items: { type: string } }
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
-        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
+        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS), or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '429':
           description: Two uploads of the caller's are still being received
@@ -95497,7 +95497,7 @@ paths:
                   paths: { type: array, items: { type: string } }
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
-        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
+        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS), or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '429':
           description: Two uploads of the caller's are still being received
@@ -96344,7 +96344,9 @@ paths:
             `AGENT_HARNESS_CHILD_LIMIT_REACHED`, `AGENT_HARNESS_CHILD_GRANT_TOO_LARGE`,
             `AGENT_HARNESS_CHILD_DEPTH_EXCEEDED`, `AGENT_HARNESS_CHILD_BUDGET_EXCEEDS_REMAINING`,
             `AGENT_HARNESS_CHILD_OPERATOR_STOPPED`, `AGENT_HARNESS_ENGINE_OFF`,
-            `AGENT_HARNESS_ENGINE_SIGNIN_UNAVAILABLE`, `AGENT_HARNESS_IDEMPOTENCY_CONFLICT`.
+            `AGENT_HARNESS_ENGINE_SIGNIN_UNAVAILABLE`, `AGENT_HARNESS_IDEMPOTENCY_CONFLICT`,
+            `AGENT_HARNESS_WORKSPACE_OWNER_CHANGING` (the conversation's files are held
+            for its new owner; retry later).
         '503':
           description: |
             Nothing written. `AGENT_HARNESS_VENDOR_RULES_INVALID` (the vendor rules do not
@@ -96679,7 +96681,7 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/revisions/{revision}:
     get:
@@ -96704,7 +96706,7 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/commit:
     post:
@@ -96743,7 +96745,7 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT`: the head moved; or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT`: the head moved; or a stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: The workspace would exceed 20000 files }
         '422': { description: "`AGENT_HARNESS_WORKSPACE_INVALID_CHANGE`: a non-canonical path, a path both written and deleted, or a delete of a path not in the workspace" }
 
@@ -96782,7 +96784,7 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_FORK_CONFLICT`: the id is taken by another origin or is not a fork" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_FORK_CONFLICT`: the id is taken by another origin or is not a fork; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/merge:
     post:
@@ -96843,7 +96845,7 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_NOT_A_FORK`, `AGENT_HARNESS_WORKSPACE_CONFLICT` (the target moved during the merge), or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_NOT_A_FORK`, `AGENT_HARNESS_WORKSPACE_CONFLICT` (the target moved during the merge), a stale attempt, or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/writer:
     post:
@@ -96888,7 +96890,7 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/writer/release:
     post:
@@ -96928,7 +96930,7 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/rollback:
     post:
@@ -96964,7 +96966,7 @@ paths:
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT` or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT` or a stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspace-key:
     post:

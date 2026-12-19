@@ -17,7 +17,7 @@ import { ImmediateOrgErasureSteps } from '../../../src/modules/agent-harness/app
 import { MongoOrgData } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
 import { dataKeyRing } from './support/data-protection';
 import { PrincipalErasureJob, PrincipalErasureStep } from '../../../src/modules/agent-harness/domain/principal-erasure';
-import { erasureBackoffMs } from '../../../src/modules/agent-harness/domain/session-erasure';
+import { ERASURE_ALERT_AFTER_FAILURES, erasureBackoffMs } from '../../../src/modules/agent-harness/domain/session-erasure';
 import { DAY_MS } from '../../../src/modules/agent-harness/domain/session-retention';
 
 const NOW = 1_900_000_000_000;
@@ -46,7 +46,7 @@ const orgJob = (overrides: Partial<PrincipalErasureJob> = {}): PrincipalErasureJ
 function harness(
   job: PrincipalErasureJob,
   orgSteps: OrgErasureSteps | null,
-  options: { removedAt?: PrincipalErasureStep; warn?: sinon.SinonStub } = {},
+  options: { removedAt?: PrincipalErasureStep; warn?: sinon.SinonStub; error?: sinon.SinonStub } = {},
 ) {
   let stored: PrincipalErasureJob | null = { ...job };
   const jobs = {
@@ -72,7 +72,14 @@ function harness(
     unsent: null,
     transaction: (work) => work(undefined),
     ...(options.warn !== undefined
-      ? { logger: { info: sinon.stub(), warn: options.warn, error: sinon.stub(), debug: sinon.stub() } as never }
+      ? {
+          logger: {
+            info: sinon.stub(),
+            warn: options.warn,
+            error: options.error ?? sinon.stub(),
+            debug: sinon.stub(),
+          } as never,
+        }
       : {}),
   });
   return { runner, stored: () => stored };
@@ -125,6 +132,31 @@ describe('CLEANUP-G1: an org job runs its org steps', () => {
     expect(h.stored()).to.deep.include({ step: 'cancel_runs', failures: 0 });
   });
 
+  it('a step failing again and again is logged as an error from the fifth failure on, with ids only, and still retried', async () => {
+    const steps: OrgErasureSteps = {
+      run: async () => {
+        throw new TypeError('down');
+      },
+    };
+    const warn = sinon.stub();
+    const error = sinon.stub();
+    const h = harness(orgJob({ failures: ERASURE_ALERT_AFTER_FAILURES - 2 }), steps, { warn, error });
+    await h.runner.tick(NOW);
+    expect(warn.calledWith('principal_erasure.retry')).to.equal(true);
+    expect(error.called).to.equal(false);
+    await h.runner.tick(NOW + DAY_MS);
+    expect(error.calledOnce).to.equal(true);
+    expect(error.firstCall.args[0]).to.equal('principal_erasure.retry');
+    expect(error.firstCall.args[1]).to.deep.include({
+      orgId: 'org-1',
+      step: 'cancel_runs',
+      failures: ERASURE_ALERT_AFTER_FAILURES,
+      errorType: 'TypeError',
+    });
+    expect(JSON.stringify(error.firstCall.args[1])).to.not.contain('down');
+    expect(h.stored()).to.deep.include({ step: 'cancel_runs', failures: ERASURE_ALERT_AFTER_FAILURES });
+  });
+
   it('a job removed while a pass ran stops the pass', async () => {
     const seen: string[] = [];
     const h = harness(orgJob(), { run: async (job) => { seen.push(job.step); return { kind: 'done' }; } }, { removedAt: 'org_event' });
@@ -151,7 +183,7 @@ describe("CLEANUP-G1 (a): destroying an org's data keys drops them from this rep
 });
 
 /** Every dependency recorded, so a whole job can be walked step by step over fakes. */
-function fullWorld(job: PrincipalErasureJob) {
+function fullWorld(job: PrincipalErasureJob, options: { workspaces?: boolean } = {}) {
   let stored: PrincipalErasureJob | null = { ...job };
   const calls: Array<{ name: string; args: unknown[] }> = [];
   const record = (name: string, value?: unknown) =>
@@ -202,6 +234,10 @@ function fullWorld(job: PrincipalErasureJob) {
     controlPlane: { eraseUser: record('eraseUserCp', { installations: 1, bindings: 2, grants: 1 }) },
     costs: { eraseUser: record('eraseUserCosts', 3) },
     engineChoices: { eraseUser: record('eraseUserEngineChoices', 1) },
+    ownerWorkspaces:
+      options.workspaces === false
+        ? null
+        : { reopenRetired: record('reopenRetired', { manifests: 4, workspaces: 1, writers: 0, reopened: true }) },
     transaction: <T>(work: (tx: unknown) => Promise<T>) => work('tx'),
   };
   const runner = new PrincipalErasureRunner(deps as never);
@@ -210,7 +246,7 @@ function fullWorld(job: PrincipalErasureJob) {
 }
 
 describe('CLEANUP-G2: every step of the user job, over fakes', () => {
-  it("a user job journals each move once, erases only the user's unsent uploads, then their control-plane data, cost rows (C9.06) and coding-engine choice (WP114-FU-ERASE)", async () => {
+  it("a user job journals each move once, reopens each moved conversation's workspace to its new owner, erases only the user's unsent uploads, then their control-plane data, cost rows (C9.06) and coding-engine choice (WP114-FU-ERASE)", async () => {
     const w = fullWorld(
       orgJob({
         kind: 'user',
@@ -219,7 +255,7 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
         transfers: [{ sessionId: 's-shared', to: 'admin-1' }],
       }),
     );
-    expect(await w.runner.tick(NOW)).to.equal(5);
+    expect(await w.runner.tick(NOW)).to.equal(6);
     expect(w.stored()).to.equal(null);
     expect(w.named('ownerChanged')).to.have.length(1);
     expect(w.named('ownerChanged')[0]!.args.slice(0, 3)).to.deep.equal([
@@ -227,6 +263,7 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
       's-shared',
       { by: 'p_admin', fromUserId: 'u-gone', toUserId: 'admin-1' },
     ]);
+    expect(w.named('reopenRetired').map((call) => call.args)).to.deep.equal([['org-1', 's-shared']]);
     const erased = w
       .named('eraseAttachments')
       .flatMap((call) => (call.args[1] as Array<{ recordId: string }>).map((item) => item.recordId));
@@ -236,6 +273,67 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
     expect(w.named('eraseUserEngineChoices')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
   });
 
+});
+
+describe("a moved conversation's workspace is reopened to its new owner, or retried", () => {
+  const userJob = (): PrincipalErasureJob =>
+    orgJob({
+      kind: 'user',
+      userId: 'u-gone',
+      step: 'owner_workspaces',
+      transfers: [
+        { sessionId: 's-1', to: 'admin-1' },
+        { sessionId: 's-2', to: 'admin-1' },
+      ],
+    });
+
+  it('reopens every moved conversation once and counts what it erased', async () => {
+    const w = fullWorld(userJob());
+    await w.runner.tick(NOW);
+    expect(w.named('reopenRetired').map((call) => call.args)).to.deep.equal([
+      ['org-1', 's-1'],
+      ['org-1', 's-2'],
+    ]);
+    expect(w.stored()).to.equal(null);
+  });
+
+  it('without the workspaces to reopen, the step fails and is retried, never passed as done', async () => {
+    const w = fullWorld(userJob(), { workspaces: false });
+    expect(await w.runner.tick(NOW)).to.equal(0);
+    expect(w.stored()).to.deep.include({
+      step: 'owner_workspaces',
+      failures: 1,
+      nextAttemptAt: NOW + erasureBackoffMs(1),
+      lastErrorType: 'HarnessUnavailableError',
+    });
+  });
+
+  it('a job that moved no conversation passes the step without the workspaces', async () => {
+    const w = fullWorld({ ...userJob(), transfers: [] }, { workspaces: false });
+    await w.runner.tick(NOW);
+    expect(w.stored()).to.equal(null);
+  });
+
+  it('a failed erase leaves the job at its step with backoff, and the next pass runs it again', async () => {
+    const w = fullWorld(userJob());
+    let calls = 0;
+    const deps = (w.runner as unknown as { deps: { ownerWorkspaces: { reopenRetired: unknown } } }).deps;
+    deps.ownerWorkspaces.reopenRetired = async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('store down');
+      return { manifests: 0, workspaces: 0, writers: 0, reopened: true };
+    };
+    expect(await w.runner.tick(NOW)).to.equal(0);
+    expect(w.stored()).to.deep.include({
+      step: 'owner_workspaces',
+      failures: 1,
+      nextAttemptAt: NOW + erasureBackoffMs(1),
+      lastErrorType: 'Error',
+    });
+    await w.runner.tick(NOW + erasureBackoffMs(1));
+    expect(calls).to.equal(3);
+    expect(w.stored()).to.equal(null);
+  });
 });
 
 describe('CLEANUP-G1: the built-in org steps erase a deleted org at once', () => {

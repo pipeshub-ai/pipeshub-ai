@@ -22,6 +22,12 @@ export interface WorkspaceStoresUnderTest {
   repository: WorkspaceRepository;
   keys: WorkspaceKeyStore;
   writers: WorkspaceWriterStore;
+  /**
+   * Arms a one-shot hook: the next `eraseRetired` runs `work` after it has read the root as retired and before it
+   * deletes, to force the interleaving a store without a row lock could lose. Absent: the store's erase and `work`
+   * just run concurrently.
+   */
+  interleaveEraseCheck?: (work: () => Promise<void>) => void;
 }
 
 const record = (key: string, revision: number | null): MergeRecord => ({
@@ -133,6 +139,216 @@ export function describeWorkspaceStoresContract(
       expect(
         await repository.revisions(WS_ORG, 'ws:other', { limit: 3 }),
       ).to.deep.equal([]);
+    });
+
+    it('a change of owner retires the session root: no move but a reopen, which clears it', async () => {
+      const { repository } = stores;
+      await repository.append({
+        manifest: storedManifest('ws:s1', 1),
+        expectedRevision: 0,
+      });
+      expect(
+        await repository.retireRoots(WS_ORG, ['s1', 's2'], 'u-admin', 5_000),
+      ).to.equal(2);
+      expect(await repository.head(WS_ORG, 'ws:s1')).to.deep.include({
+        revision: 1,
+        retired: true,
+        principal: 'u-admin',
+      });
+      // A session with no workspace yet gets a retired head at 0 that no creator can take.
+      expect(await repository.head(WS_ORG, 'ws:s2')).to.deep.include({
+        revision: 0,
+        retired: true,
+        principal: 'u-admin',
+      });
+      expect(
+        await workspaceCode(
+          repository.append({
+            manifest: storedManifest('ws:s2', 1),
+            expectedRevision: 0,
+          }),
+        ),
+      ).to.equal('WORKSPACE_CONFLICT');
+      expect(
+        await workspaceCode(
+          repository.append({
+            manifest: storedManifest('ws:s1', 2),
+            expectedRevision: 1,
+          }),
+        ),
+      ).to.equal('WORKSPACE_CONFLICT');
+      await repository.append({
+        manifest: storedManifest('ws:s2', 1),
+        expectedRevision: 0,
+        reopen: true,
+      });
+      const reopened = await repository.head(WS_ORG, 'ws:s2');
+      expect(reopened).to.deep.include({ revision: 1, principal: 'u-admin' });
+      expect(reopened?.retired ?? false).to.equal(false);
+      expect(
+        await workspaceCode(
+          repository.append({
+            manifest: storedManifest('ws:s2', 2),
+            expectedRevision: 1,
+            reopen: true,
+          }),
+        ),
+      ).to.equal('WORKSPACE_CONFLICT');
+      await repository.append({
+        manifest: storedManifest('ws:s2', 2),
+        expectedRevision: 1,
+      });
+      expect(await repository.head(WS_ORG, 'ws:s2')).to.deep.include({
+        revision: 2,
+        principal: 'u-admin',
+      });
+      expect(await repository.head(WS_OTHER_ORG, 'ws:s1')).to.equal(null);
+    });
+
+    it('a retired root never written reopens at 0, and the first commit creates it for its principal', async () => {
+      const { repository } = stores;
+      await repository.append({
+        manifest: storedManifest('ws:s1', 1),
+        expectedRevision: 0,
+      });
+      expect(await repository.reopenUnwritten(WS_ORG, 's3')).to.equal(false);
+      await repository.retireRoots(WS_ORG, ['s1', 's3'], 'u-admin', 5_000);
+      expect(await repository.reopenUnwritten(WS_ORG, 's1')).to.equal(false);
+      expect(await repository.reopenUnwritten(WS_ORG, 's3')).to.equal(true);
+      expect(await repository.reopenUnwritten(WS_ORG, 's3')).to.equal(false);
+      const open = await repository.head(WS_ORG, 'ws:s3');
+      expect(open).to.deep.include({ revision: 0, principal: 'u-admin' });
+      expect(open?.retired ?? false).to.equal(false);
+      await repository.append({
+        manifest: storedManifest('ws:s3', 1),
+        expectedRevision: 0,
+      });
+      expect(
+        await workspaceCode(
+          repository.append({
+            manifest: storedManifest('ws:s3', 1),
+            expectedRevision: 0,
+          }),
+        ),
+      ).to.equal('WORKSPACE_CONFLICT');
+      expect(await repository.head(WS_ORG, 'ws:s3')).to.deep.include({
+        revision: 1,
+        principal: 'u-admin',
+      });
+      expect((await repository.head(WS_ORG, 'ws:s1'))?.retired).to.equal(true);
+    });
+
+    it('erasing a retired root drops its tree but every participant’s own, and keeps its head', async () => {
+      const { repository, writers } = stores;
+      const make = async (workspaceId: string, orgId = WS_ORG) => {
+        await repository.append({
+          manifest: storedManifest(workspaceId, 1, orgId),
+          expectedRevision: 0,
+        });
+        await writers.acquire(
+          { ...lease(`w-${workspaceId}`, 9_999, workspaceId), orgId },
+          1,
+        );
+      };
+      for (const id of [
+        'ws:s1',
+        'ws:s1:fork:c1',
+        'ws:s1:skills:abc',
+        'ws:s1:p:u2',
+        'ws:s1:p:u2:fork:c2',
+        'ws:s10',
+      ]) {
+        await make(id);
+      }
+      await make('ws:s1', WS_OTHER_ORG);
+      expect(await repository.eraseRetired(WS_ORG, 's1')).to.deep.equal({
+        manifests: 0,
+        heads: 0,
+        writers: 0,
+      });
+      await repository.retireRoots(WS_ORG, ['s1'], 'u-admin', 5_000);
+      expect(await repository.eraseRetired(WS_ORG, 's1')).to.deep.equal({
+        manifests: 3,
+        heads: 2,
+        writers: 3,
+      });
+      expect(await repository.eraseRetired(WS_ORG, 's1')).to.deep.equal({
+        manifests: 0,
+        heads: 0,
+        writers: 0,
+      });
+      expect(await repository.head(WS_ORG, 'ws:s1')).to.deep.include({
+        revision: 1,
+        retired: true,
+      });
+      expect(await repository.manifest(WS_ORG, 'ws:s1', 1)).to.equal(null);
+      for (const gone of ['ws:s1:fork:c1', 'ws:s1:skills:abc']) {
+        expect(await repository.head(WS_ORG, gone)).to.equal(null);
+        expect(await repository.manifest(WS_ORG, gone, 1)).to.equal(null);
+      }
+      for (const kept of ['ws:s1:p:u2', 'ws:s1:p:u2:fork:c2', 'ws:s10']) {
+        expect((await repository.head(WS_ORG, kept))?.revision).to.equal(1);
+        expect(await repository.manifest(WS_ORG, kept, 1)).not.to.equal(null);
+        expect(
+          (await writers.acquire(lease('other', 9_999, kept), 1)).acquired,
+        ).to.equal(false);
+      }
+      expect(
+        (await writers.acquire(lease('other', 9_999, 'ws:s1:fork:c1'), 1))
+          .acquired,
+      ).to.equal(true);
+      expect(
+        await repository.manifest(WS_OTHER_ORG, 'ws:s1', 1),
+      ).not.to.equal(null);
+    });
+
+    it('an erase that overlaps the reopen and the new owner’s first writes never deletes them', async () => {
+      const { repository } = stores;
+      await repository.append({
+        manifest: storedManifest('ws:s1', 1),
+        expectedRevision: 0,
+      });
+      await repository.retireRoots(WS_ORG, ['s1'], 'u-admin', 5_000);
+      const reopenAndWrite = async () => {
+        await repository.append({
+          manifest: storedManifest('ws:s1', 2),
+          expectedRevision: 1,
+          reopen: true,
+        });
+        await repository.append({
+          manifest: storedManifest('ws:s1', 3),
+          expectedRevision: 2,
+        });
+        await repository.append({
+          manifest: storedManifest('ws:s1:fork:c9', 1),
+          expectedRevision: 0,
+        });
+      };
+      if (stores.interleaveEraseCheck === undefined) {
+        await Promise.all([
+          repository.eraseRetired(WS_ORG, 's1'),
+          reopenAndWrite(),
+        ]);
+      } else {
+        stores.interleaveEraseCheck(reopenAndWrite);
+        await repository.eraseRetired(WS_ORG, 's1');
+      }
+      const head = await repository.head(WS_ORG, 'ws:s1');
+      expect(head).to.deep.include({ revision: 3, principal: 'u-admin' });
+      expect(head?.retired ?? false).to.equal(false);
+      for (const [id, revision] of [
+        ['ws:s1', 2],
+        ['ws:s1', 3],
+        ['ws:s1:fork:c9', 1],
+      ] as const) {
+        expect(
+          await repository.manifest(WS_ORG, id, revision),
+          `${id}@${String(revision)}`,
+        ).not.to.equal(null);
+      }
+      expect(await repository.head(WS_ORG, 'ws:s1:fork:c9')).not.to.equal(
+        null,
+      );
     });
 
     it('a stale expected revision writes nothing', async () => {

@@ -120,7 +120,9 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
     txHandle: Tx | ClientSession,
   ): Promise<void> {
     const tx = asMongoSession(txHandle);
-    // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it.
+    // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it, and starts it
+    // again from its first step: the new transfers' workspaces and whatever the person made since need every step.
+    // `journaled` is kept, so moves already journaled are not journaled twice.
     await AgentPrincipalErasureModel.updateOne(
       { _id: userErasureJobId(request.orgId, request.userId) },
       {
@@ -129,13 +131,15 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
           orgId: request.orgId,
           userId: request.userId,
           by: request.by,
-          step: USER_ERASURE_STEPS[0],
           requestedAt: request.requestedAt,
           auditRetentionDays: 0,
           auditRemoveAfter: null,
-          cursor: null,
           journaled: 0,
           counts: {},
+        },
+        $set: {
+          step: USER_ERASURE_STEPS[0],
+          cursor: null,
           failures: 0,
           nextAttemptAt: request.requestedAt,
           lastErrorType: null,
@@ -173,7 +177,7 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
   ): Promise<boolean> {
     const tx = asMongoSession(txHandle);
     const written = await AgentPrincipalErasureModel.updateOne(
-      { _id: jobId(job), step: expectedStep },
+      { _id: jobId(job), ...sameRequests(job), step: expectedStep },
       {
         $set: {
           step: job.step,
@@ -194,11 +198,21 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
 
   async remove(job: PrincipalErasureJob): Promise<void> {
     await AgentPrincipalErasureModel.deleteOne(
-      { _id: jobId(job) },
+      { _id: jobId(job), ...sameRequests(job) },
       MAJORITY_WRITE,
     );
   }
 }
+
+/**
+ * A writer's copy is current only while no later deletion of the user added transfers (`requestUser` only appends):
+ * a pass that read the job before is refused, and the next pass reads the re-armed job.
+ */
+const sameRequests = (
+  job: PrincipalErasureJob,
+): { transfers: { $size: number } } => ({
+  transfers: { $size: job.transfers.length },
+});
 
 /** The collections keyed by a string `_id` are typed as ObjectId-keyed by the driver's default document. */
 const byId = (id: unknown): Filter<MongoDocument> => {
