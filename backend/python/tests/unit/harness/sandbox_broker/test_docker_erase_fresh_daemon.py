@@ -174,3 +174,30 @@ async def test_erase_fresh_daemon_the_over_quota_eraser_on_an_absent_volume_is_d
     provider = _Provider(_Api(volume=False))
     assert await _broker(provider)._erase_cache("o1/s1/workspace") is True  # pyright: ignore[reportPrivateUsage]
     assert provider.api.created == []
+
+
+class _StaleCacheProvider(_Provider):
+    """The provider's cache still says present after the daemon lost the image (pruned while the broker runs)."""
+
+    async def ensure_image(self, _: str) -> bool:
+        return True
+
+
+async def test_erase_fresh_daemon_5_an_image_the_cache_trusts_but_the_daemon_lost_is_pulled_and_the_erase_runs() -> None:
+    provider = _StaleCacheProvider(_Api(volume=True, exit_code=0))
+    assert await _broker(provider).erase_session(org_id="o1", session_id="s1") == 1
+    assert provider.pull_calls == 1
+    assert provider.api.created == [IMAGE]
+
+
+async def test_erase_fresh_daemon_5b_a_create_that_still_finds_no_image_after_the_pull_is_raised() -> None:
+    provider = _StaleCacheProvider(_Api(volume=True, exit_code=0))
+    provider.pull_error = None
+
+    async def pull_that_does_not_land(_: str) -> None:
+        provider.pull_calls += 1
+
+    provider.pull_image = pull_that_does_not_land  # type: ignore[method-assign]
+    with pytest.raises(docker.errors.ImageNotFound):
+        await _broker(provider).erase_session(org_id="o1", session_id="s1")
+    assert provider.pull_calls == 1, "one pull and one retry, never a loop"

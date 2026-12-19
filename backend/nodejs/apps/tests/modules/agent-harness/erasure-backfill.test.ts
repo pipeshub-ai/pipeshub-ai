@@ -58,7 +58,8 @@ interface World {
   enqueuedEver: string[];
 }
 
-function world(): World {
+/** `givesUp`: sessions whose sandbox-folder step gives up (it records `sandboxFoldersFailed`, as production does). */
+function world(givesUp: ReadonlySet<string> = new Set()): World {
   let clock = 1_000_000;
   const now = () => clock;
   const conversations = new InMemoryConversations(now);
@@ -82,10 +83,13 @@ function world(): World {
   };
   const erasers: SessionDataEraser<unknown>[] = ERASURE_STEPS.map((step) => ({
     step,
-    erase: async (job) =>
-      step === 'conversation'
-        ? { kind: 'done' as const, counts: await conversations.erase(job.orgId, job.sessionId) }
-        : { kind: 'done' as const },
+    erase: async (job) => {
+      if (step === 'conversation') return { kind: 'done' as const, counts: await conversations.erase(job.orgId, job.sessionId) };
+      if (step === 'sandbox_folders' && givesUp.has(job.sessionId)) {
+        return { kind: 'done' as const, counts: { sandboxFolders: 0, sandboxFoldersFailed: 1 } };
+      }
+      return { kind: 'done' as const };
+    },
   }));
   const runner = new SessionErasureRunner({ jobs, erasers, conversations });
   const drain = async (): Promise<void> => {
@@ -222,8 +226,8 @@ describe('E7B erasure backfill (in memory)', () => {
     const report = await w.service().execute({ digest, orgFilter: null, operator: 'ops@example' });
     expect(report.status).to.equal('completed');
     expect(report.orgs).to.deep.equal([
-      { orgId: ORG_A, state: 'done', erased: 3, withdrawn: 0, skipped: 0 },
-      { orgId: ORG_B, state: 'done', erased: 1, withdrawn: 0, skipped: 0 },
+      { orgId: ORG_A, state: 'done', erased: 3, erasedWithFailures: 0, withdrawn: 0, skipped: 0 },
+      { orgId: ORG_B, state: 'done', erased: 1, erasedWithFailures: 0, withdrawn: 0, skipped: 0 },
     ]);
     for (const id of [...a, ...b]) expect(w.conversations.get(id), id).to.equal(undefined);
     expect(w.conversations.get(live)).to.include({ deleted: false });
@@ -238,6 +242,38 @@ describe('E7B erasure backfill (in memory)', () => {
     expect(verifyAuditChain(recordsA).ok).to.equal(true);
     expect((await w.store.plan(digest))?.state).to.equal('completed');
     expect(await w.store.marker(ORG_B)).to.include({ digest, erased: 1 });
+  });
+
+  it('a session whose erasure finished with a step that gave up settles, but is never counted erased', async () => {
+    const probe = world();
+    const { a } = seed(probe);
+    const w = world(new Set([a[0]!]));
+    seed(w);
+    const { digest } = await w.service().plan(ORG_A);
+    const report = await w.service().execute({ digest, orgFilter: ORG_A, operator: 'ops' });
+    expect(report.status).to.equal('completed');
+    expect(report.orgs).to.deep.equal([
+      { orgId: ORG_A, state: 'done', erased: 2, erasedWithFailures: 1, withdrawn: 0, skipped: 0 },
+    ]);
+    expect(await w.jobs.find(ORG_A, a[0]!)).to.include({ status: 'completed_with_failures' });
+    const items = [...(await w.store.batchItems(digest, ORG_A, 0)), ...(await w.store.batchItems(digest, ORG_A, 1))];
+    expect(items.find((item) => item.sessionId === a[0])?.state).to.equal('erased_with_failures');
+    expect(items.filter((item) => item.state === 'erased')).to.have.length(2);
+    expect(await w.store.marker(ORG_A)).to.include({ digest, erased: 2, erasedWithFailures: 1 });
+    expect(w.audit.records.get(ORG_A)!.at(-1)!.fields).to.include({ erased: 2, erasedWithFailures: 1 });
+    const settled = w.logs.filter((l) => l.message === 'erasure_backfill.batch_settled').map((l) => l.meta);
+    expect(settled.reduce((n, m) => n + Number(m['erasedWithFailures'] ?? 0), 0)).to.equal(1);
+  });
+
+  it('a marker written before failures were counted reports none', async () => {
+    const w = world();
+    seed(w);
+    const { digest } = await w.service().plan(ORG_B);
+    await w.store.putMarker({ orgId: ORG_B, digest, operator: 'ops', completedAt: 1, erased: 1, withdrawn: 0, skipped: 0 });
+    const report = await w.service().execute({ digest, orgFilter: ORG_B, operator: 'ops' });
+    expect(report.orgs).to.deep.equal([
+      { orgId: ORG_B, state: 'done', erased: 1, erasedWithFailures: 0, withdrawn: 0, skipped: 0 },
+    ]);
   });
 
   it('BF-14: a second execute of a completed plan is a no-op, and a new dry run plans nothing for done orgs', async () => {

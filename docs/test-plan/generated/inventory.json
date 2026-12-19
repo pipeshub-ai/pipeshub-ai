@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2158,
- "claimedTestFiles": 4602,
- "claimedTests": 50418,
+ "harnessTestFiles": 2159,
+ "claimedTestFiles": 4603,
+ "claimedTests": 50435,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3823
+  "unit": 3824
  },
  "components": [
   {
@@ -26,7 +26,7 @@
    "name": "Control-plane catalog",
    "status": "target (CPD-2 in flight)",
    "files": 19,
-   "tests": 218,
+   "tests": 219,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 2,
@@ -37,7 +37,7 @@
     "cohesion": 3,
     "contract": 16,
     "integration": 3,
-    "unit": 196
+    "unit": 197
    },
    "markers": {},
    "unmatchedTestGlobs": [
@@ -151,7 +151,7 @@
      "path": "backend/python/tests/unit/harness/test_toolset_registry_support.py",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness_engines/test_release_registry.py",
@@ -11604,8 +11604,8 @@
    "id": "SBX",
    "name": "Sandbox broker and run_code",
    "status": "built (runc proven; gVisor/Kata not)",
-   "files": 197,
-   "tests": 2716,
+   "files": 198,
+   "tests": 2729,
    "filesByLevel": {
     "cohesion": 5,
     "contract": 3,
@@ -11613,7 +11613,7 @@
     "gate-slow": 1,
     "integration": 1,
     "integration-docker": 26,
-    "unit": 159
+    "unit": 160
    },
    "testsByLevel": {
     "cohesion": 29,
@@ -11622,7 +11622,7 @@
     "gate-slow": 2,
     "integration": 2,
     "integration-docker": 337,
-    "unit": 2236
+    "unit": 2249
    },
    "markers": {
     "chaos": 1,
@@ -11667,7 +11667,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/sandbox-folder-erasure.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "backend/python/tests/cohesion/test_c11_workspace_survives_sandbox.py",
@@ -12375,6 +12375,12 @@
      "tests": 33
     },
     {
+     "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_erase_fresh_daemon.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 11
+    },
+    {
      "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_networks.py",
      "level": "unit",
      "markers": [],
@@ -12749,7 +12755,7 @@
      "path": "backend/python/tests/unit/sandbox/test_docker_proxy_broker.py",
      "level": "unit",
      "markers": [],
-     "tests": 32
+     "tests": 33
     },
     {
      "path": "backend/python/tests/unit/sandbox/test_docker_proxy_isolation.py",
@@ -16998,7 +17004,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 421,
+   "tests": 423,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -17011,7 +17017,7 @@
     "contract": 58,
     "integration": 85,
     "integration-docker": 16,
-    "unit": 247
+    "unit": 249
    },
    "markers": {
     "docker": 2
@@ -17113,7 +17119,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/erasure-backfill.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 16
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/erasure-census.mongo.itest.ts",
@@ -31219,7 +31225,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 155,
-   "tests": 583,
+   "tests": 584,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 86,
@@ -31237,7 +31243,7 @@
     "fault": 69,
     "gate-slow": 1,
     "integration": 11,
-    "integration-docker": 27,
+    "integration-docker": 28,
     "unit": 389
    },
    "markers": {
@@ -31407,7 +31413,7 @@
      "markers": [
       "docker"
      ],
-     "tests": 27
+     "tests": 28
     },
     {
      "path": "backend/python/tests/unit/harness/security/test_sec_d_12_workflows.py",

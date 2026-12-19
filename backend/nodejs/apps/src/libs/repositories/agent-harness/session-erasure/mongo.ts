@@ -173,7 +173,10 @@ export class MongoErasureJobStore implements ErasureJobStore<Tx> {
     const result = await AgentSessionErasureModel.updateOne(fenced(job), {
       $set: {
         step: next,
-        status: next === null ? finishedErasureStatus(addCounts(job.counts, counts)) : 'pending',
+        status:
+          next === null
+            ? finishedErasureStatus(addCounts(job.counts, counts))
+            : 'pending',
         counts: addCounts(job.counts, counts),
         failures: 0,
         lastErrorType: null,

@@ -1839,17 +1839,30 @@ class DockerSandboxBroker:
             network_mode="none",
         )
         self._policy.check(image=image, user=SANDBOX_USER, host_config=host_config)
-        created = await self._blocking(
-            self._client().api.create_container,
-            image,
-            command=command,
-            entrypoint=[],
-            user=SANDBOX_USER,
-            labels={**self._owned, self._labels.role: "helper",
-                    self._labels.created: str(int(self._clock.now().timestamp()))},
-            host_config=host_config,
-            network_disabled=True,
-        )
+
+        async def create() -> dict[str, Any]:
+            return cast("dict[str, Any]", await self._blocking(
+                self._client().api.create_container,
+                image,
+                command=command,
+                entrypoint=[],
+                user=SANDBOX_USER,
+                labels={**self._owned, self._labels.role: "helper",
+                        self._labels.created: str(int(self._clock.now().timestamp()))},
+                host_config=host_config,
+                network_disabled=True,
+            ))
+
+        try:
+            created = await create()
+        except Exception as exc:
+            # The provider's cache said present but the daemon lost the image (pruned while the broker runs): pull
+            # it and create once more. A second "no such image" is raised, and the erasure retries later.
+            if not _is_not_found(exc):
+                raise
+            self._log.warning("broker.helper_image_missing_repulled", errorType=type(exc).__name__)
+            await self._provider.pull_image(image)
+            created = await create()
         helper = cast("str", created["Id"])
         try:
             await self._blocking(self._client().api.start, helper)

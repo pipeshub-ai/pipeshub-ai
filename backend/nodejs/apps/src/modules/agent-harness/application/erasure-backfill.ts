@@ -80,6 +80,7 @@ export interface BackfillExecuteReport {
     orgId: string;
     state: BackfillOrgState;
     erased: number;
+    erasedWithFailures: number;
     withdrawn: number;
     skipped: number;
   }>;
@@ -108,10 +109,20 @@ interface Computed {
 
 const SETTLED: ReadonlySet<BackfillItemState> = new Set([
   'erased',
+  'erased_with_failures',
   'withdrawn',
   'skipped_absent',
   'skipped_queued',
 ]);
+
+/**
+ * An enqueued session's state once its job is no longer pending: `erased` only when every step ran (`completed`). A
+ * job that finished with a step that gave up is settled but not erased; a job that is gone was withdrawn.
+ */
+const settledState = (job: ErasureJob | undefined): BackfillItemState => {
+  if (job === undefined) return 'withdrawn';
+  return job.status === 'completed' ? 'erased' : 'erased_with_failures';
+};
 
 const sleepFor = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -613,7 +624,7 @@ export class ErasureBackfillService<Tx> {
     const states = open.map(
       (sessionId): { sessionId: string; state: BackfillItemState } => ({
         sessionId,
-        state: jobs.has(sessionId) ? 'erased' : 'withdrawn',
+        state: settledState(jobs.get(sessionId)),
       }),
     );
     await this.deps.store.setItemStates(digest, orgId, states);
@@ -624,6 +635,9 @@ export class ErasureBackfillService<Tx> {
         orgId,
         batch,
         erased: states.filter((entry) => entry.state === 'erased').length,
+        erasedWithFailures: states.filter(
+          (entry) => entry.state === 'erased_with_failures',
+        ).length,
         withdrawn: states.filter((entry) => entry.state === 'withdrawn').length,
       }),
     );
@@ -669,8 +683,18 @@ export class ErasureBackfillService<Tx> {
   private async tally(
     digest: string,
     org: BackfillOrgSummary,
-  ): Promise<{ erased: number; withdrawn: number; skipped: number }> {
-    const tally = { erased: 0, withdrawn: 0, skipped: 0 };
+  ): Promise<{
+    erased: number;
+    erasedWithFailures: number;
+    withdrawn: number;
+    skipped: number;
+  }> {
+    const tally = {
+      erased: 0,
+      erasedWithFailures: 0,
+      withdrawn: 0,
+      skipped: 0,
+    };
     for (let batch = 0; batch < org.batches; batch += 1) {
       for (const item of await this.deps.store.batchItems(
         digest,
@@ -678,6 +702,8 @@ export class ErasureBackfillService<Tx> {
         batch,
       )) {
         if (item.state === 'erased') tally.erased += 1;
+        else if (item.state === 'erased_with_failures')
+          tally.erasedWithFailures += 1;
         else if (item.state === 'withdrawn') tally.withdrawn += 1;
         else if (SETTLED.has(item.state)) tally.skipped += 1;
       }
@@ -703,6 +729,7 @@ export class ErasureBackfillService<Tx> {
               orgId: org.orgId,
               state: marker.digest === plan.digest ? 'done' : 'already_done',
               erased: marker.erased,
+              erasedWithFailures: marker.erasedWithFailures ?? 0,
               withdrawn: marker.withdrawn,
               skipped: marker.skipped,
             },
