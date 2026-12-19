@@ -185,7 +185,9 @@ async def test_a_folder_picked_by_its_owners_path_is_found_by_a_run_that_never_m
     world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
 ) -> None:
     """Bo's Legal is stored nowhere and no walk met it, so a run with Folders In [Legal] cannot find it alone. The
-    picker read it as Bo by Bo's path: the run reads it as Bo too, and finds it."""
+    picker read it as Bo by Bo's path: the run reads it as Bo too, and finds it, as Bo signed in to PipesHub (a full
+    sync walks him)."""
+    db.active_emails.add("bo@acme.test")
     connector = await _connector(db, checkpoints)
     scope = BoxScope.from_filters(
         FilterCollection.from_dict({"folder_ids": {"operator": "in", "type": "list", "value": ["201"]}})
