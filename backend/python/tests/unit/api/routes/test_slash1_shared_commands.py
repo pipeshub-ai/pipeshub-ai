@@ -26,6 +26,7 @@ from app.agents.agent_loop.skills.bundle_source import (
 )
 from app.agents.agent_loop.skills.graph_store import (
     GraphSkillStore,
+    SkillGraphUnreadable,
     SkillSharing,
     SkillVisibility,
     erase_skill_author,
@@ -523,8 +524,6 @@ class TestAnUnreadableGraphIsAFailureNotAnAbsence:
     agent's skills or report an empty transfer."""
 
     async def test_a_skill_that_cannot_be_read_is_a_failure_on_get_and_delete_and_stays(self, graph) -> None:
-        from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
-
         await create_skill(_req(graph, "asha"), TRIAGE)
         stored = graph._col("agentSkills")[f"{ORG}_triage"]
         read = graph.get_document
@@ -607,10 +606,30 @@ class TestAnUnreadableGraphIsAFailureNotAnAbsence:
             await _share(graph, "triage", ShareEntry(target="team", id="ops"))
         assert exc.value.status_code == 503
 
+    async def test_the_owners_share_list_is_a_503_when_a_recipient_cannot_be_read(self, graph) -> None:
+        """The panel writes this list back whole: a share whose name could not be read must not drop out of it."""
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        await _share(graph, "triage", ShareEntry(target="user", id="cy"), ShareEntry(target="team", id="ops"))
+        read = graph.get_document
+        for only in ("users", "teams"):
+            graph.get_document = _unreadable(None, only=only, read=read)
+            graph.get_user_by_user_id = _unreadable(None) if only == "users" else graph.get_user_by_user_id
+            with pytest.raises(HTTPException) as exc:
+                await get_skill(_req(graph, "asha"), "triage")
+            assert exc.value.status_code == 503
+
+    async def test_skills_that_cannot_be_listed_are_unreadable_not_an_error_of_another_kind(self, graph) -> None:
+        from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        graph.get_nodes_by_filters = _unreadable([], only="agentSkills", read=graph.get_nodes_by_filters)
+        with pytest.raises(SkillGraphUnreadable):
+            await GraphSkillStore(graph, ORG, "asha-key").list_skills()  # type: ignore[arg-type]
+
     async def test_an_offer_whose_skills_cannot_be_listed_raises_instead_of_offering_none(self, graph) -> None:
         await TestAnAgentGivesOnlyWhatItsOwnerStillSees._bos_agent(graph, ShareEntry(target="user", id="bo"))
         graph.get_nodes_by_filters = _unreadable([], only="agentSkills", read=graph.get_nodes_by_filters)
-        with pytest.raises(ConnectionError):
+        with pytest.raises(SkillGraphUnreadable):
             await TestAnAgentGivesOnlyWhatItsOwnerStillSees._cys_offer(graph)
         with pytest.raises(ConnectionError):
             await GraphSkillStore(graph, ORG, "asha-key").sharings()  # type: ignore[arg-type]

@@ -1183,7 +1183,10 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
     async def list_skills(self, filter: SkillFilter | None = None) -> list[SkillMetadata]:
         # Raises: a failed read answered as no skills would drop every assigned skill from a run's offer.
-        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True)
+        try:
+            docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True)
+        except Exception as e:
+            raise SkillGraphUnreadable("The org's skills could not be listed") from e
         docs = [d for d in docs if self._sees(d)]
         for doc in docs:
             self._seen(doc)

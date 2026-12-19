@@ -496,13 +496,14 @@ async def _share_entries(graph: IGraphDBProvider, org_id: str, sharing: SkillSha
     for share in sharing.shares:
         entry: dict[str, Any] = {"target": share.target, "id": share.id, "role": share.role, "name": None}
         if share.target == ShareTarget.USER and share.id:
-            user = await _author_user(graph, share.id, org_id)
+            # Strict: this list is written back whole, so a failed read must not drop a live share from it.
+            user = await _author_user(graph, share.id, org_id, strict=True)
             entry["name"] = _person_name(user, org_id)
             if entry["name"] is None:
                 continue
             entry["id"] = user.get("userId") or share.id  # type: ignore[union-attr]
         elif share.target == ShareTarget.TEAM and share.id:
-            entry["name"] = _team_name(await graph.get_document(share.id, CollectionNames.TEAMS.value), org_id)
+            entry["name"] = _team_name(await get_document_or_503(graph, share.id, CollectionNames.TEAMS.value), org_id)
             if entry["name"] is None:
                 continue
         entries.append(entry)
