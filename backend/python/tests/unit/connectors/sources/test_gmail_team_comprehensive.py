@@ -338,8 +338,7 @@ class TestProcessGmailMessage:
     async def test_new_inbox_message(self, connector):
         msg = _make_gmail_message(label_ids=["INBOX"])
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "thread-1", None
-        )
+            "user@test.com", msg, "thread-1")
         assert result is not None
         assert result.is_new is True
         assert result.record.record_type == RecordType.MAIL
@@ -351,8 +350,7 @@ class TestProcessGmailMessage:
             from_email="user@test.com"
         )
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "thread-1", None
-        )
+            "user@test.com", msg, "thread-1")
         assert result is not None
         # Sender gets OWNER permission
         assert result.new_permissions == []
@@ -361,8 +359,7 @@ class TestProcessGmailMessage:
     async def test_message_without_id(self, connector):
         msg = {"payload": {"headers": []}}
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "thread-1", None
-        )
+            "user@test.com", msg, "thread-1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -377,8 +374,7 @@ class TestProcessGmailMessage:
         connector.sync_filters.get.return_value = mock_filter
 
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "thread-1", None
-        )
+            "user@test.com", msg, "thread-1")
         assert result is not None
         assert result.record.source_created_at == internal_ms
 
@@ -386,8 +382,7 @@ class TestProcessGmailMessage:
     async def test_message_with_other_labels(self, connector):
         msg = _make_gmail_message(label_ids=["CATEGORY_UPDATES"])
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "thread-1", None
-        )
+            "user@test.com", msg, "thread-1")
         assert result is not None
         # Should fall through to OTHERS group
         assert "OTHERS" in result.record.external_record_group_id
@@ -399,8 +394,7 @@ class TestProcessGmailMessage:
             to_emails="user@test.com",
         )
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "thread-1", None
-        )
+            "user@test.com", msg, "thread-1")
         assert result is not None
         assert result.new_permissions == []
 
@@ -411,8 +405,7 @@ class TestProcessGmailMessage:
             {"name": "From", "value": "sender@test.com"},
         ]
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "thread-1", None
-        )
+            "user@test.com", msg, "thread-1")
         assert result is not None
         assert result.record.record_name == "(No Subject)"
 

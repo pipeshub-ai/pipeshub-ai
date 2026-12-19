@@ -509,7 +509,6 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         user_email: str,
         message: Dict,
         thread_id: str,
-        previous_message_id: Optional[str],
     ) -> Optional[RecordUpdate]:
         """
         Process a single Gmail message and create a MailRecord.
@@ -518,7 +517,6 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             user_email: Email of the user who owns the message
             message: Message data from Gmail API
             thread_id: Thread ID this message belongs to
-            previous_message_id: ID of previous message in thread (for sibling relation)
 
         Returns:
             RecordUpdate object or None
@@ -835,7 +833,6 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     user_email,
                     message,
                     thread_id,
-                    None  # previous_message_id is handled in caller for sibling relations
                 )
 
                 if message_update:
@@ -1166,81 +1163,6 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         if read_again:
             raise RecordsIncomplete(out)
         return out
-
-    async def _find_previous_message_in_thread(
-        self,
-        user_email: str,
-        user_gmail_datasource: GoogleGmailDataSource,
-        thread_id: str,
-        current_message_id: str,
-        current_internal_date: Optional[str],
-        batch_records: Optional[List[Tuple[Record, List[Permission]]]] = None
-    ) -> Optional[str]:
-        """
-        Find the previous message in a thread to create sibling relation.
-
-        Args:
-            user_email: The user email address
-            user_gmail_datasource: User-specific Gmail data source client
-            thread_id: Thread ID
-            current_message_id: Current message ID
-            current_internal_date: Current message internal date (epoch milliseconds)
-            batch_records: Optional list of records already processed in current batch
-
-        Returns:
-            Previous message's record ID if found, None otherwise
-        """
-        try:
-            # Get full thread to see all messages
-            thread = await user_gmail_datasource.users_threads_get(
-                userId=user_email,
-                id=thread_id,
-                format="full"
-            )
-
-            messages = thread.get('messages', [])
-            min_messages = 2
-            if not messages or len(messages) < min_messages:
-                # No previous message if thread has less than 2 messages
-                return None
-
-            # Sort messages by internalDate to find chronological order
-            current_date = int(current_internal_date) if current_internal_date else 0
-
-            # Find messages that come before the current one
-            previous_messages = []
-            for msg in messages:
-                msg_id = msg.get('id')
-                if msg_id == current_message_id:
-                    continue
-
-                msg_date = int(msg.get('internalDate', 0))
-                if msg_date < current_date:
-                    previous_messages.append((msg_id, msg_date))
-
-            if not previous_messages:
-                return None
-
-            # Get the most recent previous message (closest to current date)
-            previous_messages.sort(key=lambda x: x[1], reverse=True)
-            previous_message_id = previous_messages[0][0]
-
-            # First check batch_records for messages processed in current batch
-            if batch_records:
-                for record, _ in batch_records:
-                    if hasattr(record, 'external_record_id') and record.external_record_id == previous_message_id:
-                        return record.id
-
-            # Then check the database for existing records
-            previous_record = await self._get_existing_record(previous_message_id)
-            if previous_record:
-                return previous_record.id
-
-            return None
-
-        except Exception as e:
-            self.logger.warning(f"Error finding previous message in thread {thread_id}: {e}")
-            return None
 
     async def _process_users_in_batches(self, users: List[AppUser]) -> None:
         """Syncs the mailboxes of people who have a PipesHub account and whose Google account can sign in, a few
@@ -2460,21 +2382,11 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 self.logger.warning(f"Message {message_id} has no threadId")
                 return None
 
-            # Find previous message in thread (optional)
-            previous_message_id = await self._find_previous_message_in_thread(
-                user_email,
-                user_gmail_data_source,
-                thread_id,
-                message_id,
-                message.get('internalDate')
-            )
-
             # Process message using existing function
             record_update = await self._process_gmail_message(
                 user_email,
                 message,
                 thread_id,
-                previous_message_id
             )
 
             if not record_update or record_update.is_deleted:
@@ -2585,19 +2497,10 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     self.logger.warning(f"Parent message {parent_message_id} has no threadId")
                     return None
 
-                previous_message_id = await self._find_previous_message_in_thread(
-                    user_email,
-                    user_gmail_data_source,
-                    thread_id,
-                    parent_message_id,
-                    parent_message.get('internalDate')
-                )
-
                 parent_mail_update = await self._process_gmail_message(
                     user_email,
                     parent_message,
                     thread_id,
-                    previous_message_id
                 )
 
                 parent_mail_permissions = []
@@ -2680,21 +2583,11 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 self.logger.warning(f"Parent message {parent_message_id} has no threadId")
                 return None
 
-            # Find previous message in thread (optional)
-            previous_message_id = await self._find_previous_message_in_thread(
-                user_email,
-                user_gmail_data_source,
-                thread_id,
-                parent_message_id,
-                parent_message.get('internalDate')
-            )
-
             # Process parent message to get permissions
             parent_mail_update = await self._process_gmail_message(
                 user_email,
                 parent_message,
                 thread_id,
-                previous_message_id
             )
 
             # Get permissions from parent mail update, or use empty list

@@ -501,13 +501,13 @@ class TestPassDateFilter:
 class TestProcessGmailMessage:
     @pytest.mark.asyncio
     async def test_no_message_id(self, connector):
-        result = await connector._process_gmail_message("u@t.com", {}, "t1", None)
+        result = await connector._process_gmail_message("u@t.com", {}, "t1")
         assert result is None
 
     @pytest.mark.asyncio
     async def test_new_inbox_message(self, connector):
         msg = _make_gmail_message(from_email="other@t.com")
-        result = await connector._process_gmail_message("u@t.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("u@t.com", msg, "thread-1")
         assert result is not None
         assert result.is_new is True
         assert result.record.record_type == RecordType.MAIL
@@ -516,14 +516,14 @@ class TestProcessGmailMessage:
     @pytest.mark.asyncio
     async def test_sent_message_owner_perm(self, connector):
         msg = _make_gmail_message(from_email="u@t.com", label_ids=["SENT"])
-        result = await connector._process_gmail_message("u@t.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("u@t.com", msg, "thread-1")
         assert result.record.external_record_group_id == "u@t.com:SENT"
         assert result.new_permissions == []
 
     @pytest.mark.asyncio
     async def test_received_message_read_perm(self, connector):
         msg = _make_gmail_message(from_email="other@t.com", label_ids=["INBOX"])
-        result = await connector._process_gmail_message("u@t.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("u@t.com", msg, "thread-1")
         assert result.new_permissions == []
 
     @pytest.mark.asyncio
@@ -536,13 +536,13 @@ class TestProcessGmailMessage:
         })
         connector.sync_filters = FilterCollection(filters=[date_filter])
         msg = _make_gmail_message()
-        result = await connector._process_gmail_message("u@t.com", msg, "t1", None)
+        result = await connector._process_gmail_message("u@t.com", msg, "t1")
         assert result is not None
 
     @pytest.mark.asyncio
     async def test_other_label(self, connector):
         msg = _make_gmail_message(label_ids=["CATEGORY_UPDATES"])
-        result = await connector._process_gmail_message("u@t.com", msg, "t1", None)
+        result = await connector._process_gmail_message("u@t.com", msg, "t1")
         assert "OTHERS" in result.record.external_record_group_id
 
     @pytest.mark.asyncio
@@ -552,21 +552,21 @@ class TestProcessGmailMessage:
             return_value=existing
         )
         msg = _make_gmail_message(label_ids=["SENT"])
-        result = await connector._process_gmail_message("u@t.com", msg, "t1", None)
+        result = await connector._process_gmail_message("u@t.com", msg, "t1")
         assert result.is_updated is True
         assert result.metadata_changed is True
 
     @pytest.mark.asyncio
     async def test_with_cc_bcc(self, connector):
         msg = _make_gmail_message(cc_emails="cc@t.com", bcc_emails="bcc@t.com")
-        result = await connector._process_gmail_message("u@t.com", msg, "t1", None)
+        result = await connector._process_gmail_message("u@t.com", msg, "t1")
         assert result.record.cc_emails == ["cc@t.com"]
         assert result.record.bcc_emails == ["bcc@t.com"]
 
     @pytest.mark.asyncio
     async def test_from_header_with_name(self, connector):
         msg = _make_gmail_message(from_email="Sender Name <sender@t.com>")
-        result = await connector._process_gmail_message("u@t.com", msg, "t1", None)
+        result = await connector._process_gmail_message("u@t.com", msg, "t1")
         assert result is not None
 
 
@@ -910,59 +910,6 @@ class TestGetFilterOptions:
     async def test_raises_not_implemented(self, connector):
         with pytest.raises(NotImplementedError):
             await connector.get_filter_options("key")
-
-
-class TestFindPreviousMessageInThread:
-    @pytest.mark.asyncio
-    async def test_finds_previous(self, connector):
-        existing = _make_record(record_id="prev-rec", external_id="msg-prev")
-        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
-            return_value=existing
-        )
-
-        gmail_client = AsyncMock()
-        gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [
-                {"id": "msg-prev", "internalDate": "1000"},
-                {"id": "msg-current", "internalDate": "2000"},
-            ]
-        })
-        result = await connector._find_previous_message_in_thread(
-            "u@t.com", gmail_client, "t1", "msg-current", "2000"
-        )
-        assert result == "prev-rec"
-
-    @pytest.mark.asyncio
-    async def test_single_message_returns_none(self, connector):
-        gmail_client = AsyncMock()
-        gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [{"id": "msg-1", "internalDate": "1000"}]
-        })
-        result = await connector._find_previous_message_in_thread(
-            "u@t.com", gmail_client, "t1", "msg-1", "1000"
-        )
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_checks_batch_records(self, connector):
-        provider = _make_mock_data_store_provider(existing_record=None)
-        connector.data_store_provider = provider
-
-        gmail_client = AsyncMock()
-        gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [
-                {"id": "msg-prev", "internalDate": "1000"},
-                {"id": "msg-current", "internalDate": "2000"},
-            ]
-        })
-        batch_record = MagicMock()
-        batch_record.external_record_id = "msg-prev"
-        batch_record.id = "batch-rec-id"
-        result = await connector._find_previous_message_in_thread(
-            "u@t.com", gmail_client, "t1", "msg-current", "2000",
-            batch_records=[(batch_record, [])]
-        )
-        assert result == "batch-rec-id"
 
 
 class TestProcessUsersInBatches:
