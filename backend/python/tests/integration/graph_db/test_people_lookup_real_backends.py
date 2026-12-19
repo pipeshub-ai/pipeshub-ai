@@ -53,6 +53,14 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(900), pytest.mark.xdi
 seeded = record_query_world.seeded
 
 
+@pytest.fixture(autouse=True)
+def _lookup_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These cases check who is listed, not how fast: on a shared CI runner the first reads of a fresh store can take longer
+    # than the lookup's 3 s deadline, which answers 503. Every case here gets 30 s, those on `store` and on `seeded` alike;
+    # the deadline itself is checked in tests/unit/api/routes/test_search_people.py and test_search_people_recent.py.
+    monkeypatch.setattr(people_lookup, "DEADLINE_SECONDS", 30.0)
+
+
 class Store:
     def __init__(self, provider: Neo4jProvider | ArangoHTTPProvider, clear: Callable[[World], Awaitable[None]]) -> None:
         self.provider, self._clear = provider, clear
@@ -80,9 +88,6 @@ class Store:
 
 @pytest.fixture(params=["neo4j", "arango"])
 async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Store]:
-    # These cases check who is listed, not how fast: on a shared CI runner the first reads of a fresh store can take longer
-    # than the lookup's 3 s deadline, which answers 503 (test_search_deadline.py checks the deadline itself).
-    monkeypatch.setattr(people_lookup, "DEADLINE_SECONDS", 30.0)
     if request.param == "neo4j":
         provider = await _open_neo4j(monkeypatch)
         clear = lambda w: _clear_neo4j(provider, w)  # noqa: E731
