@@ -5392,6 +5392,8 @@
         "apiToken": "API 權杖",
         "credentialsHeading": "憑證（選填）",
         "credentialsHint": "現在新增，或稍後在伺服器頁面登入。",
+        "credentialsHeadingRequired": "憑證",
+        "credentialsHintRequired": "儲存此伺服器前必須填寫。",
         "multiEnvIncomplete": "請填寫所有必要的環境變數，或全部留白以便稍後連線。",
         "oauthPairRequired": "請同時輸入用戶端 ID 和用戶端密鑰，或兩者皆留白。",
         "timeoutsHeading": "逾時",

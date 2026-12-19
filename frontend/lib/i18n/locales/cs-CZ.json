@@ -5578,6 +5578,8 @@
         "apiToken": "API token",
         "credentialsHeading": "Přihlašovací údaje (volitelné)",
         "credentialsHint": "Přidejte je teď, nebo se přihlaste později na stránce serveru.",
+        "credentialsHeadingRequired": "Přihlašovací údaje",
+        "credentialsHintRequired": "Bez nich server nelze uložit.",
         "multiEnvIncomplete": "Vyplňte všechny požadované proměnné prostředí, nebo je všechny ponechte prázdné a připojte se později.",
         "oauthPairRequired": "Zadejte ID klienta i tajný klíč klienta, nebo ponechte obě pole prázdná.",
         "timeoutsHeading": "Časové limity",

@@ -5310,6 +5310,8 @@
         "apiToken": "API टोकन",
         "credentialsHeading": "प्रमाण-पत्र (वैकल्पिक)",
         "credentialsHint": "इन्हें अभी जोड़ें, या बाद में सर्वर के पेज से साइन इन करें।",
+        "credentialsHeadingRequired": "प्रमाण-पत्र",
+        "credentialsHintRequired": "इस सर्वर को सेव करने के लिए ज़रूरी हैं।",
         "multiEnvIncomplete": "हर आवश्यक पर्यावरण चर भरें, या बाद में कनेक्ट करने के लिए सभी को खाली छोड़ दें।",
         "oauthPairRequired": "क्लाइंट ID और क्लाइंट सीक्रेट दोनों दर्ज करें, या दोनों खाली छोड़ दें।",
         "timeoutsHeading": "टाइमआउट",

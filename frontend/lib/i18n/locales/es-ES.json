@@ -5379,6 +5379,8 @@
         "apiToken": "Token de API",
         "credentialsHeading": "Credenciales (opcional)",
         "credentialsHint": "Añádelas ahora o inicia sesión más tarde desde la página del servidor.",
+        "credentialsHeadingRequired": "Credenciales",
+        "credentialsHintRequired": "Son necesarias para guardar este servidor.",
         "multiEnvIncomplete": "Completa todas las variables de entorno obligatorias, o déjalas todas en blanco para conectar más tarde.",
         "oauthPairRequired": "Introduce tanto el ID de cliente como el secreto de cliente, o deja ambos vacíos.",
         "timeoutsHeading": "Tiempos de espera",
