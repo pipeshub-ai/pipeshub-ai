@@ -247,6 +247,7 @@ function KnowledgeBasePageContent() {
     rawFilter.origins?.join(','),
     rawFilter.connectorIds?.join(','),
     rawFilter.authorIds?.join(','),
+    rawFilter.modifierIds?.join(','),
     extrasKey(rawFilter.extra),
     rawFilter.sizeRange,
     rawFilter.createdAfter,
@@ -273,6 +274,7 @@ function KnowledgeBasePageContent() {
     rawAllRecordsFilter.origins?.join(','),
     rawAllRecordsFilter.connectorIds?.join(','),
     rawAllRecordsFilter.authorIds?.join(','),
+    rawAllRecordsFilter.modifierIds?.join(','),
     extrasKey(rawAllRecordsFilter.extra),
     rawAllRecordsFilter.sizeRange,
     rawAllRecordsFilter.createdAfter,
@@ -517,6 +519,7 @@ function KnowledgeBasePageContent() {
         allRecordsFilter.origins?.length ||
         allRecordsFilter.connectorIds?.length ||
         allRecordsFilter.authorIds?.length ||
+        allRecordsFilter.modifierIds?.length ||
         extrasKey(allRecordsFilter.extra)
       );
     }
@@ -531,6 +534,7 @@ function KnowledgeBasePageContent() {
       filter.origins?.length ||
       filter.connectorIds?.length ||
       filter.authorIds?.length ||
+      filter.modifierIds?.length ||
       extrasKey(filter.extra)
     );
   }, [isAllRecordsMode, allRecordsFilter, filter]);
@@ -3430,6 +3434,7 @@ function KnowledgeBasePageContent() {
           showSourceColumn={isAllRecordsMode}
           hasActiveFilters={hasActiveFilters}
           hasAuthorFilter={!!(isAllRecordsMode ? allRecordsFilter.authorIds : filter.authorIds)?.length}
+          hasModifierFilter={!!(isAllRecordsMode ? allRecordsFilter.modifierIds : filter.modifierIds)?.length}
           hasSearchQuery={hasSearchQuery}
           onClearSearch={handleSearchClose}
           extrasRefreshKey={extrasRefreshKey}

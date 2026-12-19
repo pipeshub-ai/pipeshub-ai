@@ -615,6 +615,22 @@ def test_a_repository_that_holds_only_credential_files_is_ready_and_counts_them_
     assert status["state"] == "ready" and status["indexing"]["excluded"] == {"sensitive": 1}
 
 
+@pytest.mark.parametrize("state", ["waiting_on_memory", "deferred_disk"])
+def test_a_repository_whose_graph_is_waiting_for_memory_or_disk_is_not_ready(world, monkeypatch, state):
+    """No graph exists yet and one will be built when the host has room: the repo must not read ready."""
+    _synced(world)
+    monkeypatch.setattr(world.graph_module, "_graph_status", AsyncMock(return_value=(state, None)))
+    body = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert body["state"] == "indexing" and body["codeGraph"] == state
+
+
+def test_a_repository_whose_graph_is_partial_is_ready_with_a_note_that_says_so(world, monkeypatch):
+    _synced(world)
+    monkeypatch.setattr(world.graph_module, "_graph_status", AsyncMock(return_value=("partial", 5)))
+    body = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert body["state"] == "ready" and body["codeGraph"] == "partial" and "graph" in body["note"].lower()
+
+
 def test_a_resumable_manifest_page_reports_how_much_it_judged_and_a_plain_one_is_judged_whole(world, monkeypatch):
     world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
     files = [{"path": f"src/f{i}.py", "sha256": sha(f"{i}\n"), "size": 2} for i in range(5)]

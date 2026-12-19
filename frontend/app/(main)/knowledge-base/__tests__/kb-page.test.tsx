@@ -2093,6 +2093,13 @@ describe('Knowledge base page — All Records', () => {
     expect(api.hub.getAllRootItems.mock.calls.at(-1)?.[0]).toMatchObject({ authorIds: 'u-priya' });
   });
 
+  it('a link with a last-modified-by filter sends modifierIds with the listing request', async () => {
+    withCollections();
+    openAt('/knowledge-base?view=all-records&modifierIds=u-priya');
+
+    await waitFor(() => expect(api.hub.getAllRootItems.mock.calls.at(-1)?.[0]).toMatchObject({ modifierIds: 'u-priya' }));
+  });
+
   it('loads the next page of all records', async () => {
     withCollections();
     const later = hubNode({ id: 'rec-later', name: 'Later.xlsx', origin: 'CONNECTOR', connector: 'GOOGLE_DRIVE' });

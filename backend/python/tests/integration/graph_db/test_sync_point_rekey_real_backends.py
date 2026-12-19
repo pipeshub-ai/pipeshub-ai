@@ -27,8 +27,13 @@ from app.connectors.core.base.sync_point.rekey import rekey
 from app.core.org_context import for_org
 from app.utils.encryption.encryption_service import EncryptionService
 from tests.integration.graph_db.sync_point_contract import (
+    assert_a_begin_taken_over_before_it_reads_back_stops_as_lost,
+    assert_a_create_and_an_upsert_racing_on_a_missing_point_leave_one_point,
+    assert_a_first_begin_that_meets_a_request_mark_claims_it,
     assert_a_full_sync_prep_keeps_a_lasting_sync_point,
     assert_a_null_clears_a_sync_point_field,
+    assert_a_repository_a_released_version_refused_for_its_size_is_listed_as_owed,
+    assert_exactly_one_concurrent_creator_wins,
 )
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -147,6 +152,74 @@ async def test_rb3_a_field_written_as_none_reads_back_absent(graph: tuple[IGraph
             await assert_a_null_clears_a_sync_point_field(provider, key)
         finally:
             await provider.remove_sync_point(key, SYNC_POINTS)
+
+
+async def test_of_concurrent_first_claims_of_a_sync_point_exactly_one_creates_it(graph: tuple[IGraphDBProvider, str]) -> None:
+    provider, run = graph
+    org = f"{run}-org"
+    key = f"{org}/claimed"
+    with for_org(org, job="test"):
+        try:
+            await assert_exactly_one_concurrent_creator_wins(provider, key)
+        finally:
+            await provider.remove_sync_point(key, SYNC_POINTS)
+
+
+async def test_a_create_and_an_upsert_racing_on_a_missing_sync_point_leave_one_point(graph: tuple[IGraphDBProvider, str]) -> None:
+    provider, run = graph
+    org = f"{run}-org"
+    with for_org(org, job="test"):
+        await assert_a_create_and_an_upsert_racing_on_a_missing_point_leave_one_point(provider, f"{org}/racing")
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["no-state", "marked-state"])
+async def test_a_build_begun_and_taken_over_before_it_reads_back_stops_as_lost_not_with_the_takers_generation(
+        graph: tuple[IGraphDBProvider, str], marked: bool) -> None:
+    """The closing read of ``BuildStateStore.begin`` must be the owner's own claim: with two owners at one generation, the older
+    one's writes are not ordered under the newer one's."""
+    provider, run = graph
+    org, connector, group = f"{run}-org", f"{run}-conn", f"{run}-group"
+    with for_org(org, job="test"):
+        try:
+            await assert_a_begin_taken_over_before_it_reads_back_stops_as_lost(provider, org, connector, group, marked=marked)
+        finally:
+            await provider.remove_sync_point(f"{group}/code-edge-build", SYNC_POINTS)
+
+
+async def test_a_repository_a_released_version_refused_for_its_size_is_listed_as_owed(graph: tuple[IGraphDBProvider, str]) -> None:
+    provider, run = graph
+    org = f"{run}-org"
+    with for_org(org, job="test"):
+        await assert_a_repository_a_released_version_refused_for_its_size_is_listed_as_owed(provider, org, f"{run}-conn", f"{run}-group")
+
+
+async def test_a_first_begin_that_meets_a_request_mark_claims_it(graph: tuple[IGraphDBProvider, str]) -> None:
+    provider, run = graph
+    org, group = f"{run}-org", f"{run}-mgroup"
+    with for_org(org, job="test"):
+        try:
+            await assert_a_first_begin_that_meets_a_request_mark_claims_it(provider, org, f"{run}-conn", group)
+        finally:
+            await provider.remove_sync_point(f"{group}/code-edge-build", SYNC_POINTS)
+
+
+async def test_create_if_absent_is_refused_where_a_merge_needs_a_unique_constraint_that_is_missing(graph: tuple[IGraphDBProvider, str]) -> None:
+    """MERGE is atomic only on the constraint; ``ensure_schema`` leaves it out while other sync points share a key. ArangoDB has no
+    such dependency (its key is the primary key), so the case is Neo4j's."""
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    provider, run = graph
+    if not isinstance(provider, Neo4jProvider):
+        assert await provider.create_sync_point_if_absent(f"{run}-org/c", {"a": 1}, SYNC_POINTS)
+        with for_org(f"{run}-org", job="test"):
+            await provider.remove_sync_point(f"{run}-org/c", SYNC_POINTS)
+        return
+    await provider.client.execute_query("DROP CONSTRAINT syncpoint_key_unique IF EXISTS")
+    try:
+        with pytest.raises(NotImplementedError):
+            await provider.create_sync_point_if_absent(f"{run}-org/nc", {"a": 1}, SYNC_POINTS)
+    finally:
+        await provider.client.execute_query(
+            "CREATE CONSTRAINT syncpoint_key_unique IF NOT EXISTS FOR (n:SyncPoint) REQUIRE n.syncPointKey IS UNIQUE")
 
 
 async def test_a_full_sync_prep_keeps_a_sync_point_stored_to_last(graph: tuple[IGraphDBProvider, str]) -> None:

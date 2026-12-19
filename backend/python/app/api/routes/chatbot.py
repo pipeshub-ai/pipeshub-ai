@@ -98,6 +98,11 @@ from app.modules.retrieval.selection_scope import (
     SelectionTooLargeError,
     outside_connection,
 )
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_KEY,
+    request_turn_time_range,
+    validate_turn_dates,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.modules.transformers.graphdb import GraphDBTransformer
 from app.modules.transformers.sink_orchestrator import (
@@ -276,6 +281,13 @@ class ChatQuery(BaseModel):
     # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
     # points); other records are searched as usual. Absent or "units": every point, as before.
     codeVectorScope: Literal["units", "summary"] | None = None
+    # The turn's date bounds on the source's own created / last-updated date ("YYYY-MM-DD" or an ISO 8601
+    # datetime with an offset): the prefetch, `search`, the timeline search and `find_records` stay inside
+    # them (`TURN_TIME_RANGE_KEY`).
+    createdAfter: str | None = Field(default=None, max_length=64)
+    createdBefore: str | None = Field(default=None, max_length=64)
+    modifiedAfter: str | None = Field(default=None, max_length=64)
+    modifiedBefore: str | None = Field(default=None, max_length=64)
     # Stop Generation: client-generated UUID identifying this run, so a
     # later `POST /chat/cancel {runId}` can target it. Absent for callers
     # that predate this field or don't need cancellation (the agent loop
@@ -302,6 +314,7 @@ class ChatQuery(BaseModel):
     _validate_reasoning_effort = field_validator("reasoningEffort")(validate_reasoning_effort)
     _validate_filters = field_validator("filters")(validate_request_filters)
     _validate_run_id = field_validator("runId")(validate_run_id)
+    _validate_turn_dates = model_validator(mode="after")(validate_turn_dates)
 
 
 class CancelRunRequest(BaseModel):
@@ -1821,6 +1834,7 @@ _RECORDS_PER_URL_LIMIT = 50
 # The access route answers within this, or says the check is unavailable. A statement limit stops
 # work a slow graph is still doing; this also ends the wait on one that stopped answering at all
 # (a paused server, a dead connection), so abandoned checks don't pile up behind the readers.
+# Node's read waits a little longer than this (`DEFAULT_CHECK_TIMEOUT_MS`), so either answer reaches it.
 RECORD_ACCESS_BUDGET_SECONDS = 5.0
 # The longest provenance may add to an answer when the caller sets no answer time: well inside the caller's own
 # read deadline, so display data never decides whether the answer arrives.
@@ -2961,6 +2975,7 @@ async def _stream_chat_via_agent_loop(
         "enableRecordIdShortening": query_info.enableRecordIdShortening,
         "includeRetrievalContext": query_info.includeRetrievalContext,
         "keywordSearchBudget": query_info.keywordSearchBudget,
+        TURN_TIME_RANGE_KEY: request_turn_time_range(query_info),
         "codeVectorScope": query_info.codeVectorScope,
         "runId": query_info.runId,
         "aclVersion": query_info.aclVersion,

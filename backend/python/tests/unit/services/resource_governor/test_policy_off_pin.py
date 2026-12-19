@@ -175,6 +175,8 @@ EDITED = {
         # (_sample_once, report_memory_incident) and shown in admission_explain: no limit, state or
         # admission outcome changes. Reason: load notifications must not miss an entry a delayed read skipped.
         "ResourceGovernor._count_brake_entries",
+        # The pod memory guard's view of the probe this governor already owns: a read, no limit or admission change.
+        "ResourceGovernor.memory_view",
         # Read-only: how long the oldest queued event has waited, registered by a consumer and shown as stats()["waiting"] (absent until
         # a source registers). No limit, state or admission outcome changes.
         "ResourceGovernor.add_waiting_source", "ResourceGovernor._waiting_stats",

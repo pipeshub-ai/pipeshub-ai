@@ -1702,6 +1702,25 @@ describe('MCP Controller — handleMCPRequest', () => {
       oauthScopesExports.requiredOAuthScopes = origRequired
     })
 
+    it('serves no tool the server extension point adds, while a tool it changes stays', async () => {
+      const edition = require('../../../../src/edition')
+      const stub = sinon.stub(edition, 'extendMcpServer').callsFake(async (server: any) => {
+        server._registeredTools.pipeshub_search.changed = true
+        server._registeredTools.added_tool = { remove: () => { removed.push('added_tool') } }
+      })
+      try {
+        await handleMCPRequest(appConfig)(
+          createMockRequest({ user: sessionUser, body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }),
+          policyRes(),
+          createMockNext(),
+        )
+        expect(stub.calledOnce).to.equal(true)
+        expect(removed).to.deep.equal(['added_tool'])
+      } finally {
+        stub.restore()
+      }
+    })
+
     it('changes nothing with the defaults: same scopes, chat actions, no chat override, no tool removed', async () => {
       await handleMCPRequest(appConfig)(createMockRequest({ user: sessionUser, body: call('pipeshub_upload') }), policyRes(), createMockNext())
       expect(createOpts.scopes).to.equal(undefined)

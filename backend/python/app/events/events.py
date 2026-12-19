@@ -134,6 +134,10 @@ from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
 from app.modules.pipeline.connector_gate import connector_gone
 from app.modules.pipeline.fingerprint import content_revision, content_revision_of_file
 from app.modules.pipeline.ingress import StageIngress
+from app.modules.pipeline.record_indexed import (
+    RECORD_INDEXED_BUDGET_SECONDS,
+    run_record_indexed_hook,
+)
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.modules.transformers.transformer import ENRICHMENT_DEFERRED, ENRICHMENT_FOLLOWS
@@ -2770,6 +2774,7 @@ class EventProcessor:
         membership alone, without the virtual record's guard, so one may have
         landed between the VRID write and the sync.
         """
+        org_id = doc.get("orgId")
         target_key = _record_key(doc)
         vrid = twin.get("virtualRecordId")
         prior_identity = {
@@ -2814,7 +2819,7 @@ class EventProcessor:
                 # have written some of the points.
                 sync_attempted = True
                 await self.sync_vector_membership(vrid)
-                if verify_points_in and not await self._vrid_has_points_in(doc.get("orgId") or "", vrid, verify_points_in):
+                if verify_points_in and not await self._vrid_has_points_in(org_id or "", vrid, verify_points_in):
                     raise AttachAborted(
                         f"virtual record {vrid} has no points left after the attach",
                         details={"record_id": target_key, "virtual_record_id": vrid},
@@ -2887,6 +2892,17 @@ class EventProcessor:
             # shutdown's cancel, still goes up.
             if not (committed and isinstance(exc, asyncio.CancelledError) and _cancelled_by_dedup_deadline()):
                 raise
+        if twin.get("indexingStatus") == ProgressStatus.COMPLETED.value:
+            # The attach is committed: the hook gets its own time, as the settle below does.
+            extend_dedup_deadline(RECORD_INDEXED_BUDGET_SECONDS + 1.0)
+            # Searchable now: a slow hook must not hold that back (the skip path notifies again, harmlessly).
+            await notify_record_indexed(
+                connector_name=doc.get("connectorName"),
+                connector_id=doc.get("connectorId"),
+                external_record_group_id=doc.get("externalGroupId"),
+                org_id=org_id,
+            )
+            await run_record_indexed_hook(self.graph_provider, org_id, target_key, vrid)
         await self._settle_owed_inline(doc)
 
     async def _settle_owed_inline(self, doc: dict[str, Any]) -> None:
