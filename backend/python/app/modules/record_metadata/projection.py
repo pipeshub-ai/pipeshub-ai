@@ -552,3 +552,39 @@ async def project_properties(
 def _done(status: str, attempts: int, reason: str = "") -> Projection:
     record_property_projection(f"{status}:{reason}" if reason and status == FAILED else status)
     return Projection(status, attempts, reason)
+
+
+class ProjectionClearContention(RuntimeError):
+    """Another writer moved the record's projection counter on every try of ``clear_projection``."""
+
+
+async def clear_projection(graph: Any, record_doc: Mapping[str, Any]) -> bool:  # noqa: ANN401 - an IGraphDBProvider
+    """Drop a record's projected values and controls, so it reads as never projected; True when a write applied.
+
+    For a writer that changed a record's stored values while its source stamp stayed where it was: ``project_properties``
+    answers such a record CURRENT and keeps what it projected before, and the sweep never selects it. Once cleared, the
+    sweep projects it again from what is stored now. The write holds only while the counter is the one read, so a
+    projection that read the old values and writes after this is refused. A failed read or write raises, and so does
+    losing the counter ``MAX_ATTEMPTS`` times (``ProjectionClearContention``): the caller keeps its rewrite pending.
+    """
+    doc: Mapping[str, Any] | None = record_doc
+    record_id = record_doc.get("_key") or record_doc.get("id")
+    for _ in range(MAX_ATTEMPTS):
+        if not doc:
+            return False
+        names = existing_names(doc)
+        if not names and all(doc.get(control) is None for control in (PROPS_SET, PROPS_GEN, PROPS_SRC)):
+            return False
+        seen = doc.get(PROPS_VER)
+        seen = int(seen) if isinstance(seen, (int, float)) and not isinstance(seen, bool) else None
+        applied = await graph.set_record_properties(
+            record_id,
+            values={},
+            previous_names=names,
+            controls={PROPS_SET: None, PROPS_GEN: None, PROPS_SRC: None, PROPS_VER: (seen or 0) + 1},
+            conditions=[Cond(PROPS_VER, IS_NULL) if seen is None else Cond(PROPS_VER, EQ, seen)],
+        )
+        if applied:
+            return True
+        doc = await graph.get_document(record_id, _RECORDS, raise_on_error=True)
+    raise ProjectionClearContention(record_id)

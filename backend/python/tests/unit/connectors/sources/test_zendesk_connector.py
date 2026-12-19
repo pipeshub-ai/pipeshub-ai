@@ -91,6 +91,8 @@ def mock_data_entities_processor(mock_tx_store):
     proc.get_records_by_parent = AsyncMock(return_value=[])
     proc.get_record_group_by_external_id = AsyncMock(return_value=None)
     proc.get_groups_with_permission_to_node = AsyncMock(return_value=[])
+    proc.clear_projected_properties = AsyncMock(return_value=0)
+    proc.get_user_group_by_external_id = AsyncMock(return_value=None)
 
     async def _get_record_by_external_id(connector_id, external_record_id):
         return await mock_tx_store.get_record_by_external_id(
@@ -483,9 +485,7 @@ class TestTicketToRecord:
         assert record.record_group_type == RecordGroupType.PROJECT
         assert record.mime_type == MimeTypes.BLOCKS.value
         assert record.version == 0
-        assert record.labels == ["hardware"]
         assert record.reporter_email == "req@acme.com"
-        assert record.assignee_email == "agent@acme.com"
         assert permissions
 
     async def test_returns_none_without_id(self, zendesk_connector) -> None:
@@ -617,9 +617,10 @@ class TestTicketToRecord:
         assert record.id == "rec-1"
         assert record.version == 4
 
-    async def test_submitter_drives_the_creator_fields(self, zendesk_connector) -> None:
-        """Zendesk's submitter is the person who opened the ticket, which is not the
-        requester when an agent files it for a customer. Feeds the CREATED_BY edge."""
+    async def test_an_agent_who_filed_the_ticket_for_a_customer_is_not_stored(self, zendesk_connector) -> None:
+        """Zendesk's submitter is not the requester when an agent files the ticket for a
+        customer; the requester reads the ticket and is not shown that agent, so neither
+        the creator fields nor the CREATED_BY edge carry them."""
         zendesk_connector._user_id_to_data = {
             "10": {"email": "customer@acme.com", "name": "Customer"},
             "30": {"email": "agent@acme.com", "name": "Support Agent"},
@@ -634,8 +635,7 @@ class TestTicketToRecord:
             "created_at": "2026-01-01T00:00:00Z",
         })
 
-        assert record.creator_email == "agent@acme.com"
-        assert record.creator_name == "Support Agent"
+        assert (record.creator_email, record.creator_name) == (None, None)
         assert record.reporter_email == "customer@acme.com"
 
     async def test_no_creator_when_submitter_absent(self, zendesk_connector) -> None:
@@ -1074,8 +1074,109 @@ class TestUnknownGroupIsNotInvented:
         assert [p.external_id for p in permissions if p.external_id] == [ALL_TICKETS_GROUP_ID, "group_999"]
 
 
+class TestWhatARequesterReads:
+    """A ticket's requester, CCs and sharing organization get READ on it, so its one stored copy holds only what
+    Zendesk shows them as well as staff: no tags, the custom status's end-user label, no assignee, no submitting
+    agent, and staff named as end users see them."""
+
+    TICKET = {
+        "id": 700, "subject": "Laptop will not boot", "group_id": 7, "status": "open", "custom_status_id": 501,
+        "requester_id": 10, "submitter_id": 30, "assignee_id": 20, "collaborator_ids": [11], "organization_id": 21,
+        "tags": ["vip_customer", "churn_risk"], "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+    }
+    HIDDEN = (
+        "vip_customer", "churn_risk", "Escalated to tier 3", "Agent Smith", "agent.smith@acme.com",
+        "Phone Agent", "phone.agent@acme.com",
+    )
+
+    @pytest.fixture()
+    def connector(self, zendesk_connector):
+        zendesk_connector._user_id_to_data = {
+            "20": {"id": 20, "role": "agent", "email": "agent.smith@acme.com", "name": "Agent Smith"},
+            "30": {"id": 30, "role": "agent", "email": "phone.agent@acme.com", "name": "Phone Agent"},
+        }
+        zendesk_connector._sideloaded_users.update({
+            "10": {"id": 10, "role": "end-user", "email": "requester@customer.example", "name": "Rae Quester"},
+            "11": {"id": 11, "role": "end-user", "email": "cc@customer.example", "name": "Cee Cee"},
+        })
+        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}
+        zendesk_connector._custom_status_labels = {"501": "Being worked on"}
+        return zendesk_connector
+
+    async def test_the_requester_and_cc_are_granted_and_read_nothing_zendesk_hides_from_them(self, connector) -> None:
+        from app.config.constants.arangodb import EntityRelations
+        from app.connectors.core.base.data_processor.record_people import person_links
+        from app.modules.record_metadata.builtin import ticket_metadata
+
+        record, permissions = await connector._ticket_to_record(self.TICKET)
+
+        readers = {p.email for p in permissions if p.entity_type == EntityType.USER}
+        assert readers == {"requester@customer.example", "cc@customer.example"}
+        assert "org_21" in {p.external_id for p in permissions}
+        stored = record.to_arango_record()
+        read_back = TicketRecord.from_arango_record(stored, record.to_arango_base_record())
+        surfaces = {
+            "stored ticket": json.dumps(stored),
+            "model context": read_back.to_llm_context(),
+            "projected values": ticket_metadata(read_back).model_dump_json(),
+        }
+        for surface, text in surfaces.items():
+            for hidden in self.HIDDEN:
+                assert hidden not in text, f"{hidden!r} reaches the requester through the {surface}"
+        assert not read_back.labels
+        assert read_back.source_status == "Being worked on"
+        assert (read_back.assignee, read_back.assignee_email, read_back.assignee_source_id) == (None, None, [])
+        assert (read_back.creator_name, read_back.creator_email) == (None, None)
+        # A link with neither an email nor a source id writes no edge.
+        assert not [
+            link for link in person_links(read_back)
+            if link.edge_type in (EntityRelations.ASSIGNED_TO, EntityRelations.CREATED_BY) and (link.email or link.source_id)
+        ]
+
+    async def test_an_agents_public_comment_names_them_by_their_alias(self, connector) -> None:
+        connector._user_id_to_data["20"]["alias"] = "Sam from Support"
+        comments = [
+            {"id": 1, "public": True, "author_id": 10, "body": "Laptop will not boot"},
+            {"id": 2, "public": True, "author_id": 20, "body": "Try holding the power button"},
+        ]
+        record, _ = await connector._ticket_to_record(self.TICKET, comments=comments)
+        connector._fetch_public_comments = AsyncMock(return_value=comments)
+
+        blocks = (await connector._process_ticket_blockgroups_for_streaming(record)).decode()
+
+        assert "Comment by Sam from Support" in blocks
+        assert "Agent Smith" not in blocks
+
+    async def test_a_requester_who_submitted_is_the_creator_by_name_only(self, connector) -> None:
+        record, _ = await connector._ticket_to_record({**self.TICKET, "submitter_id": 10})
+
+        assert (record.creator_name, record.creator_email) == ("Rae Quester", None)
+
+    async def test_an_agent_with_an_alias_who_files_their_own_ticket_is_named_by_the_alias(self, connector) -> None:
+        """The ticket's CCs and sharing organization read it, and Zendesk shows them the alias."""
+        connector._user_id_to_data["20"]["alias"] = "Sam from Support"
+
+        record, _ = await connector._ticket_to_record({**self.TICKET, "requester_id": 20, "submitter_id": 20})
+
+        assert (record.creator_name, record.reporter_name) == ("Sam from Support", "Sam from Support")
+        assert "Agent Smith" not in json.dumps(record.to_arango_record()) + record.to_llm_context()
+
+    async def test_an_on_hold_ticket_reads_as_open(self, connector) -> None:
+        record, _ = await connector._ticket_to_record({**self.TICKET, "status": "hold", "custom_status_id": None})
+
+        assert record.source_status == "open"
+        assert record.status == Status.OPEN
+        assert "hold" not in record.to_llm_context().lower()
+
+    async def test_the_staff_grant_still_follows_the_assignee(self, connector) -> None:
+        _, permissions = await connector._ticket_to_record(self.TICKET)
+
+        assert "assigned_20" in {p.external_id for p in permissions}
+
+
 class TestTicketStatusAndType:
-    """``status`` is only the category a custom status sits in; the label is what agents see."""
+    """``status`` is only the category a custom status sits in; the label is what end users see."""
 
     async def test_a_custom_status_label_is_the_source_status(self, zendesk_connector) -> None:
         zendesk_connector._custom_status_labels = {"501": "In Progress"}
@@ -1110,11 +1211,19 @@ class TestTicketStatusAndType:
 
     async def test_without_custom_statuses_the_category_is_kept(self, zendesk_connector) -> None:
         record, _ = await zendesk_connector._ticket_to_record({
+            "id": 601, "subject": "Parked", "group_id": 7, "status": "pending", "custom_status_id": 999,
+        })
+
+        assert record.source_status == "pending"
+
+    async def test_without_custom_statuses_on_hold_is_stored_as_end_users_see_it(self, zendesk_connector) -> None:
+        """Zendesk shows end users an on-hold ticket as open, and its readers include them."""
+        record, _ = await zendesk_connector._ticket_to_record({
             "id": 601, "subject": "Parked", "group_id": 7, "status": "hold", "custom_status_id": 999,
         })
 
-        assert record.status == Status.BLOCKED
-        assert record.source_status == "hold"
+        assert (record.status, record.source_status) == (Status.OPEN, "open")
+        assert record.state_category == StateCategory.IN_PROGRESS
 
     @pytest.mark.parametrize("zendesk_type, stored", [
         ("problem", ItemType.PROBLEM),
@@ -1134,7 +1243,8 @@ class TestTicketStatusAndType:
 
     @pytest.mark.parametrize("response, labels", [
         (_make_response(data={"custom_statuses": [
-            {"id": 501, "agent_label": "In Progress"}, {"id": 502, "agent_label": ""},
+            {"id": 501, "agent_label": "Escalated to tier 3", "end_user_label": "In Progress"},
+            {"id": 502, "agent_label": "Waiting on vendor", "end_user_label": ""},
         ]}), {"501": "In Progress"}),
         (_make_response(success=False, status_code=403, error="Forbidden"), {}),
     ])
@@ -2285,7 +2395,7 @@ class TestRunSync:
 
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
            new_callable=AsyncMock, return_value=({}, {}))
-    async def test_folders_are_written_open_to_their_customer_group(
+    async def test_folders_are_written_with_their_staff_grants_only(
         self, _filters, zendesk_connector, mock_data_entities_processor
     ) -> None:
         _ready(zendesk_connector)
@@ -2295,7 +2405,7 @@ class TestRunSync:
 
         (folder, grants), = mock_data_entities_processor.on_new_record_groups.await_args.args[0]
         assert folder.external_group_id == "group_1"
-        assert [p.external_id for p in grants] == ["customers_group_1"]
+        assert grants == []
 
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
            new_callable=AsyncMock, return_value=({}, {}))
@@ -2388,15 +2498,14 @@ class TestRunSync:
 
         await zendesk_connector.run_sync()
 
-        # Only the customer writes may run: a folder's customer group and an
-        # organization hold customers, while group membership and the all-tickets
-        # group need the whole staff list.
+        # Only the customer writes may run: an organization holds customers, while
+        # group membership and the all-tickets group need the whole staff list.
         written_ids = [
             group.source_user_group_id
             for call in mock_data_entities_processor.on_new_user_groups.await_args_list
             for group, _ in call.args[0]
         ]
-        assert written_ids == ["customers_group_1", "org_9"]
+        assert written_ids == ["org_9"]
         # Record groups are unaffected — only membership rebuilds are destructive.
         mock_data_entities_processor.on_new_record_groups.assert_awaited()
 
@@ -4715,6 +4824,54 @@ class TestEndUsersComeFromTheTicketPages:
         mock_data_entities_processor.on_new_app_users.assert_not_awaited()
         assert zendesk_connector._user_id_to_data == {}
 
+    @pytest.mark.parametrize("clearing", [True, False])
+    async def test_the_projections_of_rewritten_tickets_are_cleared_after_they_are_stored(
+        self, zendesk_connector, mock_data_entities_processor, clearing
+    ) -> None:
+        order: list[str] = []
+        mock_data_entities_processor.on_new_records.side_effect = lambda *_a, **_k: order.append("stored")
+        mock_data_entities_processor.clear_projected_properties.side_effect = lambda ids: order.append("cleared")
+        datasource = self._page(zendesk_connector, [self._ticket()])
+        datasource.list_comments = AsyncMock(return_value=_make_response(data={"comments": []}))
+        zendesk_connector._clear_ticket_projections = clearing
+
+        await zendesk_connector._sync_tickets()
+
+        record, _ = mock_data_entities_processor.on_new_records.await_args.args[0][0]
+        if clearing:
+            mock_data_entities_processor.clear_projected_properties.assert_awaited_once_with([record.id])
+            assert order == ["stored", "cleared"]
+        else:
+            mock_data_entities_processor.clear_projected_properties.assert_not_awaited()
+
+    async def test_a_retried_ticket_has_its_projection_cleared_after_the_model_was_recorded(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """Set aside during the refresh, it is retried once the new model is recorded, when
+        the refresh no longer clears; its projection still holds the old values."""
+        datasource = _ready(zendesk_connector)
+        datasource.show_ticket = AsyncMock(return_value=_make_response(data={"ticket": self._ticket()}))
+        datasource.list_comments = AsyncMock(return_value=_make_response(data={"comments": []}))
+        zendesk_connector._clear_ticket_projections = False
+
+        assert await zendesk_connector._retry_pending_tickets(["1"]) == set()
+
+        record, _ = mock_data_entities_processor.on_new_records.await_args.args[0][0]
+        mock_data_entities_processor.clear_projected_properties.assert_awaited_once_with([record.id])
+
+    async def test_a_failed_clear_fails_the_page_so_the_refresh_runs_again(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        mock_data_entities_processor.clear_projected_properties.side_effect = RuntimeError("store down")
+        datasource = self._page(zendesk_connector, [self._ticket()])
+        datasource.list_comments = AsyncMock(return_value=_make_response(data={"comments": []}))
+        zendesk_connector._clear_ticket_projections = True
+
+        with pytest.raises(RuntimeError):
+            await zendesk_connector._sync_tickets()
+
+        assert zendesk_connector._ticket_sync_complete is False
+
     async def test_ticket_page_feeds_shared_org_membership(
         self, zendesk_connector, mock_data_entities_processor
     ) -> None:
@@ -5214,18 +5371,9 @@ class TestDeletedTicketGroupFolder:
 
 
 class TestFolderReaders:
-    """Whoever may read a ticket must be able to open its folder too, or browsing lifts
-    the ticket out of it to the app root. Tickets never inherit from their folder, so
-    opening a folder opens none of the tickets in it."""
-
-    @staticmethod
-    async def _folders(connector, processor, *folder_ids):
-        written = await connector._prepare_ticket_folders([
-            (_ticket_folder(folder_id), [connector._all_tickets_permission()])
-            for folder_id in folder_ids
-        ])
-        processor.on_new_user_groups.reset_mock()
-        return written
+    """A ticket folder is a Zendesk agent group, whose name end users are not shown, so only
+    staff read it. A ticket's requester, CCs and sharing organization read the ticket by its
+    own grants; tickets never inherit from their folder."""
 
     @staticmethod
     def _page(connector, *, public_comment=True) -> None:
@@ -5246,153 +5394,75 @@ class TestFolderReaders:
     def _ticket(**overrides):
         return {
             "id": 5, "subject": "Help", "group_id": 7, "requester_id": 900,
-            "collaborator_ids": [901, 1], "updated_at": "2026-01-01T00:00:00Z",
+            "collaborator_ids": [901, 1], "organization_id": 21, "updated_at": "2026-01-01T00:00:00Z",
             **overrides,
         }
 
-    async def test_each_folder_is_open_to_its_customer_group(
+    async def test_each_folder_is_written_with_its_staff_grants_only(
         self, zendesk_connector, mock_data_entities_processor
     ) -> None:
+        """Written as is every sync, so the customer and organization grants older syncs put
+        on a folder are replaced."""
         written = await zendesk_connector._prepare_ticket_folders([
             (_ticket_folder("group_7", "Support"), [zendesk_connector._all_tickets_permission()]),
             (_ticket_folder(UNASSIGNED_GROUP_ID, "Unassigned"), [zendesk_connector._public_groups_permission()]),
         ])
 
         assert [[p.external_id for p in grants] for _, grants in written] == [
-            [ALL_TICKETS_GROUP_ID, "customers_group_7"],
-            ["role_public_groups", f"customers_{UNASSIGNED_GROUP_ID}"],
+            [ALL_TICKETS_GROUP_ID], ["role_public_groups"],
         ]
-        # Before the folders, or their grant is dropped; additive, as earlier syncs'
-        # tickets filled them.
-        created = mock_data_entities_processor.on_new_user_groups.await_args
-        assert [
-            (group.source_user_group_id, group.name, members)
-            for group, members in created.args[0]
-        ] == [
-            ("customers_group_7", "Zendesk: customers of Support", []),
-            (f"customers_{UNASSIGNED_GROUP_ID}", "Zendesk: customers of Unassigned", []),
-        ]
-        assert created.kwargs == {"replace_members": False}
-
-    async def test_organizations_found_on_earlier_syncs_stay_on_the_folder(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        """The write replaces the folder's grants, and only the graph remembers these."""
-        mock_data_entities_processor.get_record_group_by_external_id = AsyncMock(
-            return_value=MagicMock(id="rg-7")
-        )
-        mock_data_entities_processor.get_groups_with_permission_to_node = AsyncMock(
-            return_value=[
-                _user_group(ALL_TICKETS_GROUP_ID),
-                _user_group("customers_group_7"),
-                _user_group("org_22"),
-                _user_group("orgagents_21"),
-                _user_group("org_21"),
-            ]
-        )
-
-        (_, grants), = await self._folders(
-            zendesk_connector, mock_data_entities_processor, "group_7"
-        )
-
-        assert [p.external_id for p in grants] == [
-            ALL_TICKETS_GROUP_ID, "customers_group_7", "org_21", "org_22",
-        ]
-        mock_data_entities_processor.get_groups_with_permission_to_node.assert_awaited_once_with(
-            "rg-7", CollectionNames.RECORD_GROUPS.value, raise_on_error=True
-        )
-
-    async def test_a_new_folder_has_no_organizations_to_keep(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        (_, grants), = await self._folders(
-            zendesk_connector, mock_data_entities_processor, "group_7"
-        )
-
-        assert [p.external_id for p in grants] == [ALL_TICKETS_GROUP_ID, "customers_group_7"]
+        mock_data_entities_processor.on_new_user_groups.assert_not_awaited()
         mock_data_entities_processor.get_groups_with_permission_to_node.assert_not_awaited()
 
-    @pytest.mark.parametrize("group_id, customer_group", [
-        (7, "customers_group_7"),
-        (None, f"customers_{UNASSIGNED_GROUP_ID}"),
+    @pytest.mark.parametrize("stored, stored_groups, removed", [
+        ({"lastEndTime": 100, "grantModel": 2}, True, True),
+        ({"lastEndTime": 100}, True, True),
+        # A reset sync point (an edge rebuild) forgot the model: the groups may still be there.
+        ({}, True, True),
+        # A first sync, or groups already gone: nothing to delete.
+        ({}, False, False),
+        ({"lastEndTime": 100, "grantModel": TICKET_GRANT_MODEL}, True, False),
     ])
-    async def test_the_customers_a_ticket_grants_join_its_folder_group(
-        self, zendesk_connector, mock_data_entities_processor, group_id, customer_group
+    async def test_the_customer_groups_earlier_models_wrote_are_removed_once(
+        self, zendesk_connector, mock_data_entities_processor, stored, stored_groups, removed
     ) -> None:
-        """The requester and the CC'd customer; the CC'd agent is granted as staff."""
-        await self._folders(
-            zendesk_connector, mock_data_entities_processor, "group_7", UNASSIGNED_GROUP_ID
+        """Named after the agent group, with the folder's end users in them; until the model is
+        recorded, so a sync cut short removes them again."""
+        _stateful_sync_points(zendesk_connector, {SYNC_POINT_KEY: stored})
+        mock_data_entities_processor.get_user_group_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_id, **_: _user_group(external_id) if stored_groups else None
         )
-        self._page(zendesk_connector)
 
-        await zendesk_connector._process_ticket_batch([self._ticket(group_id=group_id)])
+        await zendesk_connector._prepare_ticket_folders([
+            (_ticket_folder("group_7", "Tier 3 escalations"), [zendesk_connector._all_tickets_permission()]),
+            (_ticket_folder(UNASSIGNED_GROUP_ID, "Unassigned"), [zendesk_connector._public_groups_permission()]),
+        ])
 
-        call = mock_data_entities_processor.on_new_user_groups.await_args
-        assert [
-            (group.source_user_group_id, [member.email for member in members])
-            for group, members in call.args[0]
-        ] == [(customer_group, ["end@customer.com", "cc@customer.com"])]
-        assert call.kwargs == {"replace_members": False}
+        deleted = [c.args for c in mock_data_entities_processor.on_user_group_deleted.await_args_list]
+        assert deleted == (
+            [("customers_group_7", "zd-conn-1"), (f"customers_{UNASSIGNED_GROUP_ID}", "zd-conn-1")] if removed else []
+        )
+        if stored.get("grantModel") != TICKET_GRANT_MODEL:
+            assert all(
+                c.kwargs == {"raise_on_error": True}
+                for c in mock_data_entities_processor.get_user_group_by_external_id.await_args_list
+            )
 
-    async def test_customers_the_ticket_does_not_grant_stay_out(
+    async def test_a_ticket_gives_its_customers_and_organization_the_ticket_and_not_its_folder(
         self, zendesk_connector, mock_data_entities_processor
     ) -> None:
-        """Until a ticket has a public comment Zendesk shows its customers nothing."""
-        await self._folders(zendesk_connector, mock_data_entities_processor, "group_7")
-        self._page(zendesk_connector, public_comment=False)
+        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}
+        await zendesk_connector._prepare_ticket_folders([
+            (_ticket_folder("group_7", "Tier 3 escalations"), [zendesk_connector._all_tickets_permission()]),
+        ])
+        self._page(zendesk_connector)
 
         await zendesk_connector._process_ticket_batch([self._ticket()])
 
-        mock_data_entities_processor.on_new_user_groups.assert_not_awaited()
-
-    async def test_a_ticket_sharing_organization_is_granted_on_the_folder(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}
-        await self._folders(zendesk_connector, mock_data_entities_processor, "group_7")
-        self._page(zendesk_connector)
-
-        await zendesk_connector._process_ticket_batch([self._ticket(organization_id=21)])
-
-        (folder, grants), = mock_data_entities_processor.on_new_record_groups.await_args.args[0]
-        assert folder.external_group_id == "group_7"
-        assert [p.external_id for p in grants] == [
-            ALL_TICKETS_GROUP_ID, "customers_group_7", "org_21",
-        ]
-
-    async def test_an_organization_that_does_not_share_is_not_granted(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        """Its group is emptied every sync, so the grant would only cost a lookup."""
-        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": False}}
-        await self._folders(zendesk_connector, mock_data_entities_processor, "group_7")
-        self._page(zendesk_connector)
-
-        await zendesk_connector._process_ticket_batch([self._ticket(organization_id=21)])
-
-        mock_data_entities_processor.on_new_record_groups.assert_not_awaited()
-
-    async def test_the_folder_is_rewritten_only_when_it_gains_an_organization(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}
-        await self._folders(zendesk_connector, mock_data_entities_processor, "group_7")
-        self._page(zendesk_connector)
-
-        await zendesk_connector._process_ticket_batch([self._ticket(organization_id=21)])
-        await zendesk_connector._process_ticket_batch([self._ticket(id=6, organization_id=21)])
-
-        mock_data_entities_processor.on_new_record_groups.assert_awaited_once()
-
-    async def test_tickets_outside_the_folders_this_sync_wrote_change_nothing(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        """Their folder was not written, so there is no grant list to extend."""
-        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}
-        self._page(zendesk_connector)
-
-        await zendesk_connector._process_ticket_batch([self._ticket(organization_id=21)])
-
+        (record, grants), = mock_data_entities_processor.on_new_records.await_args.args[0]
+        assert record.inherit_permissions is False
+        assert {p.email for p in grants if p.email} >= {"end@customer.com", "cc@customer.com"}
+        assert "org_21" in {p.external_id for p in grants}
         mock_data_entities_processor.on_new_user_groups.assert_not_awaited()
         mock_data_entities_processor.on_new_record_groups.assert_not_awaited()
 
@@ -5917,6 +5987,7 @@ class TestRunSyncAdditions:
     @pytest.mark.parametrize("stored, refreshed", [
         ({"lastEndTime": 100}, True),
         ({"lastEndTime": 100, "grantModel": 1}, True),
+        ({"lastEndTime": 100, "grantModel": 2}, True),
         ({"lastEndTime": 100, "grantModel": TICKET_GRANT_MODEL}, False),
         ({}, False),
     ])
@@ -5931,6 +6002,24 @@ class TestRunSyncAdditions:
         await zendesk_connector.run_sync()
 
         assert seen["refresh"] is refreshed
+
+    @pytest.mark.parametrize("stored, cleared", [
+        ({"lastEndTime": 100, "grantModel": 2}, True),
+        ({}, True),
+        ({"lastEndTime": 100, "grantModel": TICKET_GRANT_MODEL}, False),
+    ])
+    @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
+           new_callable=AsyncMock, return_value=({}, {}))
+    async def test_projections_are_cleared_when_every_ticket_is_rewritten_without_moving(
+        self, _filters, zendesk_connector, stored, cleared
+    ) -> None:
+        """An outdated model, or a reset sync point that forgot it; not on an ordinary incremental run."""
+        self._stages(zendesk_connector)
+        _stateful_sync_points(zendesk_connector, {SYNC_POINT_KEY: stored})
+
+        await zendesk_connector.run_sync()
+
+        assert zendesk_connector._clear_ticket_projections is cleared
 
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
            new_callable=AsyncMock, return_value=({}, {}))
@@ -5975,7 +6064,9 @@ class TestRunSyncAdditions:
 
         assert await zendesk_connector._retry_pending_tickets(["5"]) == set()
 
-        zendesk_connector._process_ticket_batch.assert_awaited_once_with([ticket], replace_grants=True)
+        zendesk_connector._process_ticket_batch.assert_awaited_once_with(
+            [ticket], replace_grants=True, clear_projections=True
+        )
 
     async def test_the_finished_ticket_sync_records_the_grant_model(self, zendesk_connector) -> None:
         datasource = _ready(zendesk_connector)
