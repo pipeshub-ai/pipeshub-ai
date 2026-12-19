@@ -18,10 +18,11 @@ PIPESHUB_INGRESS="${PIPESHUB_INGRESS:-true}"
 
 die() { echo "install-eks: $*" >&2; exit 1; }
 # A TLS policy of the ALB is accepted only when AWS names it as TLS 1.2 or newer
-# (https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html):
-# ELBSecurityPolicy-TLS13-1-2-*, -TLS13-1-3-*, -TLS-1-2-* or -FS-1-2-*. Anything else, such as
-# ELBSecurityPolicy-2016-08 (TLS 1.0) or an unknown name, is refused.
-SSL_POLICY_TLS12_RE='^ELBSecurityPolicy-(TLS13-1-[23]|TLS-1-2|FS-1-2)-'
+# (https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html), as a whole name:
+# ELBSecurityPolicy-TLS13-1-2, -TLS13-1-3, -TLS-1-2 or -FS-1-2, then its variant words (Res, Ext1, FIPS, PQ, ...),
+# then the year and month (2021-06). Anything else, such as ELBSecurityPolicy-2016-08 (TLS 1.0), a TLS 1.0 or 1.1
+# policy, or a malformed name (a missing date, -2021-6), is refused before Helm runs.
+SSL_POLICY_TLS12_RE='^ELBSecurityPolicy-(TLS13-1-[23]|TLS-1-2|FS-1-2)(-[A-Za-z0-9]+)*-20[0-9]{2}-(0[1-9]|1[0-2])$'
 ssl_policy_is_tls12_plus() { # <policy name>
   [[ "$1" =~ $SSL_POLICY_TLS12_RE ]]
 }

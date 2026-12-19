@@ -573,6 +573,7 @@ helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set 'ingress.hosts[1].paths[0].pathType=Prefix' \
   --set 'ingress.hosts[1].paths[0].port=8088' \
   --set config.connectorPublicBackend=https://connect.example.com \
+  ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
 
@@ -668,10 +669,11 @@ helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   --reuse-values \
   --set image.tag=0.10.0-slim \
   --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:0.8.0 \
+  ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
 
-`--reuse-values` keeps the public URL, the ingress hosts, and the existing Secret, because `values-eks.yaml` does not set those. Do not pass a new `secret-key`. Take an on-demand backup in AWS Backup first.
+`--reuse-values` keeps the public URL, the ingress hosts, and the existing Secret, because `values-eks.yaml` does not set those. It does not keep a TLS policy you chose with `ALB_SSL_POLICY`: `values-eks.yaml` sets the default policy and wins over the stored value. Export the same `ALB_SSL_POLICY` before these commands and the line above passes it again; with it unset, the line adds nothing. Do not pass a new `secret-key`. Take an on-demand backup in AWS Backup first.
 
 MongoDB and Qdrant spread across zones. When you upgrade node groups, drain one node at a time. The disruption budgets allow one database pod down. Neo4j and the Redis master have one pod each and are briefly unavailable while their node drains.
 

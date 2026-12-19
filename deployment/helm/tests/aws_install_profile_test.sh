@@ -65,6 +65,20 @@ check "AWS's 2016-08 default (TLS 1.0) is refused" no "$(tls_ok ELBSecurityPolic
 check "a TLS 1.1 policy is refused" no "$(tls_ok ELBSecurityPolicy-TLS-1-1-2017-01)"
 check "a TLS13 policy that allows TLS 1.0 is refused" no "$(tls_ok ELBSecurityPolicy-TLS13-1-0-2021-06)"
 check "an unknown name is refused" no "$(tls_ok my-policy)"
+# Every TLS 1.2+ policy AWS lists (describe-ssl-policies.html, 2026-12) is accepted; the TLS 1.0 / 1.1 ones are refused.
+for p in TLS13-1-2-2021-06 TLS13-1-2-Res-2021-06 TLS13-1-2-Res-PQ-2025-09 TLS13-1-2-Ext1-2021-06 TLS13-1-2-Ext2-PQ-2025-09 \
+  TLS13-1-2-Ext0-FIPS-2023-04 TLS13-1-2-RFC9151-INTEROP4-FIPS-2023-07 TLS13-1-2-CNSA2-INTEROP3-FIPS-PQ-2026-07 \
+  TLS13-1-3-2021-06 TLS13-1-3-PQ-2025-09 TLS13-1-3-FIPS-PQ-2025-09 TLS-1-2-2017-01 TLS-1-2-Ext-2018-06 \
+  FS-1-2-2019-08 FS-1-2-Res-2019-08 FS-1-2-Res-2020-10; do
+  check "AWS policy ELBSecurityPolicy-$p is accepted" yes "$(tls_ok "ELBSecurityPolicy-$p")"
+done
+for p in TLS13-1-0-2021-06 TLS13-1-0-FIPS-PQ-2025-09 TLS13-1-1-2021-06 TLS13-1-1-FIPS-2023-04 TLS-1-1-2017-01 \
+  FS-1-1-2019-08 FS-2018-06; do
+  check "AWS policy ELBSecurityPolicy-$p is refused" no "$(tls_ok "ELBSecurityPolicy-$p")"
+done
+check "a malformed date is refused" no "$(tls_ok ELBSecurityPolicy-TLS13-1-2-Res-2021-6)"
+check "a name cut after the version is refused" no "$(tls_ok ELBSecurityPolicy-TLS13-1-2-)"
+check "trailing text is refused" no "$(tls_ok 'ELBSecurityPolicy-TLS13-1-2-2021-06 x')"
 # shellcheck disable=SC2016 # the literal text of install.sh
 check "install.sh refuses a weak ALB_SSL_POLICY before installing" 1 \
   "$(grep -c 'ssl_policy_is_tls12_plus "${ALB_SSL_POLICY}"; then' "$INSTALL")"
