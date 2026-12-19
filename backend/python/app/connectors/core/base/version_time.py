@@ -238,7 +238,7 @@ return added
 async def add_to_lane(client: Any, lane: str, keys: Iterable[str]) -> None:  # noqa: ANN401
     ids = list(keys)
     if ids:
-        await client.eval(_ADD_TO_LANE, 1, lane, DEMAND_TTL_S, DEMAND_CAP, *ids)
+        await client.register_script(_ADD_TO_LANE)(keys=[lane], args=[DEMAND_TTL_S, DEMAND_CAP, *ids])
 
 
 def demand_key(connector_id: str, namespace: str = "") -> str:
