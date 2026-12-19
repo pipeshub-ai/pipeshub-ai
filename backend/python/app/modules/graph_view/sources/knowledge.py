@@ -226,10 +226,10 @@ class KnowledgeSource:
         opened_apps = {p[1] for a in anchors if (p := parse_knowledge_id(a)) and p[0] == "app"}
         if caller is None and _nid("user", key) not in set(anchors) and not opened_apps:
             return []
-        getter = getattr(self._graph, "get_user_apps", None)
+        getter = getattr(self._graph, "get_gated_apps", None)
         if getter is None:
             return []
-        apps = await getter(key)
+        apps = await getter(key, self._org_id)
         parsed = parse_knowledge_id(caller) if caller else None
         from_id = parsed[1] if parsed else key
         rows: list[dict] = []
@@ -294,10 +294,10 @@ class KnowledgeSource:
 
     async def _own_app_name(self, key: str, ident: str) -> str | None:
         """The instance name of one of the caller's own apps (the set All records lists), or None."""
-        getter = getattr(self._graph, "get_user_apps", None)
+        getter = getattr(self._graph, "get_gated_apps", None)
         if getter is None:
             return None
-        for app in await getter(key) or []:
+        for app in await getter(key, self._org_id) or []:
             if isinstance(app, dict) and str(app.get("id") or app.get("_key") or "") == ident:
                 name = str(app.get("name") or app.get("connectorName") or "")
                 return name if name and name != ident else None
