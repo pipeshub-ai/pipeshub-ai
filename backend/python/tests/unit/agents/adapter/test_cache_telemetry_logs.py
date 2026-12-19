@@ -52,6 +52,24 @@ async def test_llm_call_end_logs_reads_writes_the_hour_and_uncached(caplog: pyte
     })
 
 
+async def test_llm_call_end_logs_reported_cache_zeros_even_with_no_token_totals(caplog: pytest.LogCaptureFixture) -> None:
+    """A provider that reported its usage, all zeros (Gemini can), reported its cache counts too: they are logged."""
+    fields = await _llm_call_end(TokenUsage(cache_reported=True), caplog)
+    assert_cache_fields(fields, {
+        "cache_read_tokens": 0, "cache_write_tokens": 0, "cache_write_1h_tokens": 0, "tokens_uncached": 0,
+    })
+
+
+async def test_llm_call_end_names_the_model_the_call_was_sent_to(caplog: pytest.LogCaptureFixture) -> None:
+    """The line names the model the metrics count the call under: a domain agent's own model where it was sent."""
+    with caplog.at_level(logging.DEBUG, logger="app.agents.agent_loop.usage_transport"):
+        await UsageReportingTransport(ScriptedTransport().add_text("ok", usage=_HOUR), lambda *_: None).complete(
+            [UserMessage(content="hi")], model="claude-override-model",
+        )
+    [record] = [r for r in caplog.records if r.getMessage() == "llm_call.end"]
+    assert log_record_fields(record)["model"] == "claude-override-model"
+
+
 async def test_llm_call_end_logs_a_reported_miss_as_zero(caplog: pytest.LogCaptureFixture) -> None:
     assert_cache_fields(await _llm_call_end(_MISS, caplog), {
         "cache_read_tokens": 0, "cache_write_tokens": 0, "cache_write_1h_tokens": 0, "tokens_uncached": 500,

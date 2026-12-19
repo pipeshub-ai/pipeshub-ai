@@ -123,11 +123,11 @@ class UsageReportingTransport(LLMTransport):
     def _log_end(
         self, started: float, tools: list[ToolSchema] | None, *,
         response: ModelResponse | StructuredResponse | None = None,
-        exc: BaseException | None = None, error_class: str | None = None,
+        exc: BaseException | None = None, error_class: str | None = None, model: str | None = None,
     ) -> None:
         try:
             fields: dict[str, Any] = {
-                "source": current_llm_usage_source(), "provider": self.provider, "model": self.model_name or None,
+                "source": current_llm_usage_source(), "provider": self.provider, "model": self._sent_model(model) or None,
                 "duration_ms": round((time.perf_counter() - started) * 1000), "tools_offered": len(tools or ()),
             }
             if response is not None:
@@ -135,13 +135,15 @@ class UsageReportingTransport(LLMTransport):
                 # TokenUsage defaults to 0: a provider that reported nothing is not a real 0.
                 if usage is not None and (usage.input_tokens or usage.output_tokens):
                     fields |= {"tokens_in": usage.input_tokens, "tokens_out": usage.output_tokens}
-                    if usage.cache_known:  # unknown stays out of the line: a 0 would read as a miss
-                        fields |= {
-                            "cache_read_tokens": usage.cache_read_tokens,
-                            "cache_write_tokens": usage.cache_write_tokens,
-                            "cache_write_1h_tokens": usage.cache_write_1h_tokens,
-                            "tokens_uncached": usage.uncached_input_tokens,
-                        }
+                # Reported counts are logged, zeros included, even with no token totals; unknown stays out (a 0 would
+                # read as a miss).
+                if usage is not None and usage.cache_known:
+                    fields |= {
+                        "cache_read_tokens": usage.cache_read_tokens,
+                        "cache_write_tokens": usage.cache_write_tokens,
+                        "cache_write_1h_tokens": usage.cache_write_1h_tokens,
+                        "tokens_uncached": usage.uncached_input_tokens,
+                    }
                 stop_reason = getattr(response, "stop_reason", None)
                 message = getattr(response, "message", None)
                 fields |= {
@@ -183,10 +185,10 @@ class UsageReportingTransport(LLMTransport):
                 **({"tool_choice": tool_choice} if tool_choice else {}),
             )
         except (Exception, asyncio.CancelledError) as exc:
-            self._log_end(started, tools, exc=exc)
+            self._log_end(started, tools, exc=exc, model=model)
             raise
         self._report(response.usage, model)
-        self._log_end(started, tools, response=response)
+        self._log_end(started, tools, response=response, model=model)
         return response
 
     async def complete_structured(
@@ -204,10 +206,10 @@ class UsageReportingTransport(LLMTransport):
                 messages, output_schema, system, model, **output_limit(max_output_tokens),
             )
         except (Exception, asyncio.CancelledError) as exc:
-            self._log_end(started, None, exc=exc)
+            self._log_end(started, None, exc=exc, model=model)
             raise
         self._report(response.usage, model)
-        self._log_end(started, None, response=response)
+        self._log_end(started, None, response=response, model=model)
         return response
 
     async def stream(
@@ -234,18 +236,18 @@ class UsageReportingTransport(LLMTransport):
             ):
                 if isinstance(event, StreamCompleteEvent):
                     self._report(event.response.usage, model)
-                    self._log_end(started, tools, response=event.response)
+                    self._log_end(started, tools, response=event.response, model=model)
                     logged = True
                 yield event
         except (Exception, asyncio.CancelledError) as exc:
             if not logged:
-                self._log_end(started, tools, exc=exc)
+                self._log_end(started, tools, exc=exc, model=model)
                 logged = True
             raise
         finally:
             # Abandoned before its final event: closed by `aclose()`, or the consumer was cancelled.
             if not logged:
-                self._log_end(started, tools, error_class="cancelled")
+                self._log_end(started, tools, error_class="cancelled", model=model)
 
 
 def with_usage_reporting(

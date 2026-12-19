@@ -137,7 +137,8 @@ class CacheWindow:
         minutes = self._keys.get(key)
         if minutes is not None:
             oldest = int((self._clock() - WINDOW_S) // 60)
-            for minute in [m for m in minutes if m <= oldest]:
+            # Minute precision: a minute any part of which is inside the hour is kept whole.
+            for minute in [m for m in minutes if m < oldest]:
                 del minutes[minute]
         return minutes
 
@@ -240,7 +241,9 @@ def tools_digest(tools: Iterable[ToolSchema]) -> str:
 
 
 class SharedPrefixMatcher:
-    """Who sent each (model, tool list) in the last five minutes, in this process, as digests under a random salt."""
+    """Who sent each (model, tool list) in the last five minutes, in this process, as digests under a random salt that
+    no other process has. Entries older than five minutes are pruned by the next sender, so an idle process may hold
+    them longer; never more than ``max_keys`` pairs, and nothing outlives the process."""
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic, max_keys: int = 1_024) -> None:
         self._clock = clock
@@ -297,7 +300,9 @@ class RedisSharedPrefixMatcher:
         pipe.zrange(key, 0, MAX_SENDERS)
         pipe.zadd(key, {me: now_ms})
         pipe.zremrangebyrank(key, 0, -(MAX_SENDERS + 1))
-        pipe.pexpire(key, ttl_ms)
+        # Twice the window: senders are scored by when their calls started, and a sample reaches the store up to the
+        # window late (older ones are dropped), so a pair must outlive its last write by that much to still match.
+        pipe.pexpire(key, 2 * ttl_ms)
         results = await asyncio.wait_for(pipe.execute(), REDIS_TIMEOUT_S)
         members = [m.decode() if isinstance(m, bytes) else str(m) for m in results[1] or ()]
         return any(m != me for m in members)

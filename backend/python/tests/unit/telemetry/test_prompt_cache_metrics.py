@@ -79,7 +79,7 @@ _TRACE = [
     (20, 6_000, 900, 300, 0),         # tool loop reads it
     (45, 6_900, 700, 200, 0),
     (400, 0, 7_800, 500, 7_800),      # past 5 minutes: written again, for an hour
-    (3_610, 7_800, 1_000, 100, 0),    # the first call is now older than an hour
+    (3_670, 7_800, 1_000, 100, 0),    # the first call, and the minute it fell in, are now older than an hour
 ]
 
 
@@ -283,7 +283,7 @@ async def test_two_workers_match_each_other_through_redis() -> None:
     clock.now += 301
     assert not await one.sender(MODEL, digest, "org:carol"), "senders expire after five minutes in Redis too"
     ttl = await fakeredis.aioredis.FakeRedis(server=server).pttl(keys[0])
-    assert 0 < ttl <= 300_000
+    assert 0 < ttl <= 2 * 300_000  # a late sample can still match it (scored by its call's start)
 
 
 @pytest.fixture(autouse=True)
@@ -915,3 +915,26 @@ async def test_a_transport_that_ignores_the_named_model_is_counted_under_its_own
     await pcm.SENDERS.idle()
     assert instruments["PROMPT_TOKENS"].total("main", MODEL, "read") == 900
     assert instruments["PROMPT_TOKENS"].total("main", "claude-override-model", "read") == 0
+
+
+
+def test_the_window_keeps_the_oldest_partial_minute() -> None:
+    """A call 59 s into a minute is 3,541 s old an hour after that minute began: still inside the hour."""
+    clock = _Clock(now=59.0)
+    window = pcm.CacheWindow(clock=clock)
+    window.add("main", MODEL, _usage(900, 100, 50), 1.0)
+    clock.now = 3_600.0
+    stats = window.stats("main", MODEL)
+    assert stats is not None
+    assert stats.calls == 1
+
+
+async def test_the_shared_store_keeps_a_pair_while_a_late_sample_can_still_match_it() -> None:
+    """Senders are scored by when their calls started, and a sample may reach the store up to the window late: the
+    pair's key outlives the window by as much."""
+    server = fakeredis.FakeServer()
+    client = fakeredis.aioredis.FakeRedis(server=server)
+    matcher = pcm.RedisSharedPrefixMatcher(lambda: client, "ns", b"s" * 32, clock=_Clock(now=1_000_000.0))
+    await matcher.sender(MODEL, "tools", "org:alice")
+    (key,) = await client.keys("*")
+    assert await client.pttl(key) > pcm.SHARED_PREFIX_TTL_S * 1000
