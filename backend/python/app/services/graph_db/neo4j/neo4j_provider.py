@@ -14782,18 +14782,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="delete_connector_sync_edges", connector_id=connector_id)
             return (0, False)
 
-    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int) -> list[dict[str, Any]]:
-        """See :meth:`IGraphDBProvider.read_deletion_log`."""
+    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
+                                after_row: str | None = None) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.read_deletion_log`: keyset on (deletedAt, elementId); ``rowId`` is the row's
+        ``elementId``. The range on ``deletedAt`` stays a plain ``>=`` so ``deletion_log_at`` still serves it."""
         rows = await self.client.execute_query(
             f"""
             MATCH (d:{_DELETION_LOG_LABEL})
             WHERE d.orgId = $org_id AND d.deletedAt >= $since
+              AND ($after IS NULL OR d.deletedAt > $since OR elementId(d) > $after)
             RETURN d.orgId AS orgId, d.scope AS scope, d.coll AS coll, d.connectorId AS connectorId, d.nodeId AS nodeId,
-                   d.deletedAt AS deletedAt
+                   d.deletedAt AS deletedAt, elementId(d) AS rowId
             ORDER BY d.deletedAt, elementId(d)
             LIMIT $limit
             """,
-            parameters={"org_id": org_id, "since": int(since_ms), "limit": int(limit)},
+            parameters={"org_id": org_id, "since": int(since_ms), "limit": int(limit), "after": after_row},
         )
         return [dict(r) for r in rows]
 

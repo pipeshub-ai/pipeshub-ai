@@ -15912,17 +15912,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="delete_connector_sync_edges", connector_id=connector_id)
             return (0, False)
 
-    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int) -> list[dict[str, Any]]:
-        """See :meth:`IGraphDBProvider.read_deletion_log`."""
+    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
+                                after_row: str | None = None) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.read_deletion_log`: keyset on (deletedAt, _key); ``rowId`` is the row's ``_key``."""
         await self._ensure_deletion_log()
         rows = await self.http_client.execute_aql(f"""
             FOR row IN {DELETION_LOG}
                 FILTER row.orgId == @org AND row.deletedAt >= @since
+                FILTER @after == null OR row.deletedAt > @since OR row._key > @after
                 SORT row.deletedAt, row._key
                 LIMIT @limit
                 RETURN {{ orgId: row.orgId, scope: row.scope, coll: row.coll, connectorId: row.connectorId,
-                          nodeId: row.nodeId, deletedAt: row.deletedAt }}""",
-            {"org": org_id, "since": int(since_ms), "limit": int(limit)})
+                          nodeId: row.nodeId, deletedAt: row.deletedAt, rowId: row._key }}""",
+            {"org": org_id, "since": int(since_ms), "limit": int(limit), "after": after_row})
         return list(rows or [])
 
     async def trim_deletion_log(self, org_id: str, *, before_ms: int, limit: int) -> int:

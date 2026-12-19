@@ -3055,13 +3055,19 @@ class IGraphDBProvider(ABC):
         """
         raise NotImplementedError
 
-    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int) -> list[dict[str, Any]]:
-        """The deletion log rows of the bound org with ``deletedAt >= since_ms``, oldest first, at most ``limit``
-        (``app/services/graph_db/deletion_log.py``): dicts of ``ROW_FIELDS``. Every hard delete of a ``records``,
+    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
+                                after_row: str | None = None) -> list[dict[str, Any]]:
+        """The deletion log rows of the bound org with ``deletedAt >= since_ms``, at most ``limit``, in ``(deletedAt, rowId)``
+        order (``app/services/graph_db/deletion_log.py``): dicts of ``ROW_FIELDS``. Every hard delete of a ``records``,
         ``recordGroups`` or ``apps`` node writes one row in its own statement or transaction (``scope = node``); a connector
         or org purge writes one row of its scope.
 
+        A page ends anywhere, also inside a run of rows sharing one ``deletedAt`` (one statement that deletes many nodes).
+        To read on, pass the last row's ``deletedAt`` as ``since_ms`` and its ``rowId`` as ``after_row``: the next page
+        starts at the row after it. ``rowId`` is opaque, unique within the org, and compared only by the store.
+
         Raises:
+            ValueError: on an ``after_row`` the store cannot read as one of its row ids (PostgreSQL).
             NotImplementedError: from a provider without it.
             Exception: on query failure (never read as "nothing deleted").
         """

@@ -299,6 +299,68 @@ async def test_with_the_release_switch_off_no_delete_writes_a_row(graph, monkeyp
     assert await _log(provider, org, 0) == []
 
 
+async def _seed_rows(provider: Any, org: str, at: int, nodes: list[str]) -> None:  # noqa: ANN401
+    """Rows of ``nodes`` all stamped ``at``, as one statement that deletes many nodes leaves them."""
+    params = {"org": org, "at": at, "nodes": nodes, "conn": _connector(org)}
+    name = type(provider).__name__
+    if name == "Neo4jProvider":
+        await provider.client.execute_query(
+            "UNWIND $nodes AS n CREATE (:DeletionLog {orgId: $org, scope: 'node', coll: 'records', connectorId: $conn, "
+            "nodeId: n, deletedAt: $at})", parameters=params)
+    elif name == "ArangoHTTPProvider":
+        await provider._ensure_deletion_log()
+        await provider.http_client.execute_aql(
+            f"FOR n IN @nodes INSERT {{orgId: @org, scope: 'node', coll: 'records', connectorId: @conn, nodeId: n, "
+            f"deletedAt: @at}} INTO {DELETION_LOG}", params)
+    else:
+        await provider._q(lambda tx: tx.execute(
+            "INSERT INTO graph.deletion_log (org_id, scope, coll, connector_id, node_id, deleted_at) "
+            "SELECT $1, 'node', 'records', $2, n, $3 FROM unnest($4::text[]) AS n", org, _connector(org), at, nodes),
+            None, write=True)
+
+
+async def _read_all(provider: Any, org: str, since: int, limit: int) -> list[dict[str, Any]]:  # noqa: ANN401
+    out: list[dict[str, Any]] = []
+    after: str | None = None
+    for _ in range(100):
+        page = await provider.read_deletion_log(org, since_ms=since, limit=limit, after_row=after)
+        assert len(page) <= limit
+        if not page:
+            return out
+        out.extend(page)
+        since, after = page[-1]["deletedAt"], page[-1]["rowId"]
+    raise AssertionError("the reader never reached the end of the log")
+
+
+@pytest.mark.parametrize("limit", [1, 3, 7])
+async def test_a_reader_pages_through_more_rows_than_its_limit_on_one_timestamp(graph, limit: int) -> None:
+    provider, org = graph
+    at = int(time.time() * 1000) - 60_000
+    same = [f"same-{i}" for i in range(10)]
+    await _seed_rows(provider, org, at - 1, ["before"])
+    await _seed_rows(provider, org, at, same)
+    await _seed_rows(provider, org, at + 1, ["after-0", "after-1"])
+    rows = await _read_all(provider, org, at, limit)
+    assert [r["nodeId"] for r in rows if r["deletedAt"] == at] != [], "the run on one timestamp was read"
+    assert sorted(r["nodeId"] for r in rows) == sorted([*same, "after-0", "after-1"]), "every row once, none before since"
+    assert [r["deletedAt"] for r in rows] == sorted(r["deletedAt"] for r in rows)
+    assert len({r["rowId"] for r in rows}) == len(rows)
+
+
+async def test_after_row_starts_inside_the_run_and_since_alone_starts_at_its_head(graph) -> None:
+    provider, org = graph
+    at = int(time.time() * 1000) - 60_000
+    await _seed_rows(provider, org, at, [f"n-{i}" for i in range(5)])
+    whole = await provider.read_deletion_log(org, since_ms=at, limit=100)
+    assert len(whole) == 5
+    rest = await provider.read_deletion_log(org, since_ms=at, limit=100, after_row=whole[1]["rowId"])
+    assert [r["rowId"] for r in rest] == [r["rowId"] for r in whole[2:]]
+    assert await provider.read_deletion_log(org, since_ms=at, limit=100, after_row=whole[-1]["rowId"]) == []
+    if type(provider).__name__ == "PostgresGraphProvider":
+        with pytest.raises(ValueError, match="rowId"):
+            await provider.read_deletion_log(org, since_ms=at, limit=100, after_row="not-a-row")
+
+
 def test_the_logged_collections_are_the_subjects_of_the_record_index() -> None:
     assert set(LOGGED_COLLECTIONS) == {RECORDS, GROUPS, APPS}
     assert DELETION_LOG == "deletionLog"

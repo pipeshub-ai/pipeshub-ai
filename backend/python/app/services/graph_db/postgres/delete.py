@@ -801,15 +801,21 @@ class DeleteMixin(PgBase):
             return removed
         return await self._q(go, None, write=True)
 
-    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int) -> list[dict[str, Any]]:
-        """See the interface."""
+    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
+                                after_row: str | None = None) -> list[dict[str, Any]]:
+        """See the interface: keyset on ``deletion_log_at`` (org_id, deleted_at, id); ``rowId`` is the row's identity."""
         org = current_org_id()
         if org_id != org:
             raise ValueError("read_deletion_log reads the bound org only")
-        rows = await self._drows("""/* pipeshub:graph.deletion_log_read */ SELECT scope, coll, connector_id, node_id, deleted_at
-            FROM graph.deletion_log WHERE org_id = $1 AND deleted_at >= $2 ORDER BY deleted_at, id LIMIT $3""", org, int(since_ms), int(limit))
+        try:
+            after = None if after_row is None else int(after_row)
+        except ValueError:
+            raise ValueError("read_deletion_log takes a rowId this store handed out") from None
+        rows = await self._drows("""/* pipeshub:graph.deletion_log_read */ SELECT id, scope, coll, connector_id, node_id, deleted_at
+            FROM graph.deletion_log WHERE org_id = $1 AND deleted_at >= $2 AND ($4::bigint IS NULL OR (deleted_at, id) > ($2, $4::bigint))
+            ORDER BY deleted_at, id LIMIT $3""", org, int(since_ms), int(limit), after)
         return [{"orgId": org, "scope": r["scope"], "coll": r["coll"], "connectorId": r["connector_id"], "nodeId": r["node_id"],
-                 "deletedAt": int(r["deleted_at"])} for r in rows]
+                 "deletedAt": int(r["deleted_at"]), "rowId": str(r["id"])} for r in rows]
 
     async def log_scope_deletion(self, org_id: str, scope: str, connector_id: str | None = None,
                                  transaction: str | None = None) -> None:
