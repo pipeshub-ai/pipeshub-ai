@@ -50,18 +50,18 @@ async def world(opensearch_service) -> AsyncIterator[tuple]:
     vecs = rng.standard_normal((POINTS, DIM)).astype(np.float32)
     vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
     name = make_collection("terms")
-    await opensearch_service.create_collection(name, CollectionConfig(embedding_size=DIM, enable_sparse=False))
-    await opensearch_service.upsert_points(name, [
-        VectorPoint(
-            id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"os-terms-point/{i}")),
-            dense_vector=vecs[i].tolist(),
-            payload={"page_content": f"{WORDS[i % len(WORDS)]} {WORDS[(i * 3) % len(WORDS)]}",
-                     "metadata": {"orgId": ORG, "virtualRecordId": _vrid(i)}},
-        )
-        for i in range(POINTS)
-    ], refresh=True)
-    admitted = [_vrid(i) for i in range(0, POINTS, 2)]
     try:
+        await opensearch_service.create_collection(name, CollectionConfig(embedding_size=DIM, enable_sparse=False))
+        await opensearch_service.upsert_points(name, [
+            VectorPoint(
+                id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"os-terms-point/{i}")),
+                dense_vector=vecs[i].tolist(),
+                payload={"page_content": f"{WORDS[i % len(WORDS)]} {WORDS[(i * 3) % len(WORDS)]}",
+                         "metadata": {"orgId": ORG, "virtualRecordId": _vrid(i)}},
+            )
+            for i in range(POINTS)
+        ], refresh=True)
+        admitted = [_vrid(i) for i in range(0, POINTS, 2)]
         yield opensearch_service, name, admitted, rng.standard_normal(DIM).astype(np.float32).tolist()
     finally:
         await opensearch_service.delete_collection(name)

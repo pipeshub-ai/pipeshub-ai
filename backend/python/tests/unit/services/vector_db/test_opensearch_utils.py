@@ -752,6 +752,35 @@ class TestIndexMaxTermsCount:
         assert client.indices.get_settings.await_count == 1
 
     @pytest.mark.asyncio
+    async def test_a_read_limit_is_read_again_after_a_while(self, monkeypatch) -> None:
+        """An operator can lower the setting, or point the alias at an index with a lower one, without the process knowing."""
+        from unittest.mock import AsyncMock
+
+        from app.services.vector_db.opensearch import opensearch as os_module
+
+        service, client = self._service({"idx-v1": {"settings": {"index.max_terms_count": "70000"}}})
+        assert await service._max_terms_count("idx") == 70000
+        client.indices.get_settings = AsyncMock(return_value={
+            "idx-v1": {"settings": {"index.max_terms_count": "70000"}},
+            "idx-v2": {"settings": {"index.max_terms_count": "5000"}},
+        })
+        assert await service._max_terms_count("idx") == 70000  # inside the window: not asked again
+        now = os_module.time.monotonic()
+        monkeypatch.setattr(os_module.time, "monotonic", lambda: now + os_module._MAX_TERMS_REREAD_SECONDS + 1)
+        assert await service._max_terms_count("idx") == 5000
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_index_forgets_its_limit(self) -> None:
+        from unittest.mock import AsyncMock
+
+        service, client = self._service({"idx": {"settings": {}}})
+        assert await service._max_terms_count("idx") == DEFAULT_MAX_TERMS_COUNT
+        client.indices.exists = AsyncMock(return_value=True)
+        await service.delete_collection("idx")
+        client.indices.get_settings = AsyncMock(return_value={"idx": {"settings": {"index.max_terms_count": "5000"}}})
+        assert await service._max_terms_count("idx") == 5000
+
+    @pytest.mark.asyncio
     async def test_an_index_not_created_yet_uses_the_default_without_a_warning(self, caplog) -> None:
         import logging
 

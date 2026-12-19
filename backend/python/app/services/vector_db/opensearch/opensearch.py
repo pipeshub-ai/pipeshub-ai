@@ -174,6 +174,8 @@ _VISIBLE_MARGIN_SECONDS = 5.0
 _INTERVAL_REREAD_SECONDS = 60.0
 # A max_terms_count read that failed (or found no index yet) is asked again after this, not kept for the process.
 _MAX_TERMS_RETRY_SECONDS = 60.0
+# A limit that was read is read again after this: an operator can lower it, or point an alias at an index with a lower one.
+_MAX_TERMS_REREAD_SECONDS = 300.0
 _INTERVAL_UNITS = {"nanos": 1e-9, "micros": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 
 
@@ -261,7 +263,7 @@ class OpenSearchService(IVectorDBService):
         # Per index: (seconds after which a write is visible, or None when the index does not refresh on
         # its own or the setting is unknown; read at). Re-read now and then, so an operator change is seen.
         self._visible_after: dict[str, tuple[float | None, float]] = {}
-        self._max_terms: dict[str, tuple[int, float | None]] = {}
+        self._max_terms: dict[str, tuple[int, float]] = {}
 
     @property
     def client(self) -> AsyncOpenSearch | None:
@@ -323,6 +325,7 @@ class OpenSearchService(IVectorDBService):
         self.__dict__.setdefault("_scope_mapped", set()).discard(collection_name)
         self.__dict__.setdefault("scope_blocked", set()).discard(collection_name)
         self.__dict__.setdefault("_rescore_spaces", {}).pop(collection_name, None)
+        self.__dict__.setdefault("_max_terms", {}).pop(collection_name, None)
 
     async def _rescore_space(self, collection_name: str) -> str | None:
         """The space type of the index's dense field when the index quantizes it (its k-NN scores then depend on the segment layout, see
@@ -1146,11 +1149,11 @@ class OpenSearchService(IVectorDBService):
 
     async def _max_terms_count(self, collection_name: str) -> int:
         """The smallest ``index.max_terms_count`` of the indices ``collection_name`` names (an alias can name several), kept
-        once read. A failed read, or an index not created yet, gives the default and is asked again after
-        ``_MAX_TERMS_RETRY_SECONDS``, so a search never pays a failing settings read each time."""
+        for ``_MAX_TERMS_REREAD_SECONDS`` once read. A failed read, or an index not created yet, gives the default and is asked
+        again after ``_MAX_TERMS_RETRY_SECONDS``, so a search never pays a failing settings read each time."""
         limits = self.__dict__.setdefault("_max_terms", {})
         cached = limits.get(collection_name)
-        if cached is not None and (cached[1] is None or time.monotonic() < cached[1]):
+        if cached is not None and time.monotonic() < cached[1]:
             return cached[0]
         try:
             reply = await self.client.indices.get_settings(  # type: ignore
@@ -1161,7 +1164,7 @@ class OpenSearchService(IVectorDBService):
                 if (raw := (body.get("settings") or {}).get("index.max_terms_count")
                     or (body.get("defaults") or {}).get("index.max_terms_count")) is not None
             ]
-            limits[collection_name] = (min(found, default=DEFAULT_MAX_TERMS_COUNT), None)
+            limits[collection_name] = (min(found, default=DEFAULT_MAX_TERMS_COUNT), time.monotonic() + _MAX_TERMS_REREAD_SECONDS)
         except NotFoundError:
             limits[collection_name] = (DEFAULT_MAX_TERMS_COUNT, time.monotonic() + _MAX_TERMS_RETRY_SECONDS)
         except Exception as exc:

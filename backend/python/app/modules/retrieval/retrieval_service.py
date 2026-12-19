@@ -1966,6 +1966,12 @@ class RetrievalService:
                         replacement = None
                         plan.failed_collections, plan.collections_searched = kept_failed, kept_searched
                         plan.degraded, plan.degraded_reasons = kept_partial
+                        if isinstance(exc, FilterTooLarge):
+                            # The admitted hits stand (a 422 would throw them away), but this fill pass can never run for this
+                            # scope: the page may miss what the user reads, and says so.
+                            plan.degraded = True
+                            plan.degraded_reasons.add("filter_too_large")
+                            degraded_notice.note("filter_too_large")
                     if replacement is None:
                         search_results, accessible_virtual_id_to_record_id = adjudicated
                     elif replacement.empty_scope:
