@@ -101,7 +101,7 @@ dump_failure() {
   echo "----- pods -----" >&2
   kubectl get pods -n "$NAMESPACE" -o wide >&2 || true
   echo "----- app logs (tail 120) -----" >&2
-  kubectl logs -n "$NAMESPACE" "deploy/${RELEASE}" --tail 120 >&2 || true
+  kubectl logs -n "$NAMESPACE" "svc/${RELEASE}" -c pipeshub-ai --tail 120 >&2 || true
   if [[ -n "$DIAG" ]]; then
     mkdir -p "$DIAG"
     kubectl get pods,svc,pvc,events -n "$NAMESPACE" -o wide >"$DIAG/state.txt" 2>&1 || true

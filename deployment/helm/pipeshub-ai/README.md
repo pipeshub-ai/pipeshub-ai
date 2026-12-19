@@ -214,6 +214,21 @@ upgrade's notes name the HorizontalPodAutoscaler it deletes (read from the clust
 a `replicaRange` of your own, the Deployment keeps the pod count it has at the time of the upgrade, so handing the
 count to your controller does not reset it.
 
+**The app Deployment's selector also matches the store and broker pods.** It selects `app.kubernetes.io/name` and
+`app.kubernetes.io/instance` only, which the release's MongoDB, Neo4j, Qdrant, Redis, etcd and sandbox-broker pods
+carry too. So:
+
+- Do not point a CPU or memory HorizontalPodAutoscaler at it: the autoscaler reads pods through the Deployment's
+  selector and would average the store pods in. Scale on a metric of the app pods (for example its queue depth or
+  request rate), or select them with `app.kubernetes.io/component=main`.
+- Do not run `kubectl exec deploy/<release fullname>` or `kubectl logs deploy/<release fullname>`: kubectl picks any
+  pod the selector matches, which can be a store pod. Use the Service, which selects the app pods only
+  (`kubectl exec svc/<release fullname> -c pipeshub-ai -- …`), or the label (`kubectl get pods -l
+  app.kubernetes.io/component=main`).
+
+The Service, the disruption budget and the network policy already select `app.kubernetes.io/component: main`. A
+Deployment's selector cannot be changed in place, so moving it is left to a future major release, as an opt-in step.
+
 ## Message broker
 
 Every preset uses Redis Streams (`messageBroker.type: redis`) on the release's Redis, so there are no Kafka or

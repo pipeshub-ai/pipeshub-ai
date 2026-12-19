@@ -348,7 +348,7 @@ Make the new key with `openssl rand -hex 32`.
    - Compose:
      `docker compose exec -w /app/backend pipeshub-ai sh -c 'node dist/modules/agent-harness/ops/rotate-secret-key-cli.js dry-run --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`,
      then the same with `rotate`, then with `verify`.
-   - Helm: `kubectl exec deploy/<release>-pipeshub-ai -- sh -c 'cd /app/backend && node dist/modules/agent-harness/ops/rotate-secret-key-cli.js rotate --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`
+   - Helm: `kubectl exec svc/<release>-pipeshub-ai -c pipeshub-ai -- sh -c 'cd /app/backend && node dist/modules/agent-harness/ops/rotate-secret-key-cli.js rotate --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`
      (`dry-run` and `verify` the same way). On `DOC_STORE=postgres` leave out `--mongo-uri` and `--db`.
 
    `rotate` takes a lock (a second run is refused while the first holds it), rewraps every org data key, reseals the
