@@ -117,3 +117,19 @@ async def test_a_bound_widened_in_place_on_the_given_filters_is_still_kept() -> 
     resolved = await _resolve_bounded(_InPlace())
     assert resolved["allowedApps"] == ["app-1"]
     assert resolved["connectionApps"] == ["app-1", "app-2"]
+
+
+@pytest.mark.parametrize("strict", [True, False])
+async def test_the_request_hook_is_told_whether_an_empty_pick_means_no_source(strict: bool) -> None:
+    """A project's chat sends empty lists for "none of its sources": a hook that dropped them would hand the assistant
+    every source, so it must know the scope is strict."""
+    seen: list[bool] = []
+
+    class _Told(ChatExtension):
+        async def prepare_requested_filters(self, requested_filters, *, strict_scope: bool = False, **_: object) -> object:
+            seen.append(strict_scope)
+            return requested_filters
+
+    with patch("app.api.routes.agent.get_chat_extension", return_value=_Told()):
+        await _resolve("agentIdPlaceholder", requested={"apps": [], "kb": []}, strict=strict)
+    assert seen == [strict]

@@ -931,6 +931,7 @@ async def _resolve_turn_filters(
     # are resolved from the filters the user really chose.
     resolved_request = await get_chat_extension().prepare_requested_filters(
         requested_filters, agent_id=agent_id, org_id=org_id, caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
+        strict_scope=strict,
     )
     scope = resolve_agent_filters(
         agent_knowledge,
