@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2158,
  "claimedTestFiles": 4608,
- "claimedTests": 50552,
+ "claimedTests": 50553,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18071,7 +18071,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 978,
-   "tests": 20946,
+   "tests": 20947,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18086,7 +18086,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20765
+    "unit": 20766
    },
    "markers": {
     "ai_agents": 6,
@@ -19953,7 +19953,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_turn_dates.py",
      "level": "unit",
      "markers": [],
-     "tests": 76
+     "tests": 77
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kn09_index_not_ready.py",

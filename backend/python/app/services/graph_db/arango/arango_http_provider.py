@@ -27930,14 +27930,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         relation_types: list[str],
         limit: int = 10,
         transaction: str | None = None,
+        *,
+        created_at: dict[str, int | None] | None = None,
+        updated_at: dict[str, int | None] | None = None,
     ) -> list[dict[str, Any]]:
         """Cross-reference neighbours of a record that the user may access.
 
         The neighbours are listed first and then filtered by the batch access
-        check, so the limit applies to what the user can see.
+        check, so the limit applies to what the user can see. ``created_at`` /
+        ``updated_at``: bounds on each neighbour's knowledge hub date
+        (``_aql_kh_date``), in the traversal, before the cut.
         """
         if not org_id:
             return []
+        dated, date_vars = "", {}
+        for label, source, ingest, w in (("created", "sourceCreatedAtTimestamp", "createdAtTimestamp", created_at),
+                                         ("updated", "sourceLastModifiedTimestamp", "updatedAtTimestamp", updated_at)):
+            for op, key in ((">=", "gte"), ("<=", "lte")):
+                if (w or {}).get(key) is not None:
+                    dated += f"\n                    AND {_aql_kh_date('v', source, ingest)} {op} @linked_{label}_{key}"
+                    date_vars[f"linked_{label}_{key}"] = int(w[key])
         query = f"""
         FOR source IN {CollectionNames.RECORDS.value}
             FILTER source._key == @record_id AND source.orgId == @org_id
@@ -27947,7 +27959,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER e.relationshipType IN @relation_types
                     AND e.relationshipType NOT IN ["PARENT_CHILD", "ATTACHMENT"]
                 FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", v)
-                    AND v.orgId == @org_id AND v.isDeleted != true
+                    AND v.orgId == @org_id AND v.isDeleted != true{dated}
                 LIMIT 500
                 RETURN {{
                     id: v._key,
@@ -27964,7 +27976,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             items = [
                 item for item in await self.http_client.execute_aql(
                     query,
-                    bind_vars={"record_id": record_id, "org_id": org_id, "relation_types": relation_types},
+                    bind_vars={"record_id": record_id, "org_id": org_id, "relation_types": relation_types, **date_vars},
                     txn_id=transaction,
                 ) or []
                 if item

@@ -8322,6 +8322,9 @@ class IGraphDBProvider(ABC):
         relation_types: list[str],
         limit: int = 10,
         transaction: str | None = None,
+        *,
+        created_at: dict[str, int | None] | None = None,
+        updated_at: dict[str, int | None] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Return cross-reference edges (anything except PARENT_CHILD / ATTACHMENT)
@@ -8335,6 +8338,9 @@ class IGraphDBProvider(ABC):
             relation_types: Relation types to include (e.g. LINKED_TO, RELATED, BLOCKS …)
             limit: Maximum number of results to return
             transaction: Optional transaction context
+            created_at / updated_at: ``{"gte", "lte"}`` bounds (a chat turn's dates) on each linked record's date as
+                the knowledge hub listing dates it, applied in the read before any cut. None (the default): the read is
+                exactly the undated one.
 
         Returns:
             List of dicts with id, name, recordType, connectorName, webUrl,

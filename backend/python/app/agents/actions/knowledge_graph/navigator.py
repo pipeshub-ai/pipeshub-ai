@@ -318,6 +318,7 @@ class GraphNavigator:
         *,
         everywhere: bool = False,
         cursor_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
+        related_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 
@@ -340,6 +341,10 @@ class GraphNavigator:
         `cursor_dates` (`created_at`, `updated_at`): bounds a page read by
         cursor must have been issued inside (the turn's dates); a cursor
         issued without them is refused.
+
+        `related_dates` (`created_at`, `updated_at`): bounds the opened
+        record's linked records are read inside (the turn's dates), in the
+        store's read before its cut. None: read as without dates.
         """
         if author_ids is not None and (not author_ids or not all(isinstance(i, str) and i.strip() for i in author_ids)):
             raise ValueError("author_ids must name at least one author")
@@ -507,6 +512,7 @@ class GraphNavigator:
                     user_key=self._user_key,
                     relation_types=_CROSS_REF_RELATIONS,
                     limit=_MAX_RELATED,
+                    **({"created_at": related_dates[0], "updated_at": related_dates[1]} if related_dates else {}),
                 )
                 related = [_linked_dict_to_row(d) for d in linked if d.get("id")]
             except PermissionVerificationUnavailableError:

@@ -497,6 +497,43 @@ async def check_dated_listing_keeps_one_clock(kit: Kit, *, page_size: int = 2) -
                     assert dates == sorted(dates, reverse=order == "desc"), case
 
 
+async def check_linked_records_keep_to_the_dates(kit: Kit) -> None:
+    """The opened record's linked records under a chat turn's dates: the dates are applied in the store's read, before its cut, so
+    links outside them (AOUT, BOUT, which sort first) never fill the first page and hide the one inside (ZIN), and are never
+    returned. Without dates the read is as before: every link, cut at the limit."""
+    names = ("SRC", "AOUT", "BOUT", "ZIN")
+    stamps = {"SRC": 5000, "AOUT": 100, "BOUT": 100, "ZIN": 5000}
+
+    async def extra(k: Kit, without: frozenset[str]) -> None:
+        g, i = k.provider, k.id
+        k.extra_ids += [i(n) for n in names]
+        with k.scope(k.org_a):
+            await g.batch_upsert_nodes([
+                {"_key": i(n), "orgId": k.org_a, "recordName": n, "recordType": "FILE", "origin": "CONNECTOR", "connectorName": "DRIVE",
+                 "connectorId": i("app"), "externalRecordId": f"ext-{i(n)}", "mimeType": "application/pdf", "indexingStatus": "COMPLETED",
+                 "virtualRecordId": f"v-{i(n)}", "sizeInBytes": 5, "version": 1, "sourceCreatedAtTimestamp": ts, "sourceLastModifiedTimestamp": ts,
+                 "createdAtTimestamp": ts, "updatedAtTimestamp": ts}
+                for n, ts in stamps.items()
+            ], RECS)
+            await g.batch_create_edges([_e((RECS, i(n)), (GROUPS, i("g"))) for n in names], CollectionNames.BELONGS_TO.value)
+            await g.batch_create_edges([_e((RECS, i("SRC")), (RECS, i(n)), relationshipType="LINKED_TO") for n in ("AOUT", "BOUT", "ZIN")],
+                                       CollectionNames.RECORD_LINKS.value)
+            await g.batch_create_edges([_e((USERS, i(u)), (RECS, i(n)), type="USER", role="READER") for n in names for u in A_USERS],
+                                       CollectionNames.PERMISSION.value)
+
+    await load(kit, extra=extra)
+    with kit.scope(kit.org_a):
+        async def linked(**dates: Any) -> list[str]:  # noqa: ANN401
+            got = await kit.provider.get_linked_records(kit.id("SRC"), kit.org_a, kit.id("arjun"), ["LINKED_TO"], limit=1, **dates)
+            return [kit.name_of(r["id"]) for r in got]
+        assert await linked(created_at={"gte": 4000, "lte": 6000}) == ["ZIN"]
+        assert await linked(updated_at={"gte": 4000}) == ["ZIN"]
+        assert await linked(created_at={"lte": 3000}) in (["AOUT"], ["BOUT"])
+        assert await linked(created_at={"gte": 7000}) == []
+        undated = await kit.provider.get_linked_records(kit.id("SRC"), kit.org_a, kit.id("arjun"), ["LINKED_TO"], limit=10)
+        assert sorted(kit.name_of(r["id"]) for r in undated) == ["AOUT", "BOUT", "ZIN"]
+
+
 async def check_record_rows_carry_people(kit: Kit) -> None:
     """TS-KH-05: in the flat listing of the Drive, each record row carries its Author and Last modified by (the viewer's
     own user marked); the folder F1 carries neither despite its edge, nor does any group row. CREATED_BY is not

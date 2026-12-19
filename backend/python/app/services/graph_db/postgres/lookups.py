@@ -155,6 +155,15 @@ STATS_CONNECTOR = """/* pipeshub:graph.get_connector_stats */ WITH RECURSIVE g(i
       AND coalesce((n.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(n.doc->>'mimeType', '') = ANY($3::text[])
     GROUP BY 1, 2, 3, 4"""
 
+
+def _linked_date(source: str, ingest: str) -> str:
+    """A linked record's date (``v``'s document) as the knowledge hub listing dates it (kg ``listing_ts``): its own date when it has one, else when it was
+    synced or added, else 0. A value that is not a number is missing (NULL), which no bound admits."""
+    def num(f: str) -> str:
+        return f"(CASE WHEN jsonb_typeof(v.doc->'{f}') = 'number' THEN (v.doc->>'{f}')::numeric END)"
+    absent = f"coalesce(jsonb_typeof(v.doc->'{source}'), 'null') = 'null'"
+    return f"(CASE WHEN {absent} THEN coalesce({num(ingest)}, CASE WHEN coalesce(jsonb_typeof(v.doc->'{ingest}'), 'null') = 'null' THEN 0 END) ELSE {num(source)} END)"
+
 class LookupsMixin(PgBase):
     async def _lrows(self, sql: str, *args: Any, transaction: str | None = None, write: bool = False) -> list:  # noqa: ANN401
         return await self._q(lambda tx: tx.fetch(sql, *args), transaction, write=write)
@@ -551,10 +560,18 @@ class LookupsMixin(PgBase):
         return {a: {k: sorted(v)[:limit_per_record] if limit_per_record is not None else sorted(v) for k, v in d.items()} for a, d in out.items()}
 
     async def get_linked_records(self, record_id: str, org_id: str, user_key: str, relation_types: list[str], limit: int = 10,
-                                 transaction: str | None = None) -> list[dict[str, Any]]:
+                                 transaction: str | None = None, *, created_at: dict[str, int | None] | None = None,
+                                 updated_at: dict[str, int | None] | None = None) -> list[dict[str, Any]]:
         """Cross-reference neighbours of a record the user may access: the first 500 are listed (by id), then filtered by the access check, then cut to
-        ``limit``, as the Neo4j provider does (a record with more than 500 cross-references is read in part)."""
+        ``limit``, as the Neo4j provider does (a record with more than 500 cross-references is read in part). ``created_at`` / ``updated_at``: bounds on each
+        neighbour's date as the knowledge hub listing dates it (``_linked_date``, ``listing_ts``), in the read, before the cut."""
         org = current_org_id()
+        dated, date_args = "", []
+        for source, ingest, w in (("sourceCreatedAtTimestamp", "createdAtTimestamp", created_at), ("sourceLastModifiedTimestamp", "updatedAtTimestamp", updated_at)):
+            for op, key in ((">=", "gte"), ("<=", "lte")):
+                if (w or {}).get(key) is not None:
+                    date_args.append(int(w[key]))
+                    dated += f" AND {_linked_date(source, ingest)} {op} ${4 + len(date_args)}::bigint"
         try:
             rows = await self._lrows("""/* pipeshub:graph.get_linked_records */ SELECT v.id, v.doc, x.rt,
                   EXISTS (SELECT 1 FROM graph.edges c WHERE c.org_id = v.org_id AND c.coll = 'nodeRelations' AND c.from_coll = 'records' AND c.from_id = v.id
@@ -565,9 +582,9 @@ class LookupsMixin(PgBase):
                   UNION ALL
                   SELECT e.from_id, e.doc->>'relationshipType' FROM graph.edges e WHERE e.org_id = s.org_id AND (e.coll = 'recordLinks' OR (e.coll = 'nodeRelations' AND e.ekey <> '')) AND e.to_coll = 'records'
                     AND e.to_id = s.id AND e.from_coll = 'records' AND e.doc->>'relationshipType' = ANY($4::text[])) x ON true
-                JOIN graph.nodes v ON v.org_id = s.org_id AND v.coll = 'records' AND v.id = x.other AND v.doc->>'orgId' = $3 AND coalesce((v.doc->>'isDeleted')::boolean, false) = false
+                JOIN graph.nodes v ON v.org_id = s.org_id AND v.coll = 'records' AND v.id = x.other AND v.doc->>'orgId' = $3 AND coalesce((v.doc->>'isDeleted')::boolean, false) = false""" + dated + """
                 WHERE s.org_id = $1 AND s.coll = 'records' AND s.id = $2 AND s.doc->>'orgId' = $3 ORDER BY v.id LIMIT 500""",
-                                    org, record_id, org_id, list(relation_types), transaction=transaction)
+                                    org, record_id, org_id, list(relation_types), *date_args, transaction=transaction)
             items = []
             for r in rows:
                 d = _doc(r["doc"])

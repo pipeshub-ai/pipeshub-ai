@@ -199,6 +199,10 @@ def _lookup_result_summary(args: dict[str, Any], result: "ToolResult") -> str | 
 # ---------------------------------------------------------------------------
 
 
+def _bounds_only(*windows: dict | None) -> tuple[dict[str, int | None] | None, ...]:
+    """The ``gte`` / ``lte`` of each listing window, without its markers (a linked record is a record: the records-only mark says nothing to it)."""
+    return tuple({k: w[k] for k in ("gte", "lte") if w.get(k) is not None} or None if w else None for w in windows)
+
 def _normalize_identifiers(raw: Any) -> list[str]:
     """Accept a string or list of strings from the LLM, always return list[str]."""
     if isinstance(raw, str):
@@ -688,6 +692,8 @@ class KnowledgeGraph:
                 cursor=cursor,
                 author_ids=author_ids,
                 **({"cursor_dates": cursor_dates} if cursor_dates else {}),
+                # The turn's dates hold the opened record's links too: a link outside them is never named or fetchable.
+                **({"related_dates": _bounds_only(created_at, updated_at)} if turn_dated else {}),
             )
             if node_id and view.current is None:
                 return False, NODE_NOT_FOUND_MESSAGE

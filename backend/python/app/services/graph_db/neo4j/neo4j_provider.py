@@ -30568,12 +30568,24 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         relation_types: list[str],
         limit: int = 10,
         transaction: str | None = None,
+        *,
+        created_at: dict[str, int | None] | None = None,
+        updated_at: dict[str, int | None] | None = None,
     ) -> list[dict[str, Any]]:
         """Cross-reference neighbours of a record that the user may access.
 
         The neighbours are listed first and then filtered by the batch access
-        check, so the limit applies to what the user can see.
+        check, so the limit applies to what the user can see. ``created_at`` /
+        ``updated_at``: bounds on each neighbour's knowledge hub date
+        (``_cypher_kh_date``), in the match, before the cut.
         """
+        dated, date_params = "", {}
+        for label, source, ingest, w in (("created", "sourceCreatedAtTimestamp", "createdAtTimestamp", created_at),
+                                         ("updated", "sourceLastModifiedTimestamp", "updatedAtTimestamp", updated_at)):
+            for op, key in ((">=", "gte"), ("<=", "lte")):
+                if (w or {}).get(key) is not None:
+                    dated += f"\n              AND {_cypher_kh_date('v', source, ingest)} {op} $linked_{label}_{key}"
+                    date_params[f"linked_{label}_{key}"] = int(w[key])
         try:
             query = """
             MATCH (source:Record {id: $record_id, orgId: $org_id})
@@ -30582,7 +30594,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             MATCH (source)-[e:RECORD_LINK]-(v:Record)
             WHERE e.relationshipType IN $relation_types
               AND (v.orgId = $org_id)
-              AND (v.isDeleted IS NULL OR v.isDeleted = false)
+              AND (v.isDeleted IS NULL OR v.isDeleted = false)""" + dated + """
 
             RETURN {
                 id: v.id,
@@ -30602,6 +30614,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "record_id": record_id,
                     "org_id": org_id,
                     "relation_types": relation_types,
+                    **date_params,
                 },
                 txn_id=transaction,
             )

@@ -70,6 +70,11 @@ async def test_a_dated_listing_keeps_one_clock(kit: cases.Kit) -> None:
     await cases.check_dated_listing_keeps_one_clock(kit)
 
 
+async def test_linked_records_keep_to_the_dates(kit: cases.Kit) -> None:
+    """A chat turn's dates hold the opened record's linked records in the store's read, before its cut."""
+    await cases.check_linked_records_keep_to_the_dates(kit)
+
+
 async def test_record_rows_carry_people(kit: cases.Kit) -> None:
     await cases.check_record_rows_carry_people(kit)
 

@@ -980,6 +980,30 @@ class TestSelectedNodesUnderDates:
         assert f'cursor="{_selection_cursor(1)}"' in undated
 
 
+async def test_a_dated_turn_holds_the_opened_records_links_to_its_dates() -> None:
+    """The opened record's linked records are read inside the turn's dates (and the call's own within them), by the store
+    before its cut. An undated turn reads them exactly as before, its own dates included."""
+    def opened_record(turn: dict | None) -> dict:
+        state = _nav_state(turn)
+        state["graph_provider"].get_knowledge_hub_node_access = AsyncMock(return_value={"nodeType": "record", "name": "Doc"})
+        state["graph_provider"].get_linked_records = AsyncMock(return_value=[])
+        return state
+
+    state = opened_record(TURN)
+    await _navigate(state, node_id="rec-1")
+    kwargs = state["graph_provider"].get_linked_records.call_args.kwargs
+    assert kwargs["created_at"] == {"gte": D10, "lte": D20} and kwargs["updated_at"] is None
+    state = opened_record(TURN)
+    await _navigate(state, node_id="rec-1", modified_after="1970-01-12")
+    kwargs = state["graph_provider"].get_linked_records.call_args.kwargs
+    assert kwargs["created_at"] == {"gte": D10, "lte": D20} and kwargs["updated_at"] == {"gte": 11 * DAY}
+    for own in ({}, {"created_after": "1970-01-12"}):
+        state = opened_record(None)
+        await _navigate(state, node_id="rec-1", **own)
+        kwargs = state["graph_provider"].get_linked_records.call_args.kwargs
+        assert "created_at" not in kwargs and "updated_at" not in kwargs, own
+
+
 async def test_an_undated_navigation_with_its_own_dates_keeps_the_retry_hint_while_preparing() -> None:
     """As on main: a call's own dates that leave fewer than three rows get the retry hint on an undated turn, whether or
     not the listing is still being prepared. A dated turn gives its own note instead, and none while preparing."""

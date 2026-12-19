@@ -1,5 +1,5 @@
 {
- "_source": "pg-runtime scheduled runs on main 48771752274, 48534059855, 48290003047 (PostgreSQL 17 legs, median per case); cases they did not name: median of pg-runtime runs 50442285747 and 50283527602 (test_a_dated_listing_keeps_one_clock: measured locally, rounded up)",
+ "_source": "pg-runtime scheduled runs on main 48771752274, 48534059855, 48290003047 (PostgreSQL 17 legs, median per case); cases they did not name: median of pg-runtime runs 50442285747 and 50283527602 (test_a_dated_listing_keeps_one_clock, test_linked_records_keep_to_the_dates: measured locally, rounded up)",
  "_units": "Seconds of pytest time (set-up, call and tear-down) per node id, relative to backend/python.",
  "tests": {
   "tests/integration/graph_db/postgres/test_access.py::test_a_call_without_an_org_fails_instead_of_denying": 0.02,
@@ -2259,6 +2259,7 @@
   "tests/integration/graph_db/postgres/test_kh_author_filter.py::test_generated_world[fixed]": 5.71,
   "tests/integration/graph_db/postgres/test_kh_author_filter.py::test_generated_world[fresh]": 7.84,
   "tests/integration/graph_db/postgres/test_kh_author_filter.py::test_hidden_and_internal_records_alike": 1.85,
+  "tests/integration/graph_db/postgres/test_kh_author_filter.py::test_linked_records_keep_to_the_dates": 1.5,
   "tests/integration/graph_db/postgres/test_kh_author_filter.py::test_listing_ignores_hidden_unreadable_rows": 3.58,
   "tests/integration/graph_db/postgres/test_kh_author_filter.py::test_named_nodes_refuse_another_org": 0.59,
   "tests/integration/graph_db/postgres/test_kh_author_filter.py::test_options_caller_first": 0.95,
