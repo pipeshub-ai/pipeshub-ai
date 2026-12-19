@@ -84,7 +84,7 @@ export class OIDCProviderController {
     // OIDC Core 5.3.2 requires `sub`; clients such as ChatGPT key the connected account on it.
     // `user_id` stays for the clients that read it since it replaced `sub` (#1509).
     const userInfo: Record<string, unknown> = {
-      sub: String(user._id),
+      sub: user._id,
       user_id: user._id,
     };
 
