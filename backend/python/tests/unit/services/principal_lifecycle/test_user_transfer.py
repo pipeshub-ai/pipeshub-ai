@@ -123,3 +123,37 @@ async def test_every_skill_of_theirs_moves_to_the_heir_shared_ones_with_their_sh
     assert g.edge("permission", "users", "uk", "agentSkills", "org-1_mine") is None
     team = g.docs["agentSkills"]["org-1_team"]
     assert (team["createdBy"], team["scope"], team["teamId"]) == ("hk", "team", "t1")
+
+
+def _changed_before_the_move(g: FakeGraph, change) -> None:  # noqa: ANN001
+    """Runs ``change`` on the skill once, between the transfer's read and its write."""
+    write = g.update_node_fields_if_match
+
+    async def first_change(*args: object, **kwargs: object) -> bool:
+        g.update_node_fields_if_match = write  # type: ignore[method-assign]
+        change(g.docs["agentSkills"])
+        return await write(*args, **kwargs)  # type: ignore[arg-type]
+
+    g.update_node_fields_if_match = first_change  # type: ignore[method-assign]
+
+
+async def test_a_share_revoked_during_the_move_stays_revoked() -> None:
+    g = _world()
+    g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk", updatedAtTimestamp=5,
+          shares=["user:hk:editor", "user:x:viewer"])
+
+    def revoke(skills: dict) -> None:
+        skills["org-1_mine"].update(shares=["user:hk:editor"], updatedAtTimestamp=6)
+
+    _changed_before_the_move(g, revoke)
+    assert await transfer_skill_author(g, ORG, ["uk", "u1"], "hk") == (1, 0)
+    doc = g.docs["agentSkills"]["org-1_mine"]
+    assert (doc["createdBy"], doc["shares"]) == ("hk", [])
+
+
+async def test_a_skill_deleted_during_the_move_is_not_counted_and_gets_no_heir_edge() -> None:
+    g = _world()
+    g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk", updatedAtTimestamp=5)
+    _changed_before_the_move(g, lambda skills: skills.pop("org-1_mine"))
+    assert await transfer_skill_author(g, ORG, ["uk", "u1"], "hk") == (0, 0)
+    assert g.edge("permission", "users", "hk", "agentSkills", "org-1_mine") is None

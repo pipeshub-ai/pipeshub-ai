@@ -45,6 +45,16 @@ class FakeGraph:
                 applied.append(key)
         return applied
 
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict, expected: dict, transaction: str | None = None, **_: Any,  # noqa: ANN401
+    ) -> bool:
+        self.calls.append(f"update_node_fields_if_match:{collection}")
+        doc = self.docs.get(collection, {}).get(key)
+        if doc is None or any(doc.get(k) != v for k, v in expected.items()):
+            return False
+        doc.update(updates)
+        return True
+
     async def update_node(self, key: str, collection: str, updates: dict, transaction: str | None = None) -> bool:
         self.calls.append(f"update_node:{collection}")
         self.docs[collection][key].update(updates)

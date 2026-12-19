@@ -2744,7 +2744,9 @@ async def move_skills(
     each skill's audit trail as ``transferred`` with the previous and the new owner. A removed author's skills
     (`authorFormer`, see ``erase_skill_author``) move too. The heir's own share of a skill goes: they own it now.
     Each move is a new save (``updatedAtTimestamp``), so an edit read before it is refused rather than writing the
-    previous owner back."""
+    previous owner back. Each move is bound to the revision it read: a skill saved in between (its shares changed,
+    say) is read again and moved from what it holds now, so a move never writes back what it read; one deleted or
+    given to someone else meanwhile is not counted."""
     ids = {i for i in author_ids if i}
     if not ids:
         return 0
@@ -2762,34 +2764,49 @@ async def move_skills(
         kept = [s for s in shares if not (s.target == ShareTarget.USER and s.id == heir_key)]
         return {"shares": [s.stored() for s in kept]} if len(kept) < len(shares) else {}
 
+    def journal(key: str, doc: Mapping[str, Any]) -> dict[str, Any]:
+        return {"c": _SKILLS, "id": key, "at": _next_updated_at(doc.get("updatedAtTimestamp"), now),
+                "set": {"createdBy": doc.get("createdBy"),
+                        **({"authorFormer": True} if doc.get("authorFormer") is True else {}),
+                        **({"shares": list(doc.get("shares") or [])} if heirs_share(doc) else {}),
+                        **({"updatedBy": doc.get("updatedBy")} if doc.get("updatedBy") in ids else {})}}
+
     if record is not None and personal:
-        await record([
-            {"c": _SKILLS, "id": key, "at": _next_updated_at(doc.get("updatedAtTimestamp"), now),
-             "set": {"createdBy": doc.get("createdBy"),
-                     **({"authorFormer": True} if doc.get("authorFormer") is True else {}),
-                     **({"shares": list(doc.get("shares") or [])} if heirs_share(doc) else {}),
-                     **({"updatedBy": doc.get("updatedBy")} if doc.get("updatedBy") in ids else {})}}
-            for key, doc in personal
-        ])
-    for key, doc in personal:
+        await record([journal(key, doc) for key, doc in personal])
+    for key, read in personal:
+        heir_edge = {"from_id": heir_key, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS}
         await graph.batch_create_edges([{
-            "from_id": heir_key, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS,
-            "type": "USER", "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now,
+            **heir_edge, "type": "USER", "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now,
         }], _PERMISSION)
         await graph.batch_delete_edges(
             [{"from_id": a, "from_collection": _USERS, "to_id": key, "to_collection": _SKILLS} for a in ids if a != heir_key],
             _PERMISSION,
         )
-        # The author last: it is what a retry selects on.
-        await graph.update_node(key, _SKILLS, {
-            "createdBy": heir_key,
-            "updatedAtTimestamp": _next_updated_at(doc.get("updatedAtTimestamp"), now),
-            **({"authorFormer": False} if doc.get("authorFormer") is True else {}),
-            **heirs_share(doc),
-            **({"updatedBy": heir_key} if doc.get("updatedBy") in ids else {}),
-            **(audit_columns(doc, "transferred", actor, f"from:{doc.get('createdBy')},to:{heir_key}") if actor else {}),
-        })
-        moved += 1
+        doc: Mapping[str, Any] | None = read
+        for attempt in range(_MOVE_ATTEMPTS):
+            if attempt:
+                doc = await graph.get_document(key, _SKILLS)
+                if doc is None or doc.get("createdBy") not in ids:
+                    break
+                if record is not None:
+                    await record([journal(key, doc)])
+            # The author last: it is what a retry selects on.
+            if await graph.update_node_fields_if_match(key, _SKILLS, {
+                "createdBy": heir_key,
+                "updatedAtTimestamp": _next_updated_at(doc.get("updatedAtTimestamp"), now),
+                **({"authorFormer": False} if doc.get("authorFormer") is True else {}),
+                **heirs_share(doc),
+                **({"updatedBy": heir_key} if doc.get("updatedBy") in ids else {}),
+                **(audit_columns(doc, "transferred", actor, f"from:{doc.get('createdBy')},to:{heir_key}") if actor else {}),
+            }, {"generation": doc.get("generation"), "updatedAtTimestamp": doc.get("updatedAtTimestamp")}):
+                moved += 1
+                break
+        else:
+            # The author edges are already the heir's; a retry of the whole move selects it again and completes it.
+            raise RuntimeError(f"Skill {key} kept changing while it was transferred; try again")
+        if doc is None or doc.get("createdBy") not in {*ids, heir_key}:
+            # Deleted or given to someone else meanwhile: the heir gets no edge to what is not theirs.
+            await graph.batch_delete_edges([heir_edge], _PERMISSION)
     return moved
 
 
