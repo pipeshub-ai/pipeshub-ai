@@ -609,6 +609,8 @@ export function McpInstanceConfigPanel({
   const advancedHeldOpen =
     !connectTimeoutInput.valid || !callTimeoutInput.valid || (oauthClientOptional && Boolean(oauthPairError)) || isReadingLogo;
   const advancedOpen = showAdvanced || advancedHeldOpen;
+  // Save stays blocked until the OAuth client is entered, so the box must not call itself optional.
+  const credentialsRequired = authMode === 'oauth' && oauthClientRequired && !hasExistingOAuthClient;
 
   const credentialsBox = (
     <Flex
@@ -623,10 +625,10 @@ export function McpInstanceConfigPanel({
     >
       <Flex direction="column" gap="1">
         <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {t('workspace.mcpServers.form.credentialsHeading')}
+          {t(credentialsRequired ? 'workspace.mcpServers.form.credentialsHeadingRequired' : 'workspace.mcpServers.form.credentialsHeading')}
         </Text>
         <Text size="1" style={{ color: 'var(--gray-11)' }}>
-          {t('workspace.mcpServers.form.credentialsHint')}
+          {t(credentialsRequired ? 'workspace.mcpServers.form.credentialsHintRequired' : 'workspace.mcpServers.form.credentialsHint')}
         </Text>
       </Flex>
 
