@@ -89,6 +89,7 @@ describe('R37-SECB: AI-specific attacks', () => {
           for (const each of batch.events) stream.push(event(batch.runId, stream.length + 200, each.type, 'node', each.data));
           return { streamId: batch.runId, firstSeq: 1, lastSeq: 1, ts: '' };
         },
+        lastSeq: async () => ({}),
       },
       { prepare: async (append: never) => append as never },
       async (work) => work(undefined),

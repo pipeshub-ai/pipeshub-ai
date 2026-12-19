@@ -1,3 +1,4 @@
+import type { ApprovalSourceCheck } from './approval-source-check';
 import { performance } from 'perf_hooks';
 import {
   answeredAsks,
@@ -71,6 +72,12 @@ export interface GrantReached {
 const digestOf = (text: string): string =>
   createHash('sha256').update(text).digest('hex').slice(0, 16);
 
+/** W-04: how often a copy is checked again because its run moved on while the check ran, before it is withheld. */
+const COPY_CHECKS = 3;
+
+/** W-04: a grant copy found its run's stream moved past the checked position when it was written; rolled back. */
+class StreamMoved extends Error {}
+
 export class ConversationGrantReach<Tx> {
   constructor(
     private readonly executions: Pick<
@@ -78,12 +85,17 @@ export class ConversationGrantReach<Tx> {
       'grantState' | 'openSessionRuns'
     >,
     private readonly interactions: Pick<InteractionService, 'resolveAll'>,
-    private readonly store: Pick<JournalStore<Tx>, 'append'>,
+    private readonly store: Pick<JournalStore<Tx>, 'append' | 'lastSeq'>,
     private readonly journals: JournalPreparer,
     private readonly transaction: <T>(
       work: (tx: Tx) => Promise<T>,
     ) => Promise<T>,
     private readonly logger: HarnessLogger = silentHarnessLogger,
+    /**
+     * W-04: a grant approves a run's asks only while its actor may still read every source the run used; otherwise
+     * they stay with the person, whose own approval is checked the same way. Absent: not checked.
+     */
+    private readonly sources?: Pick<ApprovalSourceCheck, 'lost'>,
   ) {}
 
   async reach(given: GrantGiven): Promise<GrantReached> {
@@ -111,12 +123,34 @@ export class ConversationGrantReach<Tx> {
       // SEC-B-01, SEC-C-04 (D9): one person's decision never reaches a run that acts for someone else.
       if (!decisionReaches(principalRefFor(run.actorId), given.by)) continue;
       try {
+        // W-04: a copy of a grant approves that run's later calls with no ask, so no approval check runs on them: it
+        // goes only to a run whose actor may still read every source it used. A decline is always copied.
+        const checked =
+          !declining && run.runId !== given.runId && this.sources !== undefined;
+        let at = checked ? await this.checkedAt(run) : undefined;
+        if (at === null) continue;
         let state = await this.executions.grantState(run.orgId, run.runId);
         if (run.runId !== given.runId) {
           const missing = missingGrants(state.held, grants);
           const unheld = missingDeclines(state.declined, declines);
           if (missing.length > 0 || unheld.length > 0) {
-            await this.share(run, given, from, missing, unheld);
+            let shared = await this.share(
+              run,
+              given,
+              from,
+              missing,
+              unheld,
+              at,
+            );
+            for (let check = 1; !shared && check < COPY_CHECKS; check += 1) {
+              at = await this.checkedAt(run);
+              if (at === null) break;
+              shared = await this.share(run, given, from, missing, unheld, at);
+            }
+            if (!shared) {
+              if (at !== null) this.withheld(run, 'copy', 'moved');
+              continue;
+            }
             reached.shared += 1;
             // Read again after the copy is written: an ask committed meanwhile is answered here, and one committed
             // after the copy finds it held (`answerHeld`), so no ask falls between the two (WP115-FU-2).
@@ -163,6 +197,54 @@ export class ConversationGrantReach<Tx> {
       }),
     );
     return reached;
+  }
+
+  /**
+   * W-04: whether a grant is kept from `run` because its actor can no longer read a source the run used, or it cannot
+   * be confirmed (`ApprovalSourceCheck`); logged. `copy`: the grant is not copied to the run; `answer`: its open asks
+   * stay with the person. Never withheld without a check.
+   */
+  private async grantWithheld(
+    run: HarnessRun,
+    kept: 'copy' | 'answer',
+    asks?: number,
+  ): Promise<boolean> {
+    const lost = (await this.sources?.lost(run)) ?? null;
+    if (lost === null) return false;
+    this.withheld(run, kept, lost, asks);
+    return true;
+  }
+
+  /**
+   * W-04: where `run`'s stream stood when its sources were checked, read before the check so the check covers it;
+   * null when the grant is withheld from it. The copy is written only while the stream is still there (`share`).
+   */
+  private async checkedAt(run: HarnessRun): Promise<number | null> {
+    // shortcut: only the run's own stream is held still; a child's read lands on the child's stream and counts from
+    // the next check, as any read after the copy does. Upgrade if a copy must never meet a child's concurrent read.
+    const stream = journalStreamId(run);
+    const at = (await this.store.lastSeq(run.orgId, [stream]))[stream] ?? 0;
+    return (await this.grantWithheld(run, 'copy')) ? null : at;
+  }
+
+  private withheld(
+    run: HarnessRun,
+    kept: 'copy' | 'answer',
+    detail: string,
+    asks?: number,
+  ): void {
+    this.logger.warn(
+      'interaction.grant_withheld',
+      harnessLogMeta('interaction.grant_withheld', {
+        orgId: run.orgId,
+        sessionId: run.sessionId,
+        runId: run.runId,
+        reason: 'ACCESS_LOST',
+        detail,
+        kept,
+        ...(asks !== undefined ? { asks } : {}),
+      }),
+    );
   }
 
   /**
@@ -243,11 +325,14 @@ export class ConversationGrantReach<Tx> {
     from: string,
     grants: readonly ConversationGrant[],
     declines: readonly ConversationDecline[],
-  ): Promise<void> {
+    /** W-04: where the run's stream stood when its sources were checked; absent, the copy is not checked. */
+    at?: number,
+  ): Promise<boolean> {
+    const stream = journalStreamId(run);
     const prepared = await this.journals.prepare({
       orgId: run.orgId,
       sessionId: run.sessionId,
-      streamId: journalStreamId(run),
+      streamId: stream,
       runId: run.runId,
       writer: 'node',
       events: [
@@ -255,7 +340,29 @@ export class ConversationGrantReach<Tx> {
         ...declines.map((decline) => declinedEvent(from, decline, given.runId)),
       ],
     });
-    await this.transaction((tx) => this.store.append(prepared, tx));
+    try {
+      return await this.transaction(async (tx) => {
+        // A source the run recorded after the check has moved the stream past `at`: nothing is written.
+        if (
+          at !== undefined &&
+          ((await this.store.lastSeq(run.orgId, [stream], tx))[stream] ?? 0) !==
+            at
+        ) {
+          return false;
+        }
+        const written = await this.store.append(prepared, tx);
+        // The read above takes no lock (Postgres: a plain SELECT under READ COMMITTED), so an append committed after
+        // it still lands first. The stream counter the append takes is what orders the two, on both stores: the copy
+        // stands only if it came right after the checked position; otherwise it is rolled back.
+        if (at !== undefined && written.firstSeq !== at + 1) {
+          throw new StreamMoved();
+        }
+        return true;
+      });
+    } catch (error) {
+      if (error instanceof StreamMoved) return false;
+      throw error;
+    }
   }
 
   /** The covered asks, approved for the conversation in one decision on their run; ones decided meanwhile stand. */
@@ -326,6 +433,8 @@ export class ConversationGrantReach<Tx> {
       commandId: string;
     },
   ): Promise<number> {
+    if (ids.length === 0) return 0;
+    if (await this.grantWithheld(run, 'answer', ids.length)) return 0;
     return this.resolveOpen(run, ids, {
       decision: 'approved',
       scope: 'conversation',
