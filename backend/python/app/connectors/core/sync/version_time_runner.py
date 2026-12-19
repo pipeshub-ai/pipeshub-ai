@@ -1,0 +1,293 @@
+"""After every sync of a connector that reads version times: read the ones its records still owe.
+
+Order: the records someone asked for since the last run (the demand lane), then the most recently changed first. Reads
+spend an hourly budget per source credential (``CONNECTOR_VERSION_TIME_READS_PER_HOUR``, raised to drain what is owed
+within ``CONNECTOR_VERSION_TIME_TARGET_DAYS``), shared by every instance on that credential; the first throttle stops
+that credential until the next hour. An outcome is written only while the record still holds the revision that was
+read. Records that owe a read without a marker (from before version times, moved by an older image, restored from the
+trash) are given one by a rolling scan that resumes from a cursor on the connector's app document. Nothing here fails the sync: a failure is logged and the work is left for the next run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import math
+import os
+import time
+from typing import TYPE_CHECKING, Any
+
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.version_time import (
+    DEMAND_KEY,
+    DEMAND_TTL_S,
+    READ_TIMEOUT_S,
+    VersionRead,
+    _redis,
+)
+from app.connectors.core.constants import ConnectorStateKeys
+from app.models.source_dates import (
+    SOURCE_VERSION_PENDING_FIELD,
+    SOURCE_VERSION_REVISION_FIELD,
+    SOURCE_VERSION_TIME_FIELD,
+    VersionTimeState,
+    epoch_ms,
+    version_time_state,
+)
+from app.utils import error_class
+from app.utils.logging_fields import log_event
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+logger = logging.getLogger(__name__)
+
+READS_PER_HOUR_ENV = "CONNECTOR_VERSION_TIME_READS_PER_HOUR"
+TARGET_DAYS_ENV = "CONNECTOR_VERSION_TIME_TARGET_DAYS"
+DEFAULT_READS_PER_HOUR = 5_000
+# The most the drain target may raise a credential's hourly reads to when its connector states no ceiling of its own.
+DEFAULT_MAX_READS_PER_HOUR = 20_000
+# A run reads for at most this long, then leaves the rest for the next run: the sync's task and lease are never held.
+RUN_TIME_LIMIT_S = 600.0
+DEFAULT_TARGET_DAYS = 14
+MARK_PAGE_SIZE = 1_000
+# Records the rolling scan reads in a run (it writes a marker only where one is owed): a sync is never held by a large connector.
+MARK_RECORDS_PER_RUN = 50_000
+SEEK_PAGE_SIZE = 200
+_HOUR_MS = 3_600_000
+_BUDGET_TTL_S = 3 * 3600
+_KEY_PREFIX = "pipeshub:versiontime"
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    try:
+        return max(0, int(raw)) if raw else default
+    except ValueError:
+        return default
+
+
+def reads_per_hour(pending: int, ceiling: int | None = None) -> int:
+    """The hourly reads a credential may make: the configured rate (0 turns reads off), raised to drain ``pending`` within
+    the target, and capped by the connector's own ceiling (a share of the source's quota) when it states one, else by
+    DEFAULT_MAX_READS_PER_HOUR (or the configured rate, when that is higher)."""
+    base = _env_int(READS_PER_HOUR_ENV, DEFAULT_READS_PER_HOUR)
+    if base == 0:
+        return 0
+    days = _env_int(TARGET_DAYS_ENV, DEFAULT_TARGET_DAYS) or DEFAULT_TARGET_DAYS
+    rate = max(base, math.ceil(pending / (days * 24))) if pending else base
+    if isinstance(ceiling, int) and not isinstance(ceiling, bool) and ceiling >= 0:
+        return min(rate, ceiling)
+    return min(rate, max(base, DEFAULT_MAX_READS_PER_HOUR))
+
+
+class _Budget:
+    """An hourly counter per credential in Redis, and a stop for the rest of the hour after a throttle."""
+
+    def __init__(self, redis: Any, credential: str, now_ms: int) -> None:  # noqa: ANN401
+        # Hashed: the key names an account, and Redis keys show up in monitoring.
+        cred = hashlib.sha256(credential.encode()).hexdigest()[:32]
+        self.redis = redis
+        self.hour = now_ms // _HOUR_MS
+        self.count_key = f"{_KEY_PREFIX}:reads:{cred}:{self.hour}"
+        self.last_hour_key = f"{_KEY_PREFIX}:reads:{cred}:{self.hour - 1}"
+        self.stop_key = f"{_KEY_PREFIX}:stop:{cred}:{self.hour}"
+
+    async def stopped(self) -> bool:
+        return bool(await self.redis.exists(self.stop_key))
+
+    async def stop(self) -> None:
+        await self.redis.set(self.stop_key, "1", ex=_BUDGET_TTL_S)
+
+    async def take(self, limit: int) -> bool:
+        used = int(await self.redis.incr(self.count_key))
+        if used == 1:
+            await self.redis.expire(self.count_key, _BUDGET_TTL_S)
+        if used > limit:
+            await self.redis.decr(self.count_key)
+            return False
+        return True
+
+    async def observed(self) -> int:
+        """Reads per hour as last seen: the previous full hour, else this one so far."""
+        last = await self.redis.get(self.last_hour_key)
+        return int(last) if last else int(await self.redis.get(self.count_key) or 0)
+
+
+async def _mark_old_records(graph: IGraphDBProvider, connector_id: str, app: dict[str, Any], halted: Callable[[], bool]) -> None:
+    """Give a marker to every record that owes a read and carries none, ordered by its source time: records written before
+    version times, records whose revision an older image moved without touching the pair, and records restored from the
+    trash (which lost their marker there). A rolling scan by key: at most MARK_RECORDS_PER_RUN records a run, resumed from a
+    cursor on the app document, starting over after the last record, so drift is found within a bounded number of runs."""
+    after = app.get(ConnectorStateKeys.VERSION_TIME_MARK_AFTER_KEY)
+    done = 0
+    while done < MARK_RECORDS_PER_RUN and not halted():
+        page = await graph.page_records_for_version_time(connector_id, after, MARK_PAGE_SIZE)
+        if not page:
+            # One pass ends: the first one makes the connector able to read as drained; the next run starts over.
+            updates = {ConnectorStateKeys.VERSION_TIME_MARK_AFTER_KEY: None, ConnectorStateKeys.VERSION_TIME_MARK_DONE: True}
+            await graph.update_node(connector_id, CollectionNames.APPS.value, updates)
+            app.update(updates)
+            return
+        for doc in page:
+            if (
+                not doc.get("isDeleted")
+                and doc.get("externalRevisionId")  # no revision, no read to bind: never marked
+                and doc.get(SOURCE_VERSION_PENDING_FIELD) is None
+                and version_time_state(doc) is VersionTimeState.PENDING
+            ):
+                at = epoch_ms(doc.get("sourceLastModifiedTimestamp")) or epoch_ms(doc.get("createdAtTimestamp")) or 1
+                await graph.update_node_fields_if_match(
+                    doc["_key"], CollectionNames.RECORDS.value, {SOURCE_VERSION_PENDING_FIELD: at},
+                    {"externalRevisionId": doc.get("externalRevisionId"), SOURCE_VERSION_PENDING_FIELD: None},
+                )
+        done += len(page)
+        after = page[-1]["_key"]
+        await graph.update_node(connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VERSION_TIME_MARK_AFTER_KEY: after})
+
+
+async def _read_one(connector: Any, graph: IGraphDBProvider, doc: dict[str, Any]) -> VersionRead:  # noqa: ANN401
+    try:
+        # Bounded here too: a reader that does more than the wrapped call (or skips the wrapper) holds no run.
+        read = await asyncio.wait_for(connector.read_version_time(doc), READ_TIMEOUT_S * 2)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:   # a reader is meant to answer through read_version_time; one that raises owes a read
+        log_event(logger, "version_time.reader_raised", level=logging.WARNING, error_class=type(error).__name__)
+        return VersionRead(VersionTimeState.PENDING)
+    if read.state is VersionTimeState.PENDING:
+        return read
+    # Bound to the revision read: a record whose content moved since keeps its marker for the next run.
+    await graph.update_node_fields_if_match(
+        doc["_key"], CollectionNames.RECORDS.value,
+        {SOURCE_VERSION_TIME_FIELD: read.at_ms if read.state is VersionTimeState.TIME else None,
+         SOURCE_VERSION_REVISION_FIELD: doc.get("externalRevisionId")},
+        {"externalRevisionId": doc.get("externalRevisionId"), SOURCE_VERSION_PENDING_FIELD: doc.get(SOURCE_VERSION_PENDING_FIELD)},
+        unset=(SOURCE_VERSION_PENDING_FIELD,) + (() if read.state is VersionTimeState.TIME else (SOURCE_VERSION_TIME_FIELD,)),
+    )
+    return read
+
+
+async def _owed_demand(redis: Any, graph: IGraphDBProvider, connector_id: str, limit: int, halted: Callable[[], bool]) -> list[dict[str, Any]]:  # noqa: ANN401
+    lane = DEMAND_KEY.format(connector_id=connector_id)
+    ids = sorted(await redis.spop(lane, limit) or []) if limit > 0 else []
+    docs = []
+    for i, key in enumerate(ids):
+        if halted():
+            # Stopped mid-fetch: what was taken and not fetched goes back, so it keeps its place for the next run.
+            await redis.sadd(lane, *ids[i:])
+            await redis.expire(lane, DEMAND_TTL_S)
+            break
+        doc = await graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True)
+        if (
+            doc and doc.get("connectorId") == connector_id and not doc.get("isDeleted")
+            and doc.get(SOURCE_VERSION_PENDING_FIELD) is not None
+        ):
+            # Under the key it was asked for: a provider's get_document may answer it as ``id`` (ArangoDB does).
+            docs.append({**doc, "_key": key})
+    return docs
+
+
+async def run_version_times(
+    connector: Any,  # noqa: ANN401
+    connector_id: str,
+    graph: IGraphDBProvider,
+    *,
+    redis: Any = None,  # noqa: ANN401
+    now_ms: int | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> dict[str, Any] | None:
+    """One run for ``connector``: returns what the sync summary shows (``pending``, ``readsLastHour``, ``etaMs``: the time left, in ms),
+    or None for a connector that reads no version times or a run that could not finish.
+
+    ``should_stop``: asked before every read (the sync's lease is lost, the sync was stopped); when true the run ends there,
+    so two runners never read for one connector at once. A run also ends after RUN_TIME_LIMIT_S."""
+    # Asked of the class: a connector reads version times only by defining both methods.
+    if not (callable(getattr(type(connector), "version_time_budget_key", None)) and callable(getattr(type(connector), "read_version_time", None))):
+        return None
+    keyf = connector.version_time_budget_key
+    try:
+        credential = keyf()
+        if not credential:
+            return None
+        client = redis if redis is not None else _redis()
+        now = now_ms if now_ms is not None else int(time.time() * 1000)
+        budget = _Budget(client, str(credential), now)
+        deadline = time.monotonic() + RUN_TIME_LIMIT_S
+
+        def halted() -> bool:
+            return time.monotonic() > deadline or bool(should_stop and should_stop())
+
+        app = await graph.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True) or {}
+        await _mark_old_records(graph, connector_id, app, halted)
+        pending = await graph.count_version_time_pending(connector_id)
+        limit = reads_per_hour(pending, getattr(connector, "version_time_reads_per_hour_ceiling", None))
+        reads = 0
+        if limit > 0 and not halted() and not await budget.stopped():
+            # A record read once in a run is not read again in it, whatever the outcome.
+            attempted: set[str] = set()
+            demand = await _owed_demand(client, graph, connector_id, limit, halted)
+            before: tuple[int, str] | None = None
+            while True:
+                page = demand or await graph.get_version_time_pending_page(connector_id, SEEK_PAGE_SIZE, before)
+                if not page:
+                    break
+                outcome: bool | None = False
+                for doc in page:
+                    if doc["_key"] in attempted:
+                        continue
+                    attempted.add(doc["_key"])
+                    if halted():
+                        outcome = None
+                        break
+                    if doc.get("isDeleted") or not doc.get("externalRevisionId"):
+                        # In the trash, or with no revision a read could be bound to: nothing to read; the marker goes, so the
+                        # connector can read as drained. A record that later gets a revision is marked again when written.
+                        await graph.update_node_fields_if_match(
+                            doc["_key"], CollectionNames.RECORDS.value, {SOURCE_VERSION_PENDING_FIELD: None},
+                            {SOURCE_VERSION_PENDING_FIELD: doc.get(SOURCE_VERSION_PENDING_FIELD)}, unset=(SOURCE_VERSION_PENDING_FIELD,),
+                        )
+                        continue
+                    outcome = await _spend(connector, graph, budget, limit, doc)
+                    if outcome is None:
+                        break
+                    reads += 1
+                    if outcome:
+                        break
+                if outcome is None or outcome:
+                    break
+                if not demand:
+                    last = page[-1]
+                    before = (last[SOURCE_VERSION_PENDING_FIELD], last["_key"])
+                demand = []
+        pending = await graph.count_version_time_pending(connector_id)
+        if pending == 0 and app.get(ConnectorStateKeys.VERSION_TIME_MARK_DONE) and not app.get(ConnectorStateKeys.VERSION_TIME_BACKFILLED):
+            await graph.update_node(connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VERSION_TIME_BACKFILLED: True})
+        observed = await budget.observed()
+        log_event(logger, "version_time.run", pending=pending, reads=reads)
+        return {
+            "pending": pending,
+            "readsLastHour": observed,
+            # A duration, so epoch ms like every stored time: what is owed at the last hour's read rate.
+            "etaMs": pending * _HOUR_MS // observed if pending and observed else (0 if not pending else None),
+        }
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        error_class.log_failure(logger, "sync_step.failed", error, level=logging.WARNING, step="version_times")
+        return None
+
+
+async def _spend(connector: Any, graph: IGraphDBProvider, budget: _Budget, limit: int, doc: dict[str, Any]) -> bool | None:  # noqa: ANN401
+    """Read one record within the budget. None: the budget is spent (nothing read); True: stop the run after this read
+    (a throttle); False: go on."""
+    if not await budget.take(limit):
+        return None
+    read = await _read_one(connector, graph, doc)
+    if read.throttled:
+        await budget.stop()
+        return True
+    return False

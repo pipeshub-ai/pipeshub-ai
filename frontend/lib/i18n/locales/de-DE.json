@@ -4590,6 +4590,8 @@
           "pruned": "{{count}} entfernt, nicht mehr auf der Website",
           "sitemapUrls": "{{count}} in Sitemaps gefunden",
           "resumed": "Unvollständige Synchronisierung fortgesetzt",
+          "versionTimesPending": "Versionsdaten: {{count, number}} ausstehend",
+          "versionTimesEta": "Versionsdaten: {{count, number}} ausstehend, noch etwa {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -7670,6 +7672,10 @@
       "version": "Version",
       "createdAt": "Erstellt am",
       "updatedAt": "Aktualisiert am",
+      "versionDate": "Versionsdatum",
+      "documentDate": "Dokumentdatum",
+      "statedByUser": "angegeben von einer Person",
+      "statedByApp": "angegeben von einer App",
       "collection": "Sammlung",
       "permissions": "Berechtigungen",
       "noPermissions": "Keine Berechtigungen zugewiesen",

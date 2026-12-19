@@ -457,6 +457,14 @@ from app.services.graph_db.vector_membership_queries import (
     build_page_records_for_vector_membership_backfill_aql,
     can_use_membership_cleanup,
 )
+from app.services.graph_db.version_time_queries import (
+    AQL_PENDING_COUNT,
+    PENDING_INDEX_FIELDS,
+    PENDING_INDEX_NAME,
+    PENDING_PAGE_MAX,
+    aql_page_for_marking,
+    aql_pending_page,
+)
 from app.utils import error_class
 from app.utils.db_query_log import expecting
 from app.utils.env_config import env_seconds
@@ -2249,6 +2257,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # COMPOUNDS: the three kinds of waiting record the stranded-record sweep seeks apart (see the Neo4j indexes of the same names).
         for name, (fields, sparse) in _WAITING_SPLIT_INDEXES.items():
             await self.http_client.ensure_persistent_index(CollectionNames.RECORDS.value, fields, name=name, sparse=sparse)
+
+        # COMPOUND, DENSE: the records that owe a version-time read, newest marker first. Dense because on 3.12 a sparse persistent
+        # index serves only equalities on every field and this seek is a range on the marker (as the waiting seeks above); a record
+        # without the marker sits below every marker in the index, past where a seek stops.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORDS.value, PENDING_INDEX_FIELDS, name=PENDING_INDEX_NAME, sparse=False,
+        )
 
         # COMPOUND: "is every record of this repo indexed yet?", asked once per
         # code file that finishes. The connector-leading index above does not
@@ -9193,6 +9208,32 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # so a swallowed error would permanently mark it done having
             # processed nothing.
             raise
+
+    async def page_records_for_version_time(
+        self, connector_id: str, after_key: str | None, limit: int, transaction: str | None = None,
+    ) -> list[dict]:
+        bind_vars: dict = {"connector_id": connector_id, "limit": max(1, int(limit))}
+        if after_key:
+            bind_vars["after_key"] = after_key
+        rows = await self.http_client.execute_aql(
+            aql_page_for_marking(has_after_key=bool(after_key)), bind_vars=bind_vars, txn_id=transaction,
+        )
+        return list(rows or [])
+
+    async def get_version_time_pending_page(
+        self, connector_id: str, limit: int, before: tuple[int, str] | None = None, transaction: str | None = None,
+    ) -> list[dict]:
+        bind_vars: dict = {"connector_id": connector_id, "limit": max(1, min(int(limit), PENDING_PAGE_MAX))}
+        if before is not None:
+            bind_vars["before_at"], bind_vars["before_key"] = before
+        rows = await self.http_client.execute_aql(
+            aql_pending_page(has_before=before is not None), bind_vars=bind_vars, txn_id=transaction,
+        )
+        return list(rows or [])
+
+    async def count_version_time_pending(self, connector_id: str, transaction: str | None = None) -> int:
+        rows = await self.http_client.execute_aql(AQL_PENDING_COUNT, bind_vars={"connector_id": connector_id}, txn_id=transaction)
+        return int((rows or [0])[0])
 
     async def get_records_by_record_group(
         self,

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import delete_config_or_raise
 from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus
+from app.connectors.core.base.version_time import drop_version_time_demand
 from app.connectors.services import late_write_sweep, storage_release
 from app.connectors.services.connector_intents import ConnectorIntentStore
 from app.connectors.sources.local_repo import store as local_repo_store
@@ -293,6 +294,8 @@ async def purge_org(
         if (waiting := await _indexing_gate(deps, org_id, now)) is not None:
             return waiting
         connectors, kbs = await _apps(deps.graph, org_id, has_org_node=org is not None)
+        # Before the connectors go (their ids go with them): the ids of the org's records waiting for a version-time read.
+        await drop_version_time_demand([_id(a) for a in connectors])
 
         if not connectors_in_graph and connectors:
             for app in connectors:

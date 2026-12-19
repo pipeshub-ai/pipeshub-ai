@@ -58,6 +58,11 @@ RECORD_PROPERTIES = frozenset({
     # A duplicate copy that is searchable but still owes its classification and entity mentions: present-or-absent
     # markers with their due times (epoch ms), and the monotonic token that fences the twin's reconcile flag.
     "classifyOwed", "classifyOwedDueAt", "entitiesOwed", "entitiesOwedDueAt", "duplicateReconcileToken", "owedSince",
+    # The source's time for the content version held, the revision it was read for, the marker of a read still owed, and
+    # a knowledge-base date an uploader stated with who stated it. Source facts about the content, not pipeline state.
+    # Accepted only in this release: no connector writes them until a connector reads version times.
+    "sourceVersionTimestamp", "sourceVersionRevisionId", "sourceVersionPendingAt",
+    "statedDocumentTimestamp", "statedDocumentDateBy", "statedDocumentDateVia",
     # Record processing diagnostics: facts about how a record's processing went, not pipeline state. This release
     # only accepts them and writes none; the schema carries them first so a process on the older schema never
     # meets a key it rejects once a later release writes them.

@@ -1,0 +1,120 @@
+name: Version times across the previous release
+
+# A connector's records written by this build, then by the previous release's own code (its processor and its start-up
+# schema step), then by this build again: the previous release's writes succeed, no time read for an older revision is
+# served, the runner reads every record owed, and the record schema is never narrowed. One job per graph store.
+# Phases: backend/python/tests/support/version_time_upgrade.py. The previous release is the newest v* tag reachable from
+# the head; it runs in its own checkout and virtualenv, with the phase files copied in. A skip is a failure.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/python/app/models/entities.py'
+      - 'backend/python/app/models/source_dates.py'
+      - 'backend/python/app/connectors/core/base/version_time.py'
+      - 'backend/python/app/connectors/core/sync/version_time_runner.py'
+      - 'backend/python/app/connectors/core/base/data_processor/data_source_entities_processor.py'
+      - 'backend/python/app/services/graph_db/version_time_queries.py'
+      - 'backend/python/app/schema/arango/**'
+      - 'backend/db/versions/graph/**'
+      - 'backend/python/tests/support/version_time_upgrade.py'
+      - 'backend/python/tests/upgrade/**'
+      - '.github/workflows/version-time-upgrade.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: version-time-upgrade-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upgrade:
+    name: Version times across the previous release (${{ matrix.store }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [neo4j, arango, postgres]
+    env:
+      NEO4J_IT_URI: bolt://localhost:17687
+      NEO4J_IT_PASSWORD: ensure-it-pass
+      ARANGO_IT_URL: http://localhost:18529
+      ARANGO_IT_PASSWORD: ensure-it-pass
+      VERSION_TIME_UPGRADE_STATE: ${{ github.workspace }}/../version-time-upgrade-state
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install this build
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
+
+      - name: Check out and install the previous release
+        run: |
+          set -euo pipefail
+          release="$(git describe --tags --abbrev=0 --match 'v*' HEAD)"
+          echo "previous release: $release"
+          prev="$RUNNER_TEMP/previous"
+          git worktree add --detach "$prev" "$release"
+          python -m venv "$RUNNER_TEMP/previous-venv"
+          py="$RUNNER_TEMP/previous-venv/bin/python"
+          if [ -x "$prev/backend/python/requirements/install.sh" ]; then
+            (cd "$prev/backend/python" && PYTHON="$py" requirements/install.sh dev --project . --editable)
+          else
+            "$py" -m pip install uv
+            (cd "$prev/backend/python" && "$py" -m uv pip install --python "$py" pytest pytest-asyncio pytest-timeout -e ".[dev]")
+          fi
+          # The phase files run there as they are here.
+          cp backend/python/tests/support/version_time_upgrade.py "$prev/backend/python/tests/support/"
+          rm -rf "$prev/backend/python/tests/upgrade"
+          cp -r backend/python/tests/upgrade "$prev/backend/python/tests/upgrade"
+          echo "PREVIOUS=$prev" >> "$GITHUB_ENV"
+          echo "PREVIOUS_PYTHON=$py" >> "$GITHUB_ENV"
+          mkdir -p "$VERSION_TIME_UPGRADE_STATE"
+
+      - name: Start ${{ matrix.store }}
+        if: matrix.store != 'postgres'
+        working-directory: deployment/docker-compose
+        run: docker compose -f integration/docker-compose.integration.graph-db.yml up -d --wait --wait-timeout 300 ${{ matrix.store == 'neo4j' && 'neo4j-graph-it' || 'arango-graph-it' }}
+
+      - name: Start and migrate PostgreSQL (this build's migrations)
+        if: matrix.store == 'postgres'
+        env:
+          IMAGE: pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+        run: |
+          set -euo pipefail
+          docker run -d --name pg-vt-upgrade -p 127.0.0.1:5443:5432 -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE"
+          for _ in $(seq 1 60); do pg_isready -h 127.0.0.1 -p 5443 -U postgres && break; sleep 1; done
+          python -m venv "$RUNNER_TEMP/migrate-venv"
+          "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
+          vars=$(PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" PG_ADMIN_URL=postgresql://postgres@127.0.0.1:5443/postgres scripts/prepare_pg_test_db.sh pipeshub_vt_upgrade)
+          . <(printf '%s\n' "$vars")
+          for v in PG_ADMIN_URL PG_CORE_URL PG_POOLER PG_RUNTIME_SERVICE; do test -n "${!v}"; echo "$v=${!v}" >> "$GITHUB_ENV"; done
+
+      - name: Phase A, B and C
+        run: |
+          set -euo pipefail
+          case "${{ matrix.store }}" in
+            postgres) file=tests/upgrade/postgres/test_version_time_previous_release_pg.py; select="" ;;
+            *) file=tests/upgrade/test_version_time_previous_release.py; select="-k ${{ matrix.store }}" ;;
+          esac
+          phase() {
+            # $1: phase, $2: the checkout's backend/python, $3: its python
+            (cd "$2" && VERSION_TIME_UPGRADE_PHASE="$1" "$3" -m pytest "$file" -m integration $select -v -rs -p no:cacheprovider \
+              --timeout=300 --junitxml="$RUNNER_TEMP/upgrade-$1.xml")
+            python3 scripts/assert_no_skips.py "$RUNNER_TEMP/upgrade-$1.xml"
+          }
+          phase A "$GITHUB_WORKSPACE/backend/python" python
+          phase B "$PREVIOUS/backend/python" "$PREVIOUS_PYTHON"
+          phase C "$GITHUB_WORKSPACE/backend/python" python

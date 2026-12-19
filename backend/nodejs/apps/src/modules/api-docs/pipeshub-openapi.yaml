@@ -10632,6 +10632,33 @@ components:
           type: integer
           format: int64
           description: Source last modified timestamp (from connector)
+        sourceVersionTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            When the source system saved the content version this record holds: a
+            file version, a revision, a commit, or an object's content write, in
+            epoch milliseconds. Present only while it is known for the content the
+            record holds now; absent when the source keeps no such time or it has not
+            been read yet for this content.
+        statedDocumentDate:
+          type: string
+          format: date
+          nullable: true
+          description: |
+            Knowledge-base uploads only: a calendar day the uploader stated for the
+            document, as YYYY-MM-DD. Stored as the epoch milliseconds of 00:00 UTC of
+            that day and formatted here in UTC, so it is the same day in every time
+            zone. A statement, not a time the source recorded. Absent when no date was
+            stated.
+        statedDocumentDateVia:
+          type: string
+          nullable: true
+          enum: [user, app]
+          description: |
+            How statedDocumentDate was stated: `user` through a person's session or
+            personal access token, `app` through an app or service token.
         processingStartedAt:
           type: integer
           format: int64
@@ -10932,6 +10959,33 @@ components:
               description: |
                 With sourceTimestampOrigin `content`: what had set the upload's
                 values (`upload` or `file`).
+            sourceVersionTimestamp:
+              type: integer
+              format: int64
+              nullable: true
+              description: |
+                When the source system saved the content version this record holds: a
+                file version, a revision, a commit, or an object's content write, in
+                epoch milliseconds. Present only while it is known for the content the
+                record holds now; absent when the source keeps no such time or it has not
+                been read yet for this content.
+            statedDocumentDate:
+              type: string
+              format: date
+              nullable: true
+              description: |
+                Knowledge-base uploads only: a calendar day the uploader stated for the
+                document, as YYYY-MM-DD. Stored as the epoch milliseconds of 00:00 UTC of
+                that day and formatted here in UTC, so it is the same day in every time
+                zone. A statement, not a time the source recorded. Absent when no date was
+                stated.
+            statedDocumentDateVia:
+              type: string
+              nullable: true
+              enum: [user, app]
+              description: |
+                How statedDocumentDate was stated: `user` through a person's session or
+                personal access token, `app` through an app or service token.
             connectorId:
               type: string
             connectorName:

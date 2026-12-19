@@ -137,6 +137,7 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     read_oauth_config,
 )
+from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.core.constants import (
     AuthFieldKeys,
     ConnectorErrorCodes,
@@ -2791,6 +2792,9 @@ async def get_record_by_id(
                 record = await _record_as_of(graph_provider, record, served)
             has_access["record"] = {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **api_record(record)}
         has_access["stageStates"] = await _stage_states_of(graph_provider, record)
+        if doc:
+            # A record opened while its version time is still owed is read first by its connector's next run.
+            await note_version_time_demand([doc])
         return has_access
     except HTTPException:
         raise

@@ -689,3 +689,25 @@ async def test_an_erase_removes_the_record_index_documents_and_is_done_only_when
         assert (result["state"], result["reason"], result["vector"]) == ("busy", "residual", late)
     else:
         assert result["state"] == "done" and store.docs["o1"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_orgs_version_time_lanes_go_before_its_connectors(tmp_path, monkeypatch) -> None:
+    """The demand lanes of the org's connectors (ids of records waiting for a version-time read) are dropped first, also
+    for connectors already being deleted and when the graph sweep takes the connectors; never the knowledge bases'."""
+    from app.services.principal_lifecycle import org_purge
+
+    apps = [{"_key": "c1", "type": "Drive"}, {"_key": "c2", "type": "Jira", "status": "DELETING"}, {"_key": "kb", "type": KB}]
+    graph = Graph(org={"_key": "o1", "isActive": False}, apps=apps)
+    deps, order = _deps(graph, tmp_path)
+
+    async def dropped(connector_ids: list[str]) -> bool:
+        order.append(f"lanes:{','.join(connector_ids)}")
+        return True
+
+    monkeypatch.setattr(org_purge, "drop_version_time_demand", dropped)
+    await purge_org(deps, "o1", dry_run=False)
+    assert order[:2] == ["lanes:c1,c2", "connector_delete"]
+    order.clear()
+    await purge_org(deps, "o1", dry_run=False, connectors_in_graph=True)
+    assert order[0] == "lanes:c1,c2"

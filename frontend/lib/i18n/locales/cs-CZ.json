@@ -4836,6 +4836,8 @@
           "pruned": "Odstraněno, již nejsou na webu: {{count}}",
           "sitemapUrls": "Nalezeno v sitemapách: {{count}}",
           "resumed": "Navázáno na nedokončenou synchronizaci",
+          "versionTimesPending": "Data verzí: {{count, number}} čeká",
+          "versionTimesEta": "Data verzí: {{count, number}} čeká, zbývá přibližně {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -7875,6 +7877,10 @@
       "version": "Verze",
       "createdAt": "Vytvořeno",
       "updatedAt": "Aktualizováno",
+      "versionDate": "Datum verze",
+      "documentDate": "Datum dokumentu",
+      "statedByUser": "uvedeno uživatelem",
+      "statedByApp": "uvedeno aplikací",
       "collection": "Kolekce",
       "permissions": "Oprávnění",
       "noPermissions": "Nejsou přiřazena žádná oprávnění",
