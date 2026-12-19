@@ -10,6 +10,8 @@ import logging
 from typing import Any
 
 import pytest
+from langchain_core.callbacks import AsyncCallbackHandler
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage
 
 from app.agent_loop_lib.core.usage_source import current_llm_usage_source
@@ -22,6 +24,7 @@ from app.services.model_identity.call_context import (
 )
 from app.services.model_identity.principal import service_principal
 from app.services.model_identity.workload import Workload
+from tests.support.eventually import until
 from tests.support.log_capture import assert_text_free
 from tests.support.provider_errors import SENTINELS, openai_error, with_cause
 
@@ -155,6 +158,62 @@ async def test_a_timeout_an_error_or_no_model_is_a_judge_that_did_not_run(
 ) -> None:
     outcome = await judge.judge(_getter(model), CONDITIONS, _cands(2), deadline_seconds=0.05)
     assert not outcome.ran and outcome.error == error and outcome.of("r0") is Verdict.UNCLEAR
+
+
+class _GatedChat(FakeListChatModel):
+    """Answers only once ``release`` is set."""
+
+    release: Any = None
+
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        await self.release.wait()
+        return await super()._agenerate(*args, **kwargs)
+
+
+class _Ended(AsyncCallbackHandler):
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    async def on_llm_end(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        self.seen.append("end")
+
+    async def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:  # noqa: ANN401
+        self.seen.append(f"error:{type(error).__name__}")
+
+
+async def test_a_call_past_its_deadline_still_ends_so_its_usage_is_recorded() -> None:
+    """The provider bills a call it was sent: the deadline stops the wait, and the call's end still reports its usage."""
+    ended, usage, release = _Ended(), [], asyncio.Event()
+    outcome = await judge.judge(
+        _getter(_GatedChat(responses=[_reply()], release=release)), CONDITIONS, _cands(1),
+        deadline_seconds=0.05, on_llm_usage=usage.append, callbacks=[ended],
+    )
+    assert not outcome.ran and outcome.error == "TimeoutError"
+    assert not ended.seen and not usage and judge._LATE_CALLS  # still running past the deadline
+    release.set()  # the provider answers late
+    assert await until(lambda: bool(ended.seen and usage))
+    assert ended.seen == ["end"] and len(usage) == 1 and not judge._LATE_CALLS
+
+
+async def test_a_reply_that_lands_as_the_caller_is_cancelled_is_still_reported_once() -> None:
+    released = asyncio.Event()
+    asked = asyncio.Event()
+
+    class _Gated(_Model):
+        async def ainvoke(self, messages: list[Any], config: Any = None) -> AIMessage:  # noqa: ANN401
+            asked.set()
+            await released.wait()
+            return AIMessage(content=_reply())
+
+    usage: list[Any] = []
+    caller = asyncio.ensure_future(judge.judge(_getter(_Gated()), CONDITIONS, _cands(1), on_llm_usage=usage.append))
+    await asked.wait()
+    released.set()  # the reply is ready in the same step the caller is cancelled
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert await until(lambda: bool(usage))
+    assert len(usage) == 1 and not judge._LATE_CALLS
 
 
 async def test_the_call_is_labelled_as_the_judge_under_the_identity_the_turn_bound() -> None:

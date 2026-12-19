@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from app.agent_loop_lib.core.usage_source import llm_usage_source
+from app.core.org_context import spawn_in_request
 from app.utils.aimodels import coerce_message_content_to_text
 
 if TYPE_CHECKING:
@@ -40,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 JUDGE_ENABLED = True
 JUDGE_DEADLINE_SECONDS = 5.0
+# Judge calls past their deadline, still running so their usage is recorded: a strong reference until they end.
+_LATE_CALLS: set[asyncio.Task] = set()
 MAX_JUDGED = 10
 PASSAGES_PER_CANDIDATE = 3
 # About 300 tokens a candidate, so ten stay near 3,000 input tokens.
@@ -236,22 +239,36 @@ async def judge(
             )
         return reply if isinstance(reply, BaseMessage) else None
 
+    def report_usage(reply: BaseMessage) -> None:
+        if on_llm_usage is not None:
+            try:
+                on_llm_usage(reply)
+            except Exception:  # usage accounting never fails the judge
+                logger.debug("record query %s judge: usage not recorded", correlation_id, exc_info=True)
+
+    def call_ended(task: asyncio.Task) -> None:
+        _LATE_CALLS.discard(task)
+        if not task.cancelled() and task.exception() is None and task.result() is not None:
+            report_usage(task.result())
+
+    # The deadline stops the wait, never the call: a cancelled call reports no usage, though the provider bills it.
+    task = spawn_in_request(ask(), name="record_query_judge")
+    # Added before the wait's own callback, so a reply is reported once, before the wait resumes, whoever stops waiting.
+    task.add_done_callback(call_ended)
     try:
         # The model lookup is inside the deadline too.
-        reply = await asyncio.wait_for(ask(), deadline_seconds or JUDGE_DEADLINE_SECONDS)
+        reply = await asyncio.wait_for(asyncio.shield(task), deadline_seconds or JUDGE_DEADLINE_SECONDS)
     except Exception as exc:  # a timeout too: the possible matches stand, unjudged
         outcome = JudgeOutcome(error=type(exc).__name__)
     else:
         if reply is None:
             outcome = JudgeOutcome(error="no_model")
         else:
-            if on_llm_usage is not None:
-                try:
-                    on_llm_usage(reply)
-                except Exception:  # usage accounting never fails the judge
-                    logger.debug("record query %s judge: usage not recorded", correlation_id, exc_info=True)
             verdicts, malformed = parse_reply(coerce_message_content_to_text(reply.content), candidates)
             outcome = JudgeOutcome(ran=True, verdicts=verdicts, malformed=malformed)
+    finally:
+        if not task.done():  # past the deadline, or the caller was cancelled: kept until it ends
+            _LATE_CALLS.add(task)
     ms = int((time.monotonic() - started) * 1000)
     if outcome.ran:
         counts = Counter(j.verdict.value for j in outcome.verdicts.values())
