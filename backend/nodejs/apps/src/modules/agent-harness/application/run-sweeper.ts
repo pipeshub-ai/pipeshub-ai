@@ -96,6 +96,8 @@ export interface RunSweeperOptions {
   approverNotices?: Pick<WaitingRunNotices, 'sweepDue'> | null;
   /** ADR-OPS-01 D4: every operator control re-applied each tick, which bounds a stop at 60 s. */
   operatorControls?: Pick<OperatorStops, 'enforceAll'> | null;
+  /** Runs held for an admitted-history check their admitting Node never finished (`recheckHeldRuns`). */
+  heldRuns?: { recheck(limit: number): Promise<number> } | null;
 }
 
 /**
@@ -123,8 +125,10 @@ export class RunSweeper {
   private readonly pendingReaps: PendingReaps | null;
   private readonly approverNotices: Pick<WaitingRunNotices, 'sweepDue'> | null;
   private readonly operatorControls: Pick<OperatorStops, 'enforceAll'> | null;
+  private readonly heldRuns: { recheck(limit: number): Promise<number> } | null;
 
   constructor(options: RunSweeperOptions) {
+    this.heldRuns = options.heldRuns ?? null;
     this.operatorControls = options.operatorControls ?? null;
     this.approverNotices = options.approverNotices ?? null;
     this.pendingReaps = options.pendingReaps ?? null;
@@ -207,6 +211,16 @@ export class RunSweeper {
               if (labels !== null) reaping.push(labels);
             });
       await this.reap(reaping);
+      const rechecked =
+        this.heldRuns === null
+          ? 0
+          : await this.heldRuns.recheck(SWEEP_BATCH_LIMIT);
+      if (rechecked > 0) {
+        this.logger.info(
+          'sweeper.held_runs_rechecked',
+          harnessLogMeta('sweeper.held_runs_rechecked', { runs: rechecked }),
+        );
+      }
       const drained =
         this.nextRuns === null
           ? 0

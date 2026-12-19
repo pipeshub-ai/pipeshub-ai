@@ -725,6 +725,7 @@ const askReadable = async (
 /** What a check reads of a cited document's metadata. */
 interface CitedMeta {
   recordId?: string;
+  recordDeleted?: boolean;
   webUrl?: string;
   origin?: string;
   sourceKind?: string;
@@ -1207,6 +1208,36 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     };
   };
 
+  // A deleted record whose redaction finished everywhere removed the answer that used it (`sourceRemoved`): that is
+  // no access loss, so the answer is judged on its other sources. The row (a deleted citation, or a removed source it
+  // read) and the store must both say so; a redaction still pending, or not yet finished, still hides the answer.
+  // Each row qualifies only its own ids, and only with proof in the text it returns: another row, or this row as read
+  // before a pass rewrote it, still holds the record and is judged as before.
+  const removedFrom = (m: M): boolean =>
+    (m as { sourceRemoved?: unknown }).sourceRemoved === true;
+  const clearedWhole = (m: M): boolean =>
+    removedFrom(m) && (m.content ?? '') === '';
+  const goneAsked = new Set<string>();
+  for (const m of checked) {
+    for (const c of m.citations ?? [])
+      if (metaOf(c)?.recordDeleted === true) {
+        const id = recordIdOf(c);
+        if (id !== undefined) goneAsked.add(id);
+      }
+    if (removedFrom(m)) for (const id of readOf(m).ids) goneAsked.add(id);
+  }
+  const gone = new Set(
+    goneAsked.size === 0
+      ? []
+      : await getConversationRepository().listRedactedRecordIds(
+          viewer.orgId,
+          [...goneAsked],
+          {
+            finished: true,
+          },
+        ),
+  );
+
   // One batched check for every record the viewer is shown a reference to. It never asks for provenance: the
   // verdicts take the time they take without it, and `withShownProvenance` adds it after them.
   const readable = await readableRecordIds(
@@ -1280,8 +1311,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const id = recordIdOf(c);
       const url = webUrlOf(c);
       if (id !== undefined && agentRead?.has(id) === true) continue;
-      if (id !== undefined) ids.push(id);
-      else if (url !== undefined) {
+      if (id !== undefined) {
+        const removed =
+          metaOf(c)?.recordDeleted === true && gone.has(id) && clearedWhole(m);
+        if (!removed) ids.push(id);
+      } else if (url !== undefined) {
         if (!readable.unmatched.has(url)) urls.push(url);
       } else if (metaOf(c) === undefined) unknown = true;
     }
@@ -1301,7 +1335,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const [, l] of filterLists(m.appliedFilters))
       ids.push(...l.flatMap(refIds));
     const read = readOf(m);
-    ids.push(...read.ids);
+    // A record only read is proved gone by the answer cleared whole.
+    ids.push(...read.ids.filter((id) => !(clearedWhole(m) && gone.has(id))));
     if (read.unknown) unknown = true;
     return { ids, urls, unknown, denied };
   };

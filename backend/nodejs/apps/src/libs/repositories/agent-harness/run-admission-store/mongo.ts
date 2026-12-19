@@ -198,6 +198,12 @@ const HEADS = new MongoHeadRevisions();
  * ChatSession, user message, run, initial event, dispatch outbox row, and receipt
  * are committed in one transaction; application code sees only RunAdmissionStore.
  */
+/** The command a queued next turn keeps: no claim hold, which its own admission decides. */
+const withoutClaimHold = ({
+  claimHoldMs: _hold,
+  ...command
+}: AdmitRunCommand): AdmitRunCommand => command;
+
 export class MongoRunAdmissionStore
   implements RunAdmissionStore, NextRunQueue, NextRunEraser, CompactRequests
 {
@@ -928,10 +934,10 @@ export class MongoRunAdmissionStore
           runId: command.runId,
           behindRunId: active.runId,
           status: 'pending',
-          command: structuredClone(command) as unknown as Record<
-            string,
-            unknown
-          >,
+          // A next turn is held, if at all, when its own admission runs.
+          command: structuredClone(
+            withoutClaimHold(command),
+          ) as unknown as Record<string, unknown>,
           createdAt: now,
         },
       ],
@@ -1246,6 +1252,50 @@ export class MongoRunAdmissionStore
           command.payloadHash,
         )
       : null;
+  }
+
+  async releaseClaimHold(run: HarnessRun): Promise<boolean> {
+    const now = await this.time.read();
+    const mongoSession = await mongoose.startSession();
+    try {
+      let released = false;
+      await mongoSession.withTransaction(async () => {
+        // Per attempt: a retried transaction publishes only what its committed attempt enqueued.
+        durableCommits.begin(mongoSession);
+        // The revision moves past the admission's: a cancel of an unchecked run at that revision no longer matches.
+        const updated = await AgentRunModel.collection.updateOne(
+          {
+            orgId: run.orgId,
+            runId: run.runId,
+            status: 'queued',
+            revision: run.revision,
+            notBefore: { $gt: now },
+          },
+          { $set: { notBefore: now }, $inc: { revision: 1 } },
+          { session: mongoSession },
+        );
+        released = updated.matchedCount === 1;
+        if (released && run.profile === 'dispatched') {
+          await this.dispatches.enqueue(
+            [
+              {
+                orgId: run.orgId,
+                commandId: `${run.runId}:claim-hold-released`,
+                runId: run.runId,
+                kind: 'run_ready',
+                createdAt: now,
+              },
+            ],
+            mongoTx(mongoSession),
+          );
+        }
+      }, DURABLE_TRANSACTION_OPTIONS);
+      await durableCommits.committed(mongoSession);
+      return released;
+    } finally {
+      durableCommits.discard(mongoSession);
+      await mongoSession.endSession();
+    }
   }
 
   private async readReceipt(

@@ -800,7 +800,11 @@ describe('Knowledge base page — inside a collection', () => {
 
     await chooseRowAction('spec.pdf', 'Delete');
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText("'spec.pdf' will be deleted from this collection.")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "'spec.pdf' will be deleted from this collection. Answers that used it will be removed. You can ask those questions again.",
+      ),
+    ).toBeTruthy();
     const confirm = within(dialog).getByRole('button', { name: 'Delete' });
     expect((confirm as HTMLButtonElement).disabled).toBe(true);
 
@@ -1087,7 +1091,7 @@ describe('Knowledge base page — failures the user must be able to recover from
     // A collection is named as one, never as a folder; the agents that use it lose it too, and it is gone for good.
     expect(
       within(dialog).getByText(
-        "'Engineering' and everything in it will be permanently deleted. It will also be removed from any agents that use it. This can't be undone.",
+        "'Engineering' and everything in it will be permanently deleted. It will also be removed from any agents that use it. This can't be undone. Answers that used it will be removed. You can ask those questions again.",
       ),
     ).toBeTruthy();
     typeInto(within(dialog).getByRole('textbox'), 'DELETE');

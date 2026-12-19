@@ -356,6 +356,8 @@ export interface IMessage {
   notFound?: NotFoundView;
   /** R32REPO-FU-1: what the run tried and could not do; the web app words it, the content starts with its `line`. */
   limits?: CouldNotDoView;
+  /** The answer used a deleted record and was removed whole (`rowWithoutRecords`): the web app words it. */
+  sourceRemoved?: true;
   /**
    * A durable run's answer: the turn's confidentiality label (P2.5a). Never
    * read unless selected by name (it names sources a reader may not see).

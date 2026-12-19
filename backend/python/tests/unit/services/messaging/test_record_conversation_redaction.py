@@ -65,6 +65,69 @@ async def test_node_is_asked_in_pages_with_a_purge_token_for_the_org(node_call: 
     assert changed == mod.MAX_RECORD_IDS_PER_CALL + 5
 
 
+async def test_saved_calls_whose_cards_node_cleared_are_settled_as_expired_so_no_answer_runs_them(
+    node_call: list[dict],
+) -> None:
+    from app.agents.agent_loop import tool_approvals
+    from app.agents.constants.mcp_server_constants import (
+        get_mcp_tool_approval_claim_path,
+    )
+
+    class Settling(Node):
+        async def post(self, url: str, *, json: dict, headers: dict) -> tuple[int, Any]:
+            self.calls.append((url, json, headers))
+            return 200, {"citations": 1, "messages": 1, "approvals": [{"approvalId": "a1"}, {"interactionId": "i2", "runId": "r"}]}
+
+    config = _config()
+    claims: dict[str, Any] = {"/services/mcp/tool-approvals/claims/a0": {"claimedAt": 1}}
+    config.create_config_if_absent.side_effect = lambda key, value, **_k: claims.setdefault(key, value) is value
+
+    await mod.redact_record_text(config, ORG, ["r1"], Settling())
+
+    record = claims[get_mcp_tool_approval_claim_path("a1")]
+    assert tool_approvals._outcome_of(record).answer == "expired"
+    assert len(claims) == 2
+
+    # A later answer to the card is told it was used, and nothing runs.
+    pending = tool_approvals.PendingCall.model_construct(org_id=ORG, user_id="u", conversation_id="c", expires_at=1e12)
+    config.get_config.side_effect = lambda key, *a, **k: claims.get(key)
+    with patch.object(tool_approvals, "_read", new=AsyncMock(side_effect=[pending.model_dump(by_alias=True), record])), \
+            patch.object(tool_approvals.PendingCall, "model_validate", return_value=pending):
+        claim = await tool_approvals.claim_pending(config, "a1", org_id=ORG, user_id="u", conversation_id="c")
+    assert claim.status == "used" and claim.outcome is not None and claim.outcome.answer == "expired"
+
+
+async def test_records_whose_redaction_expired_saved_calls_are_finished_only_after_the_calls_are_settled(
+    node_call: list[dict],
+) -> None:
+    """Node leaves the records unfinished (`finish`) when its redaction expired saved calls: they are finished here,
+    after the claims, so a failure to settle them leaves the records for a redelivery or the sweep."""
+    order: list[str] = []
+
+    class Settling(Node):
+        async def post(self, url: str, *, json: dict, headers: dict) -> tuple[int, Any]:
+            self.calls.append((url, json, headers))
+            order.append(url.removeprefix("http://node"))
+            if url.endswith(mod.FINISH_PATH):
+                return 200, {"finished": 1}
+            return 200, {"citations": 1, "messages": 1, "approvals": [{"approvalId": "a1"}], "finish": "req-1"}
+
+    config = _config()
+    config.create_config_if_absent.side_effect = lambda *_a, **_k: order.append("claim") or True
+    node = Settling()
+
+    await mod.redact_record_text(config, ORG, ["r1"], node)
+
+    assert order == [mod.REDACT_PATH, "claim", mod.FINISH_PATH]
+    assert node.calls[-1][1] == {"recordIds": ["r1"], "request": "req-1"}
+
+    order.clear()
+    config.create_config_if_absent.side_effect = ConnectionError("store down")
+    with pytest.raises(ConnectionError):
+        await mod.redact_record_text(config, ORG, ["r1"], Settling())
+    assert mod.FINISH_PATH not in order
+
+
 async def test_a_refused_or_unreachable_node_raises_for_a_redelivery(node_call: list[dict]) -> None:
     with pytest.raises(IndexingError):
         await mod.redact_record_text(_config(), ORG, ["r1"], Node(status=503))

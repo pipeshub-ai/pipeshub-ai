@@ -6,10 +6,14 @@
  */
 import { expect } from 'chai';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
+import { CURRENT_REDACTION_VERSION } from '../../../src/libs/repositories/conversation/record-redaction';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
 import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
+import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
+import { historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
+import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 
 export interface ConversationFixture {
   repo: ConversationRepository;
@@ -27,6 +31,8 @@ export interface ConversationFixture {
   newId(): string;
   /** Overwrites the stored appliedFilters of a session's messages past the store's write path, as an older release left them. */
   storeRawAppliedFilters(sessionId: string, appliedFilters: Record<string, unknown>): Promise<void>;
+  /** Sets a requested record's finished redaction version past the store's write path, as an older release left it. */
+  storeRawRedactionVersion(orgId: string, recordId: string, version: number): Promise<void>;
   /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
   stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
 }
@@ -2494,9 +2500,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await partsOf(w.s1._id, w.org, w.legacy._id)).to.deep.include.members(cleared);
         expect(await partsOf(w.s2._id, w.org, w.reader._id)).to.deep.include.members(cleared);
         expect(await partsOf(w.fork._id, w.org, w.forked._id)).to.deep.include.members(cleared);
-        // The answers' own words stay.
-        expect((await partsOf(w.s1._id, w.org, w.citing._id))!.at(-1)).to.deep.include({ type: 'text', content: 'answer about Carol earns 185k' });
-        expect((await repo.listMessages(w.s1._id, { orgId: w.org })).map((r) => r.dto.content)).to.include('cites gone');
+        // An answer that used the record goes whole, one that also read a kept record included.
+        expect((await partsOf(w.s1._id, w.org, w.citing._id))!.at(-1)).to.deep.include({ type: 'text', content: '' });
+        expect((await repo.listMessages(w.s1._id, { orgId: w.org })).map((r) => r.dto.content)).to.not.include('cites gone');
+        expect((await partsOf(w.s2._id, w.org, w.reader._id))!.at(-1)).to.deep.include({ type: 'text', content: '' });
       });
 
       it("leaves other records' citations and rows, other conversations and other orgs alone, and changes nothing the second time", async () => {
@@ -2562,6 +2569,293 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await partsOf(branch._id, w.org, other!._id)).to.deep.equal(toolParts('Q3 grew 12%'));
       });
 
+      describe('an answer that used a deleted record is removed whole', () => {
+        const LABEL = {
+          v: 5, ver: '', contentHash: '', parents: [], complete: true, tagset: 1, pub: false,
+          direct: { records: ['gone', 'kept'], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] },
+        };
+        const mixedText = 'Carol earns 185k [1]. Q3 grew 12% [2].';
+        const proseWorld = async () => {
+          const org = fx.newId(), user = fx.newId();
+          const [gone, kept] = await repo.createCitations([
+            { content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'gone') },
+            { content: 'Q3 grew 12%', chunkIndex: 2, citationType: 'vectordb|document', metadata: meta(org, 'kept') },
+          ]);
+          const both = [{ citationId: gone!._id }, { citationId: kept!._id }];
+          const s = await open(org, user);
+          const [mixed, only, steered, citesOnly, readOnly, unrelated] = await repo.appendMessages(s._id, org, [
+            botMsg(mixedText, {
+              citations: both, sourcesRead: { recordIds: ['gone', 'kept'], complete: true }, runId: 'run-1', provenance: LABEL,
+              parts: [
+                { type: 'reasoning', content: 'Carol is paid most' },
+                { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed', args: '{"q":"Carol pay"}', argsSummary: 'Carol pay', step: { query: 'Carol pay' }, resultPreview: 'Carol 185k' },
+                { type: 'sub_agent', runId: 'r', content: 'looked at the salaries', parts: [{ type: 'text', content: mixedText }] },
+                { type: 'text', content: mixedText, isFinal: true },
+              ],
+              reasoning: [{ content: 'Carol is paid most' }],
+              followUpQuestions: [{ question: "What is Carol's bonus?", confidence: 'High' }],
+              referenceData: [
+                { name: 'gone.pdf', webUrl: 'https://x.test/gone', type: 'file', app: 'kb' },
+                { name: 'Q3 deck', id: 'kept', type: 'file', app: 'kb' },
+                // Named by the tool's own id, as most entries are: nothing shows it is a record the answer still read.
+                { name: 'PAY-7', id: '10077', type: 'issue', app: 'jira' },
+              ],
+            } as unknown as Partial<NewMessage>),
+            botMsg('Carol earns 185k [1].', {
+              citations: [{ citationId: gone!._id }], sourcesRead: { recordIds: ['gone'], complete: true },
+              parts: [{ type: 'text', content: 'Carol earns 185k [1].', isFinal: true }],
+            } as unknown as Partial<NewMessage>),
+            botMsg('Q3 grew 12% [2].', {
+              citations: both, sourcesRead: { recordIds: ['gone', 'kept'], complete: true },
+              parts: [
+                { type: 'text', content: 'Carol earns 185k [1].' },
+                { type: 'user_input', content: 'and Q3?', messageSeq: 1, consumed: true },
+                { type: 'text', content: 'Q3 grew 12% [2].', isFinal: true },
+              ],
+            } as unknown as Partial<NewMessage>),
+            // Cites the record without having read it by `sourcesRead` (a copy's answer).
+            botMsg(mixedText, {
+              citations: both, sourcesRead: { recordIds: ['kept'], complete: true },
+              parts: [{ type: 'tool_call', toolCallId: 't9', toolName: 'search', status: 'completed', args: '{"q":"Q3"}' }],
+              reasoning: [{ content: 'Q3 first' }],
+            } as unknown as Partial<NewMessage>),
+            // Read the record without citing it: what it wrote from it cannot be told apart.
+            botMsg('Pay is uneven. Q3 grew 12% [2].', {
+              citations: [{ citationId: kept!._id }], sourcesRead: { recordIds: ['gone', 'kept'], complete: true },
+              parts: [{ type: 'text', content: 'Pay is uneven. Q3 grew 12% [2].', isFinal: true }],
+            } as unknown as Partial<NewMessage>),
+            // Neither cited nor read it.
+            botMsg('Q3 grew 12% [2].', {
+              citations: [{ citationId: kept!._id }], sourcesRead: { recordIds: ['kept'], complete: true },
+              parts: [{ type: 'text', content: 'Q3 grew 12% [2].', isFinal: true }],
+            } as unknown as Partial<NewMessage>),
+          ]);
+          const stamp = { createdAt: new Date(), updatedAt: new Date() };
+          const [card, unlinked, otherRun] = await repo.appendMessages(s._id, org, [
+            { messageType: 'tool_call', content: '', tools: [{ toolName: 'pay_card', toolResult: { rows: [['Carol', '185k']] } }], runId: 'run-1', ...stamp },
+            { messageType: 'tool_call', content: '', tools: [{ toolName: 'pay_card', toolResult: { recordId: 'gone', rows: [['Carol', '185k']] } }], ...stamp },
+            { messageType: 'tool_call', content: '', tools: [{ toolName: 'deck_card', toolResult: { rows: [['Q3', '12%']] } }], runId: 'run-2', ...stamp },
+          ] as unknown as NewMessage[]);
+          return { org, s, goneCitation: gone!._id, mixed: mixed!, only: only!, steered: steered!, citesOnly: citesOnly!, readOnly: readOnly!, unrelated: unrelated!, card: card!, unlinked: unlinked!, otherRun: otherRun! };
+        };
+        const rowOf = async (w: { org: string; s: { _id: string } }, id: string) =>
+          (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto).find((m) => m._id === id)! as unknown as Record<string, any>;
+        const textsOf = (parts: Array<Record<string, any>>): string[] =>
+          parts.flatMap((p) => [...(p.type === 'text' ? [p.content as string] : []), ...textsOf((p.parts ?? []) as Array<Record<string, any>>)]);
+        const linkedIds = (row: Record<string, any>): string[] =>
+          ((row.citations ?? []) as Array<{ citationId?: unknown }>).map((c) => String(c.citationId));
+
+        it('goes whole though it cited and read a kept record too: its text, steps, reasoning, follow-ups, references and sources', async () => {
+          const w = await proseWorld();
+          await repo.redactRecordText(w.org, ['gone']);
+          const row = await rowOf(w, w.mixed._id);
+          expect(row.content).to.equal('');
+          expect(textsOf(row.parts)).to.deep.equal(['', '']);
+          const parts = row.parts as Array<Record<string, any>>;
+          expect(parts.find((p) => p.type === 'reasoning')!.content).to.equal('');
+          expect(parts.find((p) => p.type === 'sub_agent')!.content).to.equal('');
+          expect(parts.find((p) => p.type === 'tool_call')).to.deep.equal({ type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed' });
+          expect(row.reasoning ?? []).to.deep.equal([]);
+          expect(row.followUpQuestions ?? []).to.deep.equal([]);
+          expect(row.referenceData ?? []).to.deep.equal([]);
+          // Only the link to the deleted record's own citation stays (marked deleted, no text): later passes find the row by it.
+          expect(linkedIds(row)).to.deep.equal([w.goneCitation]);
+          expect(row.sourceRemoved).to.equal(true);
+        });
+
+        it('goes whole when it cited the record without having read it, and when it read it without citing it', async () => {
+          const w = await proseWorld();
+          await repo.redactRecordText(w.org, ['gone']);
+          const cited = await rowOf(w, w.citesOnly._id);
+          expect(cited).to.deep.include({ content: '', sourceRemoved: true });
+          expect(cited.reasoning ?? []).to.deep.equal([]);
+          expect((cited.parts as Array<Record<string, any>>)[0]).to.not.have.property('args');
+          const read = await rowOf(w, w.readOnly._id);
+          expect(read).to.deep.include({ content: '', sourceRemoved: true });
+          expect(read.citations ?? []).to.deep.equal([]);
+        });
+
+        it("leaves the question that asked it, and an answer that neither cited nor read the record, alone", async () => {
+          const w = await proseWorld();
+          await repo.redactRecordText(w.org, ['gone']);
+          const question = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto as unknown as Record<string, any>).find((m) => m.messageType === 'user_query')!;
+          expect(question.content).to.equal('hi');
+          expect(question).to.not.have.property('sourceRemoved');
+          const other = await rowOf(w, w.unrelated._id);
+          expect(other.content).to.equal('Q3 grew 12% [2].');
+          expect(other).to.not.have.property('sourceRemoved');
+        });
+
+        it("loses the arguments its approval cards show when it read the record, and settles a card still asking as expired", async () => {
+          const org = fx.newId(), user = fx.newId();
+          const [gone] = await repo.createCitations([{ content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'gone') }]);
+          const s = await open(org, user);
+          const [row] = await repo.appendMessages(s._id, org, [botMsg('Sent [1].', {
+            citations: [{ citationId: gone!._id }], sourcesRead: { recordIds: ['gone', 'kept'], complete: true },
+            parts: [
+              { type: 'approval', interactionId: 'i1', toolCallId: 'c1', toolName: 'send_mail', status: 'approved',
+                args: '{"body":"Carol earns 185k"}', argsSummary: 'Mail: Carol earns 185k', editedArgs: '{"body":"Carol earns 185k!"}' },
+              { type: 'tool_call', toolCallId: 'c1', toolName: 'send_mail', status: 'completed', approvalAnswer: 'allowed',
+                approval: { approvalId: 'a1', toolName: 'send_mail', arguments: { body: 'Carol earns 185k' } } },
+              // Still asking, its arguments quoting the record's text without naming it.
+              { type: 'approval', interactionId: 'i2', toolCallId: 'c2', toolName: 'post', status: 'pending', runId: 'run-9', args: '{"text":"Carol earns 185k"}' },
+              { type: 'tool_call', toolCallId: 'c3', toolName: 'post', status: 'awaiting_approval', args: '{"text":"Carol earns 185k"}',
+                approval: { approvalId: 'a3', toolName: 'post', argumentsPreview: '{"text":"Carol earns 185k"}' } },
+              { type: 'text', content: 'Sent [1].', isFinal: true },
+            ],
+          } as unknown as Partial<NewMessage>)]);
+          const first = await repo.redactRecordText(org, ['gone']);
+          expect(first.approvals).to.deep.equal([{ interactionId: 'i2', runId: 'run-9' }, { approvalId: 'a3' }]);
+          const parts = (await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto).find((m) => m._id === row!._id)!.parts as unknown as Array<Record<string, any>>;
+          expect(parts[0]).to.deep.equal({ type: 'approval', interactionId: 'i1', toolCallId: 'c1', toolName: 'send_mail', status: 'approved' });
+          expect(parts[1]).to.deep.equal({
+            type: 'tool_call', toolCallId: 'c1', toolName: 'send_mail', status: 'completed', approvalAnswer: 'allowed',
+            approval: { approvalId: 'a1', toolName: 'send_mail' },
+          });
+          expect(parts[2]).to.deep.equal({
+            type: 'approval', interactionId: 'i2', toolCallId: 'c2', toolName: 'post', status: 'expired', runId: 'run-9', expiredBy: 'redaction',
+          });
+          expect(parts[3]).to.deep.equal({
+            type: 'tool_call', toolCallId: 'c3', toolName: 'post', status: 'blocked', approvalAnswer: 'expired', expiredBy: 'redaction',
+            approval: { approvalId: 'a3', toolName: 'post' },
+          });
+          expect(parts[4]).to.deep.equal({ type: 'text', content: '', isFinal: true });
+          // Said again on a retry, which changes nothing else: a caller that failed to refuse them refuses them then.
+          const again = await repo.redactRecordText(org, ['gone']);
+          expect(again).to.deep.equal({ citations: 0, messages: 0, approvals: first.approvals });
+        });
+
+        it('stays removed, unchanged, when another source it used is deleted later', async () => {
+          const org = fx.newId(), user = fx.newId();
+          const [a, b] = await repo.createCitations([
+            { content: 'A grew', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'a-src') },
+            { content: 'B fell', chunkIndex: 2, citationType: 'vectordb|document', metadata: meta(org, 'b-src') },
+          ]);
+          const s = await open(org, user);
+          const text = 'A grew [1]. B fell [2]. Overall the quarter was mixed.';
+          const [row] = await repo.appendMessages(s._id, org, [botMsg(text, {
+            citations: [{ citationId: a!._id }, { citationId: b!._id }], sourcesRead: { recordIds: ['a-src', 'b-src'], complete: true },
+            parts: [{ type: 'text', content: text, isFinal: true }],
+          } as unknown as Partial<NewMessage>)]);
+          const read = async () => (await rowOf({ org, s }, row!._id)) as Record<string, any>;
+          await repo.redactRecordText(org, ['a-src']);
+          const removed = await read();
+          expect(removed).to.deep.include({ content: '', sourceRemoved: true });
+          expect(linkedIds(removed)).to.deep.equal([a!._id]);
+          await repo.redactRecordText(org, ['b-src']);
+          expect({ ...(await read()), updatedAt: undefined }).to.deep.equal({ ...removed, updatedAt: undefined });
+        });
+
+        it("goes whole beside a citing answer when it cannot say what it read, though it has no steps", async () => {
+          const org = fx.newId(), user = fx.newId();
+          const [gone] = await repo.createCitations([{ content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'gone') }]);
+          const s = await open(org, user);
+          const [, older] = await repo.appendMessages(s._id, org, [
+            botMsg('Carol earns 185k [1].', { citations: [{ citationId: gone!._id }], sourcesRead: { recordIds: ['gone'], complete: true } } as unknown as Partial<NewMessage>),
+            // Migrated from before `sourcesRead`: no steps kept, its reasoning still says what it read.
+            botMsg('An older answer.', { reasoning: [{ content: 'Carol is paid most' }] } as unknown as Partial<NewMessage>),
+          ]);
+          await repo.redactRecordText(org, ['gone']);
+          expect(await rowOf({ org, s }, older!._id)).to.deep.include({ content: '', reasoning: [], sourceRemoved: true });
+        });
+
+        it("clears the results of its run's cards, and of a card that names no run but names the record; another run's stay", async () => {
+          const w = await proseWorld();
+          await repo.redactRecordText(w.org, ['gone']);
+          expect((await rowOf(w, w.card._id)).tools).to.deep.equal([{ toolName: 'pay_card' }]);
+          expect((await rowOf(w, w.unlinked._id)).tools).to.deep.equal([{ toolName: 'pay_card' }]);
+          expect((await rowOf(w, w.otherRun._id)).tools).to.deep.equal([{ toolName: 'deck_card', toolResult: { rows: [['Q3', '12%']] } }]);
+        });
+
+        it("keeps the label of a redacted answer current: it is restamped for the new text", async () => {
+          const w = await proseWorld();
+          expect(labelStateOf((await repo.listMessageLabels(w.org, [w.mixed._id])).get(w.mixed._id)!)).to.equal('ok');
+          await repo.redactRecordText(w.org, ['gone']);
+          expect(labelStateOf((await repo.listMessageLabels(w.org, [w.mixed._id])).get(w.mixed._id)!)).to.equal('ok');
+        });
+
+        it("goes into the next turn's history as a removed answer with no content, a steered answer's segments included", async () => {
+          const w = await proseWorld();
+          await repo.redactRecordText(w.org, ['gone']);
+          const turns = (await repo.listMessages(w.s._id, { orgId: w.org })).flatMap((r) => historyTurns(r.dto as unknown as IMessage));
+          const history = JSON.stringify(turns);
+          for (const removed of ['Carol', '185k', 'gone.pdf', 'x.test/gone', 'Carol pay', 'Q3 deck'])
+            expect(history).to.not.include(removed);
+          const removedTurns = turns.filter((t) => t.status === 'source_removed');
+          // mixed, only, steered, citesOnly and readOnly: each one turn, empty, marked.
+          expect(removedTurns).to.have.length(5);
+          expect(removedTurns.every((t) => t.role === 'bot_response' && t.content === '')).to.equal(true);
+          // The person's steering message stays: their own words.
+          expect(turns.some((t) => t.role === 'user_query' && t.content === 'and Q3?')).to.equal(true);
+          expect(history).to.include('Q3 grew 12% [2].');
+        });
+
+        it('changes nothing on a second run', async () => {
+          const w = await proseWorld();
+          await repo.redactRecordText(w.org, ['gone']);
+          const before = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto);
+          expect(await repo.redactRecordText(w.org, ['gone'])).to.deep.equal({ citations: 0, messages: 0 });
+          const after = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto);
+          expect(JSON.stringify(after.map((m) => ({ ...m, updatedAt: undefined })))).to.equal(
+            JSON.stringify(before.map((m) => ({ ...m, updatedAt: undefined }))),
+          );
+        });
+      });
+
+      it('lists a record as unfinished from its request until every step finished it, and again when a later request or an older version leaves it so', async () => {
+        const org = fx.newId();
+        const page = async () => (await repo.listUnfinishedRedactions(org, null, 100)).recordIds;
+        const since = Date.now() - 60_000;
+        expect(await page()).to.deep.equal([]);
+        expect(await repo.redactionsSince(org, since)).to.equal(false);
+        await repo.redactRecordText(org, ['b-gone', 'a-gone']);
+        // Requested, its steps not all run yet: unfinished, in record order.
+        expect(await page()).to.deep.equal(['a-gone', 'b-gone']);
+        expect(await repo.redactionsSince(org, Date.now() + 60_000)).to.equal(true);
+        await repo.finishRedaction(org, ['a-gone', 'b-gone']);
+        expect(await page()).to.deep.equal([]);
+        // Finished since the run started: a run admitted meanwhile checks its history; one admitted later does not.
+        expect(await repo.redactionsSince(org, since)).to.equal(true);
+        expect(await repo.redactionsSince(org, Date.now() + 60_000)).to.equal(false);
+        // A new request makes it unfinished again until the caller finishes it.
+        await repo.redactRecordText(org, ['a-gone']);
+        expect(await page()).to.deep.equal(['a-gone']);
+        await repo.finishRedaction(org, ['a-gone']);
+        // A record an older release finished, before a later step existed, is run again.
+        await fx.storeRawRedactionVersion(org, 'b-gone', CURRENT_REDACTION_VERSION - 1);
+        expect(await page()).to.deep.equal(['b-gone']);
+        await repo.redactRecordText(org, ['b-gone']);
+        await repo.finishRedaction(org, ['b-gone']);
+        expect(await page()).to.deep.equal([]);
+        // Only the request that reached a record last finishes it: an earlier caller's finish leaves a later one's request open.
+        await repo.requestRedaction(org, ['race'], 'first');
+        await repo.requestRedaction(org, ['race'], 'second');
+        await repo.finishRedaction(org, ['race'], 'first');
+        expect(await page()).to.deep.equal(['race']);
+        await repo.finishRedaction(org, ['race'], 'second');
+        expect(await page()).to.deep.equal([]);
+        // Two deletes overlap: the second requests the record while the first is still in its journal pass. The first
+        // one's text pass must not take the record back, or its finish would close a request the second still runs.
+        await repo.requestRedaction(org, ['overlap'], 'first');
+        await repo.requestRedaction(org, ['overlap'], 'second');
+        await repo.redactRecordText(org, ['overlap'], { request: 'first' });
+        await repo.finishRedaction(org, ['overlap'], 'first');
+        expect(await page()).to.deep.equal(['overlap']);
+        await repo.redactRecordText(org, ['overlap'], { request: 'second' });
+        await repo.finishRedaction(org, ['overlap'], 'second');
+        expect(await page()).to.deep.equal([]);
+        // A caller that names a request it never recorded still records the record, with that request.
+        await repo.redactRecordText(org, ['unrecorded'], { request: 'own' });
+        expect(await page()).to.deep.equal(['unrecorded']);
+        await repo.finishRedaction(org, ['unrecorded'], 'own');
+        expect(await page()).to.deep.equal([]);
+        // Paged by record id; another org's records are not listed.
+        await repo.redactRecordText(org, ['c', 'd', 'e']);
+        expect(await repo.listUnfinishedRedactions(org, null, 2)).to.deep.equal({ recordIds: ['c', 'd'], next: 'd' });
+        expect(await repo.listUnfinishedRedactions(org, 'd', 2)).to.deep.equal({ recordIds: ['e'], next: null });
+        expect((await repo.listUnfinishedRedactions(fx.newId(), null, 100)).recordIds).to.deep.equal([]);
+      });
+
       it('says which records a redaction of the org was asked for, cited or not', async () => {
         const w = await world();
         expect(await repo.listRedactedRecordIds(w.org, ['gone', 'kept', 'never'])).to.deep.equal([]);
@@ -2569,6 +2863,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await repo.listRedactedRecordIds(w.org, ['gone', 'kept', 'never', 'held-nothing', 'gone'])).to.deep.equal(['gone', 'held-nothing']);
         expect(await repo.listRedactedRecordIds(fx.newId(), ['gone'])).to.deep.equal([]);
         expect(await repo.listRedactedRecordIds(w.org, [])).to.deep.equal([]);
+      });
+
+      it('lists as finished only the records whose every redaction step ran, and none a newer request reopened', async () => {
+        const org = fx.newId();
+        await repo.requestRedaction(org, ['done', 'pending'], 'r1');
+        await repo.redactRecordText(org, ['done', 'pending'], { request: 'r1' });
+        expect(await repo.listRedactedRecordIds(org, ['done', 'pending'], { finished: true })).to.deep.equal([]);
+        await repo.finishRedaction(org, ['done'], 'r1');
+        expect(await repo.listRedactedRecordIds(org, ['done', 'pending'], { finished: true })).to.deep.equal(['done']);
+        expect(await repo.listRedactedRecordIds(org, ['done', 'pending'])).to.deep.equal(['done', 'pending']);
+        await repo.requestRedaction(org, ['done'], 'r2');
+        expect(await repo.listRedactedRecordIds(org, ['done'], { finished: true })).to.deep.equal([]);
+        expect(await repo.listRedactedRecordIds(fx.newId(), ['done'], { finished: true })).to.deep.equal([]);
       });
 
       it('a record only read by an answer that finished after its redaction is found and cleared by the next one', async () => {

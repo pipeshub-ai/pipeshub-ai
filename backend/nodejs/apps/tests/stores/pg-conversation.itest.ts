@@ -46,6 +46,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             );
             expect(rowCount).to.be.greaterThan(0);
           }),
+        storeRawRedactionVersion: (orgId, recordId, version) =>
+          stack.admin(async (c) => {
+            const { rowCount } = await c.query(
+              'UPDATE conversation.redacted_records SET version = $3, done_at = now() WHERE org_id = $1 AND id = $1 || \'/\' || $2',
+              [orgId, recordId, version],
+            );
+            expect(rowCount).to.equal(1);
+          }),
         stampsOf: (ref) =>
           stack.admin(async (c) => {
             const { rows } = await c.query<{ rev: string; change_rev: string; updated_at: Date }>(
