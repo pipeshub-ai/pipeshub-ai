@@ -293,6 +293,7 @@ from app.services.graph_db.common.utils import (
     ENTITY_CANDIDATE_SCAN_CAP,
     KB_LIST_FOLDERS_CAP,
     KB_MAX_FOLDER_DEPTH,
+    KH_DATES_RECORDS_ONLY,
     PERSON_ENTITY_TYPE,
     RECORD_UPDATE_DROPPED_FIELDS,
     ROLE_CARRIERS_CLAIM_TTL_MS,
@@ -22469,12 +22470,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not window:
                 continue
             field = "createdAt" if label == "created" else "updatedAt"
+            bounds: list[str] = []
             if window.get("gte") is not None:
                 params[f"kh_{label}_gte"] = window["gte"]
-                conditions.append(f"node.{field} >= @kh_{label}_gte")
+                bounds.append(f"node.{field} >= @kh_{label}_gte")
             if window.get("lte") is not None:
                 params[f"kh_{label}_lte"] = window["lte"]
-                conditions.append(f"node.{field} <= @kh_{label}_lte")
+                bounds.append(f"node.{field} <= @kh_{label}_lte")
+            if bounds and window.get(KH_DATES_RECORDS_ONLY):
+                conditions.append(f'(node.nodeType != "record" OR ({" AND ".join(bounds)}))')
+            else:
+                conditions.extend(bounds)
 
         if size:
             # "Unknown size" is not "zero bytes", so a record without one is
@@ -25281,14 +25287,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
     def _entity_candidate_scan_aql(
         self, entity_type: str, *, filter_record_types: bool, filter_within: bool = False, by_key: bool = False,
-        listed: bool = False,
+        listed: bool = False, dated: str = "",
     ) -> tuple[str, str]:
         """``(scope, scan_expr)`` for a non-record entity type: ``scope``
         binds per-ref variables, ``scan_expr`` evaluates to at most
         ``@scan_cap`` candidate record documents of ``ref``. ``filter_within``
         narrows by ``@within`` before the cap. ``listed``: the records the
         Knowledge listing shows, indexed or not, in place of the indexed ones
-        (no ``@completed``)."""
+        (no ``@completed``). ``dated``: the ``FILTER`` lines of a time range on ``rec``
+        (``_append_source_created_time_filters``), held before the cap like ``@within``."""
         records = CollectionNames.RECORDS.value
         record_type_filter = (
             "FILTER rec.recordType IN @record_types" if filter_record_types else ""
@@ -25305,7 +25312,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                 else aql_searchable_record("rec", "completed")}
                         FILTER rec.connectorId IN ref.connectorIds
                         {record_type_filter}
-                        {within_filter}
+                        {within_filter}{dated}
                         {cut}
                         RETURN rec"""
         if entity_type == PERSON_ENTITY_TYPE:
@@ -25427,6 +25434,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
     def _permitted_entity_records_aql(
         self, entity_type: str, *, filter_record_types: bool, by_key: bool = False, listed: bool = False,
+        dated: str = "",
     ) -> str:
         """Walk each ref's candidate window in order, keeping up to ``@limit``
         rows the user ``u`` may read, each with its position in the window.
@@ -25440,16 +25448,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             record_type_check = (
                 "AND one.recordType IN @record_types" if filter_record_types else ""
             )
+            # The time range's FILTER lines read ``rec``: the one record is held to them in a loop of its own.
+            one_hit = f"(FOR rec IN [one] {dated} RETURN rec)" if dated else "[one]"
             window = f"""
                 LET one = DOCUMENT(CONCAT("{records}/", ref.id))
                 LET win = (one != null AND @offset == 0 AND one.orgId == @org_id
                     AND one.isDeleted != true
                     AND one.connectorId IN ref.connectorIds {record_type_check}
-                    AND {self._entity_within_aql("one")}) ? [one] : []
+                    AND {self._entity_within_aql("one")}) ? {one_hit} : []
                 LET capped = false"""
         elif by_key:
             scope, scan_expr = self._entity_candidate_scan_aql(
                 entity_type, filter_record_types=filter_record_types, filter_within=True, by_key=True, listed=listed,
+                dated=dated,
             )
             window = f"""
                 {scope}
@@ -25457,7 +25468,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 LET capped = false"""
         else:
             scope, scan_expr = self._entity_candidate_scan_aql(
-                entity_type, filter_record_types=filter_record_types, filter_within=True, listed=listed,
+                entity_type, filter_record_types=filter_record_types, filter_within=True, listed=listed, dated=dated,
             )
             window = f"""
                 {scope}
@@ -25623,6 +25634,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         any_order: bool = False,
         by_key: bool = False,
         listed: bool = False,
+        time_range: Mapping[str, Any] | None = None,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         """See :meth:`IGraphDBProvider.get_permitted_entity_records`."""
         check_window_mode(refs, offset=offset, any_order=any_order, by_key=by_key, listed=listed)
@@ -25630,6 +25642,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return {}
 
         limit = max(1, limit_per_entity)
+        dated_vars: dict[str, Any] = {}
+        # Each FILTER on a line of its own after the within filter; undated, the statement is unchanged.
+        dated = "".join(
+            f"\n                        {line.strip()}"
+            for line in (self._append_source_created_time_filters("", dict(time_range), dated_vars, var="rec") if time_range else "").splitlines()
+            if line.strip()
+        )
         results: dict[tuple[str, str], PermittedEntityRows] = {}
         for ref_type, refs_by_id in self._entity_refs_by_type(refs).items():
             for ref_id in refs_by_id:
@@ -25644,13 +25663,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "user_key": user_key,
                 "app_level_connector_ids": list(app_level_connector_ids),
                 "within": within_param(within),
+                **dated_vars,
             }
             if ref_type != EntityType.RECORD.value and not listed:
                 bind_vars["completed"] = ProgressStatus.COMPLETED.value
             if record_types:
                 bind_vars["record_types"] = list(record_types)
             query = self._permitted_entity_records_aql(
-                ref_type, filter_record_types=bool(record_types), by_key=by_key, listed=listed,
+                ref_type, filter_record_types=bool(record_types), by_key=by_key, listed=listed, dated=dated,
             )
             for key, rows in (await self._walk_permitted_windows(
                 query, bind_vars, query_refs, ref_type,
@@ -27912,14 +27932,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         relation_types: list[str],
         limit: int = 10,
         transaction: str | None = None,
+        *,
+        created_at: dict[str, int | None] | None = None,
+        updated_at: dict[str, int | None] | None = None,
     ) -> list[dict[str, Any]]:
         """Cross-reference neighbours of a record that the user may access.
 
         The neighbours are listed first and then filtered by the batch access
-        check, so the limit applies to what the user can see.
+        check, so the limit applies to what the user can see. ``created_at`` /
+        ``updated_at``: bounds on each neighbour's knowledge hub date
+        (``_aql_kh_date``), in the traversal, before the cut.
         """
         if not org_id:
             return []
+        dated, date_vars = "", {}
+        for label, source, ingest, w in (("created", "sourceCreatedAtTimestamp", "createdAtTimestamp", created_at),
+                                         ("updated", "sourceLastModifiedTimestamp", "updatedAtTimestamp", updated_at)):
+            for op, key in ((">=", "gte"), ("<=", "lte")):
+                if (w or {}).get(key) is not None:
+                    dated += f"\n                    AND {_aql_kh_date('v', source, ingest)} {op} @linked_{label}_{key}"
+                    date_vars[f"linked_{label}_{key}"] = int(w[key])
         query = f"""
         FOR source IN {CollectionNames.RECORDS.value}
             FILTER source._key == @record_id AND source.orgId == @org_id
@@ -27929,7 +27961,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER e.relationshipType IN @relation_types
                     AND e.relationshipType NOT IN ["PARENT_CHILD", "ATTACHMENT"]
                 FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", v)
-                    AND v.orgId == @org_id AND v.isDeleted != true
+                    AND v.orgId == @org_id AND v.isDeleted != true{dated}
                 LIMIT 500
                 RETURN {{
                     id: v._key,
@@ -27946,7 +27978,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             items = [
                 item for item in await self.http_client.execute_aql(
                     query,
-                    bind_vars={"record_id": record_id, "org_id": org_id, "relation_types": relation_types},
+                    bind_vars={"record_id": record_id, "org_id": org_id, "relation_types": relation_types, **date_vars},
                     txn_id=transaction,
                 ) or []
                 if item

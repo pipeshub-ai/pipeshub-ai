@@ -290,8 +290,13 @@ function durableAdmissionInput(
     chatMode: request.agentId ? streamChatModeToAgentApiChatMode(request.chatMode) : request.chatMode,
     timezone: getClientTimezone(),
     currentTime: getClientCurrentTime(),
-    ...requestExtrasOf(),
+    ...requestExtrasFor(request),
   };
+}
+
+/** The fields the build adds to the body: those fixed with the question, else what the composer shows now. */
+function requestExtrasFor(request: StreamChatRequest): Record<string, unknown> {
+  return request.requestExtras ?? requestExtrasOf();
 }
 
 /** Where a durable turn is admitted: a new session, or the session it continues. */
@@ -1194,7 +1199,7 @@ export const ChatApi = {
         ...(request.gates ? { gates: request.gates } : {}),
         ...(request.toolApproval ? { toolApproval: request.toolApproval } : {}),
         ...chatExtension.agentStreamBodyFields(request),
-        ...requestExtrasOf(),
+        ...requestExtrasFor(request),
       };
     } else {
       endpoint = request.conversationId
@@ -1210,6 +1215,7 @@ export const ChatApi = {
         modelKey: _modelKey,
         modelName: _modelName,
         modelFriendlyName: _modelFriendlyName,
+        requestExtras: _requestExtras,
         ...rest
       } = request;
       payload = {
@@ -1220,7 +1226,7 @@ export const ChatApi = {
         ...(agentStreamTools !== undefined ? { tools: agentStreamTools } : {}),
         ...buildFiltersPayload(reqFilters),
         ...(reqAttachments?.length ? { attachments: reqAttachments } : {}),
-        ...requestExtrasOf(),
+        ...requestExtrasFor(request),
       };
     }
 
