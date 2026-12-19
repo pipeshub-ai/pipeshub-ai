@@ -133,11 +133,11 @@ import { safeParsePagination } from '../../../utils/safe-integer';
 import { buildPaginationMetadata } from '../../enterprise_search/utils/utils';
 import { AuthService } from '../services/auth.service';
 import { getOrgRepository } from '../../../libs/repositories/org';
-import { passwordValidator } from '../../auth/utils/passwordValidator';
-import { SALT_ROUNDS } from '../../auth/controller/userAccount.controller';
-import bcrypt from 'bcryptjs';
 import {
-  DEMO_ACCOUNT_DOMAIN,
+  prepareStartingPassword,
+  saveStartingCredential,
+} from '../services/starting-password.service';
+import {
   clearRemovedSampleAccount,
   isDemoAccountEmail,
 } from '../services/demo-accounts.service';
@@ -985,39 +985,9 @@ export class UserController {
     next: NextFunction,
   ): Promise<void> {
     try {
-      // A starting password creates a sign-in-ready account without SMTP.
-      // It is allowed only for the bundled demo personas: connector
-      // permissions attach to an email address, so an admin who could set a
-      // password for a real colleague's address would inherit everything
-      // that colleague is allowed to see. The demo domain is IANA-reserved
-      // and can never belong to a real person.
-      const { password, ...userFields } = req.body as {
-        password?: string;
-        email?: string;
-        [field: string]: unknown;
-      };
-      if (password !== undefined) {
-        if (!isDemoAccountEmail(userFields.email)) {
-          throw userRefusal(
-            new BadRequestError(
-              `A starting password can only be set for demo accounts (@${DEMO_ACCOUNT_DOMAIN}); invite real users so they choose their own`,
-            ),
-            'password_not_allowed',
-          );
-        }
-        if (!passwordValidator(password)) {
-          throw new BadRequestError(
-            'Password must be at least 8 characters with an uppercase letter, a lowercase letter, a number and a special character, and no longer than 72 bytes',
-          );
-        }
-      }
-      // Hashed before anything is written: a hash that fails here costs
-      // nothing, whereas one that failed after the user was saved would leave
-      // an account with no way to sign in and no way to retry creating it.
-      const hashedPassword =
-        password !== undefined
-          ? await bcrypt.hash(password, SALT_ROUNDS)
-          : undefined;
+      const { userFields, hashedPassword } = await prepareStartingPassword(
+        req.body as { email?: string; password?: string },
+      );
       const fields = {
         ...userFields,
         role: resolveOptionalUserRole(req.body.role),
@@ -1055,6 +1025,8 @@ export class UserController {
       // still have applied, so the undo takes the membership back either way;
       // before it, there is nothing to take back.
       let groupWriteAttempted = false;
+      // True once this request is known to have written the account's credential: the undo discards only that.
+      let credentialWritten = false;
       let newUser!: UserDto;
       const rsAvailable = this.config.rsAvailable === 'true';
       // The undo could not safely remove a live account, so it stays: a create
@@ -1174,7 +1146,7 @@ export class UserController {
           );
         }
         try {
-          if (hashedPassword !== undefined) {
+          if (credentialWritten) {
             await getCredentialRepository().discardForUser(
               newUser._id,
               newUser.email,
@@ -1210,12 +1182,10 @@ export class UserController {
       }
       if (hashedPassword !== undefined) {
         try {
-          await getCredentialRepository().createWithPassword({
-            userId: newUser._id,
-            orgId: newUser.orgId,
-            hashedPassword,
-            ipAddress: req.ip,
-          });
+          // Only the store's own answer sets it: after a throw nothing is discarded that is not known to be ours.
+          credentialWritten =
+            (await saveStartingCredential(newUser, hashedPassword, req.ip)) ===
+            'created';
         } catch (credentialError) {
           await undoSavedAccount('its credential was not');
           throw credentialError;
