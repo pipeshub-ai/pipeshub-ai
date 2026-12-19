@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
- "claimedTestFiles": 4611,
- "claimedTests": 50564,
+ "claimedTestFiles": 4612,
+ "claimedTests": 50565,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3831
+  "unit": 3832
  },
  "components": [
   {
@@ -28849,15 +28849,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 400,
-   "tests": 3007,
+   "files": 401,
+   "tests": 3008,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 384
+    "unit": 385
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2951
+    "unit": 2952
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -31091,6 +31091,12 @@
      "level": "unit",
      "markers": [],
      "tests": 2
+    },
+    {
+     "path": "frontend/app/(main)/workspace/users/__tests__/status-filter-labels.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
     },
     {
      "path": "frontend/app/(main)/workspace/users/__tests__/use-change-role.test.ts",
