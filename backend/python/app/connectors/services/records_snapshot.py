@@ -1,6 +1,7 @@
 """A periodic count of the records an install holds, by connector type and indexing status.
 
-Announced as the ``records.snapshot.taken`` platform event, one per org. The
+Announced as the ``records.snapshot.taken`` platform event, one per org, with
+the org's connector instances by type and status (``connector_status``). The
 count is the one ``GET /api/v1/stats`` serves (``get_connector_stats``), which
 is per connector instance, so its cost is bounded here:
 
@@ -20,6 +21,7 @@ import os
 from typing import Any
 
 from app import platform_events
+from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.core.org_context import for_org, system
 from app.utils import error_class
 
@@ -50,6 +52,20 @@ def interval_seconds() -> int:
 def _id(doc: dict) -> str | None:
     value = doc.get("id") or doc.get("_key")
     return str(value) if value else None
+
+
+def connector_status(app: dict) -> str:
+    """One of four: ``disabled`` (sync off), ``syncing`` (a run started and has not finished), ``failing`` (the last run
+    failed) or ``healthy``. Read from the connector's own document, never its name or settings."""
+    if app.get(ConnectorStateKeys.IS_ACTIVE) is not True:
+        return "disabled"
+    started = app.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0
+    finished = app.get(ConnectorStateKeys.LAST_SYNC_FINISHED_AT) or 0
+    if started > finished:
+        return "syncing"
+    if app.get(ConnectorStateKeys.LAST_SYNC_OUTCOME) == SyncRunOutcome.FAILED.value:
+        return "failing"
+    return "healthy"
 
 
 class RecordsSnapshot:
@@ -86,7 +102,7 @@ class RecordsSnapshot:
             self._after = org_id
             try:
                 with for_org(org_id, job="records_snapshot"):
-                    counts, complete = await self._count(org_id)
+                    counts, complete, connectors = await self._count(org_id)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -100,14 +116,21 @@ class RecordsSnapshot:
                 org_id=org_id,
                 records_by_connector_status=counts,
                 complete=complete,
+                connectors_by_type_status=connectors,
             )
             announced += 1
         if chosen and chosen[-1] == ids[-1]:
             self._after = None
         return announced
 
-    async def _count(self, org_id: str) -> tuple[dict[tuple[str, str], int], bool]:
-        apps = await self._graph.get_org_apps(org_id, raise_on_error=True)
+    async def _count(self, org_id: str) -> tuple[dict[tuple[str, str], int], bool, dict[tuple[str, str], int]]:
+        every_app = await self._graph.get_org_apps(org_id, active_only=False, raise_on_error=True)
+        connectors: dict[tuple[str, str], int] = {}
+        for app in every_app:
+            key = (str(app.get("type") or "unknown"), connector_status(app))
+            connectors[key] = connectors.get(key, 0) + 1
+        # records are counted over the active connectors only, as before
+        apps = [app for app in every_app if app.get(ConnectorStateKeys.IS_ACTIVE) is True]
         counts: dict[tuple[str, str], int] = {}
         complete = len(apps) <= self._max_connectors
         for app in apps[: self._max_connectors]:
@@ -123,7 +146,7 @@ class RecordsSnapshot:
             for status, count in by_status.items():
                 if count:
                     counts[(connector, str(status))] = counts.get((connector, str(status)), 0) + int(count)
-        return counts, complete
+        return counts, complete, connectors
 
 
 async def run_records_snapshot(snapshot: RecordsSnapshot, logger: logging.Logger, interval_s: int) -> None:

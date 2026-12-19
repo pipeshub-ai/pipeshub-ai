@@ -26,6 +26,8 @@ class FakeGraph:
         self.reads: list[tuple] = []
         self.contexts: list[tuple] = []
         self.failing: set[str] = set()
+        # app id -> fields of its document beyond id and type; an app not listed is active with no sync yet
+        self.app_docs: dict[str, dict] = {}
 
     def _seen(self, *read: str) -> None:
         self.reads.append(read)
@@ -40,11 +42,15 @@ class FakeGraph:
             for org in self.orgs
         ]
 
-    async def get_org_apps(self, org_id: str, *, raise_on_error: bool = False) -> list[dict]:
+    async def get_org_apps(self, org_id: str, *, active_only: bool = True, raise_on_error: bool = False) -> list[dict]:
         self._seen("apps", org_id)
         if org_id in self.failing:
             raise RuntimeError("SENTINEL-graph-text")
-        return [{"_key": app_id, "type": app_type} for app_id, (app_type, _counts) in self.orgs[org_id].items()]
+        apps = [
+            {"_key": app_id, "type": app_type, "name": f"name-{app_id}", "isActive": True, **self.app_docs.get(app_id, {})}
+            for app_id, (app_type, _counts) in self.orgs[org_id].items()
+        ]
+        return [app for app in apps if app["isActive"] or not active_only]
 
     async def get_connector_stats(self, org_id: str, connector_id: str) -> dict:
         self._seen("stats", org_id, connector_id)
@@ -77,9 +83,39 @@ async def test_announces_each_orgs_records_by_connector_type_and_status() -> Non
         "o1": {
             "org_id": "o1", "complete": True,
             "records_by_connector_status": {("DRIVE", "COMPLETED"): 7, ("DRIVE", "FAILED"): 1, ("KB", "QUEUED"): 4},
+            "connectors_by_type_status": {("DRIVE", "healthy"): 2, ("KB", "healthy"): 1},
         },
-        "o2": {"org_id": "o2", "complete": True, "records_by_connector_status": {("SLACK", "COMPLETED"): 9}},
+        "o2": {
+            "org_id": "o2", "complete": True, "records_by_connector_status": {("SLACK", "COMPLETED"): 9},
+            "connectors_by_type_status": {("SLACK", "healthy"): 1},
+        },
     }
+
+
+@pytest.mark.asyncio
+async def test_announces_every_connector_of_the_org_by_type_and_status_and_counts_records_of_active_ones_only() -> None:
+    graph = FakeGraph(
+        {"o1": {
+            "off": ("DRIVE", {"COMPLETED": 5}), "running": ("DRIVE", {"COMPLETED": 1}),
+            "broke": ("SLACK", {"FAILED": 2}), "fine": ("SLACK", {"COMPLETED": 3}), "new": ("JIRA", {}),
+        }},
+    )
+    graph.app_docs = {
+        "off": {"isActive": False, "lastSyncOutcome": "failed"},
+        "running": {"lastSyncStartedAtTimestamp": 20, "lastSyncFinishedAtTimestamp": 10, "lastSyncOutcome": "failed"},
+        "broke": {"lastSyncStartedAtTimestamp": 10, "lastSyncFinishedAtTimestamp": 20, "lastSyncOutcome": "failed"},
+        "fine": {"lastSyncStartedAtTimestamp": 10, "lastSyncFinishedAtTimestamp": 20, "lastSyncOutcome": "succeeded"},
+    }
+    with event_calls(EVENT) as taken:
+        await _snapshot(graph).tick()
+
+    assert taken.call_args.kwargs["connectors_by_type_status"] == {
+        ("DRIVE", "disabled"): 1, ("DRIVE", "syncing"): 1, ("SLACK", "failing"): 1, ("SLACK", "healthy"): 1, ("JIRA", "healthy"): 1,
+    }
+    assert taken.call_args.kwargs["records_by_connector_status"] == {
+        ("DRIVE", "COMPLETED"): 1, ("SLACK", "FAILED"): 2, ("SLACK", "COMPLETED"): 3,
+    }
+    assert "off" not in [read[2] for read in graph.reads if read[0] == "stats"]
 
 
 @pytest.mark.asyncio
@@ -88,8 +124,9 @@ async def test_the_payload_names_no_record_and_no_connector_instance() -> None:
     with event_calls(EVENT) as taken:
         await _snapshot(graph).tick()
 
-    assert set(taken.call_args.kwargs) == {"org_id", "records_by_connector_status", "complete"}
+    assert set(taken.call_args.kwargs) == {"org_id", "records_by_connector_status", "complete", "connectors_by_type_status"}
     assert "app-instance-1" not in repr(taken.call_args.kwargs)
+    assert "name-" not in repr(taken.call_args.kwargs)
 
 
 @pytest.mark.asyncio

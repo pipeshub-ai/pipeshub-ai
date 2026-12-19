@@ -91,6 +91,7 @@ def test_no_handler_raises_on_its_events_own_fields() -> None:
         "entities_by_kind": {"person": 1}, "records_by_connector_status": {("slack", "COMPLETED"): 1}, "complete": True, "mentions_by_grounding": {"exact": 1}, "connectors": ["slack"],
         "ok": True, "open": True, "unsafe": False, "unclaimed": False, "clock_skewed": False, "streaming": True, "has_tools": False, "demo_sources": False, "stopped": False, "insufficient": False,
         "write_insufficient": False,
+        "connectors_by_type_status": {("slack", "healthy"): 1},
     }
     before = dict(platform_events.listener_errors())
     for name, event in catalog.EVENTS.items():

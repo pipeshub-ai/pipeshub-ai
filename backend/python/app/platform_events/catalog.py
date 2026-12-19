@@ -49,6 +49,7 @@ FIELDS: dict[str, str] = {
     "connector": "connector type name",
     "connector_id": "connector instance id",
     "connectors": "connector type names the citations came from, sorted",
+    "connectors_by_type_status": "connector instances configured, by (connector type, status: disabled, syncing, failing or healthy)",
     "consumer_id": "process-local number of an indexing consumer, never reused",
     "count": "how many",
     "demo_sources": "whether a citation came from a demo connector",
@@ -1454,10 +1455,11 @@ _event(
 )
 _event(
     "records.snapshot.taken",
-    "The records one org holds were counted, by connector type and indexing status",
+    "The records one org holds were counted, by connector type and indexing status, with its connectors by type and status",
     "org_id",
     "records_by_connector_status",
     "complete",
+    "connectors_by_type_status",
 )
 _event(
     "connector.added",
