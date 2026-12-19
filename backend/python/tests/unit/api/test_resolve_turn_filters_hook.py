@@ -119,17 +119,19 @@ async def test_a_bound_widened_in_place_on_the_given_filters_is_still_kept() -> 
     assert resolved["connectionApps"] == ["app-1", "app-2"]
 
 
-@pytest.mark.parametrize("strict", [True, False])
-async def test_the_request_hook_is_told_whether_an_empty_pick_means_no_source(strict: bool) -> None:
-    """A project's chat sends empty lists for "none of its sources": a hook that dropped them would hand the assistant
-    every source, so it must know the scope is strict."""
-    seen: list[bool] = []
 
-    class _Told(ChatExtension):
-        async def prepare_requested_filters(self, requested_filters, *, strict_scope: bool = False, **_: object) -> object:
-            seen.append(strict_scope)
-            return requested_filters
+class _DropsEmptyLists(ChatExtension):
+    """A hook that narrows by a value of its own and drops the source lists the request left empty."""
 
-    with patch("app.api.routes.agent.get_chat_extension", return_value=_Told()):
-        await _resolve("agentIdPlaceholder", requested={"apps": [], "kb": []}, strict=strict)
-    assert seen == [strict]
+    async def prepare_requested_filters(self, requested_filters, **_: object) -> object:
+        return {k: v for k, v in (requested_filters or {}).items() if v != []}
+
+
+@pytest.mark.parametrize("agent_id", ["agentIdPlaceholder", "custom-agent-1"])
+async def test_under_strict_scope_a_list_sent_empty_stays_empty_whatever_the_hook_does(agent_id: str) -> None:
+    """A project with no sources sends empty lists: dropped, the agent's sources fill them and the chat reads all."""
+    with patch("app.api.routes.agent.get_chat_extension", return_value=_DropsEmptyLists()):
+        strict = await _resolve(agent_id, requested={"apps": [], "kb": []}, strict=True)
+        loose = await _resolve(agent_id, requested={"apps": [], "kb": []}, strict=False)
+    assert "app-1" not in [*strict["apps"], *strict.get("kb", [])]
+    assert loose["apps"] == ["app-1"]
