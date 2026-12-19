@@ -8,8 +8,11 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app.config.constants.arangodb import RecordRelations
+from app.connectors.core.registry.filters import Filter, FilterCollection
 from app.connectors.sources.linear.connector import cycle_name, linear_calendar_date_ms
-from app.models.entities import DeliveryStatus, Status
+from app.connectors.sources.linear.cycles import cycle_external_id
+from app.models.entities import DeliveryStatus, RecordType, Status
 from app.models.work_state import StateCategory
 from app.sources.client.linear.graphql_op import LinearGraphQLOperations
 from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import (
@@ -89,6 +92,16 @@ def _project(**overrides) -> dict:
     return {**PROJECT, **overrides}
 
 
+_PROJECT_REF = {"id": "p-9", "createdAt": "2026-08-01T10:00:00.000Z", "updatedAt": "2026-10-01T10:00:00.000Z",
+                "trashed": None}
+
+
+def _created_after(iso: str) -> FilterCollection:
+    return FilterCollection(filters=[
+        Filter(key="created", type="datetime", operator="is_after", value={"start": _ms(iso), "end": None}),
+    ])
+
+
 class TestIssueWorkStatus:
     def test_a_completed_issue_keeps_what_linear_returned(self) -> None:
         ticket = _make_connector()._transform_issue_to_ticket_record(_issue(), "team-1", None)
@@ -164,6 +177,50 @@ class TestIssueWorkStatus:
     def test_a_fractional_estimate_is_kept(self) -> None:
         ticket = _make_connector()._transform_issue_to_ticket_record(_issue(estimate=0.5), "team-1", None)
         assert ticket.story_points == 0.5
+
+    def test_the_cycle_names_its_iteration_record(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(_issue(), "team-1", None)
+
+        assert ticket.iteration_ids == [cycle_external_id("cy-14")]
+        assert ticket.to_arango_record()["iterationIds"] == [cycle_external_id("cy-14")]
+
+    def test_an_issue_in_no_cycle_names_no_iteration_record(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(_issue(cycle=None), "team-1", None)
+        assert ticket.iteration_ids == []
+
+    def test_the_issue_links_to_its_project(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(_issue(project=_PROJECT_REF), "team-1", None)
+
+        assert [(r.external_record_id, r.record_type, r.relation_type) for r in ticket.related_external_records] == [
+            ("p-9", RecordType.PROJECT, RecordRelations.LINKED_TO),
+        ]
+
+    def test_a_project_the_date_filters_leave_out_gets_no_link(self) -> None:
+        """Issues sync before projects; a link to a project the project sync skips would leave a placeholder
+        PROJECT that no sync fills."""
+        connector = _make_connector()
+        connector.sync_filters = _created_after("2026-09-01T00:00:00.000Z")
+
+        ticket = connector._transform_issue_to_ticket_record(_issue(project=_PROJECT_REF), "team-1", None)
+
+        assert ticket.related_external_records == []
+
+    def test_a_project_the_date_filters_keep_is_linked(self) -> None:
+        connector = _make_connector()
+        connector.sync_filters = _created_after("2026-07-01T00:00:00.000Z")
+
+        ticket = connector._transform_issue_to_ticket_record(_issue(project=_PROJECT_REF), "team-1", None)
+
+        assert [r.external_record_id for r in ticket.related_external_records] == ["p-9"]
+
+    def test_a_trashed_project_gets_no_link(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(
+            _issue(project={**_PROJECT_REF, "trashed": True}), "team-1", None)
+        assert ticket.related_external_records == []
+
+    def test_an_issue_in_no_project_links_to_none(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(_issue(project=None), "team-1", None)
+        assert ticket.related_external_records == []
 
 
 class TestProjectWorkStatus:
@@ -264,7 +321,7 @@ class TestQueriesAskForTheFields:
     def test_issue_fragments(self, fragment) -> None:
         text = " ".join(LinearGraphQLOperations.FRAGMENTS[fragment].split())
         for field in ("estimate", "dueDate", "completedAt", "canceledAt", "cycle { id name number }",
-                      "projectMilestone { id name }", "labels("):
+                      "projectMilestone { id name }", "project { id createdAt updatedAt trashed }", "labels("):
             assert field in text, field
 
 
