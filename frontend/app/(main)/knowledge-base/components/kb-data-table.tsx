@@ -65,6 +65,8 @@ interface KbDataTableProps {
   hasActiveFilters?: boolean;
   /** An Author filter is set: the empty state says nothing you can access is by them. */
   hasAuthorFilter?: boolean;
+  /** A Last modified by filter is set: the empty state says nothing you can access was last changed by them. */
+  hasModifierFilter?: boolean;
   hasSearchQuery?: boolean;
   /** Clears the search; shown as a button on the no-results state. */
   onClearSearch?: () => void;
@@ -122,6 +124,7 @@ function KbDataTableBody({
   showCheckbox = true,
   hasActiveFilters = false,
   hasAuthorFilter = false,
+  hasModifierFilter = false,
   hasSearchQuery = false,
   onClearSearch,
   hasCollections = false,
@@ -400,8 +403,10 @@ function KbDataTableBody({
               <Text size="2" style={{ color: 'var(--slate-11)', textAlign: 'center', maxWidth: 420, padding: `0 ${PAGE_PADDING_X}` }}>
                 {hasSearchQuery
                   ? t('kb.searchEmptyHint')
-                  : hasActiveFilters && hasAuthorFilter
-                    ? t('kb.authorFilterEmptyHint')
+                  : hasActiveFilters && (hasAuthorFilter || hasModifierFilter)
+                    ? t(hasAuthorFilter && hasModifierFilter
+                        ? 'kb.peopleFilterEmptyHint'
+                        : hasModifierFilter ? 'kb.modifierFilterEmptyHint' : 'kb.authorFilterEmptyHint')
                   : hasActiveFilters
                     ? t('kb.adjustFiltersHint')
                     : pageViewMode === 'all-records'

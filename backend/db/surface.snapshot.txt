@@ -2039,6 +2039,7 @@ func graph.code_files_by_path(text,text[],jsonb[],boolean,text,integer) owner=pi
 func graph.code_files_by_repo(text,text,text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=f79f29faeb00ec07943a3c1e2e068f22 ext=-
 func graph.code_files_by_scope(text,text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=656291d7827b43bfb069a42899b08154 ext=-
 func graph.declared_record_groups(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=b60419229e5f17eeccdb6bb4bf222040 ext=-
+func graph.edges_max_generation(text[],integer,text,text[],jsonb[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=a27c91418232314020481b0fee563b1e ext=-
 func graph.named_entities_by_alias(text,text[],text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=27ffd53475e34a3b42c305c2143d20c9 ext=-
 func graph.named_entities_by_keys(text,text,text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=3bd6e8bf058c6abcef3f3348ef40172b ext=-
 func graph.named_entities_by_prefix(text,text[],text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=37f17dcddeb6ed1ca914d7b826980eea ext=-
@@ -2231,6 +2232,8 @@ funcacl graph.code_files_by_scope(text,text,text[],jsonb[],boolean,text,integer)
 funcacl graph.declared_record_groups(text) pipeshub_connectors EXECUTE
 funcacl graph.declared_record_groups(text) pipeshub_indexing EXECUTE
 funcacl graph.declared_record_groups(text) pipeshub_query EXECUTE
+funcacl graph.edges_max_generation(text[],integer,text,text[],jsonb[]) pipeshub_connectors EXECUTE
+funcacl graph.edges_max_generation(text[],integer,text,text[],jsonb[]) pipeshub_indexing EXECUTE
 funcacl graph.named_entities_by_alias(text,text[],text[],integer) pipeshub_connectors EXECUTE
 funcacl graph.named_entities_by_alias(text,text[],text[],integer) pipeshub_indexing EXECUTE
 funcacl graph.named_entities_by_alias(text,text[],text[],integer) pipeshub_query EXECUTE
@@ -2519,6 +2522,7 @@ index conversation.semantic_searches_record_keys on conversation.semantic_search
 index graph.edges_app_by_grantee on graph.edges unique=false exclusion=false valid=true def=306a9d11fd913275baf326b80dbd1c04
 index graph.edges_by_neighbour_in on graph.edges unique=false exclusion=false valid=true def=45e665142a6e336eb541b79f46f98cae
 index graph.edges_by_neighbour_out on graph.edges unique=false exclusion=false valid=true def=442cf41b6fe034fa520658aeee43de80
+index graph.edges_by_record_group on graph.edges unique=false exclusion=false valid=true def=33f674737139479554d2cc97415d4063
 index graph.edges_by_target on graph.edges unique=false exclusion=false valid=true def=f87b2d07ea6c1bb8dcebe54000a174c1
 index graph.edges_er_by_person_in on graph.edges unique=false exclusion=false valid=true def=bd3c990de8ea5d6c04cf03a540aae70e
 index graph.edges_er_by_person_out on graph.edges unique=false exclusion=false valid=true def=cf11d0310056a231898408115c4449f1
@@ -3142,6 +3146,7 @@ policy graph.edges jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true
 policy graph.edges org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy graph.edges org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy graph.edges restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy graph.edges vetted_read cmd=r permissive=true roles=pipeshub_vetted_graph using=true check=-
 policy graph.nodes backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy graph.nodes jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
 policy graph.nodes org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
@@ -4143,6 +4148,7 @@ relacl graph.edges pipeshub_query INSERT grantable=false
 relacl graph.edges pipeshub_query SELECT grantable=false
 relacl graph.edges pipeshub_query UPDATE grantable=false
 relacl graph.edges pipeshub_restore INSERT grantable=false
+relacl graph.edges pipeshub_vetted_graph SELECT grantable=false
 relacl graph.nodes pipeshub_backup SELECT grantable=false
 relacl graph.nodes pipeshub_connectors DELETE grantable=false
 relacl graph.nodes pipeshub_connectors INSERT grantable=false

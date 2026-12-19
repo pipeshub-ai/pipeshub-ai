@@ -481,11 +481,17 @@ CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id
 
 
 def _paged(sql: str, name: str, after: tuple[int, int], limit: int) -> str:
-    """``sql`` read after a child key (``$after[0]``, ``$after[1]``: the collection and id of the last child of the previous page), in key order, ``limit`` rows (``$limit``)."""
+    """``sql`` read after a child key (``$after[0]``, ``$after[1]``: the collection and id of the last child of the previous page), in key order, ``limit`` rows (``$limit``).
+    The whole read of a child (its edge, node and inherit edge, and the tests on them), the order and the limit sit in one lateral on the parent, whose edge scan gives
+    that order: the page ends the scan, and only the children it reads are looked up. Ordered and limited outside it (``unnest`` gives no order), each page sorted every
+    child after the key, each looked up first. Called with one parent, so the rows come out in the lateral's order."""
     key = 'AND e.from_id COLLATE "C" = k.i COLLATE "C" AND e.doc->>\'relationshipType\' = ANY($4::text[])'
-    assert sql.count(key) == 1 and sql.count(f"LIMIT ${limit}") == 1
-    return (sql.replace(key, key + f' AND (e.to_coll COLLATE "C", e.to_id COLLATE "C") > (${after[0]}::text, ${after[1]}::text)')
-            .replace(f"LIMIT ${limit}", f'ORDER BY e.to_coll COLLATE "C", e.to_id COLLATE "C" LIMIT ${limit}').replace("pipeshub:graph.access_children", name, 1))
+    head = 'FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL ('
+    assert sql.count(key) == 1 and sql.count(f"LIMIT ${limit}") == 1 and sql.count(head) == 1
+    cols, rest = sql.split(head)
+    rest = (rest.replace(key, key + f' AND (e.to_coll COLLATE "C", e.to_id COLLATE "C") > (${after[0]}::text, ${after[1]}::text)')
+            .replace(f"LIMIT ${limit}", f'ORDER BY e.to_coll COLLATE "C", e.to_id COLLATE "C" LIMIT ${limit}) p'))
+    return f"/* {name} */ SELECT p.* {head}\n    SELECT {cols.split(' SELECT ', 1)[1]} FROM ({rest}"
 
 
 # The children of one parent a page at a time, for a parent with more than a page of them: the statements above with a keyset on the child key ($8 and $9 of

@@ -1,4 +1,5 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
+import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { applyProjectScope } from './project-context';
 
@@ -94,6 +95,18 @@ export const assignKeywordSearchBudgetToPayload = (
   if (budget === 'short' || budget === 'full') {
     payload.keywordSearchBudget = budget;
   }
+};
+
+/**
+ * Forward the turn's date bounds (`createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore`) to every
+ * chat mode, as the AI service's request filters; the turn's search and `find_records` stay inside them.
+ * Omitted when absent, so a turn without them sends the payload it always did.
+ */
+export const assignTurnDatesToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  Object.assign(payload, turnDatesOf(body));
 };
 
 /**
@@ -213,6 +226,7 @@ export const buildAiChatRequest = (
   };
   assignRetrievalContextToPayload(payload, body);
   assignKeywordSearchBudgetToPayload(payload, body);
+  assignTurnDatesToPayload(payload, body);
   assignCodeVectorScopeToPayload(payload, body);
 
   let path: string;
@@ -240,6 +254,6 @@ export const buildAiChatRequest = (
       assignToolApprovalToPayload(payload, body);
     }
   }
-  applyProjectScope(payload, context.project);
+  applyProjectScope(payload, context.project, body.noSources === true);
   return { path, payload };
 };

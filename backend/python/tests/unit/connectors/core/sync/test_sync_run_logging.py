@@ -576,7 +576,7 @@ class TestEntryPoints:
                 connector_id="c1", scope="team", created_by="u1",
             )
 
-        assert result is None
+        assert result is None  # a caller that wants only the connector gets none when the start broke, as before the boot claim
         inner = _one(records, "inside initialize")[1]
         assert inner["connector_id"] == "c1" and inner["connector_type"] == "rss"
         record, fields = _one(records, "sync_run.start_failed")

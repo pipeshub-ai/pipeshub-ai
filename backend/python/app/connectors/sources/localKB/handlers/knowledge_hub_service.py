@@ -86,7 +86,7 @@ HTTP_SERVER_ERROR = 500
 #: scope built for the request cannot reach a cursor.
 _ACTIVE_CURSOR_FILTER_KEYS = frozenset({
     "search_query", "node_types", "record_types", "indexing_status", "created_at", "updated_at", "size", "origins",
-    "connector_ids", "author_ids", "record_group_ids", "only_containers", "ext",
+    "connector_ids", "author_ids", "modifier_ids", "record_group_ids", "only_containers", "ext",
 })
 _DIFFERENT_LISTING = "Invalid cursor: issued for a different listing"
 
@@ -342,6 +342,7 @@ class KnowledgeHubService:
         sort_by: str,
         sort_order: str,
         author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> AppliedFilters:
         """The filters this page actually used. A cursor's, when one was sent."""
         if cursor:
@@ -356,6 +357,7 @@ class KnowledgeHubService:
                     origins=stored.get("origins"),
                     connectorIds=stored.get("connector_ids"),
                     authorIds=stored.get("author_ids"),
+                    modifierIds=stored.get("modifier_ids"),
                     indexingStatus=stored.get("indexing_status"),
                     createdAt=stored.get("created_at"),
                     updatedAt=stored.get("updated_at"),
@@ -370,6 +372,7 @@ class KnowledgeHubService:
             origins=origins,
             connectorIds=connector_ids,
             authorIds=author_ids,
+            modifierIds=modifier_ids,
             indexingStatus=indexing_status,
             createdAt=created_at,
             updatedAt=updated_at,
@@ -851,6 +854,7 @@ class KnowledgeHubService:
         origins: list[str] | None = None, connector_ids: list[str] | None = None, indexing_status: list[str] | None = None,
         created_at: dict[str, int | None] | None = None, updated_at: dict[str, int | None] | None = None,
         size: dict[str, int | None] | None = None, only_containers: bool = False, author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
     ) -> list[NodeItem]:
         """The rows the hub's ROOT listing shows for these apps and this viewer: the provider's root read (``get_knowledge_hub_root_nodes_v2``) over ``app_ids`` less
         what ``gate`` does not let through, with every filter the root read takes, in the request's order, built as ``get_nodes`` builds a row. Not a search: a search lists
@@ -867,7 +871,7 @@ class KnowledgeHubService:
             sort_dir="ASC" if sort_order.lower() == "asc" else "DESC", after=None, direction="next", include_ids=False,
             search_query=q, node_types=node_types, record_types=record_types, indexing_status=indexing_status,
             created_at=created_at, updated_at=updated_at, size=size, origins=origins, connector_ids=connector_ids,
-            only_containers=only_containers, author_ids=author_ids,
+            only_containers=only_containers, author_ids=author_ids, modifier_ids=modifier_ids,
         )
         rows = envelope["partitions"][0]["rows"]
         return await self._rows_to_items(rows, user, user_key, org_id)
@@ -968,7 +972,7 @@ class KnowledgeHubService:
                                  connector_ids: list[str] | None,
                                  indexing_status: list[str] | None,
                                  created_at: dict | None, updated_at: dict | None,
-                                 size: dict | None, *, author_ids: list[str] | None = None) -> bool:
+                                 size: dict | None, *, author_ids: list[str] | None = None, modifier_ids: list[str] | None = None) -> bool:
         """Check if any filters that should trigger flattened/recursive search are provided.
 
         These filters should return flattened results (all nested children):
@@ -980,7 +984,7 @@ class KnowledgeHubService:
         an explicit `flattened` flag — see get_nodes() for the precedence rule.
         """
         return any([q, node_types, record_types, origins, connector_ids,
-                    indexing_status, created_at, updated_at, size, author_ids])
+                    indexing_status, created_at, updated_at, size, author_ids, modifier_ids])
 
     async def get_nodes(
         self,
@@ -1011,6 +1015,7 @@ class KnowledgeHubService:
         is_org_admin: bool | None = None,
         within_app_ids: Iterable[str] | None = None,
         author_ids: list[str] | None = None,
+        modifier_ids: list[str] | None = None,
         listing: KnowledgeHubListing = NO_LISTING,
         ext: str | None = None,
         outer_ext: str | None = None,
@@ -1069,16 +1074,16 @@ class KnowledgeHubService:
             # Otherwise fall back to computing it from which filters are present
             # (any of q/nodeTypes/recordTypes/origins/connectorIds/indexingStatus/
             # createdAt/updatedAt/size triggers the flattened/recursive search).
-            # An Author filter lists records only, from the whole subtree: a browse of one level would decide its rows under the
+            # An Author or Last modified by filter lists records only, from the whole subtree: a browse of one level would decide its rows under the
             # browse's scan bounds, before the access check, and a filter must not depend on what the reader cannot read.
-            if author_ids or listing.active:
+            if author_ids or modifier_ids or listing.active:
                 use_search_mode = True
             elif flattened is not None:
                 use_search_mode = flattened
             else:
                 use_search_mode = self._has_flattening_filters(
                     q, node_types, record_types, origins, connector_ids,
-                    indexing_status, created_at, updated_at, size, author_ids=author_ids,
+                    indexing_status, created_at, updated_at, size, author_ids=author_ids, modifier_ids=modifier_ids,
                 )
 
             # Browse applies filters too: one query serves browse, flatten and
@@ -1094,6 +1099,7 @@ class KnowledgeHubService:
                 "origins": origins,
                 "connector_ids": connector_ids,
                 "author_ids": author_ids,
+                "modifier_ids": modifier_ids,
                 "record_group_ids": record_group_ids,
                 "only_containers": only_containers,
             }
@@ -1192,7 +1198,7 @@ class KnowledgeHubService:
             applied_filters = await self._applied_filters(
                 cursor, user_id, org_id,
                 q=q, node_types=node_types, record_types=record_types,
-                origins=origins, connector_ids=connector_ids, author_ids=author_ids,
+                origins=origins, connector_ids=connector_ids, author_ids=author_ids, modifier_ids=modifier_ids,
                 indexing_status=indexing_status, created_at=created_at,
                 updated_at=updated_at, size=size,
                 sort_by=sort_by, sort_order=sort_order,

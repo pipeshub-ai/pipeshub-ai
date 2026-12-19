@@ -4,7 +4,7 @@
     "spec": {
       "schemaVersion": 3,
       "harnessMajor": 2,
-      "foldVersion": 8,
+      "foldVersion": 9,
       "runKind": "interactive",
       "executor": {
         "kind": "loop"
@@ -84,7 +84,7 @@
         }
       }
     },
-    "specDigest": "sha256:5409cac035d9b4c64897ed0b3c9527f515f94cc7509e9454f9ce9ff0f6a7c14e",
+    "specDigest": "sha256:8a421b157e4e35b491363441292d61443757c0916c6cb4e233aef3330519cb3f",
     "capabilities": {
       "journal.durable": true,
       "livebus": "inproc",
