@@ -29,6 +29,7 @@ not check, never an unfiltered answer.
 """
 from __future__ import annotations
 
+import itertools
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -68,6 +69,8 @@ _RECORD_FIELDS = [
 # How far before the scope was read a miss's index time still makes the gate read it again: the indexing service
 # stamps the time on its own clock.
 _INDEXED_AFTER_SLACK_MS = 30_000
+# Orders the scope reads of a process as they begin; the millisecond clock cannot tell apart two begun in one millisecond.
+_READ_ORDER = itertools.count()
 
 _NOTHING_MATCHED = frozenset({Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value})
 
@@ -109,6 +112,7 @@ async def turn_people_scope(state: dict[str, Any] | None, *, fresh: bool = False
     retrieval = state.get("retrieval_service")
     # Taken before the read: a record indexed while it runs counts as indexed after it.
     read_at = get_epoch_timestamp_in_ms()
+    order = next(_READ_ORDER)
     if retrieval is None:
         raise PermissionVerificationUnavailableError()
     # The tool may run with no org bound; on PostgreSQL every read the scope makes is scoped to the bound org.
@@ -127,21 +131,24 @@ async def turn_people_scope(state: dict[str, Any] | None, *, fresh: bool = False
     # Another call of the turn may have stored a scope read after this one began: that newer scope stays, with the
     # index times it marked re-checked.
     stored = state.get(TURN_PEOPLE_SCOPE_KEY)
-    if isinstance(stored, _KeptScope) and stored.key == key and stored.read_at > read_at:
+    if isinstance(stored, _KeptScope) and stored.key == key and stored.order > order:
         return stored.people
     rechecked = stored.rechecked if isinstance(stored, _KeptScope) and stored.key == key else {}
-    state[TURN_PEOPLE_SCOPE_KEY] = _KeptScope(key, people, read_at, rechecked)
+    state[TURN_PEOPLE_SCOPE_KEY] = _KeptScope(key, people, read_at, rechecked, order)
     return people
 
 
 class _KeptScope:
-    """The turn's people scope as kept in its state: the inputs it was read for, when it was read, and the misses
-    already read again (record id -> the index time that made the gate read it)."""
+    """The turn's people scope as kept in its state: the inputs it was read for, when it was read, the misses
+    already read again (record id -> the index time that made the gate read it), and where its read began in
+    ``_READ_ORDER``."""
 
-    __slots__ = ("key", "people", "read_at", "rechecked")
+    __slots__ = ("key", "order", "people", "read_at", "rechecked")
 
-    def __init__(self, key: str, people: SelectionScope, read_at: int, rechecked: dict[str, int]) -> None:
-        self.key, self.people, self.read_at, self.rechecked = key, people, read_at, rechecked
+    def __init__(
+        self, key: str, people: SelectionScope, read_at: int, rechecked: dict[str, int], order: int,
+    ) -> None:
+        self.key, self.people, self.read_at, self.rechecked, self.order = key, people, read_at, rechecked, order
 
 
 def people_scope_of_checked(checked: Mapping[str, str]) -> SelectionScope:
@@ -232,19 +239,22 @@ async def _held(
     rest = [i for i in ids if i not in kept]
     if not rest:
         return kept, {}
+    from app.agents.actions.knowledge_graph.ops.people_args import _org_bound
     from app.agents.actions.knowledge_graph.ops.scope import chat_attachment_ids
     from app.config.constants.arangodb import CollectionNames
     from app.modules.pipeline.parse_now import is_folder_record
 
     try:
-        kept |= await chat_attachment_ids(state or {}, graph_provider, org_id, rest)
-        rest = [i for i in rest if i not in kept]
-        kinds = await _org_node_kinds(graph_provider, org_id, rest) if rest else {}
-        asked = [i for i in rest if kinds.get(i) == CollectionNames.RECORDS.value]
-        rows = await graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "id", asked,
-            return_fields=list(_RECORD_FIELDS), raise_on_error=True,
-        ) if asked else []
+        # A tool may run with no org bound; on PostgreSQL every read the gate makes is scoped to the turn's org.
+        with _org_bound(org_id):
+            kept |= await chat_attachment_ids(state or {}, graph_provider, org_id, rest)
+            rest = [i for i in rest if i not in kept]
+            kinds = await _org_node_kinds(graph_provider, org_id, rest) if rest else {}
+            asked = [i for i in rest if kinds.get(i) == CollectionNames.RECORDS.value]
+            rows = await graph_provider.get_nodes_by_field_in(
+                CollectionNames.RECORDS.value, "id", asked,
+                return_fields=list(_RECORD_FIELDS), raise_on_error=True,
+            ) if asked else []
     except PermissionVerificationUnavailableError:
         raise
     except Exception as exc:

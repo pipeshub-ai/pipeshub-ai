@@ -1518,16 +1518,20 @@ class TestKeptScopeAndRecordsIndexedMidTurn:
         assert len(engine.calls) == 3
 
 
+    @pytest.mark.parametrize("same_ms", [False, True], ids=["apart", "same-millisecond"])
     async def test_an_older_read_finishing_last_keeps_the_newer_scope(
-        self, predicate: FakePeoplePredicate, monkeypatch: pytest.MonkeyPatch,
+        self, predicate: FakePeoplePredicate, monkeypatch: pytest.MonkeyPatch, same_ms: bool,
     ) -> None:
         """Two calls read the scope again at once; the one that started first finishes last. The newer scope stays
-        kept, so a record only it holds is not lost while its index time stays marked as re-checked."""
+        kept, so a record only it holds is not lost while its index time stays marked as re-checked. The order is
+        the order the reads began, even within one millisecond."""
         import asyncio
         import itertools
 
         clock = itertools.count(1_000_000)
-        monkeypatch.setattr(turn_people, "get_epoch_timestamp_in_ms", lambda: next(clock))
+        monkeypatch.setattr(
+            turn_people, "get_epoch_timestamp_in_ms", (lambda: 1_000_000) if same_ms else (lambda: next(clock)),
+        )
         state = self._state(predicate)
         await turn_people_scope(state)
         engine = state["retrieval_service"]

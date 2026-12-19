@@ -95,6 +95,9 @@ async def check_unindexed_records_by_the_people_pass_the_gate(store: Store) -> N
         edited = await ids_by_turn_people(_state(store, world, ["editor"]), store.provider, org, asked)
         # The gate narrows by people only; whether Arjun may open a record is the read gate's.
         grants = await RecordReadGate(store.provider, org, token(ARJUN)).decide_grants([QP, QHIDDEN])
+    # A tool may run with no org bound: the gate binds the turn's org for every read it makes.
+    unbound = await ids_by_turn_people(_state(store, world, ["author"]), store.provider, org, asked)
+    assert unbound == authored, unbound
     # P1 indexed (the engine's), QP not indexed (the store's predicate); never another org's, a trashed one or the
     # record whose author is someone else.
     assert authored == {P1, QP, QHIDDEN}, authored
