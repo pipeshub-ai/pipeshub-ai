@@ -140,4 +140,9 @@ describe('a citation still on its ref is never a web page of its own', () => {
     expect(out.text).toBe('RCB won and.');
     expect(out.citationMaps.sourcesOrder).toHaveLength(0);
   });
+
+  it('a .invalid host written with its trailing dot is not a page either', () => {
+    const out = citedAnswer('RCB won [1](https://source.invalid./final).', emptyCitationMaps());
+    expect(out.citationMaps.sourcesOrder).toHaveLength(0);
+  });
 });

@@ -56,7 +56,7 @@ const SOURCES_HEADING = /^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?(?:sources|referenc
  * became a source chip on a dead link.
  */
 const isWebUrl = (target: string): boolean =>
-  /^https?:\/\/(?![^/?#]*\.invalid(?:[/?#:]|$))/i.test(target) && !TINY_REF.test(target);
+  /^https?:\/\/(?![^/?#]*\.invalid\.?(?:[/?#:]|$))/i.test(target) && !TINY_REF.test(target);
 
 /** The page a URL names, whatever fragment (`#:~:text=`) or trailing slash it carries. For comparison only. */
 function pageKey(url: string): string {

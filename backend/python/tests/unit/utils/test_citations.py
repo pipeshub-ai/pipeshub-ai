@@ -2701,7 +2701,7 @@ class TestLooselyWrittenRefLinksKeepTheirCitation:
     @pytest.mark.parametrize("normalizer", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
     @pytest.mark.parametrize("target", [
         "ref1", "ref 1", "REF1", "Ref 1", "#ref1", "ref_1", "ref-1", "ref:1", " ref1 ", "<ref1>",
-        "ref1.xyz", "https://ref1.xyz", "Citation ID: ref1",
+        "ref1.xyz", "https://ref1.xyz", "Citation ID: ref1", "Citation ID ref1",
     ])
     def test_the_claim_keeps_its_citation(self, normalizer, target) -> None:
         text, cites = normalizer(f"Il canone è € 1.850,00 [fonte]({target}).", self.DOCS, records=[], ref_to_url=self.REFS)
@@ -2714,6 +2714,12 @@ class TestLooselyWrittenRefLinksKeepTheirCitation:
         text, cites = normalize_citations_and_chunks(answer, self.DOCS, records=[], ref_to_url=self.REFS)
         assert text == answer
         assert cites == []
+
+    def test_a_long_run_of_spaces_after_citation_id_is_rejected_quickly(self) -> None:
+        answer = "[x](Citation ID" + " " * 20000 + "x)"
+        started = time.perf_counter()
+        assert normalize_malformed_citations(answer) == answer
+        assert time.perf_counter() - started < 1.0
 
     @pytest.mark.parametrize("label", ["fonte", "Fonti", "fuente", "Quelle", "zdroj", "स्रोत", "출처", "来源", "出處"])
     def test_source_in_another_language_is_a_label(self, label) -> None:

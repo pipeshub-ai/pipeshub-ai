@@ -42,6 +42,8 @@ describe('citationLinkLabel', () => {
     ['https://ref3.xyz', ''],
     // "source" in the answer's language is a label too.
     ['fonte', ''],
+    ['fonte 3', ''],
+    ['Quelle #2', ''],
     ['Quelle', ''],
     ['출처', ''],
     ['来源', ''],

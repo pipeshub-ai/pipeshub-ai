@@ -358,7 +358,7 @@ def _wrap_bare_refs(text: str) -> str:
 # ``[x](ref1.xyz)``, ``[x](Citation ID: ref1)``. No later pass reads these as citations, so
 # the answer showed the link's text and the claim lost its source.
 _LOOSE_REF_LINK_RE = re.compile(
-    rf'\[({_LINK_TEXT})\]\([ \t]*<?(?:citation[ \t]*id[ \t]*:?[ \t]*)?#?ref[ _:#-]?(\d+)'
+    rf'\[({_LINK_TEXT})\]\([ \t]*<?(?:citation[ \t]*id[ \t]*(?::[ \t]*)?)?#?ref[ _:#-]?(\d+)'
     r'(?:\.xyz)?/?>?[ \t]*\)',
     re.IGNORECASE,
 )

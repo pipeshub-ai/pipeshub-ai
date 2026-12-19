@@ -116,6 +116,14 @@ describe('settledAnswerText', () => {
   it('leaves out "source" written in the answer\'s language, as the server does', () => {
     expect(settledAnswerText('QA signs [fonte](ref4) off', 0)).toBe('QA signs off');
     expect(settledAnswerText('QA signs [출처](ref4) off', 0)).toBe('QA signs off');
+    expect(settledAnswerText('QA signs [fonte 3](ref4) off', 0)).toBe('QA signs off');
+  });
+
+  it('rejects a long label that only starts like a citation word without stalling', () => {
+    const label = `fonte${' '.repeat(3000)}x`;
+    const started = performance.now();
+    expect(settledAnswerText(`QA signs [${label}](ref4) off`, 0)).toContain('fonte');
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it('keeps a descriptive label as the words the server leaves in the sentence, once', () => {
