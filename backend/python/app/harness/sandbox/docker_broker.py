@@ -1140,7 +1140,7 @@ class DockerSandboxBroker:
         if image is None or not self._data_volume:
             return False
         try:
-            exit_code = await self._run_helper(image, ["sh", "-c", _ERASE, "erase", f"{_HELPER_MOUNT}/{self._volume_key(source)}"])
+            exit_code = await self._erase_folder(image, f"{_HELPER_MOUNT}/{self._volume_key(source)}")
         except Exception as exc:
             self._log.warning("sandbox.quota_erase_failed", errorType=type(exc).__name__)
             return False
@@ -1361,9 +1361,23 @@ class DockerSandboxBroker:
 
     async def prepull_engine_images(self) -> tuple[str, ...]:
         """The pinned engine images this daemon lacks, pulled now from their registry (C5.01); the images pulled."""
-        if self._engine_images is None or not self.capabilities.reachable:
+        if not self.capabilities.reachable:
             return ()
-        return await self._engine_images.prepull()
+        pulled = await self._engine_images.prepull() if self._engine_images is not None else ()
+        return (*pulled, *await self._prepull_eraser_image())
+
+    async def _prepull_eraser_image(self) -> tuple[str, ...]:
+        """The data-volume helper's image when this daemon lacks it (a replaced pod's fresh daemon): it may be no
+        engine's, and is the one erasure and workspace copies run. A failed pull is logged; its use pulls again."""
+        image = self._erase_image()
+        if image is None or not self._data_volume or await self._provider.ensure_image(image):
+            return ()
+        try:
+            await self._provider.pull_image(image)
+        except Exception as exc:
+            self._log.warning("broker.helper_image_prepull_failed", errorType=type(exc).__name__)
+            return ()
+        return (image,)
 
     async def _admit_image(self, spec: SandboxSpec) -> None:
         """Present (pulled if not), and not a candidate build: a candidate retagged by hand under an allowlisted
@@ -1760,7 +1774,7 @@ class DockerSandboxBroker:
         image = self._erase_image()
         if image is None:
             raise PolicyUnenforceable("no image to run the eraser with", reason="image_missing")
-        exit_code = await self._run_helper(image, ["sh", "-c", _ERASE, "erase", folder])
+        exit_code = await self._erase_folder(image, folder)
         if exit_code not in (0, 3):
             raise SandboxError(f"erasing a session folder exited {exit_code}")
         self._log.info("broker.session_erased", orgId=org_id, sessionId=session_id, found=exit_code == 0)
@@ -1781,7 +1795,7 @@ class DockerSandboxBroker:
             if image is None:
                 raise PolicyUnenforceable("no image to run the eraser with", reason="image_missing")
             folder = f"{_HELPER_MOUNT}/{self._volume_key(org_id)}"
-            exit_code = await self._run_helper(image, ["sh", "-c", _ERASE, "erase", folder])
+            exit_code = await self._erase_folder(image, folder)
             if exit_code not in (0, 3):
                 raise SandboxError(f"erasing an org's folders exited {exit_code}")
             folders = 1 if exit_code == 0 else 0
@@ -1792,8 +1806,27 @@ class DockerSandboxBroker:
         allowed = self._policy.allowed_images
         return self._helper_image or (min(allowed) if allowed else None)
 
+    async def _erase_folder(self, image: str, folder: str) -> int:
+        """Erase ``folder`` of the data volume: the eraser's exit code (0 erased, 3 nothing there).
+
+        A daemon with no data volume holds none of the data (a replaced pod's fresh daemon): that is exit 3, said
+        so in the log as ``volume_absent``, and the eraser never runs (its mount would create the volume). Only the
+        daemon's own "no such volume" counts: any other answer is raised, and the erasure is retried. The eraser's
+        image comes from the registry like an engine image's does (a fresh daemon has none)."""
+        try:
+            await self._blocking(self._client().api.inspect_volume, self._data_volume)
+        except Exception as exc:
+            if not _is_not_found(exc):
+                raise
+            self._log.info("broker.erase_nothing_to_erase", reason="volume_absent", volume=self._data_volume)
+            return 3
+        return await self._run_helper(image, ["sh", "-c", _ERASE, "erase", folder])
+
     async def _run_helper(self, image: str, command: list[str]) -> int:
-        """Run ``command`` once in a helper with the data volume at ``/data`` (no network, sandbox user)."""
+        """Run ``command`` once in a helper with the data volume at ``/data`` (no network, sandbox user). The image
+        is pulled first when the daemon lacks it, for every caller."""
+        if not await self._provider.ensure_image(image):
+            await self._provider.pull_image(image)
         host_config = self._client().api.create_host_config(
             mounts=[{"Type": "volume", "Source": self._data_volume, "Target": _HELPER_MOUNT, "VolumeOptions": {"NoCopy": True}}],
             read_only=True,
@@ -1806,17 +1839,30 @@ class DockerSandboxBroker:
             network_mode="none",
         )
         self._policy.check(image=image, user=SANDBOX_USER, host_config=host_config)
-        created = await self._blocking(
-            self._client().api.create_container,
-            image,
-            command=command,
-            entrypoint=[],
-            user=SANDBOX_USER,
-            labels={**self._owned, self._labels.role: "helper",
-                    self._labels.created: str(int(self._clock.now().timestamp()))},
-            host_config=host_config,
-            network_disabled=True,
-        )
+
+        async def create() -> dict[str, Any]:
+            return cast("dict[str, Any]", await self._blocking(
+                self._client().api.create_container,
+                image,
+                command=command,
+                entrypoint=[],
+                user=SANDBOX_USER,
+                labels={**self._owned, self._labels.role: "helper",
+                        self._labels.created: str(int(self._clock.now().timestamp()))},
+                host_config=host_config,
+                network_disabled=True,
+            ))
+
+        try:
+            created = await create()
+        except Exception as exc:
+            # The provider's cache said present but the daemon lost the image (pruned while the broker runs): pull
+            # it and create once more. A second "no such image" is raised, and the erasure retries later.
+            if not _is_not_found(exc):
+                raise
+            self._log.warning("broker.helper_image_missing_repulled", errorType=type(exc).__name__)
+            await self._provider.pull_image(image)
+            created = await create()
         helper = cast("str", created["Id"])
         try:
             await self._blocking(self._client().api.start, helper)

@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2158,
- "claimedTestFiles": 4606,
- "claimedTests": 50476,
+ "harnessTestFiles": 2159,
+ "claimedTestFiles": 4607,
+ "claimedTests": 50494,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3826
+  "unit": 3827
  },
  "components": [
   {
@@ -11610,8 +11610,8 @@
    "id": "SBX",
    "name": "Sandbox broker and run_code",
    "status": "built (runc proven; gVisor/Kata not)",
-   "files": 197,
-   "tests": 2716,
+   "files": 198,
+   "tests": 2731,
    "filesByLevel": {
     "cohesion": 5,
     "contract": 3,
@@ -11619,7 +11619,7 @@
     "gate-slow": 1,
     "integration": 1,
     "integration-docker": 26,
-    "unit": 159
+    "unit": 160
    },
    "testsByLevel": {
     "cohesion": 29,
@@ -11628,7 +11628,7 @@
     "gate-slow": 2,
     "integration": 2,
     "integration-docker": 337,
-    "unit": 2236
+    "unit": 2251
    },
    "markers": {
     "chaos": 1,
@@ -11673,7 +11673,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/sandbox-folder-erasure.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "backend/python/tests/cohesion/test_c11_workspace_survives_sandbox.py",
@@ -12381,6 +12381,12 @@
      "tests": 33
     },
     {
+     "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_erase_fresh_daemon.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 13
+    },
+    {
      "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_networks.py",
      "level": "unit",
      "markers": [],
@@ -12755,7 +12761,7 @@
      "path": "backend/python/tests/unit/sandbox/test_docker_proxy_broker.py",
      "level": "unit",
      "markers": [],
-     "tests": 32
+     "tests": 33
     },
     {
      "path": "backend/python/tests/unit/sandbox/test_docker_proxy_isolation.py",
@@ -17004,7 +17010,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 421,
+   "tests": 424,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -17017,7 +17023,7 @@
     "contract": 58,
     "integration": 85,
     "integration-docker": 16,
-    "unit": 247
+    "unit": 250
    },
    "markers": {
     "docker": 2
@@ -17119,7 +17125,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/erasure-backfill.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 17
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/erasure-census.mongo.itest.ts",
