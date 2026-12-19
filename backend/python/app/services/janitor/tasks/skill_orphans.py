@@ -98,12 +98,10 @@ async def orphan_versions(graph: IGraphDBProvider, org_id: str, versions: list[d
 
 
 def _unstamped_under(version: dict[str, Any], skills: list[dict[str, Any]]) -> bool:
-    """A version from before generations, written while a live skill of its name existed. Its writer may not be
-    the skill's author (an owner change, or a share withdrawn, before any edit stamped the history), and only a
-    different generation proves it another creation's: such a version is kept. One dated before every live skill
-    of its name is an earlier creation's."""
-    at = int(version.get("createdAtTimestamp") or 0)
-    return version.get("generation") is None and any(at >= int(s.get("createdAtTimestamp") or 0) for s in skills)
+    """A version from before generations while a skill of its name is live. Its writer may not be the skill's
+    author (an owner change, or a share withdrawn, before any edit stamped the history), and its date proves
+    nothing (two servers' clocks): only a different generation proves it another creation's, so it is kept."""
+    return version.get("generation") is None and bool(skills)
 
 
 async def _purge_files(graph: IGraphDBProvider, org_id: str, versions: list[dict[str, Any]], logger: Any) -> list[str]:  # noqa: ANN401
