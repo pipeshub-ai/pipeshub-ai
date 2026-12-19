@@ -1197,7 +1197,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         return self._doc_to_skill(doc) if doc is not None else None
 
     async def get_resource(self, skill_name: str, resource_path: str) -> str | bytes | None:
-        doc = await self._get_org_doc(skill_name)
+        doc = await self._get_org_doc(skill_name, raise_on_error=True)
         if doc is None:
             return None
         return (await _read_resources(self._org_id, doc, only=resource_path)).get(resource_path)
@@ -1206,13 +1206,13 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         """Overrides `SkillReader`'s default N+1 loop: one `get_document`
         call names every file, which are then read from blob storage
         together — see `SkillBundleResolver`, the caller this exists for."""
-        doc = await self._get_org_doc(skill_name)
+        doc = await self._get_org_doc(skill_name, raise_on_error=True)  # {} would stage the skill with no files
         if doc is None:
             return {}
         return await _read_resources(self._org_id, doc)
 
     async def _content_doc(self, name: str, version: str | None) -> dict | None:
-        current = await self._get_unscoped_org_doc(name)
+        current = await self._get_unscoped_org_doc(name, raise_on_error=True)  # None here reads as "no content"
         if current is not None and version in (None, current.get("version") or "1.0.0"):
             return current
         if version is None:
@@ -2323,7 +2323,10 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         """The archived revisions of the live skill (`_belongs_to`); of a deleted one, every revision under the
         name, newest first, which only a run pinned to their content reads."""
         filters = {"orgId": self._org_id, "name": name, **({"version": version} if version is not None else {})}
-        docs = await self._graph.get_nodes_by_filters(_VERSIONS, filters)
+        try:
+            docs = await self._graph.get_nodes_by_filters(_VERSIONS, filters, raise_on_error=True)
+        except Exception as e:  # a failed read is not an empty history: a pinned run would lose its content
+            raise SkillGraphUnreadable(f"The versions of skill {name!r} could not be read") from e
         if current is not None:
             # A row of the live version is not history: only a write whose commit did not land archives it.
             live = current.get("version") or "1.0.0"

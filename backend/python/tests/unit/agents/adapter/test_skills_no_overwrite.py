@@ -1069,3 +1069,41 @@ async def test_a_required_skill_that_cannot_be_read_keeps_its_requires_edge() ->
     with pytest.raises(SkillGraphUnreadable):
         await owner.update_skill(_NAME, _OWNER_MD.replace("Push it.", "Push it hard."))
     assert {e["type"] for e in graph._edges["agentSkillRelation"] if e["to_id"] == "org-1_base-skill"} == {"requires"}
+
+
+async def test_a_skill_whose_files_cannot_be_read_is_an_error_not_a_missing_skill() -> None:
+    """A failed read under a file download, a run's staging or a pinned run's content raises, never reads as absent."""
+    from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+
+    graph = FakeGraphProvider()
+    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+    await owner.create_skill(_NAME, _OWNER_MD)
+
+    async def unreadable(*_args: object, **_kwargs: object) -> object:
+        raise ConnectionError("graph unreachable")
+
+    graph.get_document = unreadable  # type: ignore[method-assign]
+    with pytest.raises(SkillGraphUnreadable):
+        await owner.get_resource(_NAME, "SKILL.md")
+    with pytest.raises(SkillGraphUnreadable):
+        await owner.get_resources(_NAME)
+    with pytest.raises(SkillGraphUnreadable):
+        await owner.content_document(_NAME)
+
+
+async def test_a_version_history_that_cannot_be_read_is_an_error_not_an_empty_one() -> None:
+    from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+
+    graph = FakeGraphProvider()
+    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+    await owner.create_skill(_NAME, _OWNER_MD)
+    listed = graph.get_nodes_by_filters
+
+    async def versions_unreadable(collection: str, *args: object, **kwargs: object) -> object:
+        if collection == "agentSkillVersions":
+            raise ConnectionError("graph unreachable")
+        return await listed(collection, *args, **kwargs)
+
+    graph.get_nodes_by_filters = versions_unreadable  # type: ignore[method-assign]
+    with pytest.raises(SkillGraphUnreadable):
+        await owner.content_document(_NAME, "0.9.0")
