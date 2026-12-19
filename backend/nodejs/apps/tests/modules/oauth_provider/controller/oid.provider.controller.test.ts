@@ -341,10 +341,14 @@ describe('OIDCProviderController', () => {
   describe('userInfo', () => {
     // the OAuth middleware runs the handler in the org the token names
     const ORG = '507f1f77bcf86cd799439012'
+    // getLiveById reads Users.findOne({ _id, isDeleted: false }).lean().exec()
+    const stubLiveUser = (value: unknown) => {
+      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
+      return sinon.stub(Users, 'findOne').returns({ lean: () => ({ exec: async () => value }) } as any)
+    }
 
     it('answers 401 for a token that names no org, without reading any account', async () => {
-      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
-      const find = sinon.stub(Users, 'findById').resolves({ _id: 'user-1', email: 'x@example.com' })
+      const find = stubLiveUser({ _id: 'user-1', email: 'x@example.com' })
       const req = { oauth: { scopes: ['profile', 'email'], payload: { userId: 'user-1' } } } as any
       await controller.userInfo(req, mockRes, mockNext)
       expect(mockRes.status.calledWith(401)).to.be.true
@@ -352,8 +356,7 @@ describe('OIDCProviderController', () => {
     })
 
     it('should return 401 when user not found', async () => {
-      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
-      sinon.stub(Users, 'findById').resolves(null)
+      const find = stubLiveUser(null)
 
       const req = {
         oauth: {
@@ -364,10 +367,25 @@ describe('OIDCProviderController', () => {
 
       await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
       expect(mockRes.status.calledWith(401)).to.be.true
+      // A removed account is not read: a token minted by an exchange that finished after the removal answers no one.
+      expect(find.firstCall.args[0]).to.include({ _id: 'user-1', isDeleted: false })
+    })
+
+    it('answers 401 invalid_token for a disabled account, without its claims', async () => {
+      stubLiveUser({ _id: 'user-1', email: 'x@example.com', isDisabled: true })
+      const req = {
+        oauth: { scopes: ['openid', 'email'], payload: { userId: 'user-1', orgId: ORG } },
+      } as any
+
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+        error: 'invalid_token',
+        error_description: 'This account is disabled',
+      })
     })
 
     it('should return user info with profile and email scopes', async () => {
-      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
       const mockUser = {
         _id: 'user-1',
         firstName: 'John',
@@ -376,7 +394,7 @@ describe('OIDCProviderController', () => {
         hasLoggedIn: true,
         updatedAt: new Date(),
       }
-      sinon.stub(Users, 'findById').resolves(mockUser)
+      stubLiveUser(mockUser)
 
       const req = {
         oauth: {
@@ -400,8 +418,7 @@ describe('OIDCProviderController', () => {
     })
 
     const profileFor = async (user: Record<string, unknown>) => {
-      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
-      sinon.stub(Users, 'findById').resolves({ _id: 'user-1', ...user })
+      stubLiveUser({ _id: 'user-1', ...user })
       const req = {
         oauth: { scopes: ['openid', 'profile'], payload: { userId: 'user-1', orgId: ORG } },
       } as any

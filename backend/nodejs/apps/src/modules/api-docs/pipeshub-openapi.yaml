@@ -36650,7 +36650,8 @@ paths:
         '401':
           description: |
             Missing, malformed, expired or revoked access token, or the token's user no longer
-            exists. `error` is `invalid_request` when no bearer token was sent and `invalid_token`
+            exists ("User not found", also for a removed account) or is disabled ("This account is
+            disabled"). `error` is `invalid_request` when no bearer token was sent and `invalid_token`
             otherwise. A token issued for the MCP endpoint without the `openid` scope is refused
             with `invalid_token` and "This token is only valid at /mcp".
 

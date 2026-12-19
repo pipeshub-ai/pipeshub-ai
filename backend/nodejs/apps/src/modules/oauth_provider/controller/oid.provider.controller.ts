@@ -68,15 +68,23 @@ export class OIDCProviderController {
     const { userId, orgId } = oauth!.payload;
 
     // Read as the token's org (the middleware binds it); a token naming none answers no one.
-    const user = orgId ? await getUserRepository().getAnyById(userId) : null;
-    if (!user) {
+    // Only a live, enabled account answers, as on the rest of the API: removing an account revokes
+    // its tokens, but a code exchange already under way can still mint one after the sweep, and
+    // disabling an account leaves the tokens it holds in place.
+    const user = orgId ? await getUserRepository().getLiveById(userId) : null;
+    const refusal = !user
+      ? 'User not found'
+      : user.isDisabled
+        ? 'This account is disabled'
+        : undefined;
+    if (!user || refusal !== undefined) {
       res.setHeader(
         'WWW-Authenticate',
-        buildWwwAuthenticateHeader('invalid_token', 'User not found'),
+        buildWwwAuthenticateHeader('invalid_token', refusal),
       );
       res.status(401).json({
         error: 'invalid_token',
-        error_description: 'User not found',
+        error_description: refusal,
       });
       return;
     }
