@@ -421,8 +421,8 @@ async def _write_idle(
             await notify_principals_changed(org_id)
             # An update, not the upsert write_app_status does: it cannot create
             # the node if a delete landed since the read.
-            await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields)
-            return True
+            # False when no node matched (the App went since the read): nothing was stored.
+            return await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields) is not False
         except Exception as e:
             delay = next(delays, None)
             error_class.log_failure(

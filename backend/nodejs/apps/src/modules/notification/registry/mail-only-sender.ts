@@ -25,6 +25,8 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
   const cache = deps.cache ?? (() => undefined);
   const resolve = deps.resolveRecipients ?? resolveNotificationRecipientUserIds;
   const local = new TtlCache<true>(SENT_TTL_MS, 10_000);
+  // Claims whose release failed on the cache: taken again before the key is counted, or the retry would find them.
+  const unreleased = new Set<string>();
 
   const firstTime = async (key: string): Promise<boolean> => {
     // This process's own claims are kept too, so the cache going or coming back between two sends cannot mail twice.
@@ -33,7 +35,15 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
     const shared = cache();
     if (shared) {
       try {
-        return (await shared.increment(key, { ttl: SENT_TTL_MS / 1000 })) <= 1;
+        if (unreleased.has(key)) {
+          await shared.delete(key);
+          unreleased.delete(key);
+        }
+        if ((await shared.increment(key, { ttl: SENT_TTL_MS / 1000 })) <= 1)
+          return true;
+        // Another process holds the claim and may still fail to send: a record here would turn its release into a lost mail.
+        local.delete(key);
+        return false;
       } catch {
         // Only this process's claim counts.
       }
@@ -43,9 +53,11 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
 
   const release = async (key: string): Promise<void> => {
     local.delete(key);
-    await cache()
-      ?.delete(key)
-      .catch(() => undefined);
+    try {
+      await cache()?.delete(key);
+    } catch {
+      unreleased.add(key);
+    }
   };
 
   return async (message) => {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -13,6 +14,9 @@ from app.services.notification.types import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The toggle is already done; Node's own timeout is 60 s, so a slow broker must not hold the answer past it.
+_NOTICE_TIMEOUT_S = 10.0
 
 
 async def tell_owner_of_toggle(
@@ -33,15 +37,18 @@ async def tell_owner_of_toggle(
         what = "sync" if toggle_type == "sync" else "agent access"
         state = "on" if enabled else "off"
         name = instance.get("name") or instance.get("type") or "Your connector"
-        await container.connector_notification_service().publish_notification(
-            org_id=org_id,
-            origin=NotificationOrigin.CONNECTOR,
-            type=kind,
-            severity=NotificationSeverity.INFO,
-            title=f"{name}: {what} turned {state}",
-            message=f"An admin turned {what} {state} for your connector {name}.",
-            redirect_link=f"workspace/connectors/{instance.get('scope')}/?connectorType={instance.get('type')}",
-            recipient_user_ids=[owner],
+        await asyncio.wait_for(
+            container.connector_notification_service().publish_notification(
+                org_id=org_id,
+                origin=NotificationOrigin.CONNECTOR,
+                type=kind,
+                severity=NotificationSeverity.INFO,
+                title=f"{name}: {what} turned {state}",
+                message=f"An admin turned {what} {state} for your connector {name}.",
+                redirect_link=f"workspace/connectors/{instance.get('scope')}/?connectorType={instance.get('type')}",
+                recipient_user_ids=[owner],
+            ),
+            timeout=_NOTICE_TIMEOUT_S,
         )
     except Exception:
         logger.warning("Could not tell a connector's owner about a toggle", exc_info=True)
