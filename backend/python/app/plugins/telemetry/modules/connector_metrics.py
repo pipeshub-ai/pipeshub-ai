@@ -5,7 +5,7 @@
 import threading
 import time
 
-from app.plugins.telemetry.backend import METRICS_BACKEND
+from app.plugins.telemetry.backend import METRICS_BACKEND, GaugeHandle
 
 # Gauge is current state, so clearing + re-setting each refresh (to drop removed
 # connectors) is correct.
@@ -40,35 +40,52 @@ RECORDS = METRICS_BACKEND.gauge(
     "Records the install holds, by connector type and indexing status",
     ["connector_type", "indexing_status", "org"],
 )
+# Which connectors each org has configured and how they are doing, from the same per-org snapshot and with the same
+# org cap: type and one of four statuses (disabled, syncing, failing, healthy), never a connector's name or settings.
+ORG_CONNECTORS = METRICS_BACKEND.gauge(
+    "pipeshub_org_connectors",
+    "Connector instances an org has configured, by connector type and status (disabled, syncing, failing, healthy)",
+    ["connector_type", "status", "org"],
+)
 OTHER = "other"
 MAX_ORGS = 500
 STALE_AFTER_SECONDS = 24 * 60 * 60
 
-_records: dict[str, tuple[float, dict[tuple[str, str], int]]] = {}
+_Counts = dict[tuple[str, str], int]
+_records: dict[str, tuple[float, _Counts, _Counts]] = {}
 _records_lock = threading.Lock()
 
 
-def set_records(org_id: str, counts: dict, *, complete: bool = True) -> None:
-    """Replace one org's record counts (``(connector type, indexing status) -> count``) and rebuild the gauge.
+def _rebuild(gauge: GaugeHandle, by_org: dict[str, _Counts]) -> None:
+    series: dict[tuple[str, str, str], int] = {}
+    # sorted: which orgs keep their own series must not depend on arrival order
+    for index, org in enumerate(sorted(by_org)):
+        label = org if index < MAX_ORGS else OTHER
+        for (first, second), count in by_org[org].items():
+            key = (first, second, label)
+            series[key] = series.get(key, 0) + count
+    gauge.clear()
+    for key, count in series.items():
+        gauge.set(*key, value=count)
+
+
+def set_records(org_id: str, counts: dict, *, complete: bool = True, connectors: dict | None = None) -> None:
+    """Replace one org's record counts (``(connector type, indexing status) -> count``) and connector counts
+    (``(connector type, status) -> instances``), and rebuild both gauges.
 
     A count that is not ``complete`` is still the best known, so it is shown like any other.
     """
     now = time.monotonic()
     with _records_lock:
-        _records[org_id] = (now, {(str(c), str(s)): int(n) for (c, s), n in counts.items()})
-        for stale in [org for org, (seen, _c) in _records.items() if now - seen > STALE_AFTER_SECONDS]:
+        _records[org_id] = (
+            now,
+            {(str(c), str(s)): int(n) for (c, s), n in counts.items()},
+            {(str(c), str(s)): int(n) for (c, s), n in (connectors or {}).items()},
+        )
+        for stale in [org for org, (seen, _r, _c) in _records.items() if now - seen > STALE_AFTER_SECONDS]:
             del _records[stale]
-        series: dict[tuple[str, str, str], int] = {}
-        # sorted: which orgs keep their own series must not depend on arrival order
-        for index, org in enumerate(sorted(_records)):
-            _seen, org_counts = _records[org]
-            label = org if index < MAX_ORGS else OTHER
-            for (connector, status), count in org_counts.items():
-                key = (connector, status, label)
-                series[key] = series.get(key, 0) + count
-        RECORDS.clear()
-        for key, count in series.items():
-            RECORDS.set(*key, value=count)
+        _rebuild(RECORDS, {org: records for org, (_s, records, _c) in _records.items()})
+        _rebuild(ORG_CONNECTORS, {org: instances for org, (_s, _r, instances) in _records.items()})
 
 
 def forget_records() -> None:
@@ -76,6 +93,7 @@ def forget_records() -> None:
     with _records_lock:
         _records.clear()
         RECORDS.clear()
+        ORG_CONNECTORS.clear()
 
 
 # The boot resume of connectors after a restart (app/connectors/core/sync/resume_claim.py).

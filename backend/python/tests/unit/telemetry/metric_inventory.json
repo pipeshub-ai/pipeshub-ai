@@ -1064,6 +1064,14 @@
   ],
   "type": "histogram"
  },
+ "pipeshub_org_connectors": {
+  "labels": [
+   "connector_type",
+   "status",
+   "org"
+  ],
+  "type": "gauge"
+ },
  "pipeshub_org_context_missing": {
   "labels": [
    "service"
