@@ -28788,6 +28788,18 @@ components:
         status:
           type: string
           enum: [success]
+    SkillFileWriteStatus:
+      type: object
+      additionalProperties: false
+      description: Acknowledgement of a file upload, with the warning the file is stored with.
+      required: [status, warning]
+      properties:
+        status:
+          type: string
+          enum: [success]
+        warning:
+          type: string
+          nullable: true
     SkillsServiceError:
       type: object
       additionalProperties: false
@@ -84495,13 +84507,7 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/SkillOperationStatus'
-                  - type: object
-                    properties:
-                      warning:
-                        type: string
-                        nullable: true
+                $ref: '#/components/schemas/SkillFileWriteStatus'
         '400':
           description: Invalid path, or the file exceeds the per-skill budget
           content:
