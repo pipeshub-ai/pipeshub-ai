@@ -2014,6 +2014,8 @@ export interface StreamChatRequest {
    * is ignored").
    */
   projectId?: string;
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
   /**
    * `durable`: the default chat's Agent mode asks for the harness (ASSIST1).
    * `legacy`: the "New agent harness" switch is off (CTL-7). The server
@@ -2440,6 +2442,10 @@ export interface SearchRequest {
   filters: Partial<ChatKnowledgeFilters>;
   /** false: not saved to search history (a refinement of a search already there). */
   saveHistory?: boolean;
+  /** A search inside a project: the server searches only the project's sources (`searchScopeOf`). */
+  projectId?: string;
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
 }
 
 /** A person named on a result, worked out by the server for the reader. */
@@ -2504,7 +2510,9 @@ export interface SearchResultItem {
 export interface UnindexedMatch {
   recordId: string;
   recordName: string;
+  /** The app's name as the reader sees it (an instance may be renamed); `connectorId` names the app itself. */
   connector?: string | null;
+  connectorId?: string | null;
   note?: string;
 }
 
