@@ -1,6 +1,6 @@
 # Repo-local Semgrep rules for the security gate (scripts/security/gate.py). Versioned with the code and read from this
 # directory only: the gate never fetches a registry pack. Every rule here is a pattern a reviewer rejects on sight, kept
-# narrow so a clean tree passes; add a rule with a positive and a negative case in scripts/security/semgrep/testdata/.
+# narrow so a clean tree passes; add a rule with a positive and a negative case in scripts/security/test_gate.py.
 rules:
   - id: pipeshub-cypher-fstring
     languages: [python]
@@ -10,7 +10,7 @@ rules:
       ($name); only a label or relationship name from a fixed allow-list may be interpolated, through a helper that
       validates it.
     pattern-either:
-      - pattern-regex: '(?s)\bf(?:"""|'' ''|"|'')[ \t\r\n]*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b[^\n]*\{(?![{])'
+      - pattern-regex: '(?s)\bf(?:"""\s*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b(?:(?!""").)*?|''''''\s*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b(?:(?!'''''').)*?|"[ \t]*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b[^"\n]*?|''[ \t]*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b[^''\n]*?)(?<!\{)\{(?!\{)'
       - pattern: |
           "...MATCH ...{}...".format(...)
     paths:

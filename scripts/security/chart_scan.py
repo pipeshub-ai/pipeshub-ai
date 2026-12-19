@@ -31,8 +31,9 @@ HERE = Path(__file__).resolve().parent
 REPO = Path(os.environ.get("REPO_ROOT", HERE.parents[1]))
 PROFILES = HERE / "chart-profiles"
 EXCEPTIONS = HERE / "chart-exceptions"
-# A site-specific layer, absent from this tree by default: overlay/chart-profiles/<name>.json adds a profile or replaces the
-# one of that name, and overlay/chart-exceptions/<name>.txt replaces that profile's exception file.
+# A site-specific layer, absent from this tree by default: overlay/chart-profiles/<name>.json adds a profile (it cannot
+# replace a committed one), and overlay/chart-exceptions/<name>.txt replaces that profile's exception file. A change under
+# overlay/ runs the chart part of the gate (gate.py CHART_RE).
 OVERLAY = HERE / "overlay"
 CHART = "deployment/helm/pipeshub-ai"
 # Placeholder credentials the chart's own render guards demand. Never installed.
@@ -52,7 +53,12 @@ def load_profiles(directory: Path = PROFILES, overlay: Path | None = None) -> di
     profiles: dict[str, dict] = {}
     paths = sorted(directory.glob("*.json"))
     if overlay is not None and overlay.is_dir():
-        paths += sorted(overlay.glob("*.json"))
+        committed = {path.stem for path in paths}
+        for path in sorted(overlay.glob("*.json")):
+            if path.stem in committed:
+                raise ScanError(f"{path.name}: an overlay profile adds a profile; it cannot replace the reviewed "
+                                f"{directory.name}/{path.name}")
+            paths.append(path)
     for path in paths:
         name = path.stem
         if not _NAME.match(name):

@@ -125,9 +125,42 @@ class CtxTest(unittest.TestCase):
     def test_the_gate_source_does_not_trip_its_own_cypher_rule(self) -> None:
         # The self-test plants an f-string Cypher statement; its text is assembled so gate.py itself stays clean
         # under the regex rule in semgrep/injection.yml (the gate scans its own changes).
-        rules = (HERE / "semgrep" / "injection.yml").read_text()
-        regex = re.search(r"pattern-regex: '(\(\?s\).*?)'\n", rules).group(1).replace("''", "'")
-        self.assertIsNone(re.search(regex, (HERE / "gate.py").read_text()))
+        self.assertIsNone(re.search(cypher_fstring_regex(), (HERE / "gate.py").read_text()))
+
+
+def cypher_fstring_regex() -> str:
+    """The pattern-regex of pipeshub-cypher-fstring, unquoted from its YAML single-quoted scalar."""
+    lines = (HERE / "semgrep" / "injection.yml").read_text().splitlines()
+    start = lines.index("  - id: pipeshub-cypher-fstring")
+    line = next(x for x in lines[start:] if x.strip().startswith("- pattern-regex: '"))
+    return line.split("pattern-regex: ", 1)[1].strip()[1:-1].replace("''", "'")
+
+
+class CypherRuleTest(unittest.TestCase):
+    # Positive and negative cases for the regex rule (Python re and Semgrep's PCRE2 agree on this syntax).
+    FLAGGED = (
+        'q = f"MATCH (n {{id: \'{x}\'}}) RETURN n"',
+        "q = f'MERGE (n:Doc {{id: {x}}})'",
+        "q = f\'\'\'MATCH (n {x}) RETURN n\'\'\'",
+        'q = f"""\n    MATCH (d:{label})\n    WHERE d.orgId = $org_id\n"""',
+        'q = f"""MATCH (n)\nWHERE n.id = $id\nAND n.kind = {kind}\n"""',
+        'q = f"OPTIONAL MATCH (n) WHERE n.id = {x}"',
+    )
+    CLEAN = (
+        'q = "MATCH (n {name: $name}) RETURN n"',
+        'q = f"MATCH (n {{name: $name}}) RETURN n"',
+        'q = f"""\nMATCH (n {{id: $id}})\nRETURN n\n"""\nd = {"a": 1}',
+        'q = f"MATCH (n) RETURN n"\nd = {"a": 1}',
+        'q = rf"{x}"',
+        'm = f"no cypher here {x}"',
+    )
+
+    def test_each_flagged_form_matches_and_each_clean_form_does_not(self) -> None:
+        regex = re.compile(cypher_fstring_regex())
+        for text in self.FLAGGED:
+            self.assertIsNotNone(regex.search(text), text)
+        for text in self.CLEAN:
+            self.assertIsNone(regex.search(text), text)
 
 
 class SummaryAndBaseTest(unittest.TestCase):
@@ -200,7 +233,8 @@ class RelevanceTest(unittest.TestCase):
 
     def test_chart_regex_covers_every_helm_tree_and_the_gate_files(self) -> None:
         for path in ("deployment/helm/pipeshub-ai/values.yaml", "deployment/x/helm/values.yaml", "scripts/security/chart_scan.py",
-                     "scripts/security/tools.lock"):
+                     "scripts/security/tools.lock", "scripts/security/overlay/chart-exceptions/eks.txt",
+                     "scripts/security/overlay/chart-profiles/x.json"):
             self.assertTrue(gate.CHART_RE.match(path), path)
         self.assertFalse(gate.CHART_RE.match("docs/deployment/helm/x.md"))
 
@@ -236,19 +270,21 @@ class OfflineAndProfilesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(chart_scan.ScanError, "no chart profile"):
             chart_scan.load_profiles(Path(tmp))
 
-    def test_an_overlay_profile_adds_or_replaces_a_profile_by_name(self) -> None:
+    def test_an_overlay_profile_adds_a_profile_and_cannot_replace_a_committed_one(self) -> None:
+        # A reviewed profile (say dind) must not be swapped for a weaker render by a file in another directory.
         with tempfile.TemporaryDirectory() as tmp:
             base, over = Path(tmp, "base"), Path(tmp, "over")
             base.mkdir()
             over.mkdir()
             (base / "a.json").write_text('{"set": ["x=1"]}')
             (base / "b.json").write_text('{"set": ["b=1"]}')
-            (over / "a.json").write_text('{"set": ["x=2"]}')
             (over / "c.json").write_text('{"set": ["c=1"]}')
             profiles = chart_scan.load_profiles(base, over)
             self.assertEqual(sorted(profiles), ["a", "b", "c"])
-            self.assertEqual(profiles["a"]["set"], ["x=2"])
             self.assertEqual(sorted(chart_scan.load_profiles(base, Path(tmp, "absent"))), ["a", "b"])
+            (over / "a.json").write_text('{"set": ["x=2"]}')
+            with self.assertRaisesRegex(chart_scan.ScanError, "a.json.*replace"):
+                chart_scan.load_profiles(base, over)
 
     def test_an_unknown_profile_key_is_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
