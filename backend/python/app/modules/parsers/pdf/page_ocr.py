@@ -22,9 +22,13 @@ from app.exceptions.indexing_exceptions import (
     AISettingsUnavailableError,
     MultimodalModelNotConfiguredError,
 )
+from app.modules.ocr.provider import OcrBackendError
 from app.modules.parsers import parse_pool, worker_deaths
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
-from app.modules.parsers.pdf.ocr_resolution import resolve_configured_ocr
+from app.modules.parsers.pdf.ocr_resolution import (
+    OcrProviderMisconfiguredError,
+    resolve_configured_ocr,
+)
 from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
@@ -89,6 +93,8 @@ def must_propagate(error: Exception) -> bool:
             RequeueWithoutAttempt,
             LLMUnavailableError,
             RecordGone,
+            OcrBackendError,
+            OcrProviderMisconfiguredError,
         ),
     )
 
@@ -212,6 +218,11 @@ class PageOcrPlan:
                     "Page OCR: %d pages without a text layer left as parsed, no VLM OCR provider or multimodal model is configured",
                     len(extracted),
                 )
+                unread(extracted, "no_model")
+            elif (await indexing_mode()).private:
+                # The mode is read again here: it may have changed since the plan was made, and an OCR provider that is a
+                # remote service must not receive the pages of a private org.
+                logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(extracted)})
                 unread(extracted, "no_model")
             else:
                 spooled = isinstance(source, SpoolHandle)

@@ -10,9 +10,10 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any, Final
 
+from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.modules.ocr.azure_di import AzureDocumentIntelligenceProvider
 from app.modules.parsers.pdf.ocr_handler import OCRStrategy
-from app.utils.env_config import env_float
+from app.utils.env_config import env_float, env_int
 
 if TYPE_CHECKING:
     import logging
@@ -23,6 +24,10 @@ if TYPE_CHECKING:
 TIMEOUT_ENV: Final = "AZURE_DI_DOCUMENT_TIMEOUT_SECONDS"
 BASE_TIMEOUT_S: Final = 60.0
 PER_PAGE_TIMEOUT_S: Final = 3.0
+# The most pages one document may have for Azure to read (the same default as the model route's ``VLM_OCR_MAX_PAGES``): a
+# document is sent whole, and sent again, and billed again, when a call times out.
+MAX_PAGES_ENV: Final = "AZURE_DI_MAX_PAGES"
+DEFAULT_MAX_PAGES: Final = 500
 
 
 def document_timeout_s(pages: int) -> float:
@@ -62,6 +67,11 @@ class AzureDIOCRStrategy(OCRStrategy):
         if count <= 0:
             self.document_analysis_result = {"pages": [], "unreadable_pages": []}
             return
+        max_pages = max(1, env_int(MAX_PAGES_ENV, DEFAULT_MAX_PAGES))
+        if count > max_pages:
+            raise DocumentProcessingError(
+                f"The file is too large for OCR: {count} pages, more than the {max_pages} read with OCR ({MAX_PAGES_ENV})"
+            )
         wanted = list(range(1, count + 1))
         result = await self._provider.recognize(content, wanted, timeout_s=document_timeout_s(count))
         by_number = {p.page_number: p for p in result.pages}

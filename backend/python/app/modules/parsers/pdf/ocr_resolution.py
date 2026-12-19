@@ -20,6 +20,11 @@ if TYPE_CHECKING:
 
     from app.config.configuration_service import ConfigurationService
 
+class OcrProviderMisconfiguredError(DocumentProcessingError):
+    """The org's configured OCR provider cannot be used as saved (an Azure entry with no endpoint or key). A fact about the
+    settings: final for the record, answered 422 by the parsing service, and never read from the text layer instead."""
+
+
 # Providers whose handler returns ``{"pages": [{"page_number", "markdown"}], "unreadable_pages": [...]}``.
 PAGE_MARKDOWN_PROVIDERS = frozenset({OCRProvider.VLM_OCR.value, OCRProvider.AZURE_DI.value})
 
@@ -43,7 +48,7 @@ def resolve_configured_ocr(
 
     ``handler_factory`` builds the handler (``OCRHandler``); a caller passes its own to be able to substitute it.
 
-    Raises ``DocumentProcessingError`` for an Azure Document Intelligence entry with no endpoint or key.
+    Raises ``OcrProviderMisconfiguredError`` for an Azure Document Intelligence entry with no endpoint or key.
     """
     entries = (ai_models or {}).get("ocr") if isinstance(ai_models, Mapping) else None
     for entry in entries or []:
@@ -59,7 +64,7 @@ def resolve_configured_ocr(
             configuration = configuration if isinstance(configuration, Mapping) else {}
             endpoint, key = configuration.get("endpoint"), configuration.get("apiKey")
             if not endpoint or not key:
-                raise DocumentProcessingError(
+                raise OcrProviderMisconfiguredError(
                     "Azure Document Intelligence is the OCR provider but has no endpoint or API key; set both in the "
                     "AI model settings.",
                     details={"provider": provider},

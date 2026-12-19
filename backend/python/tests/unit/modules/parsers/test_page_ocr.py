@@ -678,3 +678,35 @@ async def test_a_page_with_two_causes_is_counted_once_under_the_first_in_the_pri
 
     assert sorted(counted) == ["over_cap", "refused", "unreadable", "unreadable"]
     assert parsed.unread_pages == [1, 2, 3, 4]
+
+
+@pytest.mark.asyncio
+async def test_an_ocr_service_outage_is_raised_for_a_retry_not_indexed_as_unread(pdf: bytes) -> None:
+    from app.modules.ocr.provider import OcrBackendError
+
+    handler = MagicMock()
+    handler.process_document = AsyncMock(side_effect=OcrBackendError("Azure Document Intelligence did not answer in time"))
+    with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), pytest.raises(OcrBackendError):
+        await _read(pdf)
+
+
+@pytest.mark.asyncio
+async def test_an_ocr_provider_saved_without_its_credentials_refuses_the_record(pdf: bytes) -> None:
+    from app.modules.parsers.pdf.ocr_resolution import OcrProviderMisconfiguredError
+
+    with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(side_effect=OcrProviderMisconfiguredError("set both"))), \
+            pytest.raises(OcrProviderMisconfiguredError):
+        await _read(pdf)
+
+
+@pytest.mark.asyncio
+async def test_a_mode_that_turned_private_after_the_plan_sends_nothing(pdf: bytes) -> None:
+    from types import SimpleNamespace
+
+    handler = _stub_handler()
+    modes = [SimpleNamespace(private=False), SimpleNamespace(private=True)]
+    with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), \
+            patch.object(page_ocr, "indexing_mode", AsyncMock(side_effect=modes)):
+        _, read = await _read(pdf)
+    assert handler.process_document.await_count == 0
+    assert (read.ocr_pages, read.unread_pages) == ([], [2])

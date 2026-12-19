@@ -148,3 +148,34 @@ async def test_the_provider_is_called_with_that_deadline(monkeypatch: pytest.Mon
     monkeypatch.setattr(azure_di_ocr_strategy.AzureDocumentIntelligenceProvider, "recognize", spy)
     await _handler().process_document(fake.scanned_pdf(4))
     assert seen == [document_timeout_s(4)] == [72.0]
+
+
+@pytest.mark.asyncio
+async def test_a_document_over_the_page_limit_is_refused_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, azure: type[fake.FakeAzureClient]
+) -> None:
+    from app.exceptions.indexing_exceptions import DocumentProcessingError
+
+    monkeypatch.setenv(azure_di_ocr_strategy.MAX_PAGES_ENV, "2")
+    with pytest.raises(DocumentProcessingError, match="too large for OCR"):
+        await _handler().process_document(fake.scanned_pdf(3))
+    assert azure.calls == []
+    result = await _handler().process_document(fake.scanned_pdf(2))
+    assert len(result["pages"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_one_deadline_covers_the_submission_and_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from app.modules.ocr.azure_di import AzureDocumentIntelligenceProvider
+
+    class _SlowSubmit(fake.FakeAzureClient):
+        async def begin_analyze_document(self, *_a: object, **_k: object) -> Any:  # noqa: ANN401
+            await asyncio.sleep(5)
+
+    provider = AzureDocumentIntelligenceProvider(
+        {"configuration": {"endpoint": ENDPOINT, "apiKey": SECRET}}, client_factory=_SlowSubmit
+    )
+    with pytest.raises(OcrBackendError, match="in time"):
+        await provider.recognize(fake.scanned_pdf(1), [1], timeout_s=0.05)

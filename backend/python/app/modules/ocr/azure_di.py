@@ -102,12 +102,15 @@ class AzureDocumentIntelligenceProvider:
             raise OcrBackendError("The Azure Document Intelligence entry has no endpoint or key")
         wanted = sorted(set(page_numbers))
         client = self._client_factory(self._endpoint, self._api_key)
+
+        async def analyse() -> Any:  # noqa: ANN401 - the SDK's AnalyzeResult
+            poller = await client.begin_analyze_document(self.MODEL, document=pdf, pages=page_spec(wanted))
+            return await poller.result()
+
         try:
             async with client:
-                poller = await client.begin_analyze_document(
-                    self.MODEL, document=pdf, pages=page_spec(wanted)
-                )
-                analysis = await asyncio.wait_for(poller.result(), timeout=timeout_s)
+                # One deadline for the submission and the wait for the result.
+                analysis = await asyncio.wait_for(analyse(), timeout=timeout_s)
         except asyncio.TimeoutError as exc:
             raise OcrBackendError("Azure Document Intelligence did not answer in time") from exc
         except Exception as exc:
