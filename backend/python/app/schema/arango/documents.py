@@ -1040,6 +1040,8 @@ code_file_record_schema={
             # type_definition | generated -- see parsers/code_parser/file_role.py
             "fileRole": {"type": ["string", "null"]},
             "commitSha": {"type": ["string", "null"]},
+            # Set by a connector that found the file over its download limit without reading it; every write replaces it.
+            "sourceOverSizeLimit": {"type": ["boolean", "null"]},
             # The record's connector and record group, copied from it, so a path is looked up within one repo.
             "connectorId": {"type": ["string", "null"]},
             "recordGroupId": {"type": ["string", "null"]},
