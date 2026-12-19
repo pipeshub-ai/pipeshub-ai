@@ -475,6 +475,7 @@ async def _execute_fetch_record(
     from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
     from app.agents.agent_loop.private_turn import (
         PARTIAL_READ_STATE_KEY,
+        WHOLE_RECORD_READS_STATE_KEY,
         fetch_chars_within,
         fetch_text_within,
         fetch_tokens_left,
@@ -820,7 +821,9 @@ async def _execute_fetch_record(
                 note = _showing_note(record, outcome, whole=wants_everything)
                 if note and wants_everything:
                     context.tool_state[PARTIAL_READ_STATE_KEY] = True
-                    note_partial_coverage(context, *_section_counts(record, outcome))
+                    note_partial_coverage(
+                        context, *_section_counts(record, outcome), record.get("record_name"), record.get("id"),
+                    )
                 rendered += note
             parts.append(rendered)
             rendered_of[record_key] = rendered
@@ -886,10 +889,15 @@ async def _execute_fetch_record(
                 shown_blocks = _blocks_in(record, shown_blocks, kept_text[record_key])
                 if wants_everything:
                     context.tool_state[PARTIAL_READ_STATE_KEY] = True
-                    note_partial_coverage(context, *_section_counts(record, shown_blocks))
+                    note_partial_coverage(
+                        context, *_section_counts(record, shown_blocks), record.get("record_name"), record.get("id"),
+                    )
             if complete:
                 context.full_records_fetched.add(rid)
                 context.tool_state.setdefault("full_records_fetched", set()).add(rid)
+                if start_block == 0:
+                    # Read from its first section to its last: a continuation that reaches the end does not count.
+                    context.tool_state.setdefault(WHOLE_RECORD_READS_STATE_KEY, set()).add(rid)
             if getattr(context, "include_retrieval_context", False):
                 # The record lands in `virtual_record_id_to_result` whole, but
                 # only the budgeted blocks reach the model; the ledger reports
