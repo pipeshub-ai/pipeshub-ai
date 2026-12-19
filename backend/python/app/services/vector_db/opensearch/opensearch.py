@@ -49,6 +49,7 @@ Performance optimisations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from collections.abc import Iterable, Mapping
@@ -107,6 +108,7 @@ from app.services.vector_db.models import (
 from app.services.vector_db.opensearch.config import OpenSearchConfig
 from app.services.vector_db.opensearch.errors import classify_opensearch_search_error
 from app.services.vector_db.opensearch.utils import (
+    DEFAULT_MAX_TERMS_COUNT,
     PAGE_CONTENT_FIELD,
     PAGE_CONTENT_MAPPING,
     STEMMED_PAGE_CONTENT_FIELD,
@@ -114,6 +116,7 @@ from app.services.vector_db.opensearch.utils import (
     OpenSearchUtils,
 )
 from app.services.vector_db.storage_layout import refuse_unsupported
+from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
 from app.utils.loop_local import LoopLocal, running_loop
 
@@ -169,6 +172,10 @@ _UNREFRESHED_MAX = 10_000
 _DEFAULT_VISIBLE_AFTER_SECONDS = 35.0  # the 30 s refresh_interval the provider creates indexes with, and a margin
 _VISIBLE_MARGIN_SECONDS = 5.0
 _INTERVAL_REREAD_SECONDS = 60.0
+# A max_terms_count read that failed (or found no index yet) is asked again after this, not kept for the process.
+_MAX_TERMS_RETRY_SECONDS = 60.0
+# A limit that was read is read again after this: an operator can lower it, or point an alias at an index with a lower one.
+_MAX_TERMS_REREAD_SECONDS = 300.0
 _INTERVAL_UNITS = {"nanos": 1e-9, "micros": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 
 
@@ -256,6 +263,7 @@ class OpenSearchService(IVectorDBService):
         # Per index: (seconds after which a write is visible, or None when the index does not refresh on
         # its own or the setting is unknown; read at). Re-read now and then, so an operator change is seen.
         self._visible_after: dict[str, tuple[float | None, float]] = {}
+        self._max_terms: dict[str, tuple[int, float]] = {}
 
     @property
     def client(self) -> AsyncOpenSearch | None:
@@ -317,6 +325,7 @@ class OpenSearchService(IVectorDBService):
         self.__dict__.setdefault("_scope_mapped", set()).discard(collection_name)
         self.__dict__.setdefault("scope_blocked", set()).discard(collection_name)
         self.__dict__.setdefault("_rescore_spaces", {}).pop(collection_name, None)
+        self.__dict__.setdefault("_max_terms", {}).pop(collection_name, None)
 
     async def _rescore_space(self, collection_name: str) -> str | None:
         """The space type of the index's dense field when the index quantizes it (its k-NN scores then depend on the segment layout, see
@@ -987,7 +996,7 @@ class OpenSearchService(IVectorDBService):
         two fields does not transfer every chunk's text.
         """
         await self._assert_connected()
-        bool_query = OpenSearchUtils.filter_expression_to_bool_query(scroll_filter)
+        bool_query = OpenSearchUtils.filter_expression_to_bool_query(scroll_filter, await self._max_terms_count(collection_name))
         source: Dict[str, Any] = (
             {"includes": list(with_payload)}
             if with_payload
@@ -1041,7 +1050,7 @@ class OpenSearchService(IVectorDBService):
         await self._assert_connected()
         page_size = min(limit, 10000)  # the store's page ceiling: a full page of that size, not of *limit*, means there may be more
         body: dict[str, Any] = {
-            "query": OpenSearchUtils.filter_expression_to_bool_query(scroll_filter),
+            "query": OpenSearchUtils.filter_expression_to_bool_query(scroll_filter, await self._max_terms_count(collection_name)),
             "size": page_size,
             "sort": [{"point_id": "asc"}],
         }
@@ -1069,7 +1078,8 @@ class OpenSearchService(IVectorDBService):
     async def count_points(self, collection_name: str, count_filter: FilterExpression) -> int:
         await self._assert_connected()
         result = await self.client.count(  # type: ignore
-            index=collection_name, body={"query": OpenSearchUtils.filter_expression_to_bool_query(count_filter)},
+            index=collection_name,
+            body={"query": OpenSearchUtils.filter_expression_to_bool_query(count_filter, await self._max_terms_count(collection_name))},
         )
         if result.get("_shards", {}).get("failed"):
             raise PartialResult(f"{collection_name}: {result['_shards']['failed']} shard(s) failed to count")
@@ -1137,6 +1147,34 @@ class OpenSearchService(IVectorDBService):
             self.__dict__["_max_clause_count"] = limit
         return self.__dict__["_max_clause_count"]
 
+    async def _max_terms_count(self, collection_name: str) -> int:
+        """The smallest ``index.max_terms_count`` of the indices ``collection_name`` names (an alias can name several), kept
+        for ``_MAX_TERMS_REREAD_SECONDS`` once read. A failed read, or an index not created yet, gives the default and is asked
+        again after ``_MAX_TERMS_RETRY_SECONDS``, so a search never pays a failing settings read each time."""
+        limits = self.__dict__.setdefault("_max_terms", {})
+        cached = limits.get(collection_name)
+        if cached is not None and time.monotonic() < cached[1]:
+            return cached[0]
+        try:
+            reply = await self.client.indices.get_settings(  # type: ignore
+                index=collection_name, name="index.max_terms_count", include_defaults=True, flat_settings=True,
+            )
+            found = [
+                int(raw) for body in reply.values()
+                if (raw := (body.get("settings") or {}).get("index.max_terms_count")
+                    or (body.get("defaults") or {}).get("index.max_terms_count")) is not None
+            ]
+            limits[collection_name] = (min(found, default=DEFAULT_MAX_TERMS_COUNT), time.monotonic() + _MAX_TERMS_REREAD_SECONDS)
+        except NotFoundError:
+            limits[collection_name] = (DEFAULT_MAX_TERMS_COUNT, time.monotonic() + _MAX_TERMS_RETRY_SECONDS)
+        except Exception as exc:
+            log_failure(
+                logger, "vector_db.opensearch.max_terms_count_unread", exc, level=logging.WARNING,
+                include_error_text=False, collection=collection_name, assumed=DEFAULT_MAX_TERMS_COUNT,
+            )
+            limits[collection_name] = (DEFAULT_MAX_TERMS_COUNT, time.monotonic() + _MAX_TERMS_RETRY_SECONDS)
+        return limits[collection_name][0]
+
     async def query_nearest_points(
         self,
         collection_name: str,
@@ -1150,7 +1188,9 @@ class OpenSearchService(IVectorDBService):
             return [OpenSearchUtils.hit_to_search_result(h) for h in result.get("hits", {}).get("hits", [])]
 
         async def _one_search(req: HybridSearchRequest) -> List[SearchResult]:
-            body = OpenSearchUtils.build_hybrid_query(req, await self._clause_limit() if req.scope_filter is not None else 1024)
+            body = OpenSearchUtils.build_hybrid_query(
+                req, await self._clause_limit() if req.scope_filter is not None else 1024, await self._max_terms_count(collection_name),
+            )
             if req.dense_query is None and not req.text_query:
                 # Nothing ranks the points: the filter alone, every score equal.
                 return stable_ties(await _hits(body))
@@ -1354,7 +1394,7 @@ class OpenSearchService(IVectorDBService):
             )
         require_filter_org(filter)
         await self._assert_connected()
-        bool_query = OpenSearchUtils.filter_expression_to_bool_query(filter)
+        bool_query = OpenSearchUtils.filter_expression_to_bool_query(filter, await self._max_terms_count(collection_name))
         # ``refresh`` (after the delete) is opt-in: the connector cleanup asks for it because it re-reads
         # the matched set to decide when it is done; per-record deletes must not.
         # The query runs on the last refreshed view (the index refreshes every 30 s on purpose). A
@@ -1413,7 +1453,7 @@ class OpenSearchService(IVectorDBService):
             payload = self._without_scope(payload)
             if not payload:
                 return
-        bool_query = OpenSearchUtils.filter_expression_to_bool_query(points)
+        bool_query = OpenSearchUtils.filter_expression_to_bool_query(points, await self._max_terms_count(collection_name))
         script_parts = []
         params: Dict[str, Any] = {}
         for key, value in payload.items():
@@ -1578,7 +1618,9 @@ class OpenSearchService(IVectorDBService):
         await self._assert_connected()
         if not await self._guard_scope_mapping(collection_name, {field: [new]}):
             return None
-        query: dict[str, Any] = OpenSearchUtils.filter_expression_to_bool_query(points)
+        query: dict[str, Any] = OpenSearchUtils.filter_expression_to_bool_query(
+            points, await self._max_terms_count(collection_name),
+        )
         stamp = ""
         if fence is not None:
             # the query skips a point a later reader wrote; the script checks again when it runs, and a point it changes takes the fence

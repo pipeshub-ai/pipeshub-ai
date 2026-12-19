@@ -14,7 +14,8 @@ Tests cover:
 import pytest
 from unittest.mock import MagicMock
 
-from app.services.vector_db.opensearch.utils import OpenSearchUtils
+from app.services.vector_db.filters import FilterTooLarge
+from app.services.vector_db.opensearch.utils import DEFAULT_MAX_TERMS_COUNT, MAX_FILTER_TERMS, OpenSearchUtils
 
 # OpenSearchUtils is pure and needs no SDK; only the service import does. Keep the
 # skip on the service tests alone so the util assertions still run without opensearch-py.
@@ -601,3 +602,200 @@ class TestFilterCollection:
             min_should_match=1,
         )
         assert result.min_should_match == 1
+
+
+# ---------------------------------------------------------------------------
+# Value lists longer than index.max_terms_count
+# ---------------------------------------------------------------------------
+
+def _vrids(n: int) -> list[str]:
+    return [f"vr-{i}" for i in range(n)]
+
+
+def _chunks(clause: dict) -> list[list[str]]:
+    assert clause["bool"]["minimum_should_match"] == 1 and set(clause["bool"]) == {"should", "minimum_should_match"}
+    return [c["terms"]["metadata.virtualRecordId"] for c in clause["bool"]["should"]]
+
+
+class TestLongTermsLists:
+
+    def test_constants(self) -> None:
+        assert (DEFAULT_MAX_TERMS_COUNT, MAX_FILTER_TERMS) == (65_536, 200_000)
+
+    def test_a_list_at_the_limit_is_one_terms_query(self) -> None:
+        values = _vrids(65_536)
+        clause = OpenSearchUtils._field_condition_to_clause(FieldCondition(key="metadata.virtualRecordId", values=values))
+        assert clause == {"terms": {"metadata.virtualRecordId": values}}
+
+    def test_one_value_over_the_limit_splits_into_two_ored_chunks(self) -> None:
+        values = _vrids(65_537)
+        chunks = _chunks(OpenSearchUtils._field_condition_to_clause(FieldCondition(key="metadata.virtualRecordId", values=values)))
+        assert [len(c) for c in chunks] == [65_536, 1]
+        assert [v for c in chunks for v in c] == values
+
+    def test_chunks_follow_the_index_limit(self) -> None:
+        values = _vrids(7)
+        chunks = _chunks(OpenSearchUtils._field_condition_to_clause(FieldCondition(key="metadata.virtualRecordId", values=values), 3))
+        assert chunks == [values[0:3], values[3:6], values[6:7]]
+
+    def test_in_must_not_the_chunks_sit_under_the_negation(self) -> None:
+        values = _vrids(70_000)
+        query = OpenSearchUtils.filter_expression_to_bool_query(FilterExpression(
+            must=[FieldCondition(key="metadata.orgId", value="o1")],
+            must_not=[FieldCondition(key="metadata.virtualRecordId", values=values)],
+        ))
+        (negated,) = query["bool"]["must_not"]
+        assert [len(c) for c in _chunks(negated)] == [65_536, 4_464]
+
+    def test_the_dense_and_lexical_legs_both_carry_the_chunks(self) -> None:
+        values = _vrids(100_000)
+        body = OpenSearchUtils.build_hybrid_query(HybridSearchRequest(
+            dense_query=[0.1], text_query="x", limit=5,
+            filter=FilterExpression(must=[FieldCondition(key="metadata.virtualRecordId", values=values)]),
+        ), max_terms=40_000)
+        lexical, knn = body["query"]["hybrid"]["queries"]
+        for flt in (lexical["bool"]["filter"][0], knn["knn"]["dense_embedding"]["filter"]):
+            assert [len(c) for c in _chunks(flt["bool"]["must"][0])] == [40_000, 40_000, 20_000]
+
+    def test_the_cap_is_allowed(self) -> None:
+        clause = OpenSearchUtils._field_condition_to_clause(FieldCondition(key="metadata.virtualRecordId", values=_vrids(MAX_FILTER_TERMS)))
+        assert sum(len(c) for c in _chunks(clause)) == MAX_FILTER_TERMS
+
+    @pytest.mark.parametrize("where", ["must", "must_not", "should"])
+    def test_over_the_cap_raises_and_never_truncates(self, where) -> None:
+        cond = FieldCondition(key="metadata.virtualRecordId", values=_vrids(MAX_FILTER_TERMS + 1))
+        with pytest.raises(FilterTooLarge) as caught:
+            OpenSearchUtils.filter_expression_to_bool_query(FilterExpression(**{where: [cond]}))
+        assert (caught.value.count, caught.value.cap, caught.value.store) == (MAX_FILTER_TERMS + 1, MAX_FILTER_TERMS, "OpenSearch")
+        assert isinstance(caught.value, ValueError)
+
+    def test_a_values_count_condition_with_a_long_list_is_chunked_too(self) -> None:
+        clause = OpenSearchUtils._field_condition_to_clause(
+            FieldCondition(key="metadata.virtualRecordId", values=_vrids(65_537), values_count_lte=1)
+        )
+        assert [len(c) for c in _chunks(clause["bool"]["must"][0])] == [65_536, 1]
+
+
+@requires_opensearchpy
+class TestIndexMaxTermsCount:
+
+    def _service(self, settings: object) -> tuple:
+        from unittest.mock import AsyncMock
+
+        service = OpenSearchService.__new__(OpenSearchService)
+        client = AsyncMock()
+        client.indices.get_settings = (
+            AsyncMock(side_effect=settings) if isinstance(settings, Exception) else AsyncMock(return_value=settings)
+        )
+        client.search = AsyncMock(return_value={"hits": {"hits": []}})
+        service.client = client
+        service._cfg = None
+        service._assert_connected = AsyncMock()
+        service._rescore_space = AsyncMock(return_value=None)
+        return service, client
+
+    @staticmethod
+    def _request(n: int) -> HybridSearchRequest:
+        return HybridSearchRequest(
+            text_query="x", limit=5,
+            filter=FilterExpression(must=[FieldCondition(key="metadata.virtualRecordId", values=_vrids(n))]),
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_index_setting_sizes_the_chunks_and_is_read_once(self) -> None:
+        service, client = self._service({"idx-v1": {"settings": {"index.max_terms_count": "4"}}})
+        for _ in range(3):
+            await service.query_nearest_points("idx", [self._request(10)])
+        assert client.indices.get_settings.await_count == 1
+        assert client.indices.get_settings.await_args.kwargs["name"] == "index.max_terms_count"
+        flt = client.search.await_args.kwargs["body"]["query"]["bool"]["filter"][0]
+        assert [len(c) for c in _chunks(flt["bool"]["must"][0])] == [4, 4, 2]
+
+    @pytest.mark.asyncio
+    async def test_the_cluster_default_is_read_when_the_index_sets_none(self) -> None:
+        service, _ = self._service({"idx": {"settings": {}, "defaults": {"index.max_terms_count": "9"}}})
+        assert await service._max_terms_count("idx") == 9
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_setting_assumes_the_default_once(self, caplog) -> None:
+        import logging
+
+        from tests.support.log_capture import failure_line
+
+        service, client = self._service(ConnectionError("node-7.internal:9200 refused"))
+        with caplog.at_level(logging.DEBUG, logger="opensearch_service"):
+            assert await service._max_terms_count("idx") == DEFAULT_MAX_TERMS_COUNT
+            assert await service._max_terms_count("idx") == DEFAULT_MAX_TERMS_COUNT
+        assert client.indices.get_settings.await_count == 1
+        failure_line(caplog.records, "vector_db.opensearch.max_terms_count_unread", "unavailable", logging.WARNING, "node-7")
+
+    @pytest.mark.asyncio
+    async def test_over_the_cap_nothing_is_sent(self) -> None:
+        service, client = self._service({"idx": {"settings": {}}})
+        with pytest.raises(FilterTooLarge):
+            await service.query_nearest_points("idx", [self._request(MAX_FILTER_TERMS + 1)])
+        client.search.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_read_is_tried_again_after_a_short_window(self, monkeypatch) -> None:
+        from unittest.mock import AsyncMock
+
+        from app.services.vector_db.opensearch import opensearch as os_module
+
+        service, client = self._service(ConnectionError("down"))
+        assert await service._max_terms_count("idx") == DEFAULT_MAX_TERMS_COUNT
+        client.indices.get_settings = AsyncMock(return_value={"idx": {"settings": {"index.max_terms_count": "1000"}}})
+        assert await service._max_terms_count("idx") == DEFAULT_MAX_TERMS_COUNT  # inside the window: not asked again
+        now = os_module.time.monotonic()
+        monkeypatch.setattr(os_module.time, "monotonic", lambda: now + os_module._MAX_TERMS_RETRY_SECONDS + 1)
+        assert await service._max_terms_count("idx") == 1000
+        assert client.indices.get_settings.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_read_limit_is_read_again_after_a_while(self, monkeypatch) -> None:
+        """An operator can lower the setting, or point the alias at an index with a lower one, without the process knowing."""
+        from unittest.mock import AsyncMock
+
+        from app.services.vector_db.opensearch import opensearch as os_module
+
+        service, client = self._service({"idx-v1": {"settings": {"index.max_terms_count": "70000"}}})
+        assert await service._max_terms_count("idx") == 70000
+        client.indices.get_settings = AsyncMock(return_value={
+            "idx-v1": {"settings": {"index.max_terms_count": "70000"}},
+            "idx-v2": {"settings": {"index.max_terms_count": "5000"}},
+        })
+        assert await service._max_terms_count("idx") == 70000  # inside the window: not asked again
+        now = os_module.time.monotonic()
+        monkeypatch.setattr(os_module.time, "monotonic", lambda: now + os_module._MAX_TERMS_REREAD_SECONDS + 1)
+        assert await service._max_terms_count("idx") == 5000
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_index_forgets_its_limit(self) -> None:
+        from unittest.mock import AsyncMock
+
+        service, client = self._service({"idx": {"settings": {}}})
+        assert await service._max_terms_count("idx") == DEFAULT_MAX_TERMS_COUNT
+        client.indices.exists = AsyncMock(return_value=True)
+        await service.delete_collection("idx")
+        client.indices.get_settings = AsyncMock(return_value={"idx": {"settings": {"index.max_terms_count": "5000"}}})
+        assert await service._max_terms_count("idx") == 5000
+
+    @pytest.mark.asyncio
+    async def test_an_index_not_created_yet_uses_the_default_without_a_warning(self, caplog) -> None:
+        import logging
+
+        from opensearchpy.exceptions import NotFoundError
+
+        service, _ = self._service(NotFoundError(404, "index_not_found_exception", {}))
+        with caplog.at_level(logging.DEBUG, logger="opensearch_service"):
+            assert await service._max_terms_count("idx") == DEFAULT_MAX_TERMS_COUNT
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    @pytest.mark.asyncio
+    async def test_an_alias_over_several_indices_takes_the_smallest_limit(self) -> None:
+        service, _ = self._service({
+            "idx-v1": {"settings": {"index.max_terms_count": "70000"}},
+            "idx-v2": {"settings": {}, "defaults": {"index.max_terms_count": "65536"}},
+            "idx-v3": {"settings": {"index.max_terms_count": "5000"}},
+        })
+        assert await service._max_terms_count("idx") == 5000
