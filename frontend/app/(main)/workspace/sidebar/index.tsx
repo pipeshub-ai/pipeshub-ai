@@ -1,5 +1,6 @@
 'use client';
 
+import { GettingStartedCard } from '@/app/(main)/components/getting-started/getting-started-card';
 import { useState, type MouseEvent } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -254,11 +255,14 @@ export default function WorkspaceSidebar() {
     <SidebarBase
       header={isMobile ? <WorkspaceSidebarMobileHeader title={t(isPersonalScope ? 'workspaceMenu.personalSettings' : 'workspaceMenu.workspaceSettings')} /> : undefined}
       footer={
-        showEnterprise && !isPersonalScope ? (
-          <Box onClick={closeDrawerOnLinkTap}>
-            <EnterpriseSidebarEntry isActive={isActive(ENTERPRISE_OVERVIEW_ROUTE)} />
-          </Box>
-        ) : undefined
+        <>
+          <GettingStartedCard />
+          {showEnterprise && !isPersonalScope ? (
+            <Box onClick={closeDrawerOnLinkTap}>
+              <EnterpriseSidebarEntry isActive={isActive(ENTERPRISE_OVERVIEW_ROUTE)} />
+            </Box>
+          ) : null}
+        </>
       }
       footerHeight="auto"
       isMobile={isMobile}

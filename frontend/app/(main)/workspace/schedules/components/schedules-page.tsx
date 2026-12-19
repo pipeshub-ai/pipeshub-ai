@@ -112,7 +112,7 @@ export function SchedulesPage() {
       title={t('schedules.mineTitle')}
       description={t('schedules.mineDescription')}
       rightAction={
-        <Button type="button" onClick={() => setDrawer({})}>
+        <Button type="button" data-tour="new-schedule" onClick={() => setDrawer({})}>
           {t('schedules.new')}
         </Button>
       }

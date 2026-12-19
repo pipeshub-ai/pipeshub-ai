@@ -12213,5 +12213,110 @@
         "action": "Invitar personas"
       }
     }
+  },
+  "gettingStarted": {
+    "title": "Primeros pasos",
+    "complete": "Todo listo",
+    "progress": "{{done}} de {{total}} completados",
+    "hide": "Ocultar primeros pasos",
+    "startTour": "Empezar recorrido",
+    "doneSuffix": "Hecho",
+    "dismiss": "Cerrar la guía",
+    "steps": {
+      "ask": {
+        "label": "Haz tu primera pregunta",
+        "description": "Pregunta sobre tu trabajo con tus palabras. Cada respuesta muestra sus fuentes."
+      },
+      "connector": {
+        "label": "Añade tu primer conector",
+        "description": "Conecta una aplicación de tu equipo para que las respuestas salgan de vuestro trabajo."
+      },
+      "askConnector": {
+        "label": "Pregunta a un conector",
+        "description": "Nombra un conector con @ y la respuesta solo leerá esa aplicación."
+      },
+      "skill": {
+        "label": "Usa tu primera habilidad",
+        "description": "Una habilidad es una forma de trabajar guardada. Añádela con /."
+      },
+      "createProject": {
+        "label": "Crea un proyecto",
+        "description": "Un lugar para un trabajo, con sus chats, archivos e instrucciones juntos."
+      },
+      "instructions": {
+        "label": "Añade archivos e instrucciones",
+        "description": "Cada chat del proyecto empieza con ellas, así no pegas el mismo contexto dos veces."
+      },
+      "askProject": {
+        "label": "Pregunta dentro de un proyecto",
+        "description": "Las respuestas usan primero los archivos e instrucciones del proyecto."
+      },
+      "upload": {
+        "label": "Sube tu primer archivo",
+        "description": "Añade los PDF, presentaciones y notas que están fuera de tus aplicaciones para que las respuestas los usen."
+      },
+      "collection": {
+        "label": "Crea tu primera colección",
+        "description": "Reúne los archivos de un tema en un lugar que puedas mantener al día."
+      },
+      "askCollection": {
+        "label": "Pregunta en una colección",
+        "description": "Dirige una pregunta a una colección y la respuesta usará solo esos archivos."
+      },
+      "createAgent": {
+        "label": "Crea tu primer agente",
+        "description": "Describe una tarea que repites y configura un agente que la haga."
+      },
+      "callAgent": {
+        "label": "Pregunta a tu agente",
+        "description": "Encarga una tarea a tu agente en un chat con él."
+      },
+      "approveAction": {
+        "label": "Aprueba su primera acción",
+        "description": "Pregunta antes de actuar, así ves exactamente lo que va a hacer."
+      },
+      "createSchedule": {
+        "label": "Crea tu primera programación",
+        "description": "Elige una tarea que se ejecute sola, cada día o a la hora que elijas."
+      },
+      "runSchedule": {
+        "label": "Ejecútala una vez",
+        "description": "Prueba tu programación ahora en lugar de esperar a su hora."
+      }
+    },
+    "guides": {
+      "ask": "Pregunta lo que quieras sobre tu trabajo.\nLa respuesta muestra sus fuentes.",
+      "connector": "Elige una aplicación de tu equipo para conectarla.",
+      "askConnector": "Escribe @ y elige un conector para preguntarle directamente.",
+      "skill": "Escribe / y elige una habilidad para tu pregunta.",
+      "createProject": "Pulsa Nuevo proyecto para crear uno.",
+      "instructions": "Añade archivos y escribe instrucciones aquí. También se usan las colecciones y conectores que añadas.",
+      "askProject": "Pregunta aquí. Las respuestas parten de los archivos e instrucciones de este proyecto.",
+      "upload": "Usa Nuevo para subir un archivo a esta colección.",
+      "collection": "Usa + para crear una colección sobre un tema.",
+      "askCollection": "Escribe @ y elige una colección. La respuesta usará solo sus archivos.",
+      "createAgent": "Pulsa Nuevo agente para configurar uno.",
+      "callAgent": "Abre uno de tus agentes y pregúntale algo.",
+      "createProjectName": "Ponle nombre al proyecto y di para qué es.",
+      "openProject": "Abre un proyecto para añadir sus archivos e instrucciones.",
+      "createFirst": "Empieza con Nuevo proyecto.",
+      "createAgentFirst": "Primero crea un agente con Nuevo agente.",
+      "openProjectAsk": "Abre tu proyecto para preguntar en él.",
+      "openCollection": "Abre primero una colección y luego usa Nuevo para subir un archivo.",
+      "createCollectionFirst": "Crea primero una colección con + y luego sube archivos a ella.",
+      "createSchedule": "Haz clic en Nueva programación para crear una.",
+      "runSchedule": "Haz clic en Ejecutar ahora para probar esta programación.",
+      "createScheduleFirst": "Crea primero una programación con Nueva programación."
+    },
+    "back": "Atrás",
+    "goals": {
+      "answers": "Obtén respuestas de tu trabajo",
+      "projects": "Trabaja en proyectos",
+      "knowledge": "Prepara tu base de conocimiento",
+      "agents": "Crea un agente",
+      "automate": "Automatiza una tarea rutinaria"
+    },
+    "completeHint": "Ya sabes moverte.",
+    "open": "Abrir: {{step}}"
   }
 }

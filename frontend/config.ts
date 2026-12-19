@@ -30,6 +30,8 @@ export { SignInNotices } from '@/app/(public)/components/sign-in-notices';
 export { AgentBuilder } from '@/app/(main)/agents/agent-builder/agent-builder';
 export { CreateAgentDialog } from '@/app/(main)/agents/components/create-agent-dialog';
 export { ChatSidebarFooter } from '@/app/(main)/chat/sidebar/footer';
+// Steps an edition adds to the Getting started card.
+export { gettingStartedExtraSteps } from '@/app/(main)/components/getting-started/extra-steps';
 export { AgentChatHeader } from '@/app/(main)/chat/components/agent-chat-header';
 export { OAuthAppSelector } from '@/app/(main)/workspace/connectors/components/authenticate-tab/oauth-app-selector';
 // Users page header — Requests + Blocked Users (Admin Org) between search and Invite
