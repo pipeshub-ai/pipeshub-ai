@@ -15,6 +15,7 @@ import re
 import threading
 import time
 import tracemalloc
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -409,6 +410,8 @@ async def test_counters_add_across_workers_where_ratios_would_not() -> None:
 async def test_no_id_in_exported_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fresh random ids through the transport into a real Prometheus registry: none appears in the text."""
     monkeypatch.setattr(flag._Consent, "given", True)  # where recording waits for an admin's consent
+    monkeypatch.setattr(pcm, "WINDOW", pcm.CacheWindow())
+    monkeypatch.setattr(pcm, "GAPS", pcm.ConversationGaps())
     seed = random.randrange(2**32)
     rng = random.Random(seed)
     registry = backend.PrometheusBackend()
@@ -659,8 +662,8 @@ async def test_a_dead_drain_is_restarted(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.fixture(autouse=True)
-def _no_remembered_tool_digests() -> None:
-    pcm._TOOL_DIGESTS.clear()  # pyright: ignore[reportPrivateUsage]
+def _no_remembered_tool_digests(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pcm, "_TOOL_DIGESTS", OrderedDict())
 
 
 def test_a_tool_seen_before_is_not_digested_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -938,3 +941,34 @@ async def test_the_shared_store_keeps_a_pair_while_a_late_sample_can_still_match
     await matcher.sender(MODEL, "tools", "org:alice")
     (key,) = await client.keys("*")
     assert await client.pttl(key) > pcm.SHARED_PREFIX_TTL_S * 1000
+
+
+def _matchers(clock: _Clock) -> list[Any]:
+    server = fakeredis.FakeServer()
+    client = fakeredis.aioredis.FakeRedis(server=server)
+    return [
+        pcm.SharedPrefixMatcher(clock=clock),
+        pcm.RedisSharedPrefixMatcher(lambda: client, "ns", b"s" * 32, clock=clock),
+    ]
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["in-process", "redis"])
+async def test_a_late_earlier_sample_never_moves_a_sender_back(which: int) -> None:
+    """Alice's later send is recorded first; her earlier call's sample arrives after it. Her newer start stays, so Bob,
+    who starts within five minutes of that newer call, still matches."""
+    clock = _Clock(now=1_000_000.0)
+    matcher = _matchers(clock)[which]
+    assert await matcher.sender(MODEL, "tools", "org:alice") is False
+    assert await matcher.sender(MODEL, "tools", "org:alice", ago=200) is False
+    clock.now += 250
+    assert await matcher.sender(MODEL, "tools", "org:bob") is True
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["in-process", "redis"])
+async def test_a_late_sample_matches_only_senders_who_started_before_it(which: int) -> None:
+    """Alice's first call started before Bob's; its sample reaches the store after his. Bob had not sent the list when
+    Alice's call started, so it is not a match for her."""
+    clock = _Clock(now=1_000_000.0)
+    matcher = _matchers(clock)[which]
+    assert await matcher.sender(MODEL, "tools", "org:bob") is False
+    assert await matcher.sender(MODEL, "tools", "org:alice", ago=100) is False

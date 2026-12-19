@@ -18,6 +18,7 @@ from app.agents.agent_loop.usage_transport import UsageReportingTransport
 from app.utils.logger import log_record_fields
 from app.utils.stage_timer import RunTimer
 from harness_core.telemetry import genai
+from tests.support.log_capture import logged_line
 from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
 
 _CACHE_FIELDS = ("cache_read_tokens", "cache_write_tokens", "cache_write_1h_tokens", "tokens_uncached")
@@ -34,7 +35,7 @@ async def _llm_call_end(usage: TokenUsage, caplog: pytest.LogCaptureFixture) -> 
         await UsageReportingTransport(ScriptedTransport().add_text("ok", usage=usage), lambda *_: None).complete(
             [UserMessage(content="hi")],
         )
-    [record] = [r for r in caplog.records if r.getMessage() == "llm_call.end"]
+    record = logged_line(caplog.records, logging.INFO, "llm_call.end")
     return log_record_fields(record)
 
 
@@ -66,7 +67,7 @@ async def test_llm_call_end_names_the_model_the_call_was_sent_to(caplog: pytest.
         await UsageReportingTransport(ScriptedTransport().add_text("ok", usage=_HOUR), lambda *_: None).complete(
             [UserMessage(content="hi")], model="claude-override-model",
         )
-    [record] = [r for r in caplog.records if r.getMessage() == "llm_call.end"]
+    record = logged_line(caplog.records, logging.INFO, "llm_call.end")
     assert log_record_fields(record)["model"] == "claude-override-model"
 
 
@@ -98,7 +99,7 @@ def _turn_end(caplog: pytest.LogCaptureFixture, *usages: TokenUsage) -> dict[str
     logger = logging.getLogger("tests.cache_turn_log")
     with caplog.at_level(logging.DEBUG, logger=logger.name):
         AgentRunTiming(RunTimer(enabled=False), run_id="run-1", model="m", mode="quick").end(logger, "done", ledger=ledger)
-    [record] = [r for r in caplog.records if r.getMessage() == "agent_turn.end"]
+    record = logged_line(caplog.records, logging.INFO, "agent_turn.end")
     return log_record_fields(record)
 
 

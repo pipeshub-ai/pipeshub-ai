@@ -57,6 +57,9 @@ WINDOW_S = 3_600.0
 GAP_KEEP_S = 86_400.0
 SHARED_PREFIX_TTL_S = 300.0
 MAX_SENDERS = 64
+# Two calls whose recorded starts are this close count as started together: each start is read on its drain, so the
+# reading carries a little of the drain's own time.
+SAME_START_S = 0.05
 REDIS_TIMEOUT_S = 0.25
 # Senders are recorded off the call's path: a bounded queue drained in the background, each store call bounded too.
 MAX_PENDING_SENDERS = 1_000
@@ -264,10 +267,13 @@ class SharedPrefixMatcher:
         key = _digest(self._salt, f"{model}\0{tool_digest}")
         me = _digest(self._salt, principal)
         senders = self._senders.pop(key, OrderedDict())
-        _drop_older(senders, now, SHARED_PREFIX_TTL_S)
-        another = any(p != me for p in senders)
-        senders.pop(me, None)
-        senders[me] = now
+        # A sample can arrive late, so entries are not in start order: every check reads the start times themselves.
+        for stale in [p for p, at in senders.items() if now - at > SHARED_PREFIX_TTL_S]:
+            del senders[stale]
+        # Only someone who had sent the list when this call started, within the five minutes before it.
+        another = any(p != me and at <= now + SAME_START_S for p, at in senders.items())
+        # A late sample of an earlier call never moves a sender back.
+        senders[me] = max(senders.pop(me, now), now)
         while len(senders) > MAX_SENDERS:
             senders.popitem(last=False)
         self._senders[key] = senders
@@ -297,8 +303,10 @@ class RedisSharedPrefixMatcher:
         # No MULTI: a cluster client takes none, and two senders racing at the same millisecond only miss each other.
         pipe = self._client().pipeline(transaction=False)
         pipe.zremrangebyscore(key, "-inf", now_ms - ttl_ms)
-        pipe.zrange(key, 0, MAX_SENDERS)
-        pipe.zadd(key, {me: now_ms})
+        # Only someone who had sent the list when this call started, within the five minutes before it.
+        pipe.zrangebyscore(key, now_ms - ttl_ms, now_ms + int(SAME_START_S * 1000))
+        # GT: a late sample of an earlier call never moves a sender back.
+        pipe.zadd(key, {me: now_ms}, gt=True)
         pipe.zremrangebyrank(key, 0, -(MAX_SENDERS + 1))
         # Twice the window: senders are scored by when their calls started, and a sample reaches the store up to the
         # window late (older ones are dropped), so a pair must outlive its last write by that much to still match.
@@ -400,6 +408,8 @@ class SenderQueue:
                 if tools.digest is None:
                     tools.digest = await asyncio.to_thread(tools_digest, tools.tools)
                 digest = tools.digest
+                # Measured again after the digest, so the time it took does not move this sender later.
+                ago = max(0.0, time.monotonic() - started)
                 another = await asyncio.wait_for(SHARED_PREFIX.sender(model, digest, principal, ago=ago), SENDER_TIMEOUT_S)
                 if another and first_call:
                     listed = "listed" if digest in SHAREABLE_TOOL_SETS else "unlisted"
