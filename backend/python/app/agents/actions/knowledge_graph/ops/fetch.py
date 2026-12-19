@@ -214,6 +214,20 @@ def _index_not_ready(
     return {"status": PREPARING if preparing else INDEX_NOT_READY, "records": records}
 
 
+def is_not_ready_answer(data: object) -> bool:
+    """True for a fetch's typed answer that read nothing (``_index_not_ready``): it names records, not their text."""
+    from app.utils.fetch_full_record import PREPARING
+    from app.utils.not_indexed import INDEX_NOT_READY
+
+    if not isinstance(data, str) or not data.startswith("{"):
+        return False
+    try:
+        answer = json.loads(data)
+    except ValueError:
+        return False
+    return isinstance(answer, dict) and answer.get("status") in (INDEX_NOT_READY, PREPARING)
+
+
 def _not_read_note(
     record: dict[str, Any], record_id_shortener: "RecordIdShortener | None" = None,
 ) -> str:

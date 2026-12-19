@@ -950,6 +950,7 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
     from app.agents.actions.knowledge_graph.ops.fetch import (
         NO_ROOM_NOTE,
         execute_fetch_record,
+        is_not_ready_answer,
     )
     from app.agents.agent_loop.private_turn import (
         WHOLE_READ_FALLBACK_STATE_KEY,
@@ -974,7 +975,9 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
         )
         if mapper is not None:
             state["citation_ref_mapper"] = mapper
-        data, images = _read_parts(output.data) if output.success else (None, [])
+        # A record not indexed yet, or still being prepared, answers with its name and status: nothing was read.
+        read_text = output.success and not is_not_ready_answer(output.data)
+        data, images = _read_parts(output.data) if read_text else (None, [])
         if data and data != NO_ROOM_NOTE:
             read = data
             if images:
