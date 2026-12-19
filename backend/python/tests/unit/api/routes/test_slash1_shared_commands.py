@@ -564,6 +564,14 @@ class TestAnUnreadableGraphIsAFailureNotAnAbsence:
             await _share(graph, "triage", ShareEntry(target="team", id="ops"))
         assert exc.value.status_code == 503
 
+    async def test_an_offer_whose_skills_cannot_be_listed_raises_instead_of_offering_none(self, graph) -> None:
+        await TestAnAgentGivesOnlyWhatItsOwnerStillSees._bos_agent(graph, ShareEntry(target="user", id="bo"))
+        graph.get_nodes_by_filters = _unreadable([], only="agentSkills", read=graph.get_nodes_by_filters)
+        with pytest.raises(ConnectionError):
+            await TestAnAgentGivesOnlyWhatItsOwnerStillSees._cys_offer(graph)
+        with pytest.raises(ConnectionError):
+            await GraphSkillStore(graph, ORG, "asha-key").sharings()  # type: ignore[arg-type]
+
     async def test_a_transfer_whose_skills_cannot_be_listed_raises(self, graph) -> None:
         await create_skill(_req(graph, "asha"), SkillWriteRequest(name="runbook", description="d", body="b"))
         graph.get_nodes_by_filters = _unreadable([])

@@ -1173,7 +1173,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
     # ---- SkillReader --------------------------------------------------
 
     async def list_skills(self, filter: SkillFilter | None = None) -> list[SkillMetadata]:
-        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id})
+        # Raises: a failed read answered as no skills would drop every assigned skill from a run's offer.
+        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True)
         docs = [d for d in docs if self._sees(d)]
         for doc in docs:
             self._seen(doc)
@@ -1408,7 +1409,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
     async def sharings(self) -> dict[str, SkillSharing]:
         """Every visible skill's sharing by name, in one read, for a listing."""
-        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id})
+        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True)
         return {d["name"]: SkillSharing.of(d) for d in docs if self._sees(d)}
 
     async def share(
