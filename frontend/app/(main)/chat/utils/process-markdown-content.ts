@@ -18,7 +18,8 @@
  */
 
 /** Link text that only marks a citation: the number replaces it. Mirrors the backend's rule. */
-const GENERIC_LINK_TEXT = /^\s*(?:sources?|src|citations?|cite|references?|ref\s*\d*|link|\[?\^?\d+\]?|https?:\/\/\S*)?\s*$/i;
+const GENERIC_LINK_TEXT =
+  /^\s*(?:sources?|src|citations?|cite|references?|ref\s*\d*|link|fonte|fonti|fuentes?|quellen?|zdroje?|स्रोत|출처|来源|來源|出处|出處|\[?\^?\d+\]?|https?:\/\/\S*)?\s*$/i;
 
 /** The words of a citation's link text the reader keeps: none when it only marks the citation. */
 export function citationLinkLabel(linkText: string): string {

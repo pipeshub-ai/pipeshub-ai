@@ -113,6 +113,11 @@ describe('settledAnswerText', () => {
     expect(settledAnswerText(text, tidiedPart.length)).toBe(`${tidiedPart}QA signs off`);
   });
 
+  it('leaves out "source" written in the answer\'s language, as the server does', () => {
+    expect(settledAnswerText('QA signs [fonte](ref4) off', 0)).toBe('QA signs off');
+    expect(settledAnswerText('QA signs [출처](ref4) off', 0)).toBe('QA signs off');
+  });
+
   it('keeps a descriptive label as the words the server leaves in the sentence, once', () => {
     expect(settledAnswerText('See [Release process](ref2) for details', 0)).toBe('See Release process for details');
     // Words the answer already wrote just before the link are not written twice.

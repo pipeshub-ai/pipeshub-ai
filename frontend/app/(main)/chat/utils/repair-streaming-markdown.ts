@@ -261,7 +261,7 @@ function withoutRawCitations(text: string): string {
  * Mirrors `_is_citation_label` in the backend's `utils/citations.py`.
  */
 function isGenericCitationLabel(label: string): boolean {
-  if (/^\s*(?:(?:sources?|refs?|links?|citations?)\s*#?\s*\d*|\d+(?:\s*[,;]\s*\d+)*)?\s*$/i.test(label)) return true;
+  if (/^\s*(?:(?:sources?|refs?|links?|citations?|fonte|fonti|fuentes?|quellen?|zdroje?|स्रोत|출처|来源|來源|出处|出處)\s*#?\s*\d*|\d+(?:\s*[,;]\s*\d+)*)?\s*$/i.test(label)) return true;
   const bare = label.replace(/^[\s`'"[\]()<>]+|[\s`'"[\]()<>]+$/g, '');
   if (/^(?:https?:\/\/ref\d+\.xyz\/?|ref[0-9a-z-]+|[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}|[0-9a-f]{24})$/i.test(bare)) {
     return true;

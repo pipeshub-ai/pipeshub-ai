@@ -354,6 +354,20 @@ def _wrap_bare_refs(text: str) -> str:
     return _BARE_CITATION_NORMALIZE_RE.sub(_replacer, text)
 
 
+# A citation link whose target is a ref written loosely: ``[x](REF1)``, ``[x](ref 1)``, ``[x](#ref1)``, ``[x](ref_1)``,
+# ``[x](ref1.xyz)``, ``[x](Citation ID: ref1)``. No later pass reads these as citations, so
+# the answer showed the link's text and the claim lost its source.
+_LOOSE_REF_LINK_RE = re.compile(
+    rf'\[({_LINK_TEXT})\]\([ \t]*<?(?:citation[ \t]*id[ \t]*:?[ \t]*)?#?ref[ _:#-]?(\d+)'
+    r'(?:\.xyz)?/?>?[ \t]*\)',
+    re.IGNORECASE,
+)
+
+
+def _canonicalize_loose_ref_links(text: str) -> str:
+    return _LOOSE_REF_LINK_RE.sub(lambda m: f'[{m.group(1)}](ref{m.group(2)})', text)
+
+
 def normalize_malformed_citations(text: str) -> str:
     """Coerce malformed LLM citation formats into standard ``[label](refN)`` links.
 
@@ -362,12 +376,14 @@ def normalize_malformed_citations(text: str) -> str:
 
     Handled patterns (non-exhaustive):
 
+    * Loosely written ref        ``[source](REF 3)``        →  ``[source](ref3)``
     * Wrapped ref in a link      ``[source]([ref3])``       →  ``[source](ref3)``
     * Bracketed bare ref         ``[ref3]``                 →  ``[source](ref3)``
     * Multiple refs in one link  ``[source](ref1, ref2)``  →  ``[source](ref1) [source](ref2)``
     * Bare refN token            ``ref5``                   →  ``[source](ref5)``
     * Bare tiny web-ref URL      ``https://ref5.xyz``       →  ``[source](https://ref5.xyz)``
     """
+    text = _canonicalize_loose_ref_links(text)
     text = _normalize_context_label_refs(text)
     text = _unwrap_ref_link_targets(text)
     text = _expand_multi_ref_links(text)
@@ -560,8 +576,10 @@ _UNRESOLVED_REF_LINK_RE = re.compile(rf'\[({_LINK_TEXT})\]\(' + _REF_TOKEN + r'\
 # Matched against stripped text, and no two whitespace runs here can reach the same spaces:
 # overlapping runs make a failed match cubic in the length of the text.
 # Also the harness's generic forms (P4.11 CR-2): "src", "cite", "reference" and a footnote-style "[^3]".
+# "Source" in the product's other languages too: a model answering in Italian writes [fonte](ref1).
 _CITATION_LABEL_RE = re.compile(
-    r'(?:(?:sources?|src|refs?|references?|links?|citations?|cite)(?:\s*#)?(?:\s*\d+)?'
+    r'(?:(?:sources?|src|refs?|references?|links?|citations?|cite'
+    r'|fonte|fonti|fuentes?|quellen?|zdroje?|स्रोत|출처|来源|來源|出处|出處)(?:\s*#)?(?:\s*\d+)?'
     r'|\[?\^?\d+\]?(?:\s*[,;]\s*\d+)*)?',
     re.IGNORECASE,
 )

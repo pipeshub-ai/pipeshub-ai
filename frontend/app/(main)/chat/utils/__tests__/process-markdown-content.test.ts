@@ -40,6 +40,11 @@ describe('citationLinkLabel', () => {
     ['[3]', ''],
     ['', ''],
     ['https://ref3.xyz', ''],
+    // "source" in the answer's language is a label too.
+    ['fonte', ''],
+    ['Quelle', ''],
+    ['출처', ''],
+    ['来源', ''],
   ])('%j → %j', (text, label) => {
     expect(citationLinkLabel(text)).toBe(label);
   });

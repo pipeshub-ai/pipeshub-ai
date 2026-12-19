@@ -2690,6 +2690,37 @@ class TestDescriptiveLinkTextIsKept:
         assert "Velora renewal [1]" in previous and "pricing review [2]" in previous
 
 
+class TestLooselyWrittenRefLinksKeepTheirCitation:
+    """A citation link whose target is a ref written loosely was left as a link no pass read, so the answer
+    showed its text and the claim lost its citation."""
+
+    U1 = _url(REC1, 0)
+    DOCS = [_make_doc(REC1, 0, "canone 1.850,00", block_web_url=_url(REC1, 0))]
+    REFS = {"ref1": _url(REC1, 0)}
+
+    @pytest.mark.parametrize("normalizer", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    @pytest.mark.parametrize("target", [
+        "ref1", "ref 1", "REF1", "Ref 1", "#ref1", "ref_1", "ref-1", "ref:1", " ref1 ", "<ref1>",
+        "ref1.xyz", "https://ref1.xyz", "Citation ID: ref1",
+    ])
+    def test_the_claim_keeps_its_citation(self, normalizer, target) -> None:
+        text, cites = normalizer(f"Il canone è € 1.850,00 [fonte]({target}).", self.DOCS, records=[], ref_to_url=self.REFS)
+        assert text == f"Il canone è € 1.850,00 [1]({self.U1}).", target
+        assert len(cites) == 1
+
+    @pytest.mark.parametrize("target", ["https://example.com/ref1", "ref1.html", "refunds", "#ref-section", "ref2024-notes"])
+    def test_an_ordinary_link_stays_a_link(self, target) -> None:
+        answer = f"See [the terms]({target}) first."
+        text, cites = normalize_citations_and_chunks(answer, self.DOCS, records=[], ref_to_url=self.REFS)
+        assert text == answer
+        assert cites == []
+
+    @pytest.mark.parametrize("label", ["fonte", "Fonti", "fuente", "Quelle", "zdroj", "स्रोत", "출처", "来源", "出處"])
+    def test_source_in_another_language_is_a_label(self, label) -> None:
+        text, _ = normalize_citations_and_chunks(f"Cap 15% [{label}](ref1).", self.DOCS, records=[], ref_to_url=self.REFS)
+        assert text == f"Cap 15% [1]({self.U1})."
+
+
 # ---------------------------------------------------------------------------
 # _badge_url: citation badges written into the answer
 # ---------------------------------------------------------------------------
