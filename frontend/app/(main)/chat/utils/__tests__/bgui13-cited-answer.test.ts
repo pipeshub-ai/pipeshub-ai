@@ -122,3 +122,22 @@ describe('BGUI-13: while the answer streams', () => {
     expect(fourth.citationMaps).not.toBe(first.citationMaps);
   });
 });
+
+describe('a citation still on its ref is never a web page of its own', () => {
+  // Narration streamed before a tool call is saved with provisional numbers on the model's ref
+  // (`transcript_collector._prenormalize_source_citations`); a sub-agent's text is never renumbered.
+  const TINY = 'https://ref5.xyz';
+
+  it('a stored citation with that number is its source, not a page on the tiny URL', () => {
+    const stored = maps(web(1, FINAL, 'IPL final'));
+    const out = citedAnswer(`RCB won [1](${TINY}).`, stored);
+    expect(out.text).toBe('RCB won [1].');
+    expect(out.citationMaps).toBe(stored);
+  });
+
+  it('with no stored citation, a settled answer drops it rather than link the tiny URL', () => {
+    const out = citedAnswer(`RCB won [1](${TINY}) and [2](ref42).`, emptyCitationMaps());
+    expect(out.text).toBe('RCB won and.');
+    expect(out.citationMaps.sourcesOrder).toHaveLength(0);
+  });
+});

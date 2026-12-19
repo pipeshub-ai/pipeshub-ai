@@ -952,6 +952,32 @@ def _try_append_web_citation(
     return True, citation_num + 1
 
 
+def _minted_web_pages(ref_to_url: Mapping[str, str] | None) -> set[str]:
+    """The web pages a tool gave the model a ref for: an http(s) URL that is not a record's page."""
+    return {
+        url for url in (ref_to_url or {}).values()
+        if url.startswith(("https://", "http://")) and _extract_record_id_from_url(url) is None
+    }
+
+
+def _cite_minted_web_page(
+    url: str,
+    minted_web_pages: set[str],
+    new_citations: list[dict[str, Any]],
+    url_to_citation_num: dict[str, int],
+    citation_num: int,
+) -> int:
+    """A web page cited by its ref that no web record covers gets a citation of its link alone: its record can
+    be missing (an earlier request's result, a sub-agent's, a fetched block with no text) or cut down, and without it
+    the citation was dropped, leaving its text as a placeholder with no link."""
+    if url in url_to_citation_num or url not in minted_web_pages:
+        return citation_num
+    page = _page_of(url)
+    return _try_append_web_citation(
+        url, [{"url": url, "content": page}], {}, new_citations, url_to_citation_num, citation_num,
+    )[1]
+
+
 def _safe_stringify_content(value: Any) -> str:
     """Convert citation content to string without raising."""
     try:
@@ -1198,6 +1224,7 @@ def _normalize_markdown_link_citations(
     new_citations = []
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
+    minted_web_pages = _minted_web_pages(ref_to_url)
 
     def _append_citation_from_record(
         record: dict[str, Any],
@@ -1262,7 +1289,10 @@ def _normalize_markdown_link_citations(
         handled, new_citation_num = _try_append_web_citation(
             url, web_records, web_page_index, new_citations, url_to_citation_num, new_citation_num,
         )
-        if handled:
+        new_citation_num = _cite_minted_web_page(
+            url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
+        )
+        if handled or url in url_to_citation_num:
             continue
 
         if url in url_to_doc_index:
@@ -1440,6 +1470,7 @@ def _normalize_markdown_link_citations_for_agent(
     new_citations = []
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
+    minted_web_pages = _minted_web_pages(ref_to_url)
     # Links to a record page no citation could be made for: their URLs go from the text.
     uncited: set[str] = set()
 
@@ -1447,7 +1478,10 @@ def _normalize_markdown_link_citations_for_agent(
         handled, new_citation_num = _try_append_web_citation(
             url, web_records, web_page_index, new_citations, url_to_citation_num, new_citation_num,
         )
-        if handled:
+        new_citation_num = _cite_minted_web_page(
+            url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
+        )
+        if handled or url in url_to_citation_num:
             continue
 
         if url in url_to_doc_index:

@@ -2721,6 +2721,43 @@ class TestLooselyWrittenRefLinksKeepTheirCitation:
         assert text == f"Cap 15% [1]({self.U1})."
 
 
+class TestMintedWebPageWithoutRecordKeepsItsLink:
+    """A web page the model cites by the ref a tool gave it, with no web record to make the citation of (an
+    earlier request's result, a sub-agent's, a fetched block with no text, a record cut down), was dropped: its text
+    stayed as a placeholder with no link."""
+
+    REF = "ref7"
+    PAGE = "https://www.who.int/news/malaria#:~:text=610%2C000"
+
+    @pytest.mark.parametrize("normalizer", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    @pytest.mark.parametrize("web_records", [[], [{"url": "https://www.who.int/news/malaria#:~:text=610%2C000", "content": ""}]])
+    @pytest.mark.parametrize("target", [REF, f"https://{REF}.xyz"])
+    def test_the_citation_links_the_page(self, normalizer, web_records, target) -> None:
+        text, cites = normalizer(
+            f"Deaths were 610,000 [source]({target}).", [], records=[], ref_to_url={self.REF: self.PAGE},
+            web_records=web_records,
+        )
+        assert text == f"Deaths were 610,000 [1]({self.PAGE})."
+        assert len(cites) == 1
+        assert cites[0]["citationType"] == "web|url"
+        assert cites[0]["metadata"]["webUrl"] == self.PAGE
+        assert cites[0]["metadata"]["recordName"] == "who.int"
+
+    def test_a_record_page_ref_is_not_taken_for_a_web_page(self) -> None:
+        dead_record = _url("rec-gone", 0)
+        text, cites = normalize_citations_and_chunks(
+            f"Cap [source]({self.REF}).", [], records=[], ref_to_url={self.REF: dead_record},
+        )
+        assert cites == [] and "record" not in text
+
+    def test_an_invented_ref_is_still_dropped(self) -> None:
+        text, cites = normalize_citations_and_chunks(
+            "Deaths were 610,000 [source](https://ref9.xyz).", [], records=[],
+            ref_to_url={self.REF: self.PAGE},
+        )
+        assert text == "Deaths were 610,000 ." and cites == []
+
+
 # ---------------------------------------------------------------------------
 # _badge_url: citation badges written into the answer
 # ---------------------------------------------------------------------------

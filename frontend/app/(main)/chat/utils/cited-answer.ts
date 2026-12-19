@@ -51,7 +51,12 @@ const DEFINITION = /^[ \t]*(?:[-*][ \t]+)?\[\^?(\d{1,3})\]:?[ \t]+(\S.*?)[ \t]*$
 const NUMBERED = /^[ \t]*(\d{1,3})[.)][ \t]+(\S.*?)[ \t]*$/;
 const SOURCES_HEADING = /^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?(?:sources|references|citations|footnotes)(?:\*\*|__)?[ \t]*:?(?:\*\*|__)?[ \t]*$/i;
 
-const isWebUrl = (target: string): boolean => /^https?:\/\//i.test(target);
+/**
+ * A page a reader can open. A ref's tiny URL and any `.invalid` name only stand for a citation: drawn as a page they
+ * became a source chip on a dead link.
+ */
+const isWebUrl = (target: string): boolean =>
+  /^https?:\/\/(?![^/?#]*\.invalid(?:[/?#:]|$))/i.test(target) && !TINY_REF.test(target);
 
 /** The page a URL names, whatever fragment (`#:~:text=`) or trailing slash it carries. For comparison only. */
 function pageKey(url: string): string {
