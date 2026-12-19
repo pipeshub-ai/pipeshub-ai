@@ -76,8 +76,10 @@ export const assignAgentCapabilitiesToPayload = (
 export const assignRetrievalContextToPayload = (
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
+  // `mayReceiveMeasurementFrames` for the caller: a member's flag is dropped.
+  allowed: boolean,
 ): void => {
-  if (body.includeRetrievalContext === true) {
+  if (allowed && body.includeRetrievalContext === true) {
     payload.includeRetrievalContext = true;
   }
 };
@@ -140,6 +142,8 @@ export interface AiChatTurnContext {
   extraPayload?: Record<string, unknown>;
   /** Another agent answers this turn: the caller's assistant-side `tools` and capabilities are not its settings and are not forwarded. */
   guestAgent?: boolean;
+  /** The caller may receive the run's measurement frames (`mayReceiveMeasurementFrames`). */
+  measurementFrames: boolean;
 }
 
 export interface AiChatRequest {
@@ -224,7 +228,7 @@ export const buildAiChatRequest = (
     ...context.extraPayload,
     ...resumeOf(body, context),
   };
-  assignRetrievalContextToPayload(payload, body);
+  assignRetrievalContextToPayload(payload, body, context.measurementFrames);
   assignKeywordSearchBudgetToPayload(payload, body);
   assignTurnDatesToPayload(payload, body);
   assignCodeVectorScopeToPayload(payload, body);

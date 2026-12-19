@@ -3721,7 +3721,7 @@ components:
         currentTime: { type: string }
         includeRetrievalContext:
           type: boolean
-          description: Today's loop's measurement frames (`retrieval_context`, `run_usage`) on the run's stream
+          description: Today's loop's measurement frames (`retrieval_context`, `run_usage`) on the run's stream; honoured only for an org admin or a service account
         keywordSearchBudget:
           type: string
           enum: [short, full]
@@ -14341,7 +14341,10 @@ components:
             `retrieval_context` events naming the records and blocks that
             reached the model, and one CUSTOM `run_usage` event carrying the
             run's token totals and loop outcome. Identifiers only, never block
-            text. Does not change the answer.
+            text. Does not change the answer. Honoured only for an org admin or
+            a service account, as their stored user record says; for anyone
+            else, or when the role cannot be read in time, the flag is dropped
+            and the turn is answered without the frames.
         keywordSearchBudget:
           type: string
           enum: [short, full]
@@ -14832,7 +14835,10 @@ components:
             `retrieval_context` events naming the records and blocks that
             reached the model, and one CUSTOM `run_usage` event carrying the
             run's token totals and loop outcome. Identifiers only, never block
-            text. Does not change the answer.
+            text. Does not change the answer. Honoured only for an org admin or
+            a service account, as their stored user record says; for anyone
+            else, or when the role cannot be read in time, the flag is dropped
+            and the turn is answered without the frames.
         keywordSearchBudget:
           type: string
           enum: [short, full]
@@ -15288,7 +15294,10 @@ components:
             `retrieval_context` events naming the records and blocks that
             reached the model, and one CUSTOM `run_usage` event carrying the
             run's token totals and loop outcome. Identifiers only, never block
-            text. Does not change the answer.
+            text. Does not change the answer. Honoured only for an org admin or
+            a service account, as their stored user record says; for anyone
+            else, or when the role cannot be read in time, the flag is dropped
+            and the turn is answered without the frames.
         keywordSearchBudget:
           type: string
           enum: [short, full]
@@ -15584,7 +15593,10 @@ components:
             `retrieval_context` events naming the records and blocks that
             reached the model, and one CUSTOM `run_usage` event carrying the
             run's token totals and loop outcome. Identifiers only, never block
-            text. Does not change the answer.
+            text. Does not change the answer. Honoured only for an org admin or
+            a service account, as their stored user record says; for anyone
+            else, or when the role cannot be read in time, the flag is dropped
+            and the turn is answered without the frames.
         keywordSearchBudget:
           type: string
           enum: [short, full]
@@ -43389,8 +43401,8 @@ paths:
       summary: Get the requester's role
       description: |
         Returns the **authenticated requester's** current role in their organization, read
-        live from the user record. Only the bearer's own role is disclosed, so no OAuth scope
-        is required.
+        live from the user record, and whether the requester is a person or a service account
+        (`kind`). Only the bearer's own role is disclosed, so no OAuth scope is required.
 
         Returns `401` when the credentials are no longer valid — an expired or revoked
         OAuth/PAT token, an invalidated session, or a user that no longer exists. Internal
@@ -43411,10 +43423,39 @@ paths:
                 additionalProperties: false
                 required:
                   - role
+                  - kind
                 properties:
                   role:
                     type: string
                     enum: [admin, member]
+                  kind:
+                    type: string
+                    enum: [person, service]
+                    description: A service account always has the `member` role.
+                  knowledgeLimit:
+                    # The same shape as KnowledgeLimit, written out because OpenAPI 3.0
+                    # does not carry `nullable` into an allOf/$ref branch, so a composed
+                    # schema would refuse the documented `null`.
+                    type: object
+                    nullable: true
+                    additionalProperties: false
+                    properties:
+                      apps:
+                        type: array
+                        items: { type: string, format: uuid }
+                        description: Whole connectors and collections.
+                      recordGroups:
+                        type: array
+                        items: { type: string, format: uuid }
+                        description: Record groups (a drive, space or project), with the groups nested in them.
+                      records:
+                        type: array
+                        items: { type: string, format: uuid }
+                        description: Folders or records, with everything under them.
+                    description: |
+                      Sent for a token whose knowledge limit is stored with it and can change after issue, such as
+                      a personal access token: the limit as stored now (null when it has none), which the services
+                      enforce in place of the one the token was signed with.
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':

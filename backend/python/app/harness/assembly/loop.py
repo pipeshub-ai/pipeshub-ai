@@ -124,7 +124,10 @@ def run_transports(
     # Always wrapped, as legacy's factory is: each call logs its `llm_call.end`; usage is reported only when opted in.
     sink = usage_sink or _no_usage_report
     for provider in (LANGCHAIN_TRANSPORT, DIRECT_TRANSPORT):
-        registry.register(provider, with_usage_reporting(lambda transport=transport: transport, sink))
+        registry.register(provider, with_usage_reporting(
+            lambda transport=transport: transport, sink, conversation_id=run.session_id,
+            principal=f"{run.org_id}:{run.actor_id}", new_conversation=not run.previous_conversations,
+        ))
     return registry
 
 

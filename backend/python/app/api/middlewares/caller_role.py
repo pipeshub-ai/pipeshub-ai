@@ -53,6 +53,7 @@ SERVICE_AUTHORIZATION_HEADER = "x-service-authorization"
 _SERVICE_TOKEN_TTL = timedelta(minutes=5)
 
 Role = Literal["admin", "member"]
+Kind = Literal["person", "service"]
 
 
 def normalize_auth_role(role: object) -> Role:
@@ -77,10 +78,16 @@ class CallerRole:
     # is False when Node sent none (an OAuth app's token), and the claim then stands.
     knowledge_limit: dict[str, object] | None = None
     knowledge_limit_given: bool = False
+    # Whether the credentials belong to a person or a service account, as stored now.
+    kind: Kind = "person"
 
     @property
     def is_admin(self) -> bool:
         return self.status is CallerRoleStatus.VALID and self.role == "admin"
+
+    @property
+    def is_service_account(self) -> bool:
+        return self.status is CallerRoleStatus.VALID and self.kind == "service"
 
 
 _UNKNOWN = CallerRole(CallerRoleStatus.UNKNOWN)
@@ -192,8 +199,9 @@ async def fetch_caller_role(
         logger.warning("Caller role lookup returned a non-JSON body")
         return _UNKNOWN
     role = normalize_auth_role(_str_field(body, "role"))
+    kind: Kind = "service" if _str_field(body, "kind") == "service" else "person"
     if not isinstance(body, dict) or KNOWLEDGE_LIMIT_FIELD not in body:
-        return CallerRole(CallerRoleStatus.VALID, role)
+        return CallerRole(CallerRoleStatus.VALID, role, kind=kind)
     limit = body[KNOWLEDGE_LIMIT_FIELD]
     if limit is not None and not isinstance(limit, dict):
         # Read as "no limit", a malformed answer would widen the token to everything.
@@ -202,6 +210,7 @@ async def fetch_caller_role(
     return CallerRole(
         CallerRoleStatus.VALID,
         role,
+        kind=kind,
         knowledge_limit=cast("dict[str, object] | None", limit),
         knowledge_limit_given=True,
     )

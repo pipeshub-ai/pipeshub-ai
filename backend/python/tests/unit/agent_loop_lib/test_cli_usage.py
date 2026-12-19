@@ -50,3 +50,16 @@ def test_u1_16_two_calls_cost_what_each_costs(fmt_usage: Callable[[RunUsage | No
 def test_u1_16_no_usage_prints_nothing(fmt_usage: Callable[[RunUsage | None, str], str]) -> None:
     assert fmt_usage(None, "gpt-6-sol") == ""
     assert fmt_usage(RunUsage(), "gpt-6-sol") == ""
+
+
+def test_importing_the_cli_leaves_logging_on() -> None:
+    """Only running the CLI silences logging: a module that imports it (a test, a tool) keeps its log lines, so a later
+    test in the same worker still reads an INFO line (the grant auditor's ``gateway.call``)."""
+    from tests.support.fresh_module import fresh_copy
+
+    before = logging.root.manager.disable
+    try:
+        fresh_copy(importlib.import_module("app.agent_loop_lib.cli"))
+        assert logging.root.manager.disable == before
+    finally:
+        logging.disable(before)

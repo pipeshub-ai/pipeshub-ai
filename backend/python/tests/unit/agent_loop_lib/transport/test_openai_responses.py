@@ -110,8 +110,8 @@ class TestUsageFields:
         )
         assert responses_usage_fields(SimpleNamespace(usage=usage)) == (100, 20, 64, 8)
 
-    def test_missing_usage_is_zeros(self) -> None:
-        assert responses_usage_fields(SimpleNamespace(usage=None)) == (0, 0, 0, 0)
+    def test_missing_usage_is_zeros_and_an_unknown_cache(self) -> None:
+        assert responses_usage_fields(SimpleNamespace(usage=None)) == (0, 0, None, 0)
 
 
 class TestToolFormatting:

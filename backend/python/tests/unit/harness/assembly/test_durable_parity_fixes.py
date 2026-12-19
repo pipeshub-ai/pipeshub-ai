@@ -93,6 +93,8 @@ async def test_dur1_p3_the_runs_transport_is_capped_and_traced_as_the_factory_bu
         chat_mode="quick",
         org_id="org-1",
         session_id="conv-1",
+        actor_id="user-1",
+        previous_conversations=(),
     )
     resolved = await unpinned.resolve_model(run, SimpleNamespace(config_service=lambda: None))  # type: ignore[arg-type]
     assert isinstance(resolved.transport, OpikTracingTransport), "the run's own model call is traced, as legacy's"
@@ -110,6 +112,11 @@ async def test_dur1_p3_the_runs_transport_is_capped_and_traced_as_the_factory_bu
     reported = registry.resolve("langchain")
     assert isinstance(reported, UsageReportingTransport)
     assert reported._inner is resolved.transport  # pyright: ignore[reportPrivateUsage]
+    # The prompt-cache metrics' ids: the session is the conversation, the actor the person; a run with no earlier
+    # turn opens a new conversation.
+    assert (reported._conversation_id, reported._principal, reported._opening[0]) == (  # pyright: ignore[reportPrivateUsage]
+        "conv-1", "org-1:user-1", True,
+    )
 
 
 @pytest.mark.parametrize("report", [True, False])

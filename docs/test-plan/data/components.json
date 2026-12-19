@@ -751,6 +751,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/support/cross-tenant-*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/rig-secret-key.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/assist1-chat-turn.http.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/measurement-frames-access.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/ctl7-classic-choice.test.ts",
         "backend/nodejs/apps/tests/modules/enterprise_search/validators/es_validators.test.ts",
         "integration-tests/harness/e2e/test_assist1_assistant_agent.py",

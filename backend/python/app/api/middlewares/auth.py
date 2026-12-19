@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import math
 import os
 from collections.abc import Callable, Coroutine, Iterable, Mapping
@@ -39,7 +40,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.core.org_context import OrgContext, set_request_context
 from app.utils import error_class
-from app.utils.logging_fields import log_once
+from app.utils.logging_fields import log_event, log_once
 from app.utils.request_context import get_context as get_request_context
 from app.utils.request_context import set_context_org
 from app.utils.user_lookup import raise_if_unavailable
@@ -420,6 +421,35 @@ def _bind_org_context(request: Request, payload: dict[str, Any]) -> None:
     ))
     # Context middleware runs before auth, so this is the first point the org is known.
     set_context_org(org_id)
+
+
+# How long a turn waits for the caller's stored role before it goes on without the measurement frames.
+MEASUREMENT_ROLE_TIMEOUT_S = 0.3
+
+
+async def may_receive_measurement_frames(request: Request) -> bool:
+    """Whether a caller's ``includeRetrievalContext`` is honoured: the run's measurement frames carry per-call cache
+    reads and writes, which tell when the same prompt was sent before, so they go to an org admin or a service account
+    (evaluation clients run as one), never to a member. Both come from Node's answer about the stored user, as Node
+    itself decides it: never a claim on the token, which a demoted admin's unexpired token still carries. The frames
+    are extra, so a role Node does not answer within ``MEASUREMENT_ROLE_TIMEOUT_S`` drops them and the turn goes on; a
+    token Node refuses is still the 401."""
+    async def ask() -> CallerRole:
+        return await fetch_caller_role(request, await get_config_service(request))
+
+    try:
+        caller = await asyncio.wait_for(ask(), MEASUREMENT_ROLE_TIMEOUT_S)
+    except Exception:  # a timeout or a failed read: the role is unread, which is "not allowed"
+        caller = CallerRole(CallerRoleStatus.UNKNOWN)
+    if caller.status is CallerRoleStatus.REJECTED:
+        _refuse_unconfirmed(caller, "Token is no longer valid", "token_revoked")
+    if caller.status is CallerRoleStatus.UNKNOWN:
+        if log_once("auth.measurement_frames_role_unread", 60):
+            log_event(
+                logging.getLogger(__name__), "measurement_frames.dropped", level=logging.WARNING, reason="role_unread",
+            )
+        return False
+    return caller.is_admin or caller.is_service_account
 
 
 def is_request_admin(request: Request) -> bool:
