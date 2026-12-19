@@ -244,4 +244,11 @@ describe('McpServerIcon', () => {
     expect(logoPath(<McpServerIcon typeId="zapmail" name="Cold email" />)).toBe('/icons/connectors/zapmail.svg');
     expect(logoPath(<McpServerIcon typeId={null} name="Zapmail MCP" />)).toBe('/icons/connectors/zapmail.svg');
   });
+
+  it("shows Greenhouse's logo, also for a custom server named after it", () => {
+    expect(logo(<McpServerIcon typeId="greenhouse" name="Greenhouse" />)).toBe('greenhouse icon');
+    expect(logo(<McpServerIcon typeId={null} name="Greenhouse MCP" />)).toBe('greenhouse icon');
+    expect(logoPath(<McpServerIcon typeId="greenhouse" name="Greenhouse" />)).toBe('/icons/connectors/greenhouse.svg');
+    expect(logoPath(<McpServerIcon typeId={null} name="Greenhouse MCP" />)).toBe('/icons/connectors/greenhouse.svg');
+  });
 });
