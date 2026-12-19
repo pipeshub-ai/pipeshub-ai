@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
  "claimedTestFiles": 4611,
- "claimedTests": 50603,
+ "claimedTests": 50606,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -7994,7 +7994,7 @@
    "name": "Knowledge read gate and publications",
    "status": "built",
    "files": 33,
-   "tests": 316,
+   "tests": 317,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 1,
@@ -8005,7 +8005,7 @@
     "cohesion": 3,
     "contract": 5,
     "integration": 71,
-    "unit": 237
+    "unit": 238
    },
    "markers": {
     "integration": 4
@@ -8211,7 +8211,7 @@
      "path": "backend/python/tests/unit/utils/test_fetch_record_resolution.py",
      "level": "unit",
      "markers": [],
-     "tests": 51
+     "tests": 52
     },
     {
      "path": "backend/python/tests/unit/utils/test_record_access.py",
@@ -18077,7 +18077,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 980,
-   "tests": 20991,
+   "tests": 20993,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18092,7 +18092,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20810
+    "unit": 20812
    },
    "markers": {
     "ai_agents": 6,
@@ -20049,7 +20049,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_kb_only.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 18
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_record_id.py",
