@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
- "claimedTestFiles": 4610,
- "claimedTests": 50562,
+ "claimedTestFiles": 4611,
+ "claimedTests": 50564,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3830
+  "unit": 3831
  },
  "components": [
   {
@@ -28849,15 +28849,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 399,
-   "tests": 3005,
+   "files": 400,
+   "tests": 3007,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 383
+    "unit": 384
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2949
+    "unit": 2951
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29746,7 +29746,13 @@
      "path": "frontend/app/(main)/workspace/components/__tests__/settings-save-bar.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 3
+    },
+    {
+     "path": "frontend/app/(main)/workspace/components/__tests__/status-badge.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
     },
     {
      "path": "frontend/app/(main)/workspace/components/__tests__/tag-input.test.tsx",
