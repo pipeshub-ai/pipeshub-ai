@@ -11832,5 +11832,17 @@
       "hideDetails": "विवरण छिपाएँ",
       "showDetails": "विवरण दिखाएँ"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} उपलब्ध है। आप {{current}} पर हैं।",
+    "whatsNew": "नया क्या है",
+    "howToUpgrade": "अपग्रेड कैसे करें",
+    "hideSteps": "चरण छिपाएँ",
+    "comparePlans": "प्लान की तुलना करें",
+    "composeSteps": "पहले अपने डेटा का बैकअप लें। फिर install.sh वाले फ़ोल्डर में यह चलाएँ:",
+    "copy": "कॉपी करें",
+    "copied": "कॉपी हो गया",
+    "otherInstalls": "किसी और तरीके से इंस्टॉल किया है, जैसे Helm से? रिलीज़ नोट्स में दिए अपग्रेड चरणों का पालन करें।",
+    "dismiss": "बंद करें"
   }
 }

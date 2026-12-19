@@ -258,7 +258,7 @@ proxy to the gateways only) and the chat-loop harness project run on it. It runs
 from the repository's `Dockerfile`: it lists every image the install names with `docker compose config --images`
 and stops if one is missing (nothing is pulled), checks Docling's models are in the image (and fills a volume with
 `python -m app.modules.parsers.pdf.docling_models` as an image built without them needs), then runs `install.sh --yes --no-pull` with `PIPESHUB_IMAGE`,
-`PIPESHUB_SANDBOX_IMAGE`, `TELEMETRY_COLLECTION_FLAG=false`, `HF_HUB_OFFLINE=1` and `HARNESS_ENGINE_RUNS=true`, and
+`PIPESHUB_SANDBOX_IMAGE`, `TELEMETRY_COLLECTION_FLAG=false`, `UPDATE_CHECK=off`, `HF_HUB_OFFLINE=1` and `HARNESS_ENGINE_RUNS=true`, and
 an overlay (`PIPESHUB_COMPOSE_OVERRIDES`) that makes the `pipeshub` network internal and publishes the app only
 through the inbound-only ingress. On that install, `airgap_check.py` holds (every network internal but the
 ingress's, the app can neither connect out nor resolve a name), a scripted chat turn answers, an engine agent's
@@ -270,6 +270,9 @@ run on hardened runc (`PIPESHUB_ENGINES_WITHOUT_GVISOR=true`); keep gVisor in pr
 
 - **Product telemetry** is on unless you set `TELEMETRY_COLLECTION_FLAG=false` (Helm: `telemetry.collection.enabled`).
   Turn it off on an air-gapped install.
+- **The update check** asks GitHub once a day, when an admin opens the app, whether a newer release is out, and
+  sends no data about the install. It is on unless you set `UPDATE_CHECK=off` (Helm: `updateCheck.enabled: "off"`).
+  Turn it off on an air-gapped install; without a route out it only fails quietly and retries hourly.
 - **Skill import** from npm, GitHub, the skill catalog or a URL is refused with `SKILL_IMPORT_FROM_INTERNET=false`
   (Helm: `config.skillImportFromInternet: "false"`). Uploading a skill as a `.zip` or `.tar.gz` still works. The
   installer does not write this key, and a value exported in your shell is lost when the installer re-runs itself

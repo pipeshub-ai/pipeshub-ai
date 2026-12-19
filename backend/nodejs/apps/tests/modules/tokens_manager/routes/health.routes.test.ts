@@ -19,6 +19,7 @@ import {
 import * as buildInfoUtils from '../../../../src/libs/utils/build-info.utils'
 import { setStorageReplicaProblemReader } from '../../../../src/modules/storage/utils/replicas'
 import { currentOrgContext, makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
+import { updateChecker } from '../../../../src/libs/utils/update-check.utils'
 
 const NODE_BUILD = { version: '0.9.1', commitId: 'a'.repeat(40) }
 
@@ -2210,6 +2211,37 @@ describe('tokens_manager/routes/health.routes', () => {
       const res = { ...mockRes(), setHeader: sinon.stub() }
       extraRoute().stack.at(-1).handle({}, res, sinon.stub())
       expect(res.json.firstCall.args[0]).to.deep.equal({ services: {} })
+    })
+  })
+
+  describe('GET /updates - the update notice for an admin', () => {
+    function updatesRoute() {
+      return router.stack.find(
+        (l: any) => l.route && l.route.path === '/updates' && l.route.methods.get,
+      ).route
+    }
+
+    it('authenticates, checks scope and the instance-admin guard before the handler', () => {
+      const stack = updatesRoute().stack
+      expect(stack).to.have.length(4)
+      expect(stack[2].handle).to.equal(platformAdminCheck)
+    })
+
+    it('answers the checker for the running version, never cached', async () => {
+      const answer = { enabled: true, current: NODE_BUILD.version, latest: null, updateAvailable: false, checkedAt: null }
+      const status = sinon.stub(updateChecker, 'status').resolves(answer)
+      const res = { ...mockRes(), set: sinon.stub() }
+      await updatesRoute().stack.at(-1).handle({}, res, sinon.stub())
+      expect(status.calledOnceWithExactly(NODE_BUILD.version)).to.be.true
+      expect(res.set.calledWith('Cache-Control', 'no-store')).to.be.true
+      expect(res.json.firstCall.args[0]).to.deep.equal(answer)
+    })
+
+    it('hands a failure to the error handler', async () => {
+      sinon.stub(updateChecker, 'status').rejects(new Error('boom'))
+      const next = sinon.stub()
+      await updatesRoute().stack.at(-1).handle({}, { ...mockRes(), set: sinon.stub() }, next)
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
     })
   })
 
