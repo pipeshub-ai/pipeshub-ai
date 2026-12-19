@@ -11834,5 +11834,17 @@
       "hideDetails": "Hide details",
       "showDetails": "Show details"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} is available. You're on {{current}}.",
+    "whatsNew": "What's new",
+    "howToUpgrade": "How to upgrade",
+    "hideSteps": "Hide steps",
+    "comparePlans": "Compare plans",
+    "composeSteps": "Back up your data first. Then run this in the folder that holds install.sh:",
+    "copy": "Copy",
+    "copied": "Copied",
+    "otherInstalls": "Installed another way, such as with Helm? Follow the upgrade steps in the release notes.",
+    "dismiss": "Dismiss"
   }
 }

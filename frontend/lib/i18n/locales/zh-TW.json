@@ -11719,5 +11719,17 @@
       "hideDetails": "隱藏詳細資料",
       "showDetails": "顯示詳細資料"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} 已推出。您目前使用的是 {{current}}。",
+    "whatsNew": "新功能",
+    "howToUpgrade": "如何升級",
+    "hideSteps": "隱藏步驟",
+    "comparePlans": "比較方案",
+    "composeSteps": "請先備份資料。然後在 install.sh 所在的資料夾中執行：",
+    "copy": "複製",
+    "copied": "已複製",
+    "otherInstalls": "以其他方式安裝（例如 Helm）？請依照版本說明中的升級步驟操作。",
+    "dismiss": "關閉"
   }
 }
