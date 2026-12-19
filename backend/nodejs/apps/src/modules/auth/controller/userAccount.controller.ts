@@ -148,6 +148,11 @@ import {
   executeConnectorCommand,
   handleBackendError,
 } from '../../tokens_manager/utils/connector.utils';
+import {
+  AUTH_PASSWORD_CHANGED,
+  AUTH_PASSWORD_RESET,
+  notifyEachMembership,
+} from '../../notification/registry/security-events';
 
 const {
   LOGIN,
@@ -1159,6 +1164,11 @@ export class UserAccountController {
         }
         await this.updatePassword(userId, orgId, password, req.ip!, () => {
           passwordSaved = true;
+          notifyEachMembership(
+            (userFindResult.data as { email: string }).email,
+            AUTH_PASSWORD_RESET,
+            { orgId: orgId as string, userId: userId as string },
+          );
         });
         audit('auth.password_reset.complete', { outcome: 'success' });
       } catch (error) {
@@ -1312,7 +1322,16 @@ export class UserAccountController {
         req.user?.orgId,
         newPassword,
         req.ip || ' ',
-        undefined,
+        // Told as soon as the password is saved: what runs after the save can still fail the request.
+        () =>
+          notifyEachMembership(
+            String(req.user?.email ?? ''),
+            AUTH_PASSWORD_CHANGED,
+            {
+              orgId: String(sessionBefore?.orgId),
+              userId: String(sessionBefore?.userId),
+            },
+          ),
         // Looked at again once the new password is hashed (the slow part), so a sign-out that lands meanwhile still stops the save.
         () =>
           this.refuseIfSessionEnded(
@@ -1323,7 +1342,6 @@ export class UserAccountController {
       );
       // The password is changed now, whatever happens to the new token below.
       audit('auth.password.change', { outcome: 'success' });
-
       const userFindResult = await this.iamService.getUserById(
         req.user?.userId,
         iamUserLookupJwtGenerator(
