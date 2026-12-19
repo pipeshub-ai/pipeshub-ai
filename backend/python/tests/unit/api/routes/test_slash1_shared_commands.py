@@ -335,7 +335,7 @@ class TestWhoMayPublishAndChange:
         graph._col("agentSkills")[f"{ORG}_pack"].update(source="builtin", createdBy="system:builtin-seeder")
         with pytest.raises(HTTPException) as exc:
             await _share(graph, "pack", ShareEntry(target="org"), owner="bo")
-        assert (exc.value.status_code, exc.value.detail) == (403, "'pack' is a built-in skill and cannot be shared.")
+        assert (exc.value.status_code, exc.value.detail) == (403, "A built-in skill cannot be shared.")
 
     async def test_a_share_list_read_before_another_change_is_refused(self, graph) -> None:
         """The panel sends the save it read the shares at (If-Match): a list read before another tab's change

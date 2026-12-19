@@ -1108,7 +1108,7 @@ async def publish_command(
     manager, ctx = await _build_manager(request)
     # A skill the caller cannot see is a 404; a builtin is no one's to share; any other is its owner's alone.
     if (await _load_skill_metadata(manager, name)).source == SkillSource.BUILTIN:
-        raise HTTPException(status_code=403, detail=f"{name!r} is a built-in skill and cannot be shared.")
+        raise HTTPException(status_code=403, detail="A built-in skill cannot be shared.")
     _require_owner_of(ctx, await ctx["store"].sharing(name), "share")
     graph: IGraphDBProvider = ctx["graph_provider"]
     org_id = current_org_id()
