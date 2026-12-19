@@ -1,0 +1,124 @@
+'use client';
+
+import { create } from 'zustand';
+import { resetStoreOnSessionEnd } from '@/lib/api/session-cache';
+
+export type GuideId =
+  | 'ask'
+  | 'connector'
+  | 'askConnector'
+  | 'skill'
+  | 'createProject'
+  | 'instructions'
+  | 'askProject'
+  | 'upload'
+  | 'collection'
+  | 'askCollection'
+  | 'createAgent'
+  | 'callAgent'
+  | 'createSchedule'
+  | 'runSchedule';
+
+/** `on` is false for someone who had chats before this card existed, or who put it away. */
+export interface Progress {
+  on: boolean;
+  done: string[];
+  /** Goal pages the card has already opened on by itself. */
+  visited?: string[];
+}
+
+const key = (userId: string) => `pipeshub:getting-started:${userId}`;
+
+const read = (userId: string): Progress | null => {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(key(userId)) ?? 'null') as Progress | null;
+    // Anything else here is read as "not decided yet", so it is asked again rather than broken on.
+    return typeof stored?.on === 'boolean' && Array.isArray(stored.done) ? stored : null;
+  } catch {
+    return null;
+  }
+};
+
+interface State {
+  userId: string | null;
+  /** Null until this browser has decided whether the person gets the card. */
+  progress: Progress | null;
+  /** A built-in `GuideId`, or the guide of a step an edition adds. */
+  guide: string | null;
+  /** The step that ticked last, until the card has shown it: a tick can happen where the rail has no card. */
+  fresh: string | null;
+  seen: () => void;
+  hydrate: (userId: string) => void;
+  save: (progress: Progress) => void;
+  mark: (...steps: string[]) => void;
+  setGuide: (guide: string | null) => void;
+}
+
+export const useGettingStartedStore = create<State>()((set, get) => ({
+  userId: null,
+  progress: null,
+  guide: null,
+  fresh: null,
+  seen: () => set({ fresh: null }),
+  hydrate: (userId) => set({ userId, progress: read(userId) }),
+  save: (progress) => {
+    const { userId } = get();
+    if (!userId) return;
+    try {
+      window.localStorage.setItem(key(userId), JSON.stringify(progress));
+    } catch {
+      // Private mode: the ticks last this page only.
+    }
+    set({ progress });
+  },
+  mark: (...steps) => {
+    const { progress, save } = get();
+    if (!progress?.on) return;
+    const fresh = steps.filter((step) => !progress.done.includes(step));
+    if (fresh.length === 0) return;
+    const done = [...progress.done, ...fresh];
+    // "Add files and instructions" is one step with two halves, both in one project.
+    const both = done.some(
+      (id) => id.startsWith('projectFiles:') && done.includes(`projectInstructions:${id.slice(13)}`),
+    );
+    if (both && !done.includes('instructions')) {
+      fresh.push('instructions');
+      done.push('instructions');
+    }
+    save({ ...progress, done });
+    const shown = fresh.filter((id) => !id.includes(':'));
+    // Doing what a bubble is about ends it.
+    const { guide } = get();
+    if (guide && shown.includes(guide)) set({ guide: null });
+    if (shown.length > 0) set({ fresh: shown[shown.length - 1] });
+  },
+  setGuide: (guide) => set({ guide }),
+}));
+
+resetStoreOnSessionEnd(useGettingStartedStore);
+
+type Picked = { connector: string; mentioned?: boolean };
+
+/** Ticks what an accepted question shows the person has done. */
+export function recordAsk(
+  applied?: {
+    apps?: readonly Picked[];
+    kb?: readonly Picked[];
+    recordGroups?: readonly Picked[];
+  },
+  scope: { projectId?: string | null; agentId?: string | null; skill?: boolean } = {},
+) {
+  const steps = ['ask'];
+  if (scope.projectId) steps.push('askProject');
+  if (scope.agentId) steps.push('callAgent');
+  const all = [...(applied?.apps ?? []), ...(applied?.kb ?? []), ...(applied?.recordGroups ?? [])];
+  // A project or an agent brings its own sources; there only an @ is the person's pick.
+  const picked = scope.projectId || scope.agentId ? all.filter((node) => node.mentioned) : all;
+  if (picked.some((node) => node.connector === 'KB')) steps.push('askCollection');
+  if (picked.some((node) => node.connector && node.connector !== 'KB')) steps.push('askConnector');
+  if (scope.skill) steps.push('skill');
+  useGettingStartedStore.getState().mark(...steps);
+}
+
+/** A step's real action succeeded. Does nothing for someone without the card. */
+export const recordStep = (step: string) => useGettingStartedStore.getState().mark(step);

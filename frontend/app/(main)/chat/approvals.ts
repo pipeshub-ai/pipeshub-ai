@@ -1,5 +1,6 @@
 'use client';
 
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 import { ChatApi, type StreamMessageCallbacks } from './api';
 import { useChatStore } from './store';
 import { approvalEffectOf } from './approval-preview';
@@ -193,6 +194,7 @@ export async function decideApproval(
     { again: () => void decideApproval(slotId, card, decision, scope, reason, edits) },
   );
   if ('cancelled' in outcome) return;
+  if ('sent' in outcome && decision === 'approved') recordStep('approveAction');
   // Counted on an ask that needs several approvals and still waits for the rest: the card stays open, with the count.
   const counted = 'sent' in outcome ? outcome.sent.awaiting : undefined;
   updateApprovals(slotId, (list) =>
@@ -265,6 +267,7 @@ export async function decideApprovals(
     { again: () => void decideApprovals(slotId, cards, decision, scope, reason) },
   );
   if ('cancelled' in outcome) return;
+  if ('sent' in outcome && decision === 'approved') recordStep('approveAction');
   updateApprovals(slotId, (list) =>
     list.map((a) => {
       if (!isOne(a) || a.status !== 'sending') return a;
