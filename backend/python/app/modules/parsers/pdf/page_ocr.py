@@ -22,8 +22,13 @@ from app.exceptions.indexing_exceptions import (
     AISettingsUnavailableError,
     MultimodalModelNotConfiguredError,
 )
+from app.modules.ocr.provider import OcrBackendError
 from app.modules.parsers import parse_pool, worker_deaths
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
+from app.modules.parsers.pdf.ocr_resolution import (
+    OcrProviderMisconfiguredError,
+    resolve_configured_ocr,
+)
 from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
@@ -88,6 +93,8 @@ def must_propagate(error: Exception) -> bool:
             RequeueWithoutAttempt,
             LLMUnavailableError,
             RecordGone,
+            OcrBackendError,
+            OcrProviderMisconfiguredError,
         ),
     )
 
@@ -142,7 +149,7 @@ def _with_ocr_text(regions: list[LayoutRegion], text_regions: list[LayoutRegion]
 
 
 async def _vlm_ocr_handler(config: ConfigurationService, logger: logging.Logger) -> OCRHandler | None:
-    """The VLM OCR handler the OCR route would use, or None when no OCR provider or multimodal model is set.
+    """The OCR handler the OCR route would use, or None when no OCR provider or multimodal model is set.
 
     It keeps reading the other pages when the model refuses one (``contain_page_refusals``).
 
@@ -156,12 +163,10 @@ async def _vlm_ocr_handler(config: ConfigurationService, logger: logging.Logger)
         ) from e
     if not isinstance(ai_models, dict):
         return None
-    configured = any(
-        isinstance(c, dict) and c.get("provider") == OCRProvider.VLM_OCR.value for c in ai_models.get("ocr") or []
-    )
-    if not configured:
-        configured = any(is_multimodal_llm(c) for c in ai_models.get("llm") or [])
-    if not configured:
+    resolved = resolve_configured_ocr(logger, ai_models, config, contain_page_refusals=True)
+    if resolved is not None:
+        return resolved.handler
+    if not any(is_multimodal_llm(c) for c in ai_models.get("llm") or []):
         return None
     return OCRHandler(logger, OCRProvider.VLM_OCR.value, config=config, contain_page_refusals=True)
 
@@ -213,6 +218,11 @@ class PageOcrPlan:
                     "Page OCR: %d pages without a text layer left as parsed, no VLM OCR provider or multimodal model is configured",
                     len(extracted),
                 )
+                unread(extracted, "no_model")
+            elif (await indexing_mode()).private:
+                # The mode is read again here: it may have changed since the plan was made, and an OCR provider that is a
+                # remote service must not receive the pages of a private org.
+                logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(extracted)})
                 unread(extracted, "no_model")
             else:
                 spooled = isinstance(source, SpoolHandle)

@@ -17,7 +17,7 @@ from typing import (
     cast,
 )
 
-from app.config.constants.ai_models import AzureDocIntelligenceModel, OCRProvider
+from app.config.constants.ai_models import OCRProvider
 from app.config.constants.arangodb import (
     CollectionNames,
     ExtensionTypes,
@@ -38,15 +38,11 @@ from app.exceptions.indexing_exceptions import (
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import (
     Block,
-    BlockContainerIndex,
     BlockGroup,
     BlockGroupChildren,
     BlocksContainer,
-    BlockType,
-    CitationMetadata,
     DataFormat,
     GroupType,
-    Point,
     SemanticMetadata,
 )
 from app.models.entities import Record
@@ -95,6 +91,10 @@ from app.modules.parsers.markdown.image_references import extract_and_replace_im
 from app.modules.parsers.markdown.markdown_parser import MarkdownParser
 from app.modules.parsers.pdf.docling_processor import DoclingProcessor
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
+from app.modules.parsers.pdf.ocr_resolution import (
+    PAGE_MARKDOWN_PROVIDERS,
+    resolve_configured_ocr,
+)
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
@@ -702,25 +702,14 @@ class Processor:
                 ) from e
             if not isinstance(ai_models, dict):
                 ai_models = {}
-            ocr_configs = ai_models.get("ocr") or []
 
             # Configure OCR handler
             self.logger.debug("Configuring OCR handler")
-            handler = None
-
-            provider = None
-            for config in ocr_configs:
-                provider = config["provider"]
-                self.logger.debug(f"Checking OCR provider: {provider}")
-
-                if provider == OCRProvider.VLM_OCR.value:
-                    self.logger.debug("Setting up VLM OCR handler")
-                    handler = OCRHandler(
-                        self.logger,
-                        OCRProvider.VLM_OCR.value,
-                        config=self.config_service
-                    )
-                    break
+            resolved = resolve_configured_ocr(
+                self.logger, ai_models, self.config_service, handler_factory=OCRHandler
+            )
+            handler = resolved.handler if resolved else None
+            provider = resolved.provider if resolved else None
 
             if not handler:
                 # Check if multimodal LLM is available
@@ -755,7 +744,7 @@ class Processor:
 
 
 
-            if provider == OCRProvider.VLM_OCR.value:
+            if provider in PAGE_MARKDOWN_PROVIDERS:
                 pages = ocr_result.get("pages", [])
                 unreadable_pages = ocr_result.get("unreadable_pages") or []
                 self.logger.debug(f"Processing {len(pages)} pages from VLM OCR")
@@ -855,79 +844,11 @@ class Processor:
 
                 self.logger.debug("PDF processing completed successfully using VLM OCR")
                 return
-            else:
-                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            blocks_from_ocr = ocr_result.get("blocks", [])
-            blocks = []
-            index = 0
-            table_rows = {}
-            if blocks_from_ocr:
-                for block in blocks_from_ocr:
-                    if isinstance(block, Block):
-                        block.index = index
-                        blocks.append(block)
-                        block_type = block.type
-                        if block_type == BlockType.TABLE_ROW:
-                            if block.parent_index not in table_rows:
-                                table_rows[block.parent_index] = []
-                            table_rows[block.parent_index].append(BlockContainerIndex(block_index=index))
-                        index += 1
-
-                    else:
-                        paragraph = block
-                        if paragraph and paragraph.get("content"):
-                            bounding_boxes = None
-                            if paragraph.get("bounding_box"):
-                                try:
-                                    bounding_boxes = [Point(x=p["x"], y=p["y"]) for p in paragraph["bounding_box"]]
-                                except (TypeError, KeyError) as e:
-                                    self.logger.warning(f"Failed to process bounding boxes: {e}")
-                                    bounding_boxes = None
-
-                            blocks.append(
-                                Block(
-                                    index=index,
-                                    type=BlockType.TEXT,
-                                    format=DataFormat.TXT,
-                                    data=paragraph["content"],
-                                    comments=[],
-                                    citation_metadata=CitationMetadata(
-                                        page_number=paragraph.get("page_number"),
-                                        bounding_boxes=bounding_boxes,
-                                    ),
-                                )
-                            )
-                            index += 1
-
-            block_groups = ocr_result.get("tables", [])
-            ocr_result = blocks_from_ocr = None
-            for block_group in block_groups:
-                # Convert list of BlockContainerIndex to BlockGroupChildren
-                block_container_indices = table_rows.get(block_group.index, [])
-                if block_container_indices:
-                    block_indices = [child.block_index for child in block_container_indices if child.block_index is not None]
-                    block_group.children = BlockGroupChildren.from_indices(block_indices=block_indices)
-                else:
-                    block_group.children = None
-            record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value, raise_on_error=True
+            # Every provider the resolver returns reads pages as markdown; anything else is refused, not skipped.
+            raise DocumentProcessingError(
+                f"Unsupported OCR provider: {provider}", details={"provider": provider}
             )
-            if record is None:
-                raise RecordDeletedError(recordId)
-            record = self._convert_record(record)
-            record.block_containers = BlocksContainer(blocks=blocks, block_groups=block_groups)
-            record.virtual_record_id = virtual_record_id
-
-            ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = self._pipeline()
-            await pipeline.apply(ctx)
-
-            # Signal indexing complete
-            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-
-            self.logger.debug("PDF processing completed successfully")
-            return
 
         except IndexingError:
             raise

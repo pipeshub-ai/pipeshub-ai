@@ -132,9 +132,19 @@ def test_the_route_hands_the_parser_the_org_of_the_verified_token() -> None:
     assert bound == ["org-123"]  # what OCRParser reads
 
 
-def test_the_parsing_service_builds_its_ocr_parsers_with_a_resolver() -> None:
-    """Read as text: importing the entry module starts the service's container in this process."""
+def test_the_parsing_service_builds_its_ocr_parsers_with_a_resolver_and_the_settings() -> None:
+    """Read as syntax (importing the entry module starts the service's container in this process): both OCR parsers
+    get the AI mode resolver (private-mode refusal) and the config service (the org's OCR provider, per request)."""
+    import ast
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[4] / "app" / "parsing_main.py").read_text(encoding="utf-8")
-    assert source.count("OCRParser(ocr_handler, docling_md_parser, ai_mode_resolver)") == 2
+    calls = [
+        n for n in ast.walk(ast.parse(source))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "OCRParser"
+    ]
+    assert len(calls) == 2
+    for call in calls:
+        passed = [a.id for a in call.args if isinstance(a, ast.Name)] + [k.arg for k in call.keywords]
+        assert "ai_mode_resolver" in passed
+        assert "config_service" in passed

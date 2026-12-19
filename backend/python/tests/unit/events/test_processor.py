@@ -3072,46 +3072,33 @@ class TestProcessPdfDocumentWithOcr:
         assert any(e.event == "indexing_complete" for e in events)
 
     @pytest.mark.asyncio
-    async def test_azure_di_provider(self):
-        """VLM_OCR provider processes OCR correctly (AZURE_DI no longer has a separate handler path)."""
+    async def test_azure_di_provider(self, monkeypatch):
+        """An Azure Document Intelligence org's scanned PDF is read by Azure (a fake client) on the
+        in-process route, and each page's text reaches the layout parser."""
         from app.models.blocks import BlocksContainer
+        from tests.support import azure_di_fake as fake
+
+        azure = fake.install(monkeypatch)
         proc, _, gp, config = _make_processor()
         gp.get_document.return_value = _base_record_dict(mimeType="application/pdf")
+        config.get_config = AsyncMock(return_value=fake.AZURE_MODELS)
 
-        config.get_config = AsyncMock(return_value={
-            "ocr": [{"provider": OCRProvider.VLM_OCR.value, "configuration": {}}],
-            "llm": [],
-        })
+        mock_dp = AsyncMock()
+        mock_dp.parse_document.return_value = MagicMock()
+        mock_dp.create_blocks.return_value = BlocksContainer(blocks=[], block_groups=[])
+        proc.docling_processor = mock_dp
 
-        with patch("app.events.processor.OCRHandler") as mock_handler_cls:
-            mock_handler = AsyncMock()
-            mock_handler.process_document.return_value = {
-                "pages": [{"page_number": 1, "markdown": "# Content"}],
-                "blocks": [],
-                "tables": [],
-            }
-            mock_handler_cls.return_value = mock_handler
-
-            mock_dp = AsyncMock()
-            mock_dp.parse_document.return_value = MagicMock()
-            mock_dp.create_blocks.return_value = BlocksContainer(blocks=[], block_groups=[])
-            proc.docling_processor = mock_dp
-
-            with patch("app.events.processor.IndexingPipeline") as mock_pipeline:
-                mock_pipeline.return_value = AsyncMock()
-
-                events = await _collect(
-                    proc.process_pdf_document_with_ocr(
-                        recordName="test.pdf",
-                        recordId="rec-1",
-                        version=1,
-                        source="upload",
-                        orgId="org-1",
-                        pdf_binary=b"pdf",
-                        virtual_record_id="vr-1",
-                    )
+        with patch("app.events.processor.IndexingPipeline") as mock_pipeline:
+            mock_pipeline.return_value = AsyncMock()
+            events = await _collect(
+                proc.process_pdf_document_with_ocr(
+                    recordName="test.pdf", recordId="rec-1", version=1, source="upload", orgId="org-1",
+                    pdf_binary=fake.scanned_pdf(2), virtual_record_id="vr-1",
                 )
+            )
 
+        assert len(azure.calls) == 1 and azure.calls[0]["pages"] == [1, 2]
+        assert [c.args[1] for c in mock_dp.parse_document.call_args_list] == [fake.EXPECTED_MARKDOWN.encode()] * 2
         assert any(e.event == "parsing_complete" for e in events)
         assert any(e.event == "indexing_complete" for e in events)
 
@@ -3243,32 +3230,6 @@ class TestProcessPdfDocumentWithOcr:
 
         # Final on the first try: retrying cannot add a model.
         assert MessageErrorClassifier.classify_by_exception(raised.value) == MessageErrorType.TERMINAL
-
-    @pytest.mark.asyncio
-    async def test_non_vlm_with_empty_blocks(self):
-        """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.exceptions.indexing_exceptions import IndexingError
-        from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
-        proc, _, gp, config = _make_processor()
-        gp.get_document.return_value = _base_record_dict(mimeType="application/pdf")
-
-        config.get_config = AsyncMock(return_value={
-            "ocr": [{"provider": OCRProvider.AZURE_DI.value, "configuration": {"endpoint": "https://test.azure.com", "apiKey": "key123"}}],
-            "llm": [],
-        })
-
-        with pytest.raises(IndexingError, match=SCANNED_PDF_NO_OCR_MESSAGE):
-            await _collect(
-                proc.process_pdf_document_with_ocr(
-                    recordName="test.pdf",
-                    recordId="rec-1",
-                    version=1,
-                    source="upload",
-                    orgId="org-1",
-                    pdf_binary=b"pdf",
-                    virtual_record_id="vr-1",
-                )
-            )
 
     @pytest.mark.asyncio
     async def test_vlm_ocr_with_pages_processes(self):
