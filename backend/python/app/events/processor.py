@@ -38,15 +38,11 @@ from app.exceptions.indexing_exceptions import (
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import (
     Block,
-    BlockContainerIndex,
     BlockGroup,
     BlockGroupChildren,
     BlocksContainer,
-    BlockType,
-    CitationMetadata,
     DataFormat,
     GroupType,
-    Point,
     SemanticMetadata,
 )
 from app.models.entities import Record
