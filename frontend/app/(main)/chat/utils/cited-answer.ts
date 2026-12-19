@@ -61,7 +61,7 @@ const isWebUrl = (target: string): boolean => {
     // The parsed host, so an escaped letter or a trailing dot cannot hide the reserved name.
     return !/(?:^|\.)invalid\.?$/.test(new URL(target).hostname);
   } catch {
-    return true;
+    return false;
   }
 };
 

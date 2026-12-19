@@ -2718,9 +2718,13 @@ class TestLooselyWrittenRefLinksKeepTheirCitation:
 
     def test_a_long_run_of_spaces_after_citation_id_is_rejected_quickly(self) -> None:
         answer = "[x](Citation ID" + " " * 20000 + "x)"
+        # The same length with a colon was linear before the fix too: the bound is relative to it, not to a host.
+        control = "[x](Citation ID:" + " " * 20000 + "x)"
+        with thread_cpu() as base:
+            assert normalize_malformed_citations(control) == control
         with thread_cpu() as cpu:
             assert normalize_malformed_citations(answer) == answer
-        assert cpu.seconds < 1.0
+        assert cpu.seconds < 10 * base.seconds + 0.05
 
     @pytest.mark.parametrize("label", ["fonte", "Fonti", "fuente", "Quelle", "zdroj", "स्रोत", "출처", "来源", "出處"])
     def test_source_in_another_language_is_a_label(self, label) -> None:

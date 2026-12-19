@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.transport.opik_tracing import (
@@ -295,8 +296,6 @@ class AnswerFinalizer:
         """
         # A sub-agent's text is drawn with this answer's citations, so its numbers come from the same pass.
         text_entries = list(_text_parts(parts))
-        if all(nested for _, nested in text_entries):
-            text_entries = []
 
         if not text_entries:
             if dropped_before:  # every text part was a citation the turn removed: still one warning for the answer
@@ -306,7 +305,7 @@ class AnswerFinalizer:
                 )
             return "", []
 
-        if len(text_entries) == 1:
+        if len(text_entries) == 1 and not text_entries[0][1]:
             part, _ = text_entries[0]
             normalized, citations = normalize_citations_and_chunks(
                 part["content"], final_results, records,
@@ -319,7 +318,8 @@ class AnswerFinalizer:
             part["content"] = normalized
             return normalized, citations
 
-        delimiter = "\n\n\u00a7\u00a7PART_BOUNDARY\u00a7\u00a7\n\n"
+        # A boundary no model text can hold: text holding it would shift every later part onto the wrong part.
+        delimiter = f"\n\n\u00a7\u00a7PART_BOUNDARY_{uuid.uuid4().hex}\u00a7\u00a7\n\n"
         combined = delimiter.join(part["content"] for part, _ in text_entries)
 
         normalized_combined, citations = normalize_citations_and_chunks(

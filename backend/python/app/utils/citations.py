@@ -945,6 +945,8 @@ def _try_append_web_citation(
             "connector": "REPOSITORY" if repository else "WEB",
             "recordType": "WEBPAGE",
             **({"sourceKind": "web"} if repository else {}),
+            # Cited by its link alone, from no text the run read: the verify gate must not take it as a passage.
+            **({"linkOnly": True} if web_rec.get("linkOnly") else {}),
         },
         "citationType": "web|repository" if repository else "web|url",
     })
@@ -974,7 +976,7 @@ def _cite_minted_web_page(
         return citation_num
     page = _page_of(url)
     return _try_append_web_citation(
-        url, [{"url": url, "content": page}], {}, new_citations, url_to_citation_num, citation_num,
+        url, [{"url": url, "content": page, "linkOnly": True}], {}, new_citations, url_to_citation_num, citation_num,
     )[1]
 
 

@@ -53,8 +53,7 @@ class RunCitationSources:
         if not citations:
             return None
         content = citations[0].get("content")
-        # A page known only by its link is cited with its own address as content: no passage the run read.
-        if content == citations[0].get("metadata", {}).get("recordId"):
+        if citations[0].get("metadata", {}).get("linkOnly"):
             return None
         return content if isinstance(content, str) and content else None
 

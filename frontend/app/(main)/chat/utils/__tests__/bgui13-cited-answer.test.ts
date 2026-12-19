@@ -146,6 +146,11 @@ describe('a citation still on its ref is never a web page of its own', () => {
     expect(out.citationMaps.sourcesOrder).toHaveLength(0);
   });
 
+  it('nor is a URL that does not parse', () => {
+    const out = citedAnswer('RCB won [1](https://source.invalid:bad/final).', emptyCitationMaps());
+    expect(out.citationMaps.sourcesOrder).toHaveLength(0);
+  });
+
   it('nor is a .invalid host written with an escaped letter', () => {
     const out = citedAnswer('RCB won [1](https://source.%69nvalid/final).', emptyCitationMaps());
     expect(out.citationMaps.sourcesOrder).toHaveLength(0);
