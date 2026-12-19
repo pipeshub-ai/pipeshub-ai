@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
  "claimedTestFiles": 4613,
- "claimedTests": 50655,
+ "claimedTests": 50657,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -9685,7 +9685,7 @@
    "name": "Skills",
    "status": "built (creator scoping by CPS, merged at a168c7d5c)",
    "files": 48,
-   "tests": 689,
+   "tests": 691,
    "filesByLevel": {
     "component": 1,
     "contract": 2,
@@ -9700,7 +9700,7 @@
     "gate-slow": 1,
     "integration": 5,
     "integration-docker": 19,
-    "unit": 599
+    "unit": 601
    },
    "markers": {
     "docker": 6,
@@ -9782,7 +9782,7 @@
      "path": "backend/python/tests/unit/api/routes/test_slash1_shared_commands.py",
      "level": "unit",
      "markers": [],
-     "tests": 57
+     "tests": 59
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_durable_skill_learning.py",
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 981,
-   "tests": 21028,
+   "tests": 21030,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20847
+    "unit": 20849
    },
    "markers": {
     "ai_agents": 6,
@@ -23695,7 +23695,7 @@
      "path": "backend/python/tests/unit/api/routes/test_slash1_shared_commands.py",
      "level": "unit",
      "markers": [],
-     "tests": 57
+     "tests": 59
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_speech.py",
