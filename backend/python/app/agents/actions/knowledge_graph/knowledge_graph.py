@@ -82,10 +82,12 @@ from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
     _has_selection,
     browsable_app_ids,
+    ids_by_turn_dates,
     ids_within_scope,
     navigation_nameable_ids,
     resolve_scope,
     selection_browse_refusal,
+    turn_dates_of,
     turn_picked_sources,
 )
 from .ops.search_budget import RESPONSE_FORMATS
@@ -642,14 +644,18 @@ class KnowledgeGraph:
                 # copy is named so the miss is not a broken tool.
                 inside = await ids_within_scope(
                     state, graph_provider, user_key, org_id,
-                    [match.id for match in result.matches],
+                    [match.id for match in result.matches], with_dates=True,
                 )
                 chosen = next((match for match in result.matches if match.id in inside), None)
                 if chosen is None:
                     # A connected app's limit is the most it may learn about: a copy
                     # beyond it reads exactly like no copy at all. So does a copy
                     # outside the turn's people, which may not be named.
-                    if connection_sources_of(state.get("filters")) is not None or turn_people_clauses(state) is not None:
+                    if (
+                        connection_sources_of(state.get("filters")) is not None
+                        or turn_people_clauses(state) is not None
+                        or turn_dates_of(state) is not None
+                    ):
                         return False, _no_readable_match(node_id)
                     return True, _copies_outside_selection(node_id, result.matches)
                 node_id = chosen.id
@@ -712,12 +718,11 @@ class KnowledgeGraph:
                 view.breadcrumbs = [crumb for crumb in view.breadcrumbs if crumb.id in ancestors]
             view.rows = [row for row in view.rows if row.id in rows]
             view.related = [row for row in view.related if row.id in related]
-            held = (
-                await ids_by_turn_people(state, graph_provider, org_id, [view.current.id])
-                if view.current and view.current.id else None
-            )
-            if held is not None and view.current.id not in held:
-                # The turn's people hold for the node opened too: a record outside them reads as one that does not exist.
+            current = [view.current.id] if view.current and view.current.id else []
+            held = await ids_by_turn_people(state, graph_provider, org_id, current) if current else None
+            dated = await ids_by_turn_dates(state, graph_provider, org_id, current) if current else None
+            if any(kept is not None and current[0] not in kept for kept in (held, dated)):
+                # The turn's people and dates hold for the node opened too: outside them, it reads as not existing.
                 return False, NODE_NOT_FOUND_MESSAGE
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
@@ -904,7 +909,7 @@ class KnowledgeGraph:
             frontend_url=await resolve_frontend_url(state.get("config_service")),
             excluded_app_ids=excluded_app_ids(state),
             # A match outside what the turn is limited to is not a match, and must not end the search.
-            within_scope=lambda ids: ids_within_scope(state, graph_provider, user_key, org_id, ids),
+            within_scope=lambda ids: ids_within_scope(state, graph_provider, user_key, org_id, ids, with_dates=True),
         )
 
         try:

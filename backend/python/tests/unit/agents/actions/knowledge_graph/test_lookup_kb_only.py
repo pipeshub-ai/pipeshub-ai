@@ -210,7 +210,7 @@ HELP_3307_TICKET = Record(
 
 def _only(kept: set[str]):  # noqa: ANN202
     """A turn scope that admits only ``kept``."""
-    async def within(state: Any, graph: Any, user_key: str, org_id: str, ids: list[str]) -> set[str]:  # noqa: ANN401
+    async def within(state: Any, graph: Any, user_key: str, org_id: str, ids: list[str], **_: object) -> set[str]:  # noqa: ANN401
         return set(ids) & kept
     return patch("app.agents.actions.knowledge_graph.knowledge_graph.ids_within_scope", within)
 

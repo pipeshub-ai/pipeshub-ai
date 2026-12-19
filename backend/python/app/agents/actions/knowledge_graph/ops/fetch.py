@@ -16,7 +16,10 @@ import os
 import re
 from typing import TYPE_CHECKING, Any
 
-from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
+from app.agents.actions.knowledge_graph.ops.scope import (
+    ids_by_turn_dates,
+    ids_outside_scope,
+)
 from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.selection_scope import (
@@ -228,8 +231,10 @@ def _not_read_note(
 
 async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> list[str]:
     state = context.tool_state or {}
-    # The turn's sources and its people both hold here (``ids_outside_scope``); a chat attachment is exempt from both.
-    outside = await ids_outside_scope(state, context.graph_provider, context.user_id, context.org_id, record_ids)
+    # The turn's sources, people and dates all hold here (``ids_outside_scope``); a chat attachment is exempt from all.
+    outside = await ids_outside_scope(
+        state, context.graph_provider, context.user_id, context.org_id, record_ids, with_dates=True,
+    )
     if not outside:
         return outside
     # Publications lay over the scope (SYNC4 S11): an id the scope admits by place goes on to the read gate.
@@ -241,10 +246,11 @@ async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> 
         return outside
     published = await published_within_scope(state, context.graph_provider, user_key, context.org_id, outside)
     if published:
-        # A publication lifts the place scope only: the turn's people still hold.
-        held = await ids_by_turn_people(state, context.graph_provider, context.org_id, sorted(published))
-        if held is not None:
-            published &= held
+        # A publication lifts the place scope only: the turn's people and dates still hold.
+        for gate in (ids_by_turn_people, ids_by_turn_dates):
+            kept = await gate(state, context.graph_provider, context.org_id, sorted(published))
+            if kept is not None:
+                published &= kept
     return [record_id for record_id in outside if record_id not in published]
 
 
