@@ -30,6 +30,7 @@ from app.harness.activity import journals_commands
 from app.harness.adapters.content_store import LOGGER as CONTENT_LOGGER
 from app.harness.adapters.content_store import PipesHubContentStore
 from app.harness.approvals import flow_guarded, layer_ask_answers
+from app.harness.artifact_saves import with_save_review
 from app.harness.artifacts.events import presented_names
 from app.harness.assembly.bindings import durable_bindings
 from app.harness.assembly.call_effects import call_effects_for
@@ -1596,7 +1597,7 @@ def _shape(
         [*effects, *deferred_ids], catalog.provenance(), journal=claim.journal_accepts(PROVENANCE_RECORDS),
         sources_of=call_provenance,
         late_rule=lambda name: late_rule(registry, name, lazy),
-        log=log, review=review,
+        log=log, review=with_save_review(review),
     )
     port = RegistryToolPort(
         registry,
