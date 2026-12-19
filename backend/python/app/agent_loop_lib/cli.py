@@ -24,8 +24,6 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
-# Keep Python's logging module silent — the CLI uses its own event-based output.
-logging.disable(logging.INFO)
 # logging.basicConfig(
 #     level=logging.DEBUG,
 #     format="%(asctime)s %(name)s [%(levelname)s] %(message)s",
@@ -870,6 +868,9 @@ def _serve_main(argv: list[str]) -> None:
 # ── CLI entry point ────────────────────────────────────────────────────────
 
 def main() -> None:
+    # Keep Python's logging module silent: the CLI uses its own event-based output. Done here, not at import, so a
+    # module that imports the CLI (a test, a tool) keeps its log lines.
+    logging.disable(logging.INFO)
     # Load .env before argparse so env vars are available as defaults
     dotenv = _find_dotenv()
     if dotenv:
