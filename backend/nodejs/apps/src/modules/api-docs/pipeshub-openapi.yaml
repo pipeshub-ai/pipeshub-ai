@@ -66217,9 +66217,12 @@ paths:
       summary: Create agent conversation with streaming response
       description: |
         Start a new conversation with the specified agent and stream the AI
-        response as Server-Sent Events (SSE). The first user message is saved
-        and forwarded to the upstream agent backend; subsequent tokens, tool
-        calls, and lifecycle events are emitted on the open SSE connection.
+        response as Server-Sent Events (SSE). The caller's access to the agent
+        (and to `projectId`, when given) is checked first; a refusal is a JSON
+        error before the stream opens and saves no conversation or message.
+        Then the first user message is saved and forwarded to the upstream
+        agent backend; subsequent tokens, tool calls, and lifecycle events are
+        emitted on the open SSE connection.
 
         AG-UI is the sole wire protocol. The request must include
         `chatMode`; see `AgentStreamSSEEvent` for the event vocabulary. The
@@ -66250,10 +66253,11 @@ paths:
       responses:
         '200':
           description: |
-            SSE stream (text/event-stream). The agent is checked first: an
-            `agentKey` the caller may not use is a 404 and a check that cannot
-            be answered is a 503, both before anything is saved. Once the check
-            passes, the conversation is saved and announced (`CUSTOM`
+            SSE stream (text/event-stream). Checks run before the stream opens
+            and save no conversation or message: an `agentKey` the caller may
+            not use, or a `projectId` the caller cannot see, is a 404, and an
+            agent check that cannot be answered is a 503. Once the stream
+            opens, the conversation is saved and announced (`CUSTOM`
             `conversation_created`), so any later failure still answers 200 and
             ends the stream with a `RUN_ERROR` frame.
           content:
@@ -66306,8 +66310,8 @@ paths:
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
             Also returned, without `Retry-After`, when the agent's access check
-            cannot be answered: nothing is saved and no conversation is created,
-            so the request can be sent again.
+            cannot be answered: no conversation or message is saved, so the
+            request can be sent again.
           headers:
             Retry-After:
               schema:
@@ -68451,6 +68455,10 @@ paths:
 
         **How a turn runs**
 
+        0. The caller's access to the agent (and to `projectId`, when given)
+           is checked. A refusal (404, or 503 when the agent check cannot be
+           answered) saves no conversation or message and sends no
+           `X-Conversation-Id`.
         1. The user's message is saved (in its own short transaction on a
            replica set).
         2. The AI backend runs the same agent-loop pipeline as the `/stream`
