@@ -6021,9 +6021,10 @@ class IGraphDBProvider(ABC):
         returned (the rule ``check_access`` states), whatever grant or app reached it: readers with the
         same access are given the same record.
         With ``virtual_record_ids``, only those virtual record ids are read: the answer equals the whole map cut
-        to them (the same filters, dates, exclusions and smallest record id), the work starts from their records
-        instead of from everything the user can reach, and no cached map is read or written. An empty set
-        answers ``{}`` with no read.
+        to them (the same filters, dates, exclusions and smallest record id, by the same strategy the whole read
+        takes), and the work starts from their records instead of from everything the user can reach. A cached
+        whole map may answer it, cut to the ids (the staleness the whole read accepts); a pinned read never
+        writes the cache, as its part of a map is not the whole. An empty set answers ``{}`` with no read.
 
         Args:
             user_id (str): The userId field value in users collection
