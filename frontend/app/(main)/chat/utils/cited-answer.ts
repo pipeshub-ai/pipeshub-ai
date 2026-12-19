@@ -55,8 +55,15 @@ const SOURCES_HEADING = /^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?(?:sources|referenc
  * A page a reader can open. A ref's tiny URL and any `.invalid` name only stand for a citation: drawn as a page they
  * became a source chip on a dead link.
  */
-const isWebUrl = (target: string): boolean =>
-  /^https?:\/\/(?![^/?#]*\.invalid\.?(?:[/?#:]|$))/i.test(target) && !TINY_REF.test(target);
+const isWebUrl = (target: string): boolean => {
+  if (!/^https?:\/\//i.test(target) || TINY_REF.test(target)) return false;
+  try {
+    // The parsed host, so an escaped letter or a trailing dot cannot hide the reserved name.
+    return !/(?:^|\.)invalid\.?$/.test(new URL(target).hostname);
+  } catch {
+    return true;
+  }
+};
 
 /** The page a URL names, whatever fragment (`#:~:text=`) or trailing slash it carries. For comparison only. */
 function pageKey(url: string): string {
@@ -247,7 +254,8 @@ export function citedAnswer(raw: string, maps: CitationMaps, options: CitedAnswe
   const pointsIntoList = (text: string): boolean =>
     [...text.matchAll(BARE)].some((m) => list?.listed.has(Number(m[2])) === true);
   const footnoted = list !== null && pointsIntoList(list.without);
-  const listed = footnoted ? list.listed : new Map<number, { url: string; title: string }>();
+  // An entry naming a ref's tiny URL is no page: its footnote keeps the stored citation, or is dropped.
+  const listed = new Map(footnoted ? [...list.listed].filter(([, s]) => isWebUrl(s.url)) : []);
   const pointed = new Set<number>();
   const walked = (footnoted ? list.without : prose)
     .replace(LINK, link)

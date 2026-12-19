@@ -145,4 +145,22 @@ describe('a citation still on its ref is never a web page of its own', () => {
     const out = citedAnswer('RCB won [1](https://source.invalid./final).', emptyCitationMaps());
     expect(out.citationMaps.sourcesOrder).toHaveLength(0);
   });
+
+  it('nor is a .invalid host written with an escaped letter', () => {
+    const out = citedAnswer('RCB won [1](https://source.%69nvalid/final).', emptyCitationMaps());
+    expect(out.citationMaps.sourcesOrder).toHaveLength(0);
+  });
+
+  it('a sources list naming the tiny URL keeps the stored citation and adds no page', () => {
+    const stored = maps(web(1, FINAL, 'IPL final'));
+    const out = citedAnswer(`RCB won [1].\n\nSources:\n1. ${TINY}`, stored);
+    expect(out.text).toBe('RCB won [1].');
+    expect(out.citationMaps).toBe(stored);
+  });
+
+  it('with no stored citation, a sources list naming the tiny URL adds no page', () => {
+    const out = citedAnswer(`RCB won [1].\n\nSources:\n1. ${TINY}`, emptyCitationMaps());
+    expect(out.text).not.toContain('ref5');
+    expect(out.citationMaps.sourcesOrder).toHaveLength(0);
+  });
 });

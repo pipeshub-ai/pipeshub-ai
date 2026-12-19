@@ -94,6 +94,8 @@ from app.utils.streaming import parse_confidence_from_answer
 from harness_core.contracts.generated.enums import CUT_SHORT_REASONS
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from app.agents.agent_loop.context import AgentContext
     from app.agents.agent_loop.hooks.citations import CitationCollector
     from app.modules.agents.event_sink import EventSink
@@ -291,10 +293,10 @@ class AnswerFinalizer:
         one ``normalize_citations_and_chunks`` pass, then distributes back,
         returning the final part's text and the unified citation list.
         """
-        text_entries: list[tuple[int, str]] = []
-        for i, part in enumerate(parts):
-            if part.get("type") == "text" and part.get("content"):
-                text_entries.append((i, part["content"]))
+        # A sub-agent's text is drawn with this answer's citations, so its numbers come from the same pass.
+        text_entries = list(_text_parts(parts))
+        if all(nested for _, nested in text_entries):
+            text_entries = []
 
         if not text_entries:
             if dropped_before:  # every text part was a citation the turn removed: still one warning for the answer
@@ -305,20 +307,20 @@ class AnswerFinalizer:
             return "", []
 
         if len(text_entries) == 1:
-            idx, content = text_entries[0]
+            part, _ = text_entries[0]
             normalized, citations = normalize_citations_and_chunks(
-                content, final_results, records,
+                part["content"], final_results, records,
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_id_to_result,
                 web_records=web_records,
                 report_unresolved=True,
                 dropped_before=dropped_before,
             )
-            parts[idx]["content"] = normalized
+            part["content"] = normalized
             return normalized, citations
 
         delimiter = "\n\n\u00a7\u00a7PART_BOUNDARY\u00a7\u00a7\n\n"
-        combined = delimiter.join(content for _, content in text_entries)
+        combined = delimiter.join(part["content"] for part, _ in text_entries)
 
         normalized_combined, citations = normalize_citations_and_chunks(
             combined, final_results, records,
@@ -331,10 +333,11 @@ class AnswerFinalizer:
 
         segments = normalized_combined.split(delimiter)
         all_segments: list[str] = []
-        for seg_idx, (part_idx, _) in enumerate(text_entries):
+        for seg_idx, (part, nested) in enumerate(text_entries):
             if seg_idx < len(segments):
-                parts[part_idx]["content"] = segments[seg_idx]
-                all_segments.append(segments[seg_idx])
+                part["content"] = segments[seg_idx]
+                if not nested:
+                    all_segments.append(segments[seg_idx])
 
         return "\n\n".join(all_segments), citations
 
@@ -862,8 +865,16 @@ def _kept_turn_citations(text: str, ref_mapper: object, context: Any) -> tuple[s
 def _keep_turn_citations_in_parts(parts: list[dict[str, Any]], ref_mapper: object, context: Any) -> int:  # noqa: ANN401
     """`_keep_turn_citations` on every text part; how many citation ids it removed in all."""
     removed = 0
+    for part, _ in _text_parts(parts):
+        part["content"], dropped = _kept_turn_citations(part["content"], ref_mapper, context)
+        removed += dropped
+    return removed
+
+
+def _text_parts(parts: list[dict[str, Any]], *, nested: bool = False) -> Iterator[tuple[dict[str, Any], bool]]:
+    """Every text part with content, in order, with whether it is a sub-agent's (at any depth)."""
     for part in parts:
         if part.get("type") == "text" and part.get("content"):
-            part["content"], dropped = _kept_turn_citations(part["content"], ref_mapper, context)
-            removed += dropped
-    return removed
+            yield part, nested
+        elif part.get("type") == "sub_agent":
+            yield from _text_parts(part.get("parts") or [], nested=True)

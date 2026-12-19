@@ -9,6 +9,7 @@ import pytest
 
 from app.models.blocks import BlockType, GroupType
 import app.utils.citations as citations_mod
+from tests.support.cpu_budget import thread_cpu
 
 from app.utils.citations import (
     _MD_LINK_PATTERN,
@@ -2717,9 +2718,9 @@ class TestLooselyWrittenRefLinksKeepTheirCitation:
 
     def test_a_long_run_of_spaces_after_citation_id_is_rejected_quickly(self) -> None:
         answer = "[x](Citation ID" + " " * 20000 + "x)"
-        started = time.perf_counter()
-        assert normalize_malformed_citations(answer) == answer
-        assert time.perf_counter() - started < 1.0
+        with thread_cpu() as cpu:
+            assert normalize_malformed_citations(answer) == answer
+        assert cpu.seconds < 1.0
 
     @pytest.mark.parametrize("label", ["fonte", "Fonti", "fuente", "Quelle", "zdroj", "स्रोत", "출처", "来源", "出處"])
     def test_source_in_another_language_is_a_label(self, label) -> None:
