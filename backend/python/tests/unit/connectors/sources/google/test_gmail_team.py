@@ -311,7 +311,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message()
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result is not None
         assert result.is_new is True
@@ -322,7 +322,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(label_ids=["INBOX"])
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.record.external_record_group_id == "user@example.com:INBOX"
 
@@ -330,7 +330,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(label_ids=["SENT"])
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.record.external_record_group_id == "user@example.com:SENT"
 
@@ -338,7 +338,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(label_ids=["CATEGORY_PROMOTIONS"])
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.record.external_record_group_id == "user@example.com:OTHERS"
 
@@ -346,7 +346,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(label_ids=["INBOX", "SENT"])
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.record.external_record_group_id == "user@example.com:SENT"
 
@@ -354,7 +354,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(from_email="user@example.com")
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.new_permissions == []
 
@@ -362,7 +362,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(from_email="other@example.com")
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.new_permissions == []
 
@@ -370,7 +370,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(from_email="User@Example.COM")
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.new_permissions == []
 
@@ -378,7 +378,7 @@ class TestTeamProcessGmailMessage:
         message = {"threadId": "t1", "payload": {"headers": []}}
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result is None
 
@@ -389,7 +389,7 @@ class TestTeamProcessGmailMessage:
         ]
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.record.record_name == "(No Subject)"
 
@@ -397,7 +397,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message()
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.record.mime_type == MimeTypes.GMAIL.value
 
@@ -408,7 +408,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message()
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert "authuser={user.email}" in result.record.weburl
         assert "user@example.com" not in result.record.weburl
@@ -423,7 +423,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(label_ids=["INBOX"])
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.is_new is False
 
@@ -437,7 +437,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(label_ids=["SENT"])
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result.is_updated is True
         assert result.metadata_changed is True
@@ -446,7 +446,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(internal_date="not-a-number")
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result is not None
         assert result.record.source_created_at is not None
@@ -456,7 +456,7 @@ class TestTeamProcessGmailMessage:
         del message["internalDate"]
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result is not None
 
@@ -464,7 +464,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(cc_emails="cc@e.com", bcc_emails="bcc@e.com")
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert "cc@e.com" in result.record.cc_emails
         assert "bcc@e.com" in result.record.bcc_emails
@@ -480,7 +480,7 @@ class TestTeamProcessGmailMessage:
         message = _make_gmail_message(internal_date="1704067200000")
         result = await connector._process_gmail_message(
             user_email="user@example.com", message=message,
-            thread_id="thread-1", previous_message_id=None,
+            thread_id="thread-1",
         )
         assert result is not None
 
@@ -1310,13 +1310,13 @@ class TestPassDateFilter:
 class TestProcessGmailMessage:
     @pytest.mark.asyncio
     async def test_no_message_id(self, connector_fullcov):
-        result = await connector_fullcov._process_gmail_message("u@t.com", {}, "t1", None)
+        result = await connector_fullcov._process_gmail_message("u@t.com", {}, "t1")
         assert result is None
 
     @pytest.mark.asyncio
     async def test_new_inbox_message(self, connector_fullcov):
         msg = _make_gmail_message_fullcov(from_email="other@t.com")
-        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "thread-1", None)
+        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "thread-1")
         assert result is not None
         assert result.is_new is True
         assert result.record.record_type == RecordType.MAIL
@@ -1325,14 +1325,14 @@ class TestProcessGmailMessage:
     @pytest.mark.asyncio
     async def test_sent_message_owner_perm(self, connector_fullcov):
         msg = _make_gmail_message_fullcov(from_email="u@t.com", label_ids=["SENT"])
-        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "thread-1", None)
+        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "thread-1")
         assert result.record.external_record_group_id == "u@t.com:SENT"
         assert result.new_permissions == []
 
     @pytest.mark.asyncio
     async def test_received_message_read_perm(self, connector_fullcov):
         msg = _make_gmail_message_fullcov(from_email="other@t.com", label_ids=["INBOX"])
-        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "thread-1", None)
+        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "thread-1")
         assert result.new_permissions == []
 
     @pytest.mark.asyncio
@@ -1345,13 +1345,13 @@ class TestProcessGmailMessage:
         })
         connector_fullcov.sync_filters = FilterCollection(filters=[date_filter])
         msg = _make_gmail_message_fullcov()
-        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "t1", None)
+        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "t1")
         assert result is not None
 
     @pytest.mark.asyncio
     async def test_other_label(self, connector_fullcov):
         msg = _make_gmail_message_fullcov(label_ids=["CATEGORY_UPDATES"])
-        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "t1", None)
+        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "t1")
         assert "OTHERS" in result.record.external_record_group_id
 
     @pytest.mark.asyncio
@@ -1361,21 +1361,21 @@ class TestProcessGmailMessage:
             return_value=existing
         )
         msg = _make_gmail_message_fullcov(label_ids=["SENT"])
-        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "t1", None)
+        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "t1")
         assert result.is_updated is True
         assert result.metadata_changed is True
 
     @pytest.mark.asyncio
     async def test_with_cc_bcc(self, connector_fullcov):
         msg = _make_gmail_message_fullcov(cc_emails="cc@t.com", bcc_emails="bcc@t.com")
-        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "t1", None)
+        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "t1")
         assert result.record.cc_emails == ["cc@t.com"]
         assert result.record.bcc_emails == ["bcc@t.com"]
 
     @pytest.mark.asyncio
     async def test_from_header_with_name(self, connector_fullcov):
         msg = _make_gmail_message_fullcov(from_email="Sender Name <sender@t.com>")
-        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "t1", None)
+        result = await connector_fullcov._process_gmail_message("u@t.com", msg, "t1")
         assert result is not None
 
 
@@ -1719,59 +1719,6 @@ class TestGetFilterOptions:
     async def test_raises_not_implemented(self, connector_fullcov):
         with pytest.raises(NotImplementedError):
             await connector_fullcov.get_filter_options("key")
-
-
-class TestFindPreviousMessageInThread:
-    @pytest.mark.asyncio
-    async def test_finds_previous(self, connector_fullcov):
-        existing = _make_record(record_id="prev-rec", external_id="msg-prev")
-        connector_fullcov.data_entities_processor.get_record_by_external_id = AsyncMock(
-            return_value=existing
-        )
-
-        gmail_client = AsyncMock()
-        gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [
-                {"id": "msg-prev", "internalDate": "1000"},
-                {"id": "msg-current", "internalDate": "2000"},
-            ]
-        })
-        result = await connector_fullcov._find_previous_message_in_thread(
-            "u@t.com", gmail_client, "t1", "msg-current", "2000"
-        )
-        assert result == "prev-rec"
-
-    @pytest.mark.asyncio
-    async def test_single_message_returns_none(self, connector_fullcov):
-        gmail_client = AsyncMock()
-        gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [{"id": "msg-1", "internalDate": "1000"}]
-        })
-        result = await connector_fullcov._find_previous_message_in_thread(
-            "u@t.com", gmail_client, "t1", "msg-1", "1000"
-        )
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_checks_batch_records(self, connector_fullcov):
-        provider = _make_mock_data_store_provider_fullcov(existing_record=None)
-        connector_fullcov.data_store_provider = provider
-
-        gmail_client = AsyncMock()
-        gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [
-                {"id": "msg-prev", "internalDate": "1000"},
-                {"id": "msg-current", "internalDate": "2000"},
-            ]
-        })
-        batch_record = MagicMock()
-        batch_record.external_record_id = "msg-prev"
-        batch_record.id = "batch-rec-id"
-        result = await connector_fullcov._find_previous_message_in_thread(
-            "u@t.com", gmail_client, "t1", "msg-current", "2000",
-            batch_records=[(batch_record, [])]
-        )
-        assert result == "batch-rec-id"
 
 
 class TestProcessUsersInBatches:
