@@ -1,12 +1,22 @@
-import { NextFunction, Request, Response } from 'express';
+import { NextFunction, Request, RequestHandler, Response } from 'express';
+import { Container } from 'inversify';
+import {
+  requireConfirmedStorage,
+  setupRequired,
+} from '../../configuration_manager/utils/require-confirmed-storage';
 import {
   FAIL_FAST_CACHE_TIMEOUT_MS,
   withTimeout,
 } from '../../../libs/services/cache/fail-fast-cache';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
+import { classifyError } from '../../../libs/utils/error-class';
 import { AIModelConfiguration } from '../../configuration_manager/types/ai-models.types';
-import { readStoredAiModelsConfig } from '../../configuration_manager/utils/util';
+import * as configUtil from '../../configuration_manager/utils/util';
+import {
+  AiModelsReader,
+  conversationExtensions,
+} from '../services/conversation/conversation-extensions';
 
 const logger = Logger.getInstance({ service: 'enterprise-search' });
 
@@ -55,37 +65,194 @@ const namesAModel = (body: Record<string, unknown>): boolean =>
   (typeof body.modelKey === 'string' && body.modelKey !== '') ||
   (typeof body.modelName === 'string' && body.modelName !== '');
 
+type KvGet = Pick<KeyValueStoreService, 'get'>;
+
+const readStored: AiModelsReader = (keyValueStoreService) =>
+  configUtil.readStoredAiModelsConfig(keyValueStoreService);
+
+/** The org's id on `req.user`, set by authentication or, for a Slack call, by the scoped-user hydration. */
+const callerOrgId = (req: Request): string | undefined => {
+  const orgId = (req as { user?: { orgId?: unknown } }).user?.orgId;
+  return typeof orgId === 'string' && orgId !== '' ? orgId : undefined;
+};
+
+/** The org's AI model settings, through the build's reader when it has one. A hung store (Redis paused) gives up fast. */
+const readAiModels = (
+  keyValueStoreService: KvGet,
+  req: Request,
+): Promise<{ readonly llm?: unknown } | null> =>
+  withTimeout(
+    (conversationExtensions().routes.aiModelsReader() ?? readStored)(
+      keyValueStoreService,
+      callerOrgId(req),
+    ),
+    FAIL_FAST_CACHE_TIMEOUT_MS,
+  );
+
+/** The embedding models set up for the caller, as the gates see them. */
+export type EmbeddingReader = (
+  keyValueStoreService: KvGet,
+  req: Request,
+) => Promise<unknown>;
+
+let embeddingReader: EmbeddingReader = async (keyValueStoreService, req) =>
+  (
+    (await readAiModels(keyValueStoreService, req)) as {
+      embedding?: unknown;
+    } | null
+  )?.embedding;
+
+/** For a build whose embedding model is not part of the caller's AI model settings. */
+export const useEmbeddingReader = (next: EmbeddingReader): void => {
+  embeddingReader = next;
+};
+
+const hasNoLlm = (aiModels: { readonly llm?: unknown } | null): boolean => {
+  const llms = aiModels?.llm;
+  return !Array.isArray(llms) || llms.length === 0;
+};
+
 /**
  * Names the org's default model on a chat request that names none, so the
  * conversation records which model answered and the AI backend answers with
- * that same model. When it can't be read, the AI backend still picks the
- * default itself; only the record of it is lost.
+ * that same model. Refuses the send with `SETUP_REQUIRED` when the org has no
+ * chat model, before a conversation is made for it. When the settings can't be
+ * read, the AI backend still picks the default itself; only the record of it is lost.
  */
 export const fillDefaultChatModel =
-  (keyValueStoreService?: Pick<KeyValueStoreService, 'get'>) =>
+  (keyValueStoreService?: KvGet) =>
   async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     const body = req.body as Record<string, unknown> | undefined;
-    if (
-      keyValueStoreService === undefined ||
-      body === undefined ||
-      namesAModel(body)
-    ) {
+    if (keyValueStoreService === undefined || body === undefined) {
       next();
       return;
     }
+    let aiModels: { readonly llm?: unknown } | null;
     try {
-      // A hung store (Redis paused) must not hold the send; the AI backend then picks the model.
-      const aiModels = await withTimeout(
-        readStoredAiModelsConfig(keyValueStoreService),
-        FAIL_FAST_CACHE_TIMEOUT_MS,
-      );
-      const model = pickDefaultChatModel(aiModels?.llm);
-      if (model !== null) Object.assign(body, model);
+      aiModels = await readAiModels(keyValueStoreService, req);
     } catch (error: unknown) {
+      // The class only: a store's error text is content (docs/logging.md).
       logger.warn(
         'Could not read the default chat model; the AI backend will choose it',
-        { error: error instanceof Error ? error.message : String(error) },
+        { error_class: classifyError(error) },
       );
+      next();
+      return;
     }
+    if (hasNoLlm(aiModels)) {
+      next(await setupRequired(req, ['llm']));
+      return;
+    }
+    // A request that names its model keeps it; it still needs one to be set up.
+    const model = namesAModel(body)
+      ? null
+      : pickDefaultChatModel(aiModels?.llm);
+    if (model !== null) Object.assign(body, model);
     next();
+  };
+
+/** Refuses an agent run with `SETUP_REQUIRED` when the org has no chat model; lets it through when that can't be read. */
+export const requireChatModel =
+  (keyValueStoreService?: KvGet): RequestHandler =>
+  async (req, _res, next) => {
+    if (keyValueStoreService === undefined) {
+      next();
+      return;
+    }
+    let aiModels: { readonly llm?: unknown } | null;
+    try {
+      aiModels = await readAiModels(keyValueStoreService, req);
+    } catch (error: unknown) {
+      logger.warn('Could not read the chat models; the request goes on', {
+        error_class: classifyError(error),
+      });
+      next();
+      return;
+    }
+    next(hasNoLlm(aiModels) ? await setupRequired(req, ['llm']) : undefined);
+  };
+
+/**
+ * `requireChatModel` for a harness run, built from the app container. A run on a model account of its own,
+ * or one answering an earlier run's question, does not need the org's chat model.
+ */
+export const requireChatModelForRunIn = (
+  container: Container,
+): RequestHandler => {
+  const gate = requireChatModel(
+    container.isBound('KeyValueStoreService')
+      ? container.get<KeyValueStoreService>('KeyValueStoreService')
+      : undefined,
+  );
+  return (req, res, next) => {
+    const body = req.body as
+      | { modelAccountId?: unknown; answers?: unknown }
+      | undefined;
+    return body?.modelAccountId || body?.answers
+      ? next()
+      : gate(req, res, next);
+  };
+};
+
+// Spreadsheets and images are read by a model while they are indexed, so without one they only fail there.
+const NEEDS_MODEL =
+  /\.(csv|tsv|xls[xm]?|png|jpe?g|webp|gif|bmp|tiff?|svg|heic|heif)$/i;
+
+/** `requireChatModel` for an upload, only when one of its files needs a model to be read. */
+export const requireChatModelForFiles = (
+  keyValueStoreService?: KvGet,
+): RequestHandler => {
+  const gate = requireChatModel(keyValueStoreService);
+  return (req, res, next) => {
+    type Named = { originalname: string; filePath?: string };
+    const body = req.body as { fileBuffers?: Named[]; fileBuffer?: Named };
+    const files =
+      body.fileBuffers ?? (body.fileBuffer ? [body.fileBuffer] : []);
+    // Both names: the upload is stored under `filePath`, which the caller can set apart from the part's name.
+    return files.some(
+      (file) =>
+        NEEDS_MODEL.test(file.originalname) ||
+        NEEDS_MODEL.test(file.filePath ?? ''),
+    )
+      ? gate(req, res, next)
+      : next();
+  };
+};
+
+/**
+ * What adding files needs: a storage and an embedding model that somebody chose.
+ * Lets through what can't be read.
+ */
+export const requireFileSetup =
+  (keyValueStoreService?: KvGet): RequestHandler =>
+  async (req, res, next) => {
+    let embeddingMissing = false;
+    if (keyValueStoreService !== undefined) {
+      try {
+        const embeddings = await withTimeout(
+          embeddingReader(keyValueStoreService, req),
+          FAIL_FAST_CACHE_TIMEOUT_MS,
+        );
+        embeddingMissing =
+          !Array.isArray(embeddings) || embeddings.length === 0;
+      } catch (error: unknown) {
+        logger.warn('Could not read the embedding setup; the request goes on', {
+          error_class: classifyError(error),
+        });
+      }
+    }
+    let storageRefusal: unknown;
+    await requireConfirmedStorage(keyValueStoreService)(req, res, (error) => {
+      storageRefusal = error;
+    });
+    if (!embeddingMissing) {
+      next(storageRefusal);
+      return;
+    }
+    next(
+      await setupRequired(
+        req,
+        storageRefusal ? ['embedding', 'storage'] : ['embedding'],
+      ),
+    );
   };

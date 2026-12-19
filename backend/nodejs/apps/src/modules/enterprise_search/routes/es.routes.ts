@@ -244,7 +244,10 @@ import { guardPathParams } from '../../../libs/middlewares/safe-path-params.midd
 import { CONVERSATION_TYPES } from '../services/conversation/conversation.types';
 import { IConversationGuards } from '../services/conversation/http/conversation-guards';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
-import { hydrateScopedUser } from '../services/conversation/http/hydrate-scoped-user.middleware';
+import {
+  gateAsScopedUser,
+  hydrateScopedUser,
+} from '../services/conversation/http/hydrate-scoped-user.middleware';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 
 /** Resolved at router build so a container without the binding fails at boot, not on the first request. */
@@ -260,7 +263,11 @@ function requireTurnDeps(container: Container): ConversationTurnDeps {
     CONVERSATION_TYPES.ConversationTurnDeps,
   );
 }
-import { fillDefaultChatModel } from '../utils/default-chat-model';
+import {
+  fillDefaultChatModel,
+  requireChatModel,
+} from '../utils/default-chat-model';
+import { requireConfirmedStorage } from '../../configuration_manager/utils/require-confirmed-storage';
 import {
   expandChatCommand,
   expandViaSkillsService,
@@ -336,6 +343,11 @@ export function createConversationalRouter(container: Container): Router {
       CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
   const turnRoleGuard = refuseNonOwnerTurns(createSessionRoles());
+  const storageGate = requireConfirmedStorage(
+    container.isBound('KeyValueStoreService')
+      ? container.get<KeyValueStoreService>('KeyValueStoreService')
+      : undefined,
+  );
   // R38AUTHZ-FU-2: a collaborator the org lets send turns reaches the harness, which admits their turn as them; one
   // the harness leaves to today's loop is refused there, since that loop serves only the conversation's owner.
   const collaboratorTurns = container.isBound('KeyValueStoreService')
@@ -449,6 +461,7 @@ export function createConversationalRouter(container: Container): Router {
     '/attachments/upload',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
+    storageGate,
     chatPdfUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachments(appConfig),
@@ -496,6 +509,7 @@ export function createConversationalRouter(container: Container): Router {
   router.post(
     '/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
+    gateAsScopedUser(hydrateScopedUser(appConfig), storageGate),
     internalAttachmentUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig),
@@ -1288,6 +1302,7 @@ export function createAgentConversationalRouter(container: Container): Router {
   const keyValueStoreService = container.isBound('KeyValueStoreService')
     ? container.get<KeyValueStoreService>('KeyValueStoreService')
     : undefined;
+  const agentModel = requireChatModel(keyValueStoreService);
 
   const agentAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),
@@ -1351,6 +1366,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('firstSend'),
       ),
     ),
+    agentModel,
     ...firstSend,
     guards.caller(),
     createAgentConversation(appConfig, turnDeps),
@@ -1368,6 +1384,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('firstSend'),
       ),
     ),
+    agentModel,
     ...firstSend,
     guards.caller(),
     agentTurn,
@@ -1385,6 +1402,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    agentModel,
     turnRoleGuard,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
@@ -1402,6 +1420,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    agentModel,
     turnRoleGuard,
     agentTurn,
     legacyAgentTurn,
@@ -1423,6 +1442,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    agentModel,
     slackAgentRun,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
@@ -1446,6 +1466,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('firstSend'),
       ),
     ),
+    agentModel,
     ...firstSend,
     guards.caller(),
     slackAgentRun,
@@ -1456,6 +1477,10 @@ export function createAgentConversationalRouter(container: Container): Router {
   router.post(
     '/:agentKey/conversations/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
+    gateAsScopedUser(
+      hydrateScopedUser(appConfig, keyValueStoreService),
+      requireConfirmedStorage(keyValueStoreService),
+    ),
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig, keyValueStoreService),
@@ -1472,6 +1497,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     '/:agentKey/conversations/attachments/upload',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireConfirmedStorage(keyValueStoreService),
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),
     uploadChatAttachments(appConfig),
@@ -1495,6 +1521,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     ValidationMiddleware.validate(regenerateAgentAnswersParamsSchema),
+    agentModel,
     turnRoleGuard,
     regenerateCommandOf(container),
     agentRegenerate,
@@ -1943,6 +1970,11 @@ export function createScheduledTurnPipelines(
       ...extensions.firstSend(container),
       guards.caller(),
       legacyTurnMetrics('agent', prometheusChatPathMetrics),
+      requireChatModel(
+        container.isBound('KeyValueStoreService')
+          ? container.get<KeyValueStoreService>('KeyValueStoreService')
+          : undefined,
+      ),
       streamAgentConversation(appConfig, turnDeps),
     ] as RequestHandler[],
   };

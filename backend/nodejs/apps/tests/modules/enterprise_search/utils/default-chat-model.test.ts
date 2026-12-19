@@ -1,14 +1,20 @@
 import 'reflect-metadata'
+import { requireChatModelForRunIn } from '../../../../src/modules/enterprise_search/utils/default-chat-model'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { Request, Response } from 'express'
+import { Request } from 'express'
 import * as configUtil from '../../../../src/modules/configuration_manager/utils/util'
 import {
   fillDefaultChatModel,
   pickDefaultChatModel,
+  requireChatModel,
 } from '../../../../src/modules/enterprise_search/utils/default-chat-model'
+import {
+  conversationExtensions,
+  useConversationExtensions,
+} from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error'
 import { extractModelInfo } from '../../../../src/modules/enterprise_search/utils/utils'
-import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
 import { FAIL_FAST_CACHE_TIMEOUT_MS } from '../../../../src/libs/services/cache/fail-fast-cache'
 import { settlesAt } from '../../../helpers/settles-at'
 
@@ -57,10 +63,10 @@ describe('enterprise_search/utils/default-chat-model', () => {
   })
 
   describe('fillDefaultChatModel', () => {
-    const kv = {} as KeyValueStoreService
+    const kv = {} as never
     const run = async (body: Record<string, unknown>) => {
       const next = sinon.spy()
-      await fillDefaultChatModel(kv)({ body } as Request, {} as Response, next)
+      await fillDefaultChatModel(kv)({ body } as never, {} as never, next)
       expect(next.calledOnceWithExactly()).to.be.true
       return body
     }
@@ -84,12 +90,20 @@ describe('enterprise_search/utils/default-chat-model', () => {
     })
 
     it('leaves a chat that names its model alone', async () => {
-      const read = sinon.stub(configUtil, 'readStoredAiModelsConfig')
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [llm({ modelKey: 'other', isDefault: true })] })
 
       const body = await run({ query: 'hi', modelKey: 'picked' })
 
-      expect(read.called).to.be.false
       expect(body).to.deep.equal({ query: 'hi', modelKey: 'picked' })
+    })
+
+    it('refuses a chat that names a model when none is set up', async () => {
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [] })
+      const next = sinon.spy()
+
+      await fillDefaultChatModel(kv)({ body: { query: 'hi', modelKey: 'gone' } } as never, {} as never, next)
+
+      expect(next.firstCall.args[0]).to.have.property('statusCode', 424)
     })
 
     it('still lets the chat through when the model settings cannot be read', async () => {
@@ -107,5 +121,110 @@ describe('enterprise_search/utils/default-chat-model', () => {
 
       expect(body).to.deep.equal({ query: 'hi' })
     })
+
+    it('refuses a chat with SETUP_REQUIRED when the org has no chat model', async () => {
+      for (const stored of [null, { llm: [] }, { embedding: [{}] }]) {
+        sinon.restore()
+        sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves(stored)
+        const next = sinon.spy()
+
+        await fillDefaultChatModel(kv)({ body: { query: 'hi' } } as never, {} as never, next)
+
+        const [error] = next.firstCall.args as [SetupRequiredError]
+        expect(error).to.be.instanceOf(SetupRequiredError)
+        expect(error.statusCode).to.equal(424)
+        expect(error.code).to.equal('SETUP_REQUIRED')
+        expect(error.publicDetails).to.deep.equal({ missing: ['llm'] })
+      }
+    })
+
+    it("reads the models through the build's reader when it has one", async () => {
+      const stored = sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves(null)
+      const before = conversationExtensions()
+      useConversationExtensions({
+        routes: {
+          ...conversationExtensions().routes,
+          aiModelsReader: () => () => Promise.resolve({ llm: [llm({ modelKey: 'inherited' })] }),
+        },
+      })
+      try {
+        const body = await run({ query: 'hi' })
+
+        expect(body.modelKey).to.equal('inherited')
+        expect(stored.called).to.be.false
+      } finally {
+        useConversationExtensions(before)
+      }
+    })
+
+    // A Slack call can reach the route with no org bound: the hydrated caller on req.user names the org.
+    it("gives the build's reader the caller's org", async () => {
+      const reader = sinon.stub().resolves({ llm: [llm({ modelKey: 'k' })] })
+      const before = conversationExtensions()
+      useConversationExtensions({ routes: { ...conversationExtensions().routes, aiModelsReader: () => reader } })
+      try {
+        const req = { body: { query: 'hi' }, user: { orgId: 'org-a' } } as unknown as Request
+        await fillDefaultChatModel(kv)(req, {} as never, sinon.spy())
+        await requireChatModel(kv)(req, {} as never, sinon.spy())
+
+        expect(reader.args.map((args) => args[1])).to.deep.equal(['org-a', 'org-a'])
+      } finally {
+        useConversationExtensions(before)
+      }
+    })
+  })
+
+  describe('requireChatModel', () => {
+    const kv = {} as never
+    const call = async () => {
+      const next = sinon.spy()
+      await requireChatModel(kv)({} as never, {} as never, next)
+      return next.firstCall.args[0] as unknown
+    }
+
+    it('lets an agent run through when the org has a chat model', async () => {
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [llm({ modelKey: 'k' })] })
+      expect(await call()).to.equal(undefined)
+    })
+
+    it('refuses an agent run with SETUP_REQUIRED when the org has none', async () => {
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [] })
+      expect(await call()).to.be.instanceOf(SetupRequiredError)
+    })
+
+    it('lets an agent run through when the settings cannot be read', async () => {
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').rejects(new Error('kv down'))
+      expect(await call()).to.equal(undefined)
+    })
+  })
+})
+
+describe('requireChatModelForRunIn', () => {
+  beforeEach(() => {
+    sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [] })
+  })
+  afterEach(() => sinon.restore())
+
+  const run = async (body: Record<string, unknown>) => {
+    const container = {
+      isBound: () => true,
+      get: () => ({ get: async () => null }),
+    }
+    let passed: unknown = 'not called'
+    await requireChatModelForRunIn(container as never)(
+      { body, user: undefined } as never,
+      {} as never,
+      (error?: unknown) => { passed = error },
+    )
+    return passed
+  }
+
+  it('refuses a run on the org model while there is none', async () => {
+    expect(await run({ query: 'hi' })).to.have.property('statusCode', 424)
+  })
+
+  it('lets a run on its own model account, or answering a run, through', async () => {
+    expect(await run({ modelAccountId: 'users/me/anthropic' })).to.equal(undefined)
+    expect(await run({ answers: 'run-1' })).to.equal(undefined)
   })
 })

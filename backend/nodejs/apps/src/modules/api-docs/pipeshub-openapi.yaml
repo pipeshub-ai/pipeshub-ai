@@ -24374,6 +24374,21 @@ components:
             "No AI models found").
         models:
           $ref: '#/components/schemas/AIModelsConfig'
+        lockedModels:
+          type: object
+          additionalProperties: false
+          description: >-
+            Present only when the caller cannot set a model type: it says whether one is already set,
+            which the caller's own `models` do not show.
+          properties:
+            embedding:
+              type: object
+              additionalProperties: false
+              required:
+                - configured
+              properties:
+                configured:
+                  type: boolean
     GetModelsByTypeResponse:
       type: object
       additionalProperties: false
@@ -32587,6 +32602,15 @@ components:
             budget:
               $ref: '#/components/schemas/LocalRepoBudget'
   responses:
+    SetupRequired:
+      description: |
+        Something the request needs is not set up yet, so nothing was done. `code` is `SETUP_REQUIRED` and
+        `details.missing` names what an admin has to set up first: `llm` (no chat model), `embedding` (no
+        embedding model chosen on a new install) or `storage` (the file storage was never confirmed). Ask again once it is done.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     LicenseUnauthorized:
       description: Unauthorized - Valid bearer token required
       content:
@@ -38551,6 +38575,8 @@ paths:
           description: |
             The body fails validation — `email` missing, empty, malformed or not a string, `cf-turnstile-response` not a string, or no JSON object body at all
 
+            Also returned, for every address alike, when this install cannot send the email: `reasonCode` `smtp_not_configured` (email is not set up) or `email_turned_off` (an admin turned sending off). Nothing is looked up or sent; ask an admin to set up email.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -38611,6 +38637,8 @@ paths:
         '400':
           description: |
             `email` is missing or empty, or there is no JSON object body. A malformed address is not refused: it gets the generic `200`.
+
+            Also returned, for every address alike, when this install cannot send the email: `reasonCode` `smtp_not_configured` (email is not set up) or `email_turned_off` (an admin turned sending off). Nothing is looked up or sent; ask an admin to set up email.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -52212,6 +52240,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal server error while updating record, including storage refusing PipesHub's own
@@ -53691,6 +53721,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '429':
           description: Too many upload requests, or too many concurrent uploads for this user
           content:
@@ -54051,6 +54083,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal server error while reindexing the record.
@@ -54162,6 +54196,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal server error while reindexing the record group.
@@ -56223,6 +56259,8 @@ paths:
             No usable LLM — none is configured for the organization, the
             selected one could not start, or its provider rejected the API
             key or could not find the model. The message says what to fix.
+            The code is `SETUP_REQUIRED`, with `details.missing: [llm]`, when
+            the organization has no chat model at all: nothing was sent.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -56343,6 +56381,8 @@ paths:
           description: Invalid request body.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: The turn failed after the conversation was saved; it is marked failed.
 
@@ -56465,6 +56505,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal error before the SSE stream is established (for
@@ -56524,6 +56566,8 @@ paths:
           description: Invalid request body or path parameter.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
 
   /conversations/attachments/upload:
     post:
@@ -56635,6 +56679,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             Presentations are being read for other uploads and this one could not start in time
@@ -56744,6 +56790,8 @@ paths:
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
 
+        '424':
+          $ref: '#/components/responses/SetupRequired'
   /conversations/attachments/{recordId}:
     delete:
       tags:
@@ -59087,6 +59135,8 @@ paths:
             No usable LLM — none is configured for the organization, the
             selected one could not start, or its provider rejected the API
             key or could not find the model. The message says what to fix.
+            The code is `SETUP_REQUIRED`, with `details.missing: [llm]`, when
+            the organization has no chat model at all: nothing was sent.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -59217,6 +59267,8 @@ paths:
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
         '404':
           description: The conversation was not found for this user.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
 
   /conversations/{conversationId}/messages/stream:
     post:
@@ -59318,6 +59370,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal error before the SSE stream is established (for
@@ -59387,6 +59441,8 @@ paths:
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
         '404':
           description: The conversation was not found for this user.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
 
   /conversations/{conversationId}/share:
     post:
@@ -60608,6 +60664,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -65623,6 +65681,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             Presentations are being read for other uploads and this one could not start in time
@@ -65740,6 +65800,8 @@ paths:
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
 
+        '424':
+          $ref: '#/components/responses/SetupRequired'
   /agents/{agentKey}/conversations/internal/soft-delete:
     post:
       tags:
@@ -66307,6 +66369,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -66371,6 +66435,8 @@ paths:
           description: Invalid request body or path parameter.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
 
   /agents/{agentKey}/conversations/{conversationId}/messages/stream:
     post:
@@ -66460,6 +66526,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -66534,6 +66602,8 @@ paths:
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
         '404':
           description: The conversation was not found for this user.
+        '424':
+          $ref: '#/components/responses/SetupRequired'
 
   /agents/{agentKey}/conversations/{conversationId}/message/{messageId}/regenerate:
     post:
@@ -66691,6 +66761,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -67201,6 +67273,8 @@ paths:
             No usable LLM — none is configured for the organization, the
             selected one could not start, or its provider rejected the API
             key or could not find the model. The message says what to fix.
+            The code is `SETUP_REQUIRED`, with `details.missing: [llm]`, when
+            the organization has no chat model at all: nothing was sent.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -68597,6 +68671,8 @@ paths:
             No usable LLM — none is configured for the organization, the
             selected one could not start, or its provider rejected the API
             key or could not find the model. The message says what to fix.
+            The code is `SETUP_REQUIRED`, with `details.missing: [llm]`, when
+            the organization has no chat model at all: nothing was sent.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -69454,6 +69530,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
@@ -72069,6 +72147,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             The reindex event could not be published.
@@ -72180,6 +72260,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/LocalFsDesktopRefusal'
                   - $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
@@ -72982,6 +73064,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/LocalFsDesktopRefusal'
                   - $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '429':
           description: The source rate-limited the connection test; nothing was turned on. Try again after
             `Retry-After` seconds when it is sent.
@@ -80179,6 +80263,8 @@ paths:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '422':
           description: The body names a field this API does not accept, or the name has markup, control or format characters
+        '424':
+          $ref: '#/components/responses/SetupRequired'
     get:
       tags:
         - Local Repositories
@@ -80441,6 +80527,8 @@ paths:
                       type: string
                   rejected:
                     $ref: '#/components/schemas/LocalRepoRejected'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`; nothing was stored.
           headers:
@@ -80519,6 +80607,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
 
+        '424':
+          $ref: '#/components/responses/SetupRequired'
   # -------------------- Skills --------------------
   /api-toolsets/validate:
     post:
@@ -85624,11 +85714,10 @@ paths:
         - Storage Configuration
       summary: Get current storage configuration
       description: |
-        Meant to return the current storage backend configuration, but for every caller of
-        this route the answer is an empty object, whichever storage type is active (Local, S3
-        or Azure Blob): the handler returns the stored fields only to a caller that has no
-        user id, and every bearer or OAuth token accepted here carries one. The stored values
-        cannot be read back through the public API.
+        Where the organization keeps uploaded files, for the admin's Storage settings page:
+        the storage type and the settings that name the place (an S3 bucket and region, an
+        Azure account and container, the local mount). Keys and secrets are never returned;
+        to change them, save the storage settings again.
 
         The request carries no parameters: the query string is not read.
       operationId: getStorageConfig
@@ -85637,14 +85726,54 @@ paths:
         - oauth2: [config:read]
       responses:
         '200':
-          description: A storage configuration is stored. The body is always an empty object.
+          description: The stored storage settings, without keys or secrets.
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: false
-                description: Always empty; no field of the stored configuration is returned.
-              example: {}
+                properties:
+                  configured:
+                    type: boolean
+                    description: True when storage is set up but its settings are not this caller's to see; no other field is sent then.
+                  storageType:
+                    type: string
+                    enum: [local, s3, azureBlob]
+                  useIamRole:
+                    type: boolean
+                    description: S3 only. True when no access key is stored and the server's IAM role is used.
+                  region:
+                    type: string
+                    description: S3 only.
+                  bucketName:
+                    type: string
+                    description: S3 only.
+                  endpointProtocol:
+                    type: string
+                    description: Azure Blob only.
+                  accountName:
+                    type: string
+                    description: Azure Blob only.
+                  endpointSuffix:
+                    type: string
+                    description: Azure Blob only.
+                  containerName:
+                    type: string
+                    description: Azure Blob only.
+                  mountName:
+                    type: string
+                    description: Local only.
+                  baseUrl:
+                    type: string
+                    description: Local only.
+                  confirmPending:
+                    type: boolean
+                    description: Local only. True while no admin has saved the storage settings or finished the setup wizard.
+              example:
+                storageType: s3
+                useIamRole: false
+                region: us-east-1
+                bucketName: pipeshub-files
         '400':
           description: |
             The stored configuration has no storage type or lacks the settings for its type
@@ -93052,6 +93181,8 @@ paths:
         '401': { description: Missing or invalid user token }
         '403': { description: OAuth token lacks conversation:chat }
         '409': { description: 'Idempotency conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503': { description: Rollout settings could not be read }
 
   /conversations/{sessionId}/runs:
@@ -93088,6 +93219,8 @@ paths:
         '403': { description: "OAuth token lacks conversation:chat; or the message to the running task names an attachment or record the caller cannot read (nothing is queued); a participant who may not send this turn is refused with their role's code (`HTTP_AGENT_HARNESS_VIEWER_READ_ONLY`; `HTTP_AGENT_HARNESS_COLLABORATOR_TURNS_DISABLED` when the organization has not turned on collaborator turns; or `HTTP_AGENT_HARNESS_SHARED_SESSION_ENGINE` when the run would start engine work, which only the session's owner may)" }
         '404': { description: Session was not found in the authorized scope }
         '409': { description: 'Idempotency or harness-version conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503': { description: 'Rollout settings could not be read, or who may start engine work in the session could not be verified' }
 
   /conversations/{sessionId}/runs/{runId}:
@@ -94031,6 +94164,8 @@ paths:
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '429':
           description: Two uploads of the caller's are still being received
           content:
@@ -94424,6 +94559,8 @@ paths:
         '403': { description: "OAuth token lacks agent:execute, or an operator has stopped this agent (`HTTP_AGENT_HARNESS_OPERATOR_STOPPED`; the details name the scope and the reason); nothing is written" }
         '404': { description: "No agent with this key that the caller may use (`Agent not found`); nothing is written" }
         '409': { description: 'Idempotency conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503': { description: 'Rollout settings could not be read, or agent access could not be verified' }
 
   /agents/{agentKey}/conversations/{sessionId}/runs:
@@ -94461,6 +94598,8 @@ paths:
         '403': { description: "OAuth token lacks agent:execute, or an operator has stopped this agent or conversation (`HTTP_AGENT_HARNESS_OPERATOR_STOPPED`; the details name the scope and the reason), or the message to the running task names an attachment or record the caller cannot read; a participant who may not send this turn is refused with their role's code (`HTTP_AGENT_HARNESS_VIEWER_READ_ONLY`; `HTTP_AGENT_HARNESS_COLLABORATOR_TURNS_DISABLED` when the organization has not turned on collaborator turns; or `HTTP_AGENT_HARNESS_SHARED_SESSION_ENGINE` when the run would start engine work, which only the session's owner may); nothing is written" }
         '404': { description: "Session was not found in the authorized scope, or no agent with this key that the caller may use (`Agent not found`)" }
         '409': { description: 'Idempotency or harness-version conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503': { description: 'Rollout settings could not be read, agent access could not be verified, or who may start engine work in the session could not be verified' }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}:
@@ -95432,6 +95571,8 @@ paths:
         '400': { description: "Invalid fields, or paths that do not name each file" }
         '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '429':
           description: Two uploads of the caller's are still being received
           content:
@@ -103779,6 +103920,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             The job could not be started.

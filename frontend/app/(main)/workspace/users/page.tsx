@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useMemo, useCallback, useRef, useState, Suspense } from 'react';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { keepHeldQuestion } from '@/app/(main)/chat/utils/queued-send';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Flex, Text } from '@radix-ui/themes';
@@ -119,16 +121,27 @@ function UsersPageContent() {
   // SMTP is required to send invite emails — the invite APIs 500 without it.
   // `null` = not yet checked; block new invite sends until status is known.
   const [isSmtpConfigured, setIsSmtpConfigured] = useState<boolean | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    SmtpApi.isConfigured().then((configured) => {
-      if (!cancelled) setIsSmtpConfigured(configured);
+  const smtpCheck = useRef(0);
+  const checkSmtp = useCallback(async () => {
+    const check = ++smtpCheck.current;
+    let unknown = false;
+    const configured = await SmtpApi.isConfigured(() => {
+      unknown = true;
     });
-    return () => {
-      cancelled = true;
-    };
+    // A check that failed is not "no email": it stays unknown, and no setup card is offered.
+    const status = unknown ? null : configured;
+    // An older check that answers late must not undo a newer one.
+    if (check === smtpCheck.current) setIsSmtpConfigured(status);
+    return status;
   }, []);
-  const smtpBlocksInvite = isSmtpConfigured !== true;
+  useEffect(() => {
+    void checkSmtp();
+  }, [checkSmtp]);
+  const askForEmailSetup = () => {
+    const { held, show } = useSetupRequiredStore.getState();
+    if (held) keepHeldQuestion(held);
+    show(['smtp'], null);
+  };
 
   const {
     users,
@@ -330,6 +343,14 @@ function UsersPageContent() {
   const navigateToInvitePanel = useCallback(() => {
     router.push('/workspace/users/?panel=invite');
   }, [router]);
+
+  // Still unknown (not answered yet, or the check failed): ask again rather than leave the button dead.
+  const onInviteClick = async () => {
+    const configured = isSmtpConfigured || (await checkSmtp());
+    if (configured) navigateToInvitePanel();
+    else if (configured === false) askForEmailSetup();
+    else addToast({ variant: 'error', title: t('common.errorOccurred') });
+  };
 
   const navigateToProfilePanel = useCallback(
     (user: User) => {
@@ -1103,16 +1124,7 @@ function UsersPageContent() {
         onSearchChange={setSearchQuery}
         ctaLabel={t('workspace.users.inviteButton')}
         ctaIcon="person_add_alt"
-        onCtaClick={navigateToInvitePanel}
-        ctaDisabled={smtpBlocksInvite}
-        ctaTooltip={
-          smtpBlocksInvite
-            ? t(
-                'workspace.users.inviteDisabledSmtp',
-                'SMTP is not configured. Set up email settings before inviting users.'
-              )
-            : undefined
-        }
+        onCtaClick={onInviteClick}
         additionalActions={<UsersPageHeaderActions onMemberChanged={fetchUsers} />}
       />
 
