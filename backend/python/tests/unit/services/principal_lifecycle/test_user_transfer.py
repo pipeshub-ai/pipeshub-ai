@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.agent_loop.skills.graph_store import transfer_skill_author
+from app.agents.agent_loop.skills.graph_store import move_skills, transfer_skill_author
 from app.services.principal_lifecycle.user_transfer import (
     HeirNotFoundError,
     transfer_user_ownership,
@@ -157,3 +157,56 @@ async def test_a_skill_deleted_during_the_move_is_not_counted_and_gets_no_heir_e
     _changed_before_the_move(g, lambda skills: skills.pop("org-1_mine"))
     assert await transfer_skill_author(g, ORG, ["uk", "u1"], "hk") == (0, 0)
     assert g.edge("permission", "users", "hk", "agentSkills", "org-1_mine") is None
+
+
+def _owned_by_uk() -> FakeGraph:
+    g = FakeGraph()
+    g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk", generation="gen-1", updatedAtTimestamp=5)
+    g.link("permission", "users", "uk", "agentSkills", "org-1_mine", role="OWNER")
+    return g
+
+
+def _edges_unmoved(g: FakeGraph) -> bool:
+    return (g.edge("permission", "users", "uk", "agentSkills", "org-1_mine") == {"role": "OWNER"}
+            and g.edge("permission", "users", "hk", "agentSkills", "org-1_mine") is None)
+
+
+async def test_a_replacement_created_by_the_same_owner_during_the_move_is_not_transferred() -> None:
+    g = _owned_by_uk()
+
+    def recreate(skills: dict) -> None:
+        skills["org-1_mine"] = {"_key": "org-1_mine", "orgId": ORG, "name": "mine", "createdBy": "uk",
+                                "generation": "gen-2", "updatedAtTimestamp": 7}
+
+    _changed_before_the_move(g, recreate)
+    assert await move_skills(g, ORG, ["uk", "u1"], "hk") == 0
+    assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
+    assert _edges_unmoved(g)
+
+
+async def test_a_move_that_fails_on_every_attempt_leaves_the_edges_as_they_were() -> None:
+    g = _owned_by_uk()
+
+    async def never(*_: object, **__: object) -> bool:
+        return False
+
+    g.update_node_fields_if_match = never  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="kept changing"):
+        await transfer_skill_author(g, ORG, ["uk", "u1"], "hk")
+    assert _edges_unmoved(g)
+
+
+async def test_a_move_whose_reread_fails_leaves_the_edges_as_they_were() -> None:
+    g = _owned_by_uk()
+
+    async def never(*_: object, **__: object) -> bool:
+        return False
+
+    async def unreadable(*_: object, **__: object) -> None:
+        raise ConnectionError("graph down")
+
+    g.update_node_fields_if_match = never  # type: ignore[method-assign]
+    g.get_document = unreadable  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await transfer_skill_author(g, ORG, ["uk", "u1"], "hk")
+    assert _edges_unmoved(g)
