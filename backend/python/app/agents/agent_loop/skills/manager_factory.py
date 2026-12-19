@@ -409,6 +409,8 @@ async def _agent_grant_owners(context: "AgentContext") -> tuple[str, ...] | None
     """The ids of the agent's owner, as which the skills the agent assigns (`context.agent_skills`) are seen:
     `None` without an assignment. Without a resolvable owner in this org, or one who is removed or disabled,
     no id (``()``), so nothing assigned loads."""
+    from app.core.org_context import org_of
+
     if not any(isinstance(n, str) and n for n in (getattr(context, "agent_skills", None) or ())):
         return None
     owner = getattr(context, "agent_owner_key", None)
@@ -426,7 +428,7 @@ async def _agent_grant_owners(context: "AgentContext") -> tuple[str, ...] | None
         return ()
     # A grant ends with its owner: an owner who was removed or switched off sees nothing, and
     # a record with no org, or in another org, is not this org's owner.
-    if not isinstance(doc, dict) or doc.get("orgId") != context.org_id or not is_live_identity(doc):
+    if not isinstance(doc, dict) or org_of(doc) != context.org_id or not is_live_identity(doc):
         return ()
     # The owner's account id, which a skill stored before owner keys may still carry.
     return (owner, *await vetted_owner_aliases(context.graph_provider, owner, (doc.get("userId"),)))
