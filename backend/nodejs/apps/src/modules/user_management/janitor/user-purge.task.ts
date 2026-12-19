@@ -55,8 +55,8 @@ export interface PurgeResult {
 
 /** What an edition changes about erasing a person; the default is the shared behaviour. */
 export interface UserPurgeHooks {
-  /** False keeps the account (it is not erased this run). */
-  eligible(user: UserDto): boolean;
+  /** False keeps the account (it is not erased this run); a hook that reads a store answers with a promise. */
+  eligible(user: UserDto): boolean | Promise<boolean>;
   deleteCredential(user: UserDto): Promise<void>;
   afterPurge(user: UserDto): Promise<void>;
 }
@@ -375,7 +375,10 @@ export function createUserPurgeTask(
         for (const user of due) {
           result.processed += 1;
           const item = `user:${user._id}`;
-          if (!deps.hooks.eligible(user) || ctx.attempts.blocked(item)) {
+          if (
+            !(await deps.hooks.eligible(user)) ||
+            ctx.attempts.blocked(item)
+          ) {
             result.skipped += 1;
             continue;
           }
