@@ -150,6 +150,7 @@ from app.services.vector_db.const.const import (
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
+from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     FusionMethod,
@@ -193,6 +194,7 @@ from app.utils.llm import (
     get_llm,
     require_embeddings_placement,
 )
+from app.utils.logging_fields import log_event
 from app.utils.query_instruction import instruct_query
 from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
@@ -546,6 +548,10 @@ SEARCH_TIMED_OUT_MESSAGE = (
 SEARCH_INDEX_UNREACHABLE_MESSAGE = (
     "We couldn't reach the search index just now, so no results are shown. "
     "Please try again in a minute."
+)
+# The store refused a filter listing more records than one search sends (``FilterTooLarge``); nothing was searched.
+FILTER_TOO_LARGE_MESSAGE = (
+    "This search covers too many records to filter at once. Narrow it: choose fewer sources or add a filter."
 )
 EMBEDDER_MISMATCH_MESSAGE = (
     "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
@@ -2600,6 +2606,9 @@ class RetrievalService:
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
+        except FilterTooLarge as exc:
+            log_event(self.logger, "search.filter_too_large", level=logging.WARNING, store=exc.store, values=exc.count, cap=exc.cap)
+            return self._create_empty_response(FILTER_TOO_LARGE_MESSAGE, Status.INVALID_FILTER)
         except FilterFieldNotIndexed as exc:
             if "metadata_unitKind" not in exc.fields:      # any other missing field is the failure it always was
                 log_failure(self.logger, "search.failed", exc, include_error_text=False)
@@ -4288,7 +4297,8 @@ class RetrievalService:
         # the other collections' answer would leave its code units out silently, so the refusal reaches the caller. When every collection fails, the all-failed rule below decides which error is reported.
         if failures and len(failures) < len(collections):
             for failure in failures:
-                if _is_symbol_scope_not_ready(failure):
+                # A refused filter is not an outage either: the other collections' answer would leave its records out.
+                if _is_symbol_scope_not_ready(failure) or isinstance(failure, FilterTooLarge):
                     raise failure
         if failures and len(failures) == len(collections):
             # A store that timed out everywhere reads differently from a bug;
