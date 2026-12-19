@@ -72,11 +72,12 @@ export class OIDCProviderController {
     // its tokens, but a code exchange already under way can still mint one after the sweep, and
     // disabling an account leaves the tokens it holds in place. The account must be in the token's org.
     const user = orgId ? await getUserRepository().getLiveById(userId) : null;
-    const refusal = !user || user.orgId !== orgId
-      ? 'User not found'
-      : user.isDisabled
-        ? 'This account is disabled'
-        : undefined;
+    const refusal =
+      !user || user.orgId !== orgId
+        ? 'User not found'
+        : user.isDisabled
+          ? 'This account is disabled'
+          : undefined;
     if (!user || refusal !== undefined) {
       res.setHeader(
         'WWW-Authenticate',
