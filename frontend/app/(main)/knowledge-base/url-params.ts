@@ -27,12 +27,16 @@ import { parseExtras, serializeExtras } from './listing-extras';
 /** The URL parameter that carries the Author filter. */
 export const PARAM_AUTHOR_IDS = 'authorIds';
 
+/** The URL parameter that carries the Last modified by filter. */
+export const PARAM_MODIFIER_IDS = 'modifierIds';
+
 const PARAM = {
   RECORD_TYPES: 'recordTypes',
   INDEXING_STATUS: 'indexingStatus',
   SIZE_RANGES: 'sizeRanges',
   CONNECTOR_IDS: 'connectorIds',
   AUTHOR_IDS: PARAM_AUTHOR_IDS,
+  MODIFIER_IDS: PARAM_MODIFIER_IDS,
   ORIGINS: 'origins',
   CREATED_AFTER: 'createdAfter',
   CREATED_BEFORE: 'createdBefore',
@@ -99,7 +103,7 @@ function joinArray(arr: string[] | undefined): string | undefined {
 /** Max IDs per query (aligned with API guidance). Single ID max length for sanity. */
 const MAX_FILTER_IDS = 100;
 const MAX_FILTER_ID_LEN = 128;
-/** The listing refuses more than 20 author ids. */
+/** The listing refuses more than 20 author ids (and as many last-editor ids). */
 export const MAX_AUTHOR_IDS = 20;
 
 /** The listing's author id format; it refuses the whole request (400) for any other id. */
@@ -120,6 +124,10 @@ export function parseAuthorIds(value: string | null): string[] | undefined {
 export function authorIdsOverCap(value: string | null): boolean {
   return distinctAuthorIds(value).length > MAX_AUTHOR_IDS;
 }
+
+/** Last-editor ids follow the author id format and cap. */
+export const parseModifierIds = parseAuthorIds;
+export const modifierIdsOverCap = authorIdsOverCap;
 
 /**
  * Parse comma-separated opaque IDs (connector / collection keys).
@@ -151,6 +159,9 @@ function serializeCommonFilterParams(
 
   const au = joinArray(filter.authorIds);
   if (au) params[PARAM.AUTHOR_IDS] = au;
+
+  const mo = joinArray(filter.modifierIds);
+  if (mo) params[PARAM.MODIFIER_IDS] = mo;
 
   if (filter.sizeRange) params[PARAM.SIZE_RANGES] = filter.sizeRange;
 
@@ -191,7 +202,7 @@ export function serializeCollectionsParams(
   searchQuery: string
 ): Record<string, string> {
   const params: Record<string, string> = {};
-  serializeCommonFilterParams({ ...filter, authorIds: undefined }, params);
+  serializeCommonFilterParams({ ...filter, authorIds: undefined, modifierIds: undefined }, params);
   serializeSortParams(sort.field, sort.order, params);
   serializePaginationParams(pagination.cursor, pagination.limit, params);
   if (searchQuery) params[PARAM.SEARCH] = searchQuery;
@@ -233,6 +244,7 @@ function parseCommonFilter(searchParams: URLSearchParams): {
   recordTypes?: RecordType[];
   indexingStatus?: IndexingStatus[];
   authorIds?: string[];
+  modifierIds?: string[];
   sizeRange?: SizeRange;
   createdAfter?: string;
   createdBefore?: string;
@@ -251,6 +263,9 @@ function parseCommonFilter(searchParams: URLSearchParams): {
 
   const authorIds = parseAuthorIds(searchParams.get(PARAM.AUTHOR_IDS));
   if (authorIds) result.authorIds = authorIds;
+
+  const modifierIds = parseModifierIds(searchParams.get(PARAM.MODIFIER_IDS));
+  if (modifierIds) result.modifierIds = modifierIds;
 
   const sizeRanges = parseCommaSeparated<SizeRange>(searchParams.get(PARAM.SIZE_RANGES), VALID_SIZE_RANGES);
   if (sizeRanges && sizeRanges.length > 0) result.sizeRange = sizeRanges[0];
@@ -280,8 +295,8 @@ export function parseCollectionsParams(searchParams: URLSearchParams): {
   limit: number;
   searchQuery: string;
 } {
-  // Collections have no Author filter: an uploaded file has no author edge, so an authorIds link would list nothing.
-  const { authorIds: _authorIds, ...filter } = parseCommonFilter(searchParams) as KnowledgeBaseFilter;
+  // Collections have no Author or Last modified by filter: an uploaded file has neither edge, so such a link would list nothing.
+  const { authorIds: _authorIds, modifierIds: _modifierIds, ...filter } = parseCommonFilter(searchParams) as KnowledgeBaseFilter;
 
   const sfParam = searchParams.get(PARAM.SORT_FIELD);
   const sfRaw = sfParam && (LEGACY_SORT_FIELDS.get(sfParam) ?? sfParam);

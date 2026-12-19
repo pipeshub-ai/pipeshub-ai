@@ -17,7 +17,9 @@ so the picker offers who is in Box now, before the first sync too.
    nothing at all, so this is what finds another user's folder by name.
 
 Every option is labelled with the folder's path and its owner's login, e.g. ``Finance / 2026 — ann@acme.com``, and
-its value is the folder ID, which is what the filter matches. Each call is INTERACTIVE for the governor: a picker
+its value is the folder ID, which is what the filter matches. The owner Box names for each folder offered by a listing
+or a search is kept (``BoxConnector.remember_browsed_owners``), so a sync reads a chosen folder it has not stored as
+that owner alone. Each call is INTERACTIVE for the governor: a picker
 waits on it, and it never spends the monthly bulk cap. A Box failure that is not "not there" raises
 ``PickerCallFailed``, which the filter options route answers with Box's status.
 """
@@ -40,7 +42,7 @@ from app.connectors.sources.box.scope import ROOT_ID, box_folder_id
 from app.core.org_context import spawn_in_request
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import Callable, Coroutine, Iterable
 
     from app.connectors.sources.box.connector import BoxConnector
     from app.sources.client.box.box import BoxResponse
@@ -178,12 +180,16 @@ class _Directory:
     read_at: float
 
 
+def _owner_of(entry: dict[str, Any]) -> str:
+    owned_by = entry.get("owned_by")
+    return str(owned_by.get("id") or "") if isinstance(owned_by, dict) else ""
+
+
 def _owned_here(entry: dict[str, Any], reader: str | None, directory: _Directory) -> bool:
     """Whether this reader offers the folder: its owner does, so each folder is offered once. The service account
     offers its own. A folder whose owner is no reader (someone outside the enterprise, or a user who is inactive or
     cannot be acted as) is offered by each reader who sees it, and the browser drops repeats."""
-    owned_by = entry.get("owned_by")
-    owner = str(owned_by.get("id") or "") if isinstance(owned_by, dict) else ""
+    owner = _owner_of(entry)
     if reader is None:
         return not owner or owner == directory.service_id
     return owner == reader or (owner not in directory.reader_set and owner != directory.service_id)
@@ -570,7 +576,9 @@ class BoxFilterPickers:
                 return None
             if isinstance(total, int) and total > offset:
                 return _scope_changed(page, limit)
-        options = [o for o in (folder_option(self.c._to_dict(e)) for e in entries) if o is not None]
+        offered = [(o, entry) for entry in map(self.c._to_dict, entries) if (o := folder_option(entry)) is not None]
+        options = [o for o, _ in offered]
+        await self._remember_owners((o.id, _owner_of(entry)) for o, entry in offered)
         has_more = (offset + len(entries) < total) if isinstance(total, int) else len(entries) >= limit
         has_more = bool(entries) and has_more
         if has_more and offset + limit > _MAX_SEARCH_OFFSET:
@@ -593,6 +601,7 @@ class BoxFilterPickers:
         at, offset = _decode_cursor(cursor, mode) if cursor else (0, 0)
         options: list[FilterOption] = []
         seen: set[str] = set()
+        owners: dict[str, str] = {}
         read = 0
         while at < len(readers) and len(options) < limit and read < _READERS_PER_PAGE:
             batch = readers[at:at + _READS_AT_ONCE]
@@ -607,9 +616,12 @@ class BoxFilterPickers:
                     if option is None or option.id in seen:
                         continue
                     if len(options) == limit:
+                        await self._remember_owners(owners.items())
                         return _scan_page(options, limit, _encode_cursor(mode, at + index, start + position), searched=bool(text))
                     seen.add(option.id)
                     options.append(option)
+                    if reader is not None and _owner_of(entry) == reader:
+                        owners[option.id] = reader
                 if chunk.more:
                     # This reader has more than one answer held: carry on with them, past the rest of the batch.
                     at, offset = at + index, start + chunk.size
@@ -617,7 +629,23 @@ class BoxFilterPickers:
             else:
                 at, offset = at + len(batch), 0
         done = at >= len(readers)
+        await self._remember_owners(owners.items())
         return _scan_page(options, limit, None if done else _encode_cursor(mode, at, offset), searched=bool(text))
+
+    async def _remember_owners(self, offered: Iterable[tuple[str, str]]) -> None:
+        """The owner of each folder offered, where Box named one the app may act as: a sync that does not find a chosen
+        folder otherwise reads it as that owner alone (``BoxConnector.remember_browsed_owners``). Not the service account:
+        no walk reads its own content, and kept as an owner, a sync would tell its folder as waiting for it to sign in to
+        PipesHub, which it never does. None while Box does not say who the service account is: any owner may be it."""
+        owners = {folder_id: owner for folder_id, owner in offered if owner and self.c._may_act_as(owner)}
+        if not owners:
+            return
+        service_id = await self._ds.service_account_id()
+        if not service_id:
+            return
+        await self.c.remember_browsed_owners({
+            folder_id: owner for folder_id, owner in owners.items() if owner != service_id
+        })
 
     async def _read_each(self, text: str, readers: list[str | None], first_offset: int) -> list[_Chunk]:
         gate = asyncio.Semaphore(_READS_AT_ONCE)

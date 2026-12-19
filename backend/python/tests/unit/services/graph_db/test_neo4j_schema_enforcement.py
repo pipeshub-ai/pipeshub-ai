@@ -210,7 +210,7 @@ _D, _I = "delete", "internal"
 
 CLASSIFICATION: dict[str, str] = {
     # ---- node creates (full validation)
-    "create_node_if_absent": _C, "ensure_nodes": _C, "create_taxonomy_node_if_absent": _C, "create_organization_if_absent": _C,
+    "create_node_if_absent": _C, "create_sync_point_if_absent": _C, "ensure_nodes": _C, "create_taxonomy_node_if_absent": _C, "create_organization_if_absent": _C,
     "stage_state_create": _C, "create_named_entities_if_absent": _C, "clone_agent_template": _C,
     # ---- node upserts (partial + lazy required)
     "batch_upsert_nodes": _UP, "batch_upsert_people": _UP, "batch_upsert_app_roles": _UP,
@@ -1049,7 +1049,7 @@ COVERAGE_GAPS: dict[str, str] = {
           "batch_upsert_user_groups"), "typed model in, delegates to batch_upsert_nodes; pin through the T3 converters"),
         (("write_attempt_start",), "records only; pinned in test_write_attempt_start.py"),
         (("update_node_if_unchanged",), "delegates to update_node_fields_if_match on Neo4j, which is driven above"),
-        (("upsert_sync_point", "update_sync_point_if", "store_page_token"), "schema-less collections today"),
+        (("upsert_sync_point", "update_sync_point_if", "create_sync_point_if_absent", "store_page_token"), "schema-less collections today"),
         (("stamp_external_org_parents",), "stamps parentOrgId from its org_id argument, which is a plain string no caller can make invalid; it validates {parentOrgId: org_id}"),
         (("update_agent", "update_agent_template", "update_knowledge_base"),
          "multi-statement, permission-checked; delegates to update_node / ensure_nodes"),

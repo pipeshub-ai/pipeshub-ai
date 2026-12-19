@@ -6,10 +6,16 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from app.modules.code_graph import deleted_files, edge_build_trigger
-from app.modules.code_graph.build_state import BuildStateStore, needs_full_build
-from app.modules.code_graph.edge_builder import (
-    EdgeBuildTooLargeError,
-    build_code_graph_edges,
+from app.modules.code_graph.bounded_build import (
+    ScratchDiskUnavailable,
+    build_repo_edges,
+)
+from app.modules.code_graph.build_budget import WaitingOnMemory
+from app.modules.code_graph.build_state import (
+    BuildOutcome,
+    BuildStateStore,
+    needs_full_build,
+    still_owed,
 )
 from app.telemetry.modules import code_graph_metrics
 from app.utils.env_config import env_int
@@ -126,9 +132,12 @@ class CodeEdgeBuildRunner:
         try:
             async with _build_slot(org_id):
                 for _ in range(1 + _MAX_FOLLOW_UP_BUILDS):
-                    built = await self._build(org_id=org_id, connector_id=connector_id,
-                                              record_group_id=record_group_id, lease=owned_lease)
-                    if not built or not (await self._state.read_or_empty(org_id, record_group_id)).pending:
+                    built, started_at_ms, started_request_id = await self._build(
+                        org_id=org_id, connector_id=connector_id, record_group_id=record_group_id, lease=owned_lease)
+                    # A request that landed during the build. Files a build left out keep the repo owed too, but
+                    # building them again at once would only repeat what just happened: the reconciler retries those.
+                    if not built or not still_owed(await self._state.read_or_empty(org_id, record_group_id),
+                                                   started_at_ms, started_request_id):
                         return False
                 return True
         except edge_build_trigger.LeaseLostError:
@@ -169,8 +178,8 @@ class CodeEdgeBuildRunner:
                 )
 
     async def _build(self, *, org_id: str, connector_id: str, record_group_id: str,
-                     lease: BuildLease) -> bool:
-        """One build; True when it settled ready, so a request it missed can follow."""
+                     lease: BuildLease) -> tuple[bool, int, str | None]:
+        """One build: whether it settled (so a request it missed can follow), when it started and under which request."""
         token = lease[1]
         start = await self._state.begin(org_id, connector_id, record_group_id, token)
         if await edge_build_trigger.group_has_unfinished_records(
@@ -185,7 +194,7 @@ class CodeEdgeBuildRunner:
             await self._state.settle_deferred(org_id, record_group_id, lease_token=token,
                                               now_ms=_now_ms())
             code_graph_metrics.record_build("waiting_on_indexing")
-            return False
+            return False, _now_ms(), start.request_id
 
         # Read before the watermark query: a record updated in between is
         # invisible now and would otherwise also fall below the next run.
@@ -201,13 +210,14 @@ class CodeEdgeBuildRunner:
                 record_group_id,
                 start.last_build,
             )
-            if not touched_record_ids and not deleted.keys:
+            # Files an earlier build left out are still owed: a request that finds nothing new is the retry for them.
+            if not touched_record_ids and not deleted.keys and not start.skipped:
                 await self._state.settle_built(
                     org_id, record_group_id, lease_token=token, start=start,
                     started_at_ms=started_at_ms, advance_watermark=False, full=False,
                 )
                 code_graph_metrics.record_build("ready")
-                return True
+                return True, started_at_ms, start.request_id
 
         self._log.info(
             "Automatic code edge build starting for org=%s record_group=%s "
@@ -223,25 +233,29 @@ class CodeEdgeBuildRunner:
             len(deleted.keys),
         )
         try:
-            result = await build_code_graph_edges(
+            result = await build_repo_edges(
                 graph_provider=self._graph_provider,
                 org_id=org_id,
                 record_group_id=record_group_id,
                 touched_record_ids=touched_record_ids,
                 deleted_names=deleted.names,
                 facts_source=self._facts_source,
+                state=start,
                 log=self._log,
                 fence=lambda: edge_build_trigger.assert_lease_held(self._redis, *lease),
+                persist_selection=lambda records: self._state.persist_selection(
+                    org_id, connector_id, record_group_id, records, lease_token=token),
             )
-        except EdgeBuildTooLargeError as exc:
-            self._log.warning("Code edge build for org=%s record_group=%s refused: %s",
-                              org_id, record_group_id, exc)
-            await self._state.settle_too_large(
-                org_id, record_group_id, lease_token=token, start=start,
-                started_at_ms=started_at_ms, reason=str(exc),
-            )
-            code_graph_metrics.record_build("too_large")
-            return False
+        except (WaitingOnMemory, ScratchDiskUnavailable) as exc:
+            # Not a failure and not a verdict on the repo's size: the host has no room right now. Tried again later.
+            waiting = (BuildOutcome.WAITING_ON_MEMORY if isinstance(exc, WaitingOnMemory)
+                       else BuildOutcome.DEFERRED_DISK)
+            self._log.warning("code_edge_build.waiting", extra={"org_id": org_id, "record_group_id": record_group_id, "outcome": waiting.value,
+                                                              "reason": type(exc).__name__})
+            await self._state.settle_waiting(org_id, record_group_id, lease_token=token, now_ms=_now_ms(),
+                                             outcome=waiting, reason=str(exc), waited=start.waited_attempts)
+            code_graph_metrics.record_build(waiting.value)
+            return False, started_at_ms, start.request_id
         if result.facts_missing:
             # Those files kept their old edges; holding the watermark back
             # keeps them in the next build instead of skipping them for good.
@@ -253,20 +267,20 @@ class CodeEdgeBuildRunner:
         settled = await self._state.settle_built(
             org_id, record_group_id, lease_token=token, start=start,
             started_at_ms=started_at_ms, advance_watermark=not result.facts_missing,
-            full=touched_record_ids is None, result=result,
+            full=touched_record_ids is None or result.full, result=result, skipped=result.skipped_files,
         )
         if settled and not result.facts_missing:
             # Kept while the watermark stays: the next build covers the same
             # changes again and needs the names to find the same callers.
             await deleted_files.forget(self._graph_provider, deleted.keys, self._log)
         code_graph_metrics.record_build(
-            "ready", result,
-            "incremental" if touched_record_ids is not None and not result.built_whole else "full")
+            "partial" if result.skipped_files else "ready", result,
+            "full" if touched_record_ids is None or result.full else "incremental")
         self._log.info(
             "Automatic code edge build complete: %s",
             result.as_log_fields(),
         )
-        return True
+        return True, started_at_ms, start.request_id
 
 
 def _now_ms() -> int:
