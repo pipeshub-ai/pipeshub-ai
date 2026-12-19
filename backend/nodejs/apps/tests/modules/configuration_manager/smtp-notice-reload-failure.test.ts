@@ -1,0 +1,29 @@
+import { expect } from 'chai';
+import sinon from 'sinon';
+import * as configLoader from '../../../src/modules/configuration_manager/config/config';
+import { deleteSmtpConfig } from '../../../src/modules/configuration_manager/controller/cm_controller';
+import * as configEvents from '../../../src/modules/notification/registry/config-events';
+
+describe('SMTP notice when the mail service cannot reload', () => {
+  afterEach(() => sinon.restore());
+
+  it('still tells the admins, since the settings were already removed', async () => {
+    sinon
+      .stub(configLoader, 'loadConfigurationManagerConfig')
+      .returns({ algorithm: 'aes-256-gcm', secretKey: 'a'.repeat(64) } as any);
+    const notify = sinon.stub(configEvents, 'notifyConfigChanged').resolves();
+    const kv = { delete: sinon.stub().resolves() } as any;
+    const next = sinon.stub();
+
+    // Nothing listens on port 1, so the reload fails.
+    await deleteSmtpConfig(kv, 'http://127.0.0.1:1', 'scoped-secret')(
+      { user: { userId: 'u', orgId: 'o' }, headers: {} } as any,
+      {} as any,
+      next,
+    );
+
+    expect(kv.delete.calledOnce).to.equal(true);
+    expect(notify.calledOnce).to.equal(true);
+    expect(next.calledOnce).to.equal(true);
+  });
+});

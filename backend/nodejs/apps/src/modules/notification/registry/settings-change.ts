@@ -6,14 +6,14 @@ import { loadConfigurationManagerConfig } from '../../configuration_manager/conf
 const SEALED = /^[0-9a-f]+:[0-9a-f]*:[0-9a-f]{32}$/;
 
 /** A stored setting with every encrypted or JSON-encoded part opened: encryption differs on every write. */
-function opened(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(opened);
+function opened(value: unknown, field = false): unknown {
+  if (Array.isArray(value)) return value.map((part) => opened(part, true));
   if (value && typeof value === 'object') {
     // A write time changes on every save and is not a setting.
     return Object.fromEntries(
       Object.entries(value)
         .filter(([name]) => name !== 'updatedAt')
-        .map(([name, part]) => [name, opened(part)]),
+        .map(([name, part]) => [name, opened(part, true)]),
     );
   }
   if (typeof value !== 'string') return value;
@@ -21,9 +21,19 @@ function opened(value: unknown): unknown {
     const { algorithm, secretKey } = loadConfigurationManagerConfig();
     return opened(
       EncryptionService.getInstance(algorithm, secretKey).decrypt(value),
+      field,
     );
   }
-  return /^\s*[[{]/.test(value) ? opened(JSON.parse(value)) : value;
+  if (!/^\s*[[{]/.test(value)) return value;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch (error) {
+    // A field may be a password or name that only starts like JSON; a whole document that will not parse is unreadable.
+    if (field) return value;
+    throw error;
+  }
+  return opened(parsed, field);
 }
 
 async function read(

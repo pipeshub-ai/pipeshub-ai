@@ -43,6 +43,12 @@ describe('settings change detection', () => {
     expect(await changedBy(nested(), nested())).to.equal(false);
   });
 
+  it('compares a value that only looks like JSON as plain text', async () => {
+    const smtp = (password: string) => sealed({ host: 'h', password });
+    expect(await changedBy(smtp('{secret'), smtp('{secret'))).to.equal(false);
+    expect(await changedBy(smtp('[one'), smtp('[two'))).to.equal(true);
+  });
+
   it('ignores a new write time', async () => {
     expect(
       await changedBy(

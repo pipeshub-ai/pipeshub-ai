@@ -656,18 +656,21 @@ export const createSmtpConfig =
         configPaths.smtp,
         encryptedSmtpConfig,
       );
-      await reloadMailSmtpConfig(
-        req.user,
-        communicationBackend,
-        scopedJwtSecret,
-      );
-
-      if (changed)
-        void notifyConfigChanged(
-          CONFIG_SMTP_CHANGED,
-          getCurrentOrgId(),
-          actorOf(req),
+      // The settings are stored whether or not the mail service reloads them; a retry would read as unchanged.
+      try {
+        await reloadMailSmtpConfig(
+          req.user,
+          communicationBackend,
+          scopedJwtSecret,
         );
+      } finally {
+        if (changed)
+          void notifyConfigChanged(
+            CONFIG_SMTP_CHANGED,
+            getCurrentOrgId(),
+            actorOf(req),
+          );
+      }
       res
         .status(200)
         .json({ message: 'SMTP config created successfully' })
@@ -775,16 +778,19 @@ export const deleteSmtpConfig =
         throw new UnauthorizedError('User not Found');
       }
       await keyValueStoreService.delete(configPaths.smtp);
-      await reloadMailSmtpConfig(
-        req.user,
-        communicationBackend,
-        scopedJwtSecret,
-      );
-      void notifyConfigChanged(
-        CONFIG_SMTP_OFF,
-        getCurrentOrgId(),
-        actorOf(req),
-      );
+      try {
+        await reloadMailSmtpConfig(
+          req.user,
+          communicationBackend,
+          scopedJwtSecret,
+        );
+      } finally {
+        void notifyConfigChanged(
+          CONFIG_SMTP_OFF,
+          getCurrentOrgId(),
+          actorOf(req),
+        );
+      }
       res
         .status(200)
         .json({ message: 'SMTP config deleted successfully' })
@@ -825,17 +831,20 @@ export const setSmtpConfigEnabled =
         configPaths.smtp,
       );
       await keyValueStoreService.set<string>(configPaths.smtp, encrypted);
-      await reloadMailSmtpConfig(
-        req.user,
-        communicationBackend,
-        scopedJwtSecret,
-      );
-      if (await changed())
-        void notifyConfigChanged(
-          enabled ? CONFIG_SMTP_CHANGED : CONFIG_SMTP_OFF,
-          getCurrentOrgId(),
-          actorOf(req),
+      try {
+        await reloadMailSmtpConfig(
+          req.user,
+          communicationBackend,
+          scopedJwtSecret,
         );
+      } finally {
+        if (await changed())
+          void notifyConfigChanged(
+            enabled ? CONFIG_SMTP_CHANGED : CONFIG_SMTP_OFF,
+            getCurrentOrgId(),
+            actorOf(req),
+          );
+      }
       res.status(200).json({ enabled }).end();
     } catch (error: unknown) {
       next(error);
