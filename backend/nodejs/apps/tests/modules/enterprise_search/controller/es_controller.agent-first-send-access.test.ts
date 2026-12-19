@@ -9,9 +9,10 @@ import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/con
 import { turnDeps } from '../helpers/turn-deps'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from './chat-test-harness'
 import { AGENT_KEY, ORG, OWNER, appConfig } from './streaming-flows'
+import { markScheduledTurn } from '../../../../src/modules/agent-harness/transport/scheduled-turn-mark'
 
 /**
- * PT-3: a first send under an agent the caller cannot run (or that does not exist) stores nothing.
+ * A first send under an agent the caller cannot run (or that does not exist) stores nothing.
  * The agent authority answers "no access" and "no such agent" alike (null), so both are the same 404.
  */
 type Handler = (req: never, res: never, next: never) => Promise<unknown>
@@ -21,7 +22,7 @@ const routes: Array<{ name: string; make: (deps: ReturnType<typeof turnDeps>) =>
   { name: 'createAgentConversation', make: (d) => controller.createAgentConversation(appConfig, d) as Handler, status: 201 },
 ]
 
-describe('agent first send checks the agent before it stores anything (PT-3)', () => {
+describe('agent first send checks the agent before it stores anything ', () => {
   beforeEach(() => registerAppUpstreams(appConfig))
   afterEach(() => {
     registerUpstreams({})
@@ -31,7 +32,11 @@ describe('agent first send checks the agent before it stores anything (PT-3)', (
 
   for (const route of routes) {
     describe(route.name, () => {
-      const send = async (authorizeRun: sinon.SinonStub, headers: Record<string, string> = { authorization: 'Bearer user-token' }) => {
+      const send = async (
+        authorizeRun: sinon.SinonStub,
+        headers: Record<string, string> = { authorization: 'Bearer user-token' },
+        scheduled = false,
+      ) => {
         const store = new InMemoryChatStore()
         const ai = new FakeAIBackend()
         store.install()
@@ -45,7 +50,10 @@ describe('agent first send checks the agent before it stores anything (PT-3)', (
           body: { query: 'What changed in the release?' },
           query: {},
           user: { userId: OWNER, orgId: ORG, email: 'owner@example.com' },
-          context: { requestId: 'req-pt3' },
+          context: { requestId: 'req-agent-access' },
+        }
+        if (scheduled) {
+          markScheduledTurn(req as never, { scheduleId: 's', firingId: 'f', conversationId: new mongoose.Types.ObjectId().toString(), title: 't', deadlineAt: Date.now() + 60_000 })
         }
         await route.make(turnDeps({ agentAccess: { authorizeRun } }))(req as never, res as never, next as never)
         await settle()
@@ -60,7 +68,19 @@ describe('agent first send checks the agent before it stores anything (PT-3)', (
         expect(r.store.writes).to.have.length(0)
         expect(r.ai.calls).to.have.length(0)
         expect(authorizeRun.calledOnce).to.equal(true)
-        expect(authorizeRun.firstCall.args[0]).to.include({ agentKey: AGENT_KEY, authorization: 'Bearer user-token' })
+        expect(authorizeRun.firstCall.args[0]).to.include({ agentKey: AGENT_KEY, authorization: 'Bearer user-token', mcpFirstUse: true })
+      })
+
+      it('a scheduled turn is checked too: an agent its owner can no longer run stores nothing', async () => {
+        // A schedule on the latest version is not checked by the schedule runner (it checks only a pinned version),
+        // so this check is the one that keeps its firing from storing a conversation.
+        const authorizeRun = sinon.stub().resolves(null)
+        const r = await send(authorizeRun, { authorization: 'Bearer owner-token' }, true)
+        expect(r.error?.statusCode).to.equal(404)
+        expect(authorizeRun.calledOnce).to.equal(true)
+        expect(r.store.sessions).to.have.length(0)
+        expect(r.store.writes).to.have.length(0)
+        expect(r.ai.calls).to.have.length(0)
       })
 
       it('an agent check that cannot be answered is a 503 with nothing stored', async () => {

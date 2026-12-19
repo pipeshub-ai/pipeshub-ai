@@ -66172,10 +66172,12 @@ paths:
       responses:
         '200':
           description: |
-            SSE stream (text/event-stream). The conversation is saved and
-            announced (`CUSTOM` `conversation_created`) before the agent is
-            looked up, so an unknown `agentKey` or any later failure still
-            answers 200 and ends the stream with a `RUN_ERROR` frame.
+            SSE stream (text/event-stream). The agent is checked first: an
+            `agentKey` the caller may not use is a 404 and a check that cannot
+            be answered is a 503, both before anything is saved. Once the check
+            passes, the conversation is saved and announced (`CUSTOM`
+            `conversation_created`), so any later failure still answers 200 and
+            ends the stream with a `RUN_ERROR` frame.
           content:
             text/event-stream:
               schema:
@@ -66225,6 +66227,9 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also returned, without `Retry-After`, when the agent's access check
+            cannot be answered: nothing is saved and no conversation is created,
+            so the request can be sent again.
           headers:
             Retry-After:
               schema:
@@ -68564,6 +68569,9 @@ paths:
             starting). The conversation is marked `Failed`; that save is best
             effort, so if it fails the conversation keeps its previous status.
             Sending the message again may repeat work the AI service had started.
+            When the agent's access check cannot be answered, the request is
+            refused before a conversation is saved: none is created, no
+            `X-Conversation-Id` is sent, and it can be sent again.
             The same status, with `Retry-After`, while the server is shutting
             down: it starts no new answers, and another server takes the request
             after that many seconds.

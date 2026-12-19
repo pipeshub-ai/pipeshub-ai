@@ -1,5 +1,4 @@
 import type { Request } from 'express';
-import { scheduledTurnOf } from '../../agent-harness/transport/scheduled-turn-mark';
 import type { AgentAccessPolicy } from '../../agent-harness/ports/agent-access';
 import { HarnessAgentAccessPolicy } from '../adapters/harness-agent-access';
 import {
@@ -14,7 +13,9 @@ import type { ChatTarget } from './ai-chat-payload';
  * Before a first send under an agent writes anything: the agent must exist and the caller may run it.
  * The agent authority (the query service) answers both as "not found", so a missing agent and one the
  * caller cannot see are the same 404 and nothing tells them apart. A check that cannot be answered is a
- * 503 and writes nothing. A schedule's turn was admitted by the schedule runner before it got here.
+ * 503 and writes nothing. A schedule's turn is checked here too, with its owner's credential: the schedule runner
+ * checks only a pinned version, so a firing on the latest one has no other check before it stores a conversation.
+ * Only the verdict is used, so the authority is asked not to list the agent's MCP servers (`mcpFirstUse`).
  */
 export async function requireUsableAgent(
   req: Request,
@@ -25,7 +26,7 @@ export async function requireUsableAgent(
     () => appConfig.aiBackend,
   ),
 ): Promise<void> {
-  if (target.kind !== 'agent' || scheduledTurnOf(req) !== null) return;
+  if (target.kind !== 'agent') return;
   const authorization = req.headers.authorization;
   if (authorization === undefined || authorization === '')
     throw new UnauthorizedError('Authentication required');
@@ -36,6 +37,7 @@ export async function requireUsableAgent(
       actorId: actor.userId,
       agentKey: target.agentKey,
       authorization,
+      mcpFirstUse: true,
     });
   } catch {
     throw new ServiceUnavailableError(
