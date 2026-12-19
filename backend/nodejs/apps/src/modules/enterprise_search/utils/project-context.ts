@@ -15,7 +15,7 @@ import { ProjectService } from '../../projects/services/project.service';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
 import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
-import { chosenFiltersOf } from './stored-scope';
+import { chosenFiltersOf, projectSearchCarriedIdsOf } from './stored-scope';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 
@@ -342,11 +342,9 @@ export function applyProjectScope(
  *    only when the project lists that id itself; any other is dropped here, so
  *    it can never reach past the project. A request left with no selection
  *    then searches the whole project, as a chat that selected nothing does.
- *    Ids a build added for its own search (`chosenFiltersOf` leaves them out)
- *    are not a selection: they are kept as sent. The search route sends no
- *    project bound, so a registered view may leave out only ids that the
- *    search service removes from the selection before retrieval; an id it
- *    leaves out that names a record would reach past the project.
+ *    Ids an edition added for its own search and names with
+ *    `registerProjectSearchCarriedIds` (its search service removes them before
+ *    retrieval) are kept as sent; by default there are none.
  */
 export function projectSearchFilters(
   filters: unknown,
@@ -362,23 +360,15 @@ export function projectSearchFilters(
     ...(scope?.recordGroups ?? []),
     ...(scope?.records ?? []),
   ]);
-  // Ids a build added for its own search are not a selection (see `applyProjectScope`): each id the view
-  // leaves out is kept as sent, because dropping it would leave that search without its list and answer
-  // from the whole project. Only the ids the view keeps are narrowed to the project.
-  const chosen = chosenFiltersOf(
-    Object.fromEntries(
-      Object.entries(given).map(([key, value]) => [
-        key,
-        Array.isArray(value) ? (value as unknown[]).slice() : value,
-      ]),
-    ),
-  );
+  // Ids an edition added for its own search, which its search service removes before retrieval: kept, so
+  // that search keeps its list. Every other id is narrowed to what the project lists.
+  const carried = projectSearchCarriedIdsOf(given);
   const requested = Object.fromEntries(
     Object.entries(given).flatMap(([key, value]) => {
       if (!SELECTION_FILTER_KEYS.includes(key)) return [[key, value]];
-      const selected = new Set(readIdArray(chosen[key]) ?? []);
+      const keep = new Set(carried[key] ?? []);
       const kept = (readIdArray(value) ?? []).filter(
-        (id) => !selected.has(id) || listed.has(id),
+        (id) => keep.has(id) || listed.has(id),
       );
       return kept.length > 0 ? [[key, kept]] : [];
     }),
