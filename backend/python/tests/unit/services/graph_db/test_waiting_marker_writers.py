@@ -51,10 +51,10 @@ def test_the_kh_state_fragment_every_other_neo4j_record_write_carries_keeps_the_
 
 
 ARANGO_MARKING = {
-    "update_node", "update_node_if_unchanged", "update_node_if_match", "batch_update_nodes", "batch_upsert_nodes", "update_node_fields_if_match",
+    "update_node", "update_node_if_unchanged", "update_node_if_match", "batch_update_nodes", "_upsert_nodes", "update_node_fields_if_match",
     "update_node_fields_if", "update_nodes_fields_if_match", "update_nodes_if", "update_record_fields_for_ids", "restore_records", "_upsert_record_nodes",
     "_upsert_record_nodes_releasing_trash", "_upsert_record_base_docs", "_promote_queued_copies", "ensure_nodes", "create_node_if_absent",
-    "settle_owed_copy",
+    "settle_owed_copy", "compare_and_set_nodes",
 }
 
 
@@ -142,6 +142,9 @@ def test_every_arango_writer_that_takes_a_collection_and_a_document_marks_or_del
         "migrate_legacy_relation_edge": "edges", "move_taxonomy_edges": "edges", "update_edge": "edges",
         "update_sync_point_if": "sync points", "upsert_sync_point": "sync points",
         "upsert_authenticated_as": "authenticatedAs edges; the collection names the account's node, which it updates with nothing",
+        "_aql_log_removed": "the deletion log row of a removed document (deletionLog, never a record)",
+        "_aql_bump_typed_record": "rewrites a record with nothing (an empty UPDATE), so its status and marker stay as stored",
+        "_aql_replacement": "the value of a REPLACE: update_node_if_match marks the node it is given before using it",
     }
-    unexplained = sorted(n for n in found if n not in delegating_or_unrelated and not any(k in found[n] for k in ("self.batch_upsert_nodes(", "self.update_node(", "self.batch_update_nodes(", "aql_parts(", "self.create_node_if_absent(", "self.update_node_fields_if_match(")))
+    unexplained = sorted(n for n in found if n not in delegating_or_unrelated and not any(k in found[n] for k in ("self.batch_upsert_nodes(", "self._upsert_nodes(", "self.update_node(", "self.batch_update_nodes(", "aql_parts(", "self.create_node_if_absent(", "self.update_node_fields_if_match(")))
     assert not unexplained, f"generic writers that can receive a record and neither mark nor delegate: {unexplained}"

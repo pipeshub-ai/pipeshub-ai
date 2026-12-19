@@ -53,6 +53,9 @@ UNTOUCHED = {
     "cypher_scope_fill": "a code file's connector and group copy (no name, stub flag or edge)",
     "_mark_skipped_orgs_due": "a sync point's retryAt (no record, name, stub flag or edge)",
     "_cypher_code_file_scope": "a code file's connector and group copy",
+    "_cypher_attr_bump": "a record's attrRev and changedAt (no name, stub flag or edge)",
+    "_cypher_log_deletion": "a deletion log node (no record, name, stub flag or edge); the delete it goes with is its caller's",
+    "log_scope_deletion": "a deletion log node (no record, name, stub flag or edge)",
     "backfill_role_carriers": "an App's role carriers and their cursor",
     "backfill_indexed_copy_flags": "a record's indexed-copy flag",
     "batch_create_entity_relations": "entity relation edges",
@@ -185,6 +188,7 @@ _MAP_SET = re.compile(r"\bSET\s+(?:[^\n]*?,\s*)?(\w+)\s*(\+=|=)\s*(\$\w+|\w+\.\w
 # Whole-map writes whose map no caller supplies, or which never reach a record, a group or a hierarchy edge.
 MAPS_OF_ITS_OWN = {
     "_move_stub_edges_query": "a user stub's edges, moved with their own properties",
+    "_cypher_replace_keeping": "the record's own stored counter and claims; its one caller (update_node_if_match) scrubs the replacement",
     "_record_group_link_cypher": "a map of timestamps the method builds",
     "backfill_role_carriers": "an App's role carrier properties, named by the method (roleCarrier:RECORD_TYPE:EDGE_TYPE)",
     "batch_create_entity_relations": "entity relation edges",

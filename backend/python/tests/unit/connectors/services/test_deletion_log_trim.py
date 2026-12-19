@@ -1,0 +1,97 @@
+"""The deletion-log trimmer: one leader, every org, rows past the retention only, bounded pages, one org's failure isolated."""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
+
+from app.connectors.services import deletion_log_trim
+from app.connectors.services.deletion_log_trim import (
+    MAX_PAGES_PER_ORG,
+    PAGE,
+    DeletionLogTrimmer,
+)
+from app.core.org_context import current_org_id
+from app.services.graph_db.deletion_log import RETENTION_S
+
+if TYPE_CHECKING:
+    import pytest
+
+NOW = 10_000_000_000
+
+
+class Lock:
+    def __init__(self, leader: bool = True) -> None:
+        self.leader = leader
+        self.released = 0
+
+    async def try_acquire(self) -> bool:
+        return self.leader
+
+    async def release(self) -> None:
+        self.released += 1
+
+
+class Graph:
+    def __init__(self, rows: dict[str, int], failing: set[str] = frozenset()) -> None:
+        self.rows = dict(rows)
+        self.failing = failing
+        self.calls: list[tuple[str, int, int]] = []
+
+    async def get_all_orgs(self, active: bool = False, raise_on_error: bool = True) -> list[dict]:
+        return [{"_key": k} for k in self.rows]
+
+    async def trim_deletion_log(self, org_id: str, *, before_ms: int, limit: int) -> int:
+        assert current_org_id() == org_id
+        self.calls.append((org_id, before_ms, limit))
+        if org_id in self.failing:
+            raise RuntimeError("store down")
+        n = min(limit, self.rows[org_id])
+        self.rows[org_id] -= n
+        return n
+
+
+def _trimmer(graph: Graph, lock: Lock) -> DeletionLogTrimmer:
+    return DeletionLogTrimmer(logger=logging.getLogger("t"), graph_provider=graph, lock=lock, now_ms=lambda: NOW)
+
+
+async def test_each_org_is_trimmed_to_the_retention_page_by_page() -> None:
+    graph, lock = Graph({"a": PAGE + 3, "b": 0}), Lock()
+    out = await _trimmer(graph, lock).tick()
+    assert out == {"orgs": 2, "removed": PAGE + 3, "failed": 0}
+    assert {c[1] for c in graph.calls} == {NOW - RETENTION_S * 1000}
+    assert [c[0] for c in graph.calls] == ["a", "a", "b"]
+    assert lock.released == 1
+
+
+async def test_a_tick_stops_an_org_after_its_page_budget() -> None:
+    graph = Graph({"a": PAGE * (MAX_PAGES_PER_ORG + 5)})
+    out = await _trimmer(graph, Lock()).tick()
+    assert out["removed"] == PAGE * MAX_PAGES_PER_ORG
+    assert graph.rows["a"] == PAGE * 5
+
+
+async def test_one_org_failing_leaves_the_others_trimmed(caplog: pytest.LogCaptureFixture) -> None:
+    graph = Graph({"a": 2, "b": 3}, failing={"a"})
+    with caplog.at_level(logging.INFO):
+        out = await _trimmer(graph, Lock()).tick()
+    assert out == {"orgs": 2, "removed": 3, "failed": 1}
+    failed = [r for r in caplog.records if r.getMessage() == "deletion_log.trim.org_failed"]
+    assert len(failed) == 1
+    # the traceback quotes the raising source line; the exception's own text is left out
+    assert "RuntimeError: store down" not in str(failed[0].__dict__)
+
+
+async def test_a_replica_that_does_not_lead_trims_nothing() -> None:
+    graph = Graph({"a": 5})
+    assert await _trimmer(graph, Lock(leader=False)).tick() == {"not_leader": 1}
+    assert graph.calls == []
+
+
+def test_the_loop_ticks_hourly() -> None:
+    assert deletion_log_trim.TICK_SECONDS == 3600
+
+
+def test_rows_outlive_a_week_long_reader_outage() -> None:
+    # the log's reader may be down over a weekend or a slow release; two days dropped rows it still needed
+    assert RETENTION_S >= 7 * 86_400

@@ -539,9 +539,15 @@ record_schema = {
             # Names the life of the vertex: minted at insert, changed only by a restore from the trash.
             "incarnationId": {"type": ["string", "null"]},
             "previewRenderable": {"type": ["boolean", "null"], "default": True},
-            # Record.source_attributes: the source's own fields, as JSON text keyed by attribute catalog key. Accepted by
-            # this release; written only with entities.SOURCE_ATTRIBUTES_WRITE, which is off.
+            # Claims (app/modules/attributes/claims.py): JSON text, written only by the claim writers under attrRev.
             "sourceAttributes": {"type": ["string", "null"]},
+            "extractedAttributes": {"type": ["string", "null"]},
+            "valuesAsOf": {"type": ["string", "null"]},
+            # The source's own version stamp (epoch ms), written by the connector with the core fields.
+            "sourceVersion": {"type": ["number", "null"]},
+            # Set by the store on every write (computed values, app/services/graph_db/attr_rev.py).
+            "attrRev": {"type": ["number", "null"]},
+            "changedAt": {"type": ["number", "null"]},
             "isShared": {"type": ["boolean", "null"], "default": False},
             "isDependentNode": {"type": "boolean", "default": False},
             "parentNodeId": {"type": ["string", "null"], "default": None},
@@ -634,7 +640,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 17
+RECORD_SCHEMA_GENERATION = 18
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -1294,6 +1300,10 @@ record_group_schema = {
             "sourceLastModifiedTimestamp": {"type": ["number", "null"]},
             # Code repository groups: the commit the git connector last synced the repo to.
             "lastSyncedCommit": {"type": ["string", "null"]},
+            # Claims of a group or connector subject: accepted, not yet written.
+            "sourceAttributes": {"type": ["string", "null"]},
+            "attrRev": {"type": ["number", "null"]},
+            "changedAt": {"type": ["number", "null"]},
         },
         "required": [
             "groupName",
@@ -1310,7 +1320,7 @@ record_group_schema = {
 
 # Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
 # narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
-RECORD_GROUP_SCHEMA_GENERATION = 1
+RECORD_GROUP_SCHEMA_GENERATION = 2
 record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {
