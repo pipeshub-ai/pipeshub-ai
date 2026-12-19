@@ -143,7 +143,8 @@ async def _neo4j_cursor_seek_reads_bounded_rows(graph: object, world: vt.World, 
         real = graph.client.execute_query
 
         async def spy(query: str, parameters: dict | None = None, **kwargs: object) -> object:
-            sent.append((query, dict(parameters or {})))
+            if "MATCH (r:Record)" in query:   # the page statements, not the index-state check a background read makes first
+                sent.append((query, dict(parameters or {})))
             return await real(query, parameters=parameters, **kwargs)
 
         monkeypatch.setattr(graph.client, "execute_query", spy)
