@@ -63,4 +63,4 @@ class TestCacheMetricIds:
             transport = runtime.transport_registry.resolve(provider)
             assert transport._conversation_id == "conv-7"
             assert transport._principal == "org-1:user-1"
-            assert transport._new_conversation is (not history)
+            assert transport._opening[0] is (not history)

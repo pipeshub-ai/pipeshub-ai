@@ -17,7 +17,7 @@
 These families stay on the install: the pusher leaves every series named with ``backend.LOCAL_ONLY_PREFIXES`` out of the
 telemetry it sends. Labels are routes (the usage source before ``:``), model and provider names and closed enums,
 never an id. Conversation ids and people are held only as salted digests, conversations for a day and people for
-five minutes, then dropped.
+ten minutes (a sample can reach the matcher up to five minutes after its call started), then dropped.
 """
 
 from __future__ import annotations
@@ -49,7 +49,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# model, the tool list, principal, first call, provider, route
 # model, tools, principal, first call, provider, route, and when the call started (``time.monotonic``).
 _Sample = tuple[str, "ToolList", str, bool, str, str, float]
 
@@ -57,6 +56,10 @@ WINDOW_S = 3_600.0
 GAP_KEEP_S = 86_400.0
 SHARED_PREFIX_TTL_S = 300.0
 MAX_SENDERS = 64
+# A sender's starts are kept per bucket as wide as the window, as the earliest and the latest start in each: a sample's
+# window then holds a start of theirs exactly when it holds one of those. Kept for two windows (a sample is matched up
+# to one window late), which three buckets cover.
+MAX_SENDER_STARTS = 3 * MAX_SENDERS
 # Two calls whose recorded starts are this close count as started together: each start is read on its drain, so the
 # reading carries a little of the drain's own time.
 SAME_START_S = 0.05
@@ -99,7 +102,7 @@ SHAREABLE_FIRST_CALLS = METRICS_BACKEND.counter(
 
 SENDER_SAMPLES_DROPPED = METRICS_BACKEND.counter(
     "pipeshub_llm_cache_sender_samples_dropped_total",
-    "Sender samples for the shareable-first-calls count that were dropped, by reason (queue_full, failed)",
+    "Sender samples for the shareable-first-calls count that were dropped, by reason (queue_full, stale, failed)",
     ["reason"],
 )
 
@@ -244,37 +247,44 @@ def tools_digest(tools: Iterable[ToolSchema]) -> str:
 
 
 class SharedPrefixMatcher:
-    """Who sent each (model, tool list) in the last five minutes, in this process, as digests under a random salt that
-    no other process has. Entries older than five minutes are pruned by the next sender, so an idle process may hold
-    them longer; never more than ``max_keys`` pairs, and nothing outlives the process."""
+    """Who sent each (model, tool list), in this process, as digests under a random salt that no other process has.
+    Starts are kept for two windows, since a sample is matched up to one window after its call started, and pruned by
+    the next sender, so an idle process may hold them longer; never more than ``max_keys`` pairs, and nothing outlives
+    the process."""
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic, max_keys: int = 1_024) -> None:
         self._clock = clock
         self._max_keys = max_keys
         self._salt = os.urandom(16)
-        self._senders: OrderedDict[str, OrderedDict[str, float]] = OrderedDict()
+        # pair -> (sender, bucket) -> (earliest, latest) start in that bucket
+        self._senders: OrderedDict[str, OrderedDict[tuple[str, int], tuple[float, float]]] = OrderedDict()
 
     async def sender(self, model: str, tool_digest: str, principal: str, *, ago: float = 0.0) -> bool:
-        """Record ``principal`` as a sender; True when someone else sent the same pair in the last five minutes.
-        ``ago``: how long before now the call started, so a backlog in the drain moves no sender in time."""
-        now = self._clock() - ago
-        # A pair nobody sent for five minutes goes with everyone in it, whether or not it is touched again.
+        """Record ``principal`` as a sender; True when someone else sent the same pair in the five minutes before this
+        call started. ``ago``: how long before now the call started, so a backlog in the drain moves no sender in
+        time."""
+        drained = self._clock()
+        start = drained - ago
+        # Pruned by the drain's clock, not this sample's start: a sample still queued may need what a later one drops.
+        kept_from = drained - 2 * SHARED_PREFIX_TTL_S
         while self._senders:
-            newest = next(reversed(next(iter(self._senders.values())).values()), None)
-            if newest is not None and now - newest <= SHARED_PREFIX_TTL_S:
+            if any(latest >= kept_from for _earliest, latest in next(iter(self._senders.values())).values()):
                 break
             self._senders.popitem(last=False)
         key = _digest(self._salt, f"{model}\0{tool_digest}")
         me = _digest(self._salt, principal)
         senders = self._senders.pop(key, OrderedDict())
-        # A sample can arrive late, so entries are not in start order: every check reads the start times themselves.
-        for stale in [p for p, at in senders.items() if now - at > SHARED_PREFIX_TTL_S]:
-            del senders[stale]
-        # Only someone who had sent the list when this call started, within the five minutes before it.
-        another = any(p != me and at <= now + SAME_START_S for p, at in senders.items())
-        # A late sample of an earlier call never moves a sender back.
-        senders[me] = max(senders.pop(me, now), now)
-        while len(senders) > MAX_SENDERS:
+        for old in [s for s, (_earliest, latest) in senders.items() if latest < kept_from]:
+            del senders[old]
+        low, high = start - SHARED_PREFIX_TTL_S, start + SAME_START_S
+        another = any(
+            who != me and (low <= earliest <= high or low <= latest <= high)
+            for (who, _bucket), (earliest, latest) in senders.items()
+        )
+        mine = (me, int(start // SHARED_PREFIX_TTL_S))
+        earliest, latest = senders.pop(mine, (start, start))
+        senders[mine] = (min(earliest, start), max(latest, start))
+        while len(senders) > MAX_SENDER_STARTS:
             senders.popitem(last=False)
         self._senders[key] = senders
         while len(self._senders) > self._max_keys:
@@ -284,7 +294,7 @@ class SharedPrefixMatcher:
 
 class RedisSharedPrefixMatcher:
     """The same, across the workers of the install: one sorted set per pair in Redis, members a salted digest of each
-    sender, scored by when they last sent it, expiring five minutes after the last send."""
+    sender with a bucket and its edge, scored by the earliest and the latest start in that bucket."""
 
     def __init__(
         self, client: Callable[[], Any], namespace: str, salt: bytes, *, clock: Callable[[], float] = time.time,
@@ -295,25 +305,28 @@ class RedisSharedPrefixMatcher:
         self._clock = clock
 
     async def sender(self, model: str, tool_digest: str, principal: str, *, ago: float = 0.0) -> bool:
-        now_ms = int((self._clock() - ago) * 1000)
+        drained_ms = int(self._clock() * 1000)
+        start_ms = drained_ms - int(ago * 1000)
         ttl_ms = int(SHARED_PREFIX_TTL_S * 1000)
+        bucket = start_ms // ttl_ms
         pair = "prompt-cache:senders:" + _digest(self._salt, f"{model}\0{tool_digest}")
         key = f"{self._namespace}:{pair}" if self._namespace else pair
         me = _digest(self._salt, principal)
         # No MULTI: a cluster client takes none, and two senders racing at the same millisecond only miss each other.
         pipe = self._client().pipeline(transaction=False)
-        pipe.zremrangebyscore(key, "-inf", now_ms - ttl_ms)
+        # Pruned by the drain's clock, not this sample's start: a sample still queued may need what a later one drops.
+        pipe.zremrangebyscore(key, "-inf", f"({drained_ms - 2 * ttl_ms}")
         # Only someone who had sent the list when this call started, within the five minutes before it.
-        pipe.zrangebyscore(key, now_ms - ttl_ms, now_ms + int(SAME_START_S * 1000))
-        # GT: a late sample of an earlier call never moves a sender back.
-        pipe.zadd(key, {me: now_ms}, gt=True)
-        pipe.zremrangebyrank(key, 0, -(MAX_SENDERS + 1))
+        pipe.zrangebyscore(key, start_ms - ttl_ms, start_ms + int(SAME_START_S * 1000))
+        pipe.zadd(key, {f"{me}:{bucket}:lo": start_ms}, lt=True)
+        pipe.zadd(key, {f"{me}:{bucket}:hi": start_ms}, gt=True)
+        pipe.zremrangebyrank(key, 0, -(2 * MAX_SENDER_STARTS + 1))
         # Twice the window: senders are scored by when their calls started, and a sample reaches the store up to the
         # window late (older ones are dropped), so a pair must outlive its last write by that much to still match.
         pipe.pexpire(key, 2 * ttl_ms)
         results = await asyncio.wait_for(pipe.execute(), REDIS_TIMEOUT_S)
         members = [m.decode() if isinstance(m, bytes) else str(m) for m in results[1] or ()]
-        return any(m != me for m in members)
+        return any(m.split(":", 1)[0] != me for m in members)
 
 
 class ToolList:
@@ -340,13 +353,13 @@ class ToolLists:
 
     @staticmethod
     def _key(tools: Sequence[ToolSchema]) -> tuple[object, ...]:
-        """Each tool's name and description, and the identity of each part of its schema. Every turn builds its
-        schemas afresh from the same tools, whose parts are the same objects, and a list kept here holds them, so an id
-        cannot be reused while its entry lives. Same names with another schema are another list; the same content
-        from other objects is a miss, whose digest the per-tool memo makes cheap. Serialising the schemas here would
-        cost the call milliseconds."""
+        """Each tool's name and description, and each key of its schema with the identity of its value. Every turn
+        builds its schemas afresh from the same tools, whose parts are the same objects, and a list kept here holds
+        them, so an id cannot be reused while its entry lives. Same names with another schema are another list; the
+        same content from other objects is a miss, whose digest the per-tool memo makes cheap. Serialising the schemas
+        here would cost the call milliseconds."""
         return tuple(
-            (tool.name, tool.description, tuple(map(id, tool.input_schema.values()))) for tool in tools
+            (tool.name, tool.description, tuple((k, id(v)) for k, v in tool.input_schema.items())) for tool in tools
         )
 
     def of(self, tools: Sequence[ToolSchema] | None) -> ToolList | None:
@@ -359,6 +372,15 @@ class ToolLists:
             while len(self._lists) > self._max_lists:
                 self._lists.popitem(last=False)
         return found
+
+
+def _skipped(started: float) -> bool:
+    """A sample older than the window it would be matched in (scoring it would place it wrongly; counted), or one
+    queued before the admin turned collection off."""
+    if time.monotonic() - started > SHARED_PREFIX_TTL_S:
+        SENDER_SAMPLES_DROPPED.inc("stale")
+        return True
+    return not telemetry_collecting()
 
 
 class SenderQueue:
@@ -398,17 +420,14 @@ class SenderQueue:
         while True:
             model, tools, principal, first_call, provider, route, started = await queue.get()
             try:
-                ago = max(0.0, time.monotonic() - started)
-                if ago > SHARED_PREFIX_TTL_S:
-                    # Older than the window it would be matched in: scoring it would place it wrongly.
-                    SENDER_SAMPLES_DROPPED.inc("stale")
-                    continue
-                if not telemetry_collecting():  # the admin turned collection off after the call was queued
+                if _skipped(started):
                     continue
                 if tools.digest is None:
                     tools.digest = await asyncio.to_thread(tools_digest, tools.tools)
+                    # Checked again: the digest took time, in which the sample aged and consent may have been withdrawn.
+                    if _skipped(started):
+                        continue
                 digest = tools.digest
-                # Measured again after the digest, so the time it took does not move this sender later.
                 ago = max(0.0, time.monotonic() - started)
                 another = await asyncio.wait_for(SHARED_PREFIX.sender(model, digest, principal, ago=ago), SENDER_TIMEOUT_S)
                 if another and first_call:

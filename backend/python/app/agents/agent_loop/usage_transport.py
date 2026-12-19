@@ -54,16 +54,18 @@ class UsageReportingTransport(LLMTransport):
     def __init__(
         self, inner: LLMTransport, sink: Callable[[str, TokenUsage], None], *,
         conversation_id: str | None = None, principal: str | None = None, new_conversation: bool = False,
-        tool_lists: prompt_cache_metrics.ToolLists | None = None,
+        tool_lists: prompt_cache_metrics.ToolLists | None = None, opening: list[bool] | None = None,
     ) -> None:
         """``conversation_id``, ``principal`` and ``new_conversation`` feed the prompt-cache metrics only (gaps
         between calls, tool lists another person sent); none of them is logged or exported. ``tool_lists``: the
-        request's tool lists, shared by every transport of the request, so each list's digest is computed once."""
+        request's tool lists, shared by every transport of the request, so each list's digest is computed once.
+        ``opening``: ``[new_conversation]``, shared the same way and cleared by the request's first main call, so no
+        later call of the request is its first, whatever the per-process gap cache still holds."""
         self._inner = inner
         self._sink = sink
         self._conversation_id = conversation_id
         self._principal = principal
-        self._new_conversation = new_conversation
+        self._opening = [new_conversation] if opening is None else opening
         self._tool_lists = prompt_cache_metrics.ToolLists() if tool_lists is None else tool_lists
 
     @property
@@ -82,10 +84,13 @@ class UsageReportingTransport(LLMTransport):
     def _started(self) -> bool:
         """The call starts now: the gap since this route's last start, and whether it opens a new conversation."""
         try:
-            return prompt_cache_metrics.call_started(
-                self._conversation_id, current_llm_usage_source(), at=time.monotonic(),
-                new_conversation=self._new_conversation,
+            source = current_llm_usage_source()
+            first = prompt_cache_metrics.call_started(
+                self._conversation_id, source, at=time.monotonic(), new_conversation=self._opening[0],
             )
+            if prompt_cache_metrics.route_label(source) == prompt_cache_metrics.MAIN_SOURCE:
+                self._opening[0] = False
+            return first
         except Exception:
             logger.debug("prompt-cache metrics not recorded", exc_info=True)
             return False
@@ -260,9 +265,9 @@ def with_usage_reporting(
 ) -> Callable[[], LLMTransport]:
     """The registry factory `factory`, its transport wrapped to report usage to `sink`."""
     tool_lists = prompt_cache_metrics.ToolLists()
+    opening = [new_conversation]
     return lambda: UsageReportingTransport(
-        factory(), sink, conversation_id=conversation_id, principal=principal, new_conversation=new_conversation,
-        tool_lists=tool_lists,
+        factory(), sink, conversation_id=conversation_id, principal=principal, tool_lists=tool_lists, opening=opening,
     )
 
 

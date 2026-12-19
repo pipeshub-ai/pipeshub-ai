@@ -33,6 +33,7 @@ from app.telemetry import backend, flag, pusher
 from app.telemetry.modules import prompt_cache_metrics as pcm
 from tests.support.cpu_budget import thread_cpu
 from tests.support.eventually import until
+from tests.support.fresh_module import fresh_copy
 from tests.support.settle import settle
 from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
 
@@ -232,12 +233,16 @@ async def test_mutant_matcher_holding_raw_principals_is_caught(monkeypatch: pyte
         await check_matcher(pcm.SharedPrefixMatcher(clock=clock), clock)
 
 
-async def test_principal_digests_leave_after_five_minutes_without_a_touch() -> None:
+async def test_principal_digests_leave_after_two_windows_without_a_touch() -> None:
+    """Kept while a late sample (up to one window after its call started) can still match them, then dropped."""
     clock = _Clock()
     matcher = pcm.SharedPrefixMatcher(clock=clock)
     await matcher.sender(MODEL, "tools-a", "org:alice")
-    clock.now += 301
+    clock.now += pcm.SHARED_PREFIX_TTL_S + 1
     await matcher.sender(MODEL, "tools-b", "org:bob")  # another pair: tools-a is never touched again
+    assert len(matcher._senders) == 2
+    clock.now += pcm.SHARED_PREFIX_TTL_S
+    await matcher.sender(MODEL, "tools-b", "org:bob")
     assert len(matcher._senders) == 1
 
 
@@ -250,14 +255,15 @@ async def test_the_matcher_holds_at_most_max_keys_pairs() -> None:
 
 
 def check_redis_holds_digests_only(server: fakeredis.FakeServer) -> None:
-    """Every key is the namespace plus a 32-hex digest, every member a 32-hex digest: no person, model or tool text."""
+    """Every key is the namespace plus a 32-hex digest, every member a 32-hex digest with a time bucket and its edge: no
+    person, model or tool text."""
     client = fakeredis.FakeRedis(server=server)
     keys = [k.decode() for k in client.keys("*")]
     assert keys, "nothing was written"
     for key in keys:
         assert re.fullmatch(r"ns:prompt-cache:senders:[0-9a-f]{32}", key), f"key holds more than a digest: {key}"
         for member in client.zrange(key, 0, -1):
-            assert re.fullmatch(r"[0-9a-f]{32}", member.decode()), f"member is not a digest: {member!r}"
+            assert re.fullmatch(r"[0-9a-f]{32}:\d+:(lo|hi)", member.decode()), f"member is not a digest: {member!r}"
     held = repr(keys) + repr([client.zrange(k, 0, -1) for k in keys])
     for raw in ("alice", "bob", MODEL, "search"):
         assert raw not in held, f"{raw!r} is held in Redis"
@@ -471,12 +477,15 @@ def test_the_pusher_leaves_the_local_families_out(monkeypatch: pytest.MonkeyPatc
     assert not re.search(r"pipeshub_llm_cache|pipeshub_llm_call_gap|\bmodel=", sent)
 
 
-def test_every_prompt_cache_family_is_local_only() -> None:
+def test_every_prompt_cache_family_is_local_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Declared on a registry this test owns, so the check holds whichever backend the process started with."""
+    monkeypatch.setattr(backend, "METRICS_BACKEND", backend.PrometheusBackend())
+    module = fresh_copy(pcm)
     names = [
         m._metric._name for m in (
-            pcm.PROMPT_TOKENS, pcm.COST_TOKENS, pcm.CALLS, pcm.CALL_GAP, pcm.SHAREABLE_FIRST_CALLS, pcm.SENDER_SAMPLES_DROPPED,
+            module.PROMPT_TOKENS, module.COST_TOKENS, module.CALLS, module.CALL_GAP, module.SHAREABLE_FIRST_CALLS,
+            module.SENDER_SAMPLES_DROPPED,
         )
-        if hasattr(m, "_metric")
     ]
     assert len(names) == 6
     assert all(n.startswith(backend.LOCAL_ONLY_PREFIXES) for n in names)
@@ -972,3 +981,110 @@ async def test_a_late_sample_matches_only_senders_who_started_before_it(which: i
     matcher = _matchers(clock)[which]
     assert await matcher.sender(MODEL, "tools", "org:bob") is False
     assert await matcher.sender(MODEL, "tools", "org:alice", ago=100) is False
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["in-process", "redis"])
+async def test_a_late_sample_matches_a_sender_who_also_sent_after_it(which: int) -> None:
+    """Bob sent the list before Alice's call started and again before its sample arrived: his earlier send is still a
+    match for her."""
+    clock = _Clock(now=1_000_000.0)
+    matcher = _matchers(clock)[which]
+    assert await matcher.sender(MODEL, "tools", "org:bob") is False
+    clock.now += 400
+    assert await matcher.sender(MODEL, "tools", "org:bob") is False
+    assert await matcher.sender(MODEL, "tools", "org:alice", ago=300) is True
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["in-process", "redis"])
+async def test_a_later_sample_prunes_no_sender_an_earlier_one_still_needs(which: int) -> None:
+    """Carol's call started 400 s after Alice's and is recorded first; Bob's started 100 s after Alice's and arrives
+    next. Alice is within Bob's five minutes, so Carol's record must not have dropped her."""
+    clock = _Clock(now=1_000_000.0)
+    matcher = _matchers(clock)[which]
+    assert await matcher.sender(MODEL, "tools", "org:alice") is False
+    clock.now += 400
+    assert await matcher.sender(MODEL, "tools", "org:carol") is False
+    assert await matcher.sender(MODEL, "tools", "org:bob", ago=300) is True
+
+
+async def test_consent_withdrawn_while_the_list_is_hashed_records_no_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _SlowMatcher(0.0)
+    senders = _fresh_senders(monkeypatch, store)
+    monkeypatch.setattr(flag, "COLLECTION_NEEDS_CONSENT", True)
+    real = pcm.tools_digest
+
+    def withdrawn(tools: Any) -> str:  # noqa: ANN401
+        flag._Consent.given = False  # pyright: ignore[reportPrivateUsage]
+        return real(tools)
+
+    monkeypatch.setattr(pcm, "tools_digest", withdrawn)
+    senders.offer(MODEL, _TOOLS, "org:a", first_call=True, provider="p", route="main")
+    try:
+        await senders.idle()
+    finally:
+        senders.stop()
+    assert store.calls == 0
+
+
+async def test_a_sample_that_ages_past_the_window_while_hashed_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _SlowMatcher(0.0)
+    senders = _fresh_senders(monkeypatch, store)
+    now = [time.monotonic()]
+    monkeypatch.setattr(pcm.time, "monotonic", lambda: now[0])
+    real = pcm.tools_digest
+
+    def slow(tools: Any) -> str:  # noqa: ANN401
+        now[0] += pcm.SHARED_PREFIX_TTL_S + 1
+        return real(tools)
+
+    monkeypatch.setattr(pcm, "tools_digest", slow)
+    dropped = _Instrument()
+    monkeypatch.setattr(pcm, "SENDER_SAMPLES_DROPPED", dropped)
+    senders.offer(MODEL, _TOOLS, "org:a", first_call=True, provider="p", route="main")
+    try:
+        await senders.idle()
+    finally:
+        senders.stop()
+    assert store.calls == 0
+    assert dropped.total("stale") == 1
+
+
+async def test_a_request_makes_one_first_call_whatever_the_gap_cache_forgets(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gap cache is bounded: a conversation evicted from it mid-request must not make a later main call of the
+    request its first call again."""
+    monkeypatch.setattr(pcm, "GAPS", pcm.ConversationGaps(max_conversations=1))
+    factory = with_usage_reporting(
+        ScriptedTransport, lambda *_: None, conversation_id="conv-new", principal="org:alice", new_conversation=True,
+    )
+    assert factory()._started() is True  # pyright: ignore[reportPrivateUsage]
+    pcm.GAPS.gap("conv-other", "main")  # evicts conv-new
+    assert factory()._started() is False  # pyright: ignore[reportPrivateUsage]
+
+
+def test_the_same_schema_parts_under_other_keys_are_another_list() -> None:
+    lists = pcm.ToolLists()
+    part = {"q": {"type": "string"}}
+    named = [ToolSchema(name="s", description="d", input_schema={"properties": part})]
+    patterned = [ToolSchema(name="s", description="d", input_schema={"patternProperties": part})]
+    assert lists.of(named) is not lists.of(patterned)
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["in-process", "redis"])
+async def test_the_matcher_agrees_with_every_start_kept(which: int) -> None:
+    """Random senders, each sample up to one window late: the matcher answers as a full history of every start would
+    (another person started in the five minutes before this call started)."""
+    seed = random.randrange(2**32)
+    rng = random.Random(seed)
+    clock = _Clock(now=1_000_000.0)
+    matcher = _matchers(clock)[which]
+    window = int(pcm.SHARED_PREFIX_TTL_S)
+    starts: list[tuple[str, float]] = []
+    for _ in range(300):
+        clock.now += rng.randrange(0, 120)
+        ago, who = rng.randrange(0, window + 1), f"org:p{rng.randrange(4)}"
+        start = clock.now - ago
+        expected = any(w != who and start - window <= s <= start for w, s in starts)
+        assert await matcher.sender(MODEL, "tools", who, ago=ago) is expected, f"seed {seed}"
+        starts.append((who, start))
