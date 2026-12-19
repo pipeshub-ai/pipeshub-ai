@@ -11,11 +11,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.plugins.telemetry import flag
-from app.plugins.telemetry import pusher as pusher_module
+from app.plugins.telemetry_push import pusher as pusher_module
 from app.plugins.telemetry.backend import PrometheusBackend
 from app.plugins.telemetry.event_buffer import event_buffer, record_event
 from app.plugins.telemetry.middleware import MetricsMiddleware
-from app.plugins.telemetry.pusher import MetricsPusher
+from app.plugins.telemetry_push.pusher import MetricsPusher
 
 
 @pytest.fixture(autouse=True)
@@ -117,7 +117,7 @@ async def _one_tick(pusher: MetricsPusher) -> None:
     async def stop(_seconds: float) -> NoReturn:
         raise asyncio.CancelledError
 
-    with patch("app.plugins.telemetry.pusher.asyncio.sleep", stop), pytest.raises(asyncio.CancelledError):
+    with patch("app.plugins.telemetry_push.pusher.asyncio.sleep", stop), pytest.raises(asyncio.CancelledError):
         await pusher._run()
 
 
@@ -165,7 +165,7 @@ async def test_consent_is_read_every_few_seconds_not_once_per_push_interval() ->
         slept.append(seconds)
         raise asyncio.CancelledError
 
-    with patch("app.plugins.telemetry.pusher.asyncio.sleep", record_sleep), pytest.raises(asyncio.CancelledError):
+    with patch("app.plugins.telemetry_push.pusher.asyncio.sleep", record_sleep), pytest.raises(asyncio.CancelledError):
         await pusher._run()
 
     assert slept == [5.0]
@@ -177,7 +177,7 @@ async def test_switching_off_sends_nothing() -> None:
     record_event("gathered_while_on")
     pusher = _pusher("false")
 
-    with patch("app.plugins.telemetry.pusher.aiohttp.ClientSession") as session:
+    with patch("app.plugins.telemetry_push.pusher.aiohttp.ClientSession") as session:
         await _one_tick(pusher)
 
     session.assert_not_called()
@@ -197,7 +197,7 @@ async def test_the_first_push_after_an_opt_in_carries_the_consent_gauge(monkeypa
     pusher._push = AsyncMock(side_effect=lambda _cfg: seen.append(backend.serialize()))
 
     with patch(
-        "app.plugins.telemetry.pusher.set_metric_collection_enabled",
+        "app.plugins.telemetry_push.pusher.set_metric_collection_enabled",
         lambda service, enabled: gauge.set(service, value=1 if enabled else 0),
     ):
         await _one_tick(pusher)
@@ -219,7 +219,7 @@ async def test_a_push_waits_for_its_interval_while_the_switch_is_read_each_poll(
     pusher = _pusher("true")
     polls = [None, asyncio.CancelledError]
 
-    with patch("app.plugins.telemetry.pusher.asyncio.sleep", AsyncMock(side_effect=polls)), pytest.raises(asyncio.CancelledError):
+    with patch("app.plugins.telemetry_push.pusher.asyncio.sleep", AsyncMock(side_effect=polls)), pytest.raises(asyncio.CancelledError):
         await pusher._run()
 
     pusher._push.assert_awaited_once()  # two polls, one push: the interval is 300 s

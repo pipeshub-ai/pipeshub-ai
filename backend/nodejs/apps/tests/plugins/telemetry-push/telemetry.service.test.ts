@@ -4,8 +4,7 @@ import axios from 'axios';
 import {
   TelemetryService,
   startTelemetry,
-} from '../../../src/plugins/telemetry/telemetry.service';
-import * as installMetricsModule from '../../../src/plugins/telemetry/modules/install-metrics';
+} from '../../../src/plugins/telemetry-push/telemetry.service';
 import * as cmConfigModule from '../../../src/modules/configuration_manager/config/config';
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths';
 import { recordEvent, eventBuffer } from '../../../src/plugins/telemetry/event-buffer';
@@ -539,49 +538,6 @@ describe('TelemetryService', () => {
       await (svc as any).pushMetricsToServer();
 
       expect(resetStub.called).to.be.false;
-    });
-  });
-
-  describe('refreshInstallInfo', () => {
-    it('should read deployment config and set install info', async () => {
-      const setInstallInfoStub = sandbox.stub(installMetricsModule, 'setInstallInfo');
-      const kv = mockKvStore();
-      kv.get
-        .withArgs(configPaths.deployment)
-        .resolves(
-          JSON.stringify({
-            dataStoreType: 'arangodb',
-            vectorDbType: 'qdrant',
-            messageBrokerType: 'kafka',
-            kvStoreType: 'redis',
-          }),
-        );
-      const svc = new TelemetryService(kv as any);
-      await flushAsync();
-
-      await (svc as any).refreshInstallInfo();
-
-      expect(setInstallInfoStub.calledOnce).to.be.true;
-      expect(setInstallInfoStub.firstCall.args[0]).to.deep.equal({
-        graph_db: 'arangodb',
-        vector_db: 'qdrant',
-        message_broker: 'kafka',
-        kv_store: 'redis',
-      });
-    });
-
-    it('should handle a double-encoded deployment config', async () => {
-      const setInstallInfoStub = sandbox.stub(installMetricsModule, 'setInstallInfo');
-      const kv = mockKvStore();
-      kv.get
-        .withArgs(configPaths.deployment)
-        .resolves(JSON.stringify(JSON.stringify({ dataStoreType: 'neo4j' })));
-      const svc = new TelemetryService(kv as any);
-      await flushAsync();
-
-      await (svc as any).refreshInstallInfo();
-
-      expect(setInstallInfoStub.firstCall.args[0].graph_db).to.equal('neo4j');
     });
   });
 

@@ -4,9 +4,9 @@ import axios from 'axios';
 import * as https from 'https';
 import { Logger } from '../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
-import { keyValues, SERVICE_NAME } from './constants';
-import { eventBuffer } from './event-buffer';
-import { isCollecting, setCollectionConsent } from './flag';
+import { keyValues, SERVICE_NAME } from '../telemetry/constants';
+import { eventBuffer } from '../telemetry/event-buffer';
+import { isCollecting, setCollectionConsent } from '../telemetry/flag';
 import {
   COLLECTION_NEEDS_CONSENT,
   DEFAULT_METRICS_PUSH_URL,
@@ -16,10 +16,8 @@ import {
   HEADER_REQUEST_ID,
   newSystemRoot,
 } from '../../libs/context/request-context';
-import { metricsBackend } from './metrics-backend';
-import { setMetricCollectionEnabled } from './modules/collection-metrics';
-import { setInstallInfo } from './modules/install-metrics';
-import { refreshMongoMissingIndexes } from './modules/mongo-index-metrics';
+import { metricsBackend } from '../telemetry/metrics-backend';
+import { setMetricCollectionEnabled } from '../telemetry/modules/collection-metrics';
 import { createHash, randomUUID } from 'crypto';
 const SCHEMA_VERSION = 1;
 const METRICS_VERSION = '2';
@@ -59,8 +57,8 @@ interface MetricsConfig {
   [key: string]: string | undefined;
 }
 
-// Owns telemetry config, the push loop, and current-state refreshes. Metric
-// definitions live in module files that register against the shared metricsBackend.
+// Owns telemetry config and the push loop. Metric definitions and their refreshes
+// live in the telemetry plug-in, which registers them against the shared metricsBackend.
 export interface ITelemetryService {
   getMetrics(): Promise<string>;
 }
@@ -287,10 +285,6 @@ export class TelemetryService implements ITelemetryService {
       // An opt-out during the delay has already stopped the push; don't restart it.
       if (!this.enableMetricCollection || !isCollecting()) return;
       this.pushInterval = setInterval(() => {
-        refreshMongoMissingIndexes();
-        this.refreshInstallInfo().catch((err: unknown) => {
-          logger.warn('Failed to refresh install info:', err);
-        });
         if (!this.isServerUrlValid()) {
           logger.debug(
             'Skipping telemetry push - metrics server URL not configured',
@@ -652,42 +646,6 @@ export class TelemetryService implements ITelemetryService {
     metricsBackend.reset();
     eventBuffer.drain();
     this.v3.discard();
-  }
-
-  private async refreshInstallInfo(): Promise<void> {
-    try {
-      let deployment: Record<string, string> = {};
-      const raw = await this.kvStore.get<string>(configPaths.deployment);
-      if (raw != null && raw !== '') {
-        let parsed: unknown = JSON.parse(raw);
-        if (typeof parsed === 'string') {
-          parsed = JSON.parse(parsed);
-        }
-        if (typeof parsed === 'object' && parsed !== null) {
-          deployment = parsed as Record<string, string>;
-        }
-      }
-      setInstallInfo({
-        graph_db: firstNonEmpty(
-          deployment.dataStoreType,
-          process.env.DATA_STORE,
-          'unknown',
-        ),
-        vector_db: firstNonEmpty(deployment.vectorDbType, 'qdrant'),
-        message_broker: firstNonEmpty(
-          deployment.messageBrokerType,
-          process.env.MESSAGE_BROKER,
-          'redis',
-        ),
-        kv_store: firstNonEmpty(
-          deployment.kvStoreType,
-          process.env.KV_STORE_TYPE,
-          'redis',
-        ),
-      });
-    } catch (error) {
-      logger.warn('Failed to refresh install info:', error);
-    }
   }
 }
 

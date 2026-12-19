@@ -12,15 +12,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app import platform_events
-from app.plugins import USAGE_COLLECTION, PluginContext, ServiceRuntime
+from app.plugins import USAGE_COLLECTION, PluginContext, ServiceRuntime, get_capability
+
+# Provided by the push plug-in (app.plugins.telemetry_push) while it is loaded.
+USAGE_PUSH = "usage_push"
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from fastapi import FastAPI
 
+    from app.plugins.telemetry.collection_setting import CollectionSettingWatcher
     from app.plugins.telemetry.ops_exporter import OpsExporter
-    from app.plugins.telemetry.pusher import MetricsPusher
 
 
 class UsageCollection:
@@ -42,8 +45,8 @@ class TelemetryPlugin:
 
     def register(self, ctx: PluginContext) -> None:
         from app.plugins.telemetry import harness_capabilities, listeners
+        from app.plugins.telemetry.collection_setting import CollectionSettingWatcher
         from app.plugins.telemetry.flag import telemetry_enabled
-        from app.plugins.telemetry.pusher import MetricsPusher
 
         enabled = telemetry_enabled()
         service_name = ctx.service_name
@@ -52,19 +55,22 @@ class TelemetryPlugin:
             ctx.on_app(lambda app: _add_metrics_middleware(app, service_name))
             listeners.subscribe(ctx.on)
 
-        pushers: list[MetricsPusher] = []
+        watchers: list[CollectionSettingWatcher] = []
 
-        async def start_pusher(runtime: ServiceRuntime) -> None:
-            pusher = MetricsPusher(runtime.config_service, service_name, runtime.logger)
-            pushers.append(pusher)
-            await pusher.start()  # logs and does nothing when the flag is off
+        async def start_watcher(runtime: ServiceRuntime) -> None:
+            # The push plug-in's loop applies the stored setting itself.
+            if get_capability(USAGE_PUSH) is not None:
+                return
+            watcher = CollectionSettingWatcher(runtime.config_service, service_name, runtime.logger)
+            watchers.append(watcher)
+            await watcher.start()  # does nothing when the flag is off
 
-        async def stop_pusher() -> None:
-            while pushers:
-                await pushers.pop().stop()
+        async def stop_watcher() -> None:
+            while watchers:
+                await watchers.pop().stop()
 
-        ctx.on_start(start_pusher)
-        ctx.on_stop(stop_pusher)
+        ctx.on_start(start_watcher)
+        ctx.on_stop(stop_watcher)
         # Whatever the collection flag says, as before: the harness's ops metrics follow the backend the flag picks.
         harness_capabilities.provide(ctx)
         _OpsExporterWiring(service_name.removesuffix("_service")).attach(ctx)

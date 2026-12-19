@@ -27,7 +27,7 @@
  * asking again; `v3` never falls back.
  */
 import { randomUUID } from 'crypto';
-import type { BufferedEvent } from '../event-buffer';
+import type { BufferedEvent } from '../../telemetry/event-buffer';
 import { DeltaTracker } from './delta-tracker';
 import {
   MAX_POINTS_PER_BATCH,
