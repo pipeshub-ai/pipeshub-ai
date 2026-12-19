@@ -782,8 +782,11 @@ class TestWhatAContentEditKeeps:
         await owner.share(_NAME, [SkillShare("user", "user-b", "editor")])
         editor = skill_store(graph, "org-1", "user-b")
 
+        fully = _OTHER_MD.replace("entirely", "fully")
+        # The same content sent twice: the second keeps the content and still links what is saved.
         for saved in (await editor.rollback(_NAME, "1.0.0"),
-                      await editor.update_skill(_NAME, _OTHER_MD.replace("entirely", "fully"))):
+                      await editor.update_skill(_NAME, fully),
+                      await editor.update_skill(_NAME, fully)):
             assert (saved.status, saved.replaced_by) == (SkillStatus.DEPRECATED, "base-skill")
             replaced = [e for e in graph._edges.get("agentSkillRelation", []) if e.get("type") == "replaced_by"]
             assert [e["to_id"] for e in replaced] == ["org-1_base-skill"]

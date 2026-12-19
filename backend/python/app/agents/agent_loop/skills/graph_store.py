@@ -1808,7 +1808,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             kept = await self._keep_content(name, existing_doc, status, expected_updated_at)
             # The delete guard reads these edges: a skill this one requires that was created (or created again)
             # since the last save gets its edge now, which no content change would otherwise write.
-            await self._sync_relation_edges(name, skill.metadata, get_epoch_timestamp_in_ms())
+            await self._sync_relation_edges(name, kept, get_epoch_timestamp_in_ms())  # with the saved lifecycle
             return kept
 
         bumped_metadata = skill.metadata.model_copy(update={"version": _bump_patch(existing_doc.get("version"))})
