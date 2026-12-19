@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import hashlib
 import json
 import logging
 import secrets
@@ -50,6 +49,7 @@ from app.modules.record_index.catalog import definitions_from_rows
 from app.modules.record_index.stores import CATALOG_ROOT as V1_ROOT
 from app.modules.record_index.stores import ConfigCatalogStore, StoreWriteFailed
 from app.utils.logging_fields import log_event
+from harness_core.contracts.canonical_json import canonical_digest
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -104,7 +104,7 @@ def _json_bytes(value: object) -> int:
 
 
 def _digest(rows: list[dict[str, Any]]) -> str:
-    return hashlib.sha256(json.dumps(rows, separators=(",", ":"), sort_keys=True).encode("utf-8")).hexdigest()
+    return canonical_digest(rows)
 
 
 def stored_page_bytes(page: list[dict[str, Any]]) -> int:
