@@ -126,6 +126,7 @@ from app.services.vector_db.qdrant.memory_sizing import (
     parse_memory_size,
 )
 from app.services.vector_db.qdrant.utils import (
+    ACORN_MIN_SERVER,
     MAX_HNSW_EF_CONSTRUCT,
     QdrantUtils,
     env_number,
@@ -285,6 +286,12 @@ def _wal_capacity_mb(config: CollectionConfig) -> int:
 # How long a read server release is trusted: long enough that collection creates do not each ask, short enough that an
 # in-place Qdrant upgrade is seen within minutes.
 _SERVER_VERSION_TTL_SECONDS = 300.0
+# How long a failed or unparseable read is kept before asking again: every search asks for the release (to gate ACORN),
+# so an unreadable one must not cost a round trip, or a whole client timeout, per search.
+_SERVER_VERSION_RETRY_SECONDS = 30.0
+# The read's own bound, far below the client's request timeout: it runs ahead of a search's dense query and inside
+# connect(), and a stalled one must fall back to a search without ACORN instead of using up the caller's deadline.
+_SERVER_VERSION_READ_TIMEOUT_SECONDS = 2.0
 
 
 def _parse_version(text: object) -> Optional[tuple[int, int, int]]:
@@ -787,6 +794,7 @@ class QdrantService(IVectorDBService):
         self._record_index: "QdrantRecordIndex | None" = None
         self._version: Optional[tuple[int, int, int]] = None
         self._version_expires_at = 0.0
+        self._acorn_off_logged = False
         self._dense_quantization_cache: dict[str, tuple[float, DenseQuantization]] = {}
         self._reconcile_deferred_logged: set[str] = set()
 
@@ -897,7 +905,7 @@ class QdrantService(IVectorDBService):
             stale = self._swap_clients_for(client_kwargs)
             self._client_kwargs = client_kwargs
             # A new client may reach another server (or the same one upgraded): its release is read again.
-            self._version = None
+            self._version, self._version_expires_at = None, 0.0
             # Eagerly create the client for the current loop so connect()
             # fails fast on bad kwargs; clients for other loops are created
             # lazily on first use.
@@ -907,6 +915,9 @@ class QdrantService(IVectorDBService):
                     await old.close()
                 except Exception as e:
                     log_failure(logger, "qdrant.replaced_client_close_failed", e, level=logging.WARNING, include_error_text=False)
+            # Read here so a server that will not get ACORN is said once at startup, not found on the first search.
+            # Bounded by the read's own timeout; a failed read is logged as "off" and does not fail the connect.
+            await self._acorn_on()
             logger.info(
                 f"Connected to Qdrant at {cfg.host}:{cfg.port} "
                 f"(grpc={cfg.prefer_grpc}, https={cfg.https})"
@@ -1231,16 +1242,47 @@ class QdrantService(IVectorDBService):
     async def _server_version(self) -> Optional[tuple[int, int, int]]:
         """The server's release, read again after ``_SERVER_VERSION_TTL_SECONDS``: Qdrant is upgraded in place under a
         running service (the stepped upgrade restarts only Qdrant), and a release read before it would keep refusing
-        what the new one supports. A failed read keeps the last known release rather than forgetting it."""
-        if getattr(self, "_version", None) is None or time.monotonic() >= getattr(self, "_version_expires_at", 0.0):
+        what the new one supports. A failed read keeps the last known release rather than forgetting it; so does one
+        that takes longer than ``_SERVER_VERSION_READ_TIMEOUT_SECONDS`` or is cancelled by the caller's deadline."""
+        if time.monotonic() >= getattr(self, "_version_expires_at", 0.0):
             try:
-                info = await self.client.info()  # type: ignore[union-attr]
+                info = await asyncio.wait_for(
+                    self.client.info(), timeout=_SERVER_VERSION_READ_TIMEOUT_SECONDS  # type: ignore[union-attr]
+                )
+            except asyncio.CancelledError:
+                # Without this the next search would wait on the same stalled read instead of searching without it.
+                self._version_expires_at = time.monotonic() + _SERVER_VERSION_RETRY_SECONDS
+                raise
             except Exception as e:
                 logger.debug("Qdrant version unavailable: %s", type(e).__name__)
+                self._version_expires_at = time.monotonic() + _SERVER_VERSION_RETRY_SECONDS
                 return getattr(self, "_version", None)
             self._version = _parse_version(getattr(info, "version", None))
-            self._version_expires_at = time.monotonic() + _SERVER_VERSION_TTL_SECONDS
+            self._version_expires_at = time.monotonic() + (
+                _SERVER_VERSION_TTL_SECONDS if self._version is not None else _SERVER_VERSION_RETRY_SECONDS
+            )
         return self._version
+
+    async def _acorn_on(self) -> bool:
+        """Whether the dense leg carries ACORN: only on a server known to be ``ACORN_MIN_SERVER`` or later, as an
+        older one does not know the field. Served from ``_server_version``'s cache, so a search does not read it."""
+        version = await self._server_version()
+        on = version is not None and version >= ACORN_MIN_SERVER
+        said_off = getattr(self, "_acorn_off_logged", False)
+        if not on and not said_off:
+            self._acorn_off_logged = True
+            log_event(
+                logger,
+                "vector_db.qdrant.acorn_off",
+                level=logging.WARNING,
+                server_version=".".join(map(str, version)) if version else "unknown",
+                min_server_version=".".join(map(str, ACORN_MIN_SERVER)),
+            )
+        elif on and said_off:
+            # An "off" line was written (often a server not up yet at connect): say that searches now get ACORN.
+            self._acorn_off_logged = False
+            log_event(logger, "vector_db.qdrant.acorn_on", server_version=".".join(map(str, version)))
+        return on
 
     async def _require_server_for(self, config: CollectionConfig, collection_name: str) -> None:
         """Refuse a layout this server would silently build as something else.
@@ -1648,12 +1690,10 @@ class QdrantService(IVectorDBService):
         requests: List[HybridSearchRequest],
     ) -> List[List[SearchResult]]:
         self._assert_connected()
-        quantization = (
-            await self._dense_quantization(collection_name)
-            if any(req.dense_query is not None for req in requests)
-            else None
-        )
-        legs = [QdrantUtils.search_request_to_qdrant(req, quantization) for req in requests]
+        dense = any(req.dense_query is not None for req in requests)
+        quantization = await self._dense_quantization(collection_name) if dense else None
+        acorn = await self._acorn_on() if dense else False
+        legs = [QdrantUtils.search_request_to_qdrant(req, quantization, acorn=acorn) for req in requests]
         # One round trip for every leg of every request, fused here, then one for the payloads.
         flat = [leg for request_legs in legs for leg in request_legs]
         raw_results = (

@@ -6,6 +6,7 @@ import numpy as np
 from qdrant_client import grpc
 from qdrant_client.conversions.conversion import RestToGrpc
 from qdrant_client.http.models import (  # type: ignore
+    AcornSearchParams,
     Batch,
     FieldCondition,
     Filter,
@@ -51,6 +52,13 @@ DEFAULT_OVERSAMPLING = 1.5
 MAX_HNSW_EF = 4096
 MAX_OVERSAMPLING = 4.0
 MAX_HNSW_EF_CONSTRUCT = 4096
+
+# A record-level filter admitting a fraction of a segment strands Qdrant's filtered HNSW walk inside islands of passing
+# neighbours (recall 0.76 mean, 0.14 min at ~25 % selectivity); ACORN's second hop crosses them. Qdrant's default
+# selectivity bound, 0.4, still left 1-3 % of queries at 0.90 recall around 60 % selectivity; 0.7 fixed them, 1.0 added
+# nothing (measured on a 40k-point benchmark).
+ACORN_MIN_SERVER = (1, 16, 0)
+ACORN_MAX_SELECTIVITY = 0.7
 
 
 def env_number(name: str, default: float, minimum: float, maximum: float, cast: type) -> float:
@@ -100,7 +108,7 @@ def default_rescore(quantization: Optional[DenseQuantization]) -> tuple[Optional
     return _DEFAULT_RESCORE.get((kind, encoding), (DEFAULT_OVERSAMPLING, True))
 
 
-def dense_search_params(quantization: Optional[DenseQuantization] = None) -> SearchParams:
+def dense_search_params(quantization: Optional[DenseQuantization] = None, *, acorn: bool = False) -> SearchParams:
     """Query-time knobs for the dense leg, read from the environment on each call.
 
     ``QDRANT_HNSW_EF`` is the search beam; 0 leaves it to the collection default,
@@ -108,7 +116,8 @@ def dense_search_params(quantization: Optional[DenseQuantization] = None) -> Sea
     how many times the requested depth the quantized scan hands to the
     full-precision rescore; 1 rescores only the requested depth. Set, it applies
     to every quantization with rescoring on; unset, each quantization gets its
-    own default (``default_rescore``).
+    own default (``default_rescore``). ``acorn`` is whether the server takes
+    ACORN (Qdrant ``ACORN_MIN_SERVER`` or later); an older one gets none.
     """
     ef = int(env_number(QDRANT_HNSW_EF_ENV, DEFAULT_HNSW_EF, 0, MAX_HNSW_EF, int))
     oversampling, rescore = default_rescore(quantization)
@@ -123,6 +132,7 @@ def dense_search_params(quantization: Optional[DenseQuantization] = None) -> Sea
             if rescore is not None
             else None
         ),
+        acorn=AcornSearchParams(enable=True, max_selectivity=ACORN_MAX_SELECTIVITY) if acorn else None,
     )
 
 
@@ -398,11 +408,12 @@ class QdrantUtils:
 
     @staticmethod
     def search_request_to_qdrant(
-        req: HybridSearchRequest, quantization: Optional[DenseQuantization] = None
+        req: HybridSearchRequest, quantization: Optional[DenseQuantization] = None, *, acorn: bool = False
     ) -> list[QueryRequest]:
         """The request's legs (dense, then sparse) as Qdrant queries without payloads; fused by ``fuse_legs``.
 
-        ``quantization`` is the collection's, which sets the dense leg's rescore defaults.
+        ``quantization`` is the collection's, which sets the dense leg's rescore defaults; ``acorn`` is whether the
+        server takes ACORN on the dense leg.
         """
         qdrant_filter = (
             QdrantUtils.filter_expression_to_qdrant(req.filter)
@@ -424,7 +435,7 @@ class QdrantUtils:
                     query=req.dense_query,
                     using="dense",
                     limit=req.limit * 2 + TIE_MARGIN,
-                    params=dense_search_params(quantization),
+                    params=dense_search_params(quantization, acorn=acorn),
                     filter=qdrant_filter,
                     with_payload=False,
                 )
