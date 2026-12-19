@@ -70,9 +70,9 @@ export class OIDCProviderController {
     // Read as the token's org (the middleware binds it); a token naming none answers no one.
     // Only a live, enabled account answers, as on the rest of the API: removing an account revokes
     // its tokens, but a code exchange already under way can still mint one after the sweep, and
-    // disabling an account leaves the tokens it holds in place.
+    // disabling an account leaves the tokens it holds in place. The account must be in the token's org.
     const user = orgId ? await getUserRepository().getLiveById(userId) : null;
-    const refusal = !user
+    const refusal = !user || user.orgId !== orgId
       ? 'User not found'
       : user.isDisabled
         ? 'This account is disabled'

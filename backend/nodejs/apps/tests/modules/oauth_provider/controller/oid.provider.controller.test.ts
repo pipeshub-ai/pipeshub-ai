@@ -371,8 +371,19 @@ describe('OIDCProviderController', () => {
       expect(find.firstCall.args[0]).to.include({ _id: 'user-1', isDeleted: false })
     })
 
+    it('answers 401 for an account of another org than the token names', async () => {
+      stubLiveUser({ _id: 'user-1', orgId: '507f1f77bcf86cd799439099', email: 'x@example.com' })
+      const req = {
+        oauth: { scopes: ['openid', 'email'], payload: { userId: 'user-1', orgId: ORG } },
+      } as any
+
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error_description).to.equal('User not found')
+    })
+
     it('answers 401 invalid_token for a disabled account, without its claims', async () => {
-      stubLiveUser({ _id: 'user-1', email: 'x@example.com', isDisabled: true })
+      stubLiveUser({ _id: 'user-1', orgId: ORG, email: 'x@example.com', isDisabled: true })
       const req = {
         oauth: { scopes: ['openid', 'email'], payload: { userId: 'user-1', orgId: ORG } },
       } as any
@@ -388,6 +399,7 @@ describe('OIDCProviderController', () => {
     it('should return user info with profile and email scopes', async () => {
       const mockUser = {
         _id: 'user-1',
+        orgId: ORG,
         firstName: 'John',
         lastName: 'Doe',
         email: 'john@example.com',
@@ -418,7 +430,7 @@ describe('OIDCProviderController', () => {
     })
 
     const profileFor = async (user: Record<string, unknown>) => {
-      stubLiveUser({ _id: 'user-1', ...user })
+      stubLiveUser({ _id: 'user-1', orgId: ORG, ...user })
       const req = {
         oauth: { scopes: ['openid', 'profile'], payload: { userId: 'user-1', orgId: ORG } },
       } as any
