@@ -363,14 +363,10 @@ def _display_key(text: str) -> str:
 
 async def member_teams(graph: IGraphDBProvider, org_id: str, user_keys: Iterable[str | None]) -> frozenset[str]:
     """The org's teams any of ``user_keys`` belongs to, for the team shares that apply to them (an id that is no
-    graph user key belongs to none). A read that fails finds none, so no team share applies."""
+    graph user key belongs to none). A read that fails raises: an unreadable membership is never taken for none."""
     teams: set[str] = set()
     for key in dict.fromkeys(k for k in user_keys if k):
-        try:
-            rows = await graph.get_user_team_roles(key, org_id)
-        except Exception as e:
-            logger.warning("Team membership could not be read for skill shares: %s", type(e).__name__)
-            continue
+        rows = await graph.get_user_team_roles(key, org_id)
         teams.update(str(r["teamId"]) for r in rows or [] if r.get("teamId"))
     return frozenset(teams)
 
@@ -1306,14 +1302,15 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         from app.edition_services import skill_visible_to
         from app.utils.user_lookup import is_live_identity
 
-        agent = await self._graph.get_document(agent_key, _AGENT_INSTANCES)
+        # A failed read raises: an unreadable owner is not a gone one, which would withdraw the skill.
+        agent = await self._graph.get_document(agent_key, _AGENT_INSTANCES, raise_on_error=True)
         owner = agent.get("createdBy") if isinstance(agent, dict) else None
         if not isinstance(owner, str) or not owner:
             return False
-        user = await self._graph.get_document(owner, _USERS)
+        user = await self._graph.get_document(owner, _USERS, raise_on_error=True)
         if not isinstance(user, dict):
             # An agent stored before owner keys names its owner's account id.
-            user = await self._graph.get_user_by_user_id(owner, org_id=self._org_id)
+            user = await self._graph.get_user_by_user_id(owner, raise_on_error=True, org_id=self._org_id)
         key = user.get("_key") if isinstance(user, dict) else None
         if not key or org_of(user) != self._org_id or not is_live_identity(user):
             return False
@@ -2742,7 +2739,7 @@ async def move_skills(
         return 0
     moved = 0
     personal = [
-        (key, doc) for doc in await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id})
+        (key, doc) for doc in await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id}, raise_on_error=True)
         if (key := _doc_id(doc)) is not None
         and doc.get("source") != SkillSource.BUILTIN.value
         and doc.get("createdBy") in ids

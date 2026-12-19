@@ -406,6 +406,30 @@ class TestAnAgentGivesOnlyWhatItsOwnerStillSees:
         await _share(graph, "runbook")
         assert not await self._cys_run_sees(graph)
 
+    @staticmethod
+    async def _cys_offer(graph) -> tuple[set[str], set[str]]:
+        """What admission offers Cy's run of Bo's agent, and what the run definition it pins then grants."""
+        from app.agents.agent_loop.skills.offer import offered_skills
+        from app.agents.run_definition import AgentRunDefinition, RunDefinitionSkill, with_offered_skills
+
+        agent = AgentRunDefinition(agentKey="agent-bo", definitionVersion=1, skills=(RunDefinitionSkill(name="runbook"),))
+        with patch("app.agents.agent_loop.skills.manager_factory.reconcile_builtin_skills", new=AsyncMock()):
+            offer = await offered_skills(graph, ORG, ("cy", "cy-key"), ["runbook"], "agent-bo")  # type: ignore[arg-type]
+            granted = await with_offered_skills(agent, graph, ORG, ("cy", "cy-key"), enabled=True)
+        return {m.name for m in offer}, {s.name for s in granted.skills}
+
+    async def test_taking_the_share_back_ends_its_offer_to_the_agents_runs(self, graph) -> None:
+        await self._bos_agent(graph, ShareEntry(target="user", id="bo"))
+        assert await self._cys_offer(graph) == ({"runbook"}, {"runbook"})
+        await _share(graph, "runbook")
+        assert await self._cys_offer(graph) == (set(), set())
+
+    async def test_the_owner_leaving_the_team_ends_its_offer_to_the_agents_runs(self, graph) -> None:
+        await self._bos_agent(graph, ShareEntry(target="team", id="ops"))
+        assert await self._cys_offer(graph) == ({"runbook"}, {"runbook"})
+        graph.team_roles[("bo-key", ORG)] = []
+        assert await self._cys_offer(graph) == (set(), set())
+
     async def test_the_owner_leaving_the_team_ends_it_for_the_agents_runs(self, graph) -> None:
         await self._bos_agent(graph, ShareEntry(target="team", id="ops"))
         assert await self._cys_run_sees(graph)
@@ -435,6 +459,57 @@ class TestAnAgentGivesOnlyWhatItsOwnerStillSees:
             await delete_skill(_req(graph, "asha"), "runbook")
         assert exc.value.status_code == 409
         assert (exc.value.detail["usedByAgents"], exc.value.detail["otherAgentCount"]) == ([], 1)
+
+
+def _unreadable(answer: object, *, only: str | None = None, read=None):
+    """A graph read that fails as the providers do: raises with ``raise_on_error``, else answers ``answer`` (the
+    same as nothing there). ``only``: fail only for that collection, else ``read``."""
+
+    async def fake(*args: object, raise_on_error: bool = False, **kwargs: object) -> object:
+        if only is not None and only not in args:
+            return await read(*args, raise_on_error=raise_on_error, **kwargs)
+        if raise_on_error:
+            raise ConnectionError("graph unreachable")
+        return answer
+
+    return fake
+
+
+class TestAnUnreadableGraphIsAFailureNotAnAbsence:
+    """A read that fails must not read as "no teams", "no owner" or "no skills": that would drop shares, withdraw an
+    agent's skills or report an empty transfer."""
+
+    async def test_member_teams_raises(self, graph) -> None:
+        graph.get_user_team_roles = AsyncMock(side_effect=ConnectionError("graph unreachable"))
+        with pytest.raises(ConnectionError):
+            await member_teams(graph, ORG, ["bo-key"])  # type: ignore[arg-type]
+
+    async def test_the_agent_owner_lookup_raises(self, graph) -> None:
+        from app.agents.agent_loop.skills.manager_factory import agent_grant, agent_grant_owners
+
+        assert await agent_grant_owners(graph, ORG, "bo") == ("bo-key",)  # type: ignore[arg-type]
+        graph.get_user_by_user_id = _unreadable(None)
+        with pytest.raises(ConnectionError):
+            await agent_grant_owners(graph, ORG, "bo")  # type: ignore[arg-type]
+        graph.get_document = _unreadable(None)
+        with pytest.raises(ConnectionError):
+            await agent_grant_owners(graph, ORG, "bo-key")  # type: ignore[arg-type]
+        with pytest.raises(ConnectionError):
+            await agent_grant(graph, ORG, "agent-bo")  # type: ignore[arg-type]
+
+    async def test_an_assigned_skill_is_not_withdrawn_when_its_agent_cannot_be_read(self, graph) -> None:
+        await TestAnAgentGivesOnlyWhatItsOwnerStillSees._bos_agent(graph, ShareEntry(target="user", id="bo"))
+        graph.get_document = _unreadable(None, only="agentInstances", read=graph.get_document)
+        with pytest.raises(ConnectionError):
+            await GraphSkillStore(graph, ORG, SKILL_READER_IDENTITY).in_force(  # type: ignore[arg-type]
+                "runbook", "agent-bo", ["cy", "cy-key"],
+            )
+
+    async def test_a_transfer_whose_skills_cannot_be_listed_raises(self, graph) -> None:
+        await create_skill(_req(graph, "asha"), SkillWriteRequest(name="runbook", description="d", body="b"))
+        graph.get_nodes_by_filters = _unreadable([])
+        with pytest.raises(ConnectionError):
+            await move_skills(graph, ORG, ["asha-key"], "bo-key")  # type: ignore[arg-type]
 
 
 class TestAdminTransfer:

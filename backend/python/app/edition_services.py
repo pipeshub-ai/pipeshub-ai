@@ -320,15 +320,18 @@ async def skill_offer_store(
 ) -> "GraphSkillStore":
     """The store a run's skill offer reads (``skills.offer.offered_skills``): what a run of the agent ``agent_key``,
     which assigns ``assigned``, by the person stamped under ``viewers``, in ``teams``, may be offered. OSS: the
-    person's own skills, those shared with them and every skill the agent assigns."""
+    person's own skills, those shared with them and every skill the agent assigns while the agent's owner can
+    still see it."""
     from app.agents.agent_loop.skills.graph_store import (
         GraphSkillStore,
         SkillVisibility,
     )
+    from app.agents.agent_loop.skills.manager_factory import agent_grant
     from app.agents.agent_loop.skills.offer import OFFER_READER_IDENTITY
 
     return GraphSkillStore(
         graph, org_id, OFFER_READER_IDENTITY, visibility=SkillVisibility.of(viewers, shared=assigned, teams=teams),
+        **(await agent_grant(graph, org_id, agent_key) if assigned else {}),
     )
 
 
