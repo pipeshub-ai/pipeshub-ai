@@ -411,6 +411,25 @@ def test_the_plan_gate_fails_a_function_that_scans_a_big_org_table_or_misses_its
     assert threshold == []                                                  # a table under the threshold is not a finding
 
 
+def test_the_planner_guard_keeps_the_index_when_the_caller_and_the_costs_favour_a_sequential_scan(vdb):
+    """A caller turns index and bitmap scans off and makes random reads look expensive (as statistics that favour a sequential scan do):
+    the function without the guard reads the whole table, the guarded one still reads its index on the first call and on the seventh
+    (the plpgsql plan cache's generic plan)."""
+    plain, guarded = FNS["kt.notes_by_title(text, int)"], FNS["kt.notes_by_title_guarded(text, int)"]
+    assert guarded.planner_guard and not plain.planner_guard and guarded.body == plain.body
+    volume(vdb, plain)
+    seed(vdb, plain)
+    got = {}
+    with vdb.admin() as c, c.transaction(force_rollback=True):
+        for setting in ("enable_indexscan = off", "enable_bitmapscan = off", "enable_seqscan = on", "random_page_cost = 1000", "seq_page_cost = 0.01"):
+            c.execute(f"SET LOCAL {setting}")
+        for fn in (plain, guarded):
+            got[fn.name] = vetted_harness.plans_auto_explain(c, "pipeshub_node", ORG_B, call_sql(fn, 2), ("findme", 5))
+    assert all("Seq Scan on notes" in p for p in got["notes_by_title"]), got["notes_by_title"][0]
+    assert all(vetted_harness.plan_uses_index(got["notes_by_title_guarded"][i], "notes_title_idx") for i in (0, 6)), got["notes_by_title_guarded"][0]
+    assert not any("Seq Scan" in p for p in got["notes_by_title_guarded"])
+
+
 def test_an_index_is_matched_by_its_whole_name():
     plan = "Index Scan using notes_title_idx2 on notes n\n  Index Cond: (org_id = 'x')"
     assert not vetted_harness.plan_uses_index(plan, "notes_title_idx")
@@ -502,10 +521,10 @@ END"""
 
 def plant(name="kt.plant", args="p_x text", types="text", returns="TABLE (id text)", lang="plpgsql", vol="STABLE",
           path="pg_catalog, kt, pg_temp", body=GOOD, owner="pipeshub_vetted_kt", grants=("pipeshub_app",), public=False,
-          reg=("read", None, "org", False), extra="") -> str:
+          reg=("read", None, "org", False), extra="", config="") -> str:
     """SQL that creates one (violating) function the way the generated SQL would, as a superuser in a transaction."""
     sig = f"{name}({types})"
-    settings = (f"SET search_path = {path} " if path else "") + "SET standard_conforming_strings = on"
+    settings = (f"SET search_path = {path} " if path else "") + "SET standard_conforming_strings = on" + (f" {config}" if config else "")
     src = f"AS $b${body}$b$" if lang == "plpgsql" else f"AS {body}"
     parts = [f"CREATE FUNCTION {name}({args}) RETURNS {returns} LANGUAGE {lang} {vol} SECURITY DEFINER {settings} {src};",
              f"ALTER FUNCTION {sig} OWNER TO {owner};"]
@@ -530,6 +549,8 @@ BEGIN
   UPDATE kt.notes SET title = p_x WHERE org_id = v_org AND id = 'n1';
   RETURN FOUND;
 END"""
+
+PLANNER_GUARD_SQL = "SET enable_seqscan = off SET enable_indexscan = on SET enable_bitmapscan = on"
 
 CHECKLIST = [
     # (item, planted SQL, rule that must be reported)
@@ -602,6 +623,14 @@ CHECKLIST = [
     ("the lineage function becomes SECURITY INVOKER", "ALTER FUNCTION kernel.org_lineage(text) SECURITY INVOKER", "68 kernel.org_lineage"),
     ("a built-in function runs with its owner's rights", "UPDATE pg_proc SET prosecdef = true WHERE proname = 'texteq'", "70"),
     ("an unregistered SECURITY DEFINER function", plant(reg=None), "35"),
+    # planner settings: only the whole planner guard, with its own values (see test_the_planner_guard_is_accepted_whole)
+    ("2 a planner setting outside the planner guard", plant(config="SET enable_seqscan = off"), "99 SECURITY DEFINER function sets enable_seqscan"),
+    ("2 a planner guard that misses a setting", plant(config="SET enable_seqscan = off SET enable_indexscan = on"), "99 SECURITY DEFINER function sets enable_seqscan"),
+    ("2 a planner guard with another value", plant(config="SET enable_seqscan = off SET enable_indexscan = off SET enable_bitmapscan = on"),
+     "99 SECURITY DEFINER function sets enable_indexscan"),
+    ("2 a planner guard spelled with another value", plant(config="SET enable_seqscan = false SET enable_indexscan = on SET enable_bitmapscan = on"),
+     "99 SECURITY DEFINER function sets enable_seqscan"),
+    ("2 another planner setting beside the planner guard", plant(config=PLANNER_GUARD_SQL + " SET enable_nestloop = off"), "99 SECURITY DEFINER function sets enable_nestloop"),
 ]
 
 
@@ -624,6 +653,11 @@ def test_checklist_violation_is_caught(vdb, case):
     _, sql, rule = case
     found = run_plant(vdb, sql)
     assert any(r.startswith(rule) for r, _ in found), f"{rule!r} not reported; got {sorted({r for r, _ in found})}"
+
+
+def test_the_planner_guard_is_accepted_whole(vdb):
+    assert run_plant(vdb, plant(config=PLANNER_GUARD_SQL)) == []
+    assert run_plant(vdb, plant(config="SET enable_bitmapscan = on SET enable_seqscan = off SET enable_indexscan = on")) == []      # in any order
 
 
 def test_a_content_column_is_allowed_when_the_function_is_registered_for_it(vdb):
@@ -668,6 +702,21 @@ def test_a_manifest_that_disagrees_with_the_registry_is_reported(vdb):
         finally:
             c.rollback()
     assert ("71 manifest and function registry disagree", "kt.notes_by_title(text,integer)") in found
+
+
+@pytest.mark.parametrize("name, alter", [
+    ("kt.notes_by_title(text,integer)", "SET enable_seqscan = off SET enable_indexscan = on SET enable_bitmapscan = on"),     # the guard without the flag
+    ("kt.notes_by_title_guarded(text,integer)", "RESET enable_bitmapscan"),                                                 # the flag with part of the guard
+    ("kt.notes_by_title_guarded(text,integer)", "RESET enable_seqscan RESET enable_indexscan RESET enable_bitmapscan"),      # the flag without the guard
+])
+def test_a_planner_guard_that_disagrees_with_the_manifest_is_reported(vdb, name, alter):
+    with vdb.admin(autocommit=False) as c:
+        try:
+            c.execute(f"ALTER FUNCTION {name} {alter}")
+            found = vetted.problems(c, FNS)
+        finally:
+            c.rollback()
+    assert ("71 manifest and function planner settings disagree", name) in found
 
 
 def test_a_manifest_entry_that_reads_a_table_without_vetted_read_is_reported(vdb):
@@ -739,6 +788,7 @@ def entry(**kw) -> dict:
     ({"args": [{"name": "p_x", "type": "text", "max_items": "3; SELECT 1"}]}, "max_items must be"),
     ({"scope": "lineage", "org_arg": "p_x; SELECT 1"}, "org_arg must be an identifier"),
     ({"ext": "yes"}, "ext must be true or false"),
+    ({"planner_guard": "yes"}, "planner_guard must be true or false"),
     ({"reads": ["kt.x; SELECT 1"]}, "a table name must be an identifier"),
     ({"body": "RAISE NOTICE 'x';"}, "RAISE is allowed only"),
     ({"body": "RAISE EXCEPTION 'x %', p_x USING ERRCODE = '22023';"}, "RAISE is allowed only"),
@@ -777,6 +827,14 @@ def test_the_rendered_function_follows_the_template():
     assert "GRANT EXECUTE ON FUNCTION kt.f(text, int, text, text[]) TO pipeshub_app;" in sql
     assert "REVOKE CREATE ON SCHEMA kt FROM pipeshub_vetted_kt;" in sql and "REVOKE pipeshub_vetted_kt FROM pipeshub_owner;" in sql
     assert "kernel.register_function('kt.f(text, int, text, text[])', 'read', NULL, 'org', false)" in sql
+
+
+def test_the_planner_guard_pins_exactly_its_three_settings_and_only_when_asked():
+    guarded = vetted.render(vetted.parse(entry(planner_guard=True)))
+    head = guarded[guarded.index("SECURITY DEFINER"):guarded.index("AS $fn$")]
+    assert re.findall(r"SET (enable_\w+) = (\w+)", head) == [("enable_seqscan", "off"), ("enable_indexscan", "on"), ("enable_bitmapscan", "on")]
+    assert vetted.PLANNER_GUARD == ("enable_seqscan=off", "enable_indexscan=on", "enable_bitmapscan=on")       # what check 99 accepts, as pg_proc.proconfig holds it
+    assert "enable_" not in vetted.render(vetted.parse(entry()))
 
 
 def test_a_hostile_argument_name_or_message_cannot_break_out_of_the_generated_sql():
@@ -867,7 +925,8 @@ def test_each_function_belongs_to_its_schemas_vetted_owner(vdb):
     with vdb.admin() as c:
         owners = dict(c.execute("SELECT p.oid::regprocedure::text, p.proowner::regrole::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
                                 "WHERE n.nspname IN ('kt', 'ku', 'kernel') AND p.prosecdef"))
-    assert owners == {"kt.notes_by_title(text,integer)": "pipeshub_vetted_kt", "kt.set_note_title(text,text)": "pipeshub_vetted_kt",
+    assert owners == {"kt.notes_by_title(text,integer)": "pipeshub_vetted_kt", "kt.notes_by_title_guarded(text,integer)": "pipeshub_vetted_kt",
+                      "kt.set_note_title(text,text)": "pipeshub_vetted_kt",
                       "kt.token_owner(text)": "pipeshub_vetted_kt", "ku.item_labels(integer)": "pipeshub_vetted_ku",
                       "kernel.org_lineage(text)": "pipeshub_vetted_kernel", "kernel.org_parent_ids(text)": "pipeshub_vetted_kernel",
                       "kernel.org_writes_held(text)": "pipeshub_vetted_kernel", "kernel.assert_org_writable(text)": "pipeshub_vetted_kernel",

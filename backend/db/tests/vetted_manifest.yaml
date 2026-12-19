@@ -20,6 +20,27 @@ functions:
       index: notes_title_idx
       max_ms: 250
 
+  # the same lookup with its planner settings pinned: a caller's settings or costs cannot turn its index read into a sequential scan
+  - name: kt.notes_by_title_guarded
+    class: read
+    scope: org
+    planner_guard: true
+    args:
+      - {name: p_title, type: text, length: [1, 64]}
+      - {name: p_limit, type: int, default: "20", range: [1, 100]}
+    returns: "TABLE (id text, title text)"
+    reads: [kt.notes]
+    body: |
+      RETURN QUERY SELECT n.id, n.title FROM kt.notes n WHERE n.org_id = v_org AND n.title = p_title ORDER BY n.id LIMIT p_limit;
+    test:
+      needle: "INSERT INTO kt.notes (org_id, id, title) VALUES ('{org}', 'needle-1', 'findme') ON CONFLICT (org_id, id) DO UPDATE SET title = 'findme'"
+      volume: "INSERT INTO kt.notes (org_id, id, title) SELECT '{org}', 'v' || g, 't' || (g % 500) FROM generate_series(1, 20000) g ON CONFLICT DO NOTHING"
+      args: ["findme", 5]
+      own_result: [["needle-1", "findme"]]
+      bad_args: [["", 5], ["findme", 0], ["findme", 101], [null, 5], ["findme", null]]
+      index: notes_title_idx
+      max_ms: 250
+
   # a write function on a table the application cannot write directly: the org predicate is in the WHERE, a foreign id answers false
   - name: kt.set_note_title
     class: write

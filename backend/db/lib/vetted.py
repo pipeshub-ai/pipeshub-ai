@@ -18,6 +18,7 @@ A manifest is ``functions:`` and a list of entries::
       org_arg: p_org                   # lineage scope: the argument that must equal app.org_id
       ext: true                        # adds schema ext to the search_path
       custom_plan: true                # SET plan_cache_mode = force_custom_plan
+      planner_guard: true              # SET enable_seqscan = off, enable_indexscan = on, enable_bitmapscan = on (PLANNER_GUARD)
       content_ok: true                 # may return a content column
       reads: [schema.table]            # tables it reads; each must be in the function's schema and opted into vetted_read
       writes: [schema.table]           # person, jobs and dedupe functions: tables it writes (own schema, opted into vetted_write)
@@ -92,6 +93,9 @@ _THRESHOLD = re.compile(r"(^|_)(limit|threshold|cap|max|min|count|size|top|offse
 _TABLE_REF = re.compile(r"\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)\b(?!\s*\()", re.I)
 _STMT = re.compile(r"^\s*select\b[^;$\x00]*$", re.I | re.S)
 PERSON_LOCK_CLASS = 7350                                                            # kernel.lock_keys: person_email
+# A function-level SET overrides the caller's session on entry, so neither the caller's enable_* settings nor costs or statistics that
+# favour a sequential scan can move an index read off its index. Catalog check 99 accepts these three only together, with these values.
+PLANNER_GUARD = ("enable_seqscan=off", "enable_indexscan=on", "enable_bitmapscan=on")
 
 
 
@@ -164,6 +168,7 @@ class Fn:
     dedupe: str | None = None
     callers: tuple[str, ...] = ()
     pins: tuple[Pin, ...] = ()
+    planner_guard: bool = False
     test: dict = field(default_factory=dict, compare=False)
     source: str = field(default="", compare=False)
 
@@ -432,7 +437,7 @@ def deny_unclassifiable(text: str | None, where: str) -> None:
 
 def parse(entry: dict, source: str = "") -> Fn:
     where = f"{source}: {entry.get('name', '?')}"
-    unknown = set(entry) - {"name", "class", "scope", "writer", "grants", "args", "returns", "no_org", "org_arg", "ext", "custom_plan",
+    unknown = set(entry) - {"name", "class", "scope", "writer", "grants", "args", "returns", "no_org", "org_arg", "ext", "custom_plan", "planner_guard",
                             "content_ok", "extends", "reads", "body", "test", "writes", "effect", "person_arg", "actor", "admin_check", "member", "audit",
                             "admin_effect", "fanout", "requires_job", "dedupe", "callers", "audit_in_body", "pins", "global_reads"}
     if unknown:
@@ -499,7 +504,8 @@ def parse(entry: dict, source: str = "") -> Fn:
             admin_effect=entry.get("admin_effect"), fanout=_tables(entry.get("fanout"), "fanout", where), global_reads=_tables(entry.get("global_reads"), "global_reads", where),
             requires_job=tuple(_ident(k, "a job kind", where) for k in entry.get("requires_job", ())),
             dedupe=_one_table(entry.get("dedupe"), "dedupe", where), callers=_callers(entry.get("callers"), where),
-            audit_in_body=_flag(entry, "audit_in_body", where), pins=_pins(entry.get("pins"), schema, cls, scope, where))
+            audit_in_body=_flag(entry, "audit_in_body", where), pins=_pins(entry.get("pins"), schema, cls, scope, where),
+            planner_guard=_flag(entry, "planner_guard", where))
     if not fn.body.strip() or "$fn$" in fn.body:
         raise ManifestError(f"{where}: body is required and may not contain $fn$")
     if raised := bad_raises(fn.body):
@@ -660,6 +666,7 @@ def render(fn: Fn, *, replace: bool = False) -> str:
     args = ", ".join(f"{qi(a.name)} {a.type}" + (f" DEFAULT {a.default}" if a.default is not None else "") for a in fn.args)
     volatility = "STABLE" if fn.cls == "read" else "VOLATILE"
     grants = [qi(g) for g in _grants(fn) if g]
+    guard = "".join(f"\nSET {k} = {v}" for k, _, v in (g.partition("=") for g in PLANNER_GUARD)) if fn.planner_guard else ""
     annotate = (f"SELECT kernel.annotate_function({_lit(sig)}, {_lit(fn.effect) if fn.effect else 'NULL'}, {_lit(fn.dedupe) if fn.dedupe else 'NULL'});\n"
                 if fn.effect or fn.dedupe else "")
     return f"""-- generated from the manifest by python -m db.lib.vetted render: edit the manifest, not this file
@@ -670,7 +677,7 @@ SET LOCAL ROLE {owner};
 CREATE {"OR REPLACE " if replace else ""}FUNCTION {qual}({args})
 RETURNS {fn.returns} LANGUAGE plpgsql {volatility} SECURITY DEFINER
 SET search_path = {path}
-SET standard_conforming_strings = on{chr(10) + "SET plan_cache_mode = force_custom_plan" if fn.custom_plan else ""}
+SET standard_conforming_strings = on{chr(10) + "SET plan_cache_mode = force_custom_plan" if fn.custom_plan else ""}{guard}
 AS $fn$
 {decl}BEGIN
 {chr(10).join(lines)}
@@ -726,6 +733,9 @@ def problems(conn: psycopg.Connection, fns: dict[str, Fn] | None = None) -> list
         dedupe = conn.execute("SELECT COALESCE(to_regclass(%s)::text, '')", (f.dedupe or "",)).fetchone()[0]
         if registry[canon] != (f.cls, f.registry_scope, f.writer or "", f.content_ok, f.effect or "", dedupe):
             out.append(("71 manifest and function registry disagree", canon))
+        config = conn.execute("SELECT COALESCE(proconfig, '{}') FROM pg_proc WHERE oid = %s::regprocedure", (canon,)).fetchone()[0]
+        if {c for c in config if c.startswith("enable_")} != (set(PLANNER_GUARD) if f.planner_guard else set()):
+            out.append(("71 manifest and function planner settings disagree", canon))
         for t in f.reads:
             ok = conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND (vetted_read OR vetted_write))", (t,)).fetchone()[0]
             if not ok:
