@@ -487,7 +487,7 @@ class TestAnUnreadableGraphIsAFailureNotAnAbsence:
     async def test_the_agent_owner_lookup_raises(self, graph) -> None:
         from app.agents.agent_loop.skills.manager_factory import agent_grant, agent_grant_owners
 
-        assert await agent_grant_owners(graph, ORG, "bo") == ("bo-key",)  # type: ignore[arg-type]
+        assert await agent_grant_owners(graph, ORG, "bo") == ("bo-key", "bo")  # type: ignore[arg-type]
         graph.get_user_by_user_id = _unreadable(None)
         with pytest.raises(ConnectionError):
             await agent_grant_owners(graph, ORG, "bo")  # type: ignore[arg-type]

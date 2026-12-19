@@ -344,6 +344,7 @@ class TestBuildRuntimeSkillManager:
 
         graph = MagicMock()
         graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: {**_USERS, "u": {"_key": "u", "orgId": "o"}}.get(key))
+        graph.get_user_team_roles = AsyncMock(return_value=[])
         context = SimpleNamespace(
             graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             agent_skills=None,
