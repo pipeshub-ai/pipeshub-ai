@@ -176,9 +176,12 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *    with `projectId`, the project they came from: an answer given them is
  *    labelled with that project, so only people who can open it read the answer.
  *  - `filters.apps`/`filters.kb` — `requested ∩ project.knowledgeScope`,
- *    falling back to the *whole* project set when the request carried none
- *    for that dimension. `filters.kb` additionally always includes the
- *    project's own hidden linked Collection id, once it exists.
+ *    falling back to the *whole* project set only when the request named no
+ *    source at all; once it names one, an empty dimension stays empty (the
+ *    caller deselected it). `noSources` (the caller turned every project
+ *    source off) names none and wants none. `filters.kb` additionally
+ *    always includes the project's own hidden linked Collection id, once it
+ *    exists.
  *  - `filters.recordGroups`/`filters.records` — what the request selected
  *    below app level, or, for a request that selected nothing at all, what
  *    the project itself lists there. Either way `allowedFilters` carries the
@@ -198,6 +201,7 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
 export function applyProjectScope(
   aiPayload: Record<string, unknown>,
   project: ProjectDto | undefined,
+  noSources = false,
 ): void {
   if (!project) return;
   const context = ProjectService.buildContext(project);
@@ -242,16 +246,24 @@ export function applyProjectScope(
   const forwardsBelowApps = SELECTION_FILTER_KEYS.some(
     (key) => (readIdArray(requestedFilters[key])?.length ?? 0) > 0,
   );
+  const requested = aiPayload.filters as Record<string, unknown> | undefined;
+  const requestedApps = readIdArray(requested?.apps);
+  const requestedKb = readIdArray(requested?.kb);
+  // Once the request names any source, an empty dimension is one the caller
+  // deselected (only a Collection, or only a connector): it stays empty.
+  // Only a request naming nothing at all is the whole project.
+  const namesSources =
+    noSources ||
+    hasSelection ||
+    (requestedApps?.length ?? 0) > 0 ||
+    (requestedKb?.length ?? 0) > 0;
   const narrow = (
     requested: string[] | undefined,
     projectSet: string[],
   ): string[] =>
-    hasSelection
+    namesSources
       ? (requested ?? []).filter((id) => projectSet.includes(id))
       : narrowToProjectScope(requested, projectSet);
-  const requested = aiPayload.filters as Record<string, unknown> | undefined;
-  const requestedApps = readIdArray(requested?.apps);
-  const requestedKb = readIdArray(requested?.kb);
   // A collection may be sent under `apps` like any other app.
   const collectionsUnderApps = (requestedApps ?? []).filter((id) =>
     projectKb.includes(id),
@@ -269,8 +281,7 @@ export function applyProjectScope(
   }
   // A request that selected nothing is the whole project, including what the
   // project lists below app level.
-  const requestedNothing =
-    !hasSelection && !requestedApps?.length && !requestedKb?.length;
+  const requestedNothing = !namesSources;
   const belowApps = requestedNothing
     ? Object.fromEntries(
         // A list the request still carries (ids a build added) joins the project's, which is searched too.
@@ -312,6 +323,53 @@ export function applyProjectScope(
     readIdArray(aiPayload.tools)?.map(bareToolFullName),
     Array.from(new Set((context.tools ?? []).map(bareToolFullName))),
   );
+}
+
+/**
+ * The filters a search run inside a project sends to the AI service: the
+ * project's sources, narrowed by what the request selected, worked out by
+ * `applyProjectScope` as for a chat in the project (the linked Collection is
+ * always searched; requested filters only narrow, never widen).
+ *
+ * Two things differ from a chat, because the search route reads only
+ * `filters`:
+ *  - `strictScope` goes inside the filters, as `chatbot.py` puts it there for
+ *    a chat, so a project with no sources searches nothing rather than
+ *    everything the user can read.
+ *  - The search route takes no project bound (`allowedFilters`), so only the
+ *    AI service's chat path could tell whether a folder or record lies inside
+ *    the project. A record group, folder or record the request selects is kept
+ *    only when the project lists that id itself; any other is dropped here, so
+ *    it can never reach past the project. A request left with no selection
+ *    then searches the whole project, as a chat that selected nothing does.
+ */
+export function projectSearchFilters(
+  filters: unknown,
+  project: ProjectDto,
+  noSources = false,
+): Record<string, unknown> {
+  const given =
+    typeof filters === 'object' && filters !== null && !Array.isArray(filters)
+      ? (filters as Record<string, unknown>)
+      : {};
+  const scope = ProjectService.buildContext(project).knowledgeScope;
+  const listed = new Set([
+    ...(scope?.recordGroups ?? []),
+    ...(scope?.records ?? []),
+  ]);
+  const requested = Object.fromEntries(
+    Object.entries(given).flatMap(([key, value]) => {
+      if (!SELECTION_FILTER_KEYS.includes(key)) return [[key, value]];
+      const kept = (readIdArray(value) ?? []).filter((id) => listed.has(id));
+      return kept.length > 0 ? [[key, kept]] : [];
+    }),
+  );
+  const payload: Record<string, unknown> = { filters: requested };
+  applyProjectScope(payload, project, noSources);
+  return {
+    ...(payload.filters as Record<string, unknown>),
+    strictScope: true,
+  };
 }
 
 /**

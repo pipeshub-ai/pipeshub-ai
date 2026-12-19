@@ -13735,8 +13735,8 @@ components:
         them. A selected node that does not exist or that the caller cannot read contributes
         nothing; when nothing valid remains the turn searches nothing. `/search` answers 404
         for that; a chat turn is not failed, its search simply finds nothing.
-        At most 200 ids may be sent in one request, counted across all keys (the `ids` and
-        `emails` inside `people` count too), and every id in the lists above must be a valid UUID.
+        At most 200 ids may be sent in one request, counted across the id lists above (`people`
+        has its own limits and does not count), and every id in the lists above must be a valid UUID.
         A key this schema does not list is refused with 400; the message names the key and lists
         the allowed ones. A value of the wrong type is refused with 400 too.
 
@@ -14246,6 +14246,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -14730,6 +14738,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -14981,6 +14997,8 @@ components:
           question, the answer is regenerated for it and the stored question is
           replaced once the new answer is saved; a failed run keeps the original
         - `filters` — optional `{ apps?, kb? }` filter object
+        - `noSources` — optional; the question was asked in a project with every
+          one of its sources turned off, so only the project's own files are searched
         - `createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore` — optional date bounds the
           regenerated answer's searches stay inside, as the stream routes take them. Like `filters`, they are
           taken as sent: a bound that is omitted is not reused from the original message, and the regenerated
@@ -14998,6 +15016,14 @@ components:
         - `answers` — optional changed answers to the question card the reply
           followed; the turn is re-run with them and they replace the saved ones
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         createdAfter:
           $ref: '#/components/schemas/TurnDateBound'
         createdBefore:
@@ -15204,6 +15230,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -15485,6 +15519,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -17791,6 +17833,14 @@ components:
         `outsideDates` is omitted.
       required: [query]
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -17912,6 +17962,22 @@ components:
             stored and the response has no `searchId`. A server older than this field
             ignores it and saves the search.
           example: true
+        projectId:
+          type: string
+          format: objectId
+          pattern: '^[0-9a-fA-F]{24}$'
+          description: |
+            Search inside a project: only the project's sources (its connectors,
+            collections, record groups and records) and its own uploaded files are
+            searched, as in a chat in the project. `filters` can then only narrow
+            that scope; an id outside it is dropped, and a record group, folder or
+            record the project does not list itself is dropped too. Left out, the
+            search is not limited to a project.
+            The caller needs at least viewer access, checked as for starting a chat
+            in the project: a project the caller cannot see answers `404`, an
+            archived one `409`, and with Projects turned off, `403`. An OAuth token
+            or PAT also needs `project:read`.
+          example: 66f0c1a2b3c4d5e6f7a8b9c0
     SemanticSearchBoundingBox:
       type: object
       additionalProperties: false
@@ -63390,6 +63456,8 @@ paths:
             Bearer token holds neither `semantic:read` nor `semantic:write`. The gateway refuses
             it before the body is validated ("Insufficient scope. Required: semantic:read or
             semantic:write").
+            Also returned for a search with `projectId` when Projects is turned off, or when an
+            OAuth token or PAT lacks `project:read`.
           content:
             application/json:
               schema:
@@ -63404,10 +63472,20 @@ paths:
             selected below app level exists or is readable by the caller
             ("Nothing in your selection is available to search"). The
             search is not persisted in this case.
+            Also returned, before any search runs, for a `projectId` the caller
+            cannot see (`Project not found`).
 
             The body is the usual error envelope. When a source the caller can search is still
             syncing or updating permissions, it also carries `accessNotices` (codes only, no
             record, container or person), so a client can say why nothing was found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The `projectId` names an archived project; a search cannot be run in it, as a
+            chat cannot be started in it.
           content:
             application/json:
               schema:
