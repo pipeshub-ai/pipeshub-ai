@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2158,
  "claimedTestFiles": 4605,
- "claimedTests": 50471,
+ "claimedTests": 50474,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -28820,14 +28820,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 398,
-   "tests": 3000,
+   "tests": 3003,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 382
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2944
+    "unit": 2947
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29932,7 +29932,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/last-run-summary.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/manage-configuration-lock.test.tsx",
