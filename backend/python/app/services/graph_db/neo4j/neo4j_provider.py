@@ -26744,8 +26744,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
           AND node.id IS NOT NULL
           AND node.orgId = $org_id
           {by_probe(placeholder_test("node", walked_from_app("node"), listing=True))}{probe_withs("app")}
-        WITH {slim  # vocabulary: closed (slim is a map of slim_fields expressions, all constant text, for the keys in needed; needed holds constant names and the node.<field> names read back out of conditions, whose bounds are fixed per date key with every value a parameter)
-} AS node{", khProbe" if probing else ""}
+        WITH {slim} AS node{", khProbe" if probing else ""}
         {tail}
         {enrich}
         """
@@ -26805,8 +26804,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                      indexingStatus: null, createdAt: 0, updatedAt: 0,
                      sizeInBytes: null, origin: null, connector: null,
                      connectorId: null, isPlaceholder: false, hasChildren: false
-                 }} ELSE {slim  # vocabulary: closed (slim is a map of slim_fields expressions, all constant text, for the keys in needed; needed holds constant names and the node.<field> names read back out of conditions, whose bounds are fixed per date key with every value a parameter)
-} END AS node
+                 }} ELSE {slim} END AS node
             {("WHERE sentinel OR (" + " AND ".join(conditions) + ")" ) if conditions else ""}
             {self._kh_v2_sort_cypher(
                 sort_field, sort_dir, carry=("sentinel", "fromApp", "khUndecided", *probe_carry),
@@ -30581,16 +30579,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         ``updated_at``: bounds on each neighbour's knowledge hub date
         (``_cypher_kh_date``), in the match, before the cut.
         """
-        dated, date_params = "", {}
-        for label, source, ingest, w in (("created", "sourceCreatedAtTimestamp", "createdAtTimestamp", created_at),
-                                         ("updated", "sourceLastModifiedTimestamp", "updatedAtTimestamp", updated_at)):
-            for op, key in ((">=", "gte"), ("<=", "lte")):
-                if (w or {}).get(key) is not None:
-                    # vocabulary: closed (dated is empty or one to four of the fixed bounds this loop writes: _cypher_kh_date over the literal created/updated property pairs, the operators >= and <=, and $linked_<created|updated>_<gte|lte>; every date is passed as a parameter, none reaches the text)
-                    dated += f"\n              AND {_cypher_kh_date('v', source, ingest)} {op} $linked_{label}_{key}"
-                    date_params[f"linked_{label}_{key}"] = int(w[key])
+        created = _cypher_kh_date("v", "sourceCreatedAtTimestamp", "createdAtTimestamp")
+        updated = _cypher_kh_date("v", "sourceLastModifiedTimestamp", "updatedAtTimestamp")
+        bounds = (
+            ("created", "gte", f"\n              AND {created} >= $linked_created_gte"),
+            ("created", "lte", f"\n              AND {created} <= $linked_created_lte"),
+            ("updated", "gte", f"\n              AND {updated} >= $linked_updated_gte"),
+            ("updated", "lte", f"\n              AND {updated} <= $linked_updated_lte"),
+        )
+        windows = {"created": created_at or {}, "updated": updated_at or {}}
+        dated = "".join(clause for label, key, clause in bounds if windows[label].get(key) is not None)
+        date_params = {f"linked_{label}_{key}": int(windows[label][key]) for label, key, _ in bounds if windows[label].get(key) is not None}
         try:
-            # vocabulary: closed (dated is empty or one to four of the fixed bounds this loop writes: _cypher_kh_date over the literal created/updated property pairs, the operators >= and <=, and $linked_<created|updated>_<gte|lte>; every date is passed as a parameter, none reaches the text)
             query = """
             MATCH (source:Record {id: $record_id, orgId: $org_id})
 
@@ -30598,10 +30598,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             MATCH (source)-[e:RECORD_LINK]-(v:Record)
             WHERE e.relationshipType IN $relation_types
               AND (v.orgId = $org_id)
-              AND (v.isDeleted IS NULL OR v.isDeleted = false)""" + (
-                # vocabulary: closed (dated is empty or one to four of the fixed bounds this loop writes: _cypher_kh_date over the literal created/updated property pairs, the operators >= and <=, and $linked_<created|updated>_<gte|lte>; every date is passed as a parameter, none reaches the text)
-                dated
-            ) + """
+              AND (v.isDeleted IS NULL OR v.isDeleted = false)""" + dated + """
 
             RETURN {
                 id: v.id,

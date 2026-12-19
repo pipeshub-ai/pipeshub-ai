@@ -156,13 +156,25 @@ STATS_CONNECTOR = """/* pipeshub:graph.get_connector_stats */ WITH RECURSIVE g(i
     GROUP BY 1, 2, 3, 4"""
 
 
-def _linked_date(source: str, ingest: str) -> str:
-    """A linked record's date (``v``'s document) as the knowledge hub listing dates it (kg ``listing_ts``): its own date when it has one, else when it was
-    synced or added, else 0. A value that is not a number is missing (NULL), which no bound admits."""
-    def num(f: str) -> str:
-        return f"(CASE WHEN jsonb_typeof(v.doc->'{f}') = 'number' THEN (v.doc->>'{f}')::numeric END)"
-    absent = f"coalesce(jsonb_typeof(v.doc->'{source}'), 'null') = 'null'"
-    return f"(CASE WHEN {absent} THEN coalesce({num(ingest)}, CASE WHEN coalesce(jsonb_typeof(v.doc->'{ingest}'), 'null') = 'null' THEN 0 END) ELSE {num(source)} END)"
+# get_linked_records under date bounds: the undated statement with each linked record (``v``) held to $5..$8 (created gte/lte, updated gte/lte;
+# NULL bounds nothing) on its date as the knowledge hub listing dates it (kg ``listing_ts``): its own date when it has one, else when it was synced or
+# added, else 0. A value that is not a number is missing (NULL), which no bound admits.
+_LINKED_DATED_SQL = """/* pipeshub:graph.get_linked_records_dated */ SELECT v.id, v.doc, x.rt,
+                  EXISTS (SELECT 1 FROM graph.edges c WHERE c.org_id = v.org_id AND c.coll = 'nodeRelations' AND c.from_coll = 'records' AND c.from_id = v.id
+                          AND c.to_coll = 'records' AND c.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')) AS has_children
+                FROM graph.nodes s JOIN LATERAL (
+                  SELECT e.to_id AS other, e.doc->>'relationshipType' AS rt FROM graph.edges e WHERE e.org_id = s.org_id AND (e.coll = 'recordLinks' OR (e.coll = 'nodeRelations' AND e.ekey <> '')) AND e.from_coll = 'records'
+                    AND e.from_id = s.id AND e.to_coll = 'records' AND e.doc->>'relationshipType' = ANY($4::text[])
+                  UNION ALL
+                  SELECT e.from_id, e.doc->>'relationshipType' FROM graph.edges e WHERE e.org_id = s.org_id AND (e.coll = 'recordLinks' OR (e.coll = 'nodeRelations' AND e.ekey <> '')) AND e.to_coll = 'records'
+                    AND e.to_id = s.id AND e.from_coll = 'records' AND e.doc->>'relationshipType' = ANY($4::text[])) x ON true
+                JOIN graph.nodes v ON v.org_id = s.org_id AND v.coll = 'records' AND v.id = x.other AND v.doc->>'orgId' = $3 AND coalesce((v.doc->>'isDeleted')::boolean, false) = false
+                  AND ($5::bigint IS NULL OR (CASE WHEN coalesce(jsonb_typeof(v.doc->'sourceCreatedAtTimestamp'), 'null') = 'null' THEN coalesce((CASE WHEN jsonb_typeof(v.doc->'createdAtTimestamp') = 'number' THEN (v.doc->>'createdAtTimestamp')::numeric END), CASE WHEN coalesce(jsonb_typeof(v.doc->'createdAtTimestamp'), 'null') = 'null' THEN 0 END) ELSE (CASE WHEN jsonb_typeof(v.doc->'sourceCreatedAtTimestamp') = 'number' THEN (v.doc->>'sourceCreatedAtTimestamp')::numeric END) END) >= $5)
+                  AND ($6::bigint IS NULL OR (CASE WHEN coalesce(jsonb_typeof(v.doc->'sourceCreatedAtTimestamp'), 'null') = 'null' THEN coalesce((CASE WHEN jsonb_typeof(v.doc->'createdAtTimestamp') = 'number' THEN (v.doc->>'createdAtTimestamp')::numeric END), CASE WHEN coalesce(jsonb_typeof(v.doc->'createdAtTimestamp'), 'null') = 'null' THEN 0 END) ELSE (CASE WHEN jsonb_typeof(v.doc->'sourceCreatedAtTimestamp') = 'number' THEN (v.doc->>'sourceCreatedAtTimestamp')::numeric END) END) <= $6)
+                  AND ($7::bigint IS NULL OR (CASE WHEN coalesce(jsonb_typeof(v.doc->'sourceLastModifiedTimestamp'), 'null') = 'null' THEN coalesce((CASE WHEN jsonb_typeof(v.doc->'updatedAtTimestamp') = 'number' THEN (v.doc->>'updatedAtTimestamp')::numeric END), CASE WHEN coalesce(jsonb_typeof(v.doc->'updatedAtTimestamp'), 'null') = 'null' THEN 0 END) ELSE (CASE WHEN jsonb_typeof(v.doc->'sourceLastModifiedTimestamp') = 'number' THEN (v.doc->>'sourceLastModifiedTimestamp')::numeric END) END) >= $7)
+                  AND ($8::bigint IS NULL OR (CASE WHEN coalesce(jsonb_typeof(v.doc->'sourceLastModifiedTimestamp'), 'null') = 'null' THEN coalesce((CASE WHEN jsonb_typeof(v.doc->'updatedAtTimestamp') = 'number' THEN (v.doc->>'updatedAtTimestamp')::numeric END), CASE WHEN coalesce(jsonb_typeof(v.doc->'updatedAtTimestamp'), 'null') = 'null' THEN 0 END) ELSE (CASE WHEN jsonb_typeof(v.doc->'sourceLastModifiedTimestamp') = 'number' THEN (v.doc->>'sourceLastModifiedTimestamp')::numeric END) END) <= $8)
+                WHERE s.org_id = $1 AND s.coll = 'records' AND s.id = $2 AND s.doc->>'orgId' = $3 ORDER BY v.id LIMIT 500"""
+
 
 class LookupsMixin(PgBase):
     async def _lrows(self, sql: str, *args: Any, transaction: str | None = None, write: bool = False) -> list:  # noqa: ANN401
@@ -564,16 +576,14 @@ class LookupsMixin(PgBase):
                                  updated_at: dict[str, int | None] | None = None) -> list[dict[str, Any]]:
         """Cross-reference neighbours of a record the user may access: the first 500 are listed (by id), then filtered by the access check, then cut to
         ``limit``, as the Neo4j provider does (a record with more than 500 cross-references is read in part). ``created_at`` / ``updated_at``: bounds on each
-        neighbour's date as the knowledge hub listing dates it (``_linked_date``, ``listing_ts``), in the read, before the cut."""
+        neighbour's date as the knowledge hub listing dates it (``_LINKED_DATED_SQL``, ``listing_ts``), in the read, before the cut."""
         org = current_org_id()
-        dated, date_args = "", []
-        for source, ingest, w in (("sourceCreatedAtTimestamp", "createdAtTimestamp", created_at), ("sourceLastModifiedTimestamp", "updatedAtTimestamp", updated_at)):
-            for op, key in ((">=", "gte"), ("<=", "lte")):
-                if (w or {}).get(key) is not None:
-                    date_args.append(int(w[key]))
-                    dated += f" AND {_linked_date(source, ingest)} {op} ${4 + len(date_args)}::bigint"
+        # Every bound is a parameter of one fixed statement (``_LINKED_DATED_SQL``); a missing one is NULL, which bounds nothing.
+        date_args = None if not any((w or {}).get(k) is not None for w in (created_at, updated_at) for k in ("gte", "lte")) else [
+            None if (w or {}).get(k) is None else int(w[k]) for w in (created_at, updated_at) for k in ("gte", "lte")]
         try:
-            rows = await self._lrows("""/* pipeshub:graph.get_linked_records */ SELECT v.id, v.doc, x.rt,
+            if date_args is None:
+                rows = await self._lrows("""/* pipeshub:graph.get_linked_records */ SELECT v.id, v.doc, x.rt,
                   EXISTS (SELECT 1 FROM graph.edges c WHERE c.org_id = v.org_id AND c.coll = 'nodeRelations' AND c.from_coll = 'records' AND c.from_id = v.id
                           AND c.to_coll = 'records' AND c.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')) AS has_children
                 FROM graph.nodes s JOIN LATERAL (
@@ -582,9 +592,11 @@ class LookupsMixin(PgBase):
                   UNION ALL
                   SELECT e.from_id, e.doc->>'relationshipType' FROM graph.edges e WHERE e.org_id = s.org_id AND (e.coll = 'recordLinks' OR (e.coll = 'nodeRelations' AND e.ekey <> '')) AND e.to_coll = 'records'
                     AND e.to_id = s.id AND e.from_coll = 'records' AND e.doc->>'relationshipType' = ANY($4::text[])) x ON true
-                JOIN graph.nodes v ON v.org_id = s.org_id AND v.coll = 'records' AND v.id = x.other AND v.doc->>'orgId' = $3 AND coalesce((v.doc->>'isDeleted')::boolean, false) = false""" + dated + """
+                JOIN graph.nodes v ON v.org_id = s.org_id AND v.coll = 'records' AND v.id = x.other AND v.doc->>'orgId' = $3 AND coalesce((v.doc->>'isDeleted')::boolean, false) = false
                 WHERE s.org_id = $1 AND s.coll = 'records' AND s.id = $2 AND s.doc->>'orgId' = $3 ORDER BY v.id LIMIT 500""",
-                                    org, record_id, org_id, list(relation_types), *date_args, transaction=transaction)
+                                         org, record_id, org_id, list(relation_types), transaction=transaction)
+            else:
+                rows = await self._lrows(_LINKED_DATED_SQL, org, record_id, org_id, list(relation_types), *date_args, transaction=transaction)
             items = []
             for r in rows:
                 d = _doc(r["doc"])
