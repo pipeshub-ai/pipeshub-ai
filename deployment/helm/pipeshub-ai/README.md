@@ -219,8 +219,8 @@ count to your controller does not reset it.
 carry too. So:
 
 - Do not point a CPU or memory HorizontalPodAutoscaler at it: the autoscaler reads pods through the Deployment's
-  selector and would average the store pods in. Scale on a metric of the app pods (for example its queue depth or
-  request rate), or select them with `app.kubernetes.io/component=main`.
+  selector, which it cannot narrow, and would average the store pods in. Scale on a metric only the app pods emit (for
+  example their queue depth or request rate).
 - Do not run `kubectl exec deploy/<release fullname>` or `kubectl logs deploy/<release fullname>`: kubectl picks any
   pod the selector matches, which can be a store pod. Use the Service, which selects the app pods only
   (`kubectl exec svc/<release fullname> -c pipeshub-ai -- …`), or the label (`kubectl get pods -l
