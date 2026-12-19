@@ -59,6 +59,9 @@ The user a token is minted for or revoked from is `target_user_id`; the request'
 **Deleting an OAuth app revokes its tokens in `OAuthAppService.deleteApp`, once.**
 The service marks the app revoked and revokes its tokens before marking it deleted. The controller must not revoke them again. Pinned by `oauth.app.controller.test.ts` ("revokes the tokens once, after the app stops minting new ones").
 
+**`/oauth2/userinfo` answers a token bound to `/mcp` only when it carries `openid`, and always names the user in `sub`.**
+`OAuthAuthMiddleware.authenticate` guards only `/userinfo`. A token with any other audience, or a `/mcp` token without `openid`, is `401 invalid_token` "This token is only valid at /mcp". An MCP client with OIDC on (ChatGPT) calls `/userinfo` with its `/mcp` token right after the code exchange and keys the account on `sub`; refused, or without `sub`, it drops the connection (`OAUTH_OWNER_PROFILE_ID_MISSING`). Refusing every audience-bound token here (#7469) broke ChatGPT. Pinned by `oauth.auth.middleware.test.ts` ("accepts a token bound to /mcp that carries openid") and `oid.provider.controller.test.ts` ("names the user in `sub`").
+
 **The `/authorize` redirect never logs the query.**
 It is unvalidated client input, and `login_hint` is usually an email (`oauth.redirect.middleware.ts`).
 

@@ -63,6 +63,7 @@ describe('OIDCProviderController', () => {
       expect(config.authorization_endpoint).to.include('/authorize')
       expect(config.token_endpoint).to.include('/token')
       expect(config.userinfo_endpoint).to.include('/userinfo')
+      expect(config.claims_supported).to.include.members(['sub', 'user_id'])
       expect(config.response_types_supported).to.deep.equal(['code'])
       expect(config.grant_types_supported).to.include('authorization_code')
       // Advertised where delegation exists.
@@ -389,6 +390,13 @@ describe('OIDCProviderController', () => {
       expect(userInfo.name).to.equal('John Doe')
       expect(userInfo.email).to.equal('john@example.com')
       expect(userInfo.email_verified).to.be.true
+    })
+
+    // ChatGPT keys the connected account on `sub` and refuses the connection without it.
+    it('names the user in `sub` (OIDC Core 5.3.2) as well as `user_id`', async () => {
+      const userInfo = await profileFor({ fullName: 'Test Person' })
+      expect(userInfo.sub).to.equal('user-1')
+      expect(userInfo.user_id).to.equal('user-1')
     })
 
     const profileFor = async (user: Record<string, unknown>) => {
