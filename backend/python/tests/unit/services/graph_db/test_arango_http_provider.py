@@ -1918,7 +1918,7 @@ class TestGetUsers:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("active", [True, False])
-    async def test_a_membership_left_by_a_deleted_user_is_not_returned(self, connected_provider, active):
+    async def test_a_membership_left_by_a_deleted_user_is_not_returned(self, connected_provider, active) -> None:
         """DOCUMENT() of a deleted user is null: with active=False nothing else drops it, and a caller reading
         each user's fields would fail on it."""
         connected_provider.http_client.execute_aql.return_value = []
