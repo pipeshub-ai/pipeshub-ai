@@ -635,7 +635,7 @@ __all__ = [
     "ARJUN", "G1", "LEFT", "MEI", "ORG_A", "ORG_B", "Store", "check_agent_scope", "check_generated_worlds",
     "check_injection_chars_in_q_are_literal", "check_no_cap_exact_hit_or_namesake_decides", "check_three_copies_order",
     "lookup",
-    "check_connector_ids_narrow", "check_matching_parity",
+    "check_connector_ids_narrow", "check_matching_parity", "check_time_range_holds_every_window",
     "check_no_match_unreadable_and_other_org_alike", "check_other_org_and_same_email_never_listed",
     "check_outsider_only_for_readers_of_p2", "check_prefix_returns_only_readable_people", "check_removed_member",
     "check_unreadable_only_person_listed_nowhere", "deactivate", "lookup_world", "write_names",
@@ -769,6 +769,73 @@ async def check_by_key_walk_and_email_pages(store: Store) -> None:
             paged.append((page[0]["collection"], page[0]["id"]))
             cursor = paged[-1]
         assert paged == order, (paged, order)
+
+
+
+async def check_time_range_holds_every_window(store: Store) -> None:
+    """On a real store. ``get_permitted_entity_records`` with a ``time_range`` keeps only the candidates inside it,
+    before the scan cap, the window and the offset, in every window mode (newest first, any order, by key, listed)
+    and for record refs: ``window_size`` counts the dated candidates, so offsets page through the dated set alone and
+    its windows together are exactly that set. Without a time range the answer is unchanged. Another org's record inside the dates, linked to the same person, never comes back,
+    and a ref of another org's person reads nothing."""
+    from app.agents.actions.knowledge_graph.ops.entity_filters import (
+        load_entity_access_context,
+    )
+    from app.core.org_context import OrgContext, bind
+    from app.modules.retrieval import entity_permissions as ep
+    from app.modules.retrieval.person_roles import edge_types_for
+
+    world = _with_many_unreadable(lookup_world(), 60)      # MM0000..MM0059, created 9000..9059, nobody reads them
+    for rid, ts in (("MMa-in", 5000), ("MMb-old", 100), ("MMc-new", 20_000)):
+        world.records[rid] = _rec(rid, ORG_A, "FILE", ts, ts)
+        world.edges.append(Edge("records", rid, "person", MANY, "AUTHORED_BY"))
+        world.grants.append({"kind": "org", "org": ORG_A, "record": rid})
+    world.records["MMd-theirs"] = _rec("MMd-theirs", ORG_B, "FILE", 5000, 5000)
+    world.edges.append(Edge("records", "MMd-theirs", "person", MANY, "AUTHORED_BY"))
+    world.grants.append({"kind": "org", "org": ORG_B, "record": "MMd-theirs"})
+    await _load(store, world)
+    org_id = store.org(ORG_A)
+    edges = edge_types_for(AUTHOR)
+    only_in = {"source_created_after_ms": 4000, "source_created_before_ms": 6000}
+    with_noise = {"source_created_after_ms": 4000, "source_created_before_ms": 9100}
+    with bind(OrgContext(org_id, token(ARJUN), "user", "jwt", "req-it")):
+        state = {"org_id": org_id, "user_id": token(ARJUN), "graph_provider": store.provider, "filters": {}}
+        context = await load_entity_access_context(state)
+        many = {**ep._person_ref([("person", MANY)], edges)}
+        many["connectorIds"] = context.connector_scope(many["type"], many["id"])
+        common = {"app_level_connector_ids": many["connectorIds"], "limit_per_entity": 500}
+        provider = store.provider
+
+        async def read(ref: dict = many, **options: object):  # noqa: ANN202
+            return (await provider.get_permitted_entity_records([ref], org_id, context.user_key, **common, **options))[ref["type"], ref["id"]]
+
+        undated = await read(window=500)
+        # The person's app is read at app level here, so a window's rows are its candidates.
+        assert len(undated) == undated.window_size == 63 and "MMd-theirs" not in {r["_key"] for r in undated}
+        for mode in ({}, {"any_order": True}, {"by_key": True, "listed": True}):
+            dated = await read(window=500, time_range=only_in, **mode)
+            assert [r["_key"] for r in dated] == ["MMa-in"], (mode, dated)
+            assert dated.window_size == 1 and not dated.capped, (mode, dated.window_size)
+            assert await read(window=500, time_range={"source_created_after_ms": 30_000}, **mode) == [], mode
+        # Newest first, 20 at a time: the windows are the dated candidates only, the last one short.
+        pages, offset = [], 0
+        for _ in range(10):
+            page = await read(window=20, offset=offset, time_range=with_noise)
+            pages.append(page)
+            offset += page.window_size
+            if page.window_size < 20:
+                break
+        assert [p.window_size for p in pages] == [20, 20, 20, 1], [p.window_size for p in pages]
+        assert [r["_key"] for p in pages for r in p] == [f"MM{n:04d}" for n in range(59, -1, -1)] + ["MMa-in"]
+        # Record refs: the record itself, inside the dates or not.
+        record = {"id": "MMa-in", "type": "record", "connectorIds": many["connectorIds"]}
+        assert [r["_key"] for r in await read(record, time_range=only_in)] == ["MMa-in"]
+        assert await read(record, time_range={"source_created_after_ms": 6000}) == []
+        theirs = {"id": "MMd-theirs", "type": "record", "connectorIds": many["connectorIds"]}
+        assert await read(theirs, time_range=only_in) == []
+        # Another org's person: nothing, dated or not.
+        foreign = {**ep._person_ref([("person", SAM_B_PERSON)], edges), "connectorIds": many["connectorIds"]}
+        assert await read(foreign, window=500, time_range=with_noise) == []
 
 
 SCALE_PEOPLE = 200
