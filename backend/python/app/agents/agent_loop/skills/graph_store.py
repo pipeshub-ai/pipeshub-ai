@@ -1157,7 +1157,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             raise RegistryError("Skills can't be changed in this run: your account could not be identified.")
         return self._provenance() if self._provenance is not None else None
 
-    async def _get_org_doc(self, name: str, *, transaction: str | None = None, raise_on_error: bool = False) -> dict | None:
+    async def _get_org_doc(self, name: str, *, transaction: str | None = None, raise_on_error: bool = True) -> dict | None:
         doc = await self._get_unscoped_org_doc(name, transaction=transaction, raise_on_error=raise_on_error)
         if doc is None or not self._sees(doc):
             return None
@@ -1165,11 +1165,11 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         return doc
 
     async def _get_unscoped_org_doc(
-        self, name: str, *, transaction: str | None = None, raise_on_error: bool = False
+        self, name: str, *, transaction: str | None = None, raise_on_error: bool = True
     ) -> dict | None:
         """The org's doc for `name` whoever created it, before the visibility check `_get_org_doc` adds. Creates
         and deletes decide on this, never on the visibility-scoped view: a skill the caller cannot see still holds
-        the key."""
+        the key. A failed read raises `SkillGraphUnreadable` unless ``raise_on_error`` is False: it is not absence."""
         read = {"raise_on_error": True} if raise_on_error else {}
         try:
             doc = await self._graph.get_document(self._key(name), _SKILLS, transaction=transaction, **read)
@@ -1455,7 +1455,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
     async def labels(self) -> dict[str, SkillLabels]:
         """Every visible skill's labels by name, in one read, for a listing."""
-        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id})
+        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True)
         return {d["name"]: SkillLabels.of(d) for d in docs if self._sees(d)}
 
     async def label(self, name: str) -> SkillLabels | None:
@@ -1488,7 +1488,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             raise RegistryError(f"A skill name is at most {MAX_DISPLAY_NAME} characters")
         if wanted is not None:
             key = _display_key(wanted)
-            for other in await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}):
+            for other in await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True):
                 if other.get("name") == name:
                     continue
                 if key in {_display_key(str(other.get("displayName") or "")), _display_key(str(other.get("name") or ""))}:
@@ -2524,7 +2524,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             raise RegistryError(f"Candidate {candidate.candidate_id!r} already exists")
 
     async def get_pending_candidates(self) -> list[SkillCandidate]:
-        docs = await self._graph.get_nodes_by_filters(_CANDIDATES, {"orgId": self._org_id})
+        docs = await self._graph.get_nodes_by_filters(_CANDIDATES, {"orgId": self._org_id}, raise_on_error=True)
         return [
             SkillCandidate(
                 candidate_id=d.get("candidateId") or _doc_id(d),

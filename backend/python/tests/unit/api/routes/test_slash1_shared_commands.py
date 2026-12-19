@@ -626,6 +626,28 @@ class TestAnUnreadableGraphIsAFailureNotAnAbsence:
         with pytest.raises(SkillGraphUnreadable):
             await GraphSkillStore(graph, ORG, "asha-key").list_skills()  # type: ignore[arg-type]
 
+    async def test_a_skill_page_whose_startup_listing_fails_answers_503_with_retry_after(self, graph) -> None:
+        """Through the router's route class: the manager's start-up listing fails, and GET answers 503, not 500."""
+        from fastapi import APIRouter, FastAPI
+        from httpx import ASGITransport, AsyncClient
+
+        from app.api.routes.skills import _SkillRoute
+
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        graph.get_nodes_by_filters = _unreadable([], only="agentSkills", read=graph.get_nodes_by_filters)
+        probe = APIRouter(route_class=_SkillRoute)
+
+        @probe.get("/skills/{name}")
+        async def page(name: str) -> object:
+            return await get_skill(_req(graph, "asha"), name)
+
+        app = FastAPI()
+        app.include_router(probe)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+            resp = await client.get("/skills/triage")
+        assert resp.status_code == 503
+        assert resp.headers["Retry-After"] == "5"
+
     async def test_an_offer_whose_skills_cannot_be_listed_raises_instead_of_offering_none(self, graph) -> None:
         await TestAnAgentGivesOnlyWhatItsOwnerStillSees._bos_agent(graph, ShareEntry(target="user", id="bo"))
         graph.get_nodes_by_filters = _unreadable([], only="agentSkills", read=graph.get_nodes_by_filters)
