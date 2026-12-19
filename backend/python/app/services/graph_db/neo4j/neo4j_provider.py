@@ -25206,17 +25206,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         rows = await self._kh_query(query, parameters=parameters, txn_id=transaction, **limit)
         return admitted + ((rows or [{}])[0].get("items") or [])
 
+    # How many frontier nodes one statement of the ancestor walk (`_kh_v3_reaching_app`) carries.
+    _KH_REACH_CHUNK = 2000
+
     async def _kh_v3_app_seeds(
         self, app_id: str, granted_ids: list[str], declared_scope: list[str], *, state: bool, transaction: str | None,
         cross: list[str] | None = None,
     ) -> list[str]:
         """The seeds below which a browse reads a child by the seed hop, read once per request: the granted OPEN nodes of the App that no other arm of the
         check admits, as `below_seed` of the check leaves out a seed the walk from the App reaches and one the declared scope holds
-        (``declared_scope``: the groups of a declaration, and the records that belong to one). Not asked where the grants are tested from the node."""
+        (``declared_scope``: the groups of a declaration, and the records that belong to one). Not asked where the grants are tested from the node.
+
+        Two steps. The granted nodes that no cheap test admits are read by a statement of their own; which of them the walk from the App reaches is then
+        decided by `_kh_v3_reaching_app`, one statement per level of the hierarchy above them, each ancestor read once for all of them. Asked of each node by
+        its own ``EXISTS`` walk, the planner could start every walk at the App and expand all that lies below it (154 million db hits, 35 s, for 6,213 ids),
+        and no plan a statement kept (`replan=skip`) was safe: a statement whose every start is a node it is handed has no direction to choose."""
         if not granted_ids:
             return []
-        hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
-        hop = self._kh_v3_granted_hop("kh_oc", "kh_op", state=state, navigation=False, opens=_CYPHER_APP_OPENS)
         query = f"""
         MATCH (app:App {{id: $app_id}})
         CALL (app) {{
@@ -25226,14 +25232,81 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE s.connectorId = app.id AND NOT {self._kh_deleted("s", state=state)} AND coalesce(s.accessRule, 'OPEN') = 'OPEN'
               AND NOT s.id IN $seedScope
               AND NOT (s:Record AND EXISTS {{ (s)-[:BELONGS_TO]->(kh_sg:RecordGroup) WHERE kh_sg.id IN $seedScope }})
-              AND NOT {self._kh_v3_row_from_app("s", hop=hop, hierarchy=hierarchy)}
-            RETURN collect(DISTINCT s.id) AS ids
+            RETURN collect(DISTINCT [s.id, elementId(s)]) AS found
         }}
-        RETURN ids
+        RETURN found
             """
         rows = await self._kh_query(
             query, parameters={"app_id": app_id, "grantedIds": granted_ids, "seedScope": declared_scope, "kh_cross": cross}, txn_id=transaction)
-        return list(rows[0].get("ids") or []) if rows else []
+        found = [(f[0], f[1]) for f in (rows[0].get("found") or [])] if rows else []
+        reached = await self._kh_v3_reaching_app(app_id, [eid for _, eid in found], state=state, transaction=transaction, cross=cross, granted_ids=granted_ids)
+        return [i for i, eid in found if eid not in reached]
+
+    async def _kh_v3_reaching_app(
+        self, app_id: str, starts: list[str], *, state: bool, transaction: str | None, cross: list[str] | None, granted_ids: list[str],
+    ) -> set[str]:
+        """Which of the nodes ``starts`` (element ids) the walk from the App reaches: the hierarchy route up from the node to the App that the browse's hop
+        (`_kh_v3_reach_pattern`, ``hop`` over ``kh_oc`` child and ``kh_op`` parent) allows at each step and that crosses no declared group of the App, of at
+        most 50 steps.
+
+        Read a level at a time: one statement per level hands the nodes of the level to the store and gets back, for each parent, the nodes of the level it is an
+        allowed step above (one row a parent, not one a step), each ancestor entering the next level once however many of the nodes lie below it, so the work
+        follows the edges above the nodes and not the routes to the App, nor the nodes times their ancestors. Which nodes reach the App is then decided here, over
+        those steps, by the length of each node's own shortest route: a node is reached when that is at most 50 steps, as for the per-node walk, whatever else is
+        asked about. Every edge of such a route is read: a node ``i`` steps above a start is met by the walk at its ``i + 1``-th level at the latest, and 50 levels
+        are read. A node reached through another start's ancestors only (a route longer than 50 steps) is not reached, however near that start is."""
+        if not starts:
+            return set()
+        hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
+        hop = self._kh_v3_granted_hop("kh_oc", "kh_op", state=state, navigation=False, opens=_CYPHER_APP_OPENS)
+        query = f"""
+        MATCH (app:App {{id: $app_id}})
+        UNWIND $frontier AS kh_fid
+        CALL (kh_fid) {{ MATCH (kh_oc) WHERE elementId(kh_oc) = kh_fid RETURN kh_oc }}
+        MATCH (kh_oc)<-[kh_ou:NODE_RELATION]-(kh_op)
+        WHERE kh_ou.relationshipType {hierarchy} AND {hop}
+          AND NOT (kh_op:RecordGroup AND coalesce(kh_op.permissionModel, '') = 'RECORD_GROUP_LEVEL' AND coalesce(kh_op.connectorId, '') = app.id)
+        RETURN elementId(kh_op) AS parent, kh_op = app AS top, collect(DISTINCT kh_fid) AS children
+            """
+        parents: dict[str, list[str]] = {}
+        top: set[str] = set()
+        seen = set(starts)
+        frontier = list(dict.fromkeys(starts))
+        for _ in range(50):
+            if not frontier:
+                break
+            above: list[str] = []
+            for i in range(0, len(frontier), self._KH_REACH_CHUNK):
+                rows = await self._kh_query(
+                    query, parameters={"app_id": app_id, "frontier": frontier[i:i + self._KH_REACH_CHUNK], "grantedIds": granted_ids, "kh_cross": cross},
+                    txn_id=transaction)
+                for r in rows or []:
+                    if r["top"]:
+                        top.update(r["children"])
+                        continue
+                    for child in r["children"]:
+                        parents.setdefault(child, []).append(r["parent"])
+                    if r["parent"] not in seen:
+                        seen.add(r["parent"])
+                        above.append(r["parent"])
+            frontier = above
+        below: dict[str, list[str]] = {}
+        for child, ups in parents.items():
+            for parent in ups:
+                below.setdefault(parent, []).append(child)
+        steps_to_app = dict.fromkeys(top, 1)      # a node the App holds is one step from it
+        level = list(top)
+        for steps in range(2, 51):
+            if not level:
+                break
+            nxt = []
+            for parent in level:
+                for child in below.get(parent, ()):
+                    if child not in steps_to_app:
+                        steps_to_app[child] = steps
+                        nxt.append(child)
+            level = nxt
+        return set(steps_to_app)
 
     async def _kh_v3_app_declared_scope(
         self, app_id: str, granted_ids: list[str], *, state: bool, transaction: str | None,

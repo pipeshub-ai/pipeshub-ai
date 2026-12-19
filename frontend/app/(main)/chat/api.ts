@@ -1248,6 +1248,7 @@ export const ChatApi = {
       modelFriendlyName: string;
       chatMode: StreamChatRequest['chatMode'];
       filters: StreamChatRequest['filters'];
+      noSources?: boolean;
       /** Universal agent mode: explicit tool subset (null = all, [] = none). */
       agentStreamTools?: string[];
       agentCapabilities?: StreamChatRequest['agentCapabilities'];
@@ -1294,6 +1295,9 @@ export const ChatApi = {
     }
     if (request.answers) {
       body.answers = request.answers;
+    }
+    if (request.noSources) {
+      body.noSources = true;
     }
     // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
     Object.assign(body, requestExtrasOf());
