@@ -33234,6 +33234,14 @@ paths:
                     description: A short reason per check, present only when at least one check gives one
                     additionalProperties:
                       type: string
+                  reasons:
+                    type: object
+                    description: |
+                      A machine-readable reason code per check that is not ok, present only when at
+                      least one check gives one. The Services page uses it to word the reason in the
+                      reader's language.
+                    additionalProperties:
+                      type: string
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':

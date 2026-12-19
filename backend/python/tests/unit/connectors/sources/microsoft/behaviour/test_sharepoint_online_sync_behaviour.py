@@ -1593,7 +1593,8 @@ async def run_full_sync(connector: SharePointConnector, db: FakeRecordsDb, check
     The fake db notes each record, record group and user group written, as the real processor does
     (a record also notes its record group), and what the connector notes kept.
     """
-    checkpoints.sync_points.clear()
+    for key in [k for k, v in checkpoints.sync_points.items() if not v.get("keepOnFullSync")]:
+        del checkpoints.sync_points[key]
     before = stored_nodes(db)
     seen = FullSyncSeen()
 
@@ -1633,7 +1634,8 @@ async def run_full_sync(connector: SharePointConnector, db: FakeRecordsDb, check
         collection: str, filters: dict[str, Any], return_fields: list[str] | None = None, **_: object,
     ) -> list[dict[str, Any]]:
         if collection == RECORD_GROUPS:
-            nodes = [group.to_arango_base_record_group() for group in db.record_groups.values()]
+            nodes = [{**group.to_arango_base_record_group(), "isDeletedAtSource": group.is_deleted_at_source}
+                     for group in db.record_groups.values()]
         elif collection == USER_GROUPS:
             nodes = [{"externalGroupId": k, "connectorId": connector.connector_id} for k in db.user_groups]
         else:
