@@ -4546,6 +4546,9 @@
             "retrying": "Retrying",
             "failed": "Failed",
             "too_large": "Too large",
+            "partial": "Partly built",
+            "waiting_on_memory": "Waiting for memory",
+            "deferred_disk": "Waiting for disk space",
             "unknown": "Unknown"
           }
         },
@@ -5301,6 +5304,8 @@
         "apiToken": "API token",
         "credentialsHeading": "Credentials (optional)",
         "credentialsHint": "Add them now, or sign in later from the server's page.",
+        "credentialsHeadingRequired": "Credentials",
+        "credentialsHintRequired": "Required to save this server.",
         "multiEnvIncomplete": "Fill in every required environment variable, or leave them all blank to connect later.",
         "oauthPairRequired": "Enter both the client ID and client secret, or leave both blank.",
         "timeoutsHeading": "Timeouts",
@@ -8473,6 +8478,9 @@
       "building": "The graph is being built, so what you see may be incomplete.",
       "retrying": "The graph build hit a problem and is trying again.",
       "failed": "The last graph build failed, so this view may be out of date.",
+      "partial": "Part of the graph is still being built; some links may be missing.",
+      "waiting_on_memory": "The graph is waiting for memory on the host, so what you see may be incomplete.",
+      "deferred_disk": "The graph is waiting for disk space on the host, so what you see may be incomplete.",
       "unknown": "The state of this graph could not be read."
     },
     "empty": {

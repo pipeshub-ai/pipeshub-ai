@@ -155,6 +155,8 @@ export const LEGACY_ONLY_FIELDS: Readonly<Record<string, string>> = {
     "an answer to today's loop's parked approval card; a durable run's approvals resume through its interaction",
   codeVectorScope:
     "an experiment read only by today's loop's semantic search (which of a code file's points it may return); a durable run does not carry it",
+  noSources:
+    "a project question with every project source off searches only the project's own files; only today's loop applies that to the project's scope, and a durable run would search the whole project",
 };
 
 /** How the durable route takes a body field; undefined: it does not know the field, so the turn stays on legacy. */
