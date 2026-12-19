@@ -77,20 +77,42 @@ def index_not_ready_line(name: str | None) -> str:
     )
 
 
-_PREPARING = {
-    "waiting": "it is being prepared for reading and was not ready in time, so asking again shortly should work",
-    "deferred": "this call could only prepare a few records at once, so asking for it again should work",
-}
+def _since(seconds: int | None) -> str:
+    if seconds is None:
+        return ""
+    return f"; asked for {seconds // 60} min ago" if seconds >= 60 else f"; asked for {seconds} s ago"
+
+
+def _preparing_note(status: str, preparing: str, waited: int | None) -> str:
+    """What a read that found the record's content still being prepared tells the model: the preparation keeps
+    running, a later read joins it, and how to answer if it is not ready by the end of the turn."""
+    if preparing == "deferred":
+        return (
+            f"Content not prepared yet: this record exists, and its content is not indexed yet (status: {status}); "
+            "this call could only prepare a few records at once. This is not an error: read it again by its ID in a "
+            "call of its own."
+        )
+    return "\n".join([
+        f"Content being prepared: this record exists, and its content is being prepared for reading "
+        f"(status: {status}{_since(waited)}). This is not an error: the preparation keeps running after this call, "
+        "and a large file or a busy queue can take several minutes.",
+        "Read it again by its ID later in this turn, after any other work; that read waits for the same preparation "
+        "and does not start another. Try at most twice more in this turn.",
+        "If it is still not ready, answer from what you have: name this record with its link, say its content is "
+        "still being prepared and that asking again in a few minutes will include it. Do not guess its content.",
+    ])
 
 
 def not_indexed_note(
     status: str | None, *, preparing: str | None = None, name: str | None = None, listing: bool = False,
+    waited: int | None = None,
 ) -> str:
     """One paragraph telling the model the record exists but cannot be read; a pending one leads with the plain
     line the person can be told (KN-09).
 
     ``preparing`` is set when the record is being parsed for this read: ``waiting``
     (not ready in time) or ``deferred`` (not started: the call asked for too many).
+    ``waited`` is how many seconds ago that parse was asked for.
     Both are keyword-only: each is an optional string, and a name taken for a
     ``preparing`` state would drop the line silently.
 
@@ -107,16 +129,11 @@ def not_indexed_note(
             + (f"; {why}." if why else "."),
             "Search cannot find its text, but its content can be read now: read this record by its "
             "ID (knowledgegraph__fetch_record, or pipeshub_get_record_content over MCP) before "
-            "answering from it. The first read prepares the content and can take up to a minute. "
-            "If that read returns no content, use its name, link and dates.",
+            "answering from it. The first read prepares the content: usually within a minute, though a large file "
+            "or a busy queue can take several. If that read returns no content, use its name, link and dates.",
         ])
-    if preparing in _PREPARING:
-        return (
-            f"Content being prepared: this record exists, and its content is not indexed yet (status: {shown}); "
-            f"{_PREPARING[preparing]}.\n"
-            "Its text cannot be read yet, so use its name, link and dates and say its content "
-            "was not ready."
-        )
+    if preparing in ("waiting", "deferred"):
+        return _preparing_note(shown, preparing, waited)
     why = "it is waiting to be indexed, so asking again shortly may work" if shown in _PENDING else _WHY.get(shown)
     lines = [
         *([index_not_ready_line(name)] if shown in _PENDING else []),

@@ -491,7 +491,7 @@ class _RecordResolver:
 
     async def _describe(
         self, record_id: str, graph_record: dict[str, Any], status: str, reason: str = NOT_INDEXED_YET,
-        **extra: str,
+        **extra: str | int,
     ) -> tuple[str, dict[str, Any] | None, str | None]:
         # Called only with a grant that admits the record (decided again after a parse-now wait), so it reveals nothing.
         self.not_indexed[record_id] = {
@@ -533,8 +533,6 @@ class _RecordResolver:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + seconds
         steps = itertools.chain(_POLL_STEPS, itertools.repeat(_POLL_THEN_EVERY))
-        # A FAILED marker written before this read asked (2 s skew allowed) is an earlier run's.
-        fresh_from = (self._started_ms or 0) - 2000
         while len(self._parse_outcomes) < len(self.waiting) and (left := deadline - loop.time()) > 0:
             await asyncio.sleep(min(next(steps), left))
             open_ids = [rid for rid in self.waiting if rid not in self._parse_outcomes]
@@ -552,13 +550,18 @@ class _RecordResolver:
                     continue
                 self.waiting[rid] = doc
                 outcome = parse_outcome(doc)
-                if outcome == "FAILED" and (doc.get("parseNowAt") or 0) < fresh_from:
+                # A FAILED marker written before the parse waited for was asked (2 s skew allowed) is an earlier run's.
+                if outcome == "FAILED" and (doc.get("parseNowAt") or 0) < self._asked_at(rid) - 2000:
                     continue
                 if outcome is not None:
                     self._parse_outcomes[rid] = outcome
         # A final outcome frees the dedup claim; on timeout it stays, the parse may still run.
         for rid in self._parse_outcomes:
             await self._parse_now.release(rid, self._org_id)
+
+    def _asked_at(self, record_id: str) -> int:
+        """When the parse this read waits for was asked for: by this read, or by an earlier one it joined."""
+        return self._parse_now.asked_at.get(record_id) or self._started_ms or 0
 
     async def _read_marker(self, record_id: str) -> dict[str, Any] | None:
         try:
@@ -593,8 +596,11 @@ class _RecordResolver:
             return await self._read_stored(record_id, graph_record, grant)
         if outcome is not None:
             return await self._describe(record_id, graph_record, outcome)
+        # How long the parse has run so far, so the model can tell the person something true.
+        waited = max(0, (get_epoch_timestamp_in_ms() - self._asked_at(record_id)) // 1000)
         return await self._describe(
-            record_id, graph_record, graph_record.get("indexingStatus") or "unknown", PREPARING, preparing="waiting",
+            record_id, graph_record, graph_record.get("indexingStatus") or "unknown", PREPARING,
+            preparing="waiting", waited=waited,
         )
 
     async def _metadata(self, record_id: str, graph_record: dict[str, Any]) -> str:
@@ -731,7 +737,8 @@ async def _fetch_multiple_records_impl(
       "invalid_record_ids": {"id": "Invalid record ID"},          # malformed / non-UUID IDs
       "not_indexed_records": {"id": {"status": ..., "context": ...}}  # readable by the caller,
                                                                      # but no indexed content
-                                                                     # (+ "preparing" if parse-now is under way)
+                                                                     # (+ "preparing" if parse-now is under way,
+                                                                     # and "waited": seconds since it was asked for)
     }
     """
     started = asyncio.get_running_loop().time()  # the parse wait is what is left of one budget
@@ -842,7 +849,7 @@ async def _fetch_multiple_records_impl(
             "ok": False,
             "error": (
                 "No record IDs were provided." if not record_ids
-                else "The content of the requested records is being prepared; ask again shortly."
+                else "The content of the requested records is being prepared; this is not an error, see each record's note."
                 if not_available_ids and all(unavailable_reasons[r] == PREPARING for r in not_available_ids)
                 # Each one exists; saying "not available" would say otherwise.
                 else "None of the requested records has indexed content to read yet."
