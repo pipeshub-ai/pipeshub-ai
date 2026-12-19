@@ -718,9 +718,10 @@ def check_install_commands(repo: Path) -> list[Finding]:
     def scan(rel: str, n: int, code: str) -> None:
         for cmd in re.split(r"&&|\|\||;|\|", code):
             text = cmd.strip()[:100]
-            # `--package-lock-only` installs nothing: it writes the lock that `npm ci` then installs from. Only with
-            # `--ignore-scripts`, so no lifecycle script runs either.
-            if _NPM_INSTALL.search(cmd) and not (_LOCK_ONLY.search(cmd) and _IGNORE_SCRIPTS.search(cmd)):
+            # npm's `--package-lock-only` installs nothing: it writes the lock that `npm ci` then installs from. Only
+            # with `--ignore-scripts`, so no lifecycle script runs either. yarn and pnpm have no such flag.
+            lock_only = re.search(r"\bnpm\s", cmd) and _LOCK_ONLY.search(cmd) and _IGNORE_SCRIPTS.search(cmd)
+            if _NPM_INSTALL.search(cmd) and not lock_only:
                 found.append((Finding("NODE-CI", f"{rel}:{n}", f"use `npm ci` against a committed package-lock.json: {text}"), rel, cmd))
             if _PIP_INSTALL.search(cmd) and not _HASH_OPT.search(cmd):
                 found.append((Finding("PY-INSTALL", f"{rel}:{n}",
