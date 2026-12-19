@@ -126,7 +126,7 @@ def resolve_block_cap(requested_max: int | None) -> int:
 # "try again shortly" is not buried among ids that will never resolve.
 _UNAVAILABLE_PHRASING = {
     "not_indexed_yet": "exists, but its content is not indexed yet",
-    "content_being_prepared": "exists, and its content is being prepared — read it again later in this turn",
+    "content_being_prepared": "exists, and its content is being prepared — read it again a little later",
     "storage_error": "could not be read right now (storage error) — retrying may work",
     "not_available": "not available",
     "publication_answer_only": "published for answers only — use what search returned, it cannot be opened in full",

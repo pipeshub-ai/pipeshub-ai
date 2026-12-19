@@ -96,10 +96,10 @@ def _preparing_note(status: str, preparing: str, waited: int | None) -> str:
         f"Content being prepared: this record exists, and its content is being prepared for reading "
         f"(status: {status}{_since(waited)}). This is not an error: the preparation keeps running after this call, "
         "and a large file or a busy queue can take several minutes.",
-        "Read it again by its ID later in this turn, after any other work; that read waits for the same preparation "
-        "and does not start another. Try at most twice more in this turn.",
+        "Read it again by its ID a little later, after any other work; that read waits for the same preparation "
+        "and does not start another. Try at most twice more before answering.",
         "If it is still not ready, answer from what you have: name this record with its link, say its content is "
-        "still being prepared and that asking again in a few minutes will include it. Do not guess its content.",
+        "still being prepared and that asking again once it is ready may include it. Do not guess its content.",
     ])
 
 
