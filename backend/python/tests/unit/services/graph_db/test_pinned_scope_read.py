@@ -7,6 +7,8 @@ from __future__ import annotations
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from app.services.cache.accessible_records_cache import AccessibleRecordsCache
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
@@ -95,6 +97,22 @@ async def test_a_cold_cache_reads_what_would_fill_it_for_the_pinned_ids_and_stay
     # The pinned read answers what the unpinned one then fills the cache with.
     assert await provider.get_accessible_virtual_record_ids(USER, ORG) is not None
     assert {v: m for v, m in (await provider.get_accessible_virtual_record_ids(USER, ORG)).items() if v in WANTED} == got
+
+
+async def test_a_failed_pinned_whole_app_read_is_never_answered_by_the_walk() -> None:
+    """The walk leaves out a record that only belongs to an app that opens everything: a failed whole-app read raises (strict) or the app
+    contributes nothing, never the walk's partial answer."""
+    for strict in (True, False):
+        provider = _world(PeekingCache())
+        provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=RuntimeError("graph down"))
+        walked = provider._get_virtual_ids_for_connector
+        if strict:
+            with pytest.raises(RuntimeError):
+                await provider.get_accessible_virtual_record_ids(USER, ORG, raise_on_error=True, virtual_record_ids=PINNED)
+        else:
+            got = await provider.get_accessible_virtual_record_ids(USER, ORG, virtual_record_ids=PINNED)
+            assert got == {"v-1": "r-conn-rec", "v-2": "r-kb"}      # conn-app left out, not walked
+        assert all(c.args[2] != "conn-app" for c in walked.await_args_list)
 
 
 async def test_without_a_cache_a_pinned_read_reads_every_source_for_the_pinned_ids() -> None:
