@@ -117,9 +117,9 @@ describe('POST /users over HTTP: a starting password and a role reach the contro
     const r = await post({ email: DEMO, fullName: 'Alice', password: STRONG });
     expect(r.status, r.text).to.equal(201);
     expect(created).to.have.lengthOf(1);
-    expect(await bcrypt.compare(STRONG, String(created[0].hashedPassword))).to.equal(true);
-    expect(created[0].fields).to.include({ role: 'member' });
-    expect('password' in created[0].fields).to.equal(false);
+    expect(await bcrypt.compare(STRONG, String(created[0]!.hashedPassword))).to.equal(true);
+    expect(created[0]!.fields).to.include({ role: 'member' });
+    expect('password' in created[0]!.fields).to.equal(false);
   });
 
   it('refuses a password for an address outside the demo domain with a 400', async () => {
@@ -137,7 +137,7 @@ describe('POST /users over HTTP: a starting password and a role reach the contro
 
   it('keeps admin, makes an absent role member, and refuses any other value', async () => {
     expect((await post({ email: 'carol@lab.test', fullName: 'Carol', role: 'admin' })).status).to.equal(201);
-    expect(created[0].fields).to.include({ role: 'admin' });
+    expect(created[0]!.fields).to.include({ role: 'admin' });
     for (const role of ['ADMIN', 'owner']) {
       const r = await post({ email: 'dave@lab.test', fullName: 'Dave', role });
       expect(r.status, `${role}: ${r.text}`).to.equal(400);
