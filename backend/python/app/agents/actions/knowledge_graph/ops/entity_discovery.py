@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
     remember_entities,
@@ -459,7 +460,8 @@ async def execute_search_entities(
         1, min(top_k if top_k is not None else _DEFAULT_TOP_K, _MAX_TOP_K)
     )
     try:
-        context = await load_entity_access_context(state)
+        # The turn's dates hold every record a hit or a preview shows, in the store's query.
+        context = await load_entity_access_context(state, turn_dates=True)
         search_deadline = time.monotonic() + SEARCH_DEADLINE_SECONDS
         hits = await search_entities_for_user(
             entity_vector_store,
@@ -534,6 +536,8 @@ async def execute_search_entities(
         payload["kindNotes"] = kind_notes
     _mark_incomplete(payload, hits, others_incomplete=others.incomplete)
     _mark_more(payload, [*cut, *others.cut])
+    if note := dates_note(context):
+        payload["datesNote"] = note
     return True, json.dumps(payload)
 
 

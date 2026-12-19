@@ -30,6 +30,7 @@ import {
   type StorageWarningAudience,
 } from '../../storage/utils/replicas';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
+import { updateChecker } from '../../../libs/utils/update-check.utils';
 import {
   hardenedProfile,
   SecurityProfile,
@@ -368,6 +369,22 @@ export function createHealthRouter(
   }
 
   const audience = healthAudience(authMiddleware);
+
+  // Whether a newer release is out, for the admin's update notice. Asks GitHub at most once a day; UPDATE_CHECK=off stops it.
+  router.get(
+    '/updates',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    platformAdminCheck,
+    async (_req, res, next) => {
+      try {
+        res.set('Cache-Control', 'no-store');
+        res.status(200).json(await updateChecker.status(build.version));
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   router.get('/', audience, async (_req, res, next) => {
     try {
@@ -790,16 +807,19 @@ export function createHealthRouter(
     (_req, res) => {
       const services: Record<string, string> = {};
       const details: Record<string, string> = {};
+      const reasons: Record<string, string> = {};
       for (const check of serviceHealthChecks()) {
         if (check.critical) continue;
         const view = check.view();
         services[check.name] = view.status === 'ok' ? 'healthy' : 'unhealthy';
         if (view.detail !== undefined) details[check.name] = view.detail;
+        if (view.reason !== undefined) reasons[check.name] = view.reason;
       }
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({
         services,
         ...(Object.keys(details).length > 0 ? { details } : {}),
+        ...(Object.keys(reasons).length > 0 ? { reasons } : {}),
       });
     },
   );

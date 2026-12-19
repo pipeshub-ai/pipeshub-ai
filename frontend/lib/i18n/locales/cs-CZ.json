@@ -12260,5 +12260,17 @@
       "hideDetails": "Skrýt podrobnosti",
       "showDetails": "Zobrazit podrobnosti"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} je k dispozici. Používáte {{current}}.",
+    "whatsNew": "Co je nového",
+    "howToUpgrade": "Jak aktualizovat",
+    "hideSteps": "Skrýt postup",
+    "comparePlans": "Porovnat plány",
+    "composeSteps": "Nejprve zálohujte data. Potom spusťte tento příkaz ve složce, kde je install.sh:",
+    "copy": "Kopírovat",
+    "copied": "Zkopírováno",
+    "otherInstalls": "Instalovali jste jinak, například přes Helm? Postupujte podle pokynů k aktualizaci v poznámkách k vydání.",
+    "dismiss": "Zavřít"
   }
 }

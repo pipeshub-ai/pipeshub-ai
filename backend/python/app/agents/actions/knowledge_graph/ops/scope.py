@@ -24,6 +24,11 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Mapping, Sequence
 
+from app.modules.retrieval.turn_filters import (
+    TURN_DATES_NOTE,
+    turn_window,
+    window_cursor,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     SCOPE_CARRIED_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
@@ -34,6 +39,7 @@ from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
+    from app.modules.retrieval.selection_scope import NamedNode
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
@@ -510,6 +516,7 @@ SELECTION_ALONE_MESSAGE = (
     "That item is part of this conversation on its own; what is under it is not."
 )
 _SELECTED_KINDS = {"apps": "app", "kb": "collection", "recordGroups": "record group"}
+_SELECTED_RECORD_KEYS = frozenset({"records", "recordsExact"})
 
 
 async def selection_browse_refusal(
@@ -610,12 +617,24 @@ async def list_selected_nodes(
     held = await ids_by_turn_people(state, graph_provider, org_id, [named.id for named in named_nodes])
     if held is not None:
         named_nodes = [named for named in named_nodes if named.id in held]
+    window = turn_window(state)
+    if window is not None:
+        # The turn's dates hold a selected record as a dated list_files holds it; a selected container (a folder
+        # too) is listed whatever its own dates, as the listings below it are.
+        before = len(named_nodes)
+        by_ingest = getattr(graph_provider, "kh_collection_dated_by_ingest", True) is not False
+        named_nodes = [named for named in named_nodes if not _dated_out(named, window, by_ingest=by_ingest)]
+        dates_dropped = len(named_nodes) != before
+    else:
+        dates_dropped = False
     for named in named_nodes:
         kind = _SELECTED_KINDS.get(named.key) or named.node_type
         alone = " (this item only, nothing under it)" if named.key == "recordsExact" else ""
         lines.append(f"- {named.name} [{kind}] id={named.id}{alone}")
     if not lines:
-        return "Nothing this conversation is limited to is available."
+        return " ".join(filter(None, (
+            "Nothing this conversation is limited to is available.", TURN_DATES_NOTE if dates_dropped else "",
+        )))
     page_size = max(1, page_size)
     try:
         start = _selection_offset(cursor) if cursor else 0
@@ -632,7 +651,8 @@ async def list_selected_nodes(
     # Only this page's nodes reach the model, so only they are named in the answer's label.
     note_named(state, nodes=[named.id for named in named_nodes[start:start + page_size] if named.id])
     nxt = start + len(page)
-    more = _selection_cursor(nxt) if nxt < len(lines) else None
+    # The offset counts this window's selection: the cursor names the window (list_files checks it before here).
+    more = window_cursor(_selection_cursor(nxt), window) if nxt < len(lines) else None
     hint = (
         "Pass one of these ids to knowledgegraph__navigate to see what is inside it, "
         "to knowledgegraph__list_files(query=..., source_ids=[<id>]) to find something in it by name, "
@@ -655,4 +675,51 @@ async def list_selected_nodes(
         )
     elif cursor:
         parts.append("This is the last page.")
+    if dates_dropped:
+        parts.append(TURN_DATES_NOTE)
     return "\n".join(parts)
+
+
+def _dated_out(named: "NamedNode", window: dict, *, by_ingest: bool = True) -> bool:
+    """Whether ``named`` is a selected record the turn's dates leave out, as a dated ``list_files`` on the same store leaves
+    it out: a folder stays whatever its own dates (``records_only``), and a record is dated by that listing's clock
+    (``_listing_date``; ``by_ingest``: the store's ``kh_collection_dated_by_ingest``)."""
+    if named.key not in _SELECTED_RECORD_KEYS or named.node_type == "folder":
+        return False
+    if str((named.doc or {}).get("recordType") or "").upper() == "FOLDER":
+        return False
+    from app.agents.actions.knowledge_graph.ops.time_range import (
+        time_range_to_kh_filters,
+    )
+
+    dates = (
+        _listing_date(named.doc or {}, "sourceCreatedAtTimestamp", "createdAtTimestamp", by_ingest=by_ingest),
+        _listing_date(named.doc or {}, "sourceLastModifiedTimestamp", "updatedAtTimestamp", by_ingest=by_ingest),
+    )
+    for bounds, value in zip(time_range_to_kh_filters(window), dates):
+        if not bounds:
+            continue
+        if value is None:       # a date the listing cannot read meets no bound (SQL NULL)
+            return True
+        after, before = bounds.get("gte"), bounds.get("lte")
+        if (after is not None and value < after) or (before is not None and value > before):
+            return True
+    return False
+
+
+def _listing_date(doc: Mapping, source: str, ingest: str, *, by_ingest: bool = True) -> float | None:
+    """A record's date as the listing's query reads it. ``by_ingest`` (Neo4j, ArangoDB: ``_cypher_kh_date``): a collection
+    item's ingest date, else the source date when there is one (a stored 0 stays 0), else the ingest date, else 0; a value
+    that is not a number reads 0. Otherwise (PostgreSQL ``listing_ts``): the source date when there is one, else the
+    ingest date or 0, for every record; a value that is not a number is missing (None), which no bound admits."""
+    if by_ingest:
+        if doc.get("connectorName") == "KB":
+            value = doc.get(ingest)
+        else:
+            value = doc.get(source)
+            if value is None:
+                value = doc.get(ingest)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+    from app.services.graph_db.postgres.kg.model import listing_ts
+
+    return listing_ts(doc, source, ingest)

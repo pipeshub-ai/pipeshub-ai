@@ -12050,5 +12050,17 @@
       "hideDetails": "Ocultar detalles",
       "showDetails": "Mostrar detalles"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} está disponible. Usas la versión {{current}}.",
+    "whatsNew": "Novedades",
+    "howToUpgrade": "Cómo actualizar",
+    "hideSteps": "Ocultar pasos",
+    "comparePlans": "Comparar planes",
+    "composeSteps": "Primero haz una copia de seguridad de tus datos. Después ejecuta esto en la carpeta que contiene install.sh:",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "otherInstalls": "¿Lo instalaste de otra forma, por ejemplo con Helm? Sigue los pasos de actualización de las notas de la versión.",
+    "dismiss": "Descartar"
   }
 }

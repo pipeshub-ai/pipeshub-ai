@@ -111,12 +111,14 @@ describe('CH-07: GET /api/v1/agent-harness/admin/dependencies', () => {
       view: () =>
         ok
           ? { status: 'ok', since: null }
-          : { status: 'degraded', since: '2026-01-01T00:00:00.000Z', detail: 'still publishing' },
+          : { status: 'degraded', since: '2026-01-01T00:00:00.000Z', detail: 'still publishing', reason: 'pending' },
     });
     try {
       const pending = (await (await fetch(base)).json()) as Record<string, { status: string; detail?: string }>;
       expect(pending['publishedSettings']?.status).to.equal('degraded');
       expect(pending['publishedSettings']?.detail).to.equal('still publishing');
+      // The reason code is the Services page's; this answer keeps its published shape.
+      expect(pending['publishedSettings']).to.not.have.property('reason');
       ok = true;
       const ready = (await (await fetch(base)).json()) as Record<string, { status: string; detail?: string }>;
       expect(ready['publishedSettings']).to.deep.equal({ status: 'ok', since: null });
