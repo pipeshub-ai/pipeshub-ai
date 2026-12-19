@@ -69,6 +69,12 @@ class LinearGraphQLOperations:
                     id
                     name
                 }
+                project {
+                    id
+                    createdAt
+                    updatedAt
+                    trashed
+                }
                 assignee {
                     ...UserFields
                 }
@@ -163,6 +169,12 @@ class LinearGraphQLOperations:
                 projectMilestone {
                     id
                     name
+                }
+                project {
+                    id
+                    createdAt
+                    updatedAt
+                    trashed
                 }
                 assignee {
                     id

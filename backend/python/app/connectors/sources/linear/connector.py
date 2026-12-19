@@ -105,6 +105,7 @@ from app.connectors.sources.linear.api_gateway import (
 )
 from app.connectors.sources.linear.common.apps import LinearApp
 from app.connectors.sources.linear.cycles import (
+    cycle_external_id,
     cycle_name,
     cycles_sync_point_key,
     sync_team_cycles,
@@ -3657,7 +3658,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         external_revision_id = str(updated_at) if updated_at else None
 
         estimate = issue_data.get("estimate")
-        iteration = cycle_name(issue_data.get("cycle"))
+        cycle = issue_data.get("cycle") or {}
+        iteration = cycle_name(cycle)
         milestone = (issue_data.get("projectMilestone") or {}).get("name") or None
         # A canceled issue carries canceledAt and no completedAt; either closes it.
         closed_at = issue_data.get("completedAt") or issue_data.get("canceledAt")
@@ -3692,6 +3694,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             labels=[n["name"] for n in label_nodes if n and n.get("name")],
             milestone=milestone,
             iterations=[iteration] if iteration else [],
+            iteration_ids=[cycle_external_id(cycle["id"])] if iteration and cycle.get("id") else [],
             story_points=float(estimate) if estimate is not None else None,
             due_date=linear_calendar_date_ms(issue_data.get("dueDate")),
             resolved_at=resolved_at,
@@ -3730,6 +3733,16 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         relation_type=mapped_relation_type,
                     )
                 )
+
+        # The project links to its issues only when the project is re-read; this link is rewritten with the
+        # issue, so it follows the issue from one project to another.
+        project = issue_data.get("project") or {}
+        if project.get("id") and self._project_synced(project):
+            related_external_records.append(RelatedExternalRecord(
+                external_record_id=project["id"],
+                record_type=RecordType.PROJECT,
+                relation_type=RecordRelations.LINKED_TO,
+            ))
 
         # Add all related external records to ticket
         ticket.related_external_records.extend(related_external_records)
@@ -4184,6 +4197,18 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if (after and stamp < after) or (before and stamp > before):
                 return False
         return True
+
+    def _project_synced(self, project: dict[str, Any]) -> bool:
+        """Whether the project sync stores this project, as an issue's ``project`` names it. Issues sync before
+        projects, so a link to one it leaves out would leave a placeholder PROJECT that no sync fills. The team
+        filter needs no check: an issue's project is open to the issue's team, which is synced."""
+        if project.get("trashed"):
+            return False
+        created, updated = project.get("createdAt"), project.get("updatedAt")
+        return self._dates_in_scope(
+            self._parse_linear_datetime(created) if created else None,
+            self._parse_linear_datetime(updated) if updated else None,
+        )
 
     def _team_in_filter(self, team_id: str) -> bool:
         """Whether the team filter covers a team (every team when it is unset or empty)."""
