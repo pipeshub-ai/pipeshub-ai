@@ -289,6 +289,9 @@ _SERVER_VERSION_TTL_SECONDS = 300.0
 # How long a failed or unparseable read is kept before asking again: every search asks for the release (to gate ACORN),
 # so an unreadable one must not cost a round trip, or a whole client timeout, per search.
 _SERVER_VERSION_RETRY_SECONDS = 30.0
+# The read's own bound, far below the client's request timeout: it runs ahead of a search's dense query and inside
+# connect(), and a stalled one must fall back to a search without ACORN instead of using up the caller's deadline.
+_SERVER_VERSION_READ_TIMEOUT_SECONDS = 2.0
 
 
 def _parse_version(text: object) -> Optional[tuple[int, int, int]]:
@@ -912,12 +915,13 @@ class QdrantService(IVectorDBService):
                     await old.close()
                 except Exception as e:
                     log_failure(logger, "qdrant.replaced_client_close_failed", e, level=logging.WARNING, include_error_text=False)
+            # Read here so a server that will not get ACORN is said once at startup, not found on the first search.
+            # Bounded by the read's own timeout; a failed read is logged as "off" and does not fail the connect.
+            await self._acorn_on()
             logger.info(
                 f"Connected to Qdrant at {cfg.host}:{cfg.port} "
                 f"(grpc={cfg.prefer_grpc}, https={cfg.https})"
             )
-            # Read here so a server that will not get ACORN is said once at startup, not found on the first search.
-            await self._acorn_on()
         except Exception as e:
             self._client_kwargs = None
             logger.error(f"Failed to connect to Qdrant: {e}")
@@ -1238,10 +1242,17 @@ class QdrantService(IVectorDBService):
     async def _server_version(self) -> Optional[tuple[int, int, int]]:
         """The server's release, read again after ``_SERVER_VERSION_TTL_SECONDS``: Qdrant is upgraded in place under a
         running service (the stepped upgrade restarts only Qdrant), and a release read before it would keep refusing
-        what the new one supports. A failed read keeps the last known release rather than forgetting it."""
+        what the new one supports. A failed read keeps the last known release rather than forgetting it; so does one
+        that takes longer than ``_SERVER_VERSION_READ_TIMEOUT_SECONDS`` or is cancelled by the caller's deadline."""
         if time.monotonic() >= getattr(self, "_version_expires_at", 0.0):
             try:
-                info = await self.client.info()  # type: ignore[union-attr]
+                info = await asyncio.wait_for(
+                    self.client.info(), timeout=_SERVER_VERSION_READ_TIMEOUT_SECONDS  # type: ignore[union-attr]
+                )
+            except asyncio.CancelledError:
+                # Without this the next search would wait on the same stalled read instead of searching without it.
+                self._version_expires_at = time.monotonic() + _SERVER_VERSION_RETRY_SECONDS
+                raise
             except Exception as e:
                 logger.debug("Qdrant version unavailable: %s", type(e).__name__)
                 self._version_expires_at = time.monotonic() + _SERVER_VERSION_RETRY_SECONDS

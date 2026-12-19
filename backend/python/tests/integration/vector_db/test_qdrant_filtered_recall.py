@@ -118,29 +118,29 @@ async def recall_world(qdrant_service) -> AsyncIterator[tuple]:
     vecs, chunk_rec, start, n, word_vecs = _corpus()
     name = make_collection("acorn")
     await qdrant_service.create_collection(name, CollectionConfig(embedding_size=DIM, enable_sparse=False))
-    for field, schema in PAYLOAD_KEYWORD_INDEXES:
-        await qdrant_service.create_index(name, field, schema)
-    for s in range(0, len(vecs), UPSERT_BATCH):
-        await qdrant_service.upsert_points(name, [
-            VectorPoint(id=_point_id(i), dense_vector=vecs[i].tolist(),
-                        payload={"metadata": {"orgId": ORG, "virtualRecordId": _vrid(int(chunk_rec[i]))}})
-            for i in range(s, min(s + UPSERT_BATCH, len(vecs)))
-        ])
-    await _one_indexed_segment(qdrant_service, name, len(vecs))
-
-    rng = np.random.default_rng(SEED + 7)
-    order = rng.permutation(len(n))
-    records = np.sort(order[: int(np.searchsorted(np.cumsum(n[order]), ADMITTED_POINTS)) + 1])
-    chunks = np.concatenate([np.arange(start[r], start[r] + n[r]) for r in records])
-    qrng = np.random.default_rng(SEED + 31)
-    queries = []
-    for _ in range(QUERIES):
-        t = int(qrng.integers(0, TOPICS))
-        words = [VOCAB + t * TOPIC_WORDS + int(i) for i in qrng.choice(TOPIC_WORDS, 3, replace=False)] + [
-            int(qrng.integers(50, 2000))
-        ]
-        queries.append(_embed(np.asarray([words]), word_vecs)[0])
     try:
+        for field, schema in PAYLOAD_KEYWORD_INDEXES:
+            await qdrant_service.create_index(name, field, schema)
+        for s in range(0, len(vecs), UPSERT_BATCH):
+            await qdrant_service.upsert_points(name, [
+                VectorPoint(id=_point_id(i), dense_vector=vecs[i].tolist(),
+                            payload={"metadata": {"orgId": ORG, "virtualRecordId": _vrid(int(chunk_rec[i]))}})
+                for i in range(s, min(s + UPSERT_BATCH, len(vecs)))
+            ])
+        await _one_indexed_segment(qdrant_service, name, len(vecs))
+
+        rng = np.random.default_rng(SEED + 7)
+        order = rng.permutation(len(n))
+        records = np.sort(order[: int(np.searchsorted(np.cumsum(n[order]), ADMITTED_POINTS)) + 1])
+        chunks = np.concatenate([np.arange(start[r], start[r] + n[r]) for r in records])
+        qrng = np.random.default_rng(SEED + 31)
+        queries = []
+        for _ in range(QUERIES):
+            t = int(qrng.integers(0, TOPICS))
+            words = [VOCAB + t * TOPIC_WORDS + int(i) for i in qrng.choice(TOPIC_WORDS, 3, replace=False)] + [
+                int(qrng.integers(50, 2000))
+            ]
+            queries.append(_embed(np.asarray([words]), word_vecs)[0])
         yield qdrant_service, name, vecs, chunks, [_vrid(int(r)) for r in records], queries
     finally:
         await qdrant_service.delete_collection(name)

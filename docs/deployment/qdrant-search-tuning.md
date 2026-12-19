@@ -64,10 +64,21 @@ while fewer than its `full_scan_threshold` pass the filter (5,000 points of
 passing points only. A record-level filter admitting a quarter of a segment
 leaves islands that walk cannot leave: recall@50 fell to 0.76 on average, and
 to 0.14 for one query. ACORN also steps through a failing neighbour's
-neighbours, which brought it back to 1.00 at a cost of 0 to 3 ms. It only acts
-when the filter admits 70 % of a segment or less, so unfiltered and org-only
-searches are unchanged. On an older server the leg is sent as before, and the
-service logs `vector_db.qdrant.acorn_off` once when it connects.
+neighbours. On a 21k-point test corpus with such a filter it brought recall@50
+to 0.98–0.99 on average, with 0.86–0.92 for the worst query (0.79 and as low
+as 0.02 without it), at 4 to 8 ms (p50) where it acts.
+
+Qdrant decides per segment, and only on the graph walk above: it uses ACORN
+when its estimate of the segment's points that pass the filter is 70 % of the
+segment's points or less. Unfiltered searches, and filters small enough for the
+direct scan, are unchanged. A filter on the organisation alone is not exempt:
+by default every organisation shares one `records` collection, so an
+organisation holding 70 % of a segment or less takes ACORN there too.
+
+On an older server the leg is sent as before, and the service logs
+`vector_db.qdrant.acorn_off` once. So does a server whose release cannot be
+read within 2 seconds; the service reads it again after 30 seconds and logs
+`vector_db.qdrant.acorn_on` when it turns on.
 
 ## Build-time setting
 
