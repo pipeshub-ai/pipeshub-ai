@@ -1010,7 +1010,10 @@ jobs:
           REDIS_MODE: cluster
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
-        run: npx mocha --no-parallel
+          # The whole suite in one process passed the default heap limit (about 4 GB) and aborted with exit 134.
+          NODE_OPTIONS: --max-old-space-size=6144
+        # The peak memory is printed so the next limit is chosen from a measurement.
+        run: /usr/bin/time -f 'mocha.max_rss_kb=%M' npx mocha --no-parallel
 
       - name: Dump Redis Cluster logs
         if: always()
