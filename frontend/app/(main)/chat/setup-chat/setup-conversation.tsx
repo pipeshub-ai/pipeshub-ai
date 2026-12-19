@@ -25,7 +25,7 @@ export function SetupConversation({ lines, onClose }: { lines: readonly SetupLin
   return (
     <Flex direction="column" gap="3" style={{ width: '100%' }} aria-live="polite">
       <Flex align="center" justify="between" gap="2">
-        <Text size="4" weight="medium" style={{ color: 'var(--slate-12)' }}>
+        <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
           {t('setupChat.title')}
         </Text>
         <IconButton

@@ -181,18 +181,18 @@ export function SetupStepCard({
             overflow: 'hidden',
           }}
         >
-          <Flex direction="column" gap="1" p="4" style={{ borderBottom: '1px solid var(--olive-4)' }}>
+          <Flex direction="column" gap="1" px="4" py="2" style={{ borderBottom: '1px solid var(--olive-4)' }}>
             <Text size="1" color="gray">
               {t('setupChat.card.eyebrow')}
             </Text>
-            <Text size="3" weight="medium">
+            <Text size="2" weight="medium">
               {question}
             </Text>
             <Text size="1" color="gray">
               {hint}
             </Text>
           </Flex>
-          <Box px="4" style={{ maxHeight: '36vh', overflowY: 'auto' }}>
+          <Box px="4" style={{ maxHeight: '28vh', overflowY: 'auto' }}>
             {loading ? (
               <Flex justify="center" py="3">
                 <Spinner size="2" />
@@ -203,7 +203,7 @@ export function SetupStepCard({
           </Box>
           {(locked || SKIPPABLE_STEPS.includes(step)) && (
             <Flex justify="end" px="4" py="2" style={{ borderTop: '1px solid var(--olive-4)' }}>
-              <Button size="3" variant="soft" color="gray" onClick={() => onSkip(step)}>
+              <Button size="2" variant="soft" color="gray" onClick={() => onSkip(step)}>
                 {t('setupChat.notNow')}
               </Button>
             </Flex>
