@@ -142,3 +142,110 @@ async def test_the_scan_budget_of_a_page_starts_at_its_first_readable_hit(monkey
     assert [h.record_id for h in page] == ["r005"] and stopped
     # 20 counted from r005 ends inside the third batch, so the page stops after r029, not after r019.
     assert cursor is not None and cursor.endswith(":r029")
+
+
+# --- a walk its deadline stops is not an answer -----------------------------------------
+# Each access check of a batch costs 3 s on a fake clock, so the 8 s walk stops after three batches of 10: the
+# outcome is a function of how many hits were checked, never of this host's speed.
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def _slow(graph: AsyncMock, monkeypatch: pytest.MonkeyPatch, seconds_per_batch: float = 3.0) -> AsyncMock:
+    clock = _Clock()
+    monkeypatch.setattr(values, "time", clock)
+    monkeypatch.setattr(values, "_CHECK_BATCH", 10)
+    check = graph.filter_accessible_record_ids
+
+    async def costly(record_ids: list[str], *args: object, **kwargs: object) -> set[str]:
+        clock.now += seconds_per_batch
+        return await check(record_ids, *args, **kwargs)
+
+    graph.filter_accessible_record_ids = costly
+    return graph
+
+
+def _twin(rows: list[dict[str, Any]], readable: set[str]) -> AsyncMock:
+    """The world the viewer sees: only the hits they can read."""
+    return _graph([r for r in rows if r["recordId"] in readable], readable)
+
+
+async def test_a_deadline_before_the_first_readable_hit_answers_as_the_twin_without_hidden_hits(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows, readable = _rows(100), {"r060", "r075"}
+    seen = await _ask(_twin(rows, readable), kinds=["date"])
+    graph = _slow(_graph(rows, readable), monkeypatch)
+
+    reply = await _ask(graph, kinds=["date"])
+
+    assert reply == seen and _listed(reply[1]) == ["r060", "r075"] and values.NO_MATCH_MSG not in reply[1]
+    # The walk did stop at its deadline: three batches, not the ten that reach r060.
+    assert len(graph.access.batches) >= 3 and graph.access.batches[2][0] == "r020"
+
+
+async def test_a_resumed_page_cut_by_its_deadline_lists_what_follows_its_cursor_once(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(values, "_MAX_SCAN", 20)
+    graph = _slow(_graph(_rows(100), {"r005", "r090"}), monkeypatch)
+
+    ok, first = await _ask(graph, kinds=["date"])
+    assert ok and _listed(first) == ["r005"] and _cursor(first)
+    ok, second = await _ask(graph, kinds=["date"], cursor=_cursor(first))
+
+    assert ok and _listed(second) == ["r090"] and "That was the last page." in second
+
+
+async def test_a_position_cursor_cut_by_its_deadline_resumes_after_that_position(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = _slow(_graph(_rows(100), {"r003", "r060"}), monkeypatch)
+    ok, body = await _ask(graph, kinds=["date"], cursor="10")
+    assert ok and _listed(body) == ["r060"]
+
+
+async def test_a_walk_that_finishes_in_time_reads_no_readable_set(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = _slow(_graph(_rows(25), {"r020"}), monkeypatch)
+    ok, body = await _ask(graph, kinds=["date"])
+    assert ok and _listed(body) == ["r020"] and "That is all 1." in body and "cursor=" not in body
+    graph.get_accessible_virtual_record_ids.assert_not_awaited()
+
+
+async def test_a_deadline_with_no_readable_hit_at_all_still_reads_as_unmentioned(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unknown = await _ask(_graph([]), kinds=["date"])
+    graph = _slow(_graph(_rows(100), set()), monkeypatch)
+    _assert_hidden(await _ask(graph, kinds=["date"]), unknown)
+    graph.get_accessible_virtual_record_ids.assert_awaited_once()
+    assert graph.get_accessible_virtual_record_ids.await_args.kwargs["raise_on_error"] is True
+
+
+async def test_a_readable_set_too_large_to_match_within_says_so_after_the_deadline(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = _slow(_graph(_rows(100), {"r060"}), monkeypatch)
+    first = graph.get_records_for_named_entities.side_effect
+    graph.get_records_for_named_entities.side_effect = lambda *a, within=None, **k: (
+        {"hits": [], "truncated": True} if within is not None else first(*a, **k)
+    )
+    assert await _ask(graph, kinds=["date"]) == (False, values.TOO_MANY_RECORDS_MSG)
+
+
+async def test_a_readable_set_whose_records_the_check_refuses_still_reads_as_unmentioned(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The readable-set read and the per-record check disagree (a grant revoked between them): the second walk runs
+    # out of time too, and the answer is still the one a value nobody mentions gets.
+    unknown = await _ask(_graph([]), kinds=["date"])
+    graph = _slow(_graph(_rows(100), set()), monkeypatch)
+    graph.get_accessible_virtual_record_ids = AsyncMock(return_value={f"v-r{i:03}": f"r{i:03}" for i in range(100)})
+    _assert_hidden(await _ask(graph, kinds=["date"]), unknown)
