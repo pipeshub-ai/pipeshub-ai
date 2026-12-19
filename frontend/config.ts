@@ -76,6 +76,8 @@ export { SelectedFiltersRow } from '@/app/(main)/chat/components/selected-filter
 export type { SelectedFiltersRowProps } from '@/app/(main)/chat/components/selected-filters-row';
 export { ConversationHeaderOverlay } from '@/app/(main)/chat/components/conversation-header-overlay';
 export { SearchResultsExtras } from '@/app/(main)/chat/components/search-results/search-results-extras';
+// Filters of the results page that search again with what they hold (OSS: none)
+export { useSearchFilterRowExtras } from '@/app/(main)/chat/components/search-results/search-filter-row-extras';
 // Extra actions in the knowledge-base selection bar, and extras for uploading into a collection (OSS: none)
 export { KbSelectionActions } from '@/app/(main)/knowledge-base/components/kb-selection-actions';
 export { useKbUploadExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-upload-extras';

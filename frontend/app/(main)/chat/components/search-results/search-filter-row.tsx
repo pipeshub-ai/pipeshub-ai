@@ -23,10 +23,12 @@ interface SearchFilterRowProps {
   results: SearchResultItem[];
   value: ResultNarrowing;
   onChange: (next: ResultNarrowing) => void;
+  /** More controls after the three above. */
+  children?: React.ReactNode;
 }
 
 /** Source, Author and Last modified by, over results already on screen. */
-export function SearchFilterRow({ results, value, onChange }: SearchFilterRowProps) {
+export function SearchFilterRow({ results, value, onChange, children }: SearchFilterRowProps) {
   const { t } = useTranslation();
 
   const { sourceOptions, authorOptions, modifierOptions } = useMemo(() => {
@@ -99,6 +101,7 @@ export function SearchFilterRow({ results, value, onChange }: SearchFilterRowPro
         pluralLabel={(count) => t('search.filters.peoplePlural', { count })}
         emptyMessage={t('search.filters.noModifiers')}
       />
+      {children}
       {atPeopleLimit && (
         <Text size="1" role="status" style={{ color: 'var(--gray-11)' }}>
           {t('search.filters.peopleLimit', { count: MAX_PEOPLE_PER_CLAUSE })}
