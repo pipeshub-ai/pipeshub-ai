@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Flex, Box, Text, Badge, Button, IconButton, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { SearchResultsExtras } from '@/config';
+import { SearchResultsExtras, useSearchFilterRowExtras } from '@/config';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { withCurrentOrgId } from '@/lib/navigation';
 import { SearchDegradedNote } from '../message-area/search-degraded-note';
@@ -25,6 +25,7 @@ import {
 } from '@/chat/types';
 import { isRequestCancelledError } from '@/lib/api';
 import { searchScopeOf } from '@/chat/utils/search-scope';
+import { latestSearchRefines, runSearch } from '@/chat/utils/run-search';
 import { SearchFilterRow } from './search-filter-row';
 import { HiddenForNoPersonNote } from './narrowing-notes';
 import {
@@ -190,7 +191,8 @@ export function SearchResultsView() {
   useEffect(() => {
     widenAbort.current?.abort();
     widenAbort.current = null;
-    setNarrowing(EMPTY_NARROWING);
+    // Asking the same search again with a build's filter keeps the person's own; a new search starts unfiltered.
+    if (!latestSearchRefines()) setNarrowing(EMPTY_NARROWING);
     setVisibleCount(SEARCH_PAGE_SIZE);
     setWidened(null);
     setWidening(false);
@@ -216,6 +218,11 @@ export function SearchResultsView() {
   }, [widenedNow, searchResults, narrowing]);
   const visible = shown.slice(0, visibleCount);
   const showingFiltered = !isSearching && !searchError && searchResults.length > 0;
+  const rowExtras = useSearchFilterRowExtras(() => void runSearch(searchQuery, true));
+  // A filter the server applied can leave nothing, or be mid-search: its row stays so it can be changed or cleared, and
+  // while a refinement runs, so the control just changed keeps its focus.
+  const showsFilterRow =
+    showingFiltered || (!!searchQuery && (rowExtras.active || (isSearching && latestSearchRefines())));
 
   const searchEverything = async () => {
     widenAbort.current?.abort();
@@ -402,14 +409,14 @@ export function SearchResultsView() {
           backgroundColor: 'var(--slate-a6)',
           marginLeft: 'var(--space-2)',
           marginRight: 'var(--space-2)',
-          marginBottom: showingFiltered ? 'var(--space-3)' : 'var(--space-4)',
+          marginBottom: showsFilterRow ? 'var(--space-3)' : 'var(--space-4)',
         }}
       />
 
-      {showingFiltered && (
+      {showsFilterRow && (
         <Flex direction="column" gap="2" style={{ marginBottom: 'var(--space-3)' }}>
-          <SearchFilterRow results={searchResults} value={narrowing} onChange={changeNarrowing} />
-          {activeFilters > 0 && (
+          <SearchFilterRow results={searchResults} value={narrowing} onChange={changeNarrowing} extras={rowExtras} />
+          {showingFiltered && activeFilters > 0 && (
             <Flex
               align="center"
               gap="3"
