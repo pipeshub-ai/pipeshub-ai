@@ -319,7 +319,9 @@ class TestAnExplanationThatCannotBeChecked:
     costs the lookup its admitted matches."""
 
     async def test_an_open_check_that_fails_reads_as_not_found(self) -> None:
-        from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
 
         graph = _graph(readable={f.id for f in FILES})
         graph.get_knowledge_hub_node_access.side_effect = PermissionVerificationUnavailableError()
@@ -330,7 +332,9 @@ class TestAnExplanationThatCannotBeChecked:
 
     async def test_a_filter_check_that_fails_keeps_the_other_matches(self) -> None:
         from app.agents.actions.knowledge_graph.ops.scope import OUTSIDE_FILTERS_MESSAGE
-        from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
 
         async def fails(*_: object, **__: object) -> set[str]:
             raise PermissionVerificationUnavailableError()
