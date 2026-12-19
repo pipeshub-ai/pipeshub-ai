@@ -10592,13 +10592,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 if not seeds:
                     return {}
 
+                hops = clamp_hops(ACCESS_WALK_MAX_DEPTH)
+
                 def reached(hint: str) -> str:
                     return f"""
                     UNWIND $vrids AS v
                     MATCH (r:Record {{virtualRecordId: v}})
                     {hint}
                     WHERE {matches}
-                    MATCH (r)-[:INHERIT_PERMISSIONS*0..{ACCESS_WALK_MAX_DEPTH}]->(a)
+                    MATCH (r)-[:INHERIT_PERMISSIONS*0..{hops}]->(a)
                     WHERE elementId(a) IN $seeds
                     WITH DISTINCT r
                     RETURN r.virtualRecordId AS virtualId, r.id AS recordId
