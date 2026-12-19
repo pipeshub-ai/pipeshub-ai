@@ -132,7 +132,7 @@ from app.services.skills.package_importer import (
     SkillPackageImporter,
 )
 from app.telemetry.identity import domain_from_email
-from app.utils.user_lookup import get_user_or_503, is_live_identity
+from app.utils.user_lookup import get_document_or_503, get_user_or_503, is_live_identity
 from harness_core.logs import HarnessLog
 from harness_core.skills import SkillRef
 from harness_core.supply_chain.skill_scan import scan_skill
@@ -1130,7 +1130,7 @@ async def publish_command(
         if not entry.id:
             raise HTTPException(status_code=400, detail=f"A {entry.target} share needs an id.")
         if entry.target == ShareTarget.TEAM:
-            if _team_name(await graph.get_document(entry.id, CollectionNames.TEAMS.value), org_id) is None:
+            if _team_name(await get_document_or_503(graph, entry.id, CollectionNames.TEAMS.value), org_id) is None:
                 raise HTTPException(status_code=404, detail="Team not found.")
             shares.append(SkillShare(ShareTarget.TEAM, entry.id, entry.role))
             continue

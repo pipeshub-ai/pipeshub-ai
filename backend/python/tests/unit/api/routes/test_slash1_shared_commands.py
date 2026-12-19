@@ -537,6 +537,13 @@ class TestAnUnreadableGraphIsAFailureNotAnAbsence:
             await _share(graph, "triage", ShareEntry(target="user", id="cy"))
         assert exc.value.status_code == 503
 
+    async def test_a_share_whose_team_cannot_be_read_is_a_503_not_a_404(self, graph) -> None:
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        graph.get_document = _unreadable(None, only="teams", read=graph.get_document)
+        with pytest.raises(HTTPException) as exc:
+            await _share(graph, "triage", ShareEntry(target="team", id="ops"))
+        assert exc.value.status_code == 503
+
     async def test_a_transfer_whose_skills_cannot_be_listed_raises(self, graph) -> None:
         await create_skill(_req(graph, "asha"), SkillWriteRequest(name="runbook", description="d", body="b"))
         graph.get_nodes_by_filters = _unreadable([])
