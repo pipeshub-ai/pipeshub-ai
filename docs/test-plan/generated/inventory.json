@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
  "claimedTestFiles": 4611,
- "claimedTests": 50610,
+ "claimedTests": 50611,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -7994,7 +7994,7 @@
    "name": "Knowledge read gate and publications",
    "status": "built",
    "files": 33,
-   "tests": 318,
+   "tests": 319,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 1,
@@ -8005,7 +8005,7 @@
     "cohesion": 3,
     "contract": 5,
     "integration": 71,
-    "unit": 239
+    "unit": 240
    },
    "markers": {
     "integration": 4
@@ -8211,7 +8211,7 @@
      "path": "backend/python/tests/unit/utils/test_fetch_record_resolution.py",
      "level": "unit",
      "markers": [],
-     "tests": 53
+     "tests": 54
     },
     {
      "path": "backend/python/tests/unit/utils/test_record_access.py",
