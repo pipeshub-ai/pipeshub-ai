@@ -361,24 +361,28 @@ export function projectSearchFilters(
     ...(scope?.records ?? []),
   ]);
   // Ids an edition added for its own search, which its search service removes before retrieval: kept, so
-  // that search keeps its list. Every other id is narrowed to what the project lists.
+  // that search keeps its list. They are no selection, so the project scope is worked out without them and
+  // they are added back after it. Every other id is narrowed to what the project lists.
   const carried = projectSearchCarriedIdsOf(given);
+  const kept: Record<string, string[]> = {};
   const requested = Object.fromEntries(
     Object.entries(given).flatMap(([key, value]) => {
       if (!SELECTION_FILTER_KEYS.includes(key)) return [[key, value]];
       const keep = new Set(carried[key] ?? []);
-      const kept = (readIdArray(value) ?? []).filter(
-        (id) => keep.has(id) || listed.has(id),
-      );
-      return kept.length > 0 ? [[key, kept]] : [];
+      const ids = readIdArray(value) ?? [];
+      const own = ids.filter((id) => keep.has(id));
+      if (own.length > 0) kept[key] = own;
+      const selected = ids.filter((id) => !keep.has(id) && listed.has(id));
+      return selected.length > 0 ? [[key, selected]] : [];
     }),
   );
   const payload: Record<string, unknown> = { filters: requested };
   applyProjectScope(payload, project, noSources);
-  return {
-    ...(payload.filters as Record<string, unknown>),
-    strictScope: true,
-  };
+  const out = { ...(payload.filters as Record<string, unknown>) };
+  for (const [key, ids] of Object.entries(kept)) {
+    out[key] = [...new Set([...ids, ...(readIdArray(out[key]) ?? [])])];
+  }
+  return { ...out, strictScope: true };
 }
 
 /**

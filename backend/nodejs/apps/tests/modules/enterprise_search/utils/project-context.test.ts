@@ -591,6 +591,18 @@ describe('project-context', () => {
         expect(out.strictScope).to.equal(true)
       })
 
+      // They are not a selection: a search whose only ids are carried still covers the whole project.
+      it('are not a selection: alone, the search still covers the whole project', () => {
+        expect(projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())).to.deep.equal({
+          recordsExact: [ADDED],
+          apps: ['app-1'],
+          kb: ['kb-1', 'linked-kb'],
+          recordGroups: ['rg-1'],
+          records: ['rec-1'],
+          strictScope: true,
+        })
+      })
+
       it('keep the caller\'s own ids on the same key narrowed to the project', () => {
         const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'rec-1', 'rec-elsewhere'] }, scoped())
         expect(out.recordsExact).to.deep.equal([ADDED, 'rec-1'])
