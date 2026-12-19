@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/lib/__tests__/test-i18n';
 import { apiClient } from '@/lib/api';
 import { SkillsApi } from '../api';
-import { createSkillShareAdapter } from '../share-adapter';
+import { createSkillShareAdapter, skillSharesRead } from '../share-adapter';
 import type { SkillMetadata, SkillShareEntry } from '../types';
 
 vi.mock('@/lib/api', async () => ({
@@ -65,6 +65,33 @@ describe('the skill share adapter', () => {
     mockedGet.mockResolvedValue({ data: { name: 'triage', shares: SHARES, updatedAt: 1700 } });
     await adapter().removeMember('u-bo', 'user');
     expect(mockedPost.mock.calls[0][2]).toEqual({ headers: { 'If-Match': '1700' } });
+  });
+
+  it('changes the list the panel read, bound to that read; after it lands, the next change reads again', async () => {
+    mockedGet.mockResolvedValueOnce({ data: { name: 'triage', shares: SHARES, updatedAt: 1700 } });
+    mockedGet.mockResolvedValue({ data: { name: 'triage', shares: SHARES, updatedAt: 1800 } });
+    const read = skillSharesRead('triage');
+    const panel = createSkillShareAdapter({ name: 'triage', displayName: null } as SkillMetadata, read);
+    await panel.getSharedMembers();
+    await read.change((shares) => shares.filter((s) => s.target !== 'org'));
+    expect(mockedGet).toHaveBeenCalledTimes(1);
+    await panel.removeMember('u-bo', 'user');
+    expect(mockedGet).toHaveBeenCalledTimes(2);
+    expect(mockedPost.mock.calls.map((call) => call[2])).toEqual([
+      { headers: { 'If-Match': '1700' } },
+      { headers: { 'If-Match': '1800' } },
+    ]);
+  });
+
+  it('reads the list again after a change refused as stale (409), and says so', async () => {
+    const onStale = vi.fn();
+    const read = skillSharesRead('triage', onStale);
+    mockedPost.mockRejectedValueOnce({ statusCode: 409, message: 'changed', type: 'conflict' });
+    await expect(read.change((shares) => shares)).rejects.toMatchObject({ statusCode: 409 });
+    expect(onStale).toHaveBeenCalledTimes(1);
+    mockedPost.mockRejectedValueOnce({ statusCode: 500, message: 'down', type: 'server' });
+    await expect(read.change((shares) => shares)).rejects.toMatchObject({ statusCode: 500 });
+    expect(onStale).toHaveBeenCalledTimes(1);
   });
 
   it('changes a role and removes a share, keeping the others', async () => {

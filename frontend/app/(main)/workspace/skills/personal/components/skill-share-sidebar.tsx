@@ -5,14 +5,13 @@ import { useTranslation } from 'react-i18next';
 import { Flex, Select, Text } from '@radix-ui/themes';
 import { ShareSidebar } from '@/app/components/share';
 import { toastApiFailure } from '@/lib/api';
-import { SkillsApi } from '../api';
-import { changeSkillShares, createSkillShareAdapter } from '../share-adapter';
+import { createSkillShareAdapter, skillSharesRead, type SkillSharesRead } from '../share-adapter';
 import type { SkillMetadata, SkillShareEntry } from '../types';
 
 type OrgAccess = 'off' | SkillShareEntry['role'];
 
 /** Whether everyone in the org may use the skill, and as what. */
-function OrgShareRow({ name, onChanged }: { name: string; onChanged: () => void }) {
+function OrgShareRow({ read, onChanged }: { read: SkillSharesRead; onChanged: () => void }) {
   const { t } = useTranslation();
   const [access, setAccess] = useState<OrgAccess | null>(null);
   // One change at a time: a failed change puts back what is saved, never another change's pending choice.
@@ -20,20 +19,21 @@ function OrgShareRow({ name, onChanged }: { name: string; onChanged: () => void 
 
   useEffect(() => {
     let live = true;
-    SkillsApi.getSkill(name)
-      .then(({ shares = [] }) => live && setAccess(shares.find((s) => s.target === 'org')?.role ?? 'off'))
+    read
+      .load()
+      .then(({ shares }) => live && setAccess(shares.find((s) => s.target === 'org')?.role ?? 'off'))
       .catch(() => live && setAccess(null));
     return () => {
       live = false;
     };
-  }, [name]);
+  }, [read]);
 
   const change = async (next: OrgAccess) => {
     const before = access;
     setAccess(next);
     setSaving(true);
     try {
-      await changeSkillShares(name, (shares) => [
+      await read.change((shares) => [
         ...shares.filter((s) => s.target !== 'org'),
         ...(next === 'off' ? [] : [{ target: 'org' as const, id: null, role: next }]),
       ]);
@@ -79,15 +79,23 @@ export function SkillShareSidebar({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const adapter = useMemo(() => (skill ? createSkillShareAdapter(skill) : null), [skill]);
-  if (!skill || !adapter) return null;
+  // Bumped when a change is refused as made to a list changed since (409): the panel reads it all again (`reads`
+  // is a dependency for that alone).
+  const [reads, setReads] = useState(0);
+  const read = useMemo(
+    () => (skill ? skillSharesRead(skill.name, () => setReads((n) => n + 1)) : null),
+    [skill, reads],
+  );
+  const adapter = useMemo(() => (skill && read ? createSkillShareAdapter(skill, read) : null), [skill, read]);
+  if (!skill || !read || !adapter) return null;
   return (
     <ShareSidebar
+      key={reads}
       open
       onOpenChange={(open) => !open && onClose()}
       adapter={adapter}
       onShareSuccess={onChanged}
-      headerContent={<OrgShareRow name={skill.name} onChanged={onChanged} />}
+      headerContent={<OrgShareRow read={read} onChanged={onChanged} />}
     />
   );
 }

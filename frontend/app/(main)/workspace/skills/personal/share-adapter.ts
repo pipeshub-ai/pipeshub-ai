@@ -2,24 +2,48 @@ import i18next from 'i18next';
 import { fetchShareUsersPaginated } from '@/app/components/share/utils';
 import type { ShareAdapter, SharedMember, ShareRole, ShareSubmission } from '@/app/components/share/types';
 import { useUserStore } from '@/lib/store/user-store';
-import { SkillsApi } from './api';
+import { SkillsApi, skillRequestFailure } from './api';
 import type { SkillMetadata, SkillShareEntry } from './types';
 
 const toShareRole = (role: SkillShareEntry['role']): ShareRole => (role === 'editor' ? 'WRITER' : 'READER');
 const toSkillRole = (role: ShareRole): SkillShareEntry['role'] => (role === 'READER' ? 'viewer' : 'editor');
 
+export interface SkillSharesRead {
+  load: () => Promise<{ shares: SkillShareEntry[]; updatedAt?: string | number | null }>;
+  change: (change: (shares: SkillShareEntry[]) => SkillShareEntry[]) => Promise<SkillShareEntry[]>;
+}
+
 /**
- * The server replaces a skill's whole share list on each call: read it, change it, send it back with the save it
- * was read at, so a change made in between is refused (409) instead of being overwritten.
+ * The share list as the sharing panel read it, shared by everything the panel shows. The server replaces the whole
+ * list on each call, so a change is made to that read and sent with the save it was read at (If-Match): a change
+ * made elsewhere since the panel read it is refused (409) instead of being overwritten, and `onStale` lets the panel
+ * read it again. After a change lands, the next use reads the list again, at the save that change made.
  */
-export async function changeSkillShares(
-  name: string,
-  change: (shares: SkillShareEntry[]) => SkillShareEntry[],
-): Promise<SkillShareEntry[]> {
-  const { shares = [], updatedAt } = await SkillsApi.getSkill(name);
-  const next = change(shares);
-  await SkillsApi.shareSkill(name, next, updatedAt);
-  return next;
+export function skillSharesRead(name: string, onStale: () => void = () => {}): SkillSharesRead {
+  let read: ReturnType<SkillSharesRead['load']> | null = null;
+  const load: SkillSharesRead['load'] = () =>
+    (read ??= SkillsApi.getSkill(name).then(
+      ({ shares = [], updatedAt }) => ({ shares, updatedAt }),
+      (error: unknown) => {
+        read = null;
+        throw error;
+      },
+    ));
+  return {
+    load,
+    async change(change) {
+      const { shares, updatedAt } = await load();
+      const next = change(shares);
+      try {
+        await SkillsApi.shareSkill(name, next, updatedAt);
+      } catch (error) {
+        if (skillRequestFailure(error).status === 409) onStale();
+        throw error;
+      }
+      read = null;
+      return next;
+    },
+  };
 }
 
 const sameTarget = (a: SkillShareEntry, type: 'user' | 'team', id: string) => a.target === type && a.id === id;
@@ -28,7 +52,7 @@ const sameTarget = (a: SkillShareEntry, type: 'user' | 'team', id: string) => a.
  * Share a skill with people and teams, as editors (change its content and files) or viewers (read and use it).
  * Only its owner opens this; the server enforces it. The org share is set in the sidebar's header.
  */
-export function createSkillShareAdapter(skill: SkillMetadata): ShareAdapter {
+export function createSkillShareAdapter(skill: SkillMetadata, read = skillSharesRead(skill.name)): ShareAdapter {
   const name = skill.name;
   const profile = useUserStore.getState().profile;
   const t = i18next.t.bind(i18next);
@@ -51,7 +75,7 @@ export function createSkillShareAdapter(skill: SkillMetadata): ShareAdapter {
     },
 
     async getSharedMembers(): Promise<SharedMember[]> {
-      const { shares = [] } = await SkillsApi.getSkill(name);
+      const { shares } = await read.load();
       const owner: SharedMember = {
         id: profile?.userId ?? 'owner',
         type: 'user',
@@ -83,21 +107,21 @@ export function createSkillShareAdapter(skill: SkillMetadata): ShareAdapter {
         ...teamIds.map((id) => ({ target: 'team' as const, id, role: toSkillRole(role) })),
       ];
       if (added.length === 0) return;
-      await changeSkillShares(name, (shares) => [
+      await read.change((shares) => [
         ...shares.filter((s) => !added.some((a) => s.target === a.target && s.id === a.id)),
         ...added,
       ]);
     },
 
     async updateRole(memberId, memberType, newRole): Promise<void> {
-      await changeSkillShares(name, (shares) =>
+      await read.change((shares) =>
         shares.map((s) => (sameTarget(s, memberType, memberId) ? { ...s, role: toSkillRole(newRole) } : s)),
       );
     },
 
     async removeMember(memberId, memberType): Promise<{ removed: boolean }> {
       let removed = false;
-      await changeSkillShares(name, (shares) => {
+      await read.change((shares) => {
         const kept = shares.filter((s) => !sameTarget(s, memberType, memberId));
         removed = kept.length < shares.length;
         return kept;
