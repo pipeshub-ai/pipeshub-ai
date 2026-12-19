@@ -61,6 +61,18 @@ def page_from_analysis(page: Any) -> OcrPage:  # noqa: ANN401 - the SDK's Docume
     return OcrPage(int(page.page_number), tuple(lines))
 
 
+def page_spec(wanted: Sequence[int]) -> str:
+    """The ``pages`` argument for sorted, distinct page numbers: runs of consecutive pages as ranges ("1-500", "1-3,7"), so the
+    request does not grow with the page count."""
+    runs: list[list[int]] = []
+    for n in wanted:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
+
+
 def _client(endpoint: str, api_key: str) -> Any:  # noqa: ANN401 - the SDK's async DocumentAnalysisClient
     from azure.ai.formrecognizer.aio import DocumentAnalysisClient
     from azure.core.credentials import AzureKeyCredential
@@ -93,7 +105,7 @@ class AzureDocumentIntelligenceProvider:
         try:
             async with client:
                 poller = await client.begin_analyze_document(
-                    self.MODEL, document=pdf, pages=",".join(str(n) for n in wanted)
+                    self.MODEL, document=pdf, pages=page_spec(wanted)
                 )
                 analysis = await asyncio.wait_for(poller.result(), timeout=timeout_s)
         except asyncio.TimeoutError as exc:

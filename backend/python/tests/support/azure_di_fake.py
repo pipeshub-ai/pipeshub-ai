@@ -47,6 +47,15 @@ def analysis_page(number: int, lines: tuple[str, ...] = LINES) -> Any:  # noqa: 
     return SimpleNamespace(page_number=number, width=10.0, height=10.0, lines=text_lines, words=words)
 
 
+def pages_of(spec: str) -> list[int]:
+    """The page numbers of an Azure ``pages`` argument ("1-3,7")."""
+    out: list[int] = []
+    for piece in spec.split(","):
+        first, _, last = piece.partition("-")
+        out.extend(range(int(first), int(last or first) + 1))
+    return out
+
+
 class FakeAzureClient:
     calls: list[dict[str, Any]] = []
 
@@ -60,8 +69,10 @@ class FakeAzureClient:
         return None
 
     async def begin_analyze_document(self, model: str, document: bytes, pages: str) -> Any:  # noqa: ANN401
-        wanted = [int(n) for n in pages.split(",")]
-        type(self).calls.append({"model": model, "bytes": len(document), "pages": wanted, "endpoint": self.endpoint})
+        wanted = pages_of(pages)
+        type(self).calls.append(
+            {"model": model, "bytes": len(document), "pages": wanted, "spec": pages, "endpoint": self.endpoint}
+        )
 
         async def result() -> Any:  # noqa: ANN401
             return SimpleNamespace(pages=[analysis_page(n) for n in wanted])

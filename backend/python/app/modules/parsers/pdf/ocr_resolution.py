@@ -1,21 +1,24 @@
 """The one place an org's configured OCR provider becomes an OCR handler.
 
-The in-process indexing route, the parsing service's route and the large-PDF part route all call
+The in-process indexing route, the parsing service's route and the page OCR of a text PDF all call
 ``resolve_configured_ocr``; none of them chooses a provider on its own, so a provider that one route reads cannot be
 skipped by another. A provider that is configured but cannot be used is refused with an error, never skipped.
 """
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import AzureDocIntelligenceModel, OCRProvider
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
+
+if TYPE_CHECKING:
+    import logging
+
+    from app.config.configuration_service import ConfigurationService
 
 # Providers whose handler returns ``{"pages": [{"page_number", "markdown"}], "unreadable_pages": [...]}``.
 PAGE_MARKDOWN_PROVIDERS = frozenset({OCRProvider.VLM_OCR.value, OCRProvider.AZURE_DI.value})

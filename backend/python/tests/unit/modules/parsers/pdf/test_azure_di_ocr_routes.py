@@ -43,7 +43,7 @@ async def test_handler_reads_every_page_with_azure(azure: type[fake.FakeAzureCli
     assert all(p["markdown"] == fake.EXPECTED_MARKDOWN for p in result["pages"])
     assert result["unreadable_pages"] == []
     assert azure.calls == [{
-        "model": "prebuilt-document", "bytes": azure.calls[0]["bytes"], "pages": [1, 2],
+        "model": "prebuilt-document", "bytes": azure.calls[0]["bytes"], "pages": [1, 2], "spec": "1-2",
         "endpoint": "https://di.example.test",
     }]
 
@@ -123,3 +123,25 @@ async def test_page_ocr_of_a_text_pdf_uses_azure_for_an_azure_org() -> None:
     handler = await _vlm_ocr_handler(_Config(fake.AZURE_MODELS), log)  # type: ignore[arg-type]
     assert handler is not None and handler.provider == "azureDI"
     assert await _vlm_ocr_handler(_Config({"ocr": [], "llm": []}), log) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_page_ocr_with_an_azure_entry_without_a_key_is_a_handler_error_not_silence() -> None:
+    from app.modules.parsers.pdf.page_ocr import _vlm_ocr_handler
+
+    entry = {"provider": "azureDI", "configuration": {"endpoint": "https://di.example.test"}}
+    with pytest.raises(DocumentProcessingError, match="endpoint or API key"):
+        await _vlm_ocr_handler(_Config({"ocr": [entry], "llm": []}), log)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_page_ocr_vlm_and_multimodal_handlers_keep_containing_page_refusals() -> None:
+    from unittest.mock import patch
+
+    from app.modules.parsers.pdf.page_ocr import _vlm_ocr_handler
+
+    vlm = await _vlm_ocr_handler(_Config({"ocr": [{"provider": "vlmOCR"}]}), log)  # type: ignore[arg-type]
+    assert vlm is not None and vlm.provider == "vlmOCR" and vlm._strategy_kwargs.get("contain_page_refusals") is True
+    with patch("app.modules.parsers.pdf.page_ocr.is_multimodal_llm", return_value=True):
+        model = await _vlm_ocr_handler(_Config({"ocr": [], "llm": [{"provider": "x"}]}), log)  # type: ignore[arg-type]
+    assert model is not None and model.provider == "vlmOCR" and model._strategy_kwargs.get("contain_page_refusals") is True
