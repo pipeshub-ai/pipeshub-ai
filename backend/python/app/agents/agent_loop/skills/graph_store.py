@@ -2642,20 +2642,23 @@ async def erase_session_learned_skills(
     conversation. Returns ``(erased, remaining)``. Idempotent."""
     live = await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id}, raise_on_error=True)
     _rows, deleted = await _deleted_skills(graph, org_id, live)
-    live_by_name = {str(d["name"]): d for d in live if d.get("name")}
-    targets: list[tuple[str, dict | None]] = [
-        (str(d["name"]), d) for d in live if session_id in (d.get("sourceSessionIds") or []) and _doc_id(d)
+    targets: list[tuple[str, dict | None, dict | None]] = [
+        (str(d["name"]), d, None) for d in live if session_id in (d.get("sourceSessionIds") or []) and _doc_id(d)
     ]
     targets += [
-        (name, None) for name, last in sorted(deleted.items()) if session_id in (last.get("sourceSessionIds") or [])
+        (name, None, last) for name, last in sorted(deleted.items())
+        if session_id in (last.get("sourceSessionIds") or [])
     ]
-    erased_live: set[str] = set()
-    for name, doc in targets[:page]:
-        # A live skill of the name erased just before leaves only the deleted one's versions.
-        current = None if name in erased_live else live_by_name.get(name)
-        await _erase_skill(graph, org_id, name, doc, live=current if doc is None else None)
+    for name, doc, last in targets[:page]:
         if doc is not None:
-            erased_live.add(name)
+            await _erase_skill(graph, org_id, name, doc)
+            continue
+        # Against the name as it is now, and bound to the deleted creation (its last version's generation) as a
+        # skill delete is: a skill created again during the sweep keeps its own versions and files. A version log
+        # from before generations has none to bind to; it is told from the live skill alone.
+        now = await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id, "name": name}, raise_on_error=True)
+        bound = last if last and last.get("generation") else None
+        await _erase_skill(graph, org_id, name, None, live=now[0] if now else None, deleted=bound)
     return min(len(targets), page), len(targets) > page
 
 

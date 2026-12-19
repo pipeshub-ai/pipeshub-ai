@@ -689,6 +689,32 @@ class TestErasureOfDeletedSkills:
         assert await erase_session_learned_skills(graph, "org-1", "conv-1") == (1, False)
         assert graph._col(_VERSIONS) == {} and skill_blobs.documents == {}
 
+    async def test_a_skill_created_again_during_the_sweep_keeps_its_versions_and_files(
+        self, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill("deploy-service", _SKILL_MD, resources={"notes.md": "n"})
+        graph._col(_SKILLS)[_KEY]["sourceSessionIds"] = ["conv-1"]
+        await delete_keeping_history(store, "deploy-service")
+        gone = set(graph._col(_VERSIONS))
+        read, created = graph.get_nodes_by_filters, []
+
+        async def successor_mid_sweep(collection: str, filters: dict, *args: object, **kwargs: object) -> list:
+            if collection == _VERSIONS and "name" in filters and not created:
+                created.append(True)  # after the sweep picked its targets, as the erase reads the versions
+                await store.create_skill("deploy-service", _SKILL_MD, resources={"notes.md": "successor"})
+                await store.update_skill("deploy-service", _SKILL_MD.replace("Push it.", "Push it hard."))
+            return await read(collection, filters, *args, **kwargs)
+
+        graph.get_nodes_by_filters = successor_mid_sweep  # type: ignore[method-assign]
+        assert await erase_session_learned_skills(graph, "org-1", "conv-1") == (1, False)
+        graph.get_nodes_by_filters = read  # type: ignore[method-assign]
+        kept = set(graph._col(_VERSIONS))
+        assert kept and not kept & gone
+        assert await store.get_resource("deploy-service", "notes.md") == "successor"
+        assert (await store.get_version("deploy-service", "1.0.0")) is not None
+
     async def test_an_author_erasure_judges_a_deleted_skill_by_its_last_version(
         self, skill_blobs: InMemorySkillResourceBlobs,
     ) -> None:
