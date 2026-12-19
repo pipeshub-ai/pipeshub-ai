@@ -779,7 +779,7 @@ class KnowledgeGraph:
             text += f"\n\n{TURN_DATES_NOTE}" + (
                 " Within them, widen or drop this call's own date filters." if own_dated else ""
             )
-        elif had_time_filters and len(view.rows) < 3 and not preparing:
+        elif not turn_dated and had_time_filters and len(view.rows) < 3:
             text += (
                 "\n\nHint: few/no results with this time range. Try widening the "
                 "range (pad +/- 1 day) or retry without time filters to see all "

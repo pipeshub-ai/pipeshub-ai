@@ -22,7 +22,6 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     dates_note,
     limited_scope_note,
     load_entity_access_context,
-    undated_cursor,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     LOOKUP_FAILED_MSG,
@@ -62,6 +61,7 @@ from app.modules.retrieval.entity_permissions import (
     readable_spellings,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
+from app.modules.retrieval.turn_filters import turn_window, unwindowed_cursor
 from app.utils.chat_helpers import (
     get_record_id_shortener_if_enabled,
     resolve_frontend_url,
@@ -202,6 +202,12 @@ async def execute_find_records_by_value(
     if wanted_sources:
         given["source_ids"] = wanted_sources
     bounded_limit = min(max(1, limit or _DEFAULT_LIMIT), _MAX_LIMIT)
+    try:
+        # A cursor is a place in one window's hits: in another it would skip the hits before it. Read before anything is
+        # loaded, so a bad cursor costs no reads. The window is the turn's, as the context below holds it.
+        resume = _parse_resume(unwindowed_cursor(cursor, turn_window(state)))
+    except ValueError as exc:
+        return False, str(exc)
     org_id = state.get("org_id") or ""
     user_id = knowledge_user_id_of(state)
     graph = state["graph_provider"]
@@ -212,11 +218,6 @@ async def execute_find_records_by_value(
         # The turn's dates hold the name's link and every matched record, in the store's query.
         context = await load_entity_access_context(state, turn_dates=True)
         window = dict(context.time_range) if context.time_range else None
-        try:
-            # A cursor is a place in one window's hits: in another it would skip the hits before it.
-            resume = _parse_resume(undated_cursor(cursor, context))
-        except ValueError as exc:
-            return False, str(exc)
         if name:
             linked, failure, caveats = await _link_name(state, graph, context, name, kinds)
             if failure:

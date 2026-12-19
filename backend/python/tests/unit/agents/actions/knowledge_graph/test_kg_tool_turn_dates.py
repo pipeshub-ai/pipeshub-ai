@@ -724,6 +724,19 @@ class TestValueCursorsKeepTheirDates:
         assert not ok and text == values.NAME_TOO_SLOW_MSG
 
 
+    async def test_a_bad_cursor_on_an_undated_turn_is_refused_before_anything_is_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """As on main: the cursor is read first, so a bad one gets the cursor error and loads no access context."""
+        load = AsyncMock(side_effect=AssertionError("loaded the access context"))
+        monkeypatch.setattr(values, "load_entity_access_context", load)
+        ok, text = await self._page(None, "not-a-cursor")
+        assert not ok and "cursor" in text.lower() and "LOOKUP" not in text.upper()
+        load.assert_not_awaited()
+        state = self._state(TURN)
+        ok, text = await values.execute_find_records_by_value(state, amount_min=10, currency="USD", limit=1, cursor="0~0123456789")
+        assert not ok and "other dates" in text
+        load.assert_not_awaited()
+
+
 class TestCursorTags:
     def test_a_json_cursor_holding_a_tilde_is_kept_on_an_undated_turn(self) -> None:
         cursor = '{"offset":1,"label":"~"}'
@@ -938,6 +951,20 @@ class TestSelectedNodesUnderDates:
         assert f'cursor="{_w(_selection_cursor(1))}"' in dated
         undated = await self._list(monkeypatch, nodes, None, page_size=1)
         assert f'cursor="{_selection_cursor(1)}"' in undated
+
+
+async def test_an_undated_navigation_with_its_own_dates_keeps_the_retry_hint_while_preparing() -> None:
+    """As on main: a call's own dates that leave fewer than three rows get the retry hint on an undated turn, whether or
+    not the listing is still being prepared. A dated turn gives its own note instead, and none while preparing."""
+    for preparing in (True, False):
+        resp = _hub()
+        resp.preparing = preparing
+        (ok, text), _ = await _navigate(_nav_state(), resp, node_id="space-1", created_after="1970-01-12")
+        assert "retry without time filters" in text, (preparing, text)
+    resp = _hub()
+    resp.preparing = True
+    (ok, text), _ = await _navigate(_nav_state(TURN), resp, node_id="space-1", created_after="1970-01-12")
+    assert "retry without time filters" not in text and TURN_DATES_NOTE not in text
 
 
 async def test_a_preparing_dated_navigation_does_not_say_the_dates_were_looked_at() -> None:
