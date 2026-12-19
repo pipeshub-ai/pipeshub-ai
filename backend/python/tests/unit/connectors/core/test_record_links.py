@@ -9,6 +9,7 @@ from app.connectors.core.base.data_processor.record_links import (
     addresses_linking_to,
     canonical_address,
     link_target,
+    markdown_prose,
     mentions_in,
     related_for_urls,
 )
@@ -194,3 +195,38 @@ class TestMentionsIn:
         text = " ".join(f"PA-{n}" for n in range(1, MAX_ISSUE_KEYS + 20))
         assert len(mentions_in(text)) == MAX_ISSUE_KEYS
 
+
+
+class TestMarkdownProse:
+    """What of a Markdown body is the author's prose: code and HTML comments carry pasted logs and the examples an
+    issue template ships, which would link every issue opened from it."""
+
+    def test_html_comment_is_dropped(self) -> None:
+        body = "Steps\n<!-- e.g. https://github.com/acme/api/issues/1 or PROJ-123 -->\nSee OPS-7"
+        assert mentions_in(markdown_prose(body)) == mentions_in("Steps\n \nSee OPS-7")
+
+    def test_unclosed_comment_runs_to_the_end(self) -> None:
+        assert markdown_prose("Fix OPS-7 <!-- e.g. PROJ-123").strip() == "Fix OPS-7"
+
+    @pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+    def test_fenced_code_is_dropped(self, fence: str) -> None:
+        body = f"Crash in OPS-7\n{fence}text\nERROR UTF-8 https://github.com/acme/api/issues/12\n{fence}\nafter"
+        prose = markdown_prose(body)
+        assert "issues/12" not in prose and "UTF-8" not in prose
+        assert "OPS-7" in prose and "after" in prose
+
+    def test_a_closed_fence_in_a_crlf_body_keeps_the_text_after_it(self) -> None:
+        prose = markdown_prose("Crash\r\n```\r\nSHA-256\r\n```\r\nSee OPS-12 https://github.com/acme/api/issues/3")
+        assert "SHA-256" not in prose
+        assert "OPS-12" in prose and "issues/3" in prose
+
+    def test_unclosed_fence_runs_to_the_end(self) -> None:
+        assert "SHA-256" not in markdown_prose("OPS-7\n```\nSHA-256")
+
+    def test_inline_code_is_dropped(self) -> None:
+        prose = markdown_prose("Set `ISO-8601` dates, then ``a ` b https://x.example/y`` and OPS-7")
+        assert "ISO-8601" not in prose and "x.example" not in prose and "OPS-7" in prose
+
+    def test_prose_is_kept(self) -> None:
+        body = "Fixes [OPS-7](https://acme.atlassian.net/browse/OPS-7), see https://drive.google.com/file/d/abc/view"
+        assert markdown_prose(body) == body

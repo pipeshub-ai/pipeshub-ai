@@ -227,6 +227,25 @@ def _walk_text(body: object, texts: list[str], urls: list[str], depth: int = 0) 
             _walk_text(body[key], texts, urls, depth + 1)
 
 
+# An HTML comment, to its end or the end of the text.
+_HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+# A fenced code block: up to its closing fence (the same character, at least as long) or the end of the text.
+_FENCED_CODE = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)", re.DOTALL | re.MULTILINE)
+# An inline code span: a run of backticks up to the next run of the same length.
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
+
+
+def markdown_prose(text: str) -> str:
+    """``text`` without its code and HTML comments, for ``mentions_in``. Issue templates ship example links in
+    comments, and pasted logs carry addresses and key-shaped words ("UTF-8"); neither is something the author
+    meant to point at."""
+    # Bodies from GitHub's web editor end lines with CRLF; the fence patterns anchor on "\n" alone.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _HTML_COMMENT.sub(" ", text)
+    text = _FENCED_CODE.sub("\n", text)
+    return _INLINE_CODE.sub(" ", text)
+
+
 def mentions_in(*bodies: object) -> list[RelatedExternalRecord]:
     """The records a record's own text names: every web address it contains,
     and every Jira issue key.
