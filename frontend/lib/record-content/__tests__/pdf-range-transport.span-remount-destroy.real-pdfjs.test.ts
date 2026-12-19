@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * RecordRangeTransport driven by the real pdf.js 4.10.38 (legacy build).
+ * RecordRangeSource driven by the real pdf.js 4.10.38 (legacy build).
  * Attacks: requests over the 8 MiB span at odd boundaries, a short / long / refused answer mid-span,
  * the whole-file fallback, repeated range requests, remounting twice, and a remount while a range is in flight.
  */
@@ -13,7 +13,7 @@ const pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as typeof import
 const { openRecordRange, RECORD_RANGE_LOADER_OPTIONS, RECORD_RANGE_MAX_SPAN_BYTES } = await import('../pdf-range-transport');
 type RangeRequest = import('../pdf-range-transport').RangeRequest;
 type RangeAnswer = import('../pdf-range-transport').RangeAnswer;
-type Transport = import('../pdf-range-transport').RecordRangeTransport;
+type Handle = import('../pdf-range-transport').RecordRangeHandle;
 
 const MIB = 1024 * 1024;
 const SEED = 918273645;
@@ -79,7 +79,8 @@ function buildPdf(contentBytes: number, prePad: number, postPad: number): Uint8A
   return out;
 }
 
-type Fault = 'short' | 'long' | '200' | '416' | 'throw';
+/** 'throw' fails the span on every try; 'throw-once' fails it once, so its retry is answered. */
+type Fault = 'short' | 'long' | '200' | '416' | 'throw' | 'throw-once';
 
 function serverFor(bytes: Uint8Array, opts: { delayMs?: number; faultAt?: number; fault?: Fault; begins?: Set<number> } = {}) {
   let faulted = 0;
@@ -90,7 +91,8 @@ function serverFor(bytes: Uint8Array, opts: { delayMs?: number; faultAt?: number
     if (opts.delayMs) await new Promise((res) => setTimeout(res, opts.delayMs));
     if (r.signal.aborted) throw new Error('aborted');
     const last = Math.min(r.last, bytes.length - 1);
-    if (opts.faultAt === n || (opts.faultAt === -1 && !opts.begins?.has(r.first) && r.first !== 0 && !faulted && (faulted = r.first) > 0)) {
+    const failsAgain = opts.fault === 'throw' && faulted > 0 && faulted === r.first;
+    if (failsAgain || opts.faultAt === n ||(opts.faultAt === -1 && !opts.begins?.has(r.first) && r.first !== 0 && !faulted && (faulted = r.first) > 0)) {
       if (opts.fault === 'short') return { status: 206, bytes: bytes.slice(r.first, last), total: bytes.length, etag: '"v2-qa"' };
       if (opts.fault === 'long') return { status: 206, bytes: bytes.slice(r.first, last + 2), total: bytes.length, etag: '"v2-qa"' };
       if (opts.fault === '200') return { status: 200 };
@@ -106,9 +108,10 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | 'timeout'> {
   return Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms))]);
 }
 
-function load(transport: Transport, length: number) {
+/** One viewer's document, read through its own handle (`transport.forViewer()`), as OwnedPdfLoader does. */
+function load(handle: Handle, length: number) {
   return pdfjs.getDocument({
-    range: transport,
+    range: handle,
     length,
     ...RECORD_RANGE_LOADER_OPTIONS,
     isEvalSupported: false,
@@ -116,8 +119,8 @@ function load(transport: Transport, length: number) {
   } as Parameters<typeof pdfjs.getDocument>[0]);
 }
 
-async function renderPageOne(transport: Transport, length: number, ms = 10_000) {
-  const task = load(transport, length);
+async function renderPageOne(handle: Handle, length: number, ms = 10_000) {
+  const task = load(handle, length);
   const doc = await withTimeout(task.promise, ms).catch((e) => `error:${String(e)}` as const);
   if (typeof doc === 'string') return { result: doc === 'timeout' ? 'document-timeout' : doc, task };
   const page = await withTimeout(doc.getPage(1), ms).catch((e) => `error:${String(e)}` as const);
@@ -148,7 +151,7 @@ describe('spans over 8 MiB at odd boundaries (real pdf.js)', () => {
     try {
       const out = await openRecordRange({ recordId: 'r1', fetcher: s.fetcher, onFallback: fallback });
       if (out.mode !== 'range') throw new Error('range mode expected');
-      const r = await renderPageOne(out.transport, out.length);
+      const r = await renderPageOne(out.transport.forViewer(), out.length);
       expect(r.result).toBe('ok');
       expect(fallback).not.toHaveBeenCalled();
       expect(u.seen.map(String)).toEqual([]);
@@ -183,19 +186,20 @@ describe('a fault in the middle of a split request (real pdf.js)', () => {
     try {
       const out = await openRecordRange({ recordId: 'r1', fetcher: s.fetcher, onFallback: fallback });
       if (out.mode !== 'range') throw new Error('range mode expected');
-      const req = out.transport.requestDataRange.bind(out.transport);
-      out.transport.requestDataRange = (b: number, e: number) => {
+      const v = out.transport.forViewer();
+      const req = v.requestDataRange.bind(v);
+      v.requestDataRange = (b: number, e: number) => {
         begins.add(b);
         asked.push([b, e]);
         req(b, e);
       };
       const given: number[] = [];
-      const orig = out.transport.onDataRange.bind(out.transport);
-      (out.transport as unknown as { onDataRange: (b: number, c: Uint8Array) => void }).onDataRange = (b, c) => {
+      const orig = v.onDataRange.bind(v);
+      (v as unknown as { onDataRange: (b: number, c: Uint8Array) => void }).onDataRange = (b, c) => {
         given.push(b);
         orig(b, c);
       };
-      const r = await renderPageOne(out.transport, out.length, 3_000);
+      const r = await renderPageOne(v, out.length, 3_000);
       expect(r.result).not.toBe('ok');
       expect(fallback).toHaveBeenCalledTimes(1);
       expect(fallback).toHaveBeenCalledWith(reason);
@@ -211,6 +215,34 @@ describe('a fault in the middle of a split request (real pdf.js)', () => {
       u.off();
     }
   }, 30_000);
+
+  it('a span that fails once is fetched again: the page draws and range mode stays on', async () => {
+    const pdf = buildPdf(20 * MIB + 5, MIB + 3, MIB);
+    const begins = new Set<number>();
+    const s = serverFor(pdf, { faultAt: -1, fault: 'throw-once', begins });
+    const fallback = vi.fn();
+    const u = trapUnhandled();
+    try {
+      const out = await openRecordRange({ recordId: 'r1', fetcher: s.fetcher, onFallback: fallback });
+      if (out.mode !== 'range') throw new Error('range mode expected');
+      const v = out.transport.forViewer();
+      const req = v.requestDataRange.bind(v);
+      v.requestDataRange = (b: number, e: number) => {
+        begins.add(b);
+        req(b, e);
+      };
+      const r = await renderPageOne(v, out.length, 5_000);
+      expect(r.result).toBe('ok');
+      expect(fallback).not.toHaveBeenCalled();
+      const at = s.faulted();
+      expect(at).toBeGreaterThan(0);
+      expect(s.requests.filter((q) => q.first === at)).toHaveLength(2);
+      expect(u.seen.map(String)).toEqual([]);
+      await r.task.destroy();
+    } finally {
+      u.off();
+    }
+  }, 30_000);
 });
 
 describe('repeated requests and remounts (real pdf.js)', () => {
@@ -219,7 +251,7 @@ describe('repeated requests and remounts (real pdf.js)', () => {
     const s = serverFor(pdf);
     const out = await openRecordRange({ recordId: 'r1', fetcher: s.fetcher });
     if (out.mode !== 'range') throw new Error('range mode expected');
-    const r = await renderPageOne(out.transport, out.length);
+    const r = await renderPageOne(out.transport.forViewer(), out.length);
     expect(r.result).toBe('ok');
     const n = s.requests.length;
     const again = await withTimeout(r.page!.getOperatorList(), 10_000);
@@ -239,9 +271,11 @@ describe('repeated requests and remounts (real pdf.js)', () => {
       const counts: number[] = [];
       for (let i = 0; i < 3; i++) {
         const before = s.requests.length;
-        const r = await renderPageOne(out.transport, out.length);
+        const v = out.transport.forViewer();
+        const r = await renderPageOne(v, out.length);
         expect(r.result, `document ${i + 1}`).toBe('ok');
         counts.push(s.requests.length - before);
+        v.release();
         await r.task.destroy();
       }
       expect(fallback).not.toHaveBeenCalled();
@@ -260,11 +294,13 @@ describe('repeated requests and remounts (real pdf.js)', () => {
       const out = await openRecordRange({ recordId: 'r1', fetcher: s.fetcher, onFallback: fallback });
       if (out.mode !== 'range') throw new Error('range mode expected');
       // mount 1 starts loading; it is unmounted (StrictMode, or Retry) while its range requests are in flight
-      const t1 = load(out.transport, out.length);
+      const v1 = out.transport.forViewer();
+      const t1 = load(v1, out.length);
       void t1.promise.then((d) => d.getPage(1)).then((p) => p.getOperatorList()).catch(() => undefined);
       await new Promise((r) => setTimeout(r, 120));
+      v1.release();
       await t1.destroy();
-      const r = await renderPageOne(out.transport, out.length);
+      const r = await renderPageOne(out.transport.forViewer(), out.length);
       await new Promise((res) => setTimeout(res, 800));
       expect(r.result).toBe('ok');
       expect(fallback).not.toHaveBeenCalled();
@@ -294,7 +330,7 @@ describe('letting go of a document whose range is unanswered (real pdf.js)', () 
     };
     const out = await openRecordRange({ recordId: 'r1', fetcher });
     if (out.mode !== 'range') throw new Error('range mode expected');
-    const r = await renderPageOne(out.transport, out.length, 2_000);
+    const r = await renderPageOne(out.transport.forViewer(), out.length, 2_000);
     expect(r.result).not.toBe('ok');
     if (mode === 'destroy-first') out.transport.destroy();
     const destroyed = await withTimeout(r.task.destroy().then(() => 'destroyed'), 5_000);
@@ -324,12 +360,13 @@ describe('letting go while the page content waits on a range (real pdf.js)', () 
     };
     const out = await openRecordRange({ recordId: 'r1', fetcher });
     if (out.mode !== 'range') throw new Error('range mode expected');
-    const req = out.transport.requestDataRange.bind(out.transport);
-    out.transport.requestDataRange = (b: number, e: number) => {
+    const v = out.transport.forViewer();
+    const req = v.requestDataRange.bind(v);
+    v.requestDataRange = (b: number, e: number) => {
       begins.add(b);
       req(b, e);
     };
-    const r = await renderPageOne(out.transport, out.length, 2_000);
+    const r = await renderPageOne(v, out.length, 2_000);
     expect(r.result).not.toBe('ok');
     expect(held.length).toBeGreaterThan(0);
     expect(held.every((sig) => !sig.aborted)).toBe(true);
@@ -354,7 +391,7 @@ describe('control: a bare pdf.js PDFDataRangeTransport (no product code)', () =>
       }
     }
     const t = new Bare(pdf.length, pdf.slice(0, MIB));
-    const r = await renderPageOne(t as unknown as Transport, pdf.length, 2_000);
+    const r = await renderPageOne(t as unknown as Handle, pdf.length, 2_000);
     expect(r.result).toBe('ops-timeout');
   }, 30_000);
 });
