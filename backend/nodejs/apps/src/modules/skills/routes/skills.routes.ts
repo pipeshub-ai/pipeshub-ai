@@ -88,13 +88,23 @@ const SKILL_CREATE_MAX_REQUEST_BYTES = 66 * 1024 * 1024;
 // `payload` holds the SKILL.md body (up to 200,000 characters, Python's `MAX_BODY_LENGTH`) and `paths` the paths.
 const SKILL_CREATE_MAX_FIELD_BYTES = 2 * 1024 * 1024;
 
-type Uploading = Request & { uploadingFileName?: string };
+type Uploading = Request & { oversizedFileName?: string };
 
-/** Notes the name of the file being read, so a file past its size limit can be named. Admits every file. */
-const noteFileName: multer.Options['fileFilter'] = (req, file, cb) => {
-  (req as Uploading).uploadingFileName = file.originalname;
-  cb(null, true);
-};
+/**
+ * `storage`, noting the first file that runs past the size limit so the refusal can name it. Noted from that file's
+ * own stream: the refusal can come after the next file has begun.
+ */
+function notingOversized(storage: multer.StorageEngine): multer.StorageEngine {
+  return {
+    _handleFile(req, file, cb) {
+      file.stream.once('limit', () => {
+        (req as Uploading).oversizedFileName ??= file.originalname;
+      });
+      storage._handleFile(req, file, cb);
+    },
+    _removeFile: (req, file, cb) => storage._removeFile(req, file, cb),
+  };
+}
 
 /**
  * A file past `maxBytes` is refused as "<name>: too large (limit N MB)", as the skills service words it; any other
@@ -106,7 +116,7 @@ function namingOversizedFile(
 ): RequestHandler {
   return (req, res, next) =>
     upload(req, res, (error?: unknown) => {
-      const name = (req as Uploading).uploadingFileName;
+      const name = (req as Uploading).oversizedFileName;
       if (
         error instanceof multer.MulterError &&
         error.code === 'LIMIT_FILE_SIZE' &&
@@ -182,17 +192,15 @@ export function createSkillsRouter(container: Container): Router {
 
   // Streamed to a private temporary folder, not held in memory, and streamed on to the skills service from there.
   const skillUpload = createMulter({
-    storage: requestDiskStorage(),
+    storage: notingOversized(requestDiskStorage()),
     limits: { fileSize: SKILL_UPLOAD_MAX_BYTES, files: 1 },
-    fileFilter: noteFileName,
   });
   const skillFileUpload = createMulter({
-    storage: requestDiskStorage(),
+    storage: notingOversized(requestDiskStorage()),
     limits: { fileSize: SKILL_FILE_MAX_BYTES, files: 1 },
-    fileFilter: noteFileName,
   });
   const skillCreateUpload = createMulter({
-    storage: requestDiskStorage(),
+    storage: notingOversized(requestDiskStorage()),
     limits: {
       fileSize: SKILL_FILE_MAX_BYTES,
       files: SKILL_CREATE_MAX_FILES,
@@ -200,7 +208,6 @@ export function createSkillsRouter(container: Container): Router {
       fieldSize: SKILL_CREATE_MAX_FIELD_BYTES,
     },
     maxRequestBytes: SKILL_CREATE_MAX_REQUEST_BYTES,
-    fileFilter: noteFileName,
   });
 
   // ---- Catalog / search --------------------------------------------------

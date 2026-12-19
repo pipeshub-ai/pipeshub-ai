@@ -192,6 +192,13 @@ describe('skills upload routes over HTTP', () => {
       expect(post.called).to.equal(false)
     })
 
+    it('names the file past the limit when other files follow it', async () => {
+      const r = await send('POST', '/with-files', create([['big.bin', FILE_CAP + 1], ['notes.md', 5], ['later.md', 5]]))
+      expect(r.status).to.equal(413)
+      expect(r.body.error).to.include({ code: 'HTTP_PAYLOAD_TOO_LARGE', message: 'big.bin: too large (limit 25 MB)' })
+      expect(post.called).to.equal(false)
+    })
+
     it('answers 501 files with 413', async () => {
       const files = Array.from({ length: 501 }, (_, i): [string, number] => [`f${i}.md`, 1])
       const r = await send('POST', '/with-files', create(files))
