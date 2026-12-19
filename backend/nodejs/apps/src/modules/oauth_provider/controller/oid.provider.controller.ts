@@ -28,7 +28,10 @@ import {
   cimdEnabled,
 } from '../services/client_metadata_document';
 import { renderAuthMd } from '../utils/auth-md';
-import { logOAuthRefusal } from '../utils/oauth-failure';
+import {
+  answerOAuthServerFailure,
+  logOAuthRefusal,
+} from '../utils/oauth-failure';
 import { Logger } from '../../../libs/services/logger.service';
 
 const logger = Logger.getInstance({ service: 'OAuth Provider' });
@@ -65,7 +68,7 @@ export class OIDCProviderController {
   async userInfo(
     req: OAuthRequest,
     res: Response,
-    next: NextFunction,
+    _next: NextFunction,
   ): Promise<void> {
     // OAuth data is attached by OAuthAuthMiddleware
     const { oauth } = req;
@@ -76,12 +79,13 @@ export class OIDCProviderController {
     // Only a live, enabled account answers, as on the rest of the API: removing an account revokes
     // its tokens, but a code exchange already under way can still mint one after the sweep, and
     // disabling an account leaves the tokens it holds in place. The account must be in the token's org.
-    // A failed read goes to the error handler: Express 4 would leave the request unanswered.
+    // A failed read is our failure, answered as the bearer check on this route answers one (503, retry):
+    // a 401 would tell the client to drop a token that may be fine, and Express 4 would leave a rejection unanswered.
     let user: UserDto | null;
     try {
       user = orgId ? await getUserRepository().getLiveById(userId) : null;
     } catch (error) {
-      next(error);
+      answerOAuthServerFailure(logger, res, error, 503);
       return;
     }
     const refusal =

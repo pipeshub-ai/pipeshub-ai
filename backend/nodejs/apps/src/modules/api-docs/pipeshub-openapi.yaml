@@ -36692,7 +36692,7 @@ paths:
                 scope: openid
         '503':
           description: |
-            PipesHub could not check the token now (its store did not answer): the token may be fine, so
+            PipesHub could not check the token or read its account now (its store did not answer): the token may be fine, so
             keep it and retry. Flat OAuth body, `error` is `temporarily_unavailable`.
           content:
             application/json:
