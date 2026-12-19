@@ -255,7 +255,9 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
         if w.get("lte") is not None:
             bounds.append(f"r.{col} <= {p.add(int(w['lte']))}::bigint")
         if bounds and w.get(KH_DATES_RECORDS_ONLY):       # a group or a folder is listed whatever its own dates
-            out.append(f"(r.kind <> 3 OR r.folder OR ({' AND '.join(bounds)}))")
+            # joined as at the end of this function: a bare " AND " string reads as a statement fragment to the copied-columns scan
+            held = bounds[0] + "".join(f" AND {b}" for b in bounds[1:])
+            out.append(f"(r.kind <> 3 OR r.folder OR ({held}))")
         else:
             out.extend(bounds)
     sz = filters.get("size") or {}

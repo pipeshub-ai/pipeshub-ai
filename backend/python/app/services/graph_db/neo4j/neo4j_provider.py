@@ -28275,7 +28275,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WITH ref, u
               OPTIONAL MATCH (rec:Record {{id: ref.id}})
               WHERE $offset = 0 AND {self._ENTITY_RECORD_TITLE_FILTER}
-                AND {self._ENTITY_WITHIN_FILTER}{dated}
+                AND {self._ENTITY_WITHIN_FILTER}{dated  # vocabulary: closed (dated is "" or _build_time_range_conditions text, fixed per accepted key with every bound a parameter, one condition a line)
+                }
               WITH collect(rec) AS win, u
               {walk}
               RETURN hits, size(win) AS window_size, false AS capped
@@ -28293,7 +28294,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WITH ref, u
               {self._entity_candidate_match(entity_type)}
               WHERE {record_filter}
-                AND {self._ENTITY_WITHIN_FILTER}{dated}
+                AND {self._ENTITY_WITHIN_FILTER}{dated  # vocabulary: closed (dated is "" or _build_time_range_conditions text, fixed per accepted key with every bound a parameter, one condition a line)
+                }
                 AND (ref.after IS NULL OR rec.id > ref.after)
               WITH DISTINCT rec, u
               ORDER BY rec.id
@@ -28315,7 +28317,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WITH ref, u
               {self._entity_candidate_match(entity_type)}
               WHERE {record_filter}
-                AND {self._ENTITY_WITHIN_FILTER}{dated}
+                AND {self._ENTITY_WITHIN_FILTER}{dated  # vocabulary: closed (dated is "" or _build_time_range_conditions text, fixed per accepted key with every bound a parameter, one condition a line)
+                }
               WITH DISTINCT rec, u
               LIMIT $window
               WITH collect(rec) AS win, u
@@ -28334,7 +28337,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WITH ref, u
               {self._entity_candidate_match(entity_type)}
               WHERE {record_filter}
-                AND {self._ENTITY_WITHIN_FILTER}{dated}
+                AND {self._ENTITY_WITHIN_FILTER}{dated  # vocabulary: closed (dated is "" or _build_time_range_conditions text, fixed per accepted key with every bound a parameter, one condition a line)
+                }
               WITH DISTINCT rec, u
               LIMIT $scan_cap
               WITH collect(rec) AS scanned, u

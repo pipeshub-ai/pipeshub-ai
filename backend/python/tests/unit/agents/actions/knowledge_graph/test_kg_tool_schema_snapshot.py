@@ -1,8 +1,9 @@
 """What the model is told about each knowledge tool (its path, descriptions and argument schema) is pinned.
 
-A change to a tool's code must not change these by accident: the snapshot in ``fixtures/kg_tool_schemas.json`` is
-rewritten only on purpose, with ``python -m tests.unit.agents.actions.knowledge_graph.test_kg_tool_schema_snapshot``
-run from ``backend/python``, and the diff is reviewed with the change.
+A change to a tool's code must not change these by accident: the snapshot in ``fixtures/kg_tool_schemas.json`` holds,
+per tool, a digest of each part (canonical JSON, SHA-256), so a failure names the tool and the part that changed
+without copying the tools' prose into a fixture. It is rewritten only on purpose, with
+``python -m tests.unit.agents.actions.knowledge_graph.test_kg_tool_schema_snapshot`` run from ``backend/python``.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from typing import Any
 from app.agent_loop_lib.tools.decorators import TOOL_META_ATTR
 from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 from app.agents.actions.knowledge_hub.knowledge_hub import KnowledgeHub
+from harness_core.contracts.canonical_json import canonical_digest
 
 SNAPSHOT = Path(__file__).parent / "fixtures" / "kg_tool_schemas.json"
 
@@ -49,9 +51,13 @@ def tool_surfaces() -> dict[str, Any]:
     return dict(sorted(out.items()))
 
 
+def surface_digests() -> dict[str, dict[str, str]]:
+    return {path: {part: canonical_digest(value) for part, value in sorted(surface.items())} for path, surface in tool_surfaces().items()}
+
+
 def test_every_knowledge_tool_tells_the_model_what_the_snapshot_says() -> None:
-    assert tool_surfaces() == json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    assert surface_digests() == json.loads(SNAPSHOT.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
-    SNAPSHOT.write_text(json.dumps(tool_surfaces(), indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    SNAPSHOT.write_text(json.dumps(surface_digests(), indent=2, sort_keys=True) + "\n", encoding="utf-8")

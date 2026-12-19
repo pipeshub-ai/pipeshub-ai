@@ -16,8 +16,6 @@ cache entry and are dropped (search) or require an explicit type (find).
 """
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +38,7 @@ from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.modules.retrieval.turn_filters import TURN_DATES_NOTE, turn_window
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.record_access import knowledge_user_id_of
+from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -89,8 +88,7 @@ _WINDOW_MARK = "~"
 
 
 def _window_tag(context: EntityAccessContext) -> str:
-    window = json.dumps(dict(context.time_range or {}), sort_keys=True)
-    return hashlib.sha256(window.encode()).hexdigest()[:10]
+    return canonical_sha256(dict(context.time_range or {}))[:10]
 
 
 def dated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
