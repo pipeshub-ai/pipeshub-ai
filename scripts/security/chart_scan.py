@@ -53,8 +53,20 @@ class ScanError(Exception):
     pass
 
 
+def overlay_required(overlay: Path = OVERLAY) -> tuple[str, ...]:
+    """The overlay's own profiles that must stay in the scan, from overlay/required-profiles.txt (one name per line). An
+    overlay directory without that file is an error, so deleting an overlay profile cannot shrink the scan unnoticed."""
+    if not overlay.is_dir():
+        return ()
+    listing = overlay / "required-profiles.txt"
+    if not listing.is_file():
+        raise ScanError(f"{overlay.name}/required-profiles.txt is missing: list the overlay's own chart profiles there")
+    names = [line.strip() for line in listing.read_text(encoding="utf-8").splitlines()]
+    return tuple(n for n in names if n and not n.startswith("#"))
+
+
 def load_profiles(directory: Path = PROFILES, overlay: Path | None = None,
-                  required: tuple[str, ...] = ()) -> dict[str, dict]:
+                  required: tuple[str, ...] = (), overlay_required: tuple[str, ...] = ()) -> dict[str, dict]:
     profiles: dict[str, dict] = {}
     paths = sorted(directory.glob("*.json"))
     missing = sorted(set(required) - {path.stem for path in paths})  # before the overlay, which cannot stand in
@@ -67,6 +79,9 @@ def load_profiles(directory: Path = PROFILES, overlay: Path | None = None,
                 raise ScanError(f"{path.name}: an overlay profile adds a profile; it cannot replace the reviewed "
                                 f"{directory.name}/{path.name}")
             paths.append(path)
+    gone = sorted(set(overlay_required) - {path.stem for path in paths})
+    if gone:
+        raise ScanError(f"required overlay chart profile(s) missing: {', '.join(gone)}")
     for path in paths:
         name = path.stem
         if not _NAME.match(name):
@@ -191,7 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         use_overlay = args.profiles_dir == PROFILES and args.exceptions_dir == EXCEPTIONS
         profiles = load_profiles(args.profiles_dir, OVERLAY / "chart-profiles" if use_overlay else None,
-                                 REQUIRED_PROFILES if args.profiles_dir == PROFILES else ())
+                                 REQUIRED_PROFILES if args.profiles_dir == PROFILES else (),
+                                 overlay_required(OVERLAY) if use_overlay else ())
         if args.list:
             print("\n".join(profiles))
             return 0

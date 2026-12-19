@@ -413,6 +413,31 @@ class OfflineAndProfilesTest(unittest.TestCase):
             (over / "b.json").unlink()
             self.assertEqual(sorted(chart_scan.load_profiles(base, over, required=("a", "b"))), ["a", "b"])
 
+    def test_an_overlay_names_its_required_profiles_and_each_must_exist(self) -> None:
+        # The overlay's own profiles (say airgap) must not vanish from the scan by deleting their file.
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = Path(tmp, "overlay")
+            (overlay / "chart-profiles").mkdir(parents=True)
+            with self.assertRaisesRegex(chart_scan.ScanError, "required-profiles.txt"):
+                chart_scan.overlay_required(overlay)
+            (overlay / "required-profiles.txt").write_text("# the overlay's own profiles\nairgap\n")
+            self.assertEqual(chart_scan.overlay_required(overlay), ("airgap",))
+            self.assertEqual(chart_scan.overlay_required(Path(tmp, "absent")), ())
+            base = Path(tmp, "base")
+            base.mkdir()
+            (base / "a.json").write_text("{}")
+            with self.assertRaisesRegex(chart_scan.ScanError, "airgap"):
+                chart_scan.load_profiles(base, overlay / "chart-profiles", overlay_required=("airgap",))
+            (overlay / "chart-profiles" / "airgap.json").write_text("{}")
+            self.assertEqual(sorted(chart_scan.load_profiles(base, overlay / "chart-profiles", overlay_required=("airgap",))),
+                             ["a", "airgap"])
+
+    def test_this_tree_overlay_requires_every_profile_it_ships(self) -> None:
+        if not chart_scan.OVERLAY.is_dir():
+            self.skipTest("no overlay in this tree")
+        self.assertEqual(sorted(chart_scan.overlay_required(chart_scan.OVERLAY)),
+                         sorted(p.stem for p in (chart_scan.OVERLAY / "chart-profiles").glob("*.json")))
+
     def test_the_required_profiles_are_the_committed_ones(self) -> None:
         self.assertEqual(sorted(chart_scan.REQUIRED_PROFILES), sorted(p.stem for p in chart_scan.PROFILES.glob("*.json")))
 
