@@ -44,6 +44,26 @@ async def test_an_id_with_a_nul_byte_names_nothing(store: GraphStore) -> None:
     await cases.check_an_id_with_a_nul_byte_names_nothing(store)
 
 
+async def test_a_record_flagged_deleted_with_a_non_boolean_is_live(store: GraphStore) -> None:
+    if store.kind == "arango":
+        # ArangoDB's collection schema refuses such a value on every write, so no record can hold one there.
+        world = cases.unindexed_world()
+        await store.load(world)
+        try:
+            with pytest.raises(Exception, match="schema"):
+                await store.provider.update_node(cases.QP, "records", {"isDeleted": "false"})
+        finally:
+            await store.clear(world)
+        return
+
+    async def flag(record_id: str) -> None:
+        await store.provider.client.execute_query(
+            "MATCH (r:Record {id: $id}) SET r.isDeleted = 'false'", parameters={"id": record_id},
+        )
+
+    await cases.check_a_record_flagged_deleted_with_a_non_boolean_is_live(store, flag)
+
+
 async def test_the_gate_and_org_node_kinds_hold_under_attack(store: GraphStore) -> None:
     await cases.check_the_gate_and_org_node_kinds_hold_under_attack(store)
 

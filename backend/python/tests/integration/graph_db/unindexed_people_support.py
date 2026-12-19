@@ -42,6 +42,8 @@ from tests.unit.modules.retrieval.people_world import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from tests.integration.graph_db.title_store_support import Store
 
 # Org A, not indexed yet: Priya wrote QP; Arjun wrote QA and Priya only edited it; Priya wrote QGONE (in the trash) and
@@ -194,6 +196,25 @@ async def check_the_gate_and_org_node_kinds_hold_under_attack(store: Store) -> N
         await store.clear(world)
 
 
+async def check_a_record_flagged_deleted_with_a_non_boolean_is_live(
+    store: Store, flag: Callable[[str], Awaitable[None]],
+) -> None:
+    """A record whose ``isDeleted`` holds something other than a boolean (``flag`` writes such a value past the writers'
+    schema, as an older document may hold it) is live, as the shared live-record predicate reads it on every store:
+    ``org_node_kinds`` names it and the gate keeps it."""
+    world = unindexed_world()
+    await store.load(world)
+    a = store.org(ORG_A)
+    try:
+        with store.scope(ORG_A):
+            await flag(QP)
+            kinds = await store.provider.org_node_kinds(a, [QP, P1])
+            held = await ids_by_turn_people(_state(store, world, ["author"]), store.provider, a, [QP])
+        assert kinds == {QP: "records", P1: "records"}, kinds
+        assert held == {QP}, held
+    finally:
+        await store.clear(world)
+
 def _legacy_app(key: str) -> dict[str, Any]:
     """An app as written before apps carried ``orgId``: none in its document."""
     return {"_key": key, "name": "Old Drive", "type": "DRIVE", "appGroup": "Google Workspace", "scope": "team",
@@ -298,6 +319,7 @@ async def check_an_id_with_a_nul_byte_names_nothing(store: Store) -> None:
 
 __all__ = [
     "check_a_legacy_app_is_its_orgs_alone",
+    "check_a_record_flagged_deleted_with_a_non_boolean_is_live",
     "check_a_record_indexed_mid_turn_is_admitted",
     "check_an_id_with_a_nul_byte_names_nothing",
     "check_forged_app_links_give_no_app_away",

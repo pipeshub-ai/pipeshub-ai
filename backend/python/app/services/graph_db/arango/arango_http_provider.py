@@ -26226,7 +26226,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 LET kind = FIRST(
                     FOR coll IN @colls
                         LET d = DOCUMENT(CONCAT(coll, "/", key))
-                        FILTER d != null AND d._key == key AND d.isDeleted != true
+                        FILTER d != null AND d._key == key AND {aql_live_record("d")}
                         FILTER coll == "{CollectionNames.APPS.value}" ? {aql_app_in_org("d", "@org_id")} : d.orgId == @org_id
                         RETURN coll
                 )

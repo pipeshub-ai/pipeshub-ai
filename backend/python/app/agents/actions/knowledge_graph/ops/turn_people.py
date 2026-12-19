@@ -169,10 +169,17 @@ async def ids_by_turn_people(
         return None
     kept, misses = await _held(people, state, graph_provider, org_id, node_ids)
     stored = (state or {}).get(TURN_PEOPLE_SCOPE_KEY)
-    if not isinstance(stored, _KeptScope) or stored.people is not people:
-        # Another call of the turn read the scope again meanwhile: the newer scope answers for the misses.
+    if isinstance(stored, _KeptScope) and stored.people is not people:
+        # Another call of the turn read the scope again meanwhile: the newer scope answers for the misses, and a miss
+        # indexed after that read is read again below as for any kept scope.
         current = await turn_people_scope(state)
-        return kept | {i for i in misses if current is not None and i in current.records}
+        stored = (state or {}).get(TURN_PEOPLE_SCOPE_KEY)
+        if current is None or not isinstance(stored, _KeptScope) or stored.people is not current:
+            return kept
+        kept |= {i for i in misses if i in current.records}
+        misses = {i: at for i, at in misses.items() if i not in kept}
+    if not isinstance(stored, _KeptScope):
+        return kept
     since = stored.read_at - _INDEXED_AFTER_SLACK_MS
     late = {i: at for i, at in misses.items() if at > since and stored.rechecked.get(i) != at}
     if not late:

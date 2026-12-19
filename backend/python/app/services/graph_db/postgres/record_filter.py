@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from app.services.graph_db.common.record_filter_indexes import (
     POSTGRES_RECORD_FILTER_INDEXES,
 )
+from app.services.graph_db.common.record_visibility import sql_live_record
 from app.services.graph_db.common.utils import people_param
 from app.services.graph_db.dated_scope import READ_BUDGET_FACTOR
 from app.services.graph_db.interface.graph_db_provider import record_filter_scope
@@ -76,8 +77,8 @@ _NODE_KIND_ORDER = ("records", "recordGroups", "apps")
 # $1 org, $2 node ids, $3 the collections in order. The partition names the org: a legacy app with no orgId is still its org's.
 _ORG_NODE_KINDS_SQL = """/* pipeshub:graph.org_node_kinds */ SELECT DISTINCT ON (n.id) n.id, n.coll FROM graph.nodes n
     WHERE n.org_id = $1 AND n.coll = ANY($3::text[]) AND n.id = ANY($2::text[])
-      AND NOT coalesce((n.doc->>'isDeleted')::boolean, false)
-    ORDER BY n.id, array_position($3::text[], n.coll)"""
+      AND <live>
+    ORDER BY n.id, array_position($3::text[], n.coll)""".replace("<live>", sql_live_record("n"))
 
 # $1 org, $2 vrids, $3 metadata filters, $4 limit, $5-$10 the date rule, $11/$12 the (vrid, id) cursor.
 _COPIES_SQL = """/* pipeshub:graph.record_filter_vrid_copies */ SELECT r.id, r.doc->>'virtualRecordId' AS vrid,

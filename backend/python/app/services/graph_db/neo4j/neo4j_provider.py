@@ -28956,7 +28956,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         parts = [
             f"""UNWIND $ids AS nid MATCH (n:{collection_to_label(coll)} {{id: nid}})
             WHERE {cypher_app_in_org("n", "$org_id") if coll == CollectionNames.APPS.value else "n.orgId = $org_id"}
-              AND coalesce(n.isDeleted, false) = false RETURN n.id AS id, '{coll}' AS kind"""
+              AND {cypher_live_record("n")} RETURN n.id AS id, '{coll}' AS kind"""
             for coll in order
         ]
         rows = await self.client.execute_query(" UNION ALL ".join(parts), parameters={"ids": ids, "org_id": org_id})

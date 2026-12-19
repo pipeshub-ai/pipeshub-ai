@@ -45,6 +45,13 @@ async def test_an_id_with_a_nul_byte_names_nothing(store: PgStore) -> None:
     await cases.check_an_id_with_a_nul_byte_names_nothing(store)
 
 
+async def test_a_record_flagged_deleted_with_a_non_boolean_is_live(store: PgStore) -> None:
+    async def flag(record_id: str) -> None:
+        await store.provider.update_node(record_id, "records", {"isDeleted": "maybe"})
+
+    await cases.check_a_record_flagged_deleted_with_a_non_boolean_is_live(store, flag)
+
+
 async def test_the_gate_and_org_node_kinds_hold_under_attack(store: PgStore) -> None:
     await cases.check_the_gate_and_org_node_kinds_hold_under_attack(store)
 
