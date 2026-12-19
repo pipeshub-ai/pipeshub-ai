@@ -929,16 +929,14 @@ async def _resolve_turn_filters(
     is_universal_agent = agent_id == "agentIdPlaceholder"
     # The chat extension reads the request's own filters first (a value there may not be a record selection), so the agent's sources
     # are resolved from the filters the user really chose.
+    # Under strict scope an empty list means no source. A hook that dropped one would leave a missing bucket, which the
+    # agent's sources fill, so the project's chat would search everything. Read before the hook, which may edit in place.
+    sent_empty = [key for key in ("apps", "kb") if strict and (requested_filters or {}).get(key) == []]
     resolved_request = await get_chat_extension().prepare_requested_filters(
         requested_filters, agent_id=agent_id, org_id=org_id, caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
     )
-    if strict and resolved_request is not None and requested_filters:
-        # Under strict scope an empty list means no source. A hook that dropped one would leave a missing bucket, which
-        # the agent's sources fill, so the project's chat would search everything.
-        resolved_request = {
-            **resolved_request,
-            **{key: [] for key in ("apps", "kb") if requested_filters.get(key) == [] and resolved_request.get(key) is None},
-        }
+    if sent_empty and resolved_request is not None:
+        resolved_request = {**resolved_request, **{key: [] for key in sent_empty if resolved_request.get(key) is None}}
     scope = resolve_agent_filters(
         agent_knowledge,
         dict(resolved_request) if resolved_request is not None else requested_filters,

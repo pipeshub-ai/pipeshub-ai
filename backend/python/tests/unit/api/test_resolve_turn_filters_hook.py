@@ -127,10 +127,18 @@ class _DropsEmptyLists(ChatExtension):
         return {k: v for k, v in (requested_filters or {}).items() if v != []}
 
 
+class _DropsEmptyListsInPlace(ChatExtension):
+    async def prepare_requested_filters(self, requested_filters, **_: object) -> object:
+        for key in [k for k, v in requested_filters.items() if v == []]:
+            del requested_filters[key]
+        return requested_filters
+
+
+@pytest.mark.parametrize("hook", [_DropsEmptyLists, _DropsEmptyListsInPlace])
 @pytest.mark.parametrize("agent_id", ["agentIdPlaceholder", "custom-agent-1"])
-async def test_under_strict_scope_a_list_sent_empty_stays_empty_whatever_the_hook_does(agent_id: str) -> None:
+async def test_under_strict_scope_a_list_sent_empty_stays_empty_whatever_the_hook_does(agent_id: str, hook: type) -> None:
     """A project with no sources sends empty lists: dropped, the agent's sources fill them and the chat reads all."""
-    with patch("app.api.routes.agent.get_chat_extension", return_value=_DropsEmptyLists()):
+    with patch("app.api.routes.agent.get_chat_extension", return_value=hook()):
         strict = await _resolve(agent_id, requested={"apps": [], "kb": []}, strict=True)
         loose = await _resolve(agent_id, requested={"apps": [], "kb": []}, strict=False)
     assert "app-1" not in [*strict["apps"], *strict.get("kb", [])]
