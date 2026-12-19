@@ -586,9 +586,12 @@ def check_node_locks(repo: Path) -> list[Finding]:
 
 # --- install commands -----------------------------------------------------------------------------------------
 
-# The flag as npm reads it: bare or `=true`; `=false` turns it off.
-_LOCK_ONLY = re.compile(r"(?:^|\s)--package-lock-only(?:=true)?(?=\s|$)")
-_IGNORE_SCRIPTS = re.compile(r"(?:^|\s)--ignore-scripts(?:=true)?(?=\s|$)")
+def _npm_flag_on(cmd: str, flag: str) -> bool:
+    """The flag as npm reads it: bare or `=true` is on, any other value off, and the last occurrence wins."""
+    values = re.findall(rf"(?:^|\s)--{re.escape(flag)}(=\S*)?(?=\s|$)", cmd)
+    return bool(values) and values[-1] in ("", "=true")
+
+
 _NPM_INSTALL = re.compile(r"\b(?:npm\s+(?:install|i|add)|yarn\s+(?:install|add)|pnpm\s+(?:install|i|add))(?=\s|$)|^\s*yarn\s*$")
 # A path-prefixed pip may be quoted (`"$VENV/bin/pip" install`): the closing quote sits before the space.
 _PIP_INSTALL = re.compile(r"\b(?:pip3?|python3?(?:\.\d+)?\s+-m\s+pip|uv\s+pip)[\"']?\s+install\b")
@@ -720,7 +723,7 @@ def check_install_commands(repo: Path) -> list[Finding]:
             text = cmd.strip()[:100]
             # npm's `--package-lock-only` installs nothing: it writes the lock that `npm ci` then installs from. Only
             # with `--ignore-scripts`, so no lifecycle script runs either. yarn and pnpm have no such flag.
-            lock_only = re.search(r"\bnpm\s", cmd) and _LOCK_ONLY.search(cmd) and _IGNORE_SCRIPTS.search(cmd)
+            lock_only = re.search(r"\bnpm\s", cmd) and _npm_flag_on(cmd, "package-lock-only") and _npm_flag_on(cmd, "ignore-scripts")
             if _NPM_INSTALL.search(cmd) and not lock_only:
                 found.append((Finding("NODE-CI", f"{rel}:{n}", f"use `npm ci` against a committed package-lock.json: {text}"), rel, cmd))
             if _PIP_INSTALL.search(cmd) and not _HASH_OPT.search(cmd):
