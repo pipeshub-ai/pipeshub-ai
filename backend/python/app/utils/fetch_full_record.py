@@ -47,6 +47,7 @@ from app.utils.chat_helpers import (
     keep_record_text_inside_connection,
     live_record_ids,
 )
+from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
 from app.utils.not_indexed import record_metadata_lines
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -492,7 +493,7 @@ class _RecordResolver:
         self, record_id: str, graph_record: dict[str, Any], status: str, reason: str = NOT_INDEXED_YET,
         **extra: str,
     ) -> tuple[str, dict[str, Any] | None, str | None]:
-        # Past the access check, so describing it reveals nothing.
+        # Called only with a grant that admits the record (decided again after a parse-now wait), so it reveals nothing.
         self.not_indexed[record_id] = {
             "status": status,
             "name": str(graph_record.get("recordName") or ""),
@@ -572,10 +573,23 @@ class _RecordResolver:
         """The resolution of a record asked for, once the wait is over."""
         graph_record = await self._with_viewer_link(self.waiting[record_id])
         outcome = self._parse_outcomes.get(record_id)
-        if outcome == READY:
-            return await self._read_stored(record_id, graph_record, await self._grant(record_id))
         if outcome == _GONE:
             return record_id, None, UNAVAILABLE
+        # The wait can outlast a revocation: access is decided again, the caller's own records included, before the
+        # record is read or described.
+        if self._gate is None:
+            return record_id, None, UNAVAILABLE
+        try:
+            grant = (await self._gate.decide_grants([record_id]))[record_id]
+        except Exception as exc:
+            log_failure(logger, "fetch_record.access_recheck_failed", exc, include_error_text=False, record_id=record_id)
+            return record_id, None, STORAGE_ERROR
+        if grant.decision == "denied":
+            return record_id, None, UNAVAILABLE
+        if grant.decision == "published_answer_only":
+            return record_id, None, PUBLICATION_ANSWER_ONLY
+        if outcome == READY:
+            return await self._read_stored(record_id, graph_record, grant)
         if outcome is not None:
             return await self._describe(record_id, graph_record, outcome)
         return await self._describe(

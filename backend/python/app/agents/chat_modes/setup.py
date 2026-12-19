@@ -950,6 +950,7 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
     from app.agents.actions.knowledge_graph.ops.fetch import (
         NO_ROOM_NOTE,
         execute_fetch_record,
+        is_unread_answer,
     )
     from app.agents.agent_loop.private_turn import (
         WHOLE_READ_FALLBACK_STATE_KEY,
@@ -975,7 +976,8 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
         if mapper is not None:
             state["citation_ref_mapper"] = mapper
         data, images = _read_parts(output.data) if output.success else (None, [])
-        if data and data != NO_ROOM_NOTE:
+        # A typed answer that read nothing (outside the filters, not ready yet) is no document text.
+        if data and data != NO_ROOM_NOTE and not is_unread_answer(data):
             read = data
             if images:
                 # A multimodal read's images go in the first call beside its text: the fetch already counted the

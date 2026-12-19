@@ -210,7 +210,7 @@ HELP_3307_TICKET = Record(
 
 def _only(kept: set[str]):  # noqa: ANN202
     """A turn scope that admits only ``kept``."""
-    async def within(state: Any, graph: Any, user_key: str, org_id: str, ids: list[str]) -> set[str]:  # noqa: ANN401
+    async def within(state: Any, graph: Any, user_key: str, org_id: str, ids: list[str], **_: object) -> set[str]:  # noqa: ANN401
         return set(ids) & kept
     return patch("app.agents.actions.knowledge_graph.knowledge_graph.ids_within_scope", within)
 
@@ -286,6 +286,33 @@ class TestAMatchThatIsDroppedDoesNotEndTheSearch:
         assert ok
         assert HELP_3307.record_name in text
         assert "HELP-3307-copy" not in text
+
+class TestAKbMatchOutsideTheTurnsFilters:
+    """A KB upload the user can open that only the turn's filters (its people or dates) leave out is said to be
+    outside them, as for a match found by id; one they cannot open still reads as not found."""
+
+    @staticmethod
+    def _refused_only_by_the_filters():  # noqa: ANN205
+        async def refused(_state: Any, _graph: Any, _key: str, _org: str, ids: list[str], **_: object) -> set[str]:  # noqa: ANN401
+            return set(ids)
+        return patch("app.agents.actions.knowledge_graph.knowledge_graph.ids_refused_by_turn_filters", refused)
+
+    async def test_a_readable_upload_is_said_to_be_outside_the_filters(self) -> None:
+        from app.agents.actions.knowledge_graph.ops.scope import OUTSIDE_FILTERS_MESSAGE
+
+        with _only(set()), self._refused_only_by_the_filters():
+            ok, text = await _lookup(_kb_only_chat(_graph(readable={f.id for f in FILES})), "HELP-3307")
+
+        assert ok and OUTSIDE_FILTERS_MESSAGE in text and HELP_3307.record_name not in text
+
+    async def test_an_upload_the_user_cannot_open_is_not_found(self) -> None:
+        from app.agents.actions.knowledge_graph.ops.scope import OUTSIDE_FILTERS_MESSAGE
+
+        with _only(set()), self._refused_only_by_the_filters():
+            ok, text = await _lookup(_kb_only_chat(_graph(readable=set())), "HELP-3307")
+
+        assert ok and OUTSIDE_FILTERS_MESSAGE not in text
+
 
 class TestKbOnlyChatAccess:
     async def test_a_record_the_user_cannot_read_stays_not_found(self) -> None:
