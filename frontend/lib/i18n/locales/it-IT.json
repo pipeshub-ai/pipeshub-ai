@@ -5504,6 +5504,8 @@
         "apiToken": "Token API",
         "credentialsHeading": "Credenziali (facoltative)",
         "credentialsHint": "Aggiungile ora oppure accedi in seguito dalla pagina del server.",
+        "credentialsHeadingRequired": "Credenziali",
+        "credentialsHintRequired": "Sono necessarie per salvare questo server.",
         "multiEnvIncomplete": "Compila tutte le variabili d'ambiente richieste oppure lasciale tutte vuote per connetterti in seguito.",
         "oauthPairRequired": "Inserisci sia il client ID sia il client secret, oppure lasciali entrambi vuoti.",
         "timeoutsHeading": "Timeout",

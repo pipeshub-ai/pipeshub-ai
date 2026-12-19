@@ -5432,6 +5432,8 @@
         "apiToken": "API token",
         "credentialsHeading": "Credentials (optional)",
         "credentialsHint": "Add them now, or sign in later from the server's page.",
+        "credentialsHeadingRequired": "Credentials",
+        "credentialsHintRequired": "Required to save this server.",
         "multiEnvIncomplete": "Fill in every required environment variable, or leave them all blank to connect later.",
         "oauthPairRequired": "Enter both the client ID and client secret, or leave both blank.",
         "timeoutsHeading": "Timeouts",
