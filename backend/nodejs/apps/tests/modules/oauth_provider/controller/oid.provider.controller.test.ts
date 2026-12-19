@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import crypto from 'crypto'
 import { OIDCProviderController } from '../../../../src/modules/oauth_provider/controller/oid.provider.controller'
 import { asRequestUser } from '../../../helpers/request-org-context'
+import { Logger } from '../../../../src/libs/services/logger.service'
 
 describe('OIDCProviderController', () => {
   let controller: OIDCProviderController
@@ -384,6 +385,7 @@ describe('OIDCProviderController', () => {
 
     it('answers 401 invalid_token for a disabled account, without its claims', async () => {
       stubLiveUser({ _id: 'user-1', orgId: ORG, email: 'x@example.com', isDisabled: true })
+      const debug = sinon.spy(Logger.prototype, 'debug')
       const req = {
         oauth: { scopes: ['openid', 'email'], payload: { userId: 'user-1', orgId: ORG } },
       } as any
@@ -394,6 +396,8 @@ describe('OIDCProviderController', () => {
         error: 'invalid_token',
         error_description: 'This account is disabled',
       })
+      // A refusal writes its one line, as every OAuth refusal does.
+      expect(debug.calledWith('oauth.request.refused', { code: 'invalid_token' })).to.be.true
     })
 
     it('should return user info with profile and email scopes', async () => {

@@ -27,6 +27,10 @@ import {
   cimdEnabled,
 } from '../services/client_metadata_document';
 import { renderAuthMd } from '../utils/auth-md';
+import { logOAuthRefusal } from '../utils/oauth-failure';
+import { Logger } from '../../../libs/services/logger.service';
+
+const logger = Logger.getInstance({ service: 'OAuth Provider' });
 
 /**
  * OpenID Connect Provider Controller
@@ -79,6 +83,7 @@ export class OIDCProviderController {
           ? 'This account is disabled'
           : undefined;
     if (!user || refusal !== undefined) {
+      logOAuthRefusal(logger, 'invalid_token');
       res.setHeader(
         'WWW-Authenticate',
         buildWwwAuthenticateHeader('invalid_token', refusal),
