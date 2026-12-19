@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
  "claimedTestFiles": 4613,
- "claimedTests": 50633,
+ "claimedTests": 50645,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -9685,7 +9685,7 @@
    "name": "Skills",
    "status": "built (creator scoping by CPS, merged at a168c7d5c)",
    "files": 48,
-   "tests": 677,
+   "tests": 685,
    "filesByLevel": {
     "component": 1,
     "contract": 2,
@@ -9700,7 +9700,7 @@
     "gate-slow": 1,
     "integration": 5,
     "integration-docker": 19,
-    "unit": 587
+    "unit": 595
    },
    "markers": {
     "docker": 6,
@@ -9782,7 +9782,7 @@
      "path": "backend/python/tests/unit/api/routes/test_slash1_shared_commands.py",
      "level": "unit",
      "markers": [],
-     "tests": 48
+     "tests": 54
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_durable_skill_learning.py",
@@ -9928,7 +9928,7 @@
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/share-adapter.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 8
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/skill-availability.test.ts",
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 981,
-   "tests": 21010,
+   "tests": 21019,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20829
+    "unit": 20838
    },
    "markers": {
     "ai_agents": 6,
@@ -21321,7 +21321,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_skills_no_overwrite.py",
      "level": "unit",
      "markers": [],
-     "tests": 47
+     "tests": 49
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_skills_sandbox_e2e.py",
@@ -21681,7 +21681,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_skill_files_in_blob_storage.py",
      "level": "unit",
      "markers": [],
-     "tests": 53
+     "tests": 54
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_skill_files_real_graph.py",
@@ -23695,7 +23695,7 @@
      "path": "backend/python/tests/unit/api/routes/test_slash1_shared_commands.py",
      "level": "unit",
      "markers": [],
-     "tests": 48
+     "tests": 54
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_speech.py",
@@ -28868,14 +28868,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 400,
-   "tests": 3012,
+   "tests": 3014,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 384
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2956
+    "unit": 2958
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30922,7 +30922,7 @@
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/share-adapter.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 8
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/skill-availability.test.ts",
@@ -31291,7 +31291,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 156,
-   "tests": 585,
+   "tests": 586,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 87,
@@ -31310,7 +31310,7 @@
     "gate-slow": 1,
     "integration": 11,
     "integration-docker": 28,
-    "unit": 390
+    "unit": 391
    },
    "markers": {
     "docker": 2,
@@ -32281,7 +32281,7 @@
      "path": "scripts/test_supply_chain.py",
      "level": "unit",
      "markers": [],
-     "tests": 101
+     "tests": 102
     },
     {
      "path": "scripts/test_workflow_lint.py",
