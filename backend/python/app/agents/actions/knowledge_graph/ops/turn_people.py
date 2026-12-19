@@ -124,7 +124,12 @@ async def turn_people_scope(state: dict[str, Any] | None, *, fresh: bool = False
         raise PermissionVerificationUnavailableError()
     else:
         people = people_scope_of_checked(scope.checked)
-    rechecked = cached.rechecked if isinstance(cached, _KeptScope) and cached.key == key else {}
+    # Another call of the turn may have stored a scope read after this one began: that newer scope stays, with the
+    # index times it marked re-checked.
+    stored = state.get(TURN_PEOPLE_SCOPE_KEY)
+    if isinstance(stored, _KeptScope) and stored.key == key and stored.read_at > read_at:
+        return stored.people
+    rechecked = stored.rechecked if isinstance(stored, _KeptScope) and stored.key == key else {}
     state[TURN_PEOPLE_SCOPE_KEY] = _KeptScope(key, people, read_at, rechecked)
     return people
 

@@ -1518,6 +1518,41 @@ class TestKeptScopeAndRecordsIndexedMidTurn:
         assert len(engine.calls) == 3
 
 
+    async def test_an_older_read_finishing_last_keeps_the_newer_scope(
+        self, predicate: FakePeoplePredicate, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Two calls read the scope again at once; the one that started first finishes last. The newer scope stays
+        kept, so a record only it holds is not lost while its index time stays marked as re-checked."""
+        import asyncio
+        import itertools
+
+        clock = itertools.count(1_000_000)
+        monkeypatch.setattr(turn_people, "get_epoch_timestamp_in_ms", lambda: next(clock))
+        state = self._state(predicate)
+        await turn_people_scope(state)
+        engine = state["retrieval_service"]
+        working = engine.allowed_scope
+        release = asyncio.Event()
+        started = asyncio.Event()
+
+        async def older_waits(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            scope = await working(*args, **kwargs)
+            started.set()
+            await release.wait()
+            return scope
+
+        engine.allowed_scope = older_waits
+        older = asyncio.create_task(turn_people_scope(state, fresh=True))
+        await started.wait()
+        engine.allowed_scope = working
+        engine.late.add("r-late")
+        newer = await turn_people_scope(state, fresh=True)
+        release.set()
+        await older
+        assert "r-late" in newer.records
+        assert "r-late" in state[turn_people.TURN_PEOPLE_SCOPE_KEY].people.records
+
+
 class TestIdsWithANulByte:
     """No stored id holds a NUL byte (PostgreSQL text refuses one): such an id is refused as unknown, before any read,
     so it never fails a store's read and never counts as a failed check."""

@@ -74,9 +74,11 @@ _MATCHING_SQL = """/* pipeshub:graph.record_filter_matching */ SELECT r.id FROM 
 
 # A record wins over a group or app sharing its id.
 _NODE_KIND_ORDER = ("records", "recordGroups", "apps")
-# $1 org, $2 node ids, $3 the collections in order. The partition names the org: a legacy app with no orgId is still its org's.
+# $1 org, $2 node ids, $3 the collections in order. A record or group names its org; an app with no orgId (written before
+# apps carried one) is its partition's.
 _ORG_NODE_KINDS_SQL = """/* pipeshub:graph.org_node_kinds */ SELECT DISTINCT ON (n.id) n.id, n.coll FROM graph.nodes n
     WHERE n.org_id = $1 AND n.coll = ANY($3::text[]) AND n.id = ANY($2::text[])
+      AND CASE WHEN n.coll = 'apps' THEN coalesce(n.doc->>'orgId', '') IN ('', $1) ELSE n.doc->>'orgId' = $1 END
       AND <live>
     ORDER BY n.id, array_position($3::text[], n.coll)""".replace("<live>", sql_live_record("n"))
 

@@ -215,6 +215,24 @@ async def check_a_record_flagged_deleted_with_a_non_boolean_is_live(
     finally:
         await store.clear(world)
 
+async def check_a_node_whose_document_names_another_org_is_not_this_orgs(store: Store) -> None:
+    """PostgreSQL: a record or group stored in org A's partition whose document names org B, or an app stamped org B
+    there, is not org A's; an app with no ``orgId`` still goes by its partition."""
+    world = unindexed_world()
+    await store.load(world)
+    a, b = store.org(ORG_A), store.org(ORG_B)
+    try:
+        with store.scope(ORG_A):
+            for coll, key in (("records", QP), ("recordGroups", f"rg-{a}"), ("apps", f"app-{a}")):
+                await store.provider.update_node(key, coll, {"orgId": b})
+            kinds = await store.provider.org_node_kinds(a, [QP, f"rg-{a}", f"app-{a}", P1])
+            held = await ids_by_turn_people(_state(store, world, ["author"]), store.provider, a, [QP, f"rg-{a}", f"app-{a}"])
+        assert kinds == {P1: "records"}, kinds
+        assert held == set(), held
+    finally:
+        await store.clear(world)
+
+
 def _legacy_app(key: str) -> dict[str, Any]:
     """An app as written before apps carried ``orgId``: none in its document."""
     return {"_key": key, "name": "Old Drive", "type": "DRIVE", "appGroup": "Google Workspace", "scope": "team",
@@ -319,6 +337,7 @@ async def check_an_id_with_a_nul_byte_names_nothing(store: Store) -> None:
 
 __all__ = [
     "check_a_legacy_app_is_its_orgs_alone",
+    "check_a_node_whose_document_names_another_org_is_not_this_orgs",
     "check_a_record_flagged_deleted_with_a_non_boolean_is_live",
     "check_a_record_indexed_mid_turn_is_admitted",
     "check_an_id_with_a_nul_byte_names_nothing",

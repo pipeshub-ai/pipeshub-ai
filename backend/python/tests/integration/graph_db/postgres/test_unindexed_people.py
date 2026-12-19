@@ -67,3 +67,7 @@ async def test_org_node_kinds_reads_only_the_bound_org(store: PgStore) -> None:
         await store.provider.org_node_kinds(a, [cases.QP])
     with store.scope(cases.ORG_A), pytest.raises(OrgMismatch):
         await store.provider.org_node_kinds(b, [cases.QB])
+
+
+async def test_a_node_whose_document_names_another_org_is_not_this_orgs(store: PgStore) -> None:
+    await cases.check_a_node_whose_document_names_another_org_is_not_this_orgs(store)
