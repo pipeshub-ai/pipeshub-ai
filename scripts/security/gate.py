@@ -206,7 +206,14 @@ def part_gitleaks(ctx: Ctx) -> Result:
     binary = ensure_pinned_binary(ctx, "gitleaks")
     config = ctx.config_dir / "gitleaks.toml"
     report = Path(tempfile.mkdtemp(prefix="gl.")) / "gitleaks.json"
-    # The reviewed-false-positive list lives beside the config (code-owned), not at the default ./.gitleaksignore.
+    # The reviewed-false-positive list lives beside the config (code-owned). gitleaks also reads a .gitleaksignore in the
+    # scanned tree whatever --gitleaks-ignore-path says, so any such file would let a change hide a secret: refuse it.
+    stray = [p for p in ctx.git("ls-files", "-z", "--", ":(glob)**/.gitleaksignore").split("\0") if p]
+    if (ctx.repo / ".gitleaksignore").exists() and ".gitleaksignore" not in stray:
+        stray.append(".gitleaksignore")
+    if stray:
+        raise GateError(f"a .gitleaksignore in the tree is not allowed ({', '.join(stray[:5])}); reviewed false "
+                        f"positives go in scripts/security/gitleaksignore")
     ignore = ctx.config_dir / "gitleaksignore"
     common = [binary, "--no-banner", "--redact", "-c", str(config), "--gitleaks-ignore-path", str(ignore),
               "--report-path", str(report)]

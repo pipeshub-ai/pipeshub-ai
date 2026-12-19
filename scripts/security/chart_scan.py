@@ -32,7 +32,8 @@ REPO = Path(os.environ.get("REPO_ROOT", HERE.parents[1]))
 PROFILES = HERE / "chart-profiles"
 EXCEPTIONS = HERE / "chart-exceptions"
 # A site-specific layer, absent from this tree by default: overlay/chart-profiles/<name>.json adds a profile (it cannot
-# replace a committed one), and overlay/chart-exceptions/<name>.txt replaces that profile's exception file. A change under
+# replace a committed one), and overlay/chart-exceptions/<name>.txt may only narrow a committed profile's
+# exception file (exceptions_for). A change under
 # overlay/ runs the chart part of the gate (gate.py CHART_RE).
 OVERLAY = HERE / "overlay"
 CHART = "deployment/helm/pipeshub-ai"
@@ -111,6 +112,32 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=False, capture_output=True, text=True, **kw)
 
 
+def _exception_keys(path: Path) -> set[tuple[str, str]]:
+    keys = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if parts and not parts[0].startswith("#") and len(parts) >= 2:
+            keys.add((parts[0], parts[1]))
+    return keys
+
+
+def exceptions_for(name: str, exceptions_dir: Path = EXCEPTIONS, overlay_exceptions: Path | None = None) -> Path | None:
+    """The exception file that gates a profile. An overlay file is the list of an overlay-only profile; for a committed
+    profile it may only narrow the reviewed chart-exceptions/<name>.txt (a site whose render has fewer findings), never
+    accept a finding that file does not list."""
+    committed = exceptions_dir / f"{name}.txt"
+    over = overlay_exceptions / f"{name}.txt" if overlay_exceptions is not None else None
+    if over is None or not over.is_file():
+        return committed if committed.is_file() else None
+    allowed = _exception_keys(committed) if committed.is_file() else None
+    if allowed is not None or (exceptions_dir / ".." / "chart-profiles" / f"{name}.json").resolve().is_file():
+        extra = sorted(_exception_keys(over) - (allowed or set()))
+        if extra:
+            raise ScanError(f"overlay/chart-exceptions/{name}.txt accepts findings the reviewed {exceptions_dir.name}/"
+                            f"{name}.txt does not list: " + ", ".join(" ".join(k) for k in extra[:10]))
+    return over
+
+
 def scan_profile(name: str, profile: dict, out: Path, repo: Path = REPO, exceptions_dir: Path = EXCEPTIONS,
                  overlay_exceptions: Path | None = None) -> list[str]:
     """Render, scan and gate one profile; return the problems (empty when it passes)."""
@@ -134,10 +161,11 @@ def scan_profile(name: str, profile: dict, out: Path, repo: Path = REPO, excepti
     if res.returncode != 0 or not report.is_file():
         return [f"{name}: trivy config failed: {res.stderr.strip()}"]
     run(["trivy", "convert", "--format", "table", "--output", str(work / "trivy-config.txt"), str(report)])
-    exceptions = exceptions_dir / f"{name}.txt"
-    if overlay_exceptions is not None and (overlay_exceptions / f"{name}.txt").is_file():
-        exceptions = overlay_exceptions / f"{name}.txt"
-    if not exceptions.is_file():
+    try:
+        exceptions = exceptions_for(name, exceptions_dir, overlay_exceptions)
+    except ScanError as err:
+        return [f"{name}: {err}"]
+    if exceptions is None:
         exceptions = work / "no-exceptions.txt"
         exceptions.write_text("", encoding="utf-8")
     res = run([sys.executable, "-I", str(gate), "check", str(report), "--exceptions", str(exceptions)])

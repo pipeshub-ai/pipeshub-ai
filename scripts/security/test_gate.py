@@ -317,6 +317,24 @@ class PartEdgeTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--gitleaks-ignore-path") + 1], str(HERE / "gitleaksignore"))
         self.assertTrue((HERE / "gitleaksignore").is_file())
 
+    def test_a_gitleaksignore_in_the_scanned_tree_fails_the_part(self) -> None:
+        # gitleaks reads ./.gitleaksignore even with --gitleaks-ignore-path, so a change could hide a secret with one.
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "-C", tmp, "init", "-q"], check=True)
+            ctx = gate.Ctx(repo=Path(tmp), base="b" * 40)
+            for rel in (".gitleaksignore", "sub/.gitleaksignore"):
+                path = Path(tmp, rel)
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("abc:planted.txt:generic-api-key:1\n")
+                if rel.startswith("sub/"):
+                    subprocess.run(["git", "-C", tmp, "add", rel], check=True)
+                with mock.patch.object(gate, "ensure_pinned_binary", return_value="gitleaks"), \
+                        mock.patch.object(gate, "run", side_effect=AssertionError("gitleaks ran")):
+                    with self.assertRaisesRegex(gate.GateError, "gitleaksignore in the tree"):
+                        gate.part_gitleaks(ctx)
+                path.unlink()
+                subprocess.run(["git", "-C", tmp, "rm", "-q", "--cached", "--ignore-unmatch", rel], check=True)
+
     def test_a_deletion_only_change_still_runs_the_chart_and_hardening_parts(self) -> None:
         # Deleting an exception file un-accepts nothing by itself, but it changes what the gate accepts: scan it.
         with tempfile.TemporaryDirectory() as tmp:
@@ -380,6 +398,34 @@ class OfflineAndProfilesTest(unittest.TestCase):
             (over / "a.json").write_text('{"set": ["x=2"]}')
             with self.assertRaisesRegex(chart_scan.ScanError, "a.json.*replace"):
                 chart_scan.load_profiles(base, over)
+
+    def test_an_overlay_exception_file_may_only_narrow_a_committed_list(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp, "chart-exceptions")
+            over = Path(tmp, "overlay")
+            base.mkdir()
+            over.mkdir()
+            (base / "dind.txt").write_text("KSV-0017 Deployment/x/dind privileged\nKSV-0014 Deployment/x/dind root\n")
+            self.assertEqual(chart_scan.exceptions_for("dind", base, over), base / "dind.txt")
+            (over / "dind.txt").write_text("# narrower\nKSV-0017 Deployment/x/dind privileged, edition render\n")
+            self.assertEqual(chart_scan.exceptions_for("dind", base, over), over / "dind.txt")
+            (over / "dind.txt").write_text("KSV-0017 Deployment/x/dind ok\nKSV-0017 Deployment/y/new accept me\n")
+            with self.assertRaisesRegex(chart_scan.ScanError, "KSV-0017 Deployment/y/new"):
+                chart_scan.exceptions_for("dind", base, over)
+            # A committed profile with no committed list (say default with no findings) gets no overlay list either.
+            Path(tmp, "chart-profiles").mkdir()
+            Path(tmp, "chart-profiles", "default.json").write_text("{}")
+            (over / "default.txt").write_text("KSV-0017 Deployment/z/c accept everything\n")
+            with self.assertRaisesRegex(chart_scan.ScanError, "default.txt"):
+                chart_scan.exceptions_for("default", base, over)
+            # An overlay-only profile's list is its own.
+            (over / "airgap.txt").write_text("KSV-0014 Job/j/c reason\n")
+            self.assertEqual(chart_scan.exceptions_for("airgap", base, over), over / "airgap.txt")
+
+    def test_the_committed_overlay_lists_narrow_their_committed_lists(self) -> None:
+        overlay = chart_scan.OVERLAY / "chart-exceptions"
+        for path in sorted(overlay.glob("*.txt")) if overlay.is_dir() else []:
+            self.assertIsNotNone(chart_scan.exceptions_for(path.stem, chart_scan.EXCEPTIONS, overlay), path.name)
 
     def test_an_unknown_profile_key_is_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
