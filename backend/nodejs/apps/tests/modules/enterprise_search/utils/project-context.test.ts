@@ -565,6 +565,58 @@ describe('project-context', () => {
         strictScope: true,
       })
     })
+
+    describe('ids a build adds to filters for its own search', () => {
+      const ADDED = 'added-id'
+      let previous: ScopeFiltersView
+      beforeEach(() => {
+        previous = registerScopeFiltersView((filters) => {
+          const exact = filters.recordsExact
+          if (!Array.isArray(exact) || !exact.includes(ADDED)) return filters
+          const chosen = { ...filters }
+          delete chosen.recordsExact
+          return chosen
+        })
+      })
+      afterEach(() => {
+        registerScopeFiltersView(previous)
+      })
+
+      // Dropping them would leave the build's search without its list, so it would answer from the whole project.
+      it('are kept as sent, though the project does not list them', () => {
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'other-id'] }, scoped())
+        expect(out.recordsExact).to.deep.equal([ADDED, 'other-id'])
+        expect(out.strictScope).to.equal(true)
+      })
+
+      it('are not a selection: the search still covers the whole project', () => {
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())
+        expect(out).to.deep.equal({
+          recordsExact: [ADDED],
+          apps: ['app-1'],
+          kb: ['kb-1', 'linked-kb'],
+          recordGroups: ['rg-1'],
+          records: ['rec-1'],
+          strictScope: true,
+        })
+      })
+
+      it('leave a selection the caller made beside them narrowed to the project', () => {
+        const out = projectSearchFilters(
+          { apps: [], kb: [], recordsExact: [ADDED], records: ['folder-elsewhere'], recordGroups: ['rg-1', 'rg-elsewhere'] },
+          scoped(),
+        )
+        expect(out.recordsExact).to.deep.equal([ADDED])
+        expect(out).to.not.have.property('records')
+        expect(out.recordGroups).to.deep.equal(['rg-1'])
+      })
+
+      it('are narrowed like any selection when no view claims them', () => {
+        registerScopeFiltersView(previous)
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'rec-1'] }, scoped())
+        expect(out.recordsExact).to.deep.equal(['rec-1'])
+      })
+    })
   })
 
   // -----------------------------------------------------------------------

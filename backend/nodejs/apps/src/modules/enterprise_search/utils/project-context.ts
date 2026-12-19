@@ -342,6 +342,8 @@ export function applyProjectScope(
  *    only when the project lists that id itself; any other is dropped here, so
  *    it can never reach past the project. A request left with no selection
  *    then searches the whole project, as a chat that selected nothing does.
+ *    Ids a build added for its own search (`chosenFiltersOf` leaves them out)
+ *    are not a selection: they are kept as sent.
  */
 export function projectSearchFilters(
   filters: unknown,
@@ -357,9 +359,19 @@ export function projectSearchFilters(
     ...(scope?.recordGroups ?? []),
     ...(scope?.records ?? []),
   ]);
+  // Ids a build added for its own search are not a selection (see `applyProjectScope`): they are kept as
+  // sent, because dropping them would leave that search without its list and answer from the whole project.
+  const chosen = chosenFiltersOf(
+    Object.fromEntries(
+      Object.entries(given).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? (value as unknown[]).slice() : value,
+      ]),
+    ),
+  );
   const requested = Object.fromEntries(
     Object.entries(given).flatMap(([key, value]) => {
-      if (!SELECTION_FILTER_KEYS.includes(key)) return [[key, value]];
+      if (!SELECTION_FILTER_KEYS.includes(key) || !(key in chosen)) return [[key, value]];
       const kept = (readIdArray(value) ?? []).filter((id) => listed.has(id));
       return kept.length > 0 ? [[key, kept]] : [];
     }),
