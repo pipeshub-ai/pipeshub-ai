@@ -52,8 +52,7 @@ def _synthetic_worlds_skip_schema_validation(request: pytest.FixtureRequest, mon
 def _people_lookup_deadline_for_real_stores(monkeypatch: pytest.MonkeyPatch) -> None:
     """These suites check who a people lookup lists, not how fast. On a shared CI runner the first reads of a fresh
     store can pass the lookup's 3 s deadline, which answers 503 (PeopleLookupUndecided) and fails a test about
-    something else. The deadline itself is checked in tests/unit/api/routes/test_search_deadline.py, test_search_people.py and
-    test_search_people_recent.py."""
+    something else. The deadline itself is checked in tests/unit/api/routes/test_search_people.py and test_search_people_recent.py."""
     monkeypatch.setattr(people_lookup, "DEADLINE_SECONDS", 30.0)
 
 
