@@ -1,13 +1,13 @@
 /**
- * Edition constants that must stay import-free.
- *
- * This is the only edition switch that `libs/services/telemetry` may import:
- * the metrics backend is chosen at module load, and `config.ts` re-exports
- * routes that import telemetry, so importing from there would cycle.
+ * Edition constants that must stay import-free: some are read while modules
+ * load, and `config.ts` re-exports routes, so importing from there would cycle.
  */
 
-// Used when TELEMETRY_COLLECTION_FLAG is unset.
-export const TELEMETRY_DEFAULT_ENABLED = true;
+/** Whether usage data collection is on when the deployment's flag is unset. */
+export const USAGE_DATA_DEFAULT_ENABLED = true;
+
+/** Whether usage data is always collected, whatever the deployment's flag says. */
+export const USAGE_DATA_ALWAYS_ON = false;
 
 /**
  * Whether the admin routes that drop and rebuild the shared records vector
@@ -179,6 +179,10 @@ export const METRICS_CONSENT_DEFAULT = true;
 
 /** Whether recording waits for the admin's Data Collection switch as well as the flag. */
 export const COLLECTION_NEEDS_CONSENT: boolean = false;
+
+/** Where usage data is pushed when neither the stored settings nor the environment name another place. */
+export const DEFAULT_METRICS_PUSH_URL: string =
+  'https://metrics-collector.intellysense.com/collect-metrics';
 
 /**
  * Runs on each request's MCP server after its tools are registered and before the ones an admin turned off are removed:
