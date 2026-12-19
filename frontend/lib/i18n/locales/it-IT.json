@@ -4073,6 +4073,7 @@
       "postalCodePlaceholder": "es. 94107",
       "dataCollection": "Impostazioni di raccolta dati",
       "enableDataCollection": "Attiva",
+      "dataCollectionActive": "I dati di utilizzo vengono raccolti e inviati al server delle metriche configurato. Disattiva questa opzione per interromperla.",
       "dataCollectionDescription": "PipesHub raccoglie ed elabora informazioni personali per diverse finalità aziendali.",
       "dataCollectionReason1": "Per fornire assistenza clienti e supporto per i nostri prodotti",
       "dataCollectionReason2": "Per inviare comunicazioni di marketing",

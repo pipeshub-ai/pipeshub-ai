@@ -82,6 +82,7 @@ os.environ.setdefault("TELEMETRY_COLLECTION_FLAG", "true")
 # Importing this configures the root logger (INFO, a stderr handler), as it does in every service. Imported
 # here so a narrow selection logs like the full run, whichever test module would have imported it first (FLK3).
 import app.utils.logger  # noqa: F401, E402
+from app.telemetry.flag import set_collection_consent  # noqa: E402
 from app.utils.process_hardening import disable_vendor_telemetry  # noqa: E402 - after the .env filter above
 from tests.support.no_network import NetworkGuard  # noqa: E402 - after the .env filter above
 from tests.support.opt_in_lanes import OPT_IN_LANES  # noqa: E402 - after the .env filter above
@@ -195,6 +196,12 @@ def _fresh_lane_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services.messaging.lanes import assignment
 
     monkeypatch.setattr(assignment, "_shared", {})
+
+
+@pytest.fixture(autouse=True)
+def _telemetry_consent_on() -> None:
+    # A test whose stored config switches Data Collection off would leave it off for later tests.
+    set_collection_consent(True)
 
 
 @pytest.hookimpl(trylast=True)
