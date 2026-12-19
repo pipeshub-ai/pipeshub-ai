@@ -285,7 +285,9 @@ class OfflineAndProfilesTest(unittest.TestCase):
                 mock.patch("subprocess.run"), redirect_stdout(io.StringIO()):
             rc = chart_scan.main(["--out", tmp])
         self.assertEqual(rc, 0)
-        self.assertEqual(sorted(rendered), sorted(chart_scan.load_profiles()))
+        # main() adds the profiles of an overlay/ layer when one is present, so the expectation does too.
+        self.assertEqual(sorted(rendered),
+                         sorted(chart_scan.load_profiles(overlay=chart_scan.OVERLAY / "chart-profiles")))
 
     def test_a_missing_helm_or_trivy_fails_the_scan(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, mock.patch("shutil.which", return_value=None), \
