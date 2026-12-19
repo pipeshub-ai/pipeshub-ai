@@ -14,6 +14,9 @@ if TYPE_CHECKING:  # annotations only: nothing is imported at run time
 # Whether usage data collection is on when the deployment's flag is unset.
 USAGE_DATA_DEFAULT_ENABLED = True
 
+# Whether usage data is always collected, whatever the deployment's flag says.
+USAGE_DATA_ALWAYS_ON = False
+
 # The admin's Data Collection switch before an admin has set it.
 METRICS_CONSENT_DEFAULT = True
 
