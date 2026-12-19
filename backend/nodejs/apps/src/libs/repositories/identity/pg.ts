@@ -332,9 +332,12 @@ export class PgIdentityPort implements IdentityPort, Importable {
     orgId: string;
     hashedPassword: string;
     ipAddress: string | undefined;
-  }): Promise<void> {
+  }): Promise<'created' | 'existing'> {
     if (input.ipAddress === undefined || input.ipAddress === '')
       throw new ValidationError('ipAddress is required', []);
+    // Read first: a credential already stored for the account is never written over.
+    if ((await this.find(input.userId, input.orgId)) !== null)
+      return 'existing';
     await this.changed(
       input.userId,
       input.orgId,
@@ -342,6 +345,7 @@ export class PgIdentityPort implements IdentityPort, Importable {
         VALUES ($1, $2, $3, $4)`,
       [input.hashedPassword, stripNul(input.ipAddress, 'identity', 'ip')],
     );
+    return 'created';
   }
 
   touchOnRefresh(

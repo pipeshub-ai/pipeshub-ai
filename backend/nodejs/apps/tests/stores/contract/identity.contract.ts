@@ -199,6 +199,14 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await credentials.find(uid, org))!.hashedPassword).to.equal('hash-value');
     });
 
+    it('createWithPassword never writes over a credential the account already has', async () => {
+      const org = await fx.newOrg();
+      const uid = await acct(org);
+      expect(await credentials.createWithPassword({ userId: uid, orgId: org, hashedPassword: 'first-hash', ipAddress: '1.1.1.1' })).to.equal('created');
+      expect(await credentials.createWithPassword({ userId: uid, orgId: org, hashedPassword: 'second-hash', ipAddress: '2.2.2.2' })).to.equal('existing');
+      expect((await credentials.find(uid, org))!.hashedPassword).to.equal('first-hash');
+    });
+
     it('touchOnRefresh creates the credential when missing and keeps it when present', async () => {
       const org = await fx.newOrg();
       const uid = await acct(org);

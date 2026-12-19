@@ -55,13 +55,16 @@ export async function prepareStartingPassword<T extends { email?: string }>(
   };
 }
 
-/** Stores the credential `prepareStartingPassword` hashed, for the account just saved. */
+/**
+ * Stores the credential `prepareStartingPassword` hashed, for the account just saved. `'existing'`: the person
+ * already had a credential, so nothing was written and the stored one stands; the caller must not roll it back.
+ */
 export async function saveStartingCredential(
   user: { _id: string; orgId: string },
   hashedPassword: string,
   ipAddress: string | undefined,
-): Promise<void> {
-  await getCredentialRepository().createWithPassword({
+): Promise<'created' | 'existing'> {
+  return getCredentialRepository().createWithPassword({
     userId: user._id,
     orgId: user.orgId,
     hashedPassword,

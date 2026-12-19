@@ -153,7 +153,15 @@ export class MongoCredentialRepository implements CredentialRepository {
     orgId: string;
     hashedPassword: string;
     ipAddress: string | undefined;
-  }): Promise<void> {
+  }): Promise<'created' | 'existing'> {
+    if (
+      await UserCredentials.exists({
+        userId: input.userId,
+        orgId: input.orgId,
+      })
+    ) {
+      return 'existing';
+    }
     await new UserCredentials({
       userId: input.userId,
       orgId: input.orgId,
@@ -161,6 +169,7 @@ export class MongoCredentialRepository implements CredentialRepository {
       hashedPassword: input.hashedPassword,
       ipAddress: input.ipAddress,
     }).save();
+    return 'created';
   }
 
   async touchOnRefresh(

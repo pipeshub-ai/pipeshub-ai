@@ -1025,6 +1025,9 @@ export class UserController {
       // still have applied, so the undo takes the membership back either way;
       // before it, there is nothing to take back.
       let groupWriteAttempted = false;
+      // True while this request may have written the account's credential: the undo discards only that, never a
+      // credential the person already had.
+      let credentialWritten = false;
       let newUser!: UserDto;
       const rsAvailable = this.config.rsAvailable === 'true';
       // The undo could not safely remove a live account, so it stays: a create
@@ -1144,7 +1147,7 @@ export class UserController {
           );
         }
         try {
-          if (hashedPassword !== undefined) {
+          if (credentialWritten) {
             await getCredentialRepository().discardForUser(
               newUser._id,
               newUser.email,
@@ -1180,7 +1183,10 @@ export class UserController {
       }
       if (hashedPassword !== undefined) {
         try {
-          await saveStartingCredential(newUser, hashedPassword, req.ip);
+          credentialWritten = true;
+          credentialWritten =
+            (await saveStartingCredential(newUser, hashedPassword, req.ip)) ===
+            'created';
         } catch (credentialError) {
           await undoSavedAccount('its credential was not');
           throw credentialError;

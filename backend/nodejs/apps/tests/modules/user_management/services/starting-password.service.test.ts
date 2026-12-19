@@ -74,14 +74,16 @@ describe('starting-password.service', () => {
     it('writes the credential through the credential repository', async () => {
       const create = sinon
         .stub(getCredentialRepository(), 'createWithPassword')
-        .resolves();
+        .resolves('existing');
 
-      await saveStartingCredential(
+      const outcome = await saveStartingCredential(
         { _id: 'u1', orgId: 'o1' },
         'hash',
         '10.0.0.1',
       );
 
+      // The repository's answer reaches the caller: an existing credential is not rolled back.
+      expect(outcome).to.equal('existing');
       expect(
         create.calledOnceWithExactly({
           userId: 'u1',
