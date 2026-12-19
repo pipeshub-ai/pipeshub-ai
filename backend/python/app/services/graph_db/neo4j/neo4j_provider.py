@@ -1543,15 +1543,26 @@ class _TransientContainers(Exception):
         self.result = result
 
 
+def _as_stored(value: Any) -> Any:  # noqa: ANN401
+    """``value`` as a property holds it: a map, or a list with a map or list in it, is JSON text (Neo4j properties are
+    primitives or arrays of primitives)."""
+    if isinstance(value, dict) or (isinstance(value, list) and any(isinstance(item, (dict, list)) for item in value)):
+        return json.dumps(value, default=str)
+    return value
+
+
 def _cypher_expectations(expected: dict[str, Any], parameters: dict[str, Any], node: str = "n") -> list[str]:
-    """One predicate per expected field (``None`` means absent), its names and values bound in ``parameters``."""
+    """One predicate per expected field (``None`` means absent), its names and values bound in ``parameters``.
+
+    A map is compared as the text it is stored as, so it matches only a value read back and passed unchanged: the
+    same keys in another order are another text."""
     conditions = []
     for i, (field, value) in enumerate(expected.items()):
         parameters[f"f{i}"] = field
         if value is None:
             conditions.append(f"{node}[$f{i}] IS NULL")
         else:
-            parameters[f"v{i}"] = value
+            parameters[f"v{i}"] = _as_stored(value)
             conditions.append(f"{node}[$f{i}] = $v{i}")
     return conditions
 
@@ -2971,12 +2982,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # JSON-serialize dicts and any list with a nested dict or list. None is
         # kept so that `SET n += props` still removes the property on update paths.
         for key, value in list(neo4j_node.items()):
-            if isinstance(value, dict):
-                neo4j_node[key] = json.dumps(value, default=str)
-            elif isinstance(value, list) and any(
-                isinstance(item, (dict, list)) for item in value
-            ):
-                neo4j_node[key] = json.dumps(value, default=str)
+            neo4j_node[key] = _as_stored(value)
 
         return neo4j_node
 
@@ -6569,13 +6575,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # the clock as the statement runs, after the lock (timestamp() is the statement's start, before any wait for it)
             parameters["clock_at_most"] = clock_at_most
             conditions.append("datetime.realtime().epochMillis <= $clock_at_most * 1000")
-        for i, (field, value) in enumerate(expected.items()):
-            parameters[f"f{i}"] = field
-            if value is None:
-                conditions.append(f"n[$f{i}] IS NULL")
-            else:
-                parameters[f"v{i}"] = value
-                conditions.append(f"n[$f{i}] = $v{i}")
+        conditions += _cypher_expectations(expected, parameters)
         # The removed attributes (a dynamic property set to null is removed)
         unset_clause = ""
         for j, name in enumerate(unset):

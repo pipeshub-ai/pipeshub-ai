@@ -188,6 +188,28 @@ async def test_update_node_if_match_also_checks_every_expected_field(graph) -> N
         assert (await _stored(provider, key))["writer"] == f"w{results.index(True)}"
 
 
+async def expect_a_nested_value_as_read(provider: IGraphDBProvider, key: str) -> None:
+    """A write guarded on a list of maps passes while the node holds it as it was read, and not once it moved on.
+    (Neo4j keeps such a value as JSON text, so the expectation is compared in that form.)"""
+    retired = [{"documentId": "d1", "at": 1, "note": "é"}, {"documentId": "d2", "parts": [1, 2], "gone": None}]
+    assert await provider.create_node_if_absent(
+        key, MAPPING, {"id": key, "switchSeq": 1, "documentId": "seed", "retired": retired},
+    )
+    read = (await _stored(provider, key))["retired"]
+    assert read == retired
+    assert await provider.update_node_fields_if_match(key, MAPPING, {"documentId": "first"}, {"retired": read})
+    moved = [*read, {"documentId": "d3"}]
+    assert await provider.update_node_fields_if_match(key, MAPPING, {"retired": moved}, {"retired": read, "switchSeq": 1})
+    assert not await provider.update_node_fields_if_match(key, MAPPING, {"documentId": "stale"}, {"retired": read})
+    stored = await _stored(provider, key)
+    assert (stored["documentId"], stored["retired"]) == ("first", moved)
+
+
+async def test_update_node_fields_if_match_can_expect_a_nested_value(graph) -> None:
+    provider, run = graph
+    await expect_a_nested_value_as_read(provider, f"{run}-nested")
+
+
 def _skill(run: str, key: str, generation: str | None, updated_at: int = 1) -> dict:
     node = {
         "orgId": run, "name": key, "description": "d", "content": "c", "status": "active",
