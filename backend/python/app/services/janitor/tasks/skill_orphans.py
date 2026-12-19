@@ -90,9 +90,20 @@ async def orphan_versions(graph: IGraphDBProvider, org_id: str, versions: list[d
         # Read again, after the skills: the first edit of a skill from before generations stamps its history and
         # then the skill, so a page read before that edit would not match the skill as read now.
         fresh = await graph.get_document(key, _VERSIONS, raise_on_error=True)
-        if fresh is not None and not any(_of_creation(org_id, fresh, skill) for skill in live[name]):
+        if fresh is None or _unstamped_under(fresh, live[name]):
+            continue
+        if not any(_of_creation(org_id, fresh, skill) for skill in live[name]):
             doomed.append(key)
     return doomed
+
+
+def _unstamped_under(version: dict[str, Any], skills: list[dict[str, Any]]) -> bool:
+    """A version from before generations, written while a live skill of its name existed. Its writer may not be
+    the skill's author (an owner change, or a share withdrawn, before any edit stamped the history), and only a
+    different generation proves it another creation's: such a version is kept. One dated before every live skill
+    of its name is an earlier creation's."""
+    at = int(version.get("createdAtTimestamp") or 0)
+    return version.get("generation") is None and any(at >= int(s.get("createdAtTimestamp") or 0) for s in skills)
 
 
 async def _purge_files(graph: IGraphDBProvider, org_id: str, versions: list[dict[str, Any]], logger: Any) -> list[str]:  # noqa: ANN401

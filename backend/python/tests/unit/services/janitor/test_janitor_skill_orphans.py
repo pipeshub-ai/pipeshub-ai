@@ -133,3 +133,17 @@ async def test_the_candidate_window_is_a_setting() -> None:
     result = await SkillOrphansTask().run_batch(make_ctx(graph, cursor=cursor, raw={"skillCandidateMaxAgeDays": 7}))
 
     assert result.deleted == 1
+
+
+async def test_unstamped_history_of_a_live_skill_stays_whoever_wrote_it() -> None:
+    """A skill from before generations changed owner before any edit stamped its history: the old owner's revisions
+    no longer match its author, but nothing says they are another creation's. One from before the skill goes."""
+    graph = FakeGraph()
+    graph.put(SKILLS, "s", orgId="org-a", name="n", createdBy="heir", createdAtTimestamp=NOW - 20 * DAY)
+    graph.put(VERSIONS, "by_old_owner", orgId="org-a", name="n", updatedBy="leaver", createdAtTimestamp=NOW - 10 * DAY)
+    graph.put(VERSIONS, "predecessor", orgId="org-a", name="n", updatedBy="leaver", createdAtTimestamp=NOW - 25 * DAY)
+
+    result = await SkillOrphansTask().run_batch(make_ctx(graph))
+
+    assert result.deleted == 1
+    assert graph.has(VERSIONS, "by_old_owner") and not graph.has(VERSIONS, "predecessor")
