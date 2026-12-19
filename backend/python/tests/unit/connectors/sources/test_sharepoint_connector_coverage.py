@@ -1616,11 +1616,12 @@ class TestSharePointProcessSitePages:
         pages_response.odata_next_link = None
         c.client.sites.by_site_id.return_value.pages.get = AsyncMock(return_value=pages_response)
         c._pass_page_date_filters = MagicMock(return_value=True)
+        # Not stored: nothing to remove. A stored one would leave PipesHub (test_sharepoint_filter_changes_behaviour).
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
         collected = []
         async for item in c._process_site_pages("site-1", "Site A"):
             collected.append(item)
         assert collected == [DRIVE_CHECKPOINT]
-        c.data_entities_processor.get_record_by_external_id.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_non_access_error_swallowed_by_outer_handler(self):
