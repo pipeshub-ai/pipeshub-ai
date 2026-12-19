@@ -152,6 +152,20 @@ def test_the_agent_route_drops_a_members_flag_and_keeps_an_admins(
     check_agent_route(loop, monkeypatch)
 
 
+@pytest.mark.parametrize("path", ["/api/v1/agent/shared/chat/stream", "/api/v1/agent/shared/chat"])
+def test_a_refused_token_is_401_on_the_agent_routes_before_any_stream(
+    loop: FakeLoop, monkeypatch: pytest.MonkeyPatch, path: str,
+) -> None:
+    """The flag is decided while the status can still be sent: streamed or collected, a token Node refuses is 401."""
+    _stored(monkeypatch, "member", state=CallerRoleStatus.REJECTED)
+    graph = InMemoryGraph()
+    graph.add_agent("shared", "alice", share_with_org=True)
+    client, _ = make_client(graph, extra_users={"admin": _ADMIN})
+    response = client.post(path, headers=as_user("admin"), json={"query": "hi", "includeRetrievalContext": True})
+    assert response.status_code == 401, response.text
+    assert loop.calls == []
+
+
 def test_mutant_route_without_the_check_is_caught(loop: FakeLoop, monkeypatch: pytest.MonkeyPatch) -> None:
     async def always(_request: object) -> bool:
         return True
@@ -162,27 +176,12 @@ def test_mutant_route_without_the_check_is_caught(loop: FakeLoop, monkeypatch: p
 
 
 async def _chat_route_flag(monkeypatch: pytest.MonkeyPatch, user: dict[str, Any], stored: str | None) -> bool:
-    """The chat route's flag as its first step (the chat extension's preflight) receives it; the turn stops there."""
+    """The flag the chat routes go on with, decided before their response starts."""
     _stored(monkeypatch, stored)
-    seen: list[bool] = []
-
-    async def nothing() -> Any:  # noqa: ANN401
-        return
-        yield
-
-    async def preflight(query_info: Any, **_kwargs: object) -> Any:  # noqa: ANN401
-        seen.append(query_info.includeRetrievalContext)
-        return nothing()
-
-    monkeypatch.setattr(chatbot, "get_chat_extension", lambda: SimpleNamespace(preflight=preflight))
     request = MagicMock()
     request.state.user = user
-    stream = chatbot._stream_chat_via_agent_loop(
-        request, chatbot.ChatQuery(query="q", includeRetrievalContext=True), MagicMock(), MagicMock(), MagicMock(),
-    )
-    _ = [chunk async for chunk in stream]
-    (flag,) = seen
-    return flag
+    decided = await chatbot.measurement_frames_decided(request, chatbot.ChatQuery(query="q", includeRetrievalContext=True))
+    return decided.includeRetrievalContext
 
 
 async def test_the_chat_route_drops_a_members_flag_and_keeps_an_admins(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,20 +200,6 @@ async def test_no_lookup_without_the_flag(monkeypatch: pytest.MonkeyPatch) -> No
     lookup = _stored(monkeypatch, "admin")
     request = MagicMock()
     request.state.user = _ADMIN
-    seen: list[bool] = []
-
-    async def nothing() -> Any:  # noqa: ANN401
-        return
-        yield
-
-    async def preflight(query_info: Any, **_kwargs: object) -> Any:  # noqa: ANN401
-        seen.append(query_info.includeRetrievalContext)
-        return nothing()
-
-    monkeypatch.setattr(chatbot, "get_chat_extension", lambda: SimpleNamespace(preflight=preflight))
-    stream = chatbot._stream_chat_via_agent_loop(
-        request, chatbot.ChatQuery(query="q"), MagicMock(), MagicMock(), MagicMock(),
-    )
-    _ = [chunk async for chunk in stream]
-    assert seen == [False]
+    decided = await chatbot.measurement_frames_decided(request, chatbot.ChatQuery(query="q"))
+    assert decided.includeRetrievalContext is False
     assert lookup.await_count == 0

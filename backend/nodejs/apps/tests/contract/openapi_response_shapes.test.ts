@@ -160,7 +160,7 @@ describe('openapi: the caller\'s own role', () => {
     expect(body.properties.role.enum).to.deep.equal(['admin', 'member'])
     expect(body.properties.kind.enum).to.deep.equal(['person', 'service'])
     // A personal access token's limit as stored now, null for none; absent for a session or an app's token.
-    expect(body.properties.knowledgeLimit).to.include({ nullable: true })
+    expect(body.properties.knowledgeLimit).to.include({ type: 'object', nullable: true })
     expect(body.properties.knowledgeLimit.allOf).to.deep.equal([{ $ref: '#/components/schemas/KnowledgeLimit' }])
   })
 })

@@ -3,7 +3,7 @@ import {
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { Logger } from '../../../libs/services/logger.service';
-import { isValidId } from '../../../libs/repositories/ids';
+import { idOf, isValidId } from '../../../libs/repositories/ids';
 import {
   createUnitOfWork,
   unitsAreAtomic,
@@ -138,8 +138,8 @@ export const mayReceiveMeasurementFrames = async (
 ): Promise<boolean> => {
   if (user?.userId == null || user.orgId == null) return false;
   // Some request paths carry the ids as ObjectIds.
-  const userId = String(user.userId);
-  const orgId = String(user.orgId);
+  const userId = idOf(user.userId);
+  const orgId = idOf(user.orgId);
   if (!isValidId(userId) || !isValidId(orgId)) return false;
   let timer: NodeJS.Timeout | undefined;
   const unread = Symbol('unread');

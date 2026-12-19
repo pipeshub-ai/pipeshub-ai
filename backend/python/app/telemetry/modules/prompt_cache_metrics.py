@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.telemetry.backend import METRICS_BACKEND
+from app.telemetry.flag import telemetry_enabled
 from harness_core.contracts.canonical_json import canonical_sha256
 from harness_core.kernel.budget.pricing import get_pricing
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
@@ -444,7 +445,8 @@ async def bind_shared_prefix_store(config_service: Any, log: Any) -> None:  # no
         )
 
         salt = shared_prefix_salt()
-        fleet, registry = await open_fleet_redis(log, await fleet_redis_config(config_service))
+        # A configuration store briefly down must not settle this worker on the environment's Redis.
+        fleet, registry = await open_fleet_redis(log, await fleet_redis_config(config_service, raise_on_error=True))
     except Exception:
         log.warning("prompt-cache senders are matched in this process only: Redis or the install secret is unavailable")
         return
@@ -466,7 +468,7 @@ def call_started(conversation_id: str | None, source: str, *, at: float, new_con
     """A call of ``source`` in ``conversation_id`` started at ``at`` (``time.monotonic``). Observes the gap since the
     previous start of that route, and returns whether this is the first main call of a conversation that had no turn
     before this request."""
-    if not conversation_id:
+    if not conversation_id or not telemetry_enabled():
         return False
     route = route_label(source)
     gap = GAPS.gap(conversation_id, route, at=at)
@@ -475,12 +477,26 @@ def call_started(conversation_id: str | None, source: str, *, at: float, new_con
     return gap is None and new_conversation and route == MAIN_SOURCE
 
 
-def record_call(
-    *, source: str, provider: str, model: str, usage: TokenUsage, principal: str | None = None,
-    first_call: bool = False, tools: ToolList | Sequence[ToolSchema] | None = None,
+def sender_started(
+    *, source: str, provider: str, model: str, principal: str | None, first_call: bool,
+    tools: ToolList | Sequence[ToolSchema] | None,
 ) -> None:
-    """One finished model call. ``first_call`` comes from ``call_started``. Never waits for a store: the sender is
-    queued for ``SENDERS`` to record."""
+    """A model call is sent now with ``tools``: its sender is queued for ``SENDERS`` as the call starts, so senders are
+    matched in the order calls start, not the order they end. ``first_call`` comes from ``call_started``. Never waits
+    for a store."""
+    if not telemetry_enabled():
+        return
+    route = route_label(source)
+    model = model or "unknown"
+    # Every main call that carries the tools registers its sender, so a colleague's call mid-conversation counts.
+    if route == MAIN_SOURCE and tools and principal and explicit_cache_model(model):
+        SENDERS.offer(model, tools, principal, first_call=first_call, provider=provider, route=route)
+
+
+def record_call(*, source: str, provider: str, model: str, usage: TokenUsage) -> None:
+    """One finished model call: its cache counts, per route and model."""
+    if not telemetry_enabled():
+        return
     route = route_label(source)
     model = model or "unknown"
     CALLS.inc(route, model, "true" if usage.cache_known else "false")
@@ -494,9 +510,6 @@ def record_call(
         if multiple is not None:
             COST_TOKENS.inc(route, model, value=multiple * usage.input_tokens)
         WINDOW.add(route, model, usage, multiple)
-    # Every main call that carries the tools registers its sender, so a colleague's call mid-conversation counts.
-    if route == MAIN_SOURCE and tools and principal and explicit_cache_model(model):
-        SENDERS.offer(model, tools, principal, first_call=first_call, provider=provider, route=route)
 
 
 __all__ = [
@@ -513,5 +526,6 @@ __all__ = [
     "close_shared_prefix_store",
     "record_call",
     "route_label",
+    "sender_started",
     "tools_digest",
 ]

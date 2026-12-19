@@ -155,3 +155,55 @@ class TestRunUsageOnEveryExit:
 
         assert len(_custom(events, "run_usage")) == 1
         assert "RUN_ERROR" in events
+
+
+class TestTheFlagIsDecidedBeforeTheStreamOpens:
+    """The response status is still open when the flag is decided, so a token Node refuses is a 401 on the
+    streaming route too, never a 200 stream that breaks; an unread role still answers, without the frames."""
+
+    async def test_a_refused_token_is_401_before_the_stream_starts(
+        self, chat_model: _ScriptedChatModel, monkeypatch: pytest.MonkeyPatch,  # noqa: F811  (fixture imported above)
+    ) -> None:
+        from unittest.mock import AsyncMock
+
+        from app.api.middlewares import auth
+        from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+
+        chat_model.responses = _script()
+        monkeypatch.setattr(auth, "fetch_caller_role", AsyncMock(return_value=CallerRole(CallerRoleStatus.REJECTED)))
+        request = _request({"query": _QUESTION, "chatMode": "agent", "includeRetrievalContext": True})
+        with pytest.raises(auth.AuthRejected) as refused:
+            await askAIStream(request=request, **_route_kwargs())
+        assert refused.value.status_code == 401
+
+    async def test_an_unread_role_answers_without_the_frames(
+        self, chat_model: _ScriptedChatModel, monkeypatch: pytest.MonkeyPatch,  # noqa: F811  (fixture imported above)
+    ) -> None:
+        from unittest.mock import AsyncMock
+
+        from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+
+        chat_model.responses = _script()
+        monkeypatch.setattr(
+            "app.api.middlewares.auth.fetch_caller_role", AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN)),
+        )
+        events = await _stream(includeRetrievalContext=True)
+        assert _answer(events) == _ANSWER
+        assert _custom(events, "run_usage") == []
+
+    async def test_a_members_flag_is_dropped_on_the_route(
+        self, chat_model: _ScriptedChatModel, monkeypatch: pytest.MonkeyPatch,  # noqa: F811  (fixture imported above)
+    ) -> None:
+        from unittest.mock import AsyncMock
+
+        from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+
+        chat_model.responses = _script()
+        monkeypatch.setattr(
+            "app.api.middlewares.auth.fetch_caller_role",
+            AsyncMock(return_value=CallerRole(CallerRoleStatus.VALID, role="member")),
+        )
+        events = await _stream(includeRetrievalContext=True)
+        assert _answer(events) == _ANSWER
+        assert _custom(events, "run_usage") == []
+        assert _custom(events, "retrieval_context") == []

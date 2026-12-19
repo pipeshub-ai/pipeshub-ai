@@ -40,8 +40,12 @@ def call_started(conversation_id: str | None, source: str, *, at: float, new_con
     return False
 
 
-def record_call(
-    *, source: str, provider: str, model: str, usage: TokenUsage, principal: str | None = None,
-    first_call: bool = False, tools: ToolList | Sequence[ToolSchema] | None = None,
+def sender_started(
+    *, source: str, provider: str, model: str, principal: str | None, first_call: bool,
+    tools: ToolList | Sequence[ToolSchema] | None,
 ) -> None:
+    return None
+
+
+def record_call(*, source: str, provider: str, model: str, usage: TokenUsage) -> None:
     return None

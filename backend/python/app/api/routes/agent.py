@@ -3342,11 +3342,14 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             raise HTTPException(
                 status_code=409, detail=f"runId '{chat_query.runId}' is already active",
             )
+        # The run's measurement frames carry per-call cache counts: only an admin or a service account keeps the flag.
+        # Decided here, while a token Node refuses can still be answered 401; the stream below has sent its 200.
+        measurement_frames = bool(chat_query.includeRetrievalContext) and await may_receive_measurement_frames(request)
         if agent_id == UNIVERSAL_AGENT_ID and mode_profile.agent_chat_as_quick:
             # The quick turn skips the reads below, and with them this route's live-person check.
             _require_live_person(await get_user_or_503(graph_provider, user_context["userId"]))
             return assistant_as_quick_search(
-                request, body, resolved, retrieval_service=retrieval_service, graph_provider=graph_provider,
+                request, {**body, "includeRetrievalContext": measurement_frames}, resolved, retrieval_service=retrieval_service, graph_provider=graph_provider,
                 config_service=config_service, cancellation_registry=cancellation_registry,
             )
 
@@ -3944,9 +3947,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "deepResearch": caps.deep_search,
                     "attachments": attachments,
                     "enableRecordIdShortening": chat_query.enableRecordIdShortening,
-                    "includeRetrievalContext": (
-                        chat_query.includeRetrievalContext and await may_receive_measurement_frames(request)
-                    ),
+                    "includeRetrievalContext": measurement_frames,
                     "keywordSearchBudget": chat_query.keywordSearchBudget,
                     "codeVectorScope": chat_query.codeVectorScope,
                     "runId": chat_query.runId,

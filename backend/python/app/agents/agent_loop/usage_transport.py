@@ -88,9 +88,18 @@ class UsageReportingTransport(LLMTransport):
             logger.debug("prompt-cache metrics not recorded", exc_info=True)
             return False
 
-    def _report(
-        self, usage: TokenUsage | None, tools: list[ToolSchema] | None = None, *, first_call: bool = False,
-    ) -> None:
+    def _sending(self, tools: list[ToolSchema] | None, model: str | None, *, first_call: bool) -> None:
+        """The call is sent now: its sender is registered as it starts, so a colleague's call still running counts."""
+        try:
+            prompt_cache_metrics.sender_started(
+                source=current_llm_usage_source(), provider=self.provider, model=model or self.model_name,
+                principal=self._principal, first_call=first_call, tools=self._tool_lists.of(tools),
+            )
+        except Exception:
+            logger.debug("prompt-cache metrics not recorded", exc_info=True)
+
+    def _report(self, usage: TokenUsage | None, model: str | None = None) -> None:
+        """``model``: the one the call was sent to, when the caller chose one (a domain agent's own model)."""
         if usage is None:
             return
         try:
@@ -100,8 +109,7 @@ class UsageReportingTransport(LLMTransport):
             logger.warning("usage report failed", exc_info=True)
         try:
             prompt_cache_metrics.record_call(
-                source=current_llm_usage_source(), provider=self.provider, model=self.model_name, usage=usage,
-                principal=self._principal, first_call=first_call, tools=self._tool_lists.of(tools),
+                source=current_llm_usage_source(), provider=self.provider, model=model or self.model_name, usage=usage,
             )
         except Exception:
             logger.debug("prompt-cache metrics not recorded", exc_info=True)
@@ -161,7 +169,7 @@ class UsageReportingTransport(LLMTransport):
         tool_choice: ToolChoice | None = None,
     ) -> ModelResponse:
         started = time.perf_counter()
-        first_call = self._started()
+        self._sending(tools, model, first_call=self._started())
         try:
             response = await self._inner.complete(
                 messages, tools, system, model, thinking_budget, effort, system_blocks,
@@ -171,7 +179,7 @@ class UsageReportingTransport(LLMTransport):
         except (Exception, asyncio.CancelledError) as exc:
             self._log_end(started, tools, exc=exc)
             raise
-        self._report(response.usage, tools, first_call=first_call)
+        self._report(response.usage, model)
         self._log_end(started, tools, response=response)
         return response
 
@@ -192,7 +200,7 @@ class UsageReportingTransport(LLMTransport):
         except (Exception, asyncio.CancelledError) as exc:
             self._log_end(started, None, exc=exc)
             raise
-        self._report(response.usage)
+        self._report(response.usage, model)
         self._log_end(started, None, response=response)
         return response
 
@@ -210,7 +218,7 @@ class UsageReportingTransport(LLMTransport):
         tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[StreamEvent]:
         started = time.perf_counter()
-        first_call = self._started()
+        self._sending(tools, model, first_call=self._started())
         logged = False
         try:
             async for event in self._inner.stream(
@@ -219,7 +227,7 @@ class UsageReportingTransport(LLMTransport):
                 **({"tool_choice": tool_choice} if tool_choice else {}),
             ):
                 if isinstance(event, StreamCompleteEvent):
-                    self._report(event.response.usage, tools, first_call=first_call)
+                    self._report(event.response.usage, model)
                     self._log_end(started, tools, response=event.response)
                     logged = True
                 yield event

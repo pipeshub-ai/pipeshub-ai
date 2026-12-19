@@ -568,15 +568,14 @@ async def test_a_large_tool_list_adds_under_a_millisecond_to_the_call(
     with thread_cpu() as hashing:
         pcm.tools_digest(tools)
     assert hashing.seconds > 0.002, "the list is too small to show the cost"
-    usage = _usage(900, 100, 50)
-    pcm.record_call(source="main", provider="p", model=MODEL, usage=usage, principal="org:a", tools=tools)
+    pcm.sender_started(source="main", provider="p", model=MODEL, principal="org:a", first_call=False, tools=tools)
     costs = []
     for _ in range(5):
         with thread_cpu() as call:
-            pcm.record_call(source="main", provider="p", model=MODEL, usage=usage, principal="org:a", tools=tools)
+            pcm.sender_started(source="main", provider="p", model=MODEL, principal="org:a", first_call=False, tools=tools)
         costs.append(call.seconds)
     # This thread's CPU time: the digest runs in a worker thread, off this one.
-    assert min(costs) < 0.001, f"record_call took {min(costs) * 1000:.2f} ms of the loop's thread"
+    assert min(costs) < 0.001, f"sender_started took {min(costs) * 1000:.2f} ms of the loop's thread"
     await pcm.SENDERS.idle()
 
 
@@ -738,3 +737,97 @@ async def test_the_digest_runs_once_per_tool_list_off_the_loop(
     await factory().complete([UserMessage(content="hi")], list(tools[:10]))
     await pcm.SENDERS.idle()
     assert len(threads) == 2, "a different list is a list of its own"
+
+
+async def test_a_failed_config_read_keeps_the_senders_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A configuration store that is briefly down must not settle the worker on the environment's Redis while the
+    others use the stored one: the senders stay in process (the counter undercounts, it never splits)."""
+    opened: list[object] = []
+
+    async def open_fleet(_log: object, config: object) -> tuple[object, object]:
+        opened.append(config)
+        raise AssertionError("bound the environment's Redis")
+
+    class Config:
+        async def get_redis_config(self, *, raise_on_error: bool = False) -> dict[str, str]:
+            if raise_on_error:
+                raise ConnectionError("configuration store down")
+            return {"host": "environment-redis"}
+
+    monkeypatch.setattr("app.services.llm_gateway.fleet_redis.open_fleet_redis", open_fleet)
+    monkeypatch.setattr(pcm, "shared_prefix_salt", lambda: b"s" * 32)
+    monkeypatch.setattr(pcm, "METRICS_BACKEND", object())  # telemetry on: not the no-op backend
+    monkeypatch.setattr(pcm, "SENDERS", pcm.SenderQueue())
+    monkeypatch.setattr(pcm, "SHARED_PREFIX", pcm.SharedPrefixMatcher())
+    warnings: list[str] = []
+    log = type("Log", (), {"warning": lambda _self, message, *_a: warnings.append(message)})()
+    try:
+        await pcm.bind_shared_prefix_store(Config(), log)
+    finally:
+        pcm.SENDERS.stop()
+    assert opened == []
+    assert isinstance(pcm.SHARED_PREFIX, pcm.SharedPrefixMatcher)
+    assert warnings, "the fallback is said once at start"
+
+
+async def test_a_call_is_counted_under_the_model_it_was_sent_to(instruments: dict[str, _Instrument]) -> None:
+    """A domain agent can send a call to another model than the transport's own: that model is the one counted."""
+    inner = ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50))
+    inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
+    transport = UsageReportingTransport(inner, lambda *_: None, conversation_id="conv-m", principal="org:alice")
+    await transport.complete([UserMessage(content="hi")], _TOOLS, model="claude-override-model")
+    await pcm.SENDERS.idle()
+    assert instruments["PROMPT_TOKENS"].total("main", "claude-override-model", "read") == 900
+    assert instruments["PROMPT_TOKENS"].total("main", MODEL, "read") == 0
+
+
+async def test_nothing_is_kept_while_telemetry_is_off(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the telemetry switch off no telemetry code runs: no gap is kept, no window, no sender queued."""
+    monkeypatch.setenv("TELEMETRY_COLLECTION_FLAG", "false")
+    await _call("conv-off", "org:alice")
+    assert pcm.SENDERS.drains() == 0
+    assert instruments["CALLS"].calls == []
+    assert pcm.call_started("conv-off", "main", at=1.0, new_conversation=True) is False
+    assert pcm.WINDOW.stats("main", MODEL) is None or pcm.WINDOW.stats("main", MODEL).calls == 0
+
+
+class _HeldTransport:
+    """An inner transport whose one answer waits for ``release``."""
+
+    provider = "anthropic"
+    model_name = MODEL
+    accepts_output_limit = True
+
+    def __init__(self) -> None:
+        self.sent = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def complete(self, *_args: object, **_kwargs: object) -> Any:  # noqa: ANN401
+        self.sent.set()
+        await self.release.wait()
+        return await ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50)).complete(
+            [UserMessage(content="hi")],
+        )
+
+
+async def test_senders_are_matched_in_the_order_calls_start(instruments: dict[str, _Instrument]) -> None:
+    """Alice's call with the tool list is still running when Bob's first call sends the same list and ends first:
+    Alice had already sent it, so Bob's first call counts."""
+    alice_inner = _HeldTransport()
+    alice = UsageReportingTransport(
+        alice_inner, lambda *_: None, conversation_id="conv-alice", principal="org:alice", new_conversation=False,
+    )
+    bob = UsageReportingTransport(
+        ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50)), lambda *_: None,
+        conversation_id="conv-bob", principal="org:bob", new_conversation=True,
+    )
+    bob._inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
+    pending = asyncio.create_task(alice.complete([UserMessage(content="hi")], _TOOLS))
+    await alice_inner.sent.wait()
+    await bob.complete([UserMessage(content="hi")], _TOOLS)
+    alice_inner.release.set()
+    await pending
+    await pcm.SENDERS.idle()
+    assert sum(v for _, v in instruments["SHAREABLE_FIRST_CALLS"].calls) == 1

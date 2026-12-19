@@ -3721,7 +3721,7 @@ components:
         currentTime: { type: string }
         includeRetrievalContext:
           type: boolean
-          description: Today's loop's measurement frames (`retrieval_context`, `run_usage`) on the run's stream
+          description: Today's loop's measurement frames (`retrieval_context`, `run_usage`) on the run's stream; honoured only for an org admin or a service account
         keywordSearchBudget:
           type: string
           enum: [short, full]
@@ -14297,7 +14297,10 @@ components:
             `retrieval_context` events naming the records and blocks that
             reached the model, and one CUSTOM `run_usage` event carrying the
             run's token totals and loop outcome. Identifiers only, never block
-            text. Does not change the answer.
+            text. Does not change the answer. Honoured only for an org admin or
+            a service account, as their stored user record says; for anyone
+            else, or when the role cannot be read in time, the flag is dropped
+            and the turn is answered without the frames.
         keywordSearchBudget:
           type: string
           enum: [short, full]
@@ -14772,7 +14775,10 @@ components:
             `retrieval_context` events naming the records and blocks that
             reached the model, and one CUSTOM `run_usage` event carrying the
             run's token totals and loop outcome. Identifiers only, never block
-            text. Does not change the answer.
+            text. Does not change the answer. Honoured only for an org admin or
+            a service account, as their stored user record says; for anyone
+            else, or when the role cannot be read in time, the flag is dropped
+            and the turn is answered without the frames.
         keywordSearchBudget:
           type: string
           enum: [short, full]
@@ -15190,7 +15196,10 @@ components:
             `retrieval_context` events naming the records and blocks that
             reached the model, and one CUSTOM `run_usage` event carrying the
             run's token totals and loop outcome. Identifiers only, never block
-            text. Does not change the answer.
+            text. Does not change the answer. Honoured only for an org admin or
+            a service account, as their stored user record says; for anyone
+            else, or when the role cannot be read in time, the flag is dropped
+            and the turn is answered without the frames.
         keywordSearchBudget:
           type: string
           enum: [short, full]
@@ -15470,7 +15479,10 @@ components:
             `retrieval_context` events naming the records and blocks that
             reached the model, and one CUSTOM `run_usage` event carrying the
             run's token totals and loop outcome. Identifiers only, never block
-            text. Does not change the answer.
+            text. Does not change the answer. Honoured only for an org admin or
+            a service account, as their stored user record says; for anyone
+            else, or when the role cannot be read in time, the flag is dropped
+            and the turn is answered without the frames.
         keywordSearchBudget:
           type: string
           enum: [short, full]
@@ -43200,9 +43212,10 @@ paths:
                     enum: [person, service]
                     description: A service account always has the `member` role.
                   knowledgeLimit:
+                    type: object
+                    nullable: true
                     allOf:
                       - $ref: '#/components/schemas/KnowledgeLimit'
-                    nullable: true
                     description: |
                       Sent for a token whose knowledge limit is stored with it and can change after issue, such as
                       a personal access token: the limit as stored now (null when it has none), which the services
