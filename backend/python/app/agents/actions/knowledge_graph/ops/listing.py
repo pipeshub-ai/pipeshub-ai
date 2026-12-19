@@ -17,7 +17,14 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
-from app.agents.actions.knowledge_graph.navigator import cursor_keeps_to
+from app.agents.actions.knowledge_graph.navigator import (
+    cursor_keeps_to,
+    cursor_page_held_to_dates,
+)
+from app.agents.actions.knowledge_graph.ops.time_range import (
+    records_only,
+    time_range_to_kh_filters,
+)
 from app.agents.actions.knowledge_graph.views import (
     CITE_NOTE,
     PREPARING,
@@ -43,6 +50,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import RecordType
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.retrieval.selection_scope import unavailable_message
+from app.modules.retrieval.turn_filters import TURN_DATES_NOTE, turn_window
 from app.services.graph_db.interface.graph_db_provider import SCOPE_CARRIED_FILTER_KEYS
 from app.utils.record_access import knowledge_user_id_of
 
@@ -300,6 +308,8 @@ class ScopedListing:
     note: str | None = None
     in_selection: bool = False
     connector_ids: tuple[str, ...] = ()
+    # The turn's dates as ``fetch`` passes them (``created_at``, ``updated_at``); a cursor issued outside them must not resume.
+    dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None
 
 
 async def plan_listing(
@@ -511,6 +521,15 @@ async def plan_listing(
         excluded_app_ids=excluded_app_ids(state),
         config_service=state.get("config_service"),
     )
+    # The turn's dates hold every record listed, in the service's query. A root listing names only the sources,
+    # which are not records: the dates are not theirs to meet.
+    created_at, updated_at = (
+        (None, None) if flattened is False and parent_id is None
+        else records_only(*time_range_to_kh_filters(turn_window(state)))
+    )
+    dates = {
+        **({"created_at": created_at} if created_at else {}), **({"updated_at": updated_at} if updated_at else {}),
+    }
 
     async def fetch(service_page: int, service_limit: int, service_cursor: str | None = None) -> KnowledgeHubNodesResponse:
         return await service.get_nodes(
@@ -529,6 +548,7 @@ async def plan_listing(
             connector_ids=use_connector_ids or None,
             flattened=flattened,
             cursor=service_cursor,
+            **dates,
         )
 
     inside = None
@@ -542,6 +562,7 @@ async def plan_listing(
         fetch=fetch, inside=inside, query=query, note=note,
         in_selection=selection_search and parent_id is None,
         connector_ids=tuple(use_connector_ids),
+        dates=(created_at, updated_at) if dates else None,
     )
 
 
@@ -604,6 +625,13 @@ async def execute_list_files(
             ):
                 # The cursor's own filters decide the page, so one issued for wider sources must not resume here.
                 return False, _NOT_THIS_LISTING_CURSOR
+            turn_dates = turn_window(state)
+            if (
+                cursor and turn_dates and response.success
+                and not cursor_page_held_to_dates(response, *time_range_to_kh_filters(turn_dates))
+            ):
+                # Nor one issued outside the turn's dates, whatever this call would list.
+                return False, _NOT_THIS_LISTING_CURSOR
 
         from app.agents.actions.knowledge_graph.ops.turn_people import (
             ids_by_turn_people,
@@ -654,6 +682,9 @@ async def execute_list_files(
         )
         if unnamed_sources:
             text = f"{text}\n{unnamed_sources_note(unnamed_sources)}"
+        if planned.dates and len(response.items or []) < 3:
+            # "No items" inside the dates is not "no items".
+            text = f"{text}\n{TURN_DATES_NOTE}"
         return True, "\n".join(part for part in (planned.note, text, hint) if part)
 
     except Exception as exc:

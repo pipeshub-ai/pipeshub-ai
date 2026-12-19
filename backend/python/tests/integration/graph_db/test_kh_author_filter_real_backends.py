@@ -73,6 +73,11 @@ async def test_author_ids_lists_p1_k1(kit: cases.Kit) -> None:
     await cases.check_author_ids_lists_p1_k1(kit)
 
 
+async def test_dates_hold_records_not_containers(kit: cases.Kit) -> None:
+    """A chat turn's dates bound records only: an old folder with a new file in it still opens onto that file."""
+    await cases.check_dates_hold_records_not_containers(kit)
+
+
 async def test_record_rows_carry_people(kit: cases.Kit) -> None:
     await cases.check_record_rows_carry_people(kit)
 

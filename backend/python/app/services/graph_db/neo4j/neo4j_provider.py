@@ -73,6 +73,7 @@ from app.services.graph_db.common.uncalled_scan import (
     find_uncalled,
 )
 from app.services.graph_db.common.utils import (
+    KH_DATES_RECORDS_ONLY,
     file_extension_key,
     kh_author_edges,
     kh_modifier_edges,
@@ -23016,12 +23017,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if not window:
                 continue
             field = "createdAt" if label == "created" else "updatedAt"
+            bounds: list[str] = []
             if window.get("gte") is not None:
                 params[f"kh_{label}_gte"] = window["gte"]
-                conditions.append(f"node.{field} >= $kh_{label}_gte")
+                bounds.append(f"node.{field} >= $kh_{label}_gte")
             if window.get("lte") is not None:
                 params[f"kh_{label}_lte"] = window["lte"]
-                conditions.append(f"node.{field} <= $kh_{label}_lte")
+                bounds.append(f"node.{field} <= $kh_{label}_lte")
+            if bounds and window.get(KH_DATES_RECORDS_ONLY):
+                conditions.append(f"(node.nodeType <> 'record' OR ({' AND '.join(bounds)}))")
+            else:
+                conditions.extend(bounds)
 
         if size:
             # A record with no recorded size is excluded from a size window
@@ -28095,8 +28101,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     def _permitted_entity_records_cypher(
         self, entity_type: str, *, role_test: bool = True, any_order: bool = False, by_key: bool = False,
-        listed: bool = False,
+        listed: bool = False, dated: str = "",
     ) -> str:
+        """``dated``: the ``AND`` conditions of a time range on ``rec`` (``_build_time_range_conditions``), held before
+        the scan cap and the window so the candidates, their order, ``capped`` and every offset are the dated set's."""
         walk = self._permitted_entity_walk_cypher(role_test=role_test)
         record_filter = self._ENTITY_LISTED_RECORD_FILTER if listed else self._ENTITY_CANDIDATE_RECORD_FILTER
         if entity_type == KnowledgeGraphEntityType.RECORD.value:
@@ -28107,7 +28115,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WITH ref, u
               OPTIONAL MATCH (rec:Record {{id: ref.id}})
               WHERE $offset = 0 AND {self._ENTITY_RECORD_TITLE_FILTER}
-                AND {self._ENTITY_WITHIN_FILTER}
+                AND {self._ENTITY_WITHIN_FILTER}{dated}
               WITH collect(rec) AS win, u
               {walk}
               RETURN hits, size(win) AS window_size, false AS capped
@@ -28125,7 +28133,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WITH ref, u
               {self._entity_candidate_match(entity_type)}
               WHERE {record_filter}
-                AND {self._ENTITY_WITHIN_FILTER}
+                AND {self._ENTITY_WITHIN_FILTER}{dated}
                 AND (ref.after IS NULL OR rec.id > ref.after)
               WITH DISTINCT rec, u
               ORDER BY rec.id
@@ -28147,7 +28155,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WITH ref, u
               {self._entity_candidate_match(entity_type)}
               WHERE {record_filter}
-                AND {self._ENTITY_WITHIN_FILTER}
+                AND {self._ENTITY_WITHIN_FILTER}{dated}
               WITH DISTINCT rec, u
               LIMIT $window
               WITH collect(rec) AS win, u
@@ -28166,7 +28174,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WITH ref, u
               {self._entity_candidate_match(entity_type)}
               WHERE {record_filter}
-                AND {self._ENTITY_WITHIN_FILTER}
+                AND {self._ENTITY_WITHIN_FILTER}{dated}
               WITH DISTINCT rec, u
               LIMIT $scan_cap
               WITH collect(rec) AS scanned, u
@@ -28337,6 +28345,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         any_order: bool = False,
         by_key: bool = False,
         listed: bool = False,
+        time_range: Mapping[str, Any] | None = None,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         """See :meth:`IGraphDBProvider.get_permitted_entity_records`."""
         check_window_mode(refs, offset=offset, any_order=any_order, by_key=by_key, listed=listed)
@@ -28348,6 +28357,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         limit = max(1, limit_per_entity)
         app_level = frozenset(app_level_connector_ids)
         refs_by_type = self._entity_refs_by_type(refs)
+        dated_parameters: dict[str, Any] = {}
+        # Each condition on a line of its own after the within filter; undated, the statement is unchanged.
+        dated = "".join(
+            f"\n                {line}"
+            for line in (self._build_time_range_conditions(dict(time_range), dated_parameters, "rec") if time_range else "").splitlines()
+            if line.strip()
+        )
 
         async def query_type(entity_type: str, typed_refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # Candidates are already limited to their ref's connectors, so when
@@ -28355,9 +28371,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             role_test = any(not app_level.issuperset(ref["connectorIds"]) for ref in typed_refs)
             return await self.client.execute_query(
                 self._permitted_entity_records_cypher(
-                    entity_type, role_test=role_test, any_order=any_order, by_key=by_key, listed=listed,
+                    entity_type, role_test=role_test, any_order=any_order, by_key=by_key, listed=listed, dated=dated,
                 ),
                 parameters={
+                    **dated_parameters,
                     "refs": typed_refs,
                     "org_id": org_id,
                     "user_key": user_key,

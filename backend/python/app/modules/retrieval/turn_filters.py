@@ -5,8 +5,9 @@ A turn's ``filters.people`` and ``filters.types`` ride in its ``filters``; its d
 fields of the chat body and are carried as a ``time_range`` (the providers' ``source_*_ms`` keys) under
 ``TURN_TIME_RANGE_KEY`` in the turn's query and ``TURN_TIME_RANGE_STATE_KEY`` in its tool state. Each search the
 turn makes (the prefetch, ``search``, the timeline search and the exact record query ``find_records``) adds them; a
-tool's own date arguments intersect with the turn's dates and never replace them. The other knowledge tools (listing,
-navigation, and the person, entity and value lookups) do not read the dates yet.
+tool's own date arguments intersect with the turn's dates and never replace them. Navigation, the file listing and the
+person, entity and value lookups (``find_records_by_*``, ``search_by_entities``) hold their records to the same dates
+inside their graph queries (``turn_window``). A lookup by an explicit id or url does not.
 """
 
 from __future__ import annotations
@@ -95,6 +96,19 @@ def intersect_time_ranges(
     return merged
 
 
+# Said beside an empty or short answer of a tool the turn's dates held, so "none" is not read as "none at all".
+TURN_DATES_NOTE = (
+    "Only records inside the dates this conversation is filtered to were looked at; more may exist outside them."
+)
+
+
+def turn_window(state: Mapping[str, Any] | None, own: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """The dates a tool's graph reads are held to: the turn's (from its state only, never from a tool's arguments),
+    with the call's own bounds ``own`` narrowing inside them. None when neither has any."""
+    turn = (state or {}).get(TURN_TIME_RANGE_STATE_KEY) or None
+    return intersect_time_ranges(turn, own) or None
+
+
 def token_user_id_of(state: Mapping[str, Any] | None) -> str | None:
     """The person whose token started the turn: the only one ``self`` in ``filters.people`` names. A service-account
     agent's knowledge is read as its own identity (``knowledge_user_id``); this is never that identity."""
@@ -114,8 +128,10 @@ def turn_record_filters(filters: Mapping[str, Any] | None) -> dict[str, Any]:
 
 __all__ = [
     "TURN_TIME_RANGE_KEY",
+    "TURN_DATES_NOTE",
     "TURN_TIME_RANGE_STATE_KEY",
     "intersect_time_ranges",
+    "turn_window",
     "token_user_id_of",
     "turn_record_filters",
     "request_turn_time_range",

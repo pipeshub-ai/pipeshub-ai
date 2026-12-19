@@ -18,6 +18,7 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
 )
@@ -210,7 +211,9 @@ async def execute_find_records_by_value(
     ids = [shortener.resolve(item) if shortener is not None else item for item in asked_ids]
     caveats = ""
     try:
-        context = await load_entity_access_context(state)
+        # The turn's dates hold the name's link and every matched record, in the store's query.
+        context = await load_entity_access_context(state, turn_dates=True)
+        window = dict(context.time_range) if context.time_range else None
         if name:
             linked, failure, caveats = await _link_name(state, graph, context, name, kinds)
             if failure:
@@ -226,7 +229,7 @@ async def execute_find_records_by_value(
             if rest:
                 raw["kinds"] = rest
         resolver = EntityFilterResolver(graph)
-        match = await resolver.match(org_id, raw)
+        match = await resolver.match(org_id, raw, time_range=window)
         if not match.error and not match.constrained:
             return False, NOTHING_TO_MATCH_MSG
         sources = context.app_ids & set(wanted_sources) if wanted_sources else context.app_ids
@@ -236,7 +239,7 @@ async def execute_find_records_by_value(
             if not sources:
                 # As a value nobody mentions answers below.
                 return True, NO_SOURCE_MSG if wanted_sources else NO_MATCH_MSG
-            match = await resolver.match(org_id, raw, limit=_SCAN_LIMIT)
+            match = await resolver.match(org_id, raw, limit=_SCAN_LIMIT, time_range=window)
             if match.error == TOO_BROAD_MESSAGE:
                 # Too many matches to list: count within the user's readable records,
                 # so "too many" is never decided by records they cannot read.
@@ -245,9 +248,10 @@ async def execute_find_records_by_value(
                 # selection filter); rows are still gated by the page walk below.
                 readable = await graph.get_accessible_virtual_record_ids(
                     user_id, org_id, {"apps": sorted(context.app_ids)}, raise_on_error=True,
+                    **({"time_range": window} if window else {}),
                 )
                 match = await resolver.match(
-                    org_id, raw, within=list(dict.fromkeys(readable.values())), limit=_SCAN_LIMIT,
+                    org_id, raw, within=list(dict.fromkeys(readable.values())), limit=_SCAN_LIMIT, time_range=window,
                 )
                 if match.error == TOO_BROAD_MESSAGE:
                     return False, TOO_MANY_RECORDS_MSG
@@ -282,9 +286,10 @@ async def execute_find_records_by_value(
         # One reply whatever stopped the walk: any other would say the value is
         # mentioned in records this user cannot read.
         if cursor:
-            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, unconverted)))
+            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, unconverted, dates_note(context))))
         return True, " ".join(filter(None, (
             NO_MATCH_MSG, unconverted, _percent_hint(percent_min, percent_max), limited_scope_note(context),
+            dates_note(context),
         )))
 
     record_ids = [r["_key"] for r in records]
@@ -324,6 +329,8 @@ async def execute_find_records_by_value(
         lines.append("That was the last page.")
     else:
         lines.append(f"That is all {len(records)}.")
+    if note := dates_note(context):
+        lines.append(note)
     lines.append(
         f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
         "knowledgegraph__navigate(node_id=...) to see where a record sits."

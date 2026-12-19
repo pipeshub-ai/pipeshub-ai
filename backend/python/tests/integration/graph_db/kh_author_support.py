@@ -32,6 +32,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
+from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY
 from tests.permissions.kh_layer import _Config
 
 if TYPE_CHECKING:
@@ -380,6 +381,66 @@ async def check_author_ids_lists_p1_k1(kit: Kit) -> None:
     assert sorted(await listing(kit, "arjun", author_ids=[kit.id("priya")])) == sorted(PRIYA_AUTHORED)
     assert sorted(await listing(kit, "arjun", author_ids=[kit.id("priya"), kit.id("lena")])) == sorted(PRIYA_AUTHORED | {"P2"})
     assert await listing(kit, "arjun", author_ids=[f"nobody-{kit.run}"]) == []
+
+
+
+async def _browse(kit: Kit, viewer: str, *, parent: str, parent_type: str, flattened: bool, **filters: Any) -> list[str]:  # noqa: ANN401
+    """Every row of one listing under ``parent``, by name, paged by cursor."""
+    hub = KnowledgeHubService(logger, kit.provider, _Config())
+    rows: list[str] = []
+    cursor: str | None = None
+    for _ in range(100):
+        with kit.scope(kit.org_a):
+            page = await hub.get_nodes(
+                user_id=f"tok-{kit.id(viewer)}", org_id=kit.org_a, limit=5, sort_by="name", sort_order="asc",
+                **({"cursor": cursor} if cursor else {"parent_id": kit.id(parent), "parent_type": parent_type, "flattened": flattened, **filters}),
+            )
+        assert page.success, page.error
+        rows += [kit.name_of(item.id) for item in page.items]
+        cursor = page.pagination.nextCursor
+        if not cursor:
+            return rows
+    raise AssertionError("the listing did not end")
+
+
+async def check_dates_hold_records_not_containers(kit: Kit) -> None:
+    """A date window marked records-only (what a chat turn's dates send) bounds records alone: the old folder OLDF, holding
+    NEWIN (inside the dates) and OLDOUT (before them), is listed in a browse of its group and opens onto NEWIN alone; the
+    group's other records (all dated before the window) are not listed, F1 (a folder) is. A flat listing of the Drive lists
+    NEWIN and the folders, never OLDOUT. Unmarked, the window bounds every node as before: OLDF itself is left out. Paging by
+    cursor keeps the mark."""
+    async def extra(k: Kit, without: frozenset[str]) -> None:
+        g, i = k.provider, k.id
+        k.extra_ids += [i(n) for n in ("OLDF", "NEWIN", "OLDOUT")]
+        with k.scope(k.org_a):
+            await g.batch_upsert_nodes([
+                {"_key": i(n), "orgId": k.org_a, "recordName": n, "recordType": "FILE", "origin": "CONNECTOR", "connectorName": "DRIVE",
+                 "connectorId": i("app"), "externalRecordId": f"ext-{i(n)}", "mimeType": FOLDER_MIME if n == "OLDF" else "application/pdf",
+                 "indexingStatus": "COMPLETED", "virtualRecordId": f"v-{i(n)}", "sizeInBytes": None if n == "OLDF" else 5, "version": 1,
+                 "sourceCreatedAtTimestamp": ts, "sourceLastModifiedTimestamp": ts, "createdAtTimestamp": ts, "updatedAtTimestamp": ts}
+                for n, ts in (("OLDF", 10), ("NEWIN", 5000), ("OLDOUT", 100))
+            ], RECS)
+            await g.batch_create_edges([_e((RECS, i(n)), (GROUPS, i("g"))) for n in ("OLDF", "NEWIN", "OLDOUT")], CollectionNames.BELONGS_TO.value)
+            await g.batch_create_edges([_e((RECS, i("OLDF")), (RECS, i(n)), relationshipType="PARENT_CHILD") for n in ("NEWIN", "OLDOUT")],
+                                       CollectionNames.NODE_RELATIONS.value)
+            # A grant on the group too, so it can be opened as the start of a browse.
+            await g.batch_create_edges([_e((USERS, i(u)), (RECS, i(n)), type="USER", role="READER") for n in ("OLDF", "NEWIN", "OLDOUT") for u in A_USERS]
+                                       + [_e((USERS, i(u)), (GROUPS, i("g")), type="USER", role="READER") for u in A_USERS],
+                                       CollectionNames.PERMISSION.value)
+
+    await load(kit, extra=extra)
+    marked = {"gte": 4000, "lte": 6000, KH_DATES_RECORDS_ONLY: True}
+    group = await _browse(kit, "arjun", parent="g", parent_type="recordGroup", flattened=False, created_at=marked)
+    assert {"OLDF", "F1"} <= set(group), group
+    assert not set(group) & ({*RECORDS} - {"F1"} | {"OLDOUT"}), group
+    assert await _browse(kit, "arjun", parent="OLDF", parent_type="folder", flattened=False, created_at=marked) == ["NEWIN"]
+    assert await _browse(kit, "arjun", parent="OLDF", parent_type="folder", flattened=False,
+                         updated_at={"gte": 4000, KH_DATES_RECORDS_ONLY: True}) == ["NEWIN"]
+    flat = await _browse(kit, "arjun", parent="app", parent_type="app", flattened=True, created_at=marked)
+    assert "NEWIN" in flat and "OLDOUT" not in flat and {"OLDF", "F1"} <= set(flat), flat
+    assert not set(flat) & ({*RECORDS} - {"F1"}), flat
+    unmarked = await _browse(kit, "arjun", parent="g", parent_type="recordGroup", flattened=False, created_at={"gte": 4000, "lte": 6000})
+    assert "OLDF" not in unmarked and "F1" not in unmarked, unmarked
 
 
 async def check_record_rows_carry_people(kit: Kit) -> None:

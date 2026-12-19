@@ -47,6 +47,11 @@ from app.modules.retrieval.selection_scope import (
     resolve_user_key,
     unavailable_message,
 )
+from app.modules.retrieval.turn_filters import (
+    TURN_DATES_NOTE,
+    TURN_TIME_RANGE_STATE_KEY,
+    turn_window,
+)
 from app.utils.chat_helpers import (
     keep_context_blocks_inside_connection,
     keep_row_summaries_inside_connection,
@@ -82,7 +87,7 @@ from .ops.scope import (
     turn_picked_sources,
 )
 from .ops.search_budget import RESPONSE_FORMATS
-from .ops.time_range import time_range_to_kh_filters
+from .ops.time_range import records_only, time_range_to_kh_filters
 from .ops.turn_people import ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
 from .views import (
@@ -528,7 +533,18 @@ class KnowledgeGraph:
         )
         if time_error is not None:
             return ToolOutput(success=False, error=_time_range_error_message(time_error), error_code=INVALID_CALL)
+        own_dated = bool(time_range)
+        # The turn's dates hold the listing; the call's own only narrow inside them. The root lists only the
+        # connected apps, which are not records: the turn's dates are not theirs to meet.
+        turn_dated = bool(state.get(TURN_TIME_RANGE_STATE_KEY)) and not (node_id is None and depth == 1 and not people)
+        if turn_dated:
+            time_range = turn_window(state, time_range)
         created_at, updated_at = time_range_to_kh_filters(time_range)
+        if turn_dated:
+            # The turn's dates are the records': a folder or group outside them still opens onto the records inside.
+            created_at, updated_at = records_only(created_at, updated_at)
+        # Checked on any cursor, the root's too: a cursor resumes the listing it was issued for, not this call's.
+        cursor_dates = time_range_to_kh_filters(turn_window(state)) if state.get(TURN_TIME_RANGE_STATE_KEY) else None
 
         author_ids: list[str] | None = None
         if people:
@@ -663,6 +679,7 @@ class KnowledgeGraph:
                 app_names=app_names,
                 cursor=cursor,
                 author_ids=author_ids,
+                **({"cursor_dates": cursor_dates} if cursor_dates else {}),
             )
             if node_id and view.current is None:
                 return False, NODE_NOT_FOUND_MESSAGE
@@ -745,7 +762,12 @@ class KnowledgeGraph:
         # actually applied, so a plain (unfiltered) empty/near-empty listing
         # isn't told to "retry without time filters" for no reason.
         had_time_filters = bool(created_at or updated_at)
-        if had_time_filters and len(view.rows) < 3:
+        if turn_dated and len(view.rows) < 3:
+            # Dropping the call's own dates cannot widen past the turn's: say what holds the listing instead.
+            text += f"\n\n{TURN_DATES_NOTE}" + (
+                " Within them, widen or drop this call's own date filters." if own_dated else ""
+            )
+        elif had_time_filters and len(view.rows) < 3:
             text += (
                 "\n\nHint: few/no results with this time range. Try widening the "
                 "range (pad +/- 1 day) or retry without time filters to see all "

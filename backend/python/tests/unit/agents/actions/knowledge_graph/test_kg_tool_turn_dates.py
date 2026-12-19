@@ -1,0 +1,572 @@
+"""The turn's dates hold the knowledge-graph tools that list records: navigate, list_files, find_records_by_person,
+find_records_by_entity, find_records_by_value and the search_by_entities header.
+
+The dates come from the turn's state only (``TURN_TIME_RANGE_STATE_KEY``), never from a tool's arguments, and reach the
+store's own query: the listing service's ``created_at``/``updated_at``, the candidate query's ``time_range`` and the
+value matcher's ``time_range``. A tool's own date bounds narrow inside them and cannot widen them. An undated turn
+makes exactly the calls it made before. An empty or short dated answer says that only the dates were looked at.
+
+The fakes bound their candidates by the time range as the stores do (``dated_scope.row_in_time_range``, the rule each
+store's date filter follows); the stores themselves are tested in ``tests/integration/graph_db``.
+"""
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
+from app.agents.actions.knowledge_graph.navigator import (
+    GraphNavigator,
+    ListingFailedError,
+)
+from app.agents.actions.knowledge_graph.ops import (
+    entity_filters,
+    entity_records,
+    entity_search,
+    people,
+    values,
+)
+from app.agents.actions.knowledge_graph.ops.entity_records import (
+    execute_find_records_by_entity,
+)
+from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
+from app.agents.actions.knowledge_graph.ops.people import execute_find_records_by_person
+from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope
+from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.turn_filters import (
+    TURN_DATES_NOTE,
+    TURN_TIME_RANGE_STATE_KEY,
+)
+from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY as RECORDS_ONLY
+from app.services.graph_db.common.utils import EntityCandidateRows
+from app.services.graph_db.dated_scope import DatedRow, row_in_time_range
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.record_access import InMemoryRecordAccess
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
+from tests.unit.modules.retrieval.entity_access_fakes import entity_graph
+
+pytestmark = pytest.mark.asyncio
+
+JIRA = "jira-1"
+DAY = 86_400_000
+# The turn: records created in [D10, D20].
+D10, D15, D20, D30 = 10 * DAY, 15 * DAY, 20 * DAY, 30 * DAY
+TURN = {"source_created_after_ms": D10, "source_created_before_ms": D20}
+CONTEXT = EntityAccessContext(
+    org_id="org-1", user_key="ukey", app_level_app_ids=frozenset(), record_level_app_ids=frozenset({JIRA}),
+    record_group_ids=frozenset(), app_names={JIRA: "Jira"},
+)
+PRIYA = {"id": "u-p", "fullName": "Priya Shah", "email": "priya@x.io"}
+
+
+def _record(key: str, created: int) -> dict[str, Any]:
+    return {"_key": key, "recordName": f"Ticket {key}", "recordType": "TICKET", "connectorId": JIRA,
+            "sourceCreatedAtTimestamp": created, "sourceLastModifiedTimestamp": created}
+
+
+def _in_range(row: dict[str, Any], time_range: dict[str, Any] | None) -> bool:
+    if not time_range:
+        return True
+    return row_in_time_range(DatedRow("v", row["_key"], row.get("sourceCreatedAtTimestamp"),
+                                      row.get("sourceLastModifiedTimestamp")), time_range)
+
+
+def _entity_state(candidates: dict[str, list[dict]], *, users: list[dict] = (), turn: dict | None = None,
+                  readable: tuple[str, ...] | None = None) -> dict:
+    """Candidates by entity id, newest first; the build bounds them by the time range before the offset."""
+    async def build(refs: list[dict], org: str, *, limit_per_entity: int, offset: int,
+                    time_range: dict | None = None, **_: object) -> dict:
+        out = {}
+        for ref in refs:
+            rows = candidates.get(ref["id"], candidates.get(ref["id"].split(":", 1)[-1], []))
+            rows = [r for r in rows if _in_range(r, time_range)]
+            out[(ref["type"], ref["id"])] = EntityCandidateRows(rows[offset:offset + limit_per_entity])
+        return out
+
+    every = tuple(r["_key"] for rows in candidates.values() for r in rows)
+    graph = entity_graph(build, permitted=every if readable is None else readable)
+    graph.find_users = AsyncMock(side_effect=lambda org, query, **_: [
+        u for u in users if query.casefold() in (u["email"].casefold(), u["fullName"].casefold())
+    ])
+    graph.find_people = AsyncMock(return_value=[])
+    state = {"org_id": "org-1", "user_id": "user-1", "user_email": "me@x.io", "graph_provider": graph}
+    if turn is not None:
+        state[TURN_TIME_RANGE_STATE_KEY] = turn
+    return state
+
+
+@pytest.fixture(autouse=True)
+def _wiring(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entity_filters, "get_entity_access_context", AsyncMock(return_value=CONTEXT))
+    for module in (people, entity_records):
+        monkeypatch.setattr(module, "resolve_frontend_url", AsyncMock(return_value=None))
+        monkeypatch.setattr(module, "cite_listed_records", AsyncMock(return_value={}))
+
+
+def _time_ranges(state: dict) -> list[dict | None]:
+    return state["graph_provider"].fake.time_range_calls
+
+
+PRIYAS = {"u-p": [_record("in1", D15), _record("old", D30 - 25 * DAY), _record("new", D30)]}
+
+
+class TestFindRecordsByPerson:
+    async def test_a_dated_turn_lists_only_the_records_inside_its_dates(self) -> None:
+        state = _entity_state(PRIYAS, users=[PRIYA], turn=TURN)
+        ok, text = await execute_find_records_by_person(state, "Priya Shah")
+        assert ok and "record_id=in1" in text and "record_id=old" not in text and "record_id=new" not in text
+        assert "That is all 1 readable" in text and TURN_DATES_NOTE in text
+        # Every candidate query, the visibility probe's too, carried the turn's dates.
+        assert _time_ranges(state) and all(tr == TURN for tr in _time_ranges(state))
+
+    async def test_an_undated_turn_makes_the_calls_and_answer_it_made_before(self) -> None:
+        state = _entity_state(PRIYAS, users=[PRIYA])
+        ok, text = await execute_find_records_by_person(state, "Priya Shah")
+        assert ok and all(f"record_id={k}" in text for k in ("in1", "old", "new")) and TURN_DATES_NOTE not in text
+        assert _time_ranges(state) and all(tr is None for tr in _time_ranges(state))
+        for call in state["graph_provider"].get_permitted_entity_records.call_args_list:
+            assert "time_range" not in call.kwargs
+
+    async def test_a_person_with_records_only_outside_the_dates_reads_as_no_match_with_the_dates_note(self) -> None:
+        candidates = {"u-p": [_record("new", D30)]}
+        dated = await execute_find_records_by_person(_entity_state(candidates, users=[PRIYA], turn=TURN), "Priya Shah")
+        nobody = await execute_find_records_by_person(_entity_state({}, users=[], turn=TURN), "Priya Shah")
+        # Not named: the reply is the one a name matching no one gets, and it says the dates held it.
+        assert dated == nobody and TURN_DATES_NOTE in dated[1] and "priya@x.io" not in dated[1]
+
+    async def test_a_dated_page_with_more_remaining_offers_the_rest(self) -> None:
+        candidates = {"u-p": [_record("new", D30), _record("a", D15), _record("b", D10 + DAY)]}
+        ok, text = await execute_find_records_by_person(
+            _entity_state(candidates, users=[PRIYA], turn=TURN), "Priya Shah", limit=1,
+        )
+        assert ok and "record_id=a" in text and "record_id=new" not in text
+        assert "More records may exist" in text and 'cursor="' in text and "No readable" not in text
+
+    async def test_the_turns_dates_are_not_taken_from_the_tools_arguments(self) -> None:
+        # The tool has no date parameter; an unknown keyword is refused before anything is read.
+        with pytest.raises(TypeError):
+            await execute_find_records_by_person(
+                _entity_state(PRIYAS, users=[PRIYA]), "Priya Shah", created_after="1970-01-01",  # type: ignore[call-arg]
+            )
+
+
+TOPIC = {"t1": [_record("in1", D15), _record("in2", D10), _record("out", D30)]}
+
+
+class TestFindRecordsByEntity:
+    async def test_a_dated_turn_lists_and_counts_only_the_records_inside_its_dates(self) -> None:
+        state = _entity_state(TOPIC, turn=TURN)
+        ok, text = await execute_find_records_by_entity(state, "t1", entity_type="topic")
+        assert ok and "record_id=in1" in text and "record_id=in2" in text and "record_id=out" not in text
+        assert "2 shown of 2 readable record(s) in all" in text and TURN_DATES_NOTE in text
+        assert all(tr == TURN for tr in _time_ranges(state))
+
+    async def test_an_undated_turn_is_unchanged(self) -> None:
+        state = _entity_state(TOPIC)
+        ok, text = await execute_find_records_by_entity(state, "t1", entity_type="topic")
+        assert ok and "record_id=out" in text and "3 shown of 3" in text and TURN_DATES_NOTE not in text
+        assert all("time_range" not in c.kwargs for c in state["graph_provider"].get_permitted_entity_records.call_args_list)
+
+    async def test_an_entity_with_records_only_outside_the_dates_reads_as_an_unknown_one(self) -> None:
+        dated = await execute_find_records_by_entity(_entity_state({"t1": [_record("out", D30)]}, turn=TURN), "t1",
+                                                     entity_type="topic")
+        unknown = await execute_find_records_by_entity(_entity_state({}, turn=TURN), "t-none", entity_type="topic")
+        assert dated == unknown and TURN_DATES_NOTE in dated[1]
+
+    async def test_a_dated_page_with_more_remaining_offers_the_rest(self) -> None:
+        ok, text = await execute_find_records_by_entity(_entity_state(TOPIC, turn=TURN), "t1", entity_type="topic",
+                                                        limit=1)
+        assert ok and "More records may exist" in text and "1 shown of 2" in text
+
+
+def _cursor_of(text: str) -> str:
+    return text.split('cursor="', 1)[1].split('"', 1)[0]
+
+
+OTHER_TURN = {"source_created_after_ms": D10 - DAY, "source_created_before_ms": D20}
+MANY = {"u-p": [_record("a", D15), _record("b", D15 - DAY), _record("c", D10 + DAY)],
+        "t1": [_record("a", D15), _record("b", D15 - DAY), _record("c", D10 + DAY)]}
+
+
+async def _find(tool: str, state: dict, **kwargs: object) -> tuple[bool, str]:
+    if tool == "person":
+        return await execute_find_records_by_person(state, "Priya Shah", **kwargs)
+    return await execute_find_records_by_entity(state, "t1", entity_type="topic", **kwargs)
+
+
+@pytest.mark.parametrize("tool", ["person", "entity"])
+class TestCursorsKeepTheirDates:
+    """A person or entity cursor is an offset into the records of one window: in another it would skip some."""
+
+    async def test_a_cursor_resumes_in_the_window_it_was_issued_for(self, tool: str) -> None:
+        ok, first = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1)
+        assert ok and "record_id=a" in first
+        ok, text = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1, cursor=_cursor_of(first))
+        assert ok and "record_id=b" in text and "record_id=a" not in text
+
+    async def test_a_cursor_from_other_dates_is_refused(self, tool: str) -> None:
+        _, first = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=OTHER_TURN), limit=1)
+        ok, text = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1, cursor=_cursor_of(first))
+        assert not ok and "other dates" in text and "record_id" not in text
+
+    async def test_a_cursor_from_an_undated_turn_is_refused_in_a_dated_one_and_back(self, tool: str) -> None:
+        _, undated = await _find(tool, _entity_state(MANY, users=[PRIYA]), limit=1)
+        assert _cursor_of(undated).isdigit()        # an undated turn prints the cursor it printed before
+        ok, text = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1, cursor=_cursor_of(undated))
+        assert not ok and "other dates" in text
+        _, dated = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1)
+        ok, text = await _find(tool, _entity_state(MANY, users=[PRIYA]), limit=1, cursor=_cursor_of(dated))
+        assert not ok and "other dates" in text
+
+
+class TestIsolation:
+    async def test_a_record_the_user_cannot_read_inside_the_dates_never_appears(self) -> None:
+        # "theirs" sits inside the dates but is not readable (another org's, or not shared): only "in1" is listed.
+        candidates = {"t1": [_record("theirs", D15), _record("in1", D15)]}
+        ok, text = await execute_find_records_by_entity(_entity_state(candidates, turn=TURN, readable=("in1",)), "t1",
+                                                        entity_type="topic")
+        assert ok and "record_id=in1" in text and "theirs" not in text and "1 shown of 1" in text
+
+    async def test_an_id_with_no_readable_record_inside_the_dates_reads_as_unknown(self) -> None:
+        candidates = {"t-foreign": [_record("theirs", D15)]}
+        foreign = await execute_find_records_by_entity(_entity_state(candidates, turn=TURN, readable=()), "t-foreign",
+                                                       entity_type="topic")
+        unknown = await execute_find_records_by_entity(_entity_state({}, turn=TURN), "t-none", entity_type="topic")
+        assert foreign == unknown and "theirs" not in foreign[1]
+
+    async def test_the_query_is_asked_for_the_users_own_org_only(self) -> None:
+        state = _entity_state(TOPIC, turn=TURN)
+        state["org_id"] = "org-1"
+        await execute_find_records_by_entity(state, "t1", entity_type="topic")
+        calls = state["graph_provider"].get_permitted_entity_records.call_args_list
+        assert calls and all((c.kwargs.get("org_id") or c.args[1]) == "org-1" for c in calls)
+
+
+def _value_graph(rows: list[dict[str, Any]]) -> AsyncMock:
+    """Hits come from a matcher that bounds them by ``time_range`` as the stores do."""
+    graph = AsyncMock()
+
+    async def records_for(org_id: str, entity_ids: object, query: object, **options: object) -> dict:
+        tr = options.get("time_range")
+        return {"hits": [{"recordId": r["_key"], "virtualRecordId": f"v-{r['_key']}", "connectorId": JIRA,
+                          "recordType": "FILE", "sortTs": r["sourceLastModifiedTimestamp"]}
+                         for r in rows if _in_range(r, tr)], "truncated": False}
+
+    graph.get_records_for_named_entities = AsyncMock(side_effect=records_for)
+    access = InMemoryRecordAccess().user("user-1", "org-1")
+    for r in rows:
+        access.record(r["_key"], "org-1", connectorId=JIRA)
+        access.grant(r["_key"], user="user-1")
+    access.serve(graph)
+    graph.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, *_: [
+        {**r, "recordType": "FILE"} for r in rows if r["_key"] in ids
+    ])
+    graph.get_named_entity_values_in_records = AsyncMock(return_value={})
+    graph.get_named_entity_date_spans = AsyncMock(return_value={})
+    return graph
+
+
+class TestFindRecordsByValue:
+    @pytest.fixture(autouse=True)
+    def _values(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(values, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
+        monkeypatch.setattr(values, "resolve_frontend_url", AsyncMock(return_value=None))
+        monkeypatch.setattr(values, "cite_listed_records", AsyncMock(return_value={}))
+
+    ROWS = [_record("in1", D15), _record("out", D30)]
+
+    def _state(self, turn: dict | None = None) -> dict:
+        state = {"graph_provider": _value_graph(self.ROWS), "org_id": "org-1", "user_id": "user-1",
+                 "config_service": object()}
+        if turn is not None:
+            state[TURN_TIME_RANGE_STATE_KEY] = turn
+        return state
+
+    async def test_a_dated_turn_lists_only_the_matched_records_inside_its_dates(self) -> None:
+        state = self._state(TURN)
+        ok, text = await values.execute_find_records_by_value(state, amount_min=10, currency="USD")
+        assert ok and "in1" in text and "record_id=out" not in text and "That is all 1." in text
+        assert TURN_DATES_NOTE in text
+        calls = state["graph_provider"].get_records_for_named_entities.call_args_list
+        assert calls and all(c.kwargs.get("time_range") == TURN for c in calls)
+
+    async def test_an_undated_turn_is_unchanged(self) -> None:
+        state = self._state()
+        ok, text = await values.execute_find_records_by_value(state, amount_min=10, currency="USD")
+        assert ok and "record_id=out" in text and TURN_DATES_NOTE not in text
+        assert all("time_range" not in c.kwargs for c in state["graph_provider"].get_records_for_named_entities.call_args_list)
+
+    async def test_the_mention_dates_argument_is_not_the_record_window_and_cannot_widen_it(self) -> None:
+        state = self._state(TURN)
+        await values.execute_find_records_by_value(state, kinds=["date"], date_from="1970-01-01", date_to="2100-01-01")
+        calls = state["graph_provider"].get_records_for_named_entities.call_args_list
+        assert calls and all(c.kwargs.get("time_range") == TURN for c in calls)
+
+    async def test_nothing_inside_the_dates_says_so(self) -> None:
+        state = {**self._state(TURN), TURN_TIME_RANGE_STATE_KEY: {"source_created_after_ms": D30 + DAY}}
+        ok, text = await values.execute_find_records_by_value(state, amount_min=10, currency="USD")
+        assert ok and text.startswith(values.NO_MATCH_MSG) and TURN_DATES_NOTE in text
+
+
+class TestSearchByEntities:
+    async def test_the_header_reads_the_dated_records_and_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[EntityAccessContext] = []
+
+        async def readable(graph: object, context: EntityAccessContext, results: object, *, match_all: bool) -> SimpleNamespace:
+            seen.append(context)
+            return SimpleNamespace(virtual_record_ids=[], per_name=[], record_ids=[], record_names={}, together={},
+                                   note="")
+
+        linking = SimpleNamespace(results=[], names={})
+        monkeypatch.setattr(entity_search, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
+        monkeypatch.setattr(entity_search, "load_named_entity_config", AsyncMock(return_value=SimpleNamespace(link_aliases=False)))
+        monkeypatch.setattr(entity_search, "build_linker", lambda *a, **k: SimpleNamespace(link=AsyncMock(return_value=linking)))
+        monkeypatch.setattr(entity_search, "readable_records", readable)
+        monkeypatch.setattr(entity_search, "render_preamble", lambda linking, scope, *, notes, **_: " | ".join(notes))
+        monkeypatch.setattr(entity_search, "_nothing_to_search", lambda *a, **k: " nothing")
+        monkeypatch.setattr(entity_search, "_log", lambda *a, **k: None)
+        state = {"org_id": "org-1", "user_id": "user-1", "graph_provider": MagicMock(), TURN_TIME_RANGE_STATE_KEY: TURN}
+
+        ok, text = await entity_search.execute_search_by_entities(state, mentions=[{"name": "Acme"}])
+        assert ok and seen[0].time_range == TURN and text.count(TURN_DATES_NOTE) == 1
+
+        seen.clear()
+        del state[TURN_TIME_RANGE_STATE_KEY]
+        ok, text = await entity_search.execute_search_by_entities(state, mentions=[{"name": "Acme"}])
+        assert ok and seen[0].time_range is None and TURN_DATES_NOTE not in text
+
+
+# ---- navigate --------------------------------------------------------------------------------------------------
+
+def _nav_state(turn: dict | None = None) -> dict:
+    gp = AsyncMock()
+    gp.get_knowledge_hub_filter_options = AsyncMock(return_value={"apps": []})
+    gp.check_access = AsyncMock(side_effect=lambda _k, _o, node_ids=(), **_: AccessCheck(
+        node_ids=frozenset(node_ids), node_ids_in_scope=frozenset(node_ids)))
+    gp.get_selection_nodes = AsyncMock(return_value={"groups": [], "records": []})
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
+    gp.get_knowledge_hub_node_access = AsyncMock(return_value={"nodeType": "recordGroup", "name": "Space"})
+    state = {"org_id": "org-1", "user_id": "user-1", "graph_provider": gp, "logger": MagicMock(),
+             "agent_knowledge": [{"connectorId": "conn-jira", "type": "JIRA"}]}
+    if turn is not None:
+        state[TURN_TIME_RANGE_STATE_KEY] = turn
+    return state
+
+
+def _nav_item(node_id: str, name: str, node_type: str) -> SimpleNamespace:
+    return SimpleNamespace(id=node_id, name=name, nodeType=node_type, subType="FILE", createdAt=1, updatedAt=1, webUrl=None,
+                           indexingStatus="COMPLETED", connector="Jira", recordType="FILE", hasChildren=node_type == "app",
+                           origin="CONNECTOR", sizeInBytes=1, mimeType="application/pdf", extension="pdf", parentId=None,
+                           connectorId="conn-jira", author=None, lastModifiedBy=None)
+
+
+def _hub(applied: object = None) -> MagicMock:
+    resp = MagicMock(success=True, items=[], error=None, breadcrumbs=[], typed_records=None)
+    resp.pagination = MagicMock(page=1, limit=50, totalItems=0, hasNext=False, hasPrev=False, totalCapped=False,
+                                nextCursor=None, startIndex=0)
+    resp.filters = SimpleNamespace(applied=applied)
+    return resp
+
+
+async def _navigate(state: dict, response: MagicMock | None = None, **kwargs: object) -> tuple[tuple, AsyncMock]:
+    get_nodes = AsyncMock(return_value=response or _hub())
+    with patch("app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes", new=get_nodes), \
+         patch("app.agents.actions.knowledge_graph.navigator.KnowledgeHubService._belongs_to", new=AsyncMock(return_value=False)):
+        out = await KnowledgeGraph(state=state).navigate(**kwargs)
+    return out, get_nodes
+
+
+class TestNavigate:
+    async def test_a_dated_turn_bounds_the_listing_by_its_dates(self) -> None:
+        (ok, text), get_nodes = await _navigate(_nav_state(TURN), node_id="space-1")
+        assert get_nodes.call_args.kwargs["created_at"] == {"gte": D10, "lte": D20, RECORDS_ONLY: True}
+        assert get_nodes.call_args.kwargs["updated_at"] is None
+        assert ok and TURN_DATES_NOTE in text and "retry without time filters" not in text
+
+    async def test_an_undated_turn_passes_only_the_calls_own_dates(self) -> None:
+        _, plain = await _navigate(_nav_state(), node_id="space-1")
+        assert plain.call_args.kwargs["created_at"] is None and plain.call_args.kwargs["updated_at"] is None
+        (ok, text), own = await _navigate(_nav_state(), node_id="space-1", created_after="1970-01-12")
+        assert own.call_args.kwargs["created_at"] == {"gte": 11 * DAY, "lte": None}
+        assert TURN_DATES_NOTE not in text and "retry without time filters" in text
+
+    async def test_the_calls_own_narrower_bound_narrows_inside_the_turn(self) -> None:
+        _, get_nodes = await _navigate(_nav_state(TURN), node_id="space-1", created_after="1970-01-16",
+                                       modified_before="1970-01-31")
+        assert get_nodes.call_args.kwargs["created_at"] == {"gte": D15, "lte": D20, RECORDS_ONLY: True}
+        assert get_nodes.call_args.kwargs["updated_at"]["lte"] is not None
+        assert get_nodes.call_args.kwargs["updated_at"][RECORDS_ONLY] is True
+
+    async def test_the_calls_own_wider_bound_cannot_widen_the_turn(self) -> None:
+        _, get_nodes = await _navigate(_nav_state(TURN), node_id="space-1", created_after="1970-01-02",
+                                       created_before="1970-01-31")
+        assert get_nodes.call_args.kwargs["created_at"] == {"gte": D10, "lte": D20, RECORDS_ONLY: True}
+
+    async def test_the_root_listing_of_apps_is_not_held_to_the_turns_dates(self) -> None:
+        _, get_nodes = await _navigate(_nav_state(TURN))
+        assert get_nodes.call_args.kwargs["created_at"] is None
+
+    async def test_a_cursor_issued_outside_the_turns_dates_is_refused(self) -> None:
+        undated = SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None)
+        (ok, text), _ = await _navigate(_nav_state(TURN), _hub(undated), node_id="space-1", cursor="tok")
+        assert not ok and "Invalid cursor" in text
+        inside = SimpleNamespace(connectorIds=["conn-jira"], createdAt={"gte": D10, "lte": D20}, updatedAt=None)
+        (ok, _text), _ = await _navigate(_nav_state(TURN), _hub(inside), node_id="space-1", cursor="tok")
+        assert ok
+
+    async def test_a_root_cursor_from_an_undated_turn_is_refused(self) -> None:
+        """navigate(cursor=X) at the root, depth 1: X was issued for navigate(depth=2) in an undated turn and resumes
+        that listing of records, so the root's exemption from the dates must not let it through."""
+        resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
+        resp.items = [_nav_item("r-old", "Old report", "record")]
+        (ok, text), get_nodes = await _navigate(_nav_state(TURN), resp, cursor="tok")
+        assert get_nodes.call_args.kwargs["cursor"] == "tok"
+        assert not ok and "Old report" not in text and "Invalid cursor" in text
+
+    async def test_a_root_cursor_over_apps_alone_still_pages(self) -> None:
+        resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
+        resp.items = [_nav_item("conn-jira", "Jira", "app")]
+        (ok, text), _ = await _navigate(_nav_state(TURN), resp, cursor="tok")
+        assert ok and "Jira" in text
+
+    async def test_a_long_root_list_of_apps_pages_to_its_end_and_an_undated_records_cursor_is_still_refused(self) -> None:
+        applied = SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None)
+        for page in range(1, 4):
+            resp = _hub(applied)
+            resp.items = [_nav_item("conn-jira", f"App {page}-{n}", "app") for n in range(3)]
+            resp.pagination.hasNext, resp.pagination.nextCursor = page < 3, f"tok{page + 1}" if page < 3 else None
+            (ok, text), get_nodes = await _navigate(_nav_state(TURN), resp, cursor=f"tok{page}")
+            assert ok and f"App {page}-2" in text and get_nodes.call_args.kwargs["cursor"] == f"tok{page}"
+        records = _hub(applied)
+        records.items = [_nav_item("conn-jira", "App 4-0", "app"), _nav_item("r-old", "Old report", "record")]
+        (ok, text), _ = await _navigate(_nav_state(TURN), records, cursor="tok4")
+        assert not ok and "Old report" not in text and "Invalid cursor" in text
+
+
+async def test_the_navigator_refuses_a_cursor_wider_than_the_dates() -> None:
+    nav = GraphNavigator(graph_provider=AsyncMock(), user_id="u1", user_key="uk", org_id="o1")
+    nav._graph.get_knowledge_hub_node_access = AsyncMock(return_value={"nodeType": "recordGroup", "name": "S"})
+    wider = SimpleNamespace(connectorIds=None, createdAt={"gte": D10 - DAY, "lte": D20}, updatedAt=None)
+    with patch("app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+               new=AsyncMock(return_value=_hub(wider))), \
+         patch("app.agents.actions.knowledge_graph.navigator.KnowledgeHubService._belongs_to", new=AsyncMock(return_value=False)), \
+         pytest.raises(ListingFailedError):
+        await nav.navigate(node_id="space-1", cursor="tok", cursor_dates=({"gte": D10, "lte": D20}, None))
+
+
+# ---- list_files ------------------------------------------------------------------------------------------------
+
+def _listing(applied: object = None, items: int = 1) -> SimpleNamespace:
+    rows = [SimpleNamespace(nodeType=SimpleNamespace(value="record"), id=f"r{i}", name=f"Report {i}", webUrl=None)
+            for i in range(items)]
+    return SimpleNamespace(success=True, error=None, total=None, items=rows,
+                           pagination=SimpleNamespace(hasNext=False, nextCursor=None),
+                           filters=SimpleNamespace(applied=applied or SimpleNamespace(connectorIds=["app1"])))
+
+
+async def _list(response: SimpleNamespace, turn: dict | None = None, **kwargs: object) -> tuple[bool, str, object]:
+    service = AsyncMock()
+    service.get_nodes = AsyncMock(return_value=response)
+    state = {"graph_provider": AsyncMock(), "org_id": "o1", "user_id": "u1", "logger": logging.getLogger("t"),
+             "config_service": MagicMock()}
+    if turn is not None:
+        state[TURN_TIME_RANGE_STATE_KEY] = turn
+    with patch("app.agents.actions.knowledge_graph.ops.scope.resolve_scope", AsyncMock(
+            return_value=KnowledgeScope(app_ids=("app1",), kb_ids=()))), \
+         patch("app.agents.actions.knowledge_graph.ops.listing.KnowledgeHubService", return_value=service), \
+         patch("app.modules.agents.qna.chat_state.remember_record_ids"), \
+         patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None):
+        ok, text = await execute_list_files(state, **kwargs)
+    return ok, text, service.get_nodes.call_args
+
+
+class TestListFiles:
+    async def test_a_dated_turn_bounds_the_listing_by_its_dates(self) -> None:
+        ok, text, call = await _list(_listing(items=0), TURN, source_ids=["app1"])
+        assert call.kwargs["created_at"] == {"gte": D10, "lte": D20, RECORDS_ONLY: True} and "updated_at" not in call.kwargs
+        assert ok and TURN_DATES_NOTE in text
+
+    async def test_an_undated_turn_makes_the_call_it_made_before(self) -> None:
+        ok, text, call = await _list(_listing(items=0), source_ids=["app1"])
+        assert "created_at" not in call.kwargs and "updated_at" not in call.kwargs and TURN_DATES_NOTE not in text
+
+    async def test_a_name_search_is_held_to_the_dates_too(self) -> None:
+        _, _, call = await _list(_listing(), TURN, query="report")
+        assert call.kwargs["created_at"] == {"gte": D10, "lte": D20, RECORDS_ONLY: True}
+
+    async def test_the_root_listing_of_sources_is_not_held_to_the_dates(self) -> None:
+        _, _, call = await _list(_listing(), TURN)
+        assert call.kwargs["flattened"] is False and "created_at" not in call.kwargs
+
+    async def test_a_cursor_issued_outside_the_turns_dates_is_refused(self) -> None:
+        undated = SimpleNamespace(connectorIds=["app1"], createdAt=None, updatedAt=None)
+        ok, text, _ = await _list(_listing(undated), TURN, source_ids=["app1"], cursor="tok")
+        assert not ok and "Report" not in text
+        inside = SimpleNamespace(connectorIds=["app1"], createdAt={"gte": D10, "lte": D20}, updatedAt=None)
+        ok, text, _ = await _list(_listing(inside), TURN, source_ids=["app1"], cursor="tok")
+        assert ok and "Report 0" in text
+
+    async def test_a_root_cursor_from_an_undated_turn_is_refused(self) -> None:
+        """list_files(cursor=X) alone in a dated turn computes a root listing (no query, no source), which the dates do
+        not hold; X was issued for list_files(query=...) in an undated turn and resumes that listing of records."""
+        undated = SimpleNamespace(connectorIds=["app1"], createdAt=None, updatedAt=None)
+        ok, text, call = await _list(_listing(undated, items=2), TURN, cursor="tok")
+        assert call.kwargs["cursor"] == "tok"
+        assert not ok and "Report 0" not in text
+
+    async def test_a_root_cursor_over_sources_alone_still_pages(self) -> None:
+        sources = _listing(SimpleNamespace(connectorIds=["app1"], createdAt=None, updatedAt=None))
+        sources.items = [SimpleNamespace(nodeType=SimpleNamespace(value="app"), id="app1", name="Drive", webUrl=None)]
+        ok, text, _ = await _list(sources, TURN, cursor="tok")
+        assert ok and "Drive" in text
+
+    async def test_a_long_root_list_of_sources_pages_to_its_end_and_an_undated_records_cursor_is_still_refused(self) -> None:
+        applied = SimpleNamespace(connectorIds=["app1"], createdAt=None, updatedAt=None)
+        for page in range(1, 4):
+            sources = _listing(applied)
+            sources.items = [SimpleNamespace(nodeType=SimpleNamespace(value="app"), id="app1", name=f"Source {page}-{n}",
+                                             webUrl=None) for n in range(3)]
+            sources.pagination = SimpleNamespace(hasNext=page < 3, nextCursor=f"tok{page + 1}" if page < 3 else None)
+            ok, text, call = await _list(sources, TURN, cursor=f"tok{page}")
+            assert ok and f"Source {page}-2" in text and call.kwargs["cursor"] == f"tok{page}"
+            assert (f'cursor="tok{page + 1}"' in text) == (page < 3)
+        mixed = _listing(applied, items=1)
+        mixed.items.append(SimpleNamespace(nodeType=SimpleNamespace(value="app"), id="app1", name="Source 4-0", webUrl=None))
+        ok, text, _ = await _list(mixed, TURN, cursor="tok4")
+        assert not ok and "Report 0" not in text
+
+
+# ---- bulk_export (the same scoped listing as list_files) ---------------------------------------------------------
+
+async def _export_call(turn: dict | None) -> object:
+    from app.harness.knowledge.bulk_export import listing_pages_for
+
+    service = AsyncMock()
+    service.get_nodes = AsyncMock(return_value=_listing())
+    state = {"graph_provider": AsyncMock(), "org_id": "o1", "user_id": "u1", "logger": logging.getLogger("t"),
+             "config_service": MagicMock()}
+    if turn is not None:
+        state[TURN_TIME_RANGE_STATE_KEY] = turn
+    with patch("app.agents.actions.knowledge_graph.ops.scope.resolve_scope", AsyncMock(
+            return_value=KnowledgeScope(app_ids=("app1",), kb_ids=()))), \
+         patch("app.agents.actions.knowledge_graph.ops.listing.KnowledgeHubService", return_value=service), \
+         patch("app.harness.knowledge.bulk_export.export_row", side_effect=lambda item: item.id):
+        pages = await listing_pages_for(state, MagicMock())({"source_ids": ["app1"]})
+        page = await pages(None, 10)
+    assert page.rows == ("r0",)
+    return service.get_nodes.call_args
+
+
+class TestBulkExport:
+    async def test_an_undated_turn_exports_with_the_call_it_made_before(self) -> None:
+        call = await _export_call(None)
+        assert "created_at" not in call.kwargs and "updated_at" not in call.kwargs
+        assert call.kwargs["flattened"] is True and call.kwargs["node_types"] == ["record"]
+
+    async def test_a_dated_turn_exports_only_records_inside_its_dates(self) -> None:
+        call = await _export_call(TURN)
+        assert call.kwargs["created_at"] == {"gte": D10, "lte": D20, RECORDS_ONLY: True}

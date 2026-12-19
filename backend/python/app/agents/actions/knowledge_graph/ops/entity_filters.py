@@ -16,6 +16,8 @@ cache entry and are dropped (search) or require an explicit type (find).
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +37,7 @@ from app.modules.retrieval.entity_permissions import (
     get_entity_access_context,
 )
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
+from app.modules.retrieval.turn_filters import TURN_DATES_NOTE, turn_window
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.record_access import knowledge_user_id_of
 
@@ -77,8 +80,48 @@ def limited_scope_note(context: EntityAccessContext) -> str:
     return LIMITED_SCOPE_NOTE if context.row_scopes else ""
 
 
+def dates_note(context: EntityAccessContext) -> str:
+    """``TURN_DATES_NOTE`` when the turn's dates hold ``context``."""
+    return TURN_DATES_NOTE if context.time_range else ""
+
+
+_WINDOW_MARK = "~"
+
+
+def _window_tag(context: EntityAccessContext) -> str:
+    window = json.dumps(dict(context.time_range or {}), sort_keys=True)
+    return hashlib.sha256(window.encode()).hexdigest()[:10]
+
+
+def dated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
+    """The cursor to print for a page read under ``context``: under the turn's dates it names them, so the next call can
+    tell a page of another window (an offset into a different set) from one of this."""
+    if cursor is None or not context.time_range:
+        return cursor
+    return f"{cursor}{_WINDOW_MARK}{_window_tag(context)}"
+
+
+def offset_of(cursor: str | None) -> str | None:
+    """The offset part of a printed cursor, whatever dates it names."""
+    return cursor.partition(_WINDOW_MARK)[0] if cursor else cursor
+
+
+def undated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
+    """The offset a printed cursor holds, refused when it was issued under other dates than ``context``'s (or under
+    dates when the turn has none): its offset counts a different set of records, so it would skip some."""
+    if not cursor:
+        return cursor
+    offset, mark, tag = cursor.strip().partition(_WINDOW_MARK)
+    if (bool(mark) != bool(context.time_range)) or (mark and tag != _window_tag(context)):
+        raise ValueError(
+            f"Invalid cursor {cursor!r} - it was issued for other dates than this conversation's. "
+            "Omit it to start from the first page."
+        )
+    return offset
+
+
 async def load_entity_access_context(
-    state: "ChatState", source_ids: "Sequence[str] | None" = None,
+    state: "ChatState", source_ids: "Sequence[str] | None" = None, *, turn_dates: bool = False,
 ) -> EntityAccessContext:
     """The entity access context for this run's scope, honouring
     ``strictScope``, the turn's selection or bound, and switched-off demo apps
@@ -89,7 +132,10 @@ async def load_entity_access_context(
     (``turn_people``) limit its records as well.
 
     Its app names are only the sources the run may name (`nameable_source_ids`): an entity tool shows any other
-    app without its name."""
+    app without its name.
+
+    ``turn_dates``: the turn's dates (``turn_window``) hold every record the context lists, counts or probes, in the
+    store's own query. Only the tools that state them pass it; an undated turn reads exactly as without."""
     scope = derive_scope(state)
     filters = state.get("filters") or {}
     try:
@@ -113,6 +159,9 @@ async def load_entity_access_context(
         raise EntityAccessError("The conversation's people filter could not be checked") from exc
     if people is not None:
         context = replace(context, row_scopes=(*context.row_scopes, people))
+    window = turn_window(state) if turn_dates else None
+    if window is not None:
+        context = replace(context, time_range=window)
     nameable = nameable_source_ids(state)
     if nameable is None:
         return context
@@ -196,6 +245,7 @@ __all__ = [
     "TAXONOMY_ENTITY_TYPES",
     "is_filterable_entity",
     "LIMITED_SCOPE_NOTE",
+    "dates_note",
     "limited_scope_note",
     "load_entity_access_context",
     "merge_filter_groups",
