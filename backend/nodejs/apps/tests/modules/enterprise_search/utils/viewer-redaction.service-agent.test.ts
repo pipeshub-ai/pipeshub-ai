@@ -14,7 +14,7 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -195,7 +195,7 @@ describe("a service agent's answer in its asker's conversation (redactConversati
 
   beforeEach(() => {
     configureVisibility({ switchAt: async () => undefined, labelRule: async () => true, closures: undefined })
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     registerAppUpstreams(ai.appConfig)
   })
   afterEach(() => {
