@@ -369,7 +369,7 @@ class GoogleDrive:
                 if _is_size_query(query):
                     # Size operators are unsupported server-side; fetch all files
                     # and apply client-side filtering after the API call.
-                    logger.warning(f"Query contains unsupported operator: {query}. Ignoring query parameter.")
+                    logger.warning("Query contains an unsupported operator. Ignoring query parameter.")
                     formatted_query = None
                 elif not _is_structured_query(query):
                     formatted_query = _name_contains(query)

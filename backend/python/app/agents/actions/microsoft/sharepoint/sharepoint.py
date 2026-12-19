@@ -762,7 +762,7 @@ class SharePoint:
                 data = response.data or {}
                 pages = data.get("pages") or []
                 page_size = min(top or 10, 50)
-                logger.info(f"✅ search_pages found {len(pages)} pages for query={query!r}")
+                logger.info(f"✅ search_pages found {len(pages)} pages")
                 return True, json.dumps({
                     "pages": pages,
                     "results": pages,
@@ -1032,7 +1032,7 @@ class SharePoint:
                         },
                     })
 
-                logger.info(f"✅ search_files: {len(normalized)} files for query={query!r}")
+                logger.info(f"✅ search_files: {len(normalized)} files")
                 return True, json.dumps({
                     "files": normalized,
                     "results": normalized,

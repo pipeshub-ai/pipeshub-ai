@@ -493,7 +493,7 @@ class Salesforce:
     async def soql_query(self, query: str) -> tuple[bool, str]:
         """Execute a SOQL query."""
         try:
-            logger.info("salesforce.soql_query called with query: %s", query)
+            logger.info("salesforce.soql_query called, query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
@@ -1159,7 +1159,7 @@ class Salesforce:
                 conditions.append(f"Industry = '{self._sanitize_soql_value(industry)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_ACCOUNTS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_accounts query: %s", query)
+            logger.info("salesforce.search_accounts query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
@@ -1264,7 +1264,7 @@ class Salesforce:
                 conditions.append(f"AccountId = '{self._sanitize_soql_value(account_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_CONTACTS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_contacts query: %s", query)
+            logger.info("salesforce.search_contacts query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
@@ -1365,7 +1365,7 @@ class Salesforce:
                 conditions.append(f"Status = '{self._sanitize_soql_value(status)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_LEADS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_leads query: %s", query)
+            logger.info("salesforce.search_leads query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
@@ -1470,7 +1470,7 @@ class Salesforce:
                 conditions.append(f"AccountId = '{self._sanitize_soql_value(account_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_OPPORTUNITIES.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_opportunities query: %s", query)
+            logger.info("salesforce.search_opportunities query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
@@ -1597,7 +1597,7 @@ class Salesforce:
                 conditions.append(f"AccountId = '{self._sanitize_soql_value(account_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_CASES.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_cases query: %s", query)
+            logger.info("salesforce.search_cases query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
@@ -1720,7 +1720,7 @@ class Salesforce:
                 conditions.append("IsActive = true")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_PRODUCTS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_products query: %s", query)
+            logger.info("salesforce.search_products query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
@@ -1813,7 +1813,7 @@ class Salesforce:
                 conditions.append("IsActive = true")
             where = self._build_soql_conditions(conditions)
             query = SOQL_LIST_PRICEBOOKS.format(where=where, limit=self._search_limit(limit, default=20, maximum=200))
-            logger.info("salesforce.list_pricebooks query: %s", query)
+            logger.info("salesforce.list_pricebooks query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
@@ -2022,7 +2022,7 @@ class Salesforce:
                 conditions.append(f"WhoId = '{self._sanitize_soql_value(who_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_TASKS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_tasks query: %s", query)
+            logger.info("salesforce.search_tasks query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )

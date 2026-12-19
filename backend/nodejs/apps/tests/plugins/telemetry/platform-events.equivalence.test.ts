@@ -118,6 +118,13 @@ function announceEverything(): void {
   emitPlatformEvent('notification.event.refused', { reason: 'id_with_many_recipients' });
 }
 
+/** Event props added after the golden file was captured (org.created's contactOptOut); dropped before comparing. */
+const drained = <T>(): T[] =>
+  (JSON.parse(JSON.stringify(eventBuffer.drain())) as Array<T & { props?: Record<string, unknown> }>).map((e) => {
+    delete e.props?.contact_opt_out;
+    return e;
+  });
+
 /** Metrics added after the golden file was captured; everything else must match it line for line. */
 const ADDED_SINCE = /^(# (HELP|TYPE) )?pipeshub_usage_sdk_requests_total[ {]/;
 /** The metric a Prometheus text line belongs to (`# HELP name ...`, `name{...} 1`, `name_bucket{...}`). */
@@ -172,7 +179,7 @@ describe('telemetry plug-in: platform events produce what the direct calls produ
 
   it('buffers the same events, with the same names, props and order', () => {
     announceEverything();
-    const events = JSON.parse(JSON.stringify(eventBuffer.drain())) as unknown[];
+    const events = drained<unknown>();
     expect(events).to.have.length(golden.events.length);
     expect(events).to.deep.equal(golden.events);
   });
@@ -206,7 +213,7 @@ describe('telemetry plug-in: platform events produce what the direct calls produ
       'pipeshub_usage_sdk_requests_total{service="node_api",channel="sdk",sdk_language="python",sdk_version="2.0.1",outcome="success",org="org-1",domain="example.com"} 2',
     ]);
 
-    const events = JSON.parse(JSON.stringify(eventBuffer.drain())) as { event: string }[];
+    const events = drained<{ event: string }>();
     expect(events.filter((e) => e.event !== 'sdk.client.seen')).to.deep.equal(golden.events);
     expect(events.filter((e) => e.event === 'sdk.client.seen')).to.deep.equal([
       {
