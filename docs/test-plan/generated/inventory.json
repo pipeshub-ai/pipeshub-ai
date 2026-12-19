@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2161,
- "claimedTestFiles": 4611,
- "claimedTests": 50552,
+ "harnessTestFiles": 2162,
+ "claimedTestFiles": 4613,
+ "claimedTests": 50559,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3831
+  "unit": 3833
  },
  "components": [
   {
@@ -8011,19 +8011,19 @@
    "id": "KNW",
    "name": "Knowledge read gate and publications",
    "status": "built",
-   "files": 32,
-   "tests": 312,
+   "files": 33,
+   "tests": 315,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 1,
     "integration": 5,
-    "unit": 25
+    "unit": 26
    },
    "testsByLevel": {
     "cohesion": 3,
     "contract": 5,
     "integration": 71,
-    "unit": 233
+    "unit": 236
    },
    "markers": {
     "integration": 4
@@ -8122,6 +8122,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "backend/python/tests/unit/harness/knowledge/test_publication_creator_reads.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness/knowledge/test_read_gate_matrix.py",
@@ -18088,15 +18094,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 978,
-   "tests": 20892,
+   "files": 979,
+   "tests": 20896,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 959
+    "unit": 960
    },
    "testsByLevel": {
     "contract": 93,
@@ -18104,7 +18110,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20711
+    "unit": 20715
    },
    "markers": {
     "ai_agents": 6,
@@ -22878,6 +22884,12 @@
      "level": "unit",
      "markers": [],
      "tests": 10
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_assistant_knowledge_gate.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_assistant_quick_path.py",
