@@ -31,7 +31,6 @@ from app.modules.pipeline.parse_now import (
 )
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.featureflag.platform_settings import parse_now_wait_seconds
-from app.utils.error_class import log_failure
 from app.services.graph_db.common.record_visibility import (
     is_live_record,
     is_readable_record,
@@ -48,6 +47,7 @@ from app.utils.chat_helpers import (
     keep_record_text_inside_connection,
     live_record_ids,
 )
+from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
 from app.utils.not_indexed import record_metadata_lines
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
