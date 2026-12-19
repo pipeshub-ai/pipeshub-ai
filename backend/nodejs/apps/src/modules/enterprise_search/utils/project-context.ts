@@ -359,8 +359,9 @@ export function projectSearchFilters(
     ...(scope?.recordGroups ?? []),
     ...(scope?.records ?? []),
   ]);
-  // Ids a build added for its own search are not a selection (see `applyProjectScope`): they are kept as
-  // sent, because dropping them would leave that search without its list and answer from the whole project.
+  // Ids a build added for its own search are not a selection (see `applyProjectScope`): each id the view
+  // leaves out is kept as sent, because dropping it would leave that search without its list and answer
+  // from the whole project. Only the ids the view keeps are narrowed to the project.
   const chosen = chosenFiltersOf(
     Object.fromEntries(
       Object.entries(given).map(([key, value]) => [
@@ -371,8 +372,11 @@ export function projectSearchFilters(
   );
   const requested = Object.fromEntries(
     Object.entries(given).flatMap(([key, value]) => {
-      if (!SELECTION_FILTER_KEYS.includes(key) || !(key in chosen)) return [[key, value]];
-      const kept = (readIdArray(value) ?? []).filter((id) => listed.has(id));
+      if (!SELECTION_FILTER_KEYS.includes(key)) return [[key, value]];
+      const selected = new Set(readIdArray(chosen[key]) ?? []);
+      const kept = (readIdArray(value) ?? []).filter(
+        (id) => !selected.has(id) || listed.has(id),
+      );
       return kept.length > 0 ? [[key, kept]] : [];
     }),
   );

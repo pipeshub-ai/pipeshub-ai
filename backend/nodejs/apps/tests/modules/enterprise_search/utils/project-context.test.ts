@@ -611,6 +611,16 @@ describe('project-context', () => {
         expect(out.recordGroups).to.deep.equal(['rg-1'])
       })
 
+      it('are kept when the view leaves the caller\'s own ids on the same key, which are still narrowed', () => {
+        registerScopeFiltersView((filters) => {
+          const exact = filters.recordsExact
+          if (!Array.isArray(exact) || !exact.includes(ADDED)) return filters
+          return { ...filters, recordsExact: exact.filter((id) => id !== ADDED) }
+        })
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'rec-1', 'rec-elsewhere'] }, scoped())
+        expect(out.recordsExact).to.deep.equal([ADDED, 'rec-1'])
+      })
+
       it('are narrowed like any selection when no view claims them', () => {
         registerScopeFiltersView(previous)
         const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'rec-1'] }, scoped())
