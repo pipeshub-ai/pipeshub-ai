@@ -1916,6 +1916,17 @@ class TestGetUsers:
         result = await connected_provider.get_users("org1")
         assert result == []
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("active", [True, False])
+    async def test_a_membership_left_by_a_deleted_user_is_not_returned(self, connected_provider, active) -> None:
+        """DOCUMENT() of a deleted user is null: with active=False nothing else drops it, and a caller reading
+        each user's fields would fail on it."""
+        connected_provider.http_client.execute_aql.return_value = []
+        await connected_provider.get_users("org1", active=active)
+        aql = connected_provider.http_client.execute_aql.call_args.args[0]
+        assert "FILTER user != null" in aql
+        assert aql.index("LET user = DOCUMENT(edge._from)") < aql.index("FILTER user != null") < aql.index("RETURN user")
+
 
 # ---------------------------------------------------------------------------
 # get_user_group_by_external_id

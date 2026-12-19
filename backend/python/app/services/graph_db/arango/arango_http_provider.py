@@ -10784,6 +10784,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     AND edge.entityType == 'ORGANIZATION'
                     AND IS_SAME_COLLECTION('{CollectionNames.USERS.value}', edge._from)
                     LET user = DOCUMENT(edge._from)
+                    // A membership edge left by a deleted user names no document.
+                    FILTER user != null
                     FILTER @active == false OR user.isActive == true
                     RETURN user
                 """
