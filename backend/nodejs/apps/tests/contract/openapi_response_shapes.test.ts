@@ -2,6 +2,7 @@ import { expect } from 'chai'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import yaml from 'js-yaml'
+import Ajv from 'ajv'
 import { CUT_SHORT_REASONS } from '../../src/modules/agent-harness/contracts/generated/core/enums'
 
 // A client that validates against this spec drops a field the server sends but the schema lacks, fails the whole
@@ -159,8 +160,26 @@ describe('openapi: the caller\'s own role', () => {
     expect(body.required).to.deep.equal(['role', 'kind'])
     expect(body.properties.role.enum).to.deep.equal(['admin', 'member'])
     expect(body.properties.kind.enum).to.deep.equal(['person', 'service'])
-    // A personal access token's limit as stored now, null for none; absent for a session or an app's token.
-    expect(body.properties.knowledgeLimit).to.include({ type: 'object', nullable: true })
-    expect(body.properties.knowledgeLimit.allOf).to.deep.equal([{ $ref: '#/components/schemas/KnowledgeLimit' }])
+    // A token's limit as stored now, null for none: OpenAPI 3.0 carries `nullable` into no allOf/$ref branch, so the
+    // shape is written out (as UpdatePatKnowledgeLimitRequest does) and a validating client keeps the null.
+    const limit = body.properties.knowledgeLimit
+    expect(limit).to.include({ type: 'object', nullable: true })
+    for (const key of ['$ref', 'allOf', 'oneOf', 'anyOf']) expect(limit, key).to.not.have.property(key)
+    expect(limit.additionalProperties).to.equal(schemas.KnowledgeLimit.additionalProperties)
+    expect(limit.properties).to.deep.equal(schemas.KnowledgeLimit.properties)
+  })
+
+  it('validates every body the route answers, a token with no limit included', () => {
+    const validate = new Ajv({ nullable: true }).compile(jsonSchema(operation('getMyRole').responses['200'])!)
+    const limit = { apps: ['3f1c0d2e-8a4b-4c6d-9e7f-0a1b2c3d4e5f'], recordGroups: [], records: [] }
+    for (const body of [
+      { role: 'admin', kind: 'person' },
+      { role: 'member', kind: 'service' },
+      { role: 'member', kind: 'person', knowledgeLimit: null },
+      { role: 'member', kind: 'person', knowledgeLimit: limit },
+    ]) {
+      expect(validate(body), JSON.stringify(validate.errors)).to.equal(true)
+    }
+    expect(validate({ role: 'member' }), 'kind is always sent').to.equal(false)
   })
 })

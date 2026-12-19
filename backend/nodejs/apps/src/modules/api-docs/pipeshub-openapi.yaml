@@ -43212,10 +43212,25 @@ paths:
                     enum: [person, service]
                     description: A service account always has the `member` role.
                   knowledgeLimit:
+                    # The same shape as KnowledgeLimit, written out because OpenAPI 3.0
+                    # does not carry `nullable` into an allOf/$ref branch, so a composed
+                    # schema would refuse the documented `null`.
                     type: object
                     nullable: true
-                    allOf:
-                      - $ref: '#/components/schemas/KnowledgeLimit'
+                    additionalProperties: false
+                    properties:
+                      apps:
+                        type: array
+                        items: { type: string, format: uuid }
+                        description: Whole connectors and collections.
+                      recordGroups:
+                        type: array
+                        items: { type: string, format: uuid }
+                        description: Record groups (a drive, space or project), with the groups nested in them.
+                      records:
+                        type: array
+                        items: { type: string, format: uuid }
+                        description: Folders or records, with everything under them.
                     description: |
                       Sent for a token whose knowledge limit is stored with it and can change after issue, such as
                       a personal access token: the limit as stored now (null when it has none), which the services
