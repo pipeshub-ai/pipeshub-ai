@@ -539,6 +539,33 @@ def test_two_alike_titles_do_not_send_the_read_to_another_record(request_text: s
     assert _whole_read_target(request_text, _order(order), _ALIKE_AND_SOC) is None
 
 
+_ALIKE_AND_PACK = {"a": "Third Quarter Results", "b": "Q3 Results", "c": "Q3 Results Board Pack"}
+
+
+@pytest.mark.parametrize("request_text", [
+    "Summarize the Q3 Results Board Pack, especially the results.", "Summarize the Q3 Results Board Pack and note the results.",
+    "Summarize the Q3 Results Board Pack and the board decisions.", "Summarize the Q3 Results Board Pack and the Q3 outlook.",
+])
+@pytest.mark.parametrize("order", ["9C1A", "1C1A8B"])
+def test_the_longer_title_holding_the_alike_words_is_read_alone(request_text: str, order: str) -> None:
+    assert _whole_read_target(request_text, _order(order), _ALIKE_AND_PACK) == "c"
+
+
+def test_the_alike_words_and_the_longer_titles_own_words_joined_are_two() -> None:
+    assert _whole_read_target("Summarize Q3 Results and the board pack.", _order("9C1A"), _ALIKE_AND_PACK) is None
+
+
+@pytest.mark.parametrize(("request_text", "titles"), [
+    ("Summarize the third quarter board pack", {"a": "Third Quarter Results", "b": "Q3 Results", "c": "Board Pack Notes", "d": "Weekly Status"}),
+    ("Summarize the Q3 board pack", {"a": "Third Quarter Results", "b": "Q3 Results", "c": "Board Pack Notes", "d": "Weekly Status"}),
+    ("Summarize the Q3 SOC report", {"a": "Third Quarter Results", "b": "Q3 Results", "c": "SOC 3 Report", "d": "Budget Notes"}),
+])
+def test_a_record_named_by_its_own_words_beside_alike_titles_goes_to_the_named_rule(
+    request_text: str, titles: dict[str, str],
+) -> None:
+    assert _whole_read_target(request_text, _order("8D1C1A"), titles) == "c"
+
+
 def test_the_third_record_named_by_its_own_words_is_still_read() -> None:
     assert _whole_read_target("Summarize the SOC 3 report", _order("8C1A1B"), _ALIKE_AND_SOC) == "c"
 

@@ -928,8 +928,9 @@ def _alike_titles(request: str, top: str, titles: Mapping[str, str]) -> str | No
     ("Third Quarter Results" and "Q3 Results" once a quarter is one word): no title word of their own names either.
     Their words on both sides of a joiner, neither side's a part of the other's ("Third Quarter Results and Q3 Results",
     "the third quarter and the results"), or their words joined to another title's own words ("the SOC report and the
-    Q3 results"), ask for two documents. A first passage from another record whose own words the request does not use
-    is not the one asked for ("Summarize the Q3 results." over "SOC 3 Report"). None: they do not decide the read."""
+    Q3 results"), ask for two documents. A first passage from another record, when the request uses no other title's
+    own words, is not the one asked for ("Summarize the Q3 results." over "SOC 3 Report"); a record named by its own
+    words goes on to the named rule. None: they do not decide the read."""
     pieces = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in _request_pieces(request)])
     asked = set(pieces)
     visible = {record: frozenset(_visible_words(title)) for record, title in titles.items()}
@@ -945,11 +946,19 @@ def _alike_titles(request: str, top: str, titles: Mapping[str, str]) -> str | No
             left, right = shared & set(pieces[:i]), shared & set(pieces[i + 1:])
             if left and right and not (left < right or right < left):
                 return "named_joined"
-        others = [words - shared for record, words in visible.items() if record not in members]
-        if any(own & asked and _joined(request, set(shared), set(own)) for own in others):
-            return "named_joined"
-        if top not in members and not (visible.get(top, frozenset()) - shared) & asked:
-            return "named_tie_off_ranking"
+        own_used = False
+        for record, words in visible.items():
+            own = words - shared
+            if record in members or not own & asked:
+                continue
+            own_used = True
+            # A title holding the alike words is split as a contained title is ("Q3 Results and the board pack" is two,
+            # "the Q3 Results Board Pack, especially the results" one); any other is joined by its own words.
+            if (_contained_title_joined(request, set(words), set(shared)) if words >= shared
+                    else _joined(request, set(shared), set(own))):
+                return "named_joined"
+        if top not in members and not own_used:
+            return "named_tie_off_ranking"  # no other title's own words: the request is about the pair
     return None
 
 
