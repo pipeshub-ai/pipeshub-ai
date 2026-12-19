@@ -2591,8 +2591,12 @@ async def _erase_skill(
     document_ids = _document_ids([*([skill_doc] if skill_doc is not None else []), *erased]) - _document_ids(kept)
     version_keys = [k for k in (_doc_id(v) for v in erased) if k]
     key = _doc_id(dict(skill_doc)) if skill_doc is not None else None
-    if key is not None:
-        await graph.delete_nodes_and_edges([key], _SKILLS)
+    # Only the creation listed (`skill_doc`): one deleted and created again under the name since keeps its node,
+    # its versions and its files.
+    if key is not None and not await graph.delete_node_if_match(
+        key, _SKILLS, {"generation": skill_doc.get("generation")},
+    ):
+        return set()
     await purge_many(org_id, document_ids)
     if version_keys:
         await graph.delete_nodes(version_keys, _VERSIONS)
@@ -2651,7 +2655,10 @@ async def erase_session_learned_skills(
     ]
     for name, doc, last in targets[:page]:
         if doc is not None:
-            await _erase_skill(graph, org_id, name, doc)
+            # As the skill is now, if it is still the creation listed: its files and versions as they stand.
+            now = await graph.get_document(_doc_id(doc), _SKILLS, raise_on_error=True)
+            if now is not None and now.get("generation") == doc.get("generation"):
+                await _erase_skill(graph, org_id, name, now)
             continue
         # Against the name as it is now, and bound to the deleted creation (its last version's generation) as a
         # skill delete is: a skill created again during the sweep keeps its own versions and files. A version log
@@ -2710,14 +2717,25 @@ async def erase_skill_author(
             if last is None or int(v.get("createdAtTimestamp") or 0) > int(last.get("createdAtTimestamp") or 0):
                 last_of_gone[v["generation"]] = v
     gone_erased = {g for g, last in last_of_gone.items() if erasable(last)}
-    to_erase = [d for d in skills if not is_seeded_builtin(d) and erasable(d)]
-    erased_keys = {_doc_id(d) for d in to_erase}
+    # Each skill node goes first, and only while it is the creation listed: one deleted and created again under its
+    # name since is not theirs to erase, nor to pass to the org; its versions stay with it.
+    erased_keys: set[str | None] = set()
+    missed: set[str | None] = set()
+    for doc in (d for d in skills if not is_seeded_builtin(d) and erasable(d)):
+        key = _doc_id(doc)
+        bound = await graph.delete_node_if_match(key, _SKILLS, {"generation": doc.get("generation")})
+        (erased_keys if bound else missed).add(key)
+    to_erase = [d for d in skills if _doc_id(d) in erased_keys]
+    # A name created again since: none of its versions is judged here, the new creation's may be among them.
+    taken_again = {d["name"] for d in skills if _doc_id(d) in missed}
 
     kept: list[dict] = []
     doomed: list[str] = []
     for v in versions:
         doc = owner(v)
-        gone = v.get("generation") in gone_erased if doc is None else _doc_id(doc) in erased_keys
+        gone = v["name"] not in taken_again and (
+            v.get("generation") in gone_erased if doc is None else _doc_id(doc) in erased_keys
+        )
         key = _doc_id(v)
         if key is None:
             continue
@@ -2727,8 +2745,6 @@ async def erase_skill_author(
             kept.append(v)
     if doomed:
         await graph.delete_nodes(doomed, _VERSIONS)
-    for doc in to_erase:
-        await graph.delete_nodes_and_edges([_doc_id(doc)], _SKILLS)
     # Then the files only the erased documents name (a rollback can name one file from two creations). The graph
     # goes first: a failed purge leaves files nothing names, never a document naming purged files.
     doomed_keys = set(doomed)
@@ -2740,7 +2756,7 @@ async def erase_skill_author(
     reassigned = 0
     for doc in skills:
         key = _doc_id(doc)
-        if is_seeded_builtin(doc) or key in erased_keys:
+        if is_seeded_builtin(doc) or key in erased_keys or key in missed:
             continue
         if doc.get("createdBy") not in ids or doc.get("authorFormer") is True:
             if doc.get("updatedBy") in ids:

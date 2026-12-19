@@ -29,6 +29,8 @@ from tests.unit.agents.adapter.test_skills_graph_store import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tests.support.skill_blobs import InMemorySkillResourceBlobs
 
 _PPTX = b"PK\x03\x04" + bytes(range(256)) * 4  # not UTF-8
@@ -714,6 +716,59 @@ class TestErasureOfDeletedSkills:
         assert kept and not kept & gone
         assert await store.get_resource("deploy-service", "notes.md") == "successor"
         assert (await store.get_version("deploy-service", "1.0.0")) is not None
+
+    @staticmethod
+    def _recreated_at(graph: FakeGraphProvider, store: GraphSkillStore, when: Callable[[str, dict], bool]) -> list:
+        """Deletes the skill and creates it again under its name, once, when the read ``when`` selects runs."""
+        read, done = graph.get_nodes_by_filters, []
+
+        async def recreate_first(collection: str, filters: dict, *args: object, **kwargs: object) -> list:
+            if not done and when(collection, filters):
+                done.append(True)
+                await store.delete_skill("deploy-service")
+                await store.create_skill("deploy-service", _SKILL_MD, resources={"notes.md": "successor"})
+                await store.update_skill("deploy-service", _SKILL_MD.replace("Push it.", "Push it hard."))
+            return await read(collection, filters, *args, **kwargs)
+
+        graph.get_nodes_by_filters = recreate_first  # type: ignore[method-assign]
+        return done
+
+    @staticmethod
+    async def _the_successor_is_whole(graph: FakeGraphProvider, store: GraphSkillStore, gone: str) -> None:
+        doc = graph._col(_SKILLS)[_KEY]
+        assert doc["generation"] != gone
+        assert {v.get("generation") for v in graph._col(_VERSIONS).values()} == {doc["generation"]}
+        assert await store.get_resource("deploy-service", "notes.md") == "successor"
+
+    async def test_a_conversation_skill_created_again_before_its_erase_is_left_whole(
+        self, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill("deploy-service", _SKILL_MD, resources={"notes.md": "n"})
+        await store.update_skill("deploy-service", _SKILL_MD.replace("Push it.", "Push it now."))
+        graph._col(_SKILLS)[_KEY]["sourceSessionIds"] = ["conv-1"]
+        gone = graph._col(_SKILLS)[_KEY]["generation"]
+        # As the erase reads the skill's versions: after it chose the skill and read it again.
+        done = self._recreated_at(graph, store, lambda c, f: c == _VERSIONS and "name" in f)
+        await erase_session_learned_skills(graph, "org-1", "conv-1")
+        assert done
+        await self._the_successor_is_whole(graph, store, gone)
+
+    async def test_an_author_erasure_leaves_a_skill_created_again_after_it_listed_them(
+        self, skill_blobs: InMemorySkillResourceBlobs,
+    ) -> None:
+        from app.agents.agent_loop.skills.graph_store import erase_skill_author
+
+        graph = FakeGraphProvider()
+        store = GraphSkillStore(graph, "org-1", "user-1")
+        await store.create_skill("deploy-service", _SKILL_MD, resources={"notes.md": "n"})
+        gone = graph._col(_SKILLS)[_KEY]["generation"]
+        # As the erasure reads the versions: after it listed the skills.
+        done = self._recreated_at(graph, store, lambda c, f: c == _VERSIONS and "name" not in f)
+        assert await erase_skill_author(graph, "org-1", ["user-1"]) == (0, 0)
+        assert done
+        await self._the_successor_is_whole(graph, store, gone)
 
     async def test_an_author_erasure_judges_a_deleted_skill_by_its_last_version(
         self, skill_blobs: InMemorySkillResourceBlobs,

@@ -115,6 +115,13 @@ class FakeGraph:
             for k in [k for k in self.edges if (k[1], k[2]) == (collection, key) or (k[3], k[4]) == (collection, key)]:
                 del self.edges[k]
 
+    async def delete_node_if_match(self, key: str, collection: str, expected: dict, **_: Any) -> bool:  # noqa: ANN401
+        doc = self.docs.get(collection, {}).get(key)
+        if doc is None or any(doc.get(k) != v for k, v in expected.items()):
+            return False
+        await self.delete_nodes_and_edges([key], collection)
+        return True
+
     async def delete_nodes(self, keys: list[str], collection: str, transaction: str | None = None) -> bool:
         for key in keys:
             self.docs.get(collection, {}).pop(key, None)
