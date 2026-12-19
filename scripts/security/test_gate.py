@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -56,6 +57,20 @@ class PinnedToolTest(unittest.TestCase):
         path = Path(gate.ensure_pinned_binary(ctx, "faketool"))
         self.assertTrue(path.is_file())
         self.assertTrue(path.stat().st_mode & 0o100)
+
+    def test_a_cached_binary_from_an_older_pin_is_replaced(self) -> None:
+        # A tools directory kept between runs must not serve the binary of a pin that has since changed.
+        (self.tmp / "old").mkdir()
+        old = make_archive(self.tmp / "old", body=b"#!/bin/sh\necho old\n")
+        path = Path(gate.ensure_pinned_binary(self.ctx(old.as_uri(), hashlib.sha256(old.read_bytes()).hexdigest()), "faketool"))
+        (self.tmp / "new").mkdir()
+        new = make_archive(self.tmp / "new", body=b"#!/bin/sh\necho new\n")
+        again = Path(gate.ensure_pinned_binary(self.ctx(new.as_uri(), hashlib.sha256(new.read_bytes()).hexdigest()), "faketool"))
+        self.assertEqual(again, path)
+        self.assertIn(b"echo new", again.read_bytes())
+        # The same pin is served from the cache without a download.
+        with mock.patch.object(gate, "fetch", side_effect=AssertionError("downloaded again")):
+            gate.ensure_pinned_binary(self.ctx(new.as_uri(), hashlib.sha256(new.read_bytes()).hexdigest()), "faketool")
 
     def test_hash_mismatch_fails_and_installs_nothing(self) -> None:
         archive = make_archive(self.tmp)
@@ -223,7 +238,7 @@ class SummaryAndBaseTest(unittest.TestCase):
 class RelevanceTest(unittest.TestCase):
     def ctx(self, changed: list[str]) -> gate.Ctx:
         ctx = gate.Ctx(repo=Path("."), base="b")
-        ctx.changed = lambda: changed  # type: ignore[method-assign]
+        ctx.changed = lambda deleted=False: changed  # type: ignore[method-assign]
         return ctx
 
     def test_a_docs_only_change_skips_every_scanner_part(self) -> None:
@@ -243,6 +258,38 @@ class RelevanceTest(unittest.TestCase):
             self.assertTrue(gate.WORKFLOW_RE.match(path), path)
         for path in (".github/CODEOWNERS", ".github/workflows/sub/dir/x.txt", "docs/.github/workflows/a.yml"):
             self.assertFalse(gate.WORKFLOW_RE.match(path), path)
+
+
+class PartEdgeTest(unittest.TestCase):
+    def test_gitleaks_that_writes_no_report_fails_instead_of_passing(self) -> None:
+        # gitleaks exits 1 with no report on a config error; exit 1 is also its "leaks found" code.
+        ctx = gate.Ctx(repo=Path("."), base="b" * 40)
+        with mock.patch.object(gate, "ensure_pinned_binary", return_value="gitleaks"), \
+                mock.patch.object(gate, "run", return_value=subprocess.CompletedProcess([], 1, "", "bad config")):
+            with self.assertRaisesRegex(gate.GateError, "no report"):
+                gate.part_gitleaks(ctx)
+
+    def test_a_deletion_only_change_still_runs_the_chart_and_hardening_parts(self) -> None:
+        # Deleting an exception file un-accepts nothing by itself, but it changes what the gate accepts: scan it.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git = lambda *a: subprocess.run(["git", "-C", tmp, *a], check=True, capture_output=True)  # noqa: E731
+            git("init", "-q")
+            git("config", "user.email", "t@example.com")
+            git("config", "user.name", "t")
+            (repo / "scripts/security/chart-exceptions").mkdir(parents=True)
+            (repo / "scripts/security/chart-exceptions/eks.txt").write_text("x\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            git("rm", "-q", "scripts/security/chart-exceptions/eks.txt")
+            git("commit", "-q", "-m", "delete")
+            ctx = gate.Ctx(repo=repo, base=git("rev-parse", "HEAD~1").stdout.decode().strip())
+            with mock.patch.object(gate, "ensure_pinned_binary", side_effect=gate.GateError("charts ran")):
+                with self.assertRaisesRegex(gate.GateError, "charts ran"):
+                    gate.part_charts(ctx)
+            with mock.patch.object(gate, "hardening_script", return_value=None):
+                with self.assertRaisesRegex(gate.GateError, "no workflow hardening check"):
+                    gate.part_hardening(ctx)
 
 
 class OfflineAndProfilesTest(unittest.TestCase):

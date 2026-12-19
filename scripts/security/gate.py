@@ -81,10 +81,13 @@ class Ctx:
             raise GateError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
         return res.stdout
 
-    def changed(self) -> list[str]:
+    def changed(self, deleted: bool = False) -> list[str]:
+        """Files the change adds, modifies or renames; with deleted=True also the ones it removes, for relevance (a
+        deleted exception file or rule changes what the gate accepts). Scanners get the default list: files that exist."""
         if self.base is None:
             raise GateError("no base commit to measure the change from")
-        out = self.git("diff", "--name-only", "--diff-filter=AMR", f"{self.base}", "HEAD")
+        flt = "--diff-filter=AMRD" if deleted else "--diff-filter=AMR"
+        out = self.git("diff", "--name-only", flt, f"{self.base}", "HEAD")
         return [line for line in out.splitlines() if line]
 
 
@@ -115,8 +118,6 @@ def ensure_pinned_binary(ctx: Ctx, name: str) -> str:
             raise GateError(f"missing tool: {name} (GATE_TOOLS_FROM_PATH=1 but it is not on PATH)")
         return found
     target = ctx.tools_dir / "bin" / name
-    if target.is_file():
-        return str(target)
     pins = json.loads(ctx.pins.read_text(encoding="utf-8"))
     if name not in pins:
         raise GateError(f"missing tool: {name} has no pin in {ctx.pins.name}")
@@ -124,6 +125,12 @@ def ensure_pinned_binary(ctx: Ctx, name: str) -> str:
     for key in ("url", "sha256", "member"):
         if not pin.get(key):
             raise GateError(f"{name}: pin has no {key}")
+    # A cached binary is reused only for the pin it was installed from (the archive sha256 is kept beside it).
+    stamp = target.with_name(f"{name}.pin")
+    if target.is_file() and stamp.is_file() and stamp.read_text() == pin["sha256"]:
+        return str(target)
+    target.unlink(missing_ok=True)
+    stamp.unlink(missing_ok=True)
     ctx.tools_dir.mkdir(parents=True, exist_ok=True)
     archive = ctx.tools_dir / f"{name}.download"
     fetch(pin["url"], archive)
@@ -146,6 +153,7 @@ def ensure_pinned_binary(ctx: Ctx, name: str) -> str:
     finally:
         archive.unlink(missing_ok=True)
     target.chmod(0o755)
+    stamp.write_text(pin["sha256"])
     return str(target)
 
 
@@ -202,10 +210,15 @@ def part_gitleaks(ctx: Ctx) -> Result:
         res = run([*common[:1], "dir", *common[1:], "."], ctx)
     else:
         res = run([*common[:1], "git", *common[1:], f"--log-opts={ctx.base}..HEAD", "."], ctx)
-    findings = json.loads(report.read_text()) if report.is_file() and report.stat().st_size else []
-    shutil.rmtree(report.parent, ignore_errors=True)
-    if res.returncode not in (0, 1):
-        raise GateError(f"gitleaks failed to run (exit {res.returncode}): {res.stderr.strip()[-300:]}")
+    try:
+        if res.returncode not in (0, 1):
+            raise GateError(f"gitleaks failed to run (exit {res.returncode}): {res.stderr.strip()[-300:]}")
+        # Exit 1 means "leaks found" and also "could not run" (a bad config): only a report proves it scanned.
+        if not report.is_file() or not report.stat().st_size:
+            raise GateError(f"gitleaks wrote no report (exit {res.returncode}): {res.stderr.strip()[-300:]}")
+        findings = json.loads(report.read_text())
+    finally:
+        shutil.rmtree(report.parent, ignore_errors=True)
     lines = [f"{f['File']}:{f['StartLine']} {f['RuleID']}" for f in findings]
     if ctx.full or ctx.base is None:
         return Result("gitleaks", "pass", f"{len(findings)} finding(s) in the tree (report only)", findings=len(findings))
@@ -300,7 +313,7 @@ def hardening_script(repo: Path) -> Path | None:
 
 def part_hardening(ctx: Ctx) -> Result:
     if not ctx.full:
-        changed = ctx.changed()
+        changed = ctx.changed(deleted=True)
         if not any(WORKFLOW_RE.match(p) or p.startswith("scripts/security/") for p in changed):
             return Result("hardening", "skip", "no workflow changed")
     script = hardening_script(ctx.repo)
@@ -317,7 +330,7 @@ def part_hardening(ctx: Ctx) -> Result:
 
 def part_charts(ctx: Ctx, profiles_dir: Path | None = None, exceptions_dir: Path | None = None) -> Result:
     if not ctx.full and profiles_dir is None:
-        changed = ctx.changed()
+        changed = ctx.changed(deleted=True)
         if not any(CHART_RE.match(p) for p in changed):
             return Result("charts", "skip", "no chart or gate file changed")
     ensure_pinned_binary(ctx, "trivy")
@@ -453,6 +466,7 @@ def build_repo(root: Path, planted: bool, token: str) -> None:
         put("planted_secret.txt", f"value = {token}\n")
         # Assembled from parts so this file does not match the Cypher rule it plants a finding for.
         put("planted.py", "def q(name):\n    return " + "f" + '"MATCH (n {{name: \'{name}\'}}) RETURN n"\n')
+        put("planted_multiline.py", "def q(kind):\n    return " + "f" + "'''\n    MATCH (n)\n    WHERE n.kind = {kind}\n    RETURN n\n'''\n")
         put(".github/workflows/bad.yml",
             "name: bad\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n")
     git("add", "-A")
@@ -488,6 +502,8 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
                 problems.append(f"{part}: the planted finding did not fail it ({bad[part].status}: {bad[part].detail})")
             if good[part].status != "pass":
                 problems.append(f"{part}: the clean tree did not pass ({good[part].status}: {good[part].detail})")
+        if "planted_multiline.py" not in bad["semgrep"].detail:
+            problems.append(f"semgrep: the multi-line Cypher f-string was not reported ({bad['semgrep'].detail})")
         # hardening reads the whole workflow set; the planted workflow has no permissions and an unpinned action.
         h_bad = execute(Ctx(repo=planted, base=base_p, full=True), ["hardening"])[0]
         if h_bad.status != "fail" or "bad.yml" not in h_bad.detail:
