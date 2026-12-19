@@ -68,6 +68,43 @@ async def test_a_run_the_graph_store_was_too_busy_for_says_why(code: str) -> Non
     assert await _stored_summary(_connector(error), error) == {"stopReason": "graph_busy"}
 
 
+async def test_a_timeout_from_another_postgres_store_is_not_the_graph() -> None:
+    """A document or KV timeout is the same DbTimeout class. It is the graph only after the graph provider marked it."""
+    import logging
+
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+    from app.core.db.errors import DbTimeout
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    store = GraphDataStore(MagicMock(), PostgresGraphProvider(logging.getLogger("t"), MagicMock()))
+    other = DbTimeout("canceling statement due to statement timeout")
+    try:
+        raise RuntimeError("sync failed") from other
+    except RuntimeError as wrapped:
+        unmarked = wrapped
+    assert await _stored_summary(_connector_over(store, unmarked), unmarked) is None
+
+    graph = DbTimeout("canceling statement due to statement timeout")
+    graph.from_graph = True  # type: ignore[attr-defined]
+    try:
+        raise RuntimeError("sync failed") from graph
+    except RuntimeError as wrapped:
+        marked = wrapped
+    assert await _stored_summary(_connector_over(store, marked), marked) == {"stopReason": "graph_busy"}
+
+
+def _connector_over(store: object, error: Exception) -> MagicMock:
+    connector = MagicMock()
+    connector.data_entities_processor = SimpleNamespace(data_store_provider=store)
+
+    async def run_sync() -> None:
+        connector.last_sync_summary = None
+        raise error
+
+    connector.run_sync = run_sync
+    return connector
+
+
 async def test_the_failure_raised_from_a_timeout_says_why_too() -> None:
     try:
         raise RuntimeError("sync failed") from _error("Neo.ClientError.Transaction.TransactionTimedOut")
