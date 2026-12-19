@@ -214,9 +214,11 @@ def count_sql(q: Query) -> str:
     5 M-point leaf's rows to reach 40,001."""
     if q.scope.must_vrids is not None:
         # a narrowing list bounds the work by its own groups, each point tested on the row as the vector index does (the admitted groups
-        # of a broad scope can be millions; read first, every one of them was probed for a list that names one record)
+        # of a broad scope can be millions; read first, every one of them was probed for a list that names one record). The join on
+        # g.group_key already applies the list, so the probe leaves it out: inside the probe, the whole array is tested again by each of
+        # the N groups' scans, N x N work that runs a long list past the sizing budget.
         rows = (f"SELECT 1 FROM (SELECT DISTINCT unnest($9::text[]) AS group_key) g CROSS JOIN LATERAL (SELECT 1 FROM retrieval.points p "
-                f"WHERE {_BASE} AND p.group_key = g.group_key{q.scope.probe()} OFFSET 0) x")
+                f"WHERE {_BASE} AND p.group_key = g.group_key{q.scope.probe(must=False)} OFFSET 0) x")
     elif q.scope.whole_org:
         rows = f"SELECT 1 FROM retrieval.points p WHERE {_BASE}{q.scope.tail()}"
     else:
