@@ -85,7 +85,12 @@ async def orphan_versions(graph: IGraphDBProvider, org_id: str, versions: list[d
             continue
         if name not in live:
             live[name] = await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id, "name": name}, raise_on_error=True) or []
-        if not any(_of_creation(org_id, version, skill) for skill in live[name]):
+        if any(_of_creation(org_id, version, skill) for skill in live[name]):
+            continue
+        # Read again, after the skills: the first edit of a skill from before generations stamps its history and
+        # then the skill, so a page read before that edit would not match the skill as read now.
+        fresh = await graph.get_document(key, _VERSIONS, raise_on_error=True)
+        if fresh is not None and not any(_of_creation(org_id, fresh, skill) for skill in live[name]):
             doomed.append(key)
     return doomed
 

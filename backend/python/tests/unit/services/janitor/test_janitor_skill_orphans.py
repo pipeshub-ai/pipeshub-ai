@@ -32,6 +32,26 @@ async def test_versions_without_a_live_owner_go_once_old_enough() -> None:
     assert result.cursor == {"org": "org-a", "phase": CANDIDATES, "after": None}
 
 
+async def test_history_stamped_by_a_first_edit_during_the_pass_stays() -> None:
+    """A skill from before generations is edited between the page read and the skill read: its history gets the
+    generation, then the skill does. The version as paged has none, but it is read again before it is judged."""
+
+    class EditedMidPass(FakeGraph):
+        async def get_nodes_by_filters(self, collection: str, filters: dict, *args: object, **kwargs: object) -> list[dict]:
+            if collection == SKILLS:
+                self.docs[VERSIONS]["legacy_v1"]["generation"] = "g-first"
+                self.docs[SKILLS]["s"]["generation"] = "g-first"
+            return await super().get_nodes_by_filters(collection, filters, *args, **kwargs)
+
+    graph = EditedMidPass()
+    graph.put(SKILLS, "s", orgId="org-a", name="n", createdAtTimestamp=NOW - 20 * DAY)
+    graph.put(VERSIONS, "legacy_v1", orgId="org-a", name="n", createdAtTimestamp=NOW - 10 * DAY)
+
+    result = await SkillOrphansTask().run_batch(make_ctx(graph))
+
+    assert result.deleted == 0 and graph.has(VERSIONS, "legacy_v1")
+
+
 async def test_ownership_is_told_by_generation_not_by_age() -> None:
     """A version the live skill archived stays though it is dated before the skill (clocks of two servers); one an
     earlier creation left goes though it is dated after the live skill was created (a delete whose purge failed)."""
