@@ -31,6 +31,7 @@ from app.modules.pipeline.parse_now import (
 )
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.featureflag.platform_settings import parse_now_wait_seconds
+from app.utils.error_class import log_failure
 from app.services.graph_db.common.record_visibility import (
     is_live_record,
     is_readable_record,
@@ -573,7 +574,22 @@ class _RecordResolver:
         graph_record = await self._with_viewer_link(self.waiting[record_id])
         outcome = self._parse_outcomes.get(record_id)
         if outcome == READY:
-            return await self._read_stored(record_id, graph_record, await self._grant(record_id))
+            # The wait can outlast a revocation: access is decided again, not read from the grant made before it.
+            if self._gate is None:
+                return record_id, None, UNAVAILABLE
+            try:
+                grant = (
+                    ReadGrant("own") if record_id in self._known_own
+                    else (await self._gate.decide_grants([record_id]))[record_id]
+                )
+            except Exception as exc:
+                log_failure(logger, "fetch_record.access_recheck_failed", exc, include_error_text=False, record_id=record_id)
+                return record_id, None, STORAGE_ERROR
+            if grant.decision == "denied":
+                return record_id, None, UNAVAILABLE
+            if grant.decision == "published_answer_only":
+                return record_id, None, PUBLICATION_ANSWER_ONLY
+            return await self._read_stored(record_id, graph_record, grant)
         if outcome == _GONE:
             return record_id, None, UNAVAILABLE
         if outcome is not None:

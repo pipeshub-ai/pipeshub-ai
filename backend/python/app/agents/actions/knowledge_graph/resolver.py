@@ -249,6 +249,8 @@ class RecordResolver:
     ) -> None:
         self._graph = graph_provider
         self._within_scope = within_scope
+        # By identifier: the ids the user may open that ``within_scope`` left out, so the caller can say why.
+        self.left_out: dict[str, list[str]] = {}
         self._excluded_app_ids = excluded_app_ids
         self._hub = KnowledgeHubService(
             logger=logger,
@@ -337,6 +339,8 @@ class RecordResolver:
         """The candidates the user may open and the turn may read."""
         gated = await self._gated(raw, candidates)
         inside = set(await self._in_scope([m.id for m in gated]))
+        if left_out := [m.id for m in gated if m.id not in inside]:
+            self.left_out.setdefault(raw, []).extend(left_out)
         return [m for m in gated if m.id in inside]
 
     async def _in_scope(self, ids: list[str]) -> list[str]:

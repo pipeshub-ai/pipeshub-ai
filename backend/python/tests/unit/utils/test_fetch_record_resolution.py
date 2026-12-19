@@ -414,6 +414,24 @@ class TestParseNow:
         assert event["payload"]["parseNow"] is True and event["payload"]["requestedByUserId"] == "user-9"
         assert event["payload"]["contentRev"] == "rev-1" and "forceReindex" not in event["payload"]
 
+    async def test_access_revoked_during_the_wait_is_not_read(self, stored_content) -> None:
+        docs = _Docs({"rec-1": [_row("QUEUED"), _row("QUEUED"), _stored(_row("QUEUED"))]})
+        provider = _provider(docs)
+        polled = provider.get_document.side_effect
+
+        async def revoke_on_poll(*args, **kw) -> object:
+            if docs.reads.get("rec-1", 0) >= 1:
+                provider.access.revoke("rec-1")
+            return await polled(*args, **kw)
+
+        provider.get_document.side_effect = revoke_on_poll
+        asker, _ = _asker()
+
+        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider)
+
+        assert not result.get("records")
+        stored_content.assert_not_awaited()
+
     async def test_ready_on_the_first_look_has_no_timeout_note(self, stored_content) -> None:  # R2
         docs = _Docs({"rec-1": [_row("QUEUED"), _stored(_row("QUEUED"))]})
         asker, send = _asker()

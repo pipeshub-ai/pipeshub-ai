@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.scope import (
     ids_by_turn_dates,
+    ids_by_turn_filters,
     ids_outside_scope,
     ids_refused_by_turn_filters,
     turn_dates_of,
@@ -31,6 +32,7 @@ from app.modules.retrieval.selection_scope import (
     connection_sources_of,
     unavailable_message,
 )
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.tools.base import ToolOutput
@@ -289,7 +291,7 @@ async def _ids_outside_filters(context: "AgentContext", outside: list[str]) -> l
     if not outside or (turn_people_clauses(state) is None and turn_dates_of(state) is None):
         return []
     from app.harness.knowledge.caller import caller_user_id_of
-    from app.utils.fetch_slack_thread import resolve_user_key
+    from app.modules.retrieval.selection_scope import resolve_user_key
 
     reader = context.user_id
     user_key = await resolve_user_key(context.graph_provider, reader, context.org_id)
@@ -665,8 +667,8 @@ async def _execute_fetch_record(
         user_id=context.user_id,
         caller_user_id=caller_user_id_of(getattr(context, "user_info", None)),
         connection_sources=connection_sources_of((context.tool_state or {}).get("filters")),
-        # The turn's people: the links named beside a record keep to them.
-        admit_ids=lambda ids: ids_by_turn_people(
+        # The turn's people and dates: the links named beside a record keep to them.
+        admit_ids=lambda ids: ids_by_turn_filters(
             context.tool_state, context.graph_provider, context.org_id, ids,
         ),
         # A continuation reads what the first page left stored; it never starts a parse.
@@ -679,7 +681,12 @@ async def _execute_fetch_record(
         # A record outside what the turn is limited to (its sources or its
         # people) is answered like one that does not exist.
         outside = await _ids_outside_scope(context, record_ids)
-        filtered = await _ids_outside_filters(context, outside)
+        try:
+            filtered = await _ids_outside_filters(context, outside)
+        except Exception as exc:
+            # Only the explanation needs this check: the refused ids read as not available, the rest are still read.
+            log_failure(logger, "fetch_record.filter_explanation_failed", exc, include_error_text=False)
+            filtered = []
         readable = [record_id for record_id in record_ids if record_id not in outside]
         result = (
             await structured_tool.coroutine(record_ids=readable, reason=reason)

@@ -84,6 +84,7 @@ from .ops.scope import (
     _has_selection,
     browsable_app_ids,
     ids_by_turn_dates,
+    ids_by_turn_filters,
     ids_refused_by_turn_filters,
     ids_within_scope,
     navigation_nameable_ids,
@@ -742,8 +743,8 @@ class KnowledgeGraph:
                 view.rows_filtered = True
             view.rows, unnamed_sources = _nameable_rows(state, view.rows)
             limit_sources = connection_sources_of(state.get("filters"))
-            # The turn's people hold for the names in the node's text and the rows' summaries too.
-            people = lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids)  # noqa: E731
+            # The turn's people and dates hold for the names in the node's text and the rows' summaries too.
+            people = lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids)  # noqa: E731
             await keep_context_blocks_inside_connection(
                 [(view.current.id if view.current else None, view)], graph_provider,
                 knowledge_user_id_of(state), org_id, limit_sources, admit_ids=people,
@@ -930,10 +931,26 @@ class KnowledgeGraph:
         except Exception:
             logger.exception("lookup_record resolve_many failed for %s", idents)
             return False, _NOT_FOUND_MSG
+        # A match the user can open that only the turn's people or dates leave out is said to be outside them,
+        # as fetch_record and navigate say, not "not found".
+        outside_filters: list[str] = []
+        if resolver.left_out and result.not_found_identifiers:
+            try:
+                refused = await ids_refused_by_turn_filters(
+                    state, graph_provider, user_key, org_id,
+                    [i for ids in resolver.left_out.values() for i in ids],
+                )
+            except PermissionVerificationUnavailableError:
+                return False, unavailable_message()
+            outside_filters = [
+                ident for ident in result.not_found_identifiers
+                if refused.intersection(resolver.left_out.get(ident.strip(), ()))
+            ]
+            result.not_found_identifiers = [i for i in result.not_found_identifiers if i not in outside_filters]
         await keep_context_blocks_inside_connection(
             [(m.id, m) for m in result.matches], graph_provider, knowledge_user_id_of(state), org_id,
             connection_sources_of(state.get("filters")),
-            admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+            admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
         )
 
         # TEMPORARY token-savings experiment (opt-in, disabled by default —
@@ -945,6 +962,8 @@ class KnowledgeGraph:
             state, graph_provider, org_id, {m.id: context_facts(m.context_block) for m in result.matches},
         )
         text, emitted = render_lookup_result_with_ids(result, record_id_shortener, cite_refs)
+        if outside_filters:
+            text = "\n".join([*filter(None, [text]), *(f"{ident}: {OUTSIDE_FILTERS_MESSAGE}" for ident in outside_filters)])
         remember_record_ids(
             state,
             emitted,

@@ -418,6 +418,28 @@ async def ids_by_turn_dates(
     }
 
 
+async def ids_by_turn_filters(
+    state: "Mapping[str, object] | None",
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    node_ids: Sequence[str],
+) -> set[str] | None:
+    """Of ``node_ids``, those the turn's people and dates both let a tool return or name; None for a turn with
+    neither. The check for the records named beside one that is read (``admit_ids``).
+
+    Raises:
+        PermissionVerificationUnavailableError: the people scope or the records' dates could not be read.
+    """
+    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+
+    kept: set[str] | None = None
+    for gate in (ids_by_turn_people, ids_by_turn_dates):
+        held = await gate(state, graph_provider, org_id, node_ids if kept is None else sorted(kept))
+        if held is not None:
+            kept = held
+    return kept
+
+
 async def ids_refused_by_turn_filters(
     state: "Mapping[str, object]",
     graph_provider: "IGraphDBProvider",
@@ -456,9 +478,13 @@ async def turn_caller_key(
     state: "Mapping[str, object]", graph_provider: "IGraphDBProvider", org_id: str,
 ) -> str | None:
     """The graph key of the person a service-account run acts for (``callerUserId``): None without one, and
-    ``UNRESOLVED_CALLER`` when one is named but not found, so nothing reads as theirs."""
+    ``UNRESOLVED_CALLER`` when one is named but not found, so nothing reads as theirs.
+
+    Raises:
+        PermissionVerificationUnavailableError: the lookup failed (never read as a missing caller).
+    """
     from app.harness.knowledge.caller import UNRESOLVED_CALLER, caller_user_id_of
-    from app.utils.fetch_slack_thread import resolve_user_key
+    from app.modules.retrieval.selection_scope import resolve_user_key
 
     caller = caller_user_id_of(state.get("user_info"))
     if not caller:

@@ -57,15 +57,15 @@ _THREAD_LOOKUP_CONCURRENCY = 8
 _REPLY_COUNT_MARKER = "Reply Count:"
 
 
-def _people_admission(
+def _turn_admission(
     scope_state: dict[str, Any] | None, graph_provider: IGraphDBProvider | None, org_id: str,
 ) -> AdmitIds | None:
-    """The turn's people scope as a check over ids, for the links named beside a record; None without a turn."""
+    """The turn's people and dates as a check over ids, for the links named beside a record; None without a turn."""
     if scope_state is None or graph_provider is None:
         return None
-    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+    from app.agents.actions.knowledge_graph.ops.scope import ids_by_turn_filters
 
-    return lambda ids: ids_by_turn_people(scope_state, graph_provider, org_id, ids)
+    return lambda ids: ids_by_turn_filters(scope_state, graph_provider, org_id, ids)
 
 
 def _is_slack_meta(meta: dict[str, Any]) -> bool:
@@ -705,11 +705,11 @@ async def _read_channel_record(
 
     await enrich_read_records_with_address_links(
         found_records, graph_provider, org_id, user_id=user_id, connection_sources=limit,
-        admit_ids=_people_admission(scope_state, graph_provider, org_id),
+        admit_ids=_turn_admission(scope_state, graph_provider, org_id),
     )
     await keep_record_text_inside_connection(
         found_records, graph_provider, user_id or "", org_id, limit,
-        admit_ids=_people_admission(scope_state, graph_provider, org_id),
+        admit_ids=_turn_admission(scope_state, graph_provider, org_id),
     )
 
     if threads:
@@ -910,11 +910,11 @@ async def _fetch_thread_records_impl(
 
     await enrich_read_records_with_address_links(
         found_records, graph_provider, effective_org, user_id=user_id, connection_sources=limit,
-        admit_ids=_people_admission(scope_state, graph_provider, effective_org),
+        admit_ids=_turn_admission(scope_state, graph_provider, effective_org),
     )
     await keep_record_text_inside_connection(
         found_records, graph_provider, user_id or "", effective_org, limit,
-        admit_ids=_people_admission(scope_state, graph_provider, effective_org),
+        admit_ids=_turn_admission(scope_state, graph_provider, effective_org),
     )
 
     logger.info(

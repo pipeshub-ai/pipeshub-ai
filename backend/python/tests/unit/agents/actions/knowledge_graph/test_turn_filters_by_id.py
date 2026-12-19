@@ -28,6 +28,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
     OUTSIDE_FILTERS_MESSAGE,
     ids_by_turn_dates,
+    ids_by_turn_filters,
     ids_within_scope,
     selection_browse_refusal,
 )
@@ -138,13 +139,14 @@ async def _fetch(state: dict[str, Any], ids: list[str]) -> tuple[Any, AsyncMock]
         full_records_fetched=set(), tool_state=state, is_multimodal_llm=False, context_length=128_000,
         query="", retrieval_service=None,
     )
-    with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=tool), patch(
+    with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=tool) as make, patch(
         "app.utils.chat_helpers.record_to_message_content",
         side_effect=lambda record, *a, **k: ([{"type": "text", "text": f"content of {record['id']}"}], MagicMock()),
     ), patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None):
         output, _ = await execute_fetch_record(
             context=context, virtual_records={}, citation_ref_mapper=MagicMock(), record_ids=ids,
         )
+    tool.coroutine.made_with = make.call_args.kwargs if make.call_args else {}
     return output, tool.coroutine
 
 
@@ -335,6 +337,20 @@ class TestWhoIsTold:
         state[EXCLUDED_APP_IDS_STATE_KEY] = frozenset({JIRA})
         assert await _open(state, OUT) == (False, NODE_NOT_FOUND_MESSAGE)
 
+    async def test_a_caller_lookup_that_fails_is_unavailable_not_not_found(self) -> None:
+        state = _on_behalf(_state(dates=TURN))
+        ukey = AsyncMock(return_value={"_key": "ukey"})
+
+        async def user(user_id: str, **_: object) -> dict:
+            if user_id == CALLER:
+                raise RuntimeError("graph down")
+            return await ukey()
+
+        state["graph_provider"].get_user_by_user_id = AsyncMock(side_effect=user)
+        # Raised as for any scope outage (the tool layer answers it as unavailable), never read as "not found".
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await _open(state, OUT)
+
 
 class TestSelectedRecordUnderFilters:
     async def test_a_selected_record_outside_the_dates_is_refused_before_listing(self) -> None:
@@ -406,3 +422,73 @@ class TestSlackThreadUnderDates:
             "app.agents.actions.knowledge_graph.ops.scope.ids_within_scope", AsyncMock(return_value=set()),
         ):
             assert await _within_scope(state["graph_provider"], {IN, OUT}, "user-1", "org-1", state) == {IN}
+
+
+class TestNamesBesideARecordUnderDates:
+    """A record read under a dated turn names its linked records (a Jira issue, a pull request) only inside the dates."""
+
+    async def test_the_check_holds_to_the_people_and_the_dates(self) -> None:
+        state = _state(dates=TURN, person="u-dom")
+        graph = state["graph_provider"]
+        assert await ids_by_turn_filters(state, graph, "org-1", [IN, NEW, OUT, FOLDER]) == {IN, NEW, FOLDER}
+        dated = _state(dates=TURN)
+        assert await ids_by_turn_filters(dated, dated["graph_provider"], "org-1", [IN, OUT, FOLDER]) == {IN, FOLDER}
+        plain = _state()
+        assert await ids_by_turn_filters(plain, plain["graph_provider"], "org-1", [IN, OUT]) is None
+
+    async def test_fetch_record_names_no_linked_record_outside_the_dates(self) -> None:
+        _, read = await _fetch(_state(dates=TURN), [IN])
+        assert await read.made_with["admit_ids"]([IN, OUT, FOLDER]) == {IN, FOLDER}
+
+    async def test_a_slack_thread_names_no_linked_record_outside_the_dates(self) -> None:
+        from app.utils.fetch_slack_thread import _turn_admission
+
+        state = _state(dates=TURN)
+        assert await _turn_admission(state, state["graph_provider"], "org-1")([IN, OUT]) == {IN}
+
+    async def test_navigate_names_no_linked_record_outside_the_dates(self) -> None:
+        keep = AsyncMock()
+        with patch("app.agents.actions.knowledge_graph.knowledge_graph.keep_context_blocks_inside_connection", keep):
+            assert (await _open(_state(dates=TURN), IN))[0]
+        assert await keep.await_args.kwargs["admit_ids"]([IN, OUT]) == {IN}
+
+
+async def _lookup(state: dict[str, Any], left_out: dict[str, list[str]]) -> tuple[bool, str]:
+    from app.agents.actions.knowledge_graph.models import LookupResult
+
+    resolver = MagicMock()
+    resolver.left_out = left_out
+    resolver.resolve_many = AsyncMock(return_value=LookupResult(
+        matches=[], ambiguous=False, not_found_identifiers=list(left_out),
+    ))
+    catalog = MagicMock()
+    catalog.is_empty.return_value = False
+    with patch("app.agents.actions.knowledge_graph.knowledge_graph.RecordResolver", return_value=resolver), patch(
+        "app.agents.actions.knowledge_graph.knowledge_graph.ConnectorCatalog.build", AsyncMock(return_value=catalog),
+    ):
+        return await KnowledgeGraph(state=state).lookup_record(["ABC-12"])
+
+
+class TestLookupUnderFilters:
+    async def test_a_readable_match_outside_the_dates_is_said_to_be_outside_the_filters(self) -> None:
+        ok, text = await _lookup(_state(dates=TURN), {"ABC-12": [OUT]})
+        assert ok and OUTSIDE_FILTERS_MESSAGE in text and "Not found" not in text
+
+    async def test_a_match_the_user_cannot_open_still_reads_as_not_found(self) -> None:
+        ok, text = await _lookup(_state(dates=TURN), {"ABC-12": [HIDDEN]})
+        assert ok and OUTSIDE_FILTERS_MESSAGE not in text and "Not found" in text
+
+    async def test_a_match_the_caller_cannot_open_still_reads_as_not_found(self) -> None:
+        ok, text = await _lookup(_on_behalf(_state(dates=TURN)), {"ABC-12": [OUT]})
+        assert ok and OUTSIDE_FILTERS_MESSAGE not in text
+
+
+class TestOneUncheckableExplanation:
+    async def test_the_other_records_are_still_read(self) -> None:
+        with patch(
+            "app.agents.actions.knowledge_graph.ops.fetch.ids_refused_by_turn_filters",
+            AsyncMock(side_effect=PermissionVerificationUnavailableError()),
+        ):
+            output, read = await _fetch(_state(dates=TURN), [IN, OUT])
+        assert output.success and read.await_args.kwargs["record_ids"] == [IN]
+        assert f"content of {IN}" in output.data and "outside the filters" not in output.data
