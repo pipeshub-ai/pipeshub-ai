@@ -1134,7 +1134,7 @@ async def publish_command(
                 raise HTTPException(status_code=404, detail="Team not found.")
             shares.append(SkillShare(ShareTarget.TEAM, entry.id, entry.role))
             continue
-        user = await _author_user(graph, entry.id, org_id)
+        user = await _author_user(graph, entry.id, org_id, strict=True)
         if _person_name(user, org_id) is None or not user.get("_key"):  # type: ignore[union-attr]
             raise HTTPException(status_code=404, detail="User not found.")
         if user["_key"] != ctx["userKey"]:  # type: ignore[index]
