@@ -1302,22 +1302,21 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         doc = await self._graph.get_document(key, _SKILLS, raise_on_error=True)
         if doc is None or org_of(doc) != self._org_id or doc.get("status") == SkillStatus.DISABLED.value:
             return False
-        if agent_key is None or is_seeded_builtin(doc):
+        if is_seeded_builtin(doc):
             return True
-        edge = await self._graph.get_edge(
+        if agent_key is not None and await self._graph.get_edge(
             from_id=agent_key, from_collection=_AGENT_INSTANCES, to_id=key, to_collection=_SKILLS,
             collection=_AGENT_HAS_SKILL, raise_on_error=True,
-        )
-        if edge is not None:
+        ) is not None:
             return await self._agent_owner_sees(agent_key, doc)
-        # The person's own skill, or one shared with them, is offered only while the agent assigns none: an
-        # assignment replaces them.
+        # The person's own skill, or one shared with them (with no agent, too: a withdrawn share ends the pin), is
+        # offered only while the agent assigns none: an assignment replaces them.
         ids = {v for v in viewers if v}
         if skill_author(doc) not in ids:
             sharing = SkillSharing.of(doc)
             if not sharing.shared or sharing.role_for(ids, await member_teams(self._graph, self._org_id, ids)) is None:
                 return False
-        return not await self._graph.get_edges_from_node(
+        return agent_key is None or not await self._graph.get_edges_from_node(
             f"{_AGENT_INSTANCES}/{agent_key}", _AGENT_HAS_SKILL, raise_on_error=True,
         )
 

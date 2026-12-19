@@ -360,6 +360,17 @@ class TestARunUsesASharedSkill:
         assert await reader.in_force("triage", "agent-1", ["bo", "bo-key"])
         assert not await reader.in_force("triage", "agent-1", ["cy", "cy-key"])
 
+    async def test_without_an_agent_a_withdrawn_share_ends_the_pinned_skill(self, graph) -> None:
+        await create_skill(_req(graph, "asha"), SkillWriteRequest(name="runbook", description="d", body="b"))
+        await _share(graph, "runbook", ShareEntry(target="user", id="bo"))
+        reader = GraphSkillStore(graph, ORG, SKILL_READER_IDENTITY)  # type: ignore[arg-type]
+        assert await reader.in_force("runbook", None, ["bo", "bo-key"])
+        assert await reader.in_force("runbook", None, ["asha", "asha-key"])
+        assert not await reader.in_force("runbook", None, ["cy", "cy-key"])
+        await _share(graph, "runbook")
+        assert not await reader.in_force("runbook", None, ["bo", "bo-key"])
+        assert await reader.in_force("runbook", None, ["asha", "asha-key"])
+
     async def test_the_offer_includes_skills_shared_with_the_person(self, graph) -> None:
         from app.agents.agent_loop.skills.offer import offered_skills
 
@@ -669,7 +680,7 @@ class TestPinning:
         later = json.loads((await expand_command(bo, "triage", ExpandRequest(args="INC-7 full"))).body)
         assert later["contentDigest"] != admitted["contentDigest"]
 
-        files = await PinnedSkills(graph, ORG, None).files("triage", admitted["contentDigest"])  # type: ignore[arg-type]
+        files = await PinnedSkills(graph, ORG, None, viewers=("bo", "bo-key")).files("triage", admitted["contentDigest"])  # type: ignore[arg-type]
         pinned = parse_skill_md(files["SKILL.md"].decode("utf-8"))
         assert render_command(pinned.body, pinned.metadata.arguments, "INC-7 full").text == admitted["expanded"]
 
