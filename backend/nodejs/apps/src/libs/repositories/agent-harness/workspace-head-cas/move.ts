@@ -6,6 +6,8 @@ export interface WorkspaceHeadMove {
   expectedRevision: number;
   revision: number;
   runId: string;
+  /** Moves only a retired head (`WorkspaceHeadRecord.retired`), from 0 too, and clears it; any other move skips one. */
+  reopen?: boolean;
   /** Recorded only when this move creates the head (expectedRevision 0). */
   onCreate?: {
     forkOf: { workspaceId: string; revision: number };
@@ -39,6 +41,11 @@ export function checkedWorkspaceHeadMove(
     revision: revisionOf(move.revision, 'revision'),
     runId: text(move.runId, 'runId'),
   };
+  const reopen: unknown = move.reopen;
+  if (reopen !== undefined && reopen !== null) {
+    if (typeof reopen !== 'boolean') throw new InvalidIdFilterError('reopen');
+    if (reopen) checked.reopen = true;
+  }
   // Read as unknown: a value from outside the types (null, an array, an operator object) is checked, not assumed.
   const onCreate: unknown = move.onCreate;
   if (onCreate !== undefined && onCreate !== null) {

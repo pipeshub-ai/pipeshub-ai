@@ -1,5 +1,8 @@
+import { ClientSession } from 'mongoose';
 import {
   MergeStatus,
+  RETIRED_ROOT_HOLDER,
+  sessionWorkspaceId,
   WorkspaceError,
 } from '../../../../modules/agent-harness/domain/workspace';
 import {
@@ -15,7 +18,11 @@ import {
   WriterAcquired,
   WriterLeaseRecord,
 } from '../../../../modules/agent-harness/ports/workspace-store';
+import { escapeRegExp } from '../../../../utils/escape-regexp';
+import { eq, idOperator } from '../../id-filter-guard/mongo';
+import type { Tx } from '../../uow';
 import {
+  asMongoSession,
   inMongoTransaction,
   MAJORITY_WRITE,
 } from '../durable-transaction/mongo';
@@ -91,6 +98,10 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
             status: document.lastMerge.status as MergeStatus,
           }
         : null,
+      ...(document.retired === true ? { retired: true } : {}),
+      ...(typeof document.principal === 'string'
+        ? { principal: document.principal }
+        : {}),
     };
   }
 
@@ -151,6 +162,7 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
           expectedRevision: write.expectedRevision,
           revision: manifest.revision,
           runId: manifest.runId,
+          ...(write.reopen === true ? { reopen: true } : {}),
           onCreate:
             write.forkOf === undefined
               ? undefined
@@ -209,6 +221,112 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
       MAJORITY_WRITE,
     );
     if (result.matchedCount !== 1) throw notAFork();
+  }
+
+  async retireRoots(
+    orgId: string,
+    sessionIds: readonly string[],
+    principal: string,
+    at: number,
+    tx?: Tx | ClientSession,
+  ): Promise<number> {
+    if (sessionIds.length === 0) return 0;
+    const session = asMongoSession(tx) ?? undefined;
+    // One write for every session: a person may own thousands, all moved in one transaction.
+    const result = await AgentWorkspaceHeadModel.bulkWrite(
+      sessionIds.map((sessionId) => ({
+        updateOne: {
+          filter: {
+            orgId: eq(orgId),
+            workspaceId: eq(sessionWorkspaceId(sessionId)),
+          },
+          update: {
+            $set: { retired: true, principal },
+            $setOnInsert: {
+              revision: 0,
+              runId: RETIRED_ROOT_HOLDER,
+              updatedAt: at,
+            },
+          },
+          upsert: true,
+        },
+      })),
+      { ordered: false, ...(session !== undefined ? { session } : {}) },
+    );
+    return result.matchedCount + result.upsertedCount;
+  }
+
+  async reopenUnwritten(orgId: string, sessionId: string): Promise<boolean> {
+    const result = await AgentWorkspaceHeadModel.updateOne(
+      {
+        orgId: eq(orgId),
+        workspaceId: eq(sessionWorkspaceId(sessionId)),
+        revision: 0,
+        retired: true,
+      },
+      { $unset: { retired: 1 } },
+      MAJORITY_WRITE,
+    );
+    return result.modifiedCount === 1;
+  }
+
+  async eraseRetired(
+    orgId: string,
+    sessionId: string,
+  ): Promise<{ manifests: number; heads: number; writers: number }> {
+    const root = sessionWorkspaceId(sessionId);
+    // The root and every `:`-extension of it but the participants' own (`:p:`); never `ws:{sessionId}0…`.
+    const tree = idOperator({
+      $regex: `^${escapeRegExp(root)}(?::(?!p:)|$)`,
+    });
+    // One transaction that writes the root head first: a reopen (or another erase) that moved it after this read
+    // conflicts, and the retry reads it again, so the deletes never reach what the new owner wrote (PostgreSQL holds
+    // the row lock instead).
+    return inMongoTransaction(async (session) => {
+      const head = await AgentWorkspaceHeadModel.findOne({
+        orgId: eq(orgId),
+        workspaceId: eq(root),
+      })
+        .session(session)
+        .lean();
+      if (head?.retired !== true) return { manifests: 0, heads: 0, writers: 0 };
+      const claimed = await AgentWorkspaceHeadModel.updateOne(
+        {
+          orgId: eq(orgId),
+          workspaceId: eq(root),
+          retired: true,
+          updatedAt: head.updatedAt,
+        },
+        { $set: { updatedAt: head.updatedAt + 1 } },
+        { session },
+      );
+      if (claimed.modifiedCount !== 1) {
+        return { manifests: 0, heads: 0, writers: 0 };
+      }
+      const manifests = await AgentWorkspaceManifestModel.deleteMany(
+        { orgId: eq(orgId), workspaceId: tree },
+        { session },
+      );
+      const heads = await AgentWorkspaceHeadModel.deleteMany(
+        {
+          orgId: eq(orgId),
+          $and: [
+            { workspaceId: tree },
+            { workspaceId: idOperator({ $ne: root }) },
+          ],
+        },
+        { session },
+      );
+      const writers = await AgentWorkspaceWriterModel.deleteMany(
+        { orgId: eq(orgId), workspaceId: tree },
+        { session },
+      );
+      return {
+        manifests: manifests.deletedCount,
+        heads: heads.deletedCount,
+        writers: writers.deletedCount,
+      };
+    });
   }
 }
 

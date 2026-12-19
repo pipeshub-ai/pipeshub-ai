@@ -51,10 +51,12 @@ const service = (
   sessions = { enqueue: sinon.stub().resolves(true), enqueueMany: sinon.stub().resolvesArg(0), find: sinon.stub().resolves(null) },
 ) => {
   const transaction = sinon.spy(<T>(work: (tx: never) => Promise<T>) => work(TX));
+  const workspaces = { retireRoots: sinon.stub().resolves(1) };
   return {
     sessions,
     transaction,
-    svc: new PrincipalDeletionService(jobs as never, sessions as never, transaction as never),
+    workspaces,
+    svc: new PrincipalDeletionService(jobs as never, sessions as never, transaction as never, workspaces),
   };
 };
 
@@ -76,9 +78,16 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       const findAdmin = sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
       const updates = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
       const jobs = jobsStub();
-      const { svc, sessions } = service(jobs);
+      const { svc, sessions, workspaces } = service(jobs);
 
       expect(await svc.handOverUser(ORG, USER, BY)).to.deep.equal({ erased: 2, transferred: 1 });
+      expect(workspaces.retireRoots.firstCall.args, "the moved conversation's workspace is retired in the same transaction").to.deep.equal([
+        ORG,
+        [String(sharedOne._id)],
+        ADMIN,
+        NOW,
+        TX,
+      ]);
 
       const [adminFilter] = findAdmin.firstCall.args as unknown as [Record<string, unknown>];
       expect(adminFilter).to.deep.include({ role: 'admin', isDeleted: false, isDisabled: { $ne: true }, kind: { $ne: 'service' } });
@@ -111,9 +120,10 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       sinon.stub(ChatSession, 'find').returns(query([owned(false)]));
       const findAdmin = sinon.stub(Users, 'findOne');
       sinon.stub(ChatSession, 'updateMany').resolves({} as never);
-      const { svc } = service(jobsStub());
+      const { svc, workspaces } = service(jobsStub());
       expect(await svc.handOverUser(ORG, USER, BY)).to.deep.equal({ erased: 1, transferred: 0 });
       expect(findAdmin.called).to.equal(false);
+      expect(workspaces.retireRoots.called).to.equal(false);
     });
 
     it('shared conversations and no other active admin: refused with its reason code, nothing written', async () => {

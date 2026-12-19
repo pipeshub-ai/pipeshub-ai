@@ -20,7 +20,10 @@ export interface PrincipalErasureJobStore<Tx> {
     },
     tx: Tx,
   ): Promise<boolean>;
-  /** A user's deletion, carrying the conversations moved to an admin. */
+  /**
+   * A user's deletion, carrying the conversations moved to an admin. A user deleted again adds its transfers to the
+   * waiting job and starts it again from its first step (`journaled` kept), so every handover gets every step.
+   */
   requestUser(
     request: {
       orgId: string;
@@ -33,12 +36,16 @@ export interface PrincipalErasureJobStore<Tx> {
   ): Promise<void>;
   findOrg(orgId: string): Promise<PrincipalErasureJob | null>;
   due(now: number, limit: number): Promise<PrincipalErasureJob[]>;
-  /** Writes the job's progress; false when the job changed under it (removed, or another holder). */
+  /**
+   * Writes the job's progress; false when the job changed under it (removed, another holder, or another deletion of
+   * the user added transfers since the writer read it).
+   */
   writeProgress(
     job: PrincipalErasureJob,
     expectedStep: PrincipalErasureStep,
     tx?: Tx,
   ): Promise<boolean>;
+  /** Removes the job, unless another deletion of the user added transfers since `job` was read. */
   remove(job: PrincipalErasureJob): Promise<void>;
 }
 

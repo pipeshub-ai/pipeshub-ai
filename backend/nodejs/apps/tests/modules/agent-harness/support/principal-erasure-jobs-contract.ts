@@ -132,6 +132,45 @@ export function describePrincipalErasureJobsContract<Tx>(
       expect(await jobs.findOrg(orgId)).to.equal(null);
     });
 
+    it("PJ-7: a user deleted again re-arms the job from its first step, and a pass that read it before writes and removes nothing", async () => {
+      const { jobs, transact } = await create();
+      const orgId = hex();
+      const user = { orgId, userId: hex(), by: 'p_admin', requestedAt: 2_000 };
+      const mine = async () =>
+        (await jobs.due(Number.MAX_SAFE_INTEGER, 1_000)).find((job) => job.orgId === orgId) ?? null;
+      await transact(orgId, (tx) => jobs.requestUser({ ...user, transfers: [{ sessionId: 's1', to: 'u-a' }] }, tx));
+      const first = (await mine())!;
+      const late = USER_ERASURE_STEPS.at(-1)!;
+      const atLast = { ...first, step: late, cursor: 'c-9', journaled: 1, failures: 2, lastErrorType: 'E', nextAttemptAt: 50_000 };
+      expect(await jobs.writeProgress(atLast, first.step)).to.equal(true);
+
+      await transact(orgId, (tx) =>
+        jobs.requestUser({ ...user, requestedAt: 9_000, transfers: [{ sessionId: 's2', to: 'u-b' }] }, tx),
+      );
+      const rearmed = (await mine())!;
+      expect(rearmed).to.deep.include({
+        step: USER_ERASURE_STEPS[0],
+        cursor: null,
+        journaled: 1,
+        failures: 0,
+        lastErrorType: null,
+        nextAttemptAt: 9_000,
+        requestedAt: 2_000,
+      });
+      expect(rearmed.transfers).to.have.length(2);
+
+      // The pass that held the job before the second deletion: its progress and its removal are refused.
+      expect(await jobs.writeProgress({ ...atLast, step: late }, late)).to.equal(false);
+      expect(await jobs.writeProgress({ ...first, step: USER_ERASURE_STEPS[1]! }, first.step)).to.equal(false);
+      await jobs.remove(atLast);
+      await jobs.remove(first);
+      expect(await mine()).to.deep.include({ step: USER_ERASURE_STEPS[0] });
+      // The current copy still writes and removes.
+      expect(await jobs.writeProgress({ ...rearmed, step: USER_ERASURE_STEPS[1]! }, rearmed.step)).to.equal(true);
+      await jobs.remove((await mine())!);
+      expect(await mine()).to.equal(null);
+    });
+
     it('PJ-6: a request whose transaction aborts leaves no job', async () => {
       const { jobs, transact } = await create();
       const orgId = hex();

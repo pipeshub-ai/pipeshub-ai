@@ -11,10 +11,12 @@ import {
 } from '../../../libs/repositories/agent-harness/org-deletion';
 import { createPrincipalErasureJobs } from '../../../libs/repositories/agent-harness/principal-erasure';
 import { createErasureJobStore } from '../../../libs/repositories/agent-harness/session-erasure';
+import { createWorkspaceRepository } from '../../../libs/repositories/agent-harness/workspace';
 import { OwnerTransfer } from '../../agent-harness/domain/principal-erasure';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
 import { PrincipalErasureJobStore } from '../../agent-harness/ports/principal-erasure';
 import { SessionErasureQueue } from '../../agent-harness/ports/session-erasure';
+import { WorkspaceRepository } from '../../agent-harness/ports/workspace-store';
 
 /** The container token of the deletion service (absent: user deletion erases at once, as before). */
 export const PRINCIPAL_DELETION = 'PrincipalDeletionService';
@@ -44,14 +46,22 @@ export class PrincipalDeletionService {
     private readonly transaction: <T>(
       work: (tx: StoreSession) => Promise<T>,
     ) => Promise<T> = inDurableTransaction,
+    private readonly workspaces: Pick<
+      WorkspaceRepository<StoreSession>,
+      'retireRoots'
+    > = createWorkspaceRepository(),
   ) {}
 
   /**
    * A user's own conversations when the user is deleted (CLEANUP-G2): the
    * private ones are marked deleted and their erasure enqueued; the ones
    * shared with others move to the org's earliest active admin, so nobody
-   * they were shared with loses them. The job journals each move and erases
-   * the uploads the user never sent.
+   * they were shared with loses them. Each moved conversation's workspace is
+   * retired in the same transaction, so the admin never reaches what the
+   * user's runs wrote there; the job deletes its manifests, heads and write
+   * leases (not the sealed file objects or the session's key), then opens it
+   * to the admin empty. The job also journals each move and erases the
+   * uploads the user never sent.
    */
   /** Throws as ``handOverUser`` would for want of an admin, writing nothing: a delete checks this before the steps that can
    * hang, and hands over only after them, so a hung step leaves the person's conversations as they were. */
@@ -89,6 +99,7 @@ export class PrincipalDeletionService {
     await this.transaction(async (tx) => {
       if (admin !== null && transfers.length > 0) {
         await transferConversations(orgId, userId, moved, admin, tx);
+        await this.workspaces.retireRoots(orgId, moved, admin, now, tx);
       }
       if (erased.length > 0) {
         await markConversationsErased(orgId, erased, now, tx);

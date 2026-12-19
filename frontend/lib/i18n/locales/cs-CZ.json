@@ -10571,7 +10571,8 @@
         "notAttachment": "Tyto soubory jsou ve složce sandboxu pro kód. K vaší další zprávě se nepřikládají.",
         "tooLarge": "Příliš velké: nejvýše 100 MiB na soubor, 512 MiB na nahrání a 2 GiB v pracovním prostoru.",
         "refusedPath": "Tyto soubory tam být nemohou: název, který některé počítače nepřijmou (například CON nebo název končící tečkou), složka nastavení enginu nebo cesta mimo pracovní prostor.",
-        "failed": "Soubory se nepodařilo přidat do pracovního prostoru. Zkuste to znovu."
+        "failed": "Soubory se nepodařilo přidat do pracovního prostoru. Zkuste to znovu.",
+        "ownerChanging": "Soubory tohoto chatu se pro vás jako nového vlastníka připravují. Počkejte několik minut a zkuste to znovu. Pokud to ani po hodině nepůjde, požádejte toho, kdo PipesHub pro vaši organizaci spravuje, aby to zkontroloval."
       },
       "engine": {
         "heading": "Programovací engine tohoto chatu",

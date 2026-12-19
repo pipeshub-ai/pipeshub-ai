@@ -81,7 +81,33 @@ describe('workspace head CAS: the move is rebuilt from checked fields (CodeQL js
   it('moves an existing head with eq filters and a fixed $set', async () => {
     expect(await moveWorkspaceHead({ ...base, expectedRevision: 4, revision: 5 }, 9, session)).to.equal(true)
     const [filter, change] = update.firstCall.args
-    expect(filter).to.deep.equal({ orgId: { $eq: 'o1' }, workspaceId: { $eq: 'w1' }, revision: { $eq: 4 } })
+    expect(filter).to.deep.equal({ orgId: { $eq: 'o1' }, workspaceId: { $eq: 'w1' }, revision: { $eq: 4 }, retired: { $ne: true } })
     expect(change).to.deep.equal({ $set: { revision: 5, runId: 'r1', updatedAt: 9 } })
+  })
+
+  it('a reopen moves only a retired head and clears it; a reopen flag that is not a boolean is refused', async () => {
+    expect(await moveWorkspaceHead({ ...base, expectedRevision: 4, revision: 5, reopen: true }, 9, session)).to.equal(true)
+    const [filter, change] = update.firstCall.args
+    expect(filter).to.deep.equal({ orgId: { $eq: 'o1' }, workspaceId: { $eq: 'w1' }, revision: { $eq: 4 }, retired: true })
+    expect(change).to.deep.equal({ $set: { revision: 5, runId: 'r1', updatedAt: 9 }, $unset: { retired: 1 } })
+    expect(insert.called).to.equal(false)
+    await moveWorkspaceHeadIn(pg(), { ...base, expectedRevision: 4, revision: 5, reopen: true }, 9)
+    expect(String(query.firstCall.args[0])).to.contain("(doc->>'retired')::boolean IS TRUE")
+    expect(query.firstCall.args[1]).to.deep.equal(['o1', 'w1', 4, 5, 'r1', 9])
+    update.resetHistory()
+    query.resetHistory()
+    await refused({ ...base, reopen: { $ne: false } }, 'reopen')
+  })
+
+  it('a create over a head kept at 0 takes it only while it is at 0 and not retired', async () => {
+    insert.returns({ lean: async () => ({ revision: 0 }) } as never)
+    expect(await moveWorkspaceHead(base, 5, session)).to.equal(true)
+    const [filter, change] = update.firstCall.args
+    expect(filter).to.deep.equal({ orgId: { $eq: 'o1' }, workspaceId: { $eq: 'w1' }, revision: 0, retired: { $ne: true } })
+    expect(change).to.deep.equal({ $set: { revision: 1, runId: 'r1', updatedAt: 5 } })
+    insert.returns({ lean: async () => ({ revision: 3 }) } as never)
+    update.resetHistory()
+    expect(await moveWorkspaceHead(base, 5, session)).to.equal(false)
+    expect(update.called).to.equal(false)
   })
 })
