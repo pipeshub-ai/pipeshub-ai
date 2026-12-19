@@ -465,8 +465,8 @@ async def build_runtime_skill_manager(
         context.graph_provider, context.org_id, owner_key or "", config,
         retrieval_service=context.retrieval_service,
         extractor_transport=transport_registry,
-        # Never the raw account id unvetted, and never the org-wide view: another person's skill reaches the run
-        # only through the agent's assignment, or a share that names the person, their team or the org.
+        # Never the raw account id unvetted, and never the org-wide view: a skill reaches another
+        # person's run only through the agent's assignment.
         visibility=SkillVisibility.of(
             [owner_key, *aliases], shared=getattr(context, "agent_skills", None) or (),
             teams=await member_teams(context.graph_provider, context.org_id, [owner_key]),

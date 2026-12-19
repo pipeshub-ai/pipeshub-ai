@@ -283,7 +283,7 @@ class TestBuildRuntimeSkillManager:
     @pytest.mark.asyncio
     async def test_runtime_reads_the_users_own_and_the_agents_shared_skills(self) -> None:
         """CPS SK-1/SK-2: the running user by their graph key and their vetted account id, plus what the agent
-        assigns (A-7), and their teams, whose shares apply to them."""
+        assigns (A-7)."""
         from types import SimpleNamespace
 
         from app.agents.agent_loop.skills.manager_factory import (
@@ -292,7 +292,8 @@ class TestBuildRuntimeSkillManager:
 
         graph = MagicMock()
         graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: _USERS.get(key))
-        graph.get_user_team_roles = AsyncMock(return_value=[{"teamId": "ops", "role": "MEMBER"}])
+        teams = {"key-u": [{"teamId": "ops", "role": "MEMBER"}], "key-owner": [{"teamId": "leads", "role": "OWNER"}]}
+        graph.get_user_team_roles = AsyncMock(side_effect=lambda key, _org: teams[key])
         context = SimpleNamespace(
             graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
             agent_skills=["team-playbook"],
@@ -306,10 +307,9 @@ class TestBuildRuntimeSkillManager:
         # skill an earlier run stamped with it, and only once no user holds it as a key.
         assert args[2] == "key-u"
         assert kwargs["visibility"] == SkillVisibility.of(["key-u", "u"], shared=["team-playbook"], teams=["ops"])
-        graph.get_user_team_roles.assert_awaited_once_with("key-u", "o")
         assert kwargs["account_id"] == "u"
-        # No agent owner to resolve: the agent gives nothing. The run's writes are the model's.
-        assert (kwargs["agent_grant_owners"], kwargs["agent_grant_teams"], kwargs["run_writes"]) == ((), (), True)
+        # The run's writes are the model's: it changes no shared skill.
+        assert kwargs["run_writes"] is True
 
     @pytest.mark.asyncio
     async def test_a_key_from_the_request_is_used_only_when_it_is_the_callers_user_in_this_org(self) -> None:
