@@ -1607,7 +1607,8 @@ _event(
 )
 _event(
     "code_graph.build.settled",
-    "A code-graph edge build settled: ready, waiting_on_indexing, too_large, error or lease_lost; the counts only for a build that ran to the end",
+    "A code-graph edge build settled: ready, waiting_on_indexing, partial, waiting_on_memory, deferred_disk, error or lease_lost; "
+    "the counts only for a build that ran to the end",
     "outcome",
     "mode",
     "duration_seconds",
