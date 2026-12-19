@@ -4740,7 +4740,7 @@
             "retrying": "Nuovo tentativo",
             "failed": "Non riuscito",
             "too_large": "Troppo grande",
-            "partial": "Parzialmente creato",
+            "partial": "Creato in parte",
             "waiting_on_memory": "In attesa di memoria",
             "deferred_disk": "In attesa di spazio su disco",
             "unknown": "Sconosciuto"
