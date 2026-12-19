@@ -1833,6 +1833,7 @@ _RECORDS_PER_URL_LIMIT = 50
 # The access route answers within this, or says the check is unavailable. A statement limit stops
 # work a slow graph is still doing; this also ends the wait on one that stopped answering at all
 # (a paused server, a dead connection), so abandoned checks don't pile up behind the readers.
+# Node's read waits a little longer than this (`DEFAULT_CHECK_TIMEOUT_MS`), so either answer reaches it.
 RECORD_ACCESS_BUDGET_SECONDS = 5.0
 # The longest provenance may add to an answer when the caller sets no answer time: well inside the caller's own
 # read deadline, so display data never decides whether the answer arrives.

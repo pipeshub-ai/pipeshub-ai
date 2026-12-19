@@ -5304,6 +5304,8 @@
         "apiToken": "API token",
         "credentialsHeading": "Credentials (optional)",
         "credentialsHint": "Add them now, or sign in later from the server's page.",
+        "credentialsHeadingRequired": "Credentials",
+        "credentialsHintRequired": "Required to save this server.",
         "multiEnvIncomplete": "Fill in every required environment variable, or leave them all blank to connect later.",
         "oauthPairRequired": "Enter both the client ID and client secret, or leave both blank.",
         "timeoutsHeading": "Timeouts",
@@ -11832,5 +11834,17 @@
       "hideDetails": "Hide details",
       "showDetails": "Show details"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} is available. You're on {{current}}.",
+    "whatsNew": "What's new",
+    "howToUpgrade": "How to upgrade",
+    "hideSteps": "Hide steps",
+    "comparePlans": "Compare plans",
+    "composeSteps": "Back up your data first. Then run this in the folder that holds install.sh:",
+    "copy": "Copy",
+    "copied": "Copied",
+    "otherInstalls": "Installed another way, such as with Helm? Follow the upgrade steps in the release notes.",
+    "dismiss": "Dismiss"
   }
 }

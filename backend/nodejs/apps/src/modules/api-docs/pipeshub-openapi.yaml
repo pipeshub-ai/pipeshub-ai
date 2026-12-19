@@ -33182,6 +33182,73 @@ paths:
           description: The body is not JSON.
         '413':
           description: The body is larger than 16 KB.
+  /health/updates:
+    get:
+      tags:
+        - Health
+      summary: Whether a newer release is available
+      description: |
+        Compares the running version with the latest published release of
+        `pipeshub-ai/pipeshub-ai` on GitHub, for the admin's update notice. Each app process asks
+        GitHub at most once a day (once an hour after a failure), only when this route is called,
+        with no information about the install; replicas keep separate answers and a restart clears
+        them. `UPDATE_CHECK=off` turns the check off: nothing is sent and
+        `enabled` is false. `updateAvailable` is false when the running version is not a release
+        (a local build). Guarded by `platformAdminCheck`. Answered with `Cache-Control: no-store`.
+      operationId: getUpdateStatus
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: The running version and the latest release
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, current, latest, updateAvailable, checkedAt]
+                properties:
+                  enabled:
+                    type: boolean
+                  current:
+                    type: string
+                    nullable: true
+                    example: 1.3.0
+                  latest:
+                    type: object
+                    nullable: true
+                    required: [version, name, url, publishedAt]
+                    properties:
+                      version:
+                        type: string
+                        example: 1.4.0
+                      name:
+                        type: string
+                      url:
+                        type: string
+                        description: The release page on GitHub
+                      publishedAt:
+                        type: string
+                        format: date-time
+                        nullable: true
+                  updateAvailable:
+                    type: boolean
+                  checkedAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller is not allowed past `platformAdminCheck`, or an OAuth token lacks `config:read`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /health/services/extra:
     get:
       tags:
@@ -33220,6 +33287,14 @@ paths:
                   details:
                     type: object
                     description: A short reason per check, present only when at least one check gives one
+                    additionalProperties:
+                      type: string
+                  reasons:
+                    type: object
+                    description: |
+                      A machine-readable reason code per check that is not ok, present only when at
+                      least one check gives one. The Services page uses it to word the reason in the
+                      reader's language.
                     additionalProperties:
                       type: string
         '400':

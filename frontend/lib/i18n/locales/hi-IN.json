@@ -5308,6 +5308,8 @@
         "apiToken": "API टोकन",
         "credentialsHeading": "प्रमाण-पत्र (वैकल्पिक)",
         "credentialsHint": "इन्हें अभी जोड़ें, या बाद में सर्वर के पेज से साइन इन करें।",
+        "credentialsHeadingRequired": "प्रमाण-पत्र",
+        "credentialsHintRequired": "इस सर्वर को सेव करने के लिए ज़रूरी हैं।",
         "multiEnvIncomplete": "हर आवश्यक पर्यावरण चर भरें, या बाद में कनेक्ट करने के लिए सभी को खाली छोड़ दें।",
         "oauthPairRequired": "क्लाइंट ID और क्लाइंट सीक्रेट दोनों दर्ज करें, या दोनों खाली छोड़ दें।",
         "timeoutsHeading": "टाइमआउट",
@@ -11832,5 +11834,17 @@
       "hideDetails": "विवरण छिपाएँ",
       "showDetails": "विवरण दिखाएँ"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} उपलब्ध है। आप {{current}} पर हैं।",
+    "whatsNew": "नया क्या है",
+    "howToUpgrade": "अपग्रेड कैसे करें",
+    "hideSteps": "चरण छिपाएँ",
+    "comparePlans": "प्लान की तुलना करें",
+    "composeSteps": "पहले अपने डेटा का बैकअप लें। फिर install.sh वाले फ़ोल्डर में यह चलाएँ:",
+    "copy": "कॉपी करें",
+    "copied": "कॉपी हो गया",
+    "otherInstalls": "किसी और तरीके से इंस्टॉल किया है, जैसे Helm से? रिलीज़ नोट्स में दिए अपग्रेड चरणों का पालन करें।",
+    "dismiss": "बंद करें"
   }
 }

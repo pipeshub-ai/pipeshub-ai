@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2158,
- "claimedTestFiles": 4605,
- "claimedTests": 50499,
+ "harnessTestFiles": 2159,
+ "claimedTestFiles": 4610,
+ "claimedTests": 50592,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3825
+  "unit": 3830
  },
  "components": [
   {
@@ -7993,19 +7993,19 @@
    "id": "KNW",
    "name": "Knowledge read gate and publications",
    "status": "built",
-   "files": 32,
-   "tests": 312,
+   "files": 33,
+   "tests": 315,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 1,
     "integration": 5,
-    "unit": 25
+    "unit": 26
    },
    "testsByLevel": {
     "cohesion": 3,
     "contract": 5,
     "integration": 71,
-    "unit": 233
+    "unit": 236
    },
    "markers": {
     "integration": 4
@@ -8104,6 +8104,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "backend/python/tests/unit/harness/knowledge/test_publication_creator_reads.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness/knowledge/test_read_gate_matrix.py",
@@ -8219,17 +8225,17 @@
    "id": "MCP",
    "name": "MCP hub and runners",
    "status": "built, flags off (MCP_HUB, MCP_STDIO_RUNNERS)",
-   "files": 125,
-   "tests": 2125,
+   "files": 126,
+   "tests": 2128,
    "filesByLevel": {
     "contract": 2,
     "integration-docker": 2,
-    "unit": 121
+    "unit": 122
    },
    "testsByLevel": {
     "contract": 30,
     "integration-docker": 22,
-    "unit": 2073
+    "unit": 2076
    },
    "markers": {
     "docker": 2
@@ -8947,6 +8953,12 @@
     },
     {
      "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-creator-lookup.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
+     "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.credentials-heading.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 3
@@ -18064,15 +18076,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 976,
-   "tests": 20896,
+   "files": 979,
+   "tests": 20981,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 957
+    "unit": 960
    },
    "testsByLevel": {
     "contract": 93,
@@ -18080,7 +18092,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20715
+    "unit": 20800
    },
    "markers": {
     "ai_agents": 6,
@@ -19938,6 +19950,18 @@
      "tests": 31
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_schema_snapshot.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_turn_dates.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 77
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kn09_index_not_ready.py",
      "level": "unit",
      "markers": [],
@@ -21465,7 +21489,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/hooks/test_selected_nodes.py",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/hooks/test_tool_blocking_logging.py",
@@ -22079,7 +22103,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_whole_read_target.py",
      "level": "unit",
      "markers": [],
-     "tests": 41
+     "tests": 43
     },
     {
      "path": "backend/python/tests/unit/agents/constants/test_toolset_constants.py",
@@ -22848,6 +22872,12 @@
      "level": "unit",
      "markers": [],
      "tests": 10
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_assistant_knowledge_gate.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_assistant_quick_path.py",
@@ -28819,15 +28849,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 398,
-   "tests": 3000,
+   "files": 399,
+   "tests": 3005,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 382
+    "unit": 383
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2944
+    "unit": 2949
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30541,6 +30571,12 @@
      "tests": 3
     },
     {
+     "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.credentials-heading.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.logo.test.tsx",
      "level": "unit",
      "markers": [],
@@ -30718,7 +30754,7 @@
      "path": "frontend/app/(main)/workspace/services/__tests__/added-rows.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 7
     },
     {
      "path": "frontend/app/(main)/workspace/services/__tests__/agent-harness-health.test.tsx",

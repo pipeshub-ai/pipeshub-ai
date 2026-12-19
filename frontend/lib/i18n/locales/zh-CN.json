@@ -5390,6 +5390,8 @@
         "apiToken": "API 令牌",
         "credentialsHeading": "凭证（可选）",
         "credentialsHint": "现在添加，或稍后在服务器页面登录。",
+        "credentialsHeadingRequired": "凭证",
+        "credentialsHintRequired": "保存此服务器前必须填写。",
         "multiEnvIncomplete": "请填写所有必需的环境变量，或全部留空以便稍后连接。",
         "oauthPairRequired": "请同时输入客户端 ID 和客户端密钥，或两者都留空。",
         "timeoutsHeading": "超时",
@@ -11717,5 +11719,17 @@
       "hideDetails": "隐藏详情",
       "showDetails": "显示详情"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} 已发布。您当前使用的是 {{current}}。",
+    "whatsNew": "新功能",
+    "howToUpgrade": "如何升级",
+    "hideSteps": "隐藏步骤",
+    "comparePlans": "比较方案",
+    "composeSteps": "请先备份数据。然后在 install.sh 所在的文件夹中运行：",
+    "copy": "复制",
+    "copied": "已复制",
+    "otherInstalls": "通过其他方式安装（例如 Helm）？请按照发行说明中的升级步骤操作。",
+    "dismiss": "关闭"
   }
 }
