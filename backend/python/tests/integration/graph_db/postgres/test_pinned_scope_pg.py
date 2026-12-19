@@ -56,19 +56,27 @@ async def test_a_pinned_read_of_a_random_world_is_the_whole_scope_cut_to_the_pin
 
 
 async def test_a_pinned_read_reads_only_the_records_of_its_ids(w: World, pg_db) -> None:
-    """No walk of the graph runs for a pinned read: its candidates are the records of its ids."""
+    """No walk of the graph runs for a pinned read: its candidates are the records of its ids, found by the vetted read."""
     recs = await build(w, random.Random(7), w.org, n=40)
     walked: list[str] = []
     real = access_module.reachable_records
+    by_vrid = access_module.record_ids_by_virtual_id
+    vetted: list[object] = []
 
     async def spy(*a: object, **kw: object) -> tuple:
         walked.append("walk")
         return await real(*a, **kw)
+
+    async def vetted_spy(*a: object, **kw: object) -> list[str] | None:
+        vetted.append(found := await by_vrid(*a, **kw))
+        return found
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(access_module, "reachable_records", spy)
+        mp.setattr(access_module, "record_ids_by_virtual_id", vetted_spy)
         vrids = sorted({d["virtualRecordId"] for d in recs.values() if d["connectorId"] == LVL})[:3]
         await w.p.get_accessible_virtual_record_ids("uid-u1", w.org, raise_on_error=True, virtual_record_ids=vrids)
         assert walked == []
+        assert vetted and vetted[0], vetted      # the records were found by the vetted read, not by a read of the key
         await w.p.get_accessible_virtual_record_ids("uid-u1", w.org, raise_on_error=True)
         assert walked, "the unpinned read never walked: the spy proves nothing"
 
@@ -98,3 +106,21 @@ async def test_a_pinned_read_of_the_permission_corpus_is_the_whole_scope_cut_to_
     finally:
         await layer.release(worlds)
     assert not found, "\n".join(found[:40])
+
+
+async def test_two_copies_of_one_virtual_record_cite_the_same_record_whatever_the_collation(w: World, pg_db) -> None:
+    """``Bcopy`` sorts before ``acopy`` by code point and after it under most collations: the pinned read cites the record the
+    unpinned one does, for many virtual record ids (more than the vetted read takes in one call) and for one."""
+    await w.nodes("users", {"_key": "uc", "userId": "uid-uc"})
+    await w.nodes("apps", {"_key": "open", "type": "CONNECTOR", "permissionModel": "APP_LEVEL"})
+    await w.edge("permission", ("users", "uc"), ("apps", "open"), type="USER", role="READER")
+    docs = [{"_key": rid, "connectorId": "open", "recordName": rid, "virtualRecordId": "v-same", "indexingStatus": "COMPLETED",
+             "origin": "CONNECTOR", "recordType": "FILE", "isDeleted": False} for rid in ("Bcopy", "acopy")]
+    await w.nodes("records", *docs)
+    for d in docs:
+        await w.edge("belongsTo", ("records", d["_key"]), ("apps", "open"))
+    collated = await pg_db.run(lambda tx: tx.fetchval("SELECT 'Bcopy' < 'acopy'"))
+    whole = await w.p.get_accessible_virtual_record_ids("uid-uc", w.org, raise_on_error=True)
+    assert whole == {"v-same": "Bcopy"}, (whole, collated)
+    for pin in (["v-same"], ["v-same", *(f"v-none-{i}" for i in range(1500))]):
+        assert await w.p.get_accessible_virtual_record_ids("uid-uc", w.org, raise_on_error=True, virtual_record_ids=pin) == whole

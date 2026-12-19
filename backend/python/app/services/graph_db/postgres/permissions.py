@@ -159,18 +159,21 @@ _DATE_FILTER = """AND ($5::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sou
 
 # The search reads a record that has an indexed copy and a virtual record id.
 _SEARCHABLE_GATE = "r.doc->>'virtualRecordId' IS NOT NULL AND (r.doc->>'indexingStatus' = 'COMPLETED' OR r.doc->>'hasIndexedCopy' = 'true')"
-# The records of the given virtual record ids ($12) in the search's apps: every record of an app-level connector ($2), the uploads of a
-# collection ($3) and any record of a record-level connector ($11), under the scope filters of the app-wide read ($4-$10).
-_PINNED_CANDIDATES = f"""/* pipeshub:graph.accessible_candidates_pinned */ SELECT r.id, {_CANDIDATE_COLUMNS} FROM graph.nodes r
-    WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'virtualRecordId' = ANY($12::text[]) AND r.doc->>'orgId' = $1
+# The records of the given virtual record ids in the search's apps: every record of an app-level connector ($2), the uploads of a
+# collection ($3) and any record of a record-level connector ($11), under the scope filters of the app-wide read ($4-$10). $12 is the
+# records' ids the vetted read found (``access.record_ids_by_virtual_id``); the key read (`->>` under row security, which cannot use its
+# index) only where that read cannot answer.
+_PINNED_CANDIDATES_TEMPLATE = f"""/* pipeshub:graph.accessible_candidates_pinned */ SELECT r.id, {_CANDIDATE_COLUMNS} FROM graph.nodes r
+    WHERE r.org_id = $1 AND r.coll = 'records' AND {{match}} AND r.doc->>'orgId' = $1
       AND (r.doc->>'connectorId' = ANY($2::text[]) OR r.doc->>'connectorId' = ANY($11::text[])
            OR (r.doc->>'connectorId' = ANY($3::text[]) AND r.doc->>'origin' = 'UPLOAD'))
       AND {_SEARCHABLE_GATE} AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
       AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) f(edge text, coll text, field text, vals jsonb) WHERE NOT EXISTS (
           SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
           WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
-      {{dates}}
-    ORDER BY r.id""".replace("{dates}", _DATE_FILTER)
+      {{dates}}""".replace("{dates}", _DATE_FILTER)
+_PINNED_CANDIDATES = _PINNED_CANDIDATES_TEMPLATE.replace("{match}", "r.id = ANY($12::text[])")
+_PINNED_CANDIDATES_BY_KEY = _PINNED_CANDIDATES_TEMPLATE.replace("{match}", "r.doc->>'virtualRecordId' = ANY($12::text[])")
 
 
 def _date_params(time_range: dict[str, Any] | None) -> tuple[Any, Any, Any, Any, bool, bool]:
@@ -1026,7 +1029,11 @@ class PermissionsMixin(PgBase):
             """The scope filters are applied where the records are read: every record of a collection or app-level connector in one statement, and the
             records the walk reached, by key, in another."""
             if pinned is not None:
-                return list(await tx.fetch(_PINNED_CANDIDATES, org, wide, kbs, *scope, sorted(level), pinned)), {}, set()
+                ids = await access_sql.record_ids_by_virtual_id(tx, pinned)
+                found = await tx.fetch(_PINNED_CANDIDATES if ids is not None else _PINNED_CANDIDATES_BY_KEY,
+                                       org, wide, kbs, *scope, sorted(level), ids if ids is not None else pinned)
+                # Sorted here, as the unpinned candidates are: the first of each vrid is the same record whatever the collation.
+                return sorted(found, key=lambda r: r["id"]), {}, set()
             rows = list(await tx.fetch("""/* pipeshub:graph.accessible_candidates_app_wide */ SELECT r.id, {cols} FROM graph.nodes r
                 WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $1
                   AND ((r.doc->>'connectorId' = ANY($2::text[])) OR (r.doc->>'connectorId' = ANY($3::text[]) AND r.doc->>'origin' = 'UPLOAD'))

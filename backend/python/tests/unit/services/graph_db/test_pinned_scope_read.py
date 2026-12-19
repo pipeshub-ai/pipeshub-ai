@@ -1,5 +1,5 @@
-"""``get_accessible_virtual_record_ids(..., virtual_record_ids=...)``: the accessible-records cache is neither read nor written, every
-source is read for those ids only, and an empty pin reads nothing. The answer itself is held to the whole read on real stores
+"""``get_accessible_virtual_record_ids(..., virtual_record_ids=...)``: a warm accessible-records cache answers it cut to the ids, a cold
+one is read for those ids alone and never written, and an empty pin reads nothing. The answer itself is held to the whole read on real stores
 (``tests/permissions/test_pinned_scope.py``, ``tests/integration/graph_db/postgres/test_pinned_scope_pg.py``)."""
 
 from __future__ import annotations
@@ -7,8 +7,10 @@ from __future__ import annotations
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
+from app.services.cache.accessible_records_cache import AccessibleRecordsCache
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from tests.unit.services.cache.test_accessible_records_cache import FakeRedis
 from tests.unit.services.graph_db.test_accessible_records_provider_routing import (
     APP_LEVEL_CONNECTOR,
     KB_APP,
@@ -20,22 +22,89 @@ from tests.unit.services.graph_db.test_accessible_records_provider_routing impor
 )
 
 PINNED = ["v-2", "v-1", "v-1", ""]
+WANTED = ["v-1", "v-2"]
 
 
-async def test_a_pinned_read_never_asks_the_cache_and_reads_every_source_for_the_pinned_ids() -> None:
-    cache = RecordingCache()
+class PeekingCache(RecordingCache):
+    """``RecordingCache`` with the read-only peeks, which log ("peek", ...) and never fill."""
+
+    async def peek_kb(self, org_id, kb_id) -> dict[str, str] | None:
+        self.routes.append(("peek", "kb", kb_id))
+        return self.store.get(f"kb:{org_id}:{kb_id}")
+
+    async def peek_app_connector(self, org_id, connector_id) -> dict[str, str] | None:
+        self.routes.append(("peek", "capp", connector_id))
+        return self.store.get(f"capp:{org_id}:{connector_id}")
+
+    async def peek_user_connector(self, org_id, connector_id, user_id) -> dict[str, str] | None:
+        self.routes.append(("peek", "cusr", connector_id))
+        return self.store.get(f"cusr:{org_id}:{connector_id}:{user_id}")
+
+
+WHOLE = {"conn-app": {"v-1": "r-conn-app", "v-3": "r-3"}, "conn-rec": {"v-1": "r-conn-rec", "v-4": "r-4"}, "kb-1": {"v-2": "r-kb", "v-5": "r-5"}}
+
+
+def _world(cache: RecordingCache | None):  # noqa: ANN202
+    """Every source's whole map is ``WHOLE``; a pinned loader answers it cut to the pinned ids."""
     provider = _provider(cache, apps=[APP_LEVEL_CONNECTOR, RECORD_LEVEL_CONNECTOR, KB_APP])
-    provider._get_virtual_ids_for_connector = AsyncMock(side_effect=lambda *a, **kw: {"v-1": f"r-{a[2]}"})
-    provider._get_kb_virtual_ids = AsyncMock(return_value={"v-2": "r-kb"})
+
+    def cut(whole: dict[str, str], pinned: list[str] | None) -> dict[str, str]:
+        return dict(whole) if pinned is None else {v: whole[v] for v in pinned if v in whole}
+    provider._get_virtual_ids_for_connector = AsyncMock(side_effect=lambda *a, **kw: cut(WHOLE[a[2]], kw.get("virtual_record_ids")))
+    provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=lambda cid, pinned=None: cut(WHOLE[cid], pinned))
+    provider._get_kb_virtual_ids_for_kb = AsyncMock(side_effect=lambda kb, pinned=None: cut(WHOLE[kb], pinned))
+    provider._get_kb_virtual_ids = AsyncMock(side_effect=lambda *a, **kw: cut(WHOLE["kb-1"], kw.get("virtual_record_ids")))
+    provider._get_accessible_kb_ids = AsyncMock(return_value=["kb-1"])
+    return provider
+
+
+def _record_reads(provider) -> int:
+    return sum(m.await_count for m in (provider._get_virtual_ids_for_connector, provider._get_all_virtual_ids_for_connector,
+                                       provider._get_kb_virtual_ids_for_kb, provider._get_kb_virtual_ids))
+
+
+EXPECTED = {"v-1": "r-conn-app", "v-2": "r-kb"}      # the smallest record id of a vrid two connectors hold
+
+
+async def test_a_warm_cache_answers_a_pinned_read_without_reading_records_and_is_left_as_it_was() -> None:
+    cache = PeekingCache()
+    provider = _world(cache)
+    whole = await provider.get_accessible_virtual_record_ids(USER, ORG)
+    stored = {k: dict(v) for k, v in cache.store.items()}
+    reads = _record_reads(provider)
+    cache.routes.clear()
 
     got = await provider.get_accessible_virtual_record_ids(USER, ORG, virtual_record_ids=PINNED)
 
-    assert got == {"v-1": "r-conn-app", "v-2": "r-kb"}      # the smallest record id of a vrid two connectors hold
-    assert cache.routes == [] and cache.store == {}
+    assert got == {v: whole[v] for v in WANTED if v in whole} == EXPECTED
+    assert _record_reads(provider) == reads
+    assert {r[0] for r in cache.routes} == {"peek"} and cache.store == stored
+
+
+async def test_a_cold_cache_reads_what_would_fill_it_for_the_pinned_ids_and_stays_empty() -> None:
+    cache = PeekingCache()
+    provider = _world(cache)
+
+    got = await provider.get_accessible_virtual_record_ids(USER, ORG, virtual_record_ids=PINNED)
+
+    assert got == EXPECTED
+    assert cache.store == {} and {r[0] for r in cache.routes} == {"peek"}
+    provider._get_all_virtual_ids_for_connector.assert_awaited_once_with("conn-app", WANTED)
+    assert provider._get_virtual_ids_for_connector.await_args.kwargs["virtual_record_ids"] == WANTED
+    provider._get_kb_virtual_ids_for_kb.assert_awaited_once_with("kb-1", WANTED)
+    # The pinned read answers what the unpinned one then fills the cache with.
+    assert await provider.get_accessible_virtual_record_ids(USER, ORG) is not None
+    assert {v: m for v, m in (await provider.get_accessible_virtual_record_ids(USER, ORG)).items() if v in WANTED} == got
+
+
+async def test_without_a_cache_a_pinned_read_reads_every_source_for_the_pinned_ids() -> None:
+    provider = _world(None)
+
+    assert await provider.get_accessible_virtual_record_ids(USER, ORG, virtual_record_ids=PINNED) == EXPECTED
     for call in provider._get_virtual_ids_for_connector.await_args_list:
-        assert call.kwargs["virtual_record_ids"] == ["v-1", "v-2"]
+        assert call.kwargs["virtual_record_ids"] == WANTED
     assert {c.args[2] for c in provider._get_virtual_ids_for_connector.await_args_list} == {"conn-app", "conn-rec"}
-    assert provider._get_kb_virtual_ids.await_args.kwargs["virtual_record_ids"] == ["v-1", "v-2"]
+    assert provider._get_kb_virtual_ids.await_args.kwargs["virtual_record_ids"] == WANTED
     provider._get_all_virtual_ids_for_connector.assert_not_called()
     provider._get_kb_virtual_ids_for_kb.assert_not_called()
 
@@ -45,6 +114,17 @@ async def test_an_unpinned_read_still_uses_the_cache() -> None:
     provider = _provider(cache, apps=[APP_LEVEL_CONNECTOR])
     await provider.get_accessible_virtual_record_ids(USER, ORG)
     assert cache.routes == [("capp", "conn-app")]
+
+
+async def test_the_redis_cache_peeks_without_filling() -> None:
+    redis = FakeRedis()
+    cache = AccessibleRecordsCache(MagicMock(), redis, 300, True)
+    assert await cache.peek_app_connector(ORG, "c") is None
+    assert await cache.peek_user_connector(ORG, "c", USER) is None
+    assert await cache.peek_kb(ORG, "k") is None
+    assert not redis.strings and not redis.hashes
+    await cache.get_or_compute_app_connector(ORG, "c", AsyncMock(return_value={"v": "r"}))
+    assert await cache.peek_app_connector(ORG, "c") == {"v": "r"}
 
 
 async def test_a_pinned_dated_read_takes_no_shared_timeline_walk() -> None:

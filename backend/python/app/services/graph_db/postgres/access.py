@@ -16,7 +16,7 @@ from app.services.graph_db.postgres.base import _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 
     from app.core.db import Tx
 
@@ -87,6 +87,23 @@ async def _declared_groups(tx: Tx, org: str, app_id: str) -> list[str]:
 _VRID_SQL = "/* pipeshub:graph.records_by_virtual_id */ SELECT node_id, doc, doc->>'connectorId' AS app_id FROM graph.records_by_virtual_id($1::text[])"       # the vetted read of graph_0004
 _VRID_PAGE = 5000
 _VRID_IDS = 1000        # the most ids the vetted read takes in one call
+
+
+async def record_ids_by_virtual_id(tx: Tx, vrids: Sequence[str]) -> list[str] | None:
+    """The ids of the records that carry these virtual record ids, through the vetted read (an index probe per id, a page of
+    ``_VRID_IDS`` ids per call), or None where it cannot answer whole (an id over 200 characters, or a page reaching its row cap)."""
+    uniq = list(dict.fromkeys(vrids))
+    if not all(0 < len(v) <= 200 for v in uniq):
+        return None
+    ids: set[str] = set()
+    for k in range(0, len(uniq), _VRID_IDS):
+        raw = await tx.fetch(_VRID_SQL, uniq[k:k + _VRID_IDS])
+        if len(raw) >= _VRID_PAGE:
+            return None
+        ids.update(r["node_id"] for r in raw)
+    return sorted(ids)
+
+
 _TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, t.doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id
     FROM graph.nodes t
     WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
