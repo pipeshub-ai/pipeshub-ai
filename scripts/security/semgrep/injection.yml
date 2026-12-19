@@ -46,8 +46,11 @@ rules:
     languages: [python]
     severity: ERROR
     message: pickle or yaml.load on data that can come from outside the process.
-    pattern-either:
-      - pattern: pickle.loads(...)
-      - pattern: yaml.load(...)
+    patterns:
+      - pattern-either:
+          - pattern: pickle.loads(...)
+          - pattern: yaml.load(...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
     paths:
       exclude: ["**/tests/**", "**/test_*.py"]

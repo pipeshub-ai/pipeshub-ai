@@ -160,6 +160,7 @@ class CypherRuleTest(unittest.TestCase):
         'q = f"""\n    MATCH (d:{label})\n    WHERE d.orgId = $org_id\n"""',
         'q = f"""MATCH (n)\nWHERE n.id = $id\nAND n.kind = {kind}\n"""',
         'q = f"OPTIONAL MATCH (n) WHERE n.id = {x}"',
+        'q = f"MATCH (n {{active: true}}) WHERE n.id = {x}"',
     )
     CLEAN = (
         'q = "MATCH (n {name: $name}) RETURN n"',
@@ -230,9 +231,21 @@ class SummaryAndBaseTest(unittest.TestCase):
             first = git("rev-parse", "HEAD")
             (repo / "a").write_text("2")
             git("commit", "-q", "-am", "two")
-            self.assertEqual(gate.resolve_base(repo, "0" * 40), first)
+            # A linear commit: an unknown base is not replaced by HEAD's parent (a push of several commits would then
+            # be measured from its last one only), so the run fails for want of a base.
+            self.assertIsNone(gate.resolve_base(repo, "0" * 40))
             self.assertEqual(gate.resolve_base(repo, first), first)
-            self.assertEqual(gate.resolve_base(repo, "deadbeef" * 5), first)
+            self.assertIsNone(gate.resolve_base(repo, "deadbeef" * 5))
+            # A merge commit (the pull request checkout): its first parent is the base branch.
+            git("checkout", "-q", "-b", "topic", first)
+            (repo / "b").write_text("1")
+            git("add", "-A")
+            git("commit", "-q", "-m", "topic")
+            git("checkout", "-q", "main")
+            main_tip = git("rev-parse", "HEAD")
+            git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+            self.assertEqual(gate.resolve_base(repo, "0" * 40), main_tip)
+            self.assertEqual(gate.resolve_base(repo, ""), main_tip)
 
 
 class RelevanceTest(unittest.TestCase):
@@ -242,9 +255,27 @@ class RelevanceTest(unittest.TestCase):
         return ctx
 
     def test_a_docs_only_change_skips_every_scanner_part(self) -> None:
+        # ... and installs nothing: an offline run with an empty tools cache must still skip.
         ctx = self.ctx(["docs/readme.md"])
-        for part in (gate.part_semgrep, gate.part_zizmor, gate.part_hardening, gate.part_charts):
-            self.assertEqual(part(ctx).status, "skip", part.__name__)
+        with mock.patch.object(gate, "python_tools", side_effect=AssertionError("installed tools")), \
+                mock.patch.object(gate, "ensure_pinned_binary", side_effect=AssertionError("installed a binary")):
+            for part in (gate.part_semgrep, gate.part_zizmor, gate.part_hardening, gate.part_charts):
+                self.assertEqual(part(ctx).status, "skip", part.__name__)
+
+    def test_changed_paths_are_read_literally(self) -> None:
+        # git quotes a path with non-ASCII bytes in --name-only output unless -z is given.
+        with tempfile.TemporaryDirectory() as tmp:
+            git = lambda *a: subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",  # noqa: E731
+                                             "-c", "commit.gpgsign=false", *a], check=True, capture_output=True, text=True).stdout
+            git("init", "-q")
+            Path(tmp, "a").write_text("1")
+            git("add", "-A")
+            git("commit", "-q", "-m", "one")
+            Path(tmp, "caf\u00e9.py").write_text("x = 1\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "two")
+            ctx = gate.Ctx(repo=Path(tmp), base=git("rev-parse", "HEAD~1").strip())
+            self.assertEqual(ctx.changed(), ["caf\u00e9.py"])
 
     def test_chart_regex_covers_every_helm_tree_and_the_gate_files(self) -> None:
         for path in ("deployment/helm/pipeshub-ai/values.yaml", "deployment/x/helm/values.yaml", "scripts/security/chart_scan.py",
@@ -268,6 +299,23 @@ class PartEdgeTest(unittest.TestCase):
                 mock.patch.object(gate, "run", return_value=subprocess.CompletedProcess([], 1, "", "bad config")):
             with self.assertRaisesRegex(gate.GateError, "no report"):
                 gate.part_gitleaks(ctx)
+
+    def test_gitleaks_reads_its_ignore_file_from_the_code_owned_directory(self) -> None:
+        # Not the default ./.gitleaksignore at the repository root, which any change could add.
+        ctx = gate.Ctx(repo=Path("."), base="b" * 40)
+        seen: list[list[str]] = []
+
+        def fake_run(cmd: list[str], *_a: object, **_k: object) -> subprocess.CompletedProcess:
+            seen.append(cmd)
+            Path(cmd[cmd.index("--report-path") + 1]).write_text("[]")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(gate, "ensure_pinned_binary", return_value="gitleaks"), \
+                mock.patch.object(gate, "run", side_effect=fake_run):
+            self.assertEqual(gate.part_gitleaks(ctx).status, "pass")
+        cmd = seen[0]
+        self.assertEqual(cmd[cmd.index("--gitleaks-ignore-path") + 1], str(HERE / "gitleaksignore"))
+        self.assertTrue((HERE / "gitleaksignore").is_file())
 
     def test_a_deletion_only_change_still_runs_the_chart_and_hardening_parts(self) -> None:
         # Deleting an exception file un-accepts nothing by itself, but it changes what the gate accepts: scan it.

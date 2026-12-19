@@ -1,0 +1,3 @@
+# Reviewed gitleaks false positives, one fingerprint per line (gitleaks prints it with each finding), each with a
+# comment line above it saying why it is not a secret. gate.py passes this file with --gitleaks-ignore-path, so a
+# .gitleaksignore elsewhere in the tree is not read. The directory is code-owned (.github/CODEOWNERS).

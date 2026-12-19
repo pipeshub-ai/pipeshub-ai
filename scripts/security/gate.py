@@ -87,8 +87,9 @@ class Ctx:
         if self.base is None:
             raise GateError("no base commit to measure the change from")
         flt = "--diff-filter=AMRD" if deleted else "--diff-filter=AMR"
-        out = self.git("diff", "--name-only", flt, f"{self.base}", "HEAD")
-        return [line for line in out.splitlines() if line]
+        # -z: git prints each path literally (no quoting of non-ASCII bytes), NUL-terminated.
+        out = self.git("diff", "--name-only", "-z", flt, f"{self.base}", "HEAD")
+        return [path for path in out.split("\0") if path]
 
 
 # ---------------------------------------------------------------- tools
@@ -205,7 +206,10 @@ def part_gitleaks(ctx: Ctx) -> Result:
     binary = ensure_pinned_binary(ctx, "gitleaks")
     config = ctx.config_dir / "gitleaks.toml"
     report = Path(tempfile.mkdtemp(prefix="gl.")) / "gitleaks.json"
-    common = [binary, "--no-banner", "--redact", "-c", str(config), "--report-path", str(report)]
+    # The reviewed-false-positive list lives beside the config (code-owned), not at the default ./.gitleaksignore.
+    ignore = ctx.config_dir / "gitleaksignore"
+    common = [binary, "--no-banner", "--redact", "-c", str(config), "--gitleaks-ignore-path", str(ignore),
+              "--report-path", str(report)]
     if ctx.full or ctx.base is None:
         res = run([*common[:1], "dir", *common[1:], "."], ctx)
     else:
@@ -275,15 +279,14 @@ def _zizmor_findings(zizmor: str, ctx: Ctx, root: Path, files: list[str]) -> set
 
 
 def part_zizmor(ctx: Ctx) -> Result:
-    py = python_tools(ctx)
-    zizmor = str(py / "zizmor")
     if ctx.full:
         files = sorted(str(p.relative_to(ctx.repo)) for p in (ctx.repo / ".github" / "workflows").glob("*.y*ml"))
-        found = _zizmor_findings(zizmor, ctx, ctx.repo, files) if files else set()
+        found = _zizmor_findings(str(python_tools(ctx) / "zizmor"), ctx, ctx.repo, files) if files else set()
         return Result("zizmor", "pass", f"{len(found)} high finding(s) in all workflows (report only)", findings=len(found))
     files = [p for p in ctx.changed() if WORKFLOW_RE.match(p)]
     if not files:
         return Result("zizmor", "skip", "no workflow changed")
+    zizmor = str(python_tools(ctx) / "zizmor")
     now = _zizmor_findings(zizmor, ctx, ctx.repo, files)
     before: set[tuple] = set()
     with tempfile.TemporaryDirectory(prefix="zz.") as tmp:
@@ -373,7 +376,8 @@ def execute(ctx: Ctx, parts: list[str]) -> list[Result]:
 # ---------------------------------------------------------------- run / summary
 
 def resolve_base(repo: Path, base: str | None) -> str | None:
-    """The commit the change is measured from: --base when it exists here, else the first parent of a merge commit."""
+    """The commit the change is measured from: --base when it exists here, else the first parent of a merge commit (the
+    pull request checkout). A linear commit gets no fallback: its parent would hide the earlier commits of a push."""
     def exists(ref: str) -> bool:
         return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{ref}^{{commit}}"], capture_output=True).returncode == 0
 
@@ -381,7 +385,7 @@ def resolve_base(repo: Path, base: str | None) -> str | None:
         return subprocess.run(["git", "-C", str(repo), "rev-parse", base], capture_output=True, text=True).stdout.strip()
     parents = subprocess.run(["git", "-C", str(repo), "rev-list", "--parents", "-n", "1", "HEAD"],
                              capture_output=True, text=True).stdout.split()
-    if len(parents) >= 2:
+    if len(parents) >= 3:  # HEAD, first parent, second parent
         return parents[1]
     return None
 
