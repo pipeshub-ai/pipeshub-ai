@@ -354,7 +354,7 @@ async def test_the_remote_slots_never_exceed_their_size_with_priority_waiters() 
     slots.release()
     assert await slots.acquire(0.5, priority=True)
     assert not await slots.acquire(0.05)
-    assert slots._free == 0
+    assert slots.in_use == 2
 
 
 async def test_a_waiter_that_timed_out_leaves_no_permit_behind() -> None:
@@ -364,7 +364,7 @@ async def test_a_waiter_that_timed_out_leaves_no_permit_behind() -> None:
     assert await slots.acquire(1)
     assert not await slots.acquire(0.02)
     slots.release()
-    assert slots._free == 1 and not slots._waiters
+    assert slots.in_use == 0 and not slots._waiters
 
 
 async def test_acquire_parsing_slot_gives_the_priority_lane_the_queue_jump(monkeypatch) -> None:
