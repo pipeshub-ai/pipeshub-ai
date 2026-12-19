@@ -37,6 +37,8 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.core.tool_schema import ToolChoice, ToolSchema
 
 logger = logging.getLogger(__name__)
+# The LangChain transport sends the model it was built with, whatever a call names (its provider name).
+_SENDS_ITS_OWN_MODEL = "langchain"
 
 
 class UsageReportingTransport(LLMTransport):
@@ -88,11 +90,15 @@ class UsageReportingTransport(LLMTransport):
             logger.debug("prompt-cache metrics not recorded", exc_info=True)
             return False
 
+    def _sent_model(self, model: str | None) -> str:
+        """The model a call reaches: the one it names (a domain agent's own) where the transport sends that."""
+        return model if model and self.provider != _SENDS_ITS_OWN_MODEL else self.model_name
+
     def _sending(self, tools: list[ToolSchema] | None, model: str | None, *, first_call: bool) -> None:
         """The call is sent now: its sender is registered as it starts, so a colleague's call still running counts."""
         try:
             prompt_cache_metrics.sender_started(
-                source=current_llm_usage_source(), provider=self.provider, model=model or self.model_name,
+                source=current_llm_usage_source(), provider=self.provider, model=self._sent_model(model),
                 principal=self._principal, first_call=first_call, tools=self._tool_lists.of(tools),
             )
         except Exception:
@@ -109,7 +115,7 @@ class UsageReportingTransport(LLMTransport):
             logger.warning("usage report failed", exc_info=True)
         try:
             prompt_cache_metrics.record_call(
-                source=current_llm_usage_source(), provider=self.provider, model=model or self.model_name, usage=usage,
+                source=current_llm_usage_source(), provider=self.provider, model=self._sent_model(model), usage=usage,
             )
         except Exception:
             logger.debug("prompt-cache metrics not recorded", exc_info=True)

@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.telemetry.backend import METRICS_BACKEND
-from app.telemetry.flag import telemetry_enabled
+from app.telemetry.flag import telemetry_collecting
 from harness_core.contracts.canonical_json import canonical_sha256
 from harness_core.kernel.budget.pricing import get_pricing
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
@@ -50,7 +50,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # model, the tool list, principal, first call, provider, route
-_Sample = tuple[str, "ToolList", str, bool, str, str]
+# model, tools, principal, first call, provider, route, and when the call started (``time.monotonic``).
+_Sample = tuple[str, "ToolList", str, bool, str, str, float]
 
 WINDOW_S = 3_600.0
 GAP_KEEP_S = 86_400.0
@@ -247,9 +248,10 @@ class SharedPrefixMatcher:
         self._salt = os.urandom(16)
         self._senders: OrderedDict[str, OrderedDict[str, float]] = OrderedDict()
 
-    async def sender(self, model: str, tool_digest: str, principal: str) -> bool:
-        """Record ``principal`` as a sender; True when someone else sent the same pair in the last five minutes."""
-        now = self._clock()
+    async def sender(self, model: str, tool_digest: str, principal: str, *, ago: float = 0.0) -> bool:
+        """Record ``principal`` as a sender; True when someone else sent the same pair in the last five minutes.
+        ``ago``: how long before now the call started, so a backlog in the drain moves no sender in time."""
+        now = self._clock() - ago
         # A pair nobody sent for five minutes goes with everyone in it, whether or not it is touched again.
         while self._senders:
             newest = next(reversed(next(iter(self._senders.values())).values()), None)
@@ -283,8 +285,8 @@ class RedisSharedPrefixMatcher:
         self._salt = salt
         self._clock = clock
 
-    async def sender(self, model: str, tool_digest: str, principal: str) -> bool:
-        now_ms = int(self._clock() * 1000)
+    async def sender(self, model: str, tool_digest: str, principal: str, *, ago: float = 0.0) -> bool:
+        now_ms = int((self._clock() - ago) * 1000)
         ttl_ms = int(SHARED_PREFIX_TTL_S * 1000)
         pair = "prompt-cache:senders:" + _digest(self._salt, f"{model}\0{tool_digest}")
         key = f"{self._namespace}:{pair}" if self._namespace else pair
@@ -335,7 +337,7 @@ class ToolLists:
         )
 
     def of(self, tools: Sequence[ToolSchema] | None) -> ToolList | None:
-        if not tools:
+        if not tools or not telemetry_collecting():
             return None
         names = self._key(tools)
         found = self._lists.get(names)
@@ -374,19 +376,26 @@ class SenderQueue:
             self._drains[loop] = drain
         try:
             listed = tools if isinstance(tools, ToolList) else ToolList(tools)
-            drain[0].put_nowait((model, listed, principal, first_call, provider, route))
+            drain[0].put_nowait((model, listed, principal, first_call, provider, route, time.monotonic()))
         except asyncio.QueueFull:
             SENDER_SAMPLES_DROPPED.inc("queue_full")
 
     @staticmethod
     async def _drain(queue: asyncio.Queue[_Sample]) -> None:
         while True:
-            model, tools, principal, first_call, provider, route = await queue.get()
+            model, tools, principal, first_call, provider, route, started = await queue.get()
             try:
+                ago = max(0.0, time.monotonic() - started)
+                if ago > SHARED_PREFIX_TTL_S:
+                    # Older than the window it would be matched in: scoring it would place it wrongly.
+                    SENDER_SAMPLES_DROPPED.inc("stale")
+                    continue
+                if not telemetry_collecting():  # the admin turned collection off after the call was queued
+                    continue
                 if tools.digest is None:
                     tools.digest = await asyncio.to_thread(tools_digest, tools.tools)
                 digest = tools.digest
-                another = await asyncio.wait_for(SHARED_PREFIX.sender(model, digest, principal), SENDER_TIMEOUT_S)
+                another = await asyncio.wait_for(SHARED_PREFIX.sender(model, digest, principal, ago=ago), SENDER_TIMEOUT_S)
                 if another and first_call:
                     listed = "listed" if digest in SHAREABLE_TOOL_SETS else "unlisted"
                     SHAREABLE_FIRST_CALLS.inc(provider, model, route, listed)
@@ -468,7 +477,7 @@ def call_started(conversation_id: str | None, source: str, *, at: float, new_con
     """A call of ``source`` in ``conversation_id`` started at ``at`` (``time.monotonic``). Observes the gap since the
     previous start of that route, and returns whether this is the first main call of a conversation that had no turn
     before this request."""
-    if not conversation_id or not telemetry_enabled():
+    if not conversation_id or not telemetry_collecting():
         return False
     route = route_label(source)
     gap = GAPS.gap(conversation_id, route, at=at)
@@ -484,7 +493,7 @@ def sender_started(
     """A model call is sent now with ``tools``: its sender is queued for ``SENDERS`` as the call starts, so senders are
     matched in the order calls start, not the order they end. ``first_call`` comes from ``call_started``. Never waits
     for a store."""
-    if not telemetry_enabled():
+    if not telemetry_collecting():
         return
     route = route_label(source)
     model = model or "unknown"
@@ -495,7 +504,7 @@ def sender_started(
 
 def record_call(*, source: str, provider: str, model: str, usage: TokenUsage) -> None:
     """One finished model call: its cache counts, per route and model."""
-    if not telemetry_enabled():
+    if not telemetry_collecting():
         return
     route = route_label(source)
     model = model or "unknown"

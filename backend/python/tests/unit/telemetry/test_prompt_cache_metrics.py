@@ -286,6 +286,14 @@ async def test_two_workers_match_each_other_through_redis() -> None:
     assert 0 < ttl <= 300_000
 
 
+@pytest.fixture(autouse=True)
+def _collecting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Recording is on (telemetry allowed, and the admin's consent given where recording waits for it); the tests that
+    turn either off do so themselves."""
+    monkeypatch.setenv("TELEMETRY_COLLECTION_FLAG", "true")
+    monkeypatch.setattr(flag._Consent, "given", True)  # pyright: ignore[reportPrivateUsage]
+
+
 @pytest.fixture
 def instruments(monkeypatch: pytest.MonkeyPatch) -> dict[str, _Instrument]:
     fakes = {name: _Instrument() for name in ("PROMPT_TOKENS", "COST_TOKENS", "CALLS", "CALL_GAP", "SHAREABLE_FIRST_CALLS")}
@@ -484,7 +492,7 @@ class _SlowMatcher:
         self.calls = 0
         self.answered = 0
 
-    async def sender(self, model: str, tool_digest: str, principal: str) -> bool:
+    async def sender(self, model: str, tool_digest: str, principal: str, *, ago: float = 0.0) -> bool:
         self.calls += 1
         await asyncio.sleep(self.seconds)
         self.answered += 1
@@ -831,3 +839,79 @@ async def test_senders_are_matched_in_the_order_calls_start(instruments: dict[st
     await pending
     await pcm.SENDERS.idle()
     assert sum(v for _, v in instruments["SHAREABLE_FIRST_CALLS"].calls) == 1
+
+
+async def test_a_sender_is_scored_by_when_its_call_started_not_when_it_was_drained() -> None:
+    """A backlog in the drain must not move a sender: two calls that started inside the five minutes match however late
+    the second is recorded, and two that started further apart never do."""
+    clock = _Clock()
+    matcher = pcm.SharedPrefixMatcher(clock=clock)
+    assert await matcher.sender(MODEL, "tools", "org:alice") is False
+    clock.now += pcm.SHARED_PREFIX_TTL_S + 100
+    # Bob's call started 200 s after Alice's; the drain reached it 100 s past her window.
+    assert await matcher.sender(MODEL, "tools", "org:bob", ago=pcm.SHARED_PREFIX_TTL_S - 100) is True
+
+
+async def test_the_shared_store_scores_a_sender_by_its_call_start_too() -> None:
+    server = fakeredis.FakeServer()
+    clock = _Clock()
+    clock.now = 1_000_000.0
+    matcher = pcm.RedisSharedPrefixMatcher(
+        lambda: fakeredis.aioredis.FakeRedis(server=server), "ns", b"s" * 32, clock=clock,
+    )
+    assert await matcher.sender(MODEL, "tools", "org:alice") is False
+    clock.now += pcm.SHARED_PREFIX_TTL_S + 100
+    assert await matcher.sender(MODEL, "tools", "org:bob", ago=pcm.SHARED_PREFIX_TTL_S - 100) is True
+
+
+async def test_a_sample_older_than_the_window_is_dropped_not_matched(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _SlowMatcher(0.0)
+    senders = _fresh_senders(monkeypatch, store)
+    started = time.monotonic()
+    monkeypatch.setattr(pcm.time, "monotonic", lambda: started)
+    senders.offer(MODEL, _TOOLS, "org:a", first_call=True, provider="p", route="main")
+    monkeypatch.setattr(pcm.time, "monotonic", lambda: started + pcm.SHARED_PREFIX_TTL_S + 1)
+    dropped = _Instrument()
+    monkeypatch.setattr(pcm, "SENDER_SAMPLES_DROPPED", dropped)
+    try:
+        await senders.idle()
+    finally:
+        senders.stop()
+    assert store.calls == 0
+    assert dropped.total("stale") == 1
+
+
+async def test_nothing_is_kept_without_the_admins_consent(
+    instruments: dict[str, _Instrument], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where recording waits for the admin's Data Collection switch, a switch that is off keeps nothing: no gap, no
+    window, no queued sender, no tool list held for the request."""
+    monkeypatch.setattr(flag, "COLLECTION_NEEDS_CONSENT", True)
+    monkeypatch.setattr(flag._Consent, "given", False)  # pyright: ignore[reportPrivateUsage]
+    inner = ScriptedTransport().add_text("ok", usage=_usage(900, 100, 50))
+    inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
+    transport = UsageReportingTransport(inner, lambda *_: None, conversation_id="conv-c", principal="org:alice")
+    await transport.complete([UserMessage(content="hi")], _TOOLS)
+    assert pcm.SENDERS.drains() == 0
+    assert instruments["CALLS"].calls == []
+    assert transport._tool_lists._lists == {}  # pyright: ignore[reportPrivateUsage]
+
+
+class _LangChainLike(ScriptedTransport):
+    """An inner transport that, like the LangChain one, sends its configured model whatever a call names."""
+
+    @property
+    def provider(self) -> str:
+        return "langchain"
+
+
+async def test_a_transport_that_ignores_the_named_model_is_counted_under_its_own(
+    instruments: dict[str, _Instrument],
+) -> None:
+    inner = _LangChainLike().add_text("ok", usage=_usage(900, 100, 50))
+    inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
+    transport = UsageReportingTransport(inner, lambda *_: None, conversation_id="conv-l", principal="org:alice")
+    await transport.complete([UserMessage(content="hi")], _TOOLS, model="claude-override-model")
+    await pcm.SENDERS.idle()
+    assert instruments["PROMPT_TOKENS"].total("main", MODEL, "read") == 900
+    assert instruments["PROMPT_TOKENS"].total("main", "claude-override-model", "read") == 0
