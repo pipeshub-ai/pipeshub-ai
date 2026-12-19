@@ -1,12 +1,12 @@
 import { expect } from 'chai';
-import { DeltaTracker } from '../../../../src/plugins/telemetry/v3/delta-tracker';
+import { DeltaTracker } from '../../../../src/plugins/telemetry-push/v3/delta-tracker';
 import {
   EVENTS,
   METRICS,
   MetricSample,
   translateEvent,
   translateMetrics,
-} from '../../../../src/plugins/telemetry/v3/translate';
+} from '../../../../src/plugins/telemetry-push/v3/translate';
 
 const sample = (
   name: string,

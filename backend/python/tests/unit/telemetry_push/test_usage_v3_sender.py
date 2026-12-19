@@ -10,13 +10,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.plugins.telemetry.event_buffer import EventBuffer, event_buffer
-from app.plugins.telemetry.pusher import (
+from app.plugins.telemetry_push.pusher import (
     _PROCESS_ID,
     REQUIRED_CONFIG_FIELDS,
     MetricsPusher,
 )
-from app.plugins.telemetry.v3 import edition
-from app.plugins.telemetry.v3.sender import (
+from app.plugins.telemetry_push.v3 import edition
+from app.plugins.telemetry_push.v3.sender import (
     PROCESS_ID_RE,
     HttpAnswer,
     Mode,
@@ -26,7 +26,7 @@ from app.plugins.telemetry.v3.sender import (
     V3Target,
     contract_mode,
 )
-from tests.unit.telemetry.usage_v3_fakes import (
+from tests.unit.telemetry_push.usage_v3_fakes import (
     ANSWER_LOST,
     EVENTS_URL,
     METRICS_URL,
@@ -594,8 +594,8 @@ async def run_ticks(pusher: MetricsPusher, ticks: int = 1) -> None:
     """``ticks`` loop turns, each a whole push interval after the one before."""
     sleeps = [None] * (ticks - 1) + [asyncio.CancelledError]
     with (
-        patch("app.plugins.telemetry.pusher.set_metric_collection_enabled"),
-        patch("app.plugins.telemetry.pusher.time.monotonic", side_effect=itertools.count(0.0, 86400.0)),
+        patch("app.plugins.telemetry_push.pusher.set_metric_collection_enabled"),
+        patch("app.plugins.telemetry_push.pusher.time.monotonic", side_effect=itertools.count(0.0, 86400.0)),
         patch("asyncio.sleep", AsyncMock(side_effect=sleeps)),
     ):
         with contextlib.suppress(asyncio.CancelledError):

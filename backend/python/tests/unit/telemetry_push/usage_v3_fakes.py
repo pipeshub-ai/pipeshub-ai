@@ -6,7 +6,7 @@ import json
 from collections import deque
 from typing import Any
 
-from app.plugins.telemetry.v3.sender import HttpAnswer
+from app.plugins.telemetry_push.v3.sender import HttpAnswer
 
 V3 = {"contract": "3"}
 METRICS_URL = "https://collector.test/v3/metrics"
