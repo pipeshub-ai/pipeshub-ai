@@ -73,11 +73,16 @@ def _graph(
     rows: list[dict[str, Any]], readable: set[str] | None = None, *, seed: Sequence[str] = (),
 ) -> AsyncMock:
     """``rows``: hits ``{recordId, recordType, sortTs}``; every hit (and each id in ``seed``, for a test that
-    swaps the hits) is a record u1 reads unless ``readable`` says. ``graph.access`` is the shared fake."""
+    swaps the hits) is a record u1 reads unless ``readable`` says. ``graph.access`` is the shared fake. A lookup
+    ``within`` record ids keeps only those, as the store's does; the readable set is the records u1 reads."""
     graph = AsyncMock()
-    graph.get_records_for_named_entities = AsyncMock(return_value={
-        "hits": [{"virtualRecordId": f"v-{r['recordId']}", "connectorId": APP, **r} for r in rows],
-        "truncated": False,
+    hits = [{"virtualRecordId": f"v-{r['recordId']}", "connectorId": APP, **r} for r in rows]
+    graph.get_records_for_named_entities = AsyncMock(side_effect=lambda *_, within=None, **__: {
+        "hits": [hit for hit in hits if within is None or hit["recordId"] in within], "truncated": False,
+    })
+    graph.get_accessible_virtual_record_ids = AsyncMock(side_effect=lambda *_, **__: {
+        f"v-{record_id}": record_id
+        for record_id in (r["recordId"] for r in rows) if readable is None or record_id in readable
     })
     access = _Readable().user("u1", "org")
     for record_id in [*(r["recordId"] for r in rows), *seed]:

@@ -48,6 +48,7 @@ from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     UNKNOWN_KIND_PREFIX,
     EntityFilterHit,
+    EntityFilterMatch,
     EntityFilterResolver,
     EntityFilterUnavailableError,
     entity_query_from,
@@ -71,6 +72,7 @@ from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
+    from app.modules.named_entities.graph_ops import NamedEntityQuery
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
@@ -250,16 +252,7 @@ async def execute_find_records_by_value(
             if match.error == TOO_BROAD_MESSAGE:
                 # Too many matches to list: count within the user's readable records,
                 # so "too many" is never decided by records they cannot read.
-                # shortcut: counted over the apps the turn touches, not only the
-                # selection inside them (the readable-record query has no
-                # selection filter); rows are still gated by the page walk below.
-                readable = await graph.get_accessible_virtual_record_ids(
-                    user_id, org_id, {"apps": sorted(context.app_ids)}, raise_on_error=True,
-                    **({"time_range": window} if window else {}),
-                )
-                match = await resolver.match(
-                    org_id, raw, within=list(dict.fromkeys(readable.values())), limit=_SCAN_LIMIT, time_range=window,
-                )
+                match = await _match_readable(graph, resolver, context, raw, user_id, org_id, window)
                 if match.error == TOO_BROAD_MESSAGE:
                     return False, TOO_MANY_RECORDS_MSG
         if match.error:
@@ -269,14 +262,29 @@ async def execute_find_records_by_value(
         # ordering, not a stored result set, so nothing is held between calls.
         if not sources:
             return True, NO_SOURCE_MSG if wanted_sources else NO_MATCH_MSG
-        hits = _ordered(match.hits, sources, wanted_types)
-        window = entity_query_from(raw) if "mentionedDate" in raw else None
-        if window is not None and window.date_start_ms is not None and hits:
-            hits = await _date_ranked(graph, org_id, hits, window.date_start_ms, window.date_end_ms)
+        dates = entity_query_from(raw) if "mentionedDate" in raw else None
+        hits = await _ranked(graph, org_id, match.hits, sources, wanted_types, dates)
         start = resume if isinstance(resume, int) else bisect.bisect_right([_sort_key(h) for h in hits], resume)
-        page, next_cursor, budget_spent = await _readable_page(
-            graph, context, hits, user_id, org_id, start, bounded_limit,
-        )
+        try:
+            page, next_cursor, budget_spent = await _readable_page(
+                graph, context, hits, user_id, org_id, start, bounded_limit,
+            )
+        except _WalkUnfinished:
+            # Unreadable hits ran the walk out of time before a readable one. Neither "none" nor a cursor over them
+            # may answer: either says whether records this user cannot read mention the value. Their readable
+            # records are matched instead, so the page is the one a world without the unreadable hits lists.
+            after = resume if not isinstance(resume, int) else (_sort_key(hits[start - 1]) if start > 0 else None)
+            match = await _match_readable(graph, resolver, context, raw, user_id, org_id, window)
+            if match.error:
+                return False, TOO_MANY_RECORDS_MSG if match.error == TOO_BROAD_MESSAGE else match.error
+            hits = await _ranked(graph, org_id, match.hits, sources, wanted_types, dates)
+            start = 0 if after is None else bisect.bisect_right([_sort_key(h) for h in hits], after)
+            try:
+                page, next_cursor, budget_spent = await _readable_page(
+                    graph, context, hits, user_id, org_id, start, bounded_limit,
+                )
+            except _WalkUnfinished:
+                page, next_cursor, budget_spent = [], None, False
         records = await _details(graph, org_id, page)
     except (EntityAccessError, EntityFilterUnavailableError, PermissionVerificationUnavailableError) as exc:
         logger.warning(
@@ -538,6 +546,47 @@ def _parse_resume(cursor: str | None) -> tuple[int, int, str] | int:
     return parse_cursor(cursor)
 
 
+class _WalkUnfinished(Exception):
+    """The page walk reached its deadline before any readable hit."""
+
+
+async def _match_readable(
+    graph: "IGraphDBProvider",
+    resolver: EntityFilterResolver,
+    context: EntityAccessContext,
+    raw: dict[str, Any],
+    user_id: str,
+    org_id: str,
+    window: dict[str, Any] | None,
+) -> EntityFilterMatch:
+    """The filter matched only within the records ``user_id`` can read, so no record they cannot read decides
+    the answer or costs the walk time.
+    shortcut: read over the apps the turn touches, not only the selection inside them (the readable-record
+    query has no selection filter); rows are still gated by the page walk."""
+    readable = await graph.get_accessible_virtual_record_ids(
+        user_id, org_id, {"apps": sorted(context.app_ids)}, raise_on_error=True,
+        **({"time_range": window} if window else {}),
+    )
+    return await resolver.match(
+        org_id, raw, within=list(dict.fromkeys(readable.values())), limit=_SCAN_LIMIT, time_range=window,
+    )
+
+
+async def _ranked(
+    graph: "IGraphDBProvider",
+    org_id: str,
+    found: tuple[EntityFilterHit, ...],
+    sources: set[str] | frozenset[str],
+    record_types: list[str],
+    dates: "NamedEntityQuery | None",
+) -> list[EntityFilterHit]:
+    """The hits in the order a cursor offsets into: by date rank under a date window, then newest first."""
+    hits = _ordered(found, sources, record_types)
+    if dates is not None and dates.date_start_ms is not None and hits:
+        hits = await _date_ranked(graph, org_id, hits, dates.date_start_ms, dates.date_end_ms)
+    return hits
+
+
 async def _readable_page(
     graph: "IGraphDBProvider",
     context: EntityAccessContext,
@@ -555,8 +604,8 @@ async def _readable_page(
     which the entity gate alone would not.
 
     Until a readable hit is found the walk is bounded by the deadline, not by
-    ``_MAX_SCAN``, and stopping there returns an empty page with no cursor, as
-    a value with no readable hit gets."""
+    ``_MAX_SCAN``, and stopping there raises ``_WalkUnfinished``: the caller
+    must not read it as "no readable hit"."""
     page: list[EntityFilterHit] = []
     deadline = time.monotonic() + LISTING_DEADLINE_SECONDS
     counted_from = start
@@ -566,7 +615,7 @@ async def _readable_page(
                 "find_records_by_value: walk stopped at its deadline with no readable hit org=%s checked=%d",
                 org_id, offset - start,
             )
-            return [], None, False
+            raise _WalkUnfinished
         batch = hits[offset:offset + _CHECK_BATCH]
         readable = set(await graph.filter_accessible_record_ids(
             [hit.record_id for hit in batch], user_id, org_id,
