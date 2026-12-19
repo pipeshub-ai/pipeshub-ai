@@ -2434,8 +2434,8 @@ export interface QueuedSend {
   /** Sources the question names with `@`: they scope it when it goes. */
   mentionIds?: string[];
   /**
-   * The fields the build added to requests when it was queued (`requestExtrasOf`): it goes out with them, not with the
-   * ones of the chat shown when its turn comes. Absent on one queued by an older release.
+   * The fields the build added to requests when it was queued (`requestExtrasOf`, read by the caller of `queueSend`):
+   * it goes out with them, not with the ones of the chat shown when its turn comes. Absent: read when it is sent.
    */
   requestExtras?: Record<string, unknown>;
 }

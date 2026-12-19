@@ -3,7 +3,6 @@ import { chatExtension } from '@/config';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot, QueuedSend, StreamChatRequest } from '@/app/(main)/chat/types';
 import { toast } from '@/lib/store/toast-store';
-import { requestExtrasOf } from './request-extras-of';
 
 /*
  * The questions queue: a question asked while the chat is busy waits its turn instead of being refused, several of
@@ -99,8 +98,7 @@ export function queueSend(slotId: string, message: QueuedMessage): boolean {
     ...(message.attachments?.length ? { attachments: message.attachments } : {}),
     ...(message.mentionIds?.length ? { mentionIds: [...message.mentionIds] } : {}),
     ...chatExtension.queue.itemFields(message),
-    // Queued from the box of the chat shown, so these are this chat's filters.
-    requestExtras: requestExtrasOf(),
+    ...(message.requestExtras ? { requestExtras: message.requestExtras } : {}),
     clientMessageId: newQueuedId(),
     queuedAt: Date.now(),
   };
