@@ -1300,7 +1300,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         return not await self._graph.get_edges_from_node(f"{_AGENT_INSTANCES}/{agent_key}", _AGENT_HAS_SKILL)
 
     async def _agent_owner_sees(self, agent_key: str, doc: Mapping[str, Any]) -> bool:
-        """Whether the owner of the agent ``agent_key`` can still see ``doc`` (the edition's `skill_visible_to`): an
+        """Whether the owner of the agent ``agent_key`` can still see ``doc`` (`edition_services.skill_visible_to`): an
         assignment gives a skill only while they can. An owner who is gone, switched off or of another org gives
         nothing."""
         from app.edition_services import skill_visible_to
