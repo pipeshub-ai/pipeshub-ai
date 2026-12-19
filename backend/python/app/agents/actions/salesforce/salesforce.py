@@ -520,7 +520,7 @@ class Salesforce:
     async def sosl_search(self, search: str) -> tuple[bool, str]:
         """Execute a SOSL search."""
         try:
-            logger.info("salesforce.sosl_search called with search: %s", search)
+            logger.info("salesforce.sosl_search called, search of %d characters", len(search))
             response = await self.client.sosl_search(
                 api_version=self.api_version, q=search
             )

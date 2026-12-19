@@ -784,7 +784,7 @@ class SharePoint:
             else:
                 return self._failed(response, "search pages", "Failed to search pages")
         except Exception as e:
-            return self._handle_error(e, f"search pages '{query}'")
+            return self._handle_error(e, "search pages")
 
     # ------------------------------------------------------------------
     # Document / File tools
@@ -1055,7 +1055,7 @@ class SharePoint:
             else:
                 return self._failed(response, "search files", "Failed to search files")
         except Exception as e:
-            return self._handle_error(e, f"search files '{query}'")
+            return self._handle_error(e, "search files")
 
     @tool(
         path="/tools/sharepoint/get_file_metadata",
@@ -1636,7 +1636,7 @@ class SharePoint:
                 "message": "Multiple notebooks with this name in this site. Please specify which one.",
             })
         except Exception as e:
-            return self._handle_error(e, f"find notebook '{notebook_query}'")
+            return self._handle_error(e, "find notebook")
 
     @tool(
         path="/tools/sharepoint/list_notebook_pages",

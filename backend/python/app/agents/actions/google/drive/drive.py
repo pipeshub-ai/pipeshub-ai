@@ -672,7 +672,7 @@ class GoogleDrive:
                 "formatted_query": formatted_query
             })
         except Exception as e:
-            logger.error(f"Failed to search files with query '{query}': {e}")
+            logger.error("Failed to search files (%s)", type(e).__name__)
             return False, json.dumps({"error": str(e)})
 
     @tool(
