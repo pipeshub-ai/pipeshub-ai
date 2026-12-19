@@ -2872,7 +2872,7 @@ async def get_record_content(
         unindexed = (result.get("not_indexed_records") or {}).get(record_id)
         if unindexed:
             preparing = unindexed.get("preparing")
-            body = {"content": f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=preparing)}"}
+            body = {"content": f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=preparing, waited=unindexed.get('waited'))}"}
             return {**body, "preparing": True} if preparing == "waiting" else body
         return {"content": "No record found"}
 

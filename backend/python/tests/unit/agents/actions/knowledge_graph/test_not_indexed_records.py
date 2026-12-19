@@ -351,10 +351,13 @@ class TestFetchRecordToolParsesOnDemand:
             )
 
         sender.send_message.assert_awaited_once()
-        assert output.success is False
-        assert "being prepared" in output.error and "Content being prepared" in output.error
-        assert f"Name: {PR_NAME}" in output.error
-        assert "stays unindexed" not in output.error
+        # Not a failure: a parse can outlast many reads, and three failures in a row block the tool for the turn.
+        assert output.success is True
+        answer = json.loads(output.data)
+        assert answer["status"] == "content_being_prepared"
+        assert answer["records"][0]["recordId"] == PR_ID and answer["records"][0]["waitedSeconds"] >= 0
+        assert "Content being prepared" in answer["message"] and f"Name: {PR_NAME}" in answer["message"]
+        assert "stays unindexed" not in answer["message"] and "cannot be read" not in answer["message"]
 
     async def test_a_record_that_becomes_ready_is_read_with_citations(self) -> None:
         queued = _doc(ProgressStatus.QUEUED.value) | {"contentRev": "rev-1"}
