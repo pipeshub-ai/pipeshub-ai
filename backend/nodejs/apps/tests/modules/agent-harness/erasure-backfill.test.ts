@@ -19,6 +19,7 @@ import {
   BACKFILL_CHECKPOINTS,
   BackfillCheckpoint,
   BackfillRefused,
+  backfillCompletedAuditEntry,
 } from '../../../src/modules/agent-harness/domain/erasure-backfill';
 import { ERASURE_STEPS } from '../../../src/modules/agent-harness/domain/session-erasure';
 import { SessionDataEraser } from '../../../src/modules/agent-harness/ports/session-erasure';
@@ -265,15 +266,9 @@ describe('E7B erasure backfill (in memory)', () => {
     expect(settled.reduce((n, m) => n + Number(m['erasedWithFailures'] ?? 0), 0)).to.equal(1);
   });
 
-  it('a marker written before failures were counted reports none', async () => {
-    const w = world();
-    seed(w);
-    const { digest } = await w.service().plan(ORG_B);
-    await w.store.putMarker({ orgId: ORG_B, digest, operator: 'ops', completedAt: 1, erased: 1, withdrawn: 0, skipped: 0 });
-    const report = await w.service().execute({ digest, orgFilter: ORG_B, operator: 'ops' });
-    expect(report.orgs).to.deep.equal([
-      { orgId: ORG_B, state: 'done', erased: 1, erasedWithFailures: 0, withdrawn: 0, skipped: 0 },
-    ]);
+  it('a marker written before failures were counted audits none', () => {
+    const entry = backfillCompletedAuditEntry({ orgId: ORG_B, digest: 'sha256:old', operator: 'ops', completedAt: 1, erased: 1, withdrawn: 0, skipped: 0 });
+    expect(entry.fields).to.include({ erased: 1, erasedWithFailures: 0 });
   });
 
   it('BF-14: a second execute of a completed plan is a no-op, and a new dry run plans nothing for done orgs', async () => {
