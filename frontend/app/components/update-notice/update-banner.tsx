@@ -45,7 +45,7 @@ const readDismissed = (): string | null => {
 export function UpdateBanner() {
   const { t } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin) === true;
-  const { data } = useSWR(isAdmin ? [SWR_NS.updateStatus] : null, fetchStatus, SWR_POLICY.sessionStable);
+  const { data } = useSWR(isAdmin ? [SWR_NS.updateStatus] : null, fetchStatus, SWR_POLICY.list30s);
   const [dismissed, setDismissed] = useState(readDismissed);
   const [showSteps, setShowSteps] = useState(false);
   const [copied, setCopied] = useState(false);

@@ -125,11 +125,8 @@ export class UpdateChecker {
         checkedAt: null,
       };
     }
-    if (this.now() >= this.nextAttempt) {
-      const refresh = this.refresh();
-      // The first answer is awaited; later refreshes run behind the cached one.
-      if (this.checkedAt === null) await refresh;
-    }
+    // Awaited, so a stale answer is never served; failures retry at most hourly, so this waits rarely.
+    if (this.now() >= this.nextAttempt) await this.refresh();
     return {
       enabled: true,
       current,

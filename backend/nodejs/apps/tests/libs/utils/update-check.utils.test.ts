@@ -130,17 +130,24 @@ describe('update-check.utils', () => {
       now += 25 * HOUR
       const kept = await checker.status('1.3.0')
       expect(kept.latest?.version).to.equal('1.4.0')
-      // The refresh runs behind the cached answer; let it settle.
-      await new Promise((r) => setImmediate(r))
 
       now += 30 * 60 * 1000
       await checker.status('1.3.0')
       expect(fetch.callCount).to.equal(2)
 
       now += HOUR
-      await checker.status('1.3.0')
-      await new Promise((r) => setImmediate(r))
       expect((await checker.status('1.3.0')).latest?.version).to.equal('1.5.0')
+    })
+
+    it('replies with the new release once a day-old answer is out of date', async () => {
+      const fetch = sinon.stub()
+      fetch.onFirstCall().resolves(release('v1.3.0'))
+      fetch.onSecondCall().resolves(release('v1.4.0'))
+      const checker = new UpdateChecker(fetch, clock, {})
+      expect((await checker.status('1.3.0')).updateAvailable).to.equal(false)
+
+      now += 25 * HOUR
+      expect(await checker.status('1.3.0')).to.include({ updateAvailable: true })
     })
 
     it('answers with no release when the first check fails, and waits an hour to retry', async () => {
