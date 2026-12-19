@@ -150,6 +150,7 @@ from app.modules.indexing.record_diagnostics import (
     WriteKind,
 )
 from app.modules.indexing.record_diagnostics import reference as run_reference
+from app.modules.record_metadata.projection import clear_projection
 from app.schema.node_validator import SchemaValidationError
 from app.services.cache.invalidation_hooks import (
     notify_connector_permissions_changed,
@@ -202,6 +203,7 @@ from app.telemetry.modules.soft_delete_metrics import (
     record_soft_deleted,
 )
 from app.telemetry.modules.sync_cleanup_metrics import record_deindex
+from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -5418,6 +5420,27 @@ class DataSourceEntitiesProcessor:
         # A record that was never indexed has no deleteRecord event, but has a title point.
         await self._publish_record_titles(deletes=[(record_id, existing.get("connectorId") or None)])
         return False
+
+    async def clear_projected_properties(self, record_ids: list[str]) -> int:
+        """Drop the projected property values of records a connector rewrote while their source time stayed put.
+
+        Their projection still reads as current, so neither indexing nor the sweep would replace what an older
+        connector version projected; once cleared the sweep projects them again from the stored record
+        (``projection.clear_projection``). Returns how many held a projection. Raises on a failed read or write.
+        """
+        graph_provider = getattr(self.data_store_provider, "graph_provider", None)
+        if graph_provider is None or not record_ids:
+            return 0
+        docs = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "_key", list(dict.fromkeys(record_ids)), raise_on_error=True,
+        )
+        cleared = 0
+        for doc in docs or []:
+            if await clear_projection(graph_provider, doc):
+                cleared += 1
+        if cleared:
+            log_event(self.logger, "record_projection.cleared", cleared_count=cleared, record_count=len(record_ids))
+        return cleared
 
     async def _remember_deleted_code_files(self, records: list[dict] | list[str]) -> None:
         """Keep what each code file about to be deleted defined, so the edge build

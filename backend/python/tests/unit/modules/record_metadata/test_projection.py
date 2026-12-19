@@ -457,3 +457,112 @@ async def test_a_source_stamp_that_goes_backwards_is_not_reprojected_by_the_inde
     result = await project(graph, reg, cache, t.id)
 
     assert result.status == CURRENT and graph.props(t.id)["status"] == "OPEN"
+
+
+# ---- clearing a projection --------------------------------------------------------------------------
+
+
+def _rewrite_ticket_in_place(graph: FakeGraph, record_id: str, **fields: object) -> None:
+    """A connector rewrites a ticket's stored fields while its source stamp stays where it was."""
+    graph.tickets[record_id].update(fields)
+
+
+@pytest.mark.parametrize("style", ["arango", "neo4j"])
+async def test_a_cleared_projection_is_projected_again_from_what_is_stored_now(style: str) -> None:
+    graph = FakeGraph(style)
+    t = ticket(labels=["vip"], assignee="Ada", source_status="Escalated")
+    add_ticket(graph, t)
+    reg, _ = registry()
+    cache = ScopeUnionCache()
+    await project(graph, reg, cache, t.id)
+    _rewrite_ticket_in_place(graph, t.id, labels=[], assignee=None, sourceStatus="In progress")
+
+    assert (await project(graph, reg, cache, t.id)).status == CURRENT
+    assert graph.props(t.id)["labels"] == ["vip"]
+
+    assert await proj.clear_projection(graph, graph.records[t.id]) is True
+    assert graph.props(t.id) == {}
+    result = await project(graph, reg, cache, t.id)
+
+    assert result.status == WRITTEN
+    assert graph.props(t.id) == {"status": "OPEN", "priority": "HIGH", "sourceStatus": "In progress"}
+
+
+async def test_a_record_never_projected_reports_nothing_dropped_but_moves_its_counter() -> None:
+    graph = FakeGraph()
+    t = ticket()
+    add_ticket(graph, t)
+
+    assert await proj.clear_projection(graph, graph.records[t.id]) is False
+    assert graph.write_calls == 1 and graph.records[t.id]["propsVer"] == 1 and graph.props(t.id) == {}
+
+
+async def test_a_first_projection_that_read_the_old_values_cannot_land_after_the_clear() -> None:
+    """Nothing is projected yet, so the counter alone fences a projection that read the ticket before the rewrite."""
+    graph = FakeGraph()
+    t = ticket(labels=["vip"])
+    add_ticket(graph, t)
+    reg, _ = registry()
+
+    async def rewrite_and_clear(n: int) -> None:
+        if n == 1:
+            _rewrite_ticket_in_place(graph, t.id, labels=[])
+            assert await proj.clear_projection(graph, graph.records[t.id]) is False
+
+    graph.before_write = rewrite_and_clear
+    result = await project(graph, reg, ScopeUnionCache(), t.id)
+
+    assert result.status == WRITTEN and len(graph.refused) == 1
+    assert "labels" not in graph.props(t.id)
+
+
+async def test_a_projection_that_read_the_old_values_cannot_land_after_the_clear() -> None:
+    graph = FakeGraph()
+    t = ticket(labels=["vip"])
+    add_ticket(graph, t)
+    reg, _ = registry()
+    await project(graph, reg, ScopeUnionCache(), t.id)
+    read_before_the_clear = dict(graph.records[t.id])
+
+    assert await proj.clear_projection(graph, graph.records[t.id]) is True
+    late = await graph.set_record_properties(
+        t.id, values={"labels": ["vip"]}, previous_names=(), controls={"propsVer": read_before_the_clear["propsVer"] + 1},
+        conditions=[proj.Cond(proj.PROPS_VER, proj.EQ, read_before_the_clear["propsVer"])],
+    )
+
+    assert late is False and graph.props(t.id) == {}
+
+
+async def test_a_clear_that_loses_the_counter_reads_again_and_retries() -> None:
+    graph = FakeGraph()
+    t = ticket(labels=["vip"])
+    add_ticket(graph, t)
+    reg, _ = registry()
+    await project(graph, reg, ScopeUnionCache(), t.id)
+    stale = dict(graph.records[t.id])
+
+    async def another_writer(n: int) -> None:
+        if n == 2:
+            graph.records[t.id]["propsVer"] += 1
+
+    graph.before_write = another_writer
+
+    assert await proj.clear_projection(graph, stale) is True
+    assert graph.props(t.id) == {} and len(graph.refused) == 1
+
+
+async def test_a_clear_that_never_wins_the_counter_raises() -> None:
+    graph = FakeGraph()
+    t = ticket(labels=["vip"])
+    add_ticket(graph, t)
+    reg, _ = registry()
+    await project(graph, reg, ScopeUnionCache(), t.id)
+
+    async def always_first(_n: int) -> None:
+        graph.records[t.id]["propsVer"] += 1
+
+    graph.before_write = always_first
+
+    with pytest.raises(proj.ProjectionClearContention):
+        await proj.clear_projection(graph, graph.records[t.id])
+    assert graph.props(t.id) == {"status": "OPEN", "priority": "HIGH", "labels": ["vip"]}
