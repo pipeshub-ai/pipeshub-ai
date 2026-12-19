@@ -236,6 +236,29 @@ async def check_a_node_whose_document_names_another_org_is_not_this_orgs(store: 
         await store.clear(world)
 
 
+async def check_org_binding(store: Store) -> None:
+    """The gate binds the turn's org only when none is bound. No org bound and the turn's org: it reads (no missing
+    org context on PostgreSQL). No org bound and an empty org: it fails closed. Another org bound: it fails closed,
+    whether the scope was read already or not, and never answers with the bound org's nodes."""
+    world = unindexed_world()
+    await store.load(world)
+    a, b = store.org(ORG_A), store.org(ORG_B)
+    try:
+        assert org_context.bound_org_id() is None
+        read = _people_state(store, world, PRIYA)
+        held = await ids_by_turn_people(read, store.provider, a, [QP, P1, QB, G1, f"app-{a}", f"app-{b}"])
+        assert held == {QP, P1, f"app-{a}"}, held
+        for org in ("", None):
+            with pytest.raises(PermissionVerificationUnavailableError):
+                await ids_by_turn_people(_people_state(store, world, PRIYA), store.provider, org, [QP, P1])  # type: ignore[arg-type]
+        with org_context.for_org(b, job="test"):
+            for state in (_people_state(store, world, PRIYA), read):
+                with pytest.raises(PermissionVerificationUnavailableError):
+                    await ids_by_turn_people(state, store.provider, a, [QP, P1, QB, G1, f"app-{b}"])
+    finally:
+        await store.clear(world)
+
+
 def _legacy_app(key: str) -> dict[str, Any]:
     """An app as written before apps carried ``orgId``: none in its document."""
     return {"_key": key, "name": "Old Drive", "type": "DRIVE", "appGroup": "Google Workspace", "scope": "team",
@@ -340,6 +363,7 @@ async def check_an_id_with_a_nul_byte_names_nothing(store: Store) -> None:
 
 __all__ = [
     "check_a_legacy_app_is_its_orgs_alone",
+    "check_org_binding",
     "check_a_node_whose_document_names_another_org_is_not_this_orgs",
     "check_a_record_flagged_deleted_with_a_non_boolean_is_live",
     "check_a_record_indexed_mid_turn_is_admitted",

@@ -70,3 +70,7 @@ async def test_the_gate_and_org_node_kinds_hold_under_attack(store: GraphStore) 
 
 async def test_forged_app_links_give_no_app_away(store: GraphStore) -> None:
     await cases.check_forged_app_links_give_no_app_away(store)
+
+
+async def test_org_binding(store: GraphStore) -> None:
+    await cases.check_org_binding(store)

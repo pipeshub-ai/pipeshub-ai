@@ -71,3 +71,7 @@ async def test_org_node_kinds_reads_only_the_bound_org(store: PgStore) -> None:
 
 async def test_a_node_whose_document_names_another_org_is_not_this_orgs(store: PgStore) -> None:
     await cases.check_a_node_whose_document_names_another_org_is_not_this_orgs(store)
+
+
+async def test_org_binding(store: PgStore) -> None:
+    await cases.check_org_binding(store)
