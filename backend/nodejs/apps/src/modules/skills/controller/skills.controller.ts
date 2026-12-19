@@ -174,10 +174,26 @@ const encParam = (value: string | undefined) => encodeURIComponent(String(value 
 
 // ---- Catalog / search --------------------------------------------------
 
-export const listSkills = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/`, 'List Skills');
-export const getSkillCategories = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/_categories`, 'Get Skill Categories');
-export const searchSkills = forwardJson(HttpMethod.GET, () => `${SKILLS_BASE}/_search`, 'Search Skills');
-export const getSkill = forwardJson(HttpMethod.GET, (req) => `${SKILLS_BASE}/${encName(req)}`, 'Get Skill');
+export const listSkills = forwardJson(
+  HttpMethod.GET,
+  () => `${SKILLS_BASE}/`,
+  'List Skills',
+);
+export const getSkillCategories = forwardJson(
+  HttpMethod.GET,
+  () => `${SKILLS_BASE}/_categories`,
+  'Get Skill Categories',
+);
+export const searchSkills = forwardJson(
+  HttpMethod.GET,
+  () => `${SKILLS_BASE}/_search`,
+  'Search Skills',
+);
+export const getSkill = forwardJson(
+  HttpMethod.GET,
+  (req) => `${SKILLS_BASE}/${encName(req)}`,
+  'Get Skill',
+);
 
 // ---- CRUD ---------------------------------------------------------------
 
@@ -239,7 +255,11 @@ export const publishCommand = forwardJson(
   'Publish Command',
 );
 // An org admin moves every skill one user owns to another (Python checks the role).
-export const transferSkills = forwardJson(HttpMethod.POST, () => `${SKILLS_BASE}/_transfer`, 'Transfer Skills');
+export const transferSkills = forwardJson(
+  HttpMethod.POST,
+  () => `${SKILLS_BASE}/_transfer`,
+  'Transfer Skills',
+);
 
 // ---- Bundled resources ------------------------------------------------------
 

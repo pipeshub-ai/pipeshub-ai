@@ -100,12 +100,23 @@ const noteFileName: multer.Options['fileFilter'] = (req, file, cb) => {
  * A file past `maxBytes` is refused as "<name>: too large (limit N MB)", as the skills service words it; any other
  * refusal passes on unchanged to the error middleware.
  */
-function namingOversizedFile(upload: RequestHandler, maxBytes: number): RequestHandler {
+function namingOversizedFile(
+  upload: RequestHandler,
+  maxBytes: number,
+): RequestHandler {
   return (req, res, next) =>
     upload(req, res, (error?: unknown) => {
       const name = (req as Uploading).uploadingFileName;
-      if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE' && name) {
-        next(new LargePayloadError(`${name}: too large (limit ${Math.round(maxBytes / (1024 * 1024))} MB)`));
+      if (
+        error instanceof multer.MulterError &&
+        error.code === 'LIMIT_FILE_SIZE' &&
+        name
+      ) {
+        next(
+          new LargePayloadError(
+            `${name}: too large (limit ${Math.round(maxBytes / (1024 * 1024))} MB)`,
+          ),
+        );
         return;
       }
       next(error);
@@ -194,9 +205,24 @@ export function createSkillsRouter(container: Container): Router {
 
   // ---- Catalog / search --------------------------------------------------
 
-  router.get('/', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), listSkills(appConfig));
-  router.get('/_categories', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), getSkillCategories(appConfig));
-  router.get('/_search', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), searchSkills(appConfig));
+  router.get(
+    '/',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    listSkills(appConfig),
+  );
+  router.get(
+    '/_categories',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    getSkillCategories(appConfig),
+  );
+  router.get(
+    '/_search',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    searchSkills(appConfig),
+  );
 
   // ---- Learning-loop candidate review (before '/:name' so 'candidates' never matches as a skill name) --
 
@@ -295,7 +321,10 @@ export function createSkillsRouter(container: Container): Router {
     authenticate,
     requireScopes(OAuthScopeNames.SKILL_WRITE),
     createWithFilesLimiter,
-    namingOversizedFile(skillCreateUpload.array('files', SKILL_CREATE_MAX_FILES), SKILL_FILE_MAX_BYTES),
+    namingOversizedFile(
+      skillCreateUpload.array('files', SKILL_CREATE_MAX_FILES),
+      SKILL_FILE_MAX_BYTES,
+    ),
     createSkillWithFiles(appConfig),
   );
   router.get(
