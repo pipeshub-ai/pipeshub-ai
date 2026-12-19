@@ -566,6 +566,24 @@ def test_a_record_named_by_its_own_words_beside_alike_titles_goes_to_the_named_r
     assert _whole_read_target(request_text, _order("8D1C1A"), titles) == "c"
 
 
+@pytest.mark.parametrize("request_text", [
+    "Summarize the Results Board Pack, especially the results.", "Summarize the Results Board Pack and note the results.",
+    "Summarize the Results Board Pack and the board decisions.",
+])
+@pytest.mark.parametrize("order", ["9C1A", "1C1A8B"])
+def test_a_title_sharing_some_alike_words_is_read_alone(request_text: str, order: str) -> None:
+    titles = {"a": "Third Quarter Results", "b": "Q3 Results", "c": "Results Board Pack"}
+    assert _whole_read_target(request_text, _order(order), titles) == "c"
+
+
+def test_the_alike_pair_named_off_the_ranking_gets_no_read() -> None:
+    # "board pack" names neither board pack (they share it); "Q3" names the pair, and the ranking leads with neither.
+    titles = {"a": "Third Quarter Results", "b": "Q3 Results", "c": "Board Pack Notes", "d": "Board Pack Agenda",
+              "e": "Weekly Status"}
+    assert _whole_read_target("Summarize the Q3 board pack", _order("8E1C1A"), titles) is None
+    assert _whole_read_target("Summarize the Q3 board pack", _order("8A1C"), titles) is None  # a leads, board pack asked
+
+
 def test_the_third_record_named_by_its_own_words_is_still_read() -> None:
     assert _whole_read_target("Summarize the SOC 3 report", _order("8C1A1B"), _ALIKE_AND_SOC) == "c"
 

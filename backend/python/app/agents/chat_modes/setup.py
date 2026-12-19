@@ -923,43 +923,29 @@ def _contained_title_joined(request: str, target: set[str], contained: set[str])
     return False
 
 
-def _alike_titles(request: str, top: str, titles: Mapping[str, str]) -> str | None:
-    """Why no record is read when the request uses the words of two retrieved titles that are alike word for word
-    ("Third Quarter Results" and "Q3 Results" once a quarter is one word): no title word of their own names either.
-    Their words on both sides of a joiner, neither side's a part of the other's ("Third Quarter Results and Q3 Results",
-    "the third quarter and the results"), or their words joined to another title's own words ("the SOC report and the
-    Q3 results"), ask for two documents. A first passage from another record, when the request uses no other title's
-    own words, is not the one asked for ("Summarize the Q3 results." over "SOC 3 Report"); a record named by its own
-    words goes on to the named rule. None: they do not decide the read."""
+def _alike_groups(titles: Mapping[str, str]) -> dict[str, str]:
+    """For each record whose title has the same visible words as another's, the first such record (its group's
+    stand-in); records with a title of their own are left out."""
+    first: dict[frozenset[str], str] = {}
+    members: dict[frozenset[str], list[str]] = {}
+    for record, title in titles.items():
+        words = frozenset(_visible_words(title))
+        first.setdefault(words, record)
+        members.setdefault(words, []).append(record)
+    return {record: first[words] for words, group in members.items() if len(group) > 1 for record in group}
+
+
+def _split_across_joiner(request: str, words: frozenset[str]) -> bool:
+    """Whether the request puts words of one alike title on both sides of a joiner, neither side's a part of the
+    other's: "Third Quarter Results and Q3 Results", "the third quarter and the results"; not "the Q3 results,
+    especially the results"."""
     pieces = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in _request_pieces(request)])
-    asked = set(pieces)
-    visible = {record: frozenset(_visible_words(title)) for record, title in titles.items()}
-    groups: dict[frozenset[str], list[str]] = {}
-    for record, words in visible.items():
-        groups.setdefault(words, []).append(record)
-    for shared, members in groups.items():
-        if len(members) < 2 or not shared & asked:
-            continue
-        for i, piece in enumerate(pieces):
-            if not (piece in _JOINERS or _JOINER_MARK_RE.fullmatch(piece)):
-                continue
-            left, right = shared & set(pieces[:i]), shared & set(pieces[i + 1:])
+    for i, piece in enumerate(pieces):
+        if piece in _JOINERS or _JOINER_MARK_RE.fullmatch(piece):
+            left, right = words & set(pieces[:i]), words & set(pieces[i + 1:])
             if left and right and not (left < right or right < left):
-                return "named_joined"
-        own_used = False
-        for record, words in visible.items():
-            own = words - shared
-            if record in members or not own & asked:
-                continue
-            own_used = True
-            # A title holding the alike words is split as a contained title is ("Q3 Results and the board pack" is two,
-            # "the Q3 Results Board Pack, especially the results" one); any other is joined by its own words.
-            if (_contained_title_joined(request, set(words), set(shared)) if words >= shared
-                    else _joined(request, set(shared), set(own))):
-                return "named_joined"
-        if top not in members and not own_used:
-            return "named_tie_off_ranking"  # no other title's own words: the request is about the pair
-    return None
+                return True
+    return False
 
 
 def _naming_strength(words: set[str]) -> int:
@@ -992,12 +978,35 @@ def _whole_read_decision(
     half as many. None: no single clear target, and the model keeps the fetch tool."""
     if not records:
         return None, "no_passages"
+    titles = dict(titles or {})
+    group = _alike_groups(titles)
+    if not group:
+        return _decide(request, records, titles)
+    # Titles alike word for word ("Third Quarter Results" and "Q3 Results" once a quarter is one word) are one
+    # candidate to the rules below: no title word of their own tells them apart. Asked for on both sides of a joiner,
+    # they are two documents; chosen, the one the ranking leads with is read, and neither when it leads with another.
+    if any(_split_across_joiner(request, words) for words in {frozenset(_visible_words(titles[r])) for r in group}):
+        return None, "named_joined"
+    target, reason = _decide(
+        request, [group.get(r, r) for r in records], {r: t for r, t in titles.items() if group.get(r, r) == r},
+    )
+    if target is None or target not in group.values():
+        return target, reason
+    asked = set(_quarters([_word(p) for p in _request_pieces(request)]))
+    pair = _visible_words(titles[target])
+    others = set().union(*(_visible_words(t) for r, t in titles.items() if group.get(r) != target)) - pair
+    if group.get(records[0]) == target and not asked & others:
+        return records[0], reason
+    # The ranking leads with another record, or the request also uses words of other titles that name none of them
+    # ("the Q3 board pack" beside two board packs): the pair is not clearly the one asked for.
+    return None, "named_tie_off_ranking"
+
+
+def _decide(request: str, records: list[str], titles: Mapping[str, str]) -> tuple[str | None, str]:
+    """`_whole_read_decision` once titles alike word for word are one candidate."""
     if _MULTI_TARGET_RE.search(request):
         return None, "compares"
     top = records[0]
-    alike = _alike_titles(request, top, titles or {})
-    if alike:
-        return None, alike
     named = _name_matches(request, titles or {})
     if named:
         strongest = max(_naming_strength(words) for words in named.values())
