@@ -435,6 +435,8 @@ class TestExportSkill:
             resp = await export_skill(req, "test-skill")
         assert resp.status_code == 200
         assert resp.media_type == "text/markdown"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        assert resp.headers["cache-control"] == "private, no-store"
 
     @pytest.mark.asyncio
     async def test_not_found(self):

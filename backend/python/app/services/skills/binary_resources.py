@@ -14,6 +14,7 @@ from typing import Protocol
 
 __all__ = [
     "TEXT_ONLY",
+    "AdmittedBytes",
     "CheckedFile",
     "FileVerdict",
     "SkillBinaryResourcePolicy",
@@ -47,6 +48,18 @@ class SkillBinaryResourcePolicy(Protocol):
         """Whether a skill may bundle this binary file at ``path``: a `FileVerdict` (a plain bool is read as one
         with no reason or warning)."""
         ...
+
+
+class AdmittedBytes(bytes):
+    """An admitted binary file's bytes, carrying the warning its verdict gave: a store write keeps that warning
+    instead of asking the policy again (`file_warning`), so a file is checked once per request."""
+
+    warning: str
+
+    def __new__(cls, data: bytes, warning: str = "") -> AdmittedBytes:
+        admitted = super().__new__(cls, data)
+        admitted.warning = warning
+        return admitted
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +106,7 @@ def check_file(path: str, data: bytes) -> CheckedFile:
     verdict = _verdict(policy.admits(path, data))
     if not verdict.ok:
         return CheckedFile(None, f"{path}: {verdict.reason or _REFUSED}")
-    return CheckedFile(data, warning=verdict.warning)
+    return CheckedFile(AdmittedBytes(data, verdict.warning), warning=verdict.warning)
 
 
 def admitted_content(path: str, data: bytes) -> str | bytes | None:
@@ -102,7 +115,10 @@ def admitted_content(path: str, data: bytes) -> str | bytes | None:
 
 
 def file_warning(path: str, data: bytes) -> str:
-    """The warning an admitted binary file is stored with ("" for none, and for a file no policy admits)."""
+    """The warning an admitted binary file is stored with ("" for none, and for a file no policy admits). Bytes
+    `check_file` admitted carry their verdict's warning; only other bytes go to the policy."""
+    if isinstance(data, AdmittedBytes):
+        return data.warning
     policy = binary_resource_policy()
     if policy is None:
         return ""

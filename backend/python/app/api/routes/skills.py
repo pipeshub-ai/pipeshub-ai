@@ -1173,7 +1173,12 @@ async def export_skill(request: Request, name: str) -> PlainTextResponse:
         raise _handle_registry_error(e) from e
     return PlainTextResponse(
         content=render_skill_md(skill), media_type="text/markdown",
-        headers={"Content-Disposition": f'attachment; filename="{name}.SKILL.md"'},
+        # A download like any skill file (`get_resource`): never sniffed into a page, never kept in a shared cache.
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}.SKILL.md"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
     )
 
 

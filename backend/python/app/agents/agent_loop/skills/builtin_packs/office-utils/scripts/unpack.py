@@ -96,6 +96,8 @@ def parse_xml(data: bytes) -> minidom.Document:
 
 
 def _pretty_print(data: bytes, filename: str) -> bytes:
+    # shortcut: minidom holds a whole part as a DOM (several times its size); stream the pretty-print if parts
+    # near the 256 MB unpack limit must fit in the sandbox's memory.
     try:
         dom = parse_xml(data)
     except Exception as e:
