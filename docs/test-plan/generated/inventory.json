@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2158,
- "claimedTestFiles": 4605,
- "claimedTests": 50471,
+ "claimedTestFiles": 4612,
+ "claimedTests": 50516,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3825
+  "unit": 3832
  },
  "components": [
   {
@@ -8219,17 +8219,17 @@
    "id": "MCP",
    "name": "MCP hub and runners",
    "status": "built, flags off (MCP_HUB, MCP_STDIO_RUNNERS)",
-   "files": 125,
-   "tests": 2125,
+   "files": 126,
+   "tests": 2128,
    "filesByLevel": {
     "contract": 2,
     "integration-docker": 2,
-    "unit": 121
+    "unit": 122
    },
    "testsByLevel": {
     "contract": 30,
     "integration-docker": 22,
-    "unit": 2073
+    "unit": 2076
    },
    "markers": {
     "docker": 2
@@ -8947,6 +8947,12 @@
     },
     {
      "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-creator-lookup.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
+     "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.credentials-heading.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 3
@@ -24635,15 +24641,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 694,
-   "tests": 6759,
+   "files": 700,
+   "tests": 6799,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 613
+    "unit": 619
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6404
+    "unit": 6444
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24761,7 +24767,7 @@
      "path": "frontend/app/(main)/chat/__tests__/chat-page.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 99
+     "tests": 102
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/chat-share-adapter.test.ts",
@@ -25326,6 +25332,12 @@
      "level": "unit",
      "markers": [],
      "tests": 7
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/streaming-setup-required.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/streaming-slot.test.ts",
@@ -27158,6 +27170,24 @@
      "tests": 5
     },
     {
+     "path": "frontend/app/(main)/chat/setup-chat/__tests__/setup-step-card.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
+     "path": "frontend/app/(main)/chat/setup-chat/__tests__/transcript.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
+    },
+    {
+     "path": "frontend/app/(main)/chat/setup-chat/__tests__/use-setup-chat.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/agent-scoped-chat-sidebar.test.tsx",
      "level": "unit",
      "markers": [],
@@ -27464,12 +27494,6 @@
      "tests": 11
     },
     {
-     "path": "frontend/app/(main)/chat/utils/__tests__/no-model-toast.test.ts",
-     "level": "unit",
-     "markers": [],
-     "tests": 2
-    },
-    {
      "path": "frontend/app/(main)/chat/utils/__tests__/node-mentions.test.ts",
      "level": "unit",
      "markers": [],
@@ -27509,7 +27533,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/queued-send.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/quoted-selection.test.ts",
@@ -27704,6 +27728,12 @@
      "tests": 61
     },
     {
+     "path": "frontend/lib/api/__tests__/setup-required.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
+    },
+    {
      "path": "frontend/lib/api/__tests__/shared-get.test.ts",
      "level": "unit",
      "markers": [],
@@ -27731,7 +27761,13 @@
      "path": "frontend/lib/api/__tests__/toast-api-failure.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 19
+    },
+    {
+     "path": "frontend/lib/api/__tests__/upload-setup-required.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "frontend/lib/api/__tests__/user-facing-message.test.ts",
@@ -28170,6 +28206,12 @@
      "level": "unit",
      "markers": [],
      "tests": 11
+    },
+    {
+     "path": "frontend/lib/store/__tests__/setup-chat-store.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
     },
     {
      "path": "frontend/lib/store/__tests__/sidebar-width-store.test.ts",
@@ -28819,15 +28861,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 398,
-   "tests": 3000,
+   "files": 399,
+   "tests": 3005,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 382
+    "unit": 383
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2944
+    "unit": 2949
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29734,7 +29776,7 @@
      "path": "frontend/app/(main)/workspace/components/__tests__/workspace-right-panel-mobile.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 1
+     "tests": 2
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/__tests__/connectors-api-cache.test.ts",
@@ -29842,7 +29884,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/vector-store-actions.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/authenticate-tab/__tests__/authenticate-tab.test.tsx",
@@ -30536,6 +30578,12 @@
     },
     {
      "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-creator-lookup.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
+     "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.credentials-heading.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 3
