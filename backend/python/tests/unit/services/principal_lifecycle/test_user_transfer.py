@@ -210,3 +210,13 @@ async def test_a_move_whose_reread_fails_leaves_the_edges_as_they_were() -> None
     with pytest.raises(ConnectionError):
         await transfer_skill_author(g, ORG, ["uk", "u1"], "hk")
     assert _edges_unmoved(g)
+
+
+async def test_a_skill_from_before_generations_has_its_history_stamped_before_it_moves() -> None:
+    """Its generation derives from its author, and its unstamped history is told by the writer: both change here."""
+    g = FakeGraph()
+    g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk", createdAtTimestamp=1, updatedAtTimestamp=5)
+    g.put("agentSkillVersions", "mine_v1", orgId=ORG, name="mine", updatedBy="uk", createdAtTimestamp=2)
+    assert await transfer_skill_author(g, ORG, ["uk", "u1"], "hk") == (1, 0)
+    skill, version = g.docs["agentSkills"]["org-1_mine"], g.docs["agentSkillVersions"]["mine_v1"]
+    assert skill["createdBy"] == "hk" and skill["generation"] and version["generation"] == skill["generation"]

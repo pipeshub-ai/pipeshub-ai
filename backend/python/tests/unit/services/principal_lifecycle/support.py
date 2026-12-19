@@ -78,6 +78,11 @@ class FakeGraph:
             self.link(collection, e["from_collection"], e["from_id"], e["to_collection"], e["to_id"], **props)
         return True
 
+    async def batch_upsert_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
+        for n in nodes:
+            self.put(collection, n["id"], **{k: v for k, v in n.items() if k != "id"})
+        return True
+
     async def batch_delete_edges(self, edges: list[dict], collection: str, transaction: str | None = None) -> int:
         gone = 0
         for e in edges:

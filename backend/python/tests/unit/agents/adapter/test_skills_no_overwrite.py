@@ -1031,3 +1031,17 @@ class TestARequiresEdgeToALegacySkillOutlivesAClockBehindIt:
         base["createdAtTimestamp"] += 3_600_000  # its creator's clock ran an hour ahead of this writer's
         await owner.create_skill(_NAME, _OWNER_MD)
         assert (await owner.get_referential_usage("base-skill")).required_by_skills == [_NAME]
+
+
+async def test_withdrawing_a_share_keeps_the_history_its_editors_wrote_before_generations() -> None:
+    graph = FakeGraphProvider()
+    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+    await owner.create_skill(_NAME, _OWNER_MD)
+    await owner.share(_NAME, [SkillShare("user", "user-b", "editor")])
+    manager = skill_store(graph, "org-1", "user-b")
+    await manager.update_skill(_NAME, _OTHER_MD)
+    await manager.update_skill(_NAME, _OTHER_MD.replace("entirely", "completely"))
+    _strip_generations(graph)
+    await owner.share(_NAME, [])
+    assert graph._col("agentSkills")[_KEY].get("generation")
+    assert {v.version for v in await owner.list_versions(_NAME)} == {"1.0.0", "1.0.1"}

@@ -1429,6 +1429,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             raise SkillConflictError(name, current_updated_at=observed, current_version=doc.get("version"))
         stored = list({(s.target, s.id): s.stored() for s in shares}.values())
         columns = {
+            # A skill from before generations has its history stamped first: who may have written it changes here.
+            "generation": (await self._with_generation(doc))["generation"],
             "shares": stored,
             # The scope a skill held before shares had roles no longer applies: `shares` says it all.
             "scope": SkillScope.PERSONAL,
@@ -2774,6 +2776,8 @@ async def move_skills(
     previous owner back. Each move is bound to the revision it read: a skill saved in between (its shares changed,
     say) is read again and moved from what it holds now, so a move never writes back what it read; one deleted or
     given to someone else meanwhile is not counted."""
+    from app.edition_services import skill_store
+
     ids = {i for i in author_ids if i}
     if not ids:
         return 0
@@ -2801,30 +2805,37 @@ async def move_skills(
     if record is not None and personal:
         await record([journal(key, doc) for key, doc in personal])
     for key, read in personal:
+        # A skill from before generations has its history stamped first (the edition's store stamps it as its own
+        # writes do): its generation derives from the author.
+        generation = read.get("generation") or (
+            await skill_store(graph, org_id, "")._with_generation(dict(read))
+        )["generation"]
+        creation = {read.get("generation"), generation}
         doc: Mapping[str, Any] | None = read
         for attempt in range(_MOVE_ATTEMPTS):
             if attempt:
                 doc = await graph.get_document(key, _SKILLS, raise_on_error=True)
                 # Bound to the creation read first: a delete-and-recreate by the same owner is not theirs to move.
-                if doc is None or doc.get("createdBy") not in ids or doc.get("generation") != read.get("generation"):
+                if doc is None or doc.get("createdBy") not in ids or doc.get("generation") not in creation:
                     break
                 if record is not None:
                     await record([journal(key, doc)])
             # The author last: it is what a retry selects on.
             if await graph.update_node_fields_if_match(key, _SKILLS, {
                 "createdBy": heir_key,
+                "generation": generation,
                 "updatedAtTimestamp": _next_updated_at(doc.get("updatedAtTimestamp"), now),
                 **({"authorFormer": False} if doc.get("authorFormer") is True else {}),
                 **heirs_share(doc),
                 **({"updatedBy": heir_key} if doc.get("updatedBy") in ids else {}),
                 **(audit_columns(doc, "transferred", actor, f"from:{doc.get('createdBy')},to:{heir_key}") if actor else {}),
-            }, {"generation": read.get("generation"), "updatedAtTimestamp": doc.get("updatedAtTimestamp")}):
+            }, {"generation": doc.get("generation"), "updatedAtTimestamp": doc.get("updatedAtTimestamp")}):
                 moved += 1
                 break
         else:
             # Nothing changed hands: the edges stay as they were, and a retry of the whole move selects it again.
             raise RuntimeError(f"Skill {key} kept changing while it was transferred; try again")
-        if doc is None or doc.get("createdBy") not in ids or doc.get("generation") != read.get("generation"):
+        if doc is None or doc.get("createdBy") not in ids or doc.get("generation") not in creation:
             continue  # deleted, recreated or given to someone else meanwhile: its edges are not this move's
         # The edges follow the author only once it moved, bound to the same creation.
         # shortcut: a crash between the author write and these edge writes leaves the old OWNER edges; the
