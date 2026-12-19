@@ -2,8 +2,8 @@
 
     python3 -I -m unittest discover -s scripts/security -p 'test_gate.py'
 
-TC-S0-4: a pinned download with a wrong sha256, a failed download or a missing tool fails the gate, never passes it.
-TC-S0-6: the gate reads only repository-local rules and a profile set that cannot be empty.
+Covered: a pinned download with a wrong sha256, a failed download or a missing tool fails the gate, never passes it.
+and the gate reads only repository-local rules and a profile set that cannot be empty.
 """
 
 from __future__ import annotations
@@ -277,7 +277,7 @@ class OfflineAndProfilesTest(unittest.TestCase):
             self.assertIn("-f", args)
 
     def test_every_profile_is_rendered_by_the_scan(self) -> None:
-        # TC-S0-7: main() scans every profile unless told otherwise; a profile cannot be left out by accident.
+        # main() scans every profile unless told otherwise; a profile cannot be left out by accident.
         rendered: list[str] = []
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(chart_scan, "scan_profile", side_effect=lambda n, *a, **k: rendered.append(n) or []), \
