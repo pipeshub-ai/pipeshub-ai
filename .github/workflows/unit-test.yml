@@ -1010,6 +1010,9 @@ jobs:
           REDIS_MODE: cluster
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
+          # The whole suite in one process outgrew V8's default heap (about 3.5 GB on this runner): "JavaScript heap out of memory"
+          # near the end, on every pull request. The runner has 16 GB.
+          NODE_OPTIONS: --max-old-space-size=8192
         run: npx mocha --no-parallel
 
       - name: Dump Redis Cluster logs
