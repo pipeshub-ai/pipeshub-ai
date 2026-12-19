@@ -76,6 +76,7 @@ from app.utils.env_flags import (
     env_flag,
 )
 from app.utils.logging_fields import log_event, log_once
+from app.utils.user_lookup import is_live_identity
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
@@ -404,6 +405,33 @@ async def run_user_key(context: "AgentContext") -> str | None:
     return key
 
 
+async def _agent_grant_owners(context: "AgentContext") -> tuple[str, ...] | None:
+    """The ids of the agent's owner, as which the skills the agent assigns (`context.agent_skills`) are seen:
+    `None` without an assignment. Without a resolvable owner in this org, or one who is removed or disabled,
+    no id (``()``), so nothing assigned loads."""
+    if not any(isinstance(n, str) and n for n in (getattr(context, "agent_skills", None) or ())):
+        return None
+    owner = getattr(context, "agent_owner_key", None)
+    if not owner or not isinstance(owner, str):
+        return ()
+    try:
+        doc = await context.graph_provider.get_document(owner, CollectionNames.USERS.value, raise_on_error=True)
+        if not doc and context.org_id:
+            # A durable run pins the owner's account id, not their graph key: read this org's user by it.
+            doc = await context.graph_provider.get_user_by_user_id(owner, org_id=context.org_id)
+            owner = doc.get("_key") if isinstance(doc, dict) else None
+    except Exception:
+        return ()
+    if not owner:
+        return ()
+    # A grant ends with its owner: an owner who was removed or switched off sees nothing, and
+    # a record with no org, or in another org, is not this org's owner.
+    if not isinstance(doc, dict) or doc.get("orgId") != context.org_id or not is_live_identity(doc):
+        return ()
+    # The owner's account id, which a skill stored before owner keys may still carry.
+    return (owner, *await vetted_owner_aliases(context.graph_provider, owner, (doc.get("userId"),)))
+
+
 async def build_runtime_skill_manager(
     context: "AgentContext", transport_registry: "TransportRegistry",
     *, provenance: "Callable[[], SkillProvenance] | None" = None,
@@ -432,6 +460,7 @@ async def build_runtime_skill_manager(
     if not owner_key and config.learning_enabled:
         log_event(logger, "skills.learning_skipped", level=logging.INFO, reason="runner_unresolved")
     aliases = await vetted_owner_aliases(context.graph_provider, owner_key, (context.user_id,)) if owner_key else ()
+    grant_owners = await _agent_grant_owners(context)
     manager = await _build_manager(
         context.graph_provider, context.org_id, owner_key or "", config,
         retrieval_service=context.retrieval_service,
@@ -446,6 +475,11 @@ async def build_runtime_skill_manager(
         origins=origins,
         own_skills=own_skills,
         account_id=aliases[0] if aliases else None,
+        agent_grant_owners=grant_owners,
+        # The owner's teams: a skill shared with one of them stays granted as the owner's own does.
+        agent_grant_teams=await member_teams(context.graph_provider, context.org_id, grant_owners[:1]) if grant_owners else (),
+        # A run's writes are the model's: it changes no shared skill (`GraphSkillStore._check_writable`).
+        run_writes=True,
     )
     schedule_builtin_skill_reconcile(context.graph_provider, context.org_id)
     return manager

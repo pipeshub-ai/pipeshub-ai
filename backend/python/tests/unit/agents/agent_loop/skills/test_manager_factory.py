@@ -308,6 +308,8 @@ class TestBuildRuntimeSkillManager:
         assert kwargs["visibility"] == SkillVisibility.of(["key-u", "u"], shared=["team-playbook"], teams=["ops"])
         graph.get_user_team_roles.assert_awaited_once_with("key-u", "o")
         assert kwargs["account_id"] == "u"
+        # No agent owner to resolve: the agent gives nothing. The run's writes are the model's.
+        assert (kwargs["agent_grant_owners"], kwargs["agent_grant_teams"], kwargs["run_writes"]) == ((), (), True)
 
     @pytest.mark.asyncio
     async def test_a_key_from_the_request_is_used_only_when_it_is_the_callers_user_in_this_org(self) -> None:

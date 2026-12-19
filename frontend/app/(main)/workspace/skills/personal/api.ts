@@ -339,11 +339,21 @@ export const SkillsApi = {
 
   // ── Sharing ──
 
-  /** Replaces who a skill is shared with: the owner only. An empty list makes it private again. */
-  async shareSkill(name: string, shares: SkillShareEntry[]): Promise<void> {
-    await apiClient.post(`${BASE_URL}/${encodeURIComponent(name)}/publish`, {
-      shares: shares.map(({ target, id, role }) => ({ target, id: target === 'org' ? null : id, role })),
-    });
+  /**
+   * Replaces who a skill is shared with: the owner only. An empty list makes it private again. `expectedUpdatedAt`
+   * is the skill's `updatedAt` the list was read at (If-Match): a skill saved since is refused with 409.
+   */
+  async shareSkill(
+    name: string,
+    shares: SkillShareEntry[],
+    expectedUpdatedAt?: string | number | null,
+  ): Promise<void> {
+    const token = expectedUpdatedAt === null || expectedUpdatedAt === undefined ? '' : String(expectedUpdatedAt);
+    await apiClient.post(
+      `${BASE_URL}/${encodeURIComponent(name)}/publish`,
+      { shares: shares.map(({ target, id, role }) => ({ target, id: target === 'org' ? null : id, role })) },
+      token ? { headers: { 'If-Match': token } } : undefined,
+    );
   },
 
   async rollback(name: string, version: string): Promise<SkillMetadata> {

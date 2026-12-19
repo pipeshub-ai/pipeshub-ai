@@ -24,6 +24,7 @@ from app.agents.agent_loop.skills import graph_store
 
 READS = frozenset({
     "get_document", "get_nodes_by_filters", "get_edge", "get_edges_to_node", "get_edges_from_node", "check_agent_permission",
+    "get_user_by_user_id",
 })
 CREATES = frozenset({"create_node_if_absent"})
 # Method -> where its expectation is: (positional index, keyword).
@@ -57,6 +58,7 @@ ALLOWED = {
 PASSED = {
     ("get_referential_usage", "collect_referential_usage"),
     ("in_force", "member_teams"),
+    ("_agent_owner_sees", "member_teams"),
     # Called with no skill doc: it deletes only revision docs (those the deleted creation and its predecessors archived)
     # and their files, after the bound delete of the skill landed; never a skill doc.
     ("delete_skill", "_erase_skill"),

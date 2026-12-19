@@ -1091,18 +1091,25 @@ async def command_provenance(
 
 
 @router.post("/{name}/publish", dependencies=[Depends(require_scopes(OAuthScopes.SKILL_WRITE))])
-async def publish_command(request: Request, name: str, payload: PublishRequest) -> JSONResponse:
+async def publish_command(
+    request: Request,
+    name: str,
+    payload: PublishRequest,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> JSONResponse:
     """Share a skill (any skill, not only a /command) with people, teams and the whole org, each as an editor or a
     viewer, replacing its shares; an empty list takes it back to its owner alone. Only its owner shares it. A
     person must be a member of the caller's org and a team one of its teams: their ids come from the body, so they
-    are checked here."""
+    are checked here. ``If-Match``: the skill's ``updatedAt`` the list was read at; a skill saved since is a 409,
+    so a list read before another change never replaces it."""
     if payload.shares is None and payload.scope is None:
         raise HTTPException(status_code=400, detail="Say who to share the skill with: shares.")
+    expected_updated_at = _parse_if_match(if_match)
     manager, ctx = await _build_manager(request)
-    # A skill the caller cannot see is a 404; one they can is the owner's to share, whatever their role.
-    await _load_skill_metadata(manager, name)
+    # A skill the caller cannot see is a 404; a builtin is no one's to share; any other is its owner's alone.
+    if (await _load_skill_metadata(manager, name)).source == SkillSource.BUILTIN:
+        raise HTTPException(status_code=403, detail=f"{name!r} is a built-in skill and cannot be shared.")
     _require_owner_of(ctx, await ctx["store"].sharing(name), "share")
-    await _reject_if_builtin_skill(manager, name, ctx)
     graph: IGraphDBProvider = ctx["graph_provider"]
     org_id = current_org_id()
     shares: list[SkillShare] = []
@@ -1123,7 +1130,7 @@ async def publish_command(request: Request, name: str, payload: PublishRequest) 
         if user["_key"] != ctx["userKey"]:  # type: ignore[index]
             shares.append(SkillShare(ShareTarget.USER, user["_key"], entry.role))  # type: ignore[index]
     try:
-        sharing = await ctx["store"].share(name, shares)
+        sharing = await ctx["store"].share(name, shares, expected_updated_at=expected_updated_at)
     except SkillConflictError as e:
         raise _handle_conflict_error(e) from e
     except RegistryError as e:
@@ -1155,6 +1162,11 @@ async def transfer_skills(request: Request, payload: TransferRequest) -> JSONRes
     if heir["_key"] == source["_key"]:  # type: ignore[index]
         raise HTTPException(status_code=400, detail="The new owner is the same user.")
     actor = await _get_user_key(_get_user_context(request)["userId"], graph, services["logger"])
+    if heir["_key"] == actor:  # type: ignore[index]
+        # An admin has no access of their own to members' skills; a transfer must not give them one.
+        raise HTTPException(
+            status_code=400, detail="You cannot transfer skills to yourself. Choose another member as the new owner.",
+        )
     moved = await move_skills(
         graph, org_id, [source["_key"], source.get("userId")], heir["_key"], actor=actor,  # type: ignore[index]
     )
@@ -1367,6 +1379,8 @@ async def rename_skill(
 async def deprecate_skill(request: Request, name: str, payload: DeprecateRequest) -> JSONResponse:
     manager, ctx = await _build_manager(request)
     await _reject_if_builtin_skill(manager, name, ctx)
+    # Deprecating retires the skill for everyone who uses it: its owner's alone, as disabling is.
+    _require_owner_of(ctx, await ctx["store"].sharing(name), "deprecate")
     try:
         ok = await manager.deprecate(name, payload.reason, payload.replaced_by)
     except SkillConflictError as e:

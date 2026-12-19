@@ -978,7 +978,8 @@ class TestErasure:
         assert await erase_skill_author(graph, "org-1", ["user-1"]) == (1, 1)
         assert _KEY not in graph._col(_SKILLS) and not [v for v in graph._col(_VERSIONS).values() if v["name"] == _NAME]
         shared = graph._col(_SKILLS)["org-1_shared-one"]
-        assert (shared["createdBy"], shared["authorFormer"]) == (None, True)
+        # The removed author's id stays, owning nothing, for an admin's transfer.
+        assert (shared["createdBy"], shared["authorFormer"]) == ("user-1", True)
         assert graph._col(_SKILLS)["org-1_pack-a"]["createdBy"] == SEED_IDENTITY  # a builtin is not anyone's
         reader = GraphSkillStore(graph, "org-1", "reader", visibility=SkillVisibility.everyone())
         assert await reader.get_resources("shared-one") == {"notes.md": "shared"}
