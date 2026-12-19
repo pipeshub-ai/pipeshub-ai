@@ -34,6 +34,7 @@ from app.edition_config import (
 from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
+from app.utils.before_consumers import run_before_consumers
 from app.utils.env_flags import (
     AGENT_HARNESS_WORKER_ENABLED,
     env_flag,
@@ -322,6 +323,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     query_rate = QueryRateBinding(app_container.config_service(), logger)
     app.state.query_rate = query_rate
     await query_rate.start()
+
+    # Whatever must be ready before the first message is taken (registered at import time).
+    await run_before_consumers("query", app_container)
 
     # Start all message consumers centrally
     try:

@@ -207,6 +207,7 @@ from app.telemetry.modules.record_storage_metrics import record_recovery_org_pas
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
 from app.utils import error_class, graph_call_metrics
+from app.utils.before_consumers import run_before_consumers
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
 from app.utils.gc_startup import freeze_startup_heap
@@ -4228,6 +4229,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await register_scope_generation(app_container.config_service(), logger)
 
+
+    # Whatever must be ready before the first message is taken (registered at import time).
+    await run_before_consumers("indexing", app_container)
 
     # Start all message consumers centrally
     try:

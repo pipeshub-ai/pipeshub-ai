@@ -34,6 +34,7 @@ from app.edition_config import (
 )
 from app.modules.demo_data.router import demo_data_router
 from app.utils import error_class
+from app.utils.before_consumers import run_before_consumers
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
 from app.utils.logging_fields import log_event
@@ -1826,6 +1827,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             app.state.stale_sync_repair_task = spawn_detached(
                 repair_stale_syncs_forever(graph_provider, logger), name="stale_sync_repair",
             )
+
+        # Whatever must be ready before a sync or a consumer runs (registered at import time).
+        await run_before_consumers("connectors", app_container)
 
         # Refreshes OAuth tokens, so it has to land before connector init() runs
         # against credentials that expired during downtime.
