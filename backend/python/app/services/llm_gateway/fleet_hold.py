@@ -27,6 +27,7 @@ from app.services.llm_gateway.fleet_breaker import (
     FleetBreaker,
     FleetBreakerUnavailable,
 )
+from app.services.notification.notification_service import event_is_live
 from app.services.notification.types import (
     NotificationOrigin,
     NotificationRecipientRole,
@@ -262,13 +263,16 @@ def _scope_of(key: str, prefix: str, suffix: str) -> str | None:
     return scope or None
 
 
+_HOLD_EMAIL = "indexing.providerHoldEmail"
+
+
 def notice_document(entry: HoldEntry, edge: str, *, now_ms: int) -> dict[str, Any]:
     """The notification document of a hold (``enter``) or its release. No credential, no provider key digest."""
     entering = edge == "enter"
     size = "large" if entry.cls == "l" else "small"
     minutes = max(0, int((now_ms - entry.since_ms) / 60000))
     notice_type = NotificationType.INDEXING_PROVIDER_ON_HOLD if entering else NotificationType.INDEXING_PROVIDER_HOLD_RELEASED
-    return {
+    document: dict[str, Any] = {
         "orgId": entry.org_id,
         "type": notice_type.value,
         "severity": (NotificationSeverity.WARNING if entering else NotificationSeverity.SUCCESS).value,
@@ -294,6 +298,10 @@ def notice_document(entry: HoldEntry, edge: str, *, now_ms: int) -> dict[str, An
         "recipientRoles": [NotificationRecipientRole.ADMIN.value],
         "isDeleted": False,
     }
+    # The inbox notice is long live; its email is new and has its own switch.
+    if event_is_live(_HOLD_EMAIL, shadow=False):
+        document["emailIntent"] = {"template": _HOLD_EMAIL, "title": document["title"], "message": document["message"]}
+    return document
 
 
 async def run_hold_leader(

@@ -13,6 +13,11 @@ import {
   recordEvent,
   recordServiceActivity,
 } from '../../../libs/services/telemetry/telemetry-impl'
+import {
+  TOKEN_CREATED,
+  TOKEN_REVOKED,
+  notifyOwner,
+} from '../../notification/registry/account-events';
 
 @injectable()
 export class PatController {
@@ -64,6 +69,11 @@ export class PatController {
         domain: domainFromEmail(email),
       })
 
+      notifyOwner(TOKEN_CREATED, orgId as string, userId as string, {
+        subjectId: token.id,
+        name: data.name,
+      });
+
       res.status(201).json({
         message: 'Personal access token created successfully',
         token,
@@ -109,6 +119,9 @@ export class PatController {
         typeof req.body?.reason === 'string' ? req.body.reason : undefined
 
       await this.patService.revokeToken(orgId, userId, tokenId, reason)
+      notifyOwner(TOKEN_REVOKED, orgId as string, userId as string, {
+        subjectId: tokenId,
+      });
 
       res.json({ message: 'Personal access token revoked successfully' })
     } catch (error) {
@@ -205,6 +218,28 @@ export class PatController {
     }
   }
 
+  // shortcut: pages through the org's live tokens (first 1000), a repository lookup by id if orgs outgrow it.
+  private async tokenOwner(
+    orgId: string,
+    tokenId: string,
+  ): Promise<string | undefined> {
+    try {
+      for (let page = 1; page <= 10; page += 1) {
+        const { data, pagination } = await this.patService.listAllTokens(
+          orgId,
+          page,
+          100,
+        );
+        const found = data.find((t) => t.id === tokenId);
+        if (found) return found.userId || undefined;
+        if (page >= pagination.totalPages) break;
+      }
+    } catch {
+      // The revoke goes ahead without a notice.
+    }
+    return undefined;
+  }
+
   /**
    * Revoke any user's personal access token in the org by id.
    * Route-gated to org admins (see `userAdminCheck` in `pat.routes.ts`).
@@ -221,7 +256,14 @@ export class PatController {
       const reason =
         typeof req.body?.reason === 'string' ? req.body.reason : undefined
 
+      // Looked up first: a revoked token is no longer listed.
+      const owner = await this.tokenOwner(orgId as string, tokenId);
+
       await this.patService.adminRevokeToken(orgId, adminUserId, tokenId, reason)
+      if (owner)
+        notifyOwner(TOKEN_REVOKED, orgId as string, owner, {
+          subjectId: tokenId,
+        });
 
       res.json({ message: 'Personal access token revoked successfully' })
     } catch (error) {

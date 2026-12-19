@@ -2854,6 +2854,28 @@ async def get_agent_names_internal(
     return answer
 
 
+async def _shared_with(graph_provider: IGraphDBProvider, agent_id: str, logger: Logger) -> dict[str, list[str]]:
+    """The users (by user id) and teams an agent is shared with, read before it is deleted so Node can tell them.
+    A failed read tells no one and does not stop the delete."""
+    from app.agents.agent_purge import _source
+
+    try:
+        edges = await graph_provider.get_edges_to_node(
+            f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}", CollectionNames.PERMISSION.value, raise_on_error=True,
+        )
+        grantees = [_source(edge) for edge in edges or []]
+        users = []
+        for coll, key in grantees:
+            if coll == CollectionNames.USERS.value:
+                user = await graph_provider.get_document(key, CollectionNames.USERS.value)
+                if isinstance(user, dict) and user.get("userId"):
+                    users.append(user["userId"])
+    except Exception as e:
+        error_class.log_failure(logger, "agent.route.failed", e, op="delete_audience", include_error_text=False)
+        return {}
+    return {"notifyUsers": users, "notifyTeams": [key for coll, key in grantees if coll == CollectionNames.TEAMS.value]}
+
+
 @router.delete("/{agent_id}", dependencies=[_AGENT_ID_LOG, Depends(require_scopes(OAuthScopes.AGENT_WRITE))])
 async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
     """Soft-delete an agent (tombstone) using a transaction to ensure atomicity."""
@@ -2878,6 +2900,7 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
             raise AgentNotFoundError(agent_id)
 
         agent.update(perm)
+        audience = await _shared_with(services["graph_provider"], agent_id, services["logger"])
 
         # Begin transaction for atomic deletion
         txn_id = await services["graph_provider"].begin_transaction(
@@ -2924,6 +2947,8 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
             content={
                 "status": "success",
                 "message": "Agent deleted successfully",
+                **audience,
+                "name": agent.get("name"),
                 "deleted": {
                     "agents": 1,
                     "toolsets": 0,
