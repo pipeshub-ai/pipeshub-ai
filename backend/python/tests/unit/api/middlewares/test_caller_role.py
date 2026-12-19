@@ -104,7 +104,7 @@ class TestFetchCallerRole:
             ({"role": "member", "kind": ["service"]}, "person"),
         ],
     )
-    async def test_only_an_exact_service_kind_is_a_service_account(self, body, kind):
+    async def test_only_an_exact_service_kind_is_a_service_account(self, body: dict[str, object], kind: str) -> None:
         """An unknown or missing kind is a person: it never widens what the caller may receive."""
         with _node(lambda _: httpx.Response(200, json=body)):
             result = await fetch_caller_role(_request(_BEARER), _config_service())
