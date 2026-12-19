@@ -203,6 +203,13 @@ async def expect_a_nested_value_as_read(provider: IGraphDBProvider, key: str) ->
     assert not await provider.update_node_fields_if_match(key, MAPPING, {"documentId": "stale"}, {"retired": read})
     stored = await _stored(provider, key)
     assert (stored["documentId"], stored["retired"]) == ("first", moved)
+    # The same for the many-node write and for the match field of the whole-node write.
+    assert await provider.update_nodes_fields_if_match(MAPPING, [(key, {"documentId": "rows"}, {"retired": moved})]) == [key]
+    assert await provider.update_nodes_fields_if_match(MAPPING, [(key, {"documentId": "stale"}, {"retired": read})]) == []
+    node = {"id": key, "switchSeq": 2, "documentId": "node", "retired": read}
+    assert not await provider.update_node_if_match(key, MAPPING, node, "retired", read)
+    assert await provider.update_node_if_match(key, MAPPING, node, "retired", moved)
+    assert await _stored(provider, key) == {**await _stored(provider, key), "documentId": "node", "retired": read}
 
 
 async def test_update_node_fields_if_match_can_expect_a_nested_value(graph) -> None:
