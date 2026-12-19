@@ -484,7 +484,9 @@ services:
       # only — the shrink brake always reads true cgroup occupancy.
       - GOVERNOR_BASELINE_MEMORY_MB=${GOVERNOR_BASELINE_MEMORY_MB:-}
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
-      # LLM calls in flight per LLM-calling service (default 24). Blank keeps it.
+      # Indexing LLM calls in flight per LLM-calling service (default 4, which leaves the
+      # model's rate limit room for chat). Blank keeps it. MAX_CONCURRENT_INDEXING_LLM_CALLS is its older name.
+      - INDEXING_LLM_MAX_CONCURRENCY=${INDEXING_LLM_MAX_CONCURRENCY:-}
       - MAX_CONCURRENT_INDEXING_LLM_CALLS=${MAX_CONCURRENT_INDEXING_LLM_CALLS:-}
       # CPUs and bytes of memory the capacity plan may use, instead of the container's
       # limits. Blank derives them from the container.

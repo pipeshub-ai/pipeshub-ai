@@ -2077,6 +2077,8 @@ agent_skills_schema = {
             "resourceSizes": {"type": "array", "items": {"type": "number"}},
             "resourceSha256": {"type": "array", "items": {"type": "string"}},
             "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # A warning per file ("" for none), index-aligned with `resourcePaths`; absent on older documents.
+            "resourceWarnings": {"type": "array", "items": {"type": "string"}},
             # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             # Legacy nested {path: content} map from before the parallel-array
@@ -2100,9 +2102,13 @@ agent_skills_schema = {
             "invocationUser": {"type": "boolean"},
             "invocationModel": {"type": "boolean"},
             "commandArguments": {"type": ["string", "null"]},
-            # Sharing (SLASH1 S4): absent is personal; `teamId` names the team of a team skill.
+            # Sharing (SLASH1 S4): absent is personal; `teamId` names the team of a team skill. Written before shares
+            # had roles; a skill with `shares` holds "personal" here.
             "scope": {"type": "string", "enum": ["personal", "team", "org"]},
             "teamId": {"type": ["string", "null"]},
+            # Who it is shared with: `user:<user key>:<role>`, `team:<team key>:<role>` or `org::<role>`, role
+            # `editor` or `viewer` (`graph_store.SkillShare`).
+            "shares": {"type": "array", "items": {"type": "string"}},
             # The author was erased and the skill passed to the org (`createdBy` is then null).
             "authorFormer": {"type": "boolean"},
             # The conversations whose runs wrote its content (FOLLOWUPS1-1): erasing one erases the skill.
@@ -2175,6 +2181,8 @@ agent_skill_versions_schema = {
             "resourceSizes": {"type": "array", "items": {"type": "number"}},
             "resourceSha256": {"type": "array", "items": {"type": "string"}},
             "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # A warning per file ("" for none), index-aligned with `resourcePaths`; absent on older documents.
+            "resourceWarnings": {"type": "array", "items": {"type": "string"}},
             # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             "resources": {"type": "object"},
@@ -2184,6 +2192,7 @@ agent_skill_versions_schema = {
             # The revised skill's author and scope as archived, so an erased author's revisions are found after a delete.
             "createdBy": {"type": ["string", "null"]},
             "scope": {"type": "string"},
+            "shares": {"type": "array", "items": {"type": "string"}},
             # The archived state's own updatedAtTimestamp: a version superseded in more than one state (a resource
             # write keeps the version) has a row per state, and readers take the latest.
             "stateUpdatedAtTimestamp": {"type": "number"},
@@ -2200,7 +2209,7 @@ agent_skill_versions_schema = {
 
 # Raised by one with every change to ``agent_skills_schema`` or ``agent_skill_versions_schema``; applied as
 # ``RECORD_SCHEMA_GENERATION`` is, so an older start that put its schema back is repaired by a newer process's poll.
-AGENT_SKILLS_SCHEMA_GENERATION = 3
+AGENT_SKILLS_SCHEMA_GENERATION = 4
 agent_skills_schema["rule"]["$comment"] = f"pipeshub-agent-skills-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"
 agent_skill_versions_schema["rule"]["$comment"] = (
     f"pipeshub-agent-skill-versions-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"

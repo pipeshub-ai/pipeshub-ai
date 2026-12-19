@@ -6495,7 +6495,9 @@
         "previewCut": "Die ersten 200 KB werden angezeigt. Laden Sie die Datei herunter, um alles zu sehen.",
         "previewError": "Die Datei konnte nicht geöffnet werden",
         "removeTitle": "{{path}} löschen?",
-        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei."
+        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei.",
+        "downloadWarnTitle": "{{path}} herunterladen?",
+        "downloadAnyway": "Herunterladen"
       },
       "versions": {
         "empty": "Noch kein Versionsverlauf.",
@@ -6523,15 +6525,16 @@
         "preview": "Vorschau",
         "previewError": "Vorschau dieses Skills konnte nicht geladen werden",
         "confirmImport": "Skill importieren",
+        "confirmWithoutRefused": "Ohne diese Dateien importieren",
         "source": "Quelle: {{source}}",
         "resourceCount_one": "{{count}} Ressource",
         "resourceCount_other": "{{count}} Ressourcen",
         "nameHint": "Kleinbuchstaben im Kebab-Case. Ändern Sie den Namen, wenn der ursprüngliche Name bereits von einem integrierten Skill verwendet wird (z. B. pptx).",
         "nameInvalid": "Der Name darf nur Kleinbuchstaben, Zahlen und einzelne Bindestriche enthalten.",
         "originalName": "Ursprünglicher Name: {{name}}",
-        "skippedBinary_one": "{{count}} Datei wurde nicht importiert. Siehe die Warnungen.",
-        "skippedBinary_other": "{{count}} Dateien wurden nicht importiert. Siehe die Warnungen.",
-        "filesLabel": "Dateien im Paket"
+        "filesLabel": "Dateien im Paket",
+        "refusedTitle": "Dateien, die nicht importiert werden können",
+        "refusedNote": "Es wird nichts importiert, es sei denn, Sie importieren den Skill ohne diese Dateien."
       },
       "candidates": {
         "title": "Ausstehende Skill-Vorschläge",
@@ -6570,16 +6573,29 @@
         "sampleArguments": "Beispielargumente",
         "tryIt": "Ausprobieren",
         "saveFirst": "Speichern Sie Ihre Änderungen, um sie auszuprobieren.",
-        "share": "Wer ihn verwenden kann",
-        "shareDescription": "Ein geteilter Befehl erscheint im /-Menü aller, mit denen er geteilt ist, zusammen mit dem Namen seines Autors.",
-        "sharePersonal": "Nur Sie",
-        "shareTeam": "Team: {{team}}",
-        "shareOrg": "Alle in Ihrer Organisation",
-        "shareError": "Gespeichert, aber der Befehl konnte nicht geteilt werden. Versuchen Sie es erneut.",
         "problemShadowed": "Durch den integrierten Befehl /{{name}} verdeckt. Benennen Sie ihn um, um ihn zu verwenden.",
         "shadowedTitle": "Einige Befehle werden von integrierten Befehlen verdeckt",
         "shadowedBody": "PipesHub hat jetzt integrierte Befehle mit diesen Namen, daher wird der integrierte ausgeführt. Benennen Sie diese um, um sie zu verwenden:",
         "shadowedDismiss": "Verstanden"
+      },
+      "sharing": {
+        "title": "{{name}} teilen",
+        "share": "Teilen",
+        "owner": "Eigentümer",
+        "editor": "Bearbeiter",
+        "editorDescription": "Kann Inhalt und Dateien ändern",
+        "viewer": "Betrachter",
+        "viewerDescription": "Kann ihn lesen und verwenden",
+        "org": "Alle in Ihrer Organisation",
+        "orgDescription": "Alle in der Organisation können diesen Skill finden und verwenden.",
+        "orgOff": "Kein Zugriff",
+        "orgError": "Der Zugriff der Organisation konnte nicht geändert werden. Versuchen Sie es erneut.",
+        "sharedBy": "Geteilt von {{author}} · {{role}}",
+        "formerMember": "ein ehemaliges Mitglied",
+        "viewerReadOnly": "Von {{author}} mit Ihnen zum Lesen und Verwenden geteilt. Nur der Eigentümer oder ein Bearbeiter kann ihn ändern.",
+        "editorNotice": "Von {{author}} mit Ihnen als Bearbeiter geteilt. Nur der Eigentümer kann ihn teilen oder löschen.",
+        "filterAll": "Alle",
+        "filterShared": "Mit mir geteilt"
       },
       "scan": {
         "findingsTitle": "Was der Scanner gefunden hat",

@@ -378,6 +378,29 @@ class TestSecSc10NodeInstalls(SupplyChainCase):
         self.fx.write("web/Dockerfile", "FROM scratch\nRUN npm ci --omit=dev --ignore-scripts && npm uninstall x && npm run build\n")
         self.assertEqual(self.fx.rules(), [])
 
+    def test_sec_sc_10_an_install_that_only_writes_the_lock_passes(self) -> None:
+        self.fx.write("scripts/vendor.sh", (
+            'cd web && npm install --package-lock-only --ignore-scripts "file:x.tgz"\n'
+            "npm install --package-lock-only --ignore-scripts=false --ignore-scripts\n"
+            "npm install --no-ignore-scripts --package-lock-only --ignore-scripts\n"
+        ))
+        self.assertEqual(self.fx.rules(), [])
+
+    def test_sec_sc_10_a_lock_only_install_that_may_run_scripts_or_installs_fails(self) -> None:
+        self.fx.write("scripts/vendor.sh", (
+            "npm install --package-lock-only\n"
+            "npm install --package-lock-only=false --ignore-scripts\n"
+            "npm install --package-lock-only-ish --ignore-scripts\n"
+            "npm install --package-lock-only --ignore-scripts=false\n"
+            "npm install --package-lock-only --ignore-scripts --ignore-scripts=false\n"
+            "npm install --package-lock-only --ignore-scripts --package-lock-only=false\n"
+            "npm install --package-lock-only --ignore-scripts --no-ignore-scripts\n"
+            "npm install --package-lock-only --ignore-scripts --no-package-lock-only\n"
+            "yarn install --package-lock-only --ignore-scripts\n"
+        ))
+        findings = self.assertOnly("NODE-CI")
+        self.assertEqual(sorted(f.path for f in findings), [f"scripts/vendor.sh:{n}" for n in range(1, 10)])
+
     def test_sec_sc_10_a_lock_entry_without_integrity_fails(self) -> None:
         del self.fx.lock_json["packages"]["node_modules/left-pad"]["integrity"]
         self.fx.write_node_lock()
