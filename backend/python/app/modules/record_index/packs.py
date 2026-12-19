@@ -33,9 +33,18 @@ import re
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal, Protocol, override, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, override, runtime_checkable
 
 from app.models.entities import RecordType
+from app.modules.attributes import keys
+from app.modules.attributes.contracts import (
+    MajorStatus,
+    check_contract,
+    is_deprecated,
+    major_of,
+    version_of,
+)
+from app.modules.attributes.core_keys import is_core_key
 from app.modules.record_index.catalog import (
     ANY_SOURCE,
     AttributeDefinition,
@@ -44,6 +53,7 @@ from app.modules.record_index.catalog import (
     attribute_key,
 )
 from app.modules.retrieval import record_fields
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -51,15 +61,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: Major.minor. A minor bump only adds optional members; a major bump may break packs written for an older major.
-DOMAIN_PACK_CONTRACT_VERSION = "1.0"
-
-MajorStatus = Literal["current", "deprecated"]
+#: 1.1 adds: the definition's keyword-only fields and types, ``pack_attribute(namespaced=True)`` keys
+#: ``*/<pack>.<field_id>``, and the core's consumer of ``resolvers()`` (``relations.resolve_relation``).
+DOMAIN_PACK_CONTRACT_VERSION = "1.1"
+#: The ontology registry's own keys are origin ``pack:core``; no pack may take that name.
+RESERVED_PACK_NAMES = frozenset({"core"})
 #: The majors this release loads. A deprecated major still loads, with one warning per pack; a major leaves the table
 #: only in a release made 12 months or more after the next major shipped (docs/domain-packs.md, "Stability").
 SUPPORTED_CONTRACT_MAJORS: Mapping[str, MajorStatus] = MappingProxyType({"1": "current"})
 
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
-_VERSION = re.compile(r"^(\d+)\.(\d+)$")
 _FIELD_ALIAS = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _RECORD_TYPE_ALIAS = re.compile(r"^[A-Z][A-Z0-9_]{0,62}$")
 #: The org and connector the contract check asks ``kinds`` about; any answer, including none, is fine.
@@ -139,27 +150,49 @@ class DomainPack(Protocol):
 
 
 def pack_attribute(pack: str, field_id: str, label: str, attr_type: AttributeType, *, description: str = "",
-                   aliases: Sequence[str] = (), visibility: Visibility = Visibility.RECORD) -> AttributeDefinition:
-    """An attribute a pack defines across sources: key ``*/<field_id>``, origin ``pack:<pack>``."""
-    return AttributeDefinition(key=attribute_key(ANY_SOURCE, field_id), label=label, type=attr_type, connector_name="",
+                   aliases: Sequence[str] = (), visibility: Visibility = Visibility.RECORD,
+                   namespaced: bool = False) -> AttributeDefinition:
+    """An attribute a pack defines across sources, origin ``pack:<pack>``. Key ``*/<pack>.<field_id>`` when
+    ``namespaced`` (1.1; no core key or other pack's key can collide with it), else the 1.0 key ``*/<field_id>``."""
+    key = keys.pack_key(pack, field_id) if namespaced else attribute_key(ANY_SOURCE, field_id)
+    return AttributeDefinition(key=key, label=label, type=attr_type, connector_name="",
                                connector_id=ANY_SOURCE, origin=f"pack:{pack}", description=description,
                                aliases=tuple(aliases), visibility=visibility)
 
 
 def _major(pack: object) -> str | None:
-    found = _VERSION.match(str(getattr(pack, "contract_version", "")))
-    return found.group(1) if found else None
+    return major_of(getattr(pack, "contract_version", ""))
 
 
 def _version_problems(pack: object, supported: Mapping[str, MajorStatus]) -> list[str]:
-    version = str(getattr(pack, "contract_version", ""))
-    major = _major(pack)
-    if major is None:
-        return [f"contract_version {version!r} is not major.minor"]
-    if major not in supported:
-        return [f"targets contract {version}, PipesHub serves {DOMAIN_PACK_CONTRACT_VERSION} "
-                f"(majors {', '.join(sorted(supported, key=int))})"]
-    return []
+    return check_contract("domain_pack", str(getattr(pack, "contract_version", "")), supported,
+                          serves=DOMAIN_PACK_CONTRACT_VERSION)
+
+
+def _targets_1_0(pack: object) -> bool:
+    """A pack written for 1.0 keeps 1.0's key rules: ``*/<field_id>`` with any field id, dots included."""
+    return version_of(getattr(pack, "contract_version", "")) == (1, 0)
+
+
+def _namespace_problem(key: str, pack: str) -> str | None:
+    """Why a 1.1 pack's ``*`` key breaks the namespace rule; None when it keeps it. A key without a prefix is a 1.0-style
+    key and stays legal in every 1.x."""
+    try:
+        parsed = keys.parse_key(key)
+    except keys.InvalidKey:
+        return f"attribute {key} does not follow the key grammar"
+    if len(parsed.parts) != 1:
+        return f"attribute {key} has several parts; a pack key is one '{pack}.<field_id>' part"
+    owner = parsed.pack
+    if owner is not None and owner != pack:
+        return f"attribute {key} is in pack {owner!r}'s namespace, not '{pack}.'"
+    return None
+
+
+def bare_keys(attributes: Iterable[object], pack: str) -> int:
+    """How many of a pack's attributes use a 1.0 key without the pack's namespace."""
+    prefix = f"{ANY_SOURCE}/{pack}{keys.PACK_SEPARATOR}"
+    return sum(1 for a in attributes if isinstance(a, AttributeDefinition) and not a.key.startswith(prefix))
 
 
 def _attribute_problems(pack: DomainPack) -> list[str]:
@@ -178,6 +211,8 @@ def _attribute_problems(pack: DomainPack) -> list[str]:
             problems.append(f"attribute {a.key} is scoped to {a.connector_id!r}; a pack's attributes are scoped '*'")
         if a.origin != f"pack:{pack.name}":
             problems.append(f"attribute {a.key} has origin {a.origin!r}, not 'pack:{pack.name}'")
+        if not _targets_1_0(pack) and (problem := _namespace_problem(a.key, pack.name)) is not None:
+            problems.append(problem)
         if a.key in seen:
             problems.append(f"attribute {a.key} is defined twice")
         seen.add(a.key)
@@ -249,6 +284,8 @@ def check_pack(pack: object, *, supported_majors: Mapping[str, MajorStatus] = SU
     problems = _version_problems(pack, supported_majors)
     if not _NAME.match(str(pack.name)):
         problems.append(f"name {pack.name!r} is not lower_snake_case of 2 to 63 characters")
+    elif pack.name in RESERVED_PACK_NAMES:
+        problems.append(f"name {pack.name!r} is reserved")
     problems += _attribute_problems(pack)
     problems += _kind_problems(pack)
     problems += _resolver_problems(pack)
@@ -276,8 +313,15 @@ class PackRegistry:
         if problems:
             raise IncompatiblePack(f"pack {getattr(pack, 'name', pack)!r}: " + "; ".join(problems))
         self._packs[pack.name] = pack
+        try:
+            bare = bare_keys(pack.attributes(_PROBE[0]), pack.name)
+        except Exception:  # check_pack has just called it; a pack that now raises is handled where it answers
+            bare = 0
+        if bare:
+            # DEBUG, as the registration line: the keys still load on every 1.x, and a supported pack loads silently.
+            log_event(logger, "domain_pack.bare_keys_deprecated", level=logging.DEBUG, pack=pack.name, keys=bare)
         major = _major(pack) or "0"
-        if self._supported.get(major) == "deprecated":
+        if is_deprecated(pack.contract_version, self._supported):
             logger.warning("domain pack %s targets contract %s, deprecated; support ends 12 months after contract "
                            "%d.0 shipped, see docs/domain-packs.md", pack.name, pack.contract_version, int(major) + 1)
         logger.debug("domain pack registered: %s (contract %s)", pack.name, pack.contract_version)
@@ -296,8 +340,28 @@ class PackRegistry:
         return out
 
     def attributes(self, org_id: str) -> list[AttributeDefinition]:
-        return [a for a in self._each("attributes", lambda p: p.attributes(org_id))
-                if isinstance(a, AttributeDefinition) and a.connector_id == ANY_SOURCE]
+        out: list[AttributeDefinition] = []
+        for a in self._each("attributes", lambda p: p.attributes(org_id)):
+            if not isinstance(a, AttributeDefinition) or a.connector_id != ANY_SOURCE:
+                continue
+            if is_core_key(a.key):
+                # A 1.0 pack key without its namespace can name a core key added later: the core's meaning is kept.
+                self._warn_once(("attributes", "core", a.key, a.origin), "domain pack attribute %s from %s is a core "
+                                "key; the core's definition is kept and the pack's ignored", a.key, a.origin)
+                continue
+            if (owner := self._namespace_owner(a.key)) is not None and a.origin != f"pack:{owner}":
+                # A dotted 1.0 key can spell another pack's namespace; that pack owns it, whichever registered first.
+                self._warn_once(("attributes", "namespace", a.key, a.origin), "domain pack attribute %s from %s is in "
+                                "pack %s's namespace; that pack's definition is kept", a.key, a.origin, owner)
+                continue
+            out.append(a)
+        return out
+
+    def _namespace_owner(self, key: str) -> str | None:
+        """The registered pack whose ``*/<pack>.`` namespace ``key`` is in, if any."""
+        scope, _, field_id = key.partition(keys.KEY_SEPARATOR)
+        name, dot, _ = field_id.partition(keys.PACK_SEPARATOR)
+        return name if scope == ANY_SOURCE and dot and name in self._packs else None
 
     def kinds(self, org_id: str, connector_name: str, connector_id: str) -> list[KindRule]:
         return [k for k in self._each("kinds", lambda p: p.kinds(org_id, connector_name, connector_id))
