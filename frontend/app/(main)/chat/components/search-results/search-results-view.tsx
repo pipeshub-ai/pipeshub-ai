@@ -25,7 +25,7 @@ import {
 } from '@/chat/types';
 import { isRequestCancelledError } from '@/lib/api';
 import { searchScopeOf } from '@/chat/utils/search-scope';
-import { runSearch } from '@/chat/utils/run-search';
+import { latestSearchRefines, runSearch } from '@/chat/utils/run-search';
 import { SearchFilterRow } from './search-filter-row';
 import { HiddenForNoPersonNote } from './narrowing-notes';
 import {
@@ -191,7 +191,8 @@ export function SearchResultsView() {
   useEffect(() => {
     widenAbort.current?.abort();
     widenAbort.current = null;
-    setNarrowing(EMPTY_NARROWING);
+    // Asking the same search again with a build's filter keeps the person's own; a new search starts unfiltered.
+    if (!latestSearchRefines()) setNarrowing(EMPTY_NARROWING);
     setVisibleCount(SEARCH_PAGE_SIZE);
     setWidened(null);
     setWidening(false);
@@ -218,8 +219,10 @@ export function SearchResultsView() {
   const visible = shown.slice(0, visibleCount);
   const showingFiltered = !isSearching && !searchError && searchResults.length > 0;
   const rowExtras = useSearchFilterRowExtras(() => void runSearch(searchQuery, true));
-  // A filter the server applied can leave nothing, or be mid-search: its row stays so it can be changed or cleared.
-  const showsFilterRow = showingFiltered || (rowExtras.active && !!searchQuery);
+  // A filter the server applied can leave nothing, or be mid-search: its row stays so it can be changed or cleared, and
+  // while a refinement runs, so the control just changed keeps its focus.
+  const showsFilterRow =
+    showingFiltered || (!!searchQuery && (rowExtras.active || (isSearching && latestSearchRefines())));
 
   const searchEverything = async () => {
     widenAbort.current?.abort();
@@ -412,9 +415,7 @@ export function SearchResultsView() {
 
       {showsFilterRow && (
         <Flex direction="column" gap="2" style={{ marginBottom: 'var(--space-3)' }}>
-          <SearchFilterRow results={searchResults} value={narrowing} onChange={changeNarrowing}>
-            {rowExtras.controls}
-          </SearchFilterRow>
+          <SearchFilterRow results={searchResults} value={narrowing} onChange={changeNarrowing} extras={rowExtras} />
           {showingFiltered && activeFilters > 0 && (
             <Flex
               align="center"

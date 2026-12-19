@@ -80,7 +80,7 @@ afterEach(() => cleanup());
 
 describe('the results page filter row extension point', () => {
   it('adds nothing by default: the row holds its own three filters, and no row shows when nothing was found', () => {
-    expect(useSearchFilterRowExtras(() => undefined)).toEqual({ controls: null, active: false });
+    expect(useSearchFilterRowExtras(() => undefined)).toMatchObject({ controls: null, active: false });
     setResults([hit(1), hit(2)]);
     renderView();
     const row = filterRow();
@@ -100,6 +100,7 @@ describe('the results page filter row extension point', () => {
     rowExtras.hook = (searchAgain) => ({
       controls: <button type="button" onClick={searchAgain}>Extra filter</button>,
       active: true,
+      clear: vi.fn(),
     });
     search.mockResolvedValueOnce({ searchId: 's-2', searchResponse: { searchResults: [hit(3)] } });
     setResults([]);
@@ -112,5 +113,75 @@ describe('the results page filter row extension point', () => {
     expect(search).toHaveBeenCalledTimes(1);
     expect(search.mock.calls[0][0]).toMatchObject({ query: 'pricing', saveHistory: false });
     expect(useChatStore.getState().searchResults).toHaveLength(1);
+  });
+
+  it('Clear all counts and clears an extra filter with the row\'s own', async () => {
+    const clear = vi.fn();
+    rowExtras.hook = () => ({ controls: <span>Extra filter</span>, active: true, clear });
+    setResults([hit(1), hit(2)]);
+    renderView();
+    // One filter of the row's own and the extra one: two filters, so Clear all is offered.
+    fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Sharepoint Online' }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(screen.getByTestId('narrowing-count')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('narrowing-count')).toBeNull();
+  });
+
+  it('searching again with an extra filter keeps the person\'s own filters', async () => {
+    rowExtras.hook = (searchAgain) => ({
+      controls: <button type="button" onClick={searchAgain}>Extra filter</button>,
+      active: true,
+      clear: vi.fn(),
+    });
+    search.mockResolvedValueOnce({ searchId: 's-2', searchResponse: { searchResults: [hit(3)] } });
+    setResults([hit(1), hit(2)]);
+    renderView();
+    fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Sharepoint Online' }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await act(async () => {
+      fireEvent.click(within(filterRow() as HTMLElement).getByRole('button', { name: 'Extra filter' }));
+    });
+    expect(useChatStore.getState().searchResults).toHaveLength(1);
+    expect(screen.getByTestId('narrowing-count').textContent).toBe('Showing 1 of 1 result');
+  });
+
+  it('the row stays while clearing an extra filter searches again, so its control keeps focus', async () => {
+    let held = true;
+    let answer: (value: unknown) => void = () => undefined;
+    search.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    rowExtras.hook = (searchAgain) => ({
+      controls: (
+        <button
+          type="button"
+          onClick={() => {
+            held = false;
+            searchAgain();
+          }}
+        >
+          Extra filter
+        </button>
+      ),
+      active: held,
+      clear: vi.fn(),
+    });
+    setResults([]);
+    renderView();
+    const control = within(filterRow() as HTMLElement).getByRole('button', { name: 'Extra filter' });
+    control.focus();
+    await act(async () => {
+      fireEvent.click(control);
+    });
+    expect(useChatStore.getState().isSearching).toBe(true);
+    expect(control.isConnected).toBe(true);
+    expect(document.activeElement).toBe(control);
+    // The refinement found nothing and no filter is held: as before, no row.
+    await act(async () => {
+      answer({ searchId: 's-3', searchResponse: { searchResults: [] } });
+    });
+    expect(filterRow()).toBeNull();
   });
 });

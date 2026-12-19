@@ -11,6 +11,15 @@ import { SEARCH_FETCH_LIMIT } from '../components/search-results/narrowing';
 let currentSearchAbort: AbortController | null = null;
 /** Increments on each submit so superseded requests never clear loading for a newer search. */
 let searchSubmitGeneration = 0;
+let latestRefines = false;
+
+/**
+ * Whether the latest search is `refine`: the same search asked again with other filters. The results page then keeps
+ * the narrowing the person chose, and its filter row, through the new answer.
+ */
+export function latestSearchRefines(): boolean {
+  return latestRefines;
+}
 
 /**
  * Runs `query` on the search page and puts its answer in the chat store. `refine`: the same search asked again with
@@ -24,6 +33,7 @@ export async function runSearch(query: string, refine = false): Promise<void> {
     currentSearchAbort.abort();
   }
   const myGeneration = ++searchSubmitGeneration;
+  latestRefines = refine;
   const searchController = new AbortController();
   currentSearchAbort = searchController;
 

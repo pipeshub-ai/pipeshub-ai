@@ -9,6 +9,7 @@ import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { PersonMark } from '@/app/components/ui/person-mark';
 import type { SearchResultItem, SearchResultMetadata, RecordPerson } from '@/chat/types';
 import { getConnectorConfig } from '../message-area/response-tabs/citations/utils';
+import type { SearchFilterRowExtras } from './search-filter-row-extras';
 import {
   EMPTY_NARROWING,
   MAX_PEOPLE_PER_CLAUSE,
@@ -23,12 +24,12 @@ interface SearchFilterRowProps {
   results: SearchResultItem[];
   value: ResultNarrowing;
   onChange: (next: ResultNarrowing) => void;
-  /** More controls after the three above. */
-  children?: React.ReactNode;
+  /** A build's filters after the three above: counted and cleared with them by "Clear all". */
+  extras?: SearchFilterRowExtras;
 }
 
 /** Source, Author and Last modified by, over results already on screen. */
-export function SearchFilterRow({ results, value, onChange, children }: SearchFilterRowProps) {
+export function SearchFilterRow({ results, value, onChange, extras }: SearchFilterRowProps) {
   const { t } = useTranslation();
 
   const { sourceOptions, authorOptions, modifierOptions } = useMemo(() => {
@@ -58,7 +59,7 @@ export function SearchFilterRow({ results, value, onChange, children }: SearchFi
   }, [results, value, t]);
 
   const set = (patch: Partial<ResultNarrowing>) => onChange({ ...value, ...patch });
-  const active = narrowingCount(value);
+  const active = narrowingCount(value) + (extras?.active ? 1 : 0);
   // The server takes at most 20 people per clause: the next pick is not taken, and the note says why.
   const atPeopleLimit = value.authorIds.length >= MAX_PEOPLE_PER_CLAUSE || value.modifierIds.length >= MAX_PEOPLE_PER_CLAUSE;
   const capped = (ids: string[]) => ids.slice(0, MAX_PEOPLE_PER_CLAUSE);
@@ -101,7 +102,7 @@ export function SearchFilterRow({ results, value, onChange, children }: SearchFi
         pluralLabel={(count) => t('search.filters.peoplePlural', { count })}
         emptyMessage={t('search.filters.noModifiers')}
       />
-      {children}
+      {extras?.controls}
       {atPeopleLimit && (
         <Text size="1" role="status" style={{ color: 'var(--gray-11)' }}>
           {t('search.filters.peopleLimit', { count: MAX_PEOPLE_PER_CLAUSE })}
@@ -113,7 +114,10 @@ export function SearchFilterRow({ results, value, onChange, children }: SearchFi
           variant="outline"
           color="gray"
           className="touch-hit"
-          onClick={() => onChange(EMPTY_NARROWING)}
+          onClick={() => {
+            onChange(EMPTY_NARROWING);
+            if (extras?.active) extras.clear();
+          }}
           style={{ height: 28, cursor: 'pointer' }}
         >
           {t('search.filters.clearAll')}
