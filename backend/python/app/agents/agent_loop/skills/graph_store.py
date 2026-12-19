@@ -904,11 +904,10 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if self._granted(doc) or self._created_here(doc):
             return True
         owner = self._agent_owner
-        if owner is not None and owner.viewers and doc.get("name") in self._also_visible and not self.is_builtin(doc):
-            # Assigned by an agent with an owner: given by that owner alone (`in_force`), not by the person's own
-            # access. shortcut: an agent with no resolvable owner (gone, or the assistant, which has no agent
-            # document) is told apart by nothing here, so its run still sees the person's own; `in_force` refuses an
-            # assignment of a gone owner at the pinned read.
+        if owner is not None and doc.get("name") in self._also_visible and not self.is_builtin(doc):
+            # Assigned by an agent: given by its owner alone (`in_force`), not by the person's own access; an owner
+            # who is gone or switched off (no ids) gives nothing. The assistant, no saved agent, is granted by the
+            # person who runs it (`build_runtime_skill_manager`).
             return False
         if not self._own_skills:
             return self.is_builtin(doc)

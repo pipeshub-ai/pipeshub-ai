@@ -459,6 +459,14 @@ class TestAnAgentGivesOnlyWhatItsOwnerStillSees:
         await _share(graph, "runbook", owner="cy")
         assert await self._cys_offer(graph) == (set(), set())
 
+    async def test_an_agent_whose_owner_was_switched_off_offers_not_even_the_runners_own(self, graph) -> None:
+        await create_skill(_req(graph, "cy"), SkillWriteRequest(name="runbook", description="d", body="b"))
+        await _share(graph, "runbook", ShareEntry(target="user", id="bo"), owner="cy")
+        graph._col("agentInstances")["agent-bo"] = {"_key": "agent-bo", "name": "Bo's", "createdBy": "bo-key", "orgId": ORG}
+        assert await self._cys_offer(graph) == ({"runbook"}, {"runbook"})
+        graph._col("users")["bo-key"]["isActive"] = False
+        assert await self._cys_offer(graph) == (set(), set())
+
     async def test_the_owner_leaving_the_team_ends_its_offer_to_the_agents_runs(self, graph) -> None:
         await self._bos_agent(graph, ShareEntry(target="team", id="ops"))
         assert await self._cys_offer(graph) == ({"runbook"}, {"runbook"})

@@ -479,6 +479,13 @@ async def build_runtime_skill_manager(
         log_event(logger, "skills.learning_skipped", level=logging.INFO, reason="runner_unresolved")
     aliases = await vetted_owner_aliases(context.graph_provider, owner_key, (context.user_id,)) if owner_key else ()
     grant_owners = await _agent_grant_owners(context)
+    if grant_owners is not None:
+        from app.agents.agent_loop.skills_wiring import _saved_agent_key
+
+        if _saved_agent_key(context) is None and not getattr(context, "agent_owner_key", None):
+            # The assistant is no saved agent and has no owner: what its run pins is the person's own offer, so the
+            # person grants it. A saved agent's owner who is gone or switched off grants nothing.
+            grant_owners = (owner_key, *aliases) if owner_key else ()
     manager = await _build_manager(
         context.graph_provider, context.org_id, owner_key or "", config,
         retrieval_service=context.retrieval_service,
