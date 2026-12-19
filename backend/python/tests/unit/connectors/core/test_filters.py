@@ -15,6 +15,7 @@ from app.connectors.core.registry.filters import (
     FilterOperator,
     FilterOption,
     FilterOptionsResponse,
+    FilterSettingsUnavailableError,
     FilterType,
     FilterValue,
     IndexingFilterKey,
@@ -1065,16 +1066,13 @@ class TestLoadConnectorFilters:
         assert indexing_filters.get_value("pages") is True
 
     @pytest.mark.asyncio
-    async def test_returns_empty_on_config_error(self):
+    async def test_raises_on_config_error(self):
+        # A failed read used to read as "no filters", i.e. manual indexing off (CC-T07-F2).
         config_service = AsyncMock()
         config_service.get_config.side_effect = RuntimeError("connection refused")
 
-        sync_filters, indexing_filters = await load_connector_filters(
-            config_service, "slack", "sl-1"
-        )
-
-        assert len(sync_filters) == 0
-        assert len(indexing_filters) == 0
+        with pytest.raises(FilterSettingsUnavailableError):
+            await load_connector_filters(config_service, "slack", "sl-1")
 
     @pytest.mark.asyncio
     async def test_returns_empty_when_no_config(self):
@@ -1120,7 +1118,7 @@ class TestLoadConnectorFilters:
         await load_connector_filters(config_service, "confluence", "conf-42")
 
         config_service.get_config.assert_awaited_once_with(
-            "/services/connectors/conf-42/config"
+            "/services/connectors/conf-42/config", raise_on_error=True
         )
 
     @pytest.mark.asyncio
