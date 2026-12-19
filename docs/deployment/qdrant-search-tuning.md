@@ -55,6 +55,20 @@ under a tight memory limit it means a few more disk reads per search (see
 [sizing the vector database](vector-db-sizing.md)). Set `QDRANT_OVERSAMPLING=1`
 to turn it off.
 
+### Filtered searches (ACORN)
+
+On Qdrant 1.16 or later the dense leg asks for ACORN (`max_selectivity` 0.7, a
+constant, not a setting). Qdrant scans a segment's filtered points directly
+while fewer than its `full_scan_threshold` pass the filter (5,000 points of
+1024-dimensional float16 vectors); above that it walks the graph through
+passing points only. A record-level filter admitting a quarter of a segment
+leaves islands that walk cannot leave: recall@50 fell to 0.76 on average, and
+to 0.14 for one query. ACORN also steps through a failing neighbour's
+neighbours, which brought it back to 1.00 at a cost of 0 to 3 ms. It only acts
+when the filter admits 70 % of a segment or less, so unfiltered and org-only
+searches are unchanged. On an older server the leg is sent as before, and the
+service logs `vector_db.qdrant.acorn_off` once when it connects.
+
 ## Build-time setting
 
 | Variable | Default | What it does |
