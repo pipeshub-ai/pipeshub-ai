@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -14,6 +15,9 @@ from app.services.notification.types import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The delete is already under way; a slow broker must not hold its answer.
+_NOTICE_TIMEOUT_S = 10.0
 
 _KIND = NotificationType.CONNECTOR_DELETED
 
@@ -54,17 +58,20 @@ async def tell_of_removal(
         return
     try:
         name = instance.get("name") or instance.get("type") or "A connector"
-        await container.connector_notification_service().publish_notification(
-            org_id=org_id,
-            origin=NotificationOrigin.CONNECTOR,
-            type=_KIND,
-            severity=NotificationSeverity.WARNING,
-            title=f"{name} is being removed",
-            message=f"The connector {name} is being removed, so its data is no longer available.",
-            payload={"connectorId": connector_id},
-            recipient_user_ids=recipients,
-            dedupe_key=f"{_KIND.value}:{connector_id}",
-            email_template="connectorRemoved",
+        await asyncio.wait_for(
+            container.connector_notification_service().publish_notification(
+                org_id=org_id,
+                origin=NotificationOrigin.CONNECTOR,
+                type=_KIND,
+                severity=NotificationSeverity.WARNING,
+                title=f"{name} is being removed",
+                message=f"The connector {name} is being removed, so its data is no longer available.",
+                payload={"connectorId": connector_id},
+                recipient_user_ids=recipients,
+                dedupe_key=f"{_KIND.value}:{connector_id}",
+                email_template="connectorRemoved",
+            ),
+            timeout=_NOTICE_TIMEOUT_S,
         )
     except Exception:
         logger.warning("Could not notify the users of a removed connector", exc_info=True)
