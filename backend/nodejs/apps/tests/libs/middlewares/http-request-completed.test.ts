@@ -69,9 +69,13 @@ describe('http.request.completed', () => {
       seenInHandler = { context: getRequestContext()?.client, request: req.context?.client };
       res.json({ ok: true });
     });
-    router.get('/:kbId/missing', (_req, res) => res.status(404).json({}));
+    router.get('/:kbId/missing', (_req, res) => {
+      res.status(404).json({});
+    });
     app.use('/api/v1/kb', router);
-    app.get('/health', (_req, res) => res.json({ ok: true }));
+    app.get('/health', (_req, res) => {
+      res.json({ ok: true });
+    });
     server = app.listen(0);
     await new Promise<void>((resolve) => server.once('listening', resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

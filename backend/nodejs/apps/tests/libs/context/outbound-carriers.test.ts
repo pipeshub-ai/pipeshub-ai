@@ -14,8 +14,11 @@ import {
   runWithRequestContext,
 } from '../../../src/libs/context/request-context';
 import { BaseCommand } from '../../../src/libs/commands/command.interface';
+import { HttpMethod } from '../../../src/libs/enums/http-methods.enum';
 
 class ProbeCommand extends BaseCommand<void> {
+  protected readonly method = HttpMethod.GET;
+
   constructor() {
     super('http://example.com');
   }

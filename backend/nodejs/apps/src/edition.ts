@@ -7,7 +7,7 @@
 export const USAGE_DATA_DEFAULT_ENABLED = true;
 
 /** Whether usage data is always collected, whatever the deployment's flag says. */
-export const USAGE_DATA_ALWAYS_ON = false;
+export const USAGE_DATA_ALWAYS_ON: boolean = false;
 
 /**
  * Whether the admin routes that drop and rebuild the shared records vector

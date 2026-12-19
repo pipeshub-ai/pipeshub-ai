@@ -41,13 +41,13 @@ function announceEverything(): void {
   emitPlatformEvent('user.account_setup.completed', { orgId: 'org-1', userId: 'user-2', email: 'bob@example.com' });
   const linked = signupSource({ ref: 'launch-week' });
   emitPlatformEvent('org.created', {
-    orgId: 'org-2', adminUserId: 'admin-2', contactEmail: 'owner@acme.io', adminFullName: 'Owner Person',
+    orgId: 'org-2', adminUserId: 'admin-2', contactEmail: 'owner@acme.io', adminFullName: 'Owner Person', contactOptOut: false,
     signupChannel: linked.channel,
     ...(linked.referrerDomain !== undefined ? { signupReferrerDomain: linked.referrerDomain } : {}),
   });
   const direct = signupSource({ referrerDomain: 'News.Example.org' });
   emitPlatformEvent('org.created', {
-    orgId: 'org-3', adminUserId: 'admin-3', contactEmail: 'x@y.dev', adminFullName: 'X Y',
+    orgId: 'org-3', adminUserId: 'admin-3', contactEmail: 'x@y.dev', adminFullName: 'X Y', contactOptOut: false,
     signupChannel: direct.channel,
     ...(direct.referrerDomain !== undefined ? { signupReferrerDomain: direct.referrerDomain } : {}),
   });

@@ -257,3 +257,16 @@ def test_the_reported_caller_is_the_code_behind_the_timing_wrapper(monkeypatch) 
     exec(compile("def wrapped():\n    return oc._caller(1)\n", wrapper, "exec"), scope)
     exec(compile("def job():\n    return wrapped()\n", "/srv/app/jobs/some_job.py", "exec"), scope)
     assert scope["job"]() == "jobs/some_job.py:2"
+
+
+def test_violations_inc_announces_the_violation_without_a_metrics_client() -> None:
+    from app import platform_events
+    from app.core import org_context as oc
+
+    seen: list[dict] = []
+    unsubscribe = platform_events.on("org_context.violated", lambda _name, payload: seen.append(dict(payload)))
+    try:
+        oc.VIOLATIONS.inc("missing", "site-z")
+    finally:
+        unsubscribe()
+    assert seen == [{"kind": "missing", "site": "site-z"}]

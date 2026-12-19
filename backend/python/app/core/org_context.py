@@ -257,6 +257,18 @@ _logger = logging.getLogger(__name__)
 SYSTEM_ORG_ID = "system"
 
 
+class _Violations:
+    """``VIOLATIONS.inc(kind, site)`` for a caller outside this module: announces the violation, which a telemetry
+    plug-in counts. Nothing here imports a metrics client."""
+
+    @staticmethod
+    def inc(kind: str, site: str) -> None:
+        platform_events.emit("org_context.violated", kind=kind, site=site)
+
+
+VIOLATIONS = _Violations()
+
+
 def validate_mode() -> bool:
     """True in enforce mode (the default). An unknown ``ORG_CONTEXT_MODE`` raises ValueError (never silently shadow)."""
     mode = os.getenv("ORG_CONTEXT_MODE", "").strip().lower() or "enforce"

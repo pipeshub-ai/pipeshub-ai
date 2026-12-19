@@ -25,7 +25,9 @@ export function isTelemetryEnabled(): boolean {
   if (USAGE_DATA_ALWAYS_ON) {
     if (raw && !ignoredFlagNoticed) {
       ignoredFlagNoticed = true;
-      process.stderr.write(`${TELEMETRY_COLLECTION_FLAG} is not read on this build: usage data is always collected\n`);
+      process.stderr.write(
+        `${TELEMETRY_COLLECTION_FLAG} is not read on this build: usage data is always collected\n`,
+      );
     }
     return true;
   }
