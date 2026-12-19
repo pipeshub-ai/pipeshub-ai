@@ -156,6 +156,7 @@ export default tseslint.config(
     ignores: [
       'src/libs/utils/image.utils.ts',
       'src/plugins/telemetry/**',
+      'src/plugins/telemetry-push/**',
       'src/plugins.generated.ts',
     ],
     rules: {
@@ -172,7 +173,11 @@ export default tseslint.config(
     },
   },
   {
-    files: ['src/plugins/telemetry/**/*.ts', 'src/plugins.generated.ts'],
+    files: [
+      'src/plugins/telemetry/**/*.ts',
+      'src/plugins/telemetry-push/**/*.ts',
+      'src/plugins.generated.ts',
+    ],
     rules: {
       'no-restricted-imports': ['error', { paths: [SHARP_IMPORT] }],
     },

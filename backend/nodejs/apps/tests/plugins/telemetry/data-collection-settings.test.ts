@@ -31,7 +31,7 @@ import {
   serveDataCollectionSettingsWith,
 } from '../../../src/plugins/telemetry/settings/data-collection.routes'
 import * as refresh from '../../../src/plugins/telemetry/metrics.refresh.service'
-import * as service from '../../../src/plugins/telemetry/telemetry.service'
+import * as service from '../../../src/plugins/telemetry-push/telemetry.service'
 
 // The Data Collection routes over HTTP, as the application mounts them: a build with the usage telemetry
 // plug-in has its router in front of the configuration routes; a build without it has the configuration

@@ -1,7 +1,9 @@
 # Usage telemetry plug-in
 
-Everything this build knows about collecting and sending usage data is in this
-directory. The application never imports it: application code announces
+Everything this build knows about collecting usage data is in this directory;
+sending it to the collector over HTTP is the push plug-in's
+(`src/plugins/telemetry-push`: `telemetry.service.ts` and `v3/`), which is
+built only together with this one. The application never imports either: application code announces
 platform events (`src/libs/platform-events`) and this plug-in listens. It is
 listed in `src/plugins.generated.ts`, which `scripts/generate-plugins.mjs`
 writes.
@@ -64,7 +66,7 @@ metrics, show nothing for an install that sends v3. Set `auto` or `v3` once
 that is acceptable. The Node and Python services read the same variable; set
 it the same for all of them.
 
-**v3** (`v3/`): the install registers once with `POST /v3/installs` and is
+**v3** (`telemetry-push/v3/`): the install registers once with `POST /v3/installs` and is
 given a secret, stored as `installSecret` in the same encrypted configuration
 value as `installId` (`/services/metricsCollection`) and never logged. This
 service registers and is the only writer of that value; the Python services
@@ -104,7 +106,7 @@ send, and less: only what the usage contract names, and nothing that says who.
 | `pipeshub_db_*`, `pipeshub_org_context_missing_total`, `docstore_*`, `pipeshub_consumer_inbox_*`, `notification_event_refused_total` | not sent |
 | events `pat_created`, `pat_access_changed`, `oauth_token_issued`, `mcp_tool_called` | not sent: the contract has no such event |
 
-What is sent, and under which name, is the two tables in `v3/translate.ts`.
+What is sent, and under which name, is the two tables in `telemetry-push/v3/translate.ts`.
 One difference in meaning follows from dropping the organisation:
 `sdk.client.seen` is still recorded once per organisation, client and day, so
 over v3 the collector sees one event per organisation without knowing which.
@@ -136,6 +138,9 @@ is merged in place of `settings/openapi-overlay.yaml`.
 
 ## Building an image without it
 
+An image that collects but never pushes removes only `src/plugins/telemetry-push`
+and regenerates the list; it needs no package removed.
+
 Nothing outside this directory imports the plug-in or `prom-client`;
 `tests/architecture/telemetry-is-a-plugin.test.ts` fails if that changes, and
 it builds and type-checks the tree with this directory removed.
@@ -145,7 +150,7 @@ it builds and type-checks the tree with this directory removed.
 name to package names). An image that must not contain usage collection removes
 both, in `backend/nodejs/apps`, before it installs and compiles:
 
-    rm -rf src/plugins/telemetry
+    rm -rf src/plugins/telemetry src/plugins/telemetry-push
     node scripts/generate-plugins.mjs          # rewrites src/plugins.generated.ts without it
     node scripts/remove-plugin-deps.mjs        # drops the packages of plug-ins that are gone
     npm ci                                     # as the Dockerfile does; prom-client is no longer installed
