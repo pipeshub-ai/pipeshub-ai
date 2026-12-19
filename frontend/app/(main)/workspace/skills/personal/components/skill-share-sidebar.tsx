@@ -15,6 +15,8 @@ type OrgAccess = 'off' | SkillShareEntry['role'];
 function OrgShareRow({ name, onChanged }: { name: string; onChanged: () => void }) {
   const { t } = useTranslation();
   const [access, setAccess] = useState<OrgAccess | null>(null);
+  // One change at a time: a failed change puts back what is saved, never another change's pending choice.
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -29,6 +31,7 @@ function OrgShareRow({ name, onChanged }: { name: string; onChanged: () => void 
   const change = async (next: OrgAccess) => {
     const before = access;
     setAccess(next);
+    setSaving(true);
     try {
       await changeSkillShares(name, (shares) => [
         ...shares.filter((s) => s.target !== 'org'),
@@ -38,6 +41,8 @@ function OrgShareRow({ name, onChanged }: { name: string; onChanged: () => void 
     } catch (error) {
       setAccess(before);
       toastApiFailure(error, t('workspace.skills.sharing.orgError'));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -50,7 +55,7 @@ function OrgShareRow({ name, onChanged }: { name: string; onChanged: () => void 
       <Select.Root
         size="1"
         value={access ?? undefined}
-        disabled={access === null}
+        disabled={access === null || saving}
         onValueChange={(value) => void change(value as OrgAccess)}
       >
         <Select.Trigger aria-label={t('workspace.skills.sharing.org')} data-testid="skill-org-share" />
