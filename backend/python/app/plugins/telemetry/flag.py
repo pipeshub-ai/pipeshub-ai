@@ -3,25 +3,36 @@
 ``TELEMETRY_COLLECTION_FLAG`` decides whether any telemetry code runs: no
 metrics middleware, no registry, no event buffer, no pusher, no gauge refresh
 loops when it is off. Unset or empty falls back to the edition default in
-``app.edition``. This is separate from the per-install ``enableMetricCollection``
+``app.edition``, and an edition that always collects (``USAGE_DATA_ALWAYS_ON``)
+does not read it at all. This is separate from the per-install ``enableMetricCollection``
 consent in the KV store, which only matters once this flag is on.
 """
 
 import os
+import sys
 import threading
 from collections.abc import Callable
 
 from app.edition import (
     COLLECTION_NEEDS_CONSENT,
     METRICS_CONSENT_DEFAULT,
+    USAGE_DATA_ALWAYS_ON,
     USAGE_DATA_DEFAULT_ENABLED,
 )
 
 TELEMETRY_COLLECTION_FLAG = "TELEMETRY_COLLECTION_FLAG"
 
 
+_ignored_flag_noticed = threading.Event()
+
+
 def telemetry_enabled() -> bool:
     raw = os.getenv(TELEMETRY_COLLECTION_FLAG, "").strip()
+    if USAGE_DATA_ALWAYS_ON:
+        if raw and not _ignored_flag_noticed.is_set():
+            _ignored_flag_noticed.set()
+            sys.stderr.write(f"{TELEMETRY_COLLECTION_FLAG} is not read on this build: usage data is always collected\n")
+        return True
     if not raw:
         return USAGE_DATA_DEFAULT_ENABLED
     return raw.lower() == "true"
