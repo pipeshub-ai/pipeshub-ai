@@ -2,8 +2,10 @@
 // The plug-ins this build contains; `loadPlugins()` registers them in this order.
 import type { PlatformPlugin } from './libs/plugins/types';
 import telemetryPlugin from './plugins/telemetry';
+import telemetryPushPlugin from './plugins/telemetry-push';
 
 // prettier-ignore
 export const plugins: readonly PlatformPlugin[] = [
   telemetryPlugin,
+  telemetryPushPlugin,
 ];

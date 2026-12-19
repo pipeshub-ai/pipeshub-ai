@@ -11,7 +11,7 @@ from app.plugins.telemetry.backend import NoopBackend
 from app.plugins.telemetry.event_buffer import event_buffer, record_event
 from app.plugins.telemetry.flag import TELEMETRY_COLLECTION_FLAG, telemetry_enabled
 from app.plugins.telemetry.middleware import MetricsMiddleware
-from app.plugins.telemetry.pusher import MetricsPusher
+from app.plugins.telemetry_push.pusher import MetricsPusher
 
 
 class TestTelemetryEnabled:

@@ -1,6 +1,13 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { startOrgMetricsRefresh } from '../../../src/plugins/telemetry/metrics.refresh.service';
+import {
+  refreshInstallInfo,
+  startInstallMetricsRefresh,
+  startOrgMetricsRefresh,
+} from '../../../src/plugins/telemetry/metrics.refresh.service';
+import { configPaths } from '../../../src/modules/configuration_manager/paths/paths';
+import * as installMetrics from '../../../src/plugins/telemetry/modules/install-metrics';
+import * as mongoIndexMetrics from '../../../src/plugins/telemetry/modules/mongo-index-metrics';
 import { Org } from '../../../src/modules/user_management/schema/org.schema';
 import { Users } from '../../../src/modules/user_management/schema/users.schema';
 import { OrgAuthConfig } from '../../../src/modules/auth/schema/orgAuthConfiguration.schema';
@@ -208,5 +215,80 @@ describe('metrics.refresh.service', () => {
     clock.tick(1000);
     await flushAsync();
     expect(setOrgsTotalStub.callCount).to.equal(2);
+  });
+});
+
+describe('install metrics refresh', () => {
+  let sandbox: sinon.SinonSandbox;
+  let timer: NodeJS.Timeout | undefined;
+  const kvWith = (deployment: unknown) => ({
+    get: sinon.stub().withArgs(configPaths.deployment).resolves(deployment),
+  });
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+  });
+  afterEach(() => {
+    if (timer) clearInterval(timer);
+    timer = undefined;
+    sandbox.restore();
+  });
+
+  it('reads the deployment settings and sets install info', async () => {
+    const setInstallInfo = sandbox.stub(installMetrics, 'setInstallInfo');
+    const kv = kvWith(
+      JSON.stringify({
+        dataStoreType: 'arangodb',
+        vectorDbType: 'qdrant',
+        messageBrokerType: 'kafka',
+        kvStoreType: 'redis',
+      }),
+    );
+
+    await refreshInstallInfo(kv as any, createMockLogger() as any);
+
+    expect(setInstallInfo.calledOnce).to.be.true;
+    expect(setInstallInfo.firstCall.args[0]).to.deep.equal({
+      graph_db: 'arangodb',
+      vector_db: 'qdrant',
+      message_broker: 'kafka',
+      kv_store: 'redis',
+    });
+  });
+
+  it('handles a double-encoded deployment setting', async () => {
+    const setInstallInfo = sandbox.stub(installMetrics, 'setInstallInfo');
+    const kv = kvWith(JSON.stringify(JSON.stringify({ dataStoreType: 'neo4j' })));
+
+    await refreshInstallInfo(kv as any, createMockLogger() as any);
+
+    expect(setInstallInfo.firstCall.args[0].graph_db).to.equal('neo4j');
+  });
+
+  it('warns and keeps going when the setting cannot be read', async () => {
+    const setInstallInfo = sandbox.stub(installMetrics, 'setInstallInfo');
+    const logger = createMockLogger();
+    const kv = { get: sinon.stub().rejects(new Error('store down')) };
+
+    await refreshInstallInfo(kv as any, logger as any);
+
+    expect(setInstallInfo.called).to.be.false;
+    expect(logger.warn.calledOnce).to.be.true;
+  });
+
+  it('refreshes both gauges at once and again on the interval, without any push', async () => {
+    const setInstallInfo = sandbox.stub(installMetrics, 'setInstallInfo');
+    const refreshMongo = sandbox.stub(mongoIndexMetrics, 'refreshMongoMissingIndexes');
+    const clock = sandbox.useFakeTimers({ toFake: ['setInterval'] });
+
+    timer = startInstallMetricsRefresh(kvWith(null) as any, createMockLogger() as any, 1000);
+    await flushAsync();
+    expect(refreshMongo.callCount).to.equal(1);
+    expect(setInstallInfo.callCount).to.equal(1);
+
+    clock.tick(1000);
+    await flushAsync();
+    expect(refreshMongo.callCount).to.equal(2);
+    expect(setInstallInfo.callCount).to.equal(2);
   });
 });

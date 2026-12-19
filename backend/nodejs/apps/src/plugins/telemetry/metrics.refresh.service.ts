@@ -3,8 +3,16 @@ import { setOrgsTotal, setOrgAuthMethods } from './modules/org-metrics';
 import { setOrgUsers } from './modules/user-metrics';
 import { normalizeOrgId } from './identity';
 import { isCollecting } from './flag';
-import { spawnDetached, system } from '../../libs/context/orgContext';
+import {
+  detachedInterval,
+  spawnDetached,
+  system,
+} from '../../libs/context/orgContext';
+import type { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import { Logger } from '../../libs/services/logger.service';
+import { configPaths } from '../../modules/configuration_manager/paths/paths';
+import { setInstallInfo } from './modules/install-metrics';
+import { refreshMongoMissingIndexes } from './modules/mongo-index-metrics';
 
 const DEFAULT_INTERVAL_MS = 60000 * 5;
 
@@ -94,4 +102,65 @@ export function startOrgMetricsRefresh(
   });
   timer.unref();
   return timer;
+}
+
+const firstNonEmpty = (...values: (string | undefined)[]): string =>
+  values.find((value) => value != null && value !== '') ?? '';
+
+/** Sets the install-info gauge from the stored deployment settings. */
+export async function refreshInstallInfo(
+  kvStore: KeyValueStoreService,
+  logger: Logger,
+): Promise<void> {
+  try {
+    let deployment: Record<string, string> = {};
+    const raw = await kvStore.get<string>(configPaths.deployment);
+    if (raw != null && raw !== '') {
+      let parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === 'string') {
+        parsed = JSON.parse(parsed);
+      }
+      if (typeof parsed === 'object' && parsed !== null) {
+        deployment = parsed as Record<string, string>;
+      }
+    }
+    setInstallInfo({
+      graph_db: firstNonEmpty(
+        deployment.dataStoreType,
+        process.env.DATA_STORE,
+        'unknown',
+      ),
+      vector_db: firstNonEmpty(deployment.vectorDbType, 'qdrant'),
+      message_broker: firstNonEmpty(
+        deployment.messageBrokerType,
+        process.env.MESSAGE_BROKER,
+        'redis',
+      ),
+      kv_store: firstNonEmpty(
+        deployment.kvStoreType,
+        process.env.KV_STORE_TYPE,
+        'redis',
+      ),
+    });
+  } catch (error) {
+    logger.warn('Failed to refresh install info:', error);
+  }
+}
+
+/**
+ * Keeps the install-info and missing MongoDB index gauges current, now and on an
+ * interval, whatever sends the registry.
+ */
+export function startInstallMetricsRefresh(
+  kvStore: KeyValueStoreService,
+  logger: Logger,
+  intervalMs: number = DEFAULT_INTERVAL_MS,
+): NodeJS.Timeout {
+  const refresh = (): void => {
+    if (!isCollecting()) return;
+    refreshMongoMissingIndexes();
+    void refreshInstallInfo(kvStore, logger);
+  };
+  refresh();
+  return detachedInterval(refresh, intervalMs);
 }

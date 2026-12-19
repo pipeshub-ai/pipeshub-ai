@@ -4,8 +4,8 @@ import json
 
 from app.plugins.telemetry.backend import NoopBackend, PrometheusBackend
 from app.plugins.telemetry.event_buffer import EventBuffer
-from app.plugins.telemetry.v3.delta import DeltaTracker
-from app.plugins.telemetry.v3.translate import (
+from app.plugins.telemetry_push.v3.delta import DeltaTracker
+from app.plugins.telemetry_push.v3.translate import (
     EVENTS,
     METRICS,
     Point,

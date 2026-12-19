@@ -6,4 +6,5 @@ and rewrites this file with ``scripts/write_plugins_manifest.py``.
 
 PLUGINS: list[str] = [
     "app.plugins.telemetry",
+    "app.plugins.telemetry_push",
 ]
