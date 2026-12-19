@@ -586,6 +586,7 @@ export function SkillEditorPanel() {
                     setSkill((s) => ({
                       ...s,
                       resources: fresh.resources,
+                      fileWarnings: fresh.fileWarnings,
                       version: fresh.version,
                       ...(unchangedElsewhere ? { updatedAt: fresh.updatedAt } : {}),
                     }));
