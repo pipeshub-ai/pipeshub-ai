@@ -350,7 +350,7 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     # Moves every skill of one user to another. The admin's request names users that do not exist, so it is
     # answered 404 and nothing moves.
     _py("POST", "/api/v1/skills/_transfer", "api/routes/skills.py::transfer_skills",
-        member_body={"fromUserId": ABSENT_ID, "toUserId": ABSENT_ID}),
+        member_body={"fromUserId": ABSENT_ID, "toUserId": ABSENT_ID}, admin="admin_body"),
 )
 
 # The admin body for rows marked ``admin="admin_body"``: past the admin check,
@@ -360,6 +360,7 @@ ADMIN_BODIES: dict[tuple[str, str], Any] = {
         "oauthInstanceName": "it-admin-probe", "config": {}, "baseUrl": "http://localhost",
     },
     ("POST", f"{_API_TOOLSETS}/validate"): {"spec": "not a spec"},
+    ("POST", "/api/v1/skills/_transfer"): {"fromUserId": ABSENT_ID, "toUserId": ABSENT_ID},
     ("POST", "/api/v1/license"): {"license": "not a licence file"},
     ("POST", f"{_API_TOOLSETS}/instances"): _API_TOOLSET_BODY,
 }

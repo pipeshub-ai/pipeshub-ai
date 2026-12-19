@@ -944,7 +944,7 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("fresh_org_command", MEMBER, False, 403, _OWNER_ONLY_SKILL),
             Case("fresh_org_command", ADMIN, True, 200, '"status":"success"', absent=(_OWNER_ONLY_SKILL,)),
             Case("builtin_skill", MEMBER, False, 403, _ADMIN_ONLY_SKILL),
-            Case("builtin_skill", ADMIN, True, 403, _BUILTIN_NOT_DELETED, absent=(_ADMIN_ONLY_SKILL,)),
+            Case("builtin_skill", ADMIN, True, 403, _BUILTIN_NOT_DELETED, absent=(_ADMIN_ONLY_SKILL, _OWNER_ONLY_SKILL)),
         ),
     ),
     # A learned proposal is decided by the person it was learned for or an org admin. A
