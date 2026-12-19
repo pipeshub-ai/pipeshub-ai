@@ -79,8 +79,8 @@ export function SkillShareSidebar({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  // Bumped when a change is refused as made to a list changed since (409): the panel reads it all again (`reads`
-  // is a dependency for that alone).
+  // Bumped after every change, refused as made to a list changed since (409) or saved: the panel reads it all again,
+  // so what it shows and the save its next change is bound to match (`reads` is a dependency for that alone).
   const [reads, setReads] = useState(0);
   const read = useMemo(
     () => (skill ? skillSharesRead(skill.name, () => setReads((n) => n + 1)) : null),

@@ -16,8 +16,9 @@ export interface SkillSharesRead {
 /**
  * The share list as the sharing panel read it, shared by everything the panel shows. The server replaces the whole
  * list on each call, so a change is made to that read and sent with the save it was read at (If-Match): a change
- * made elsewhere since the panel read it is refused (409) instead of being overwritten, and `onStale` lets the panel
- * read it again. After a change lands, the next use reads the list again, at the save that change made.
+ * made elsewhere since the panel read it is refused (409) instead of being overwritten. `onStale` makes the panel
+ * read everything again whenever what it shows is no longer what is saved: after a refused change, and after one
+ * that landed, so the next change is bound to the save the controls show.
  */
 export function skillSharesRead(name: string, onStale: () => void = () => {}): SkillSharesRead {
   let read: ReturnType<SkillSharesRead['load']> | null = null;
@@ -41,6 +42,7 @@ export function skillSharesRead(name: string, onStale: () => void = () => {}): S
         throw error;
       }
       read = null;
+      onStale();
       return next;
     },
   };

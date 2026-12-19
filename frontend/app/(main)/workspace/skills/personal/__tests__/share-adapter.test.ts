@@ -94,6 +94,12 @@ describe('the skill share adapter', () => {
     expect(onStale).toHaveBeenCalledTimes(1);
   });
 
+  it('reads everything again after a change lands, so the controls show the save the next change is bound to', async () => {
+    const onStale = vi.fn();
+    await skillSharesRead('triage', onStale).change((shares) => shares);
+    expect(onStale).toHaveBeenCalledTimes(1);
+  });
+
   it('changes a role and removes a share, keeping the others', async () => {
     await adapter().updateRole!('ops', 'team', 'WRITER');
     expect(sent()).toContainEqual({ target: 'team', id: 'ops', role: 'editor' });
