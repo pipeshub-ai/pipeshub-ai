@@ -378,6 +378,10 @@ class TestSecSc10NodeInstalls(SupplyChainCase):
         self.fx.write("web/Dockerfile", "FROM scratch\nRUN npm ci --omit=dev --ignore-scripts && npm uninstall x && npm run build\n")
         self.assertEqual(self.fx.rules(), [])
 
+    def test_sec_sc_10_an_install_that_only_writes_the_lock_passes(self) -> None:
+        self.fx.write("scripts/vendor.sh", 'cd web && npm install --package-lock-only --ignore-scripts "file:x.tgz"\n')
+        self.assertEqual(self.fx.rules(), [])
+
     def test_sec_sc_10_a_lock_entry_without_integrity_fails(self) -> None:
         del self.fx.lock_json["packages"]["node_modules/left-pad"]["integrity"]
         self.fx.write_node_lock()
