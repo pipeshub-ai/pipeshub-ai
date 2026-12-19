@@ -15,6 +15,7 @@ vi.mock('@/config', () => ({
   useAuthStore: (selector: (s: { user: null }) => unknown) => selector({ user: null }),
   UsersPageHeaderActions: () => null,
   useMemberAccountActions: () => ({ action: () => false, dialog: null }),
+  useUserRowExtras: () => ({ memberActions: () => [], element: null }),
 }));
 
 vi.mock('@/lib/store/user-store', () => ({
