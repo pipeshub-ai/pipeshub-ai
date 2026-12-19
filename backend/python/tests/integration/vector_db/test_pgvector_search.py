@@ -5,7 +5,6 @@ Run: KERNEL_TEST_PG_BINS=<pg bin> KERNEL_TEST_PGBOUNCER=<pgbouncer> pytest tests
 from __future__ import annotations
 
 import dataclasses
-import time
 import uuid
 from typing import TYPE_CHECKING
 
@@ -256,7 +255,7 @@ async def test_a_narrowing_list_bounds_the_candidate_count_by_its_own_groups(sto
 
 async def test_a_long_narrowing_list_is_applied_once_by_the_join_not_again_in_every_groups_probe(store) -> None:
     """A list of 2,100 records (100 of them absent), in the whole org and under arms: each group's probe reads its own group by the join
-    and never tests the whole list again, which is N x N work and runs a long list past the sizing budget. The count is the one a plain
+    and never tests the whole list again, which is N x N work and runs a long list past the sizing budget (the plan shows which; a wall-clock bound would only add runner noise). The count is the one a plain
     query gives, the exact tier answers the nearest points of the list, and the vector-index tier answers points of the list only."""
     from app.services.vector_db.pgvector.visibility import scope_of
 
@@ -283,10 +282,7 @@ async def test_a_long_narrowing_list_is_applied_once_by_the_join_not_again_in_ev
             # list in that scan (group_key = ANY(list)) is the N x N shape. asyncpg's custom plan prints the array inline, hence its first id.
             shown = "\n".join(r[0] for r in await admin.fetch("EXPLAIN (COSTS OFF) " + dense.count_sql(q), *q.args(10 * n)))
             assert "ANY ('{r2500," not in shown and "(unnest('{r2500," in shown, shown
-            started = time.monotonic()
             assert await admin.fetchval(dense.count_sql(q), *q.args(10 * n)) == n, should
-            took_ms = (time.monotonic() - started) * 1000
-            assert took_ms < store._cfg.search.e0_timeout_ms * 3, (should, took_ms)      # the sizing budget
             [hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=narrowed(should), limit=5)])
             assert [h.id for h in hits] == [pid(A, i) for i in range(501, 506)], should
     finally:
