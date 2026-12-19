@@ -186,9 +186,10 @@ def _index_not_ready(
     record_id_shortener: Any = None,  # noqa: ANN401
 ) -> dict[str, Any] | None:
     """The typed ``index_not_ready`` answer when every id of a fetch that read nothing is a record the caller may
-    read that is still being indexed (KN-09); ``None`` otherwise. Only ids past the access check are described, so
-    a record the caller may not read never lands here (ADR-OWD-02)."""
-    from app.utils.fetch_full_record import NOT_INDEXED_YET
+    read that is still being indexed (KN-09), or whose content this read asked indexing to prepare and that was not
+    ready in time; ``None`` otherwise. Only ids past the access check are described, so a record the caller
+    may not read never lands here (ADR-OWD-02)."""
+    from app.utils.fetch_full_record import NOT_INDEXED_YET, PREPARING
     from app.utils.not_indexed import INDEX_NOT_READY, is_index_pending
 
     if not not_available:
@@ -196,7 +197,10 @@ def _index_not_ready(
     records: list[dict[str, str]] = []
     for record_id in not_available:
         entry = not_indexed.get(record_id)
-        if reasons.get(record_id) != NOT_INDEXED_YET or entry is None or not is_index_pending(entry.get("status")):
+        reason = reasons.get(record_id)
+        if entry is None or not (
+            reason == PREPARING or (reason == NOT_INDEXED_YET and is_index_pending(entry.get("status")))
+        ):
             return None
         shown = (
             record_id_shortener.shorten_if_known(record_id) if record_id_shortener is not None else record_id
