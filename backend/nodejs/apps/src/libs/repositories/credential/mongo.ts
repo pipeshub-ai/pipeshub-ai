@@ -166,7 +166,9 @@ export class MongoCredentialRepository implements CredentialRepository {
           orgId: input.orgId,
           isDeleted: false,
           hashedPassword: input.hashedPassword,
-          ...(input.ipAddress !== undefined ? { ipAddress: input.ipAddress } : {}),
+          ...(input.ipAddress !== undefined
+            ? { ipAddress: input.ipAddress }
+            : {}),
         },
       },
       { upsert: true },
