@@ -381,6 +381,13 @@ class RecordResolver:
 
         return gated
 
+    async def _can_open(self, record_id: str) -> bool:
+        """Whether the user may open ``record_id`` as ``_gated`` decides it, for a match the turn's scope left out."""
+        node = await self._graph.get_knowledge_hub_node_access(
+            node_id=record_id, user_key=self._user_key, org_id=self._org_id, folder_mime_types=self._folder_mime_types,
+        )
+        return bool(node) and node.get("isPlaceholder") is not True and not await self._in_excluded_app(record_id)
+
     async def _in_excluded_app(self, record_id: str) -> bool:
         if not self._excluded_app_ids:
             return False
@@ -521,7 +528,11 @@ class RecordResolver:
                 sort_order="asc",
                 flattened=True,
             )
-            ids += await self._in_scope([item.id for item in page.items if _holds_token(item.name, name_part)])
+            named = [item.id for item in page.items if _holds_token(item.name, name_part)]
+            inside = await self._in_scope(named)
+            if left_out := [i for i in named if i not in inside and await self._can_open(i)]:
+                self.left_out.setdefault(raw, []).extend(left_out)
+            ids += inside
             if len(ids) >= _KB_NAME_MATCH_LIMIT or not (page.pagination and page.pagination.hasNext):
                 break
         found = await asyncio.gather(*(self._by_record_id(i, raw) for i in ids[:_KB_NAME_MATCH_LIMIT]))

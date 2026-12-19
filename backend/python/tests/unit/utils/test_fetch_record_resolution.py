@@ -414,8 +414,8 @@ class TestParseNow:
         assert event["payload"]["parseNow"] is True and event["payload"]["requestedByUserId"] == "user-9"
         assert event["payload"]["contentRev"] == "rev-1" and "forceReindex" not in event["payload"]
 
-    async def test_access_revoked_during_the_wait_is_not_read(self, stored_content) -> None:
-        docs = _Docs({"rec-1": [_row("QUEUED"), _row("QUEUED"), _stored(_row("QUEUED"))]})
+    @staticmethod
+    def _revoked_during_the_wait(docs: _Docs) -> MagicMock:
         provider = _provider(docs)
         polled = provider.get_document.side_effect
 
@@ -425,12 +425,29 @@ class TestParseNow:
             return await polled(*args, **kw)
 
         provider.get_document.side_effect = revoke_on_poll
+        return provider
+
+    # ``accessible``: the record-content routes pass the records their own check admitted before the wait.
+    @pytest.mark.parametrize("accessible", [None, {"rec-1"}])
+    async def test_access_revoked_during_the_wait_is_not_read(self, stored_content, accessible) -> None:
+        docs = _Docs({"rec-1": [_row("QUEUED"), _row("QUEUED"), _stored(_row("QUEUED"))]})
+        provider = self._revoked_during_the_wait(docs)
         asker, _ = _asker()
 
-        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider)
+        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider, accessible=accessible)
 
         assert not result.get("records")
         stored_content.assert_not_awaited()
+
+    async def test_access_revoked_during_a_wait_that_times_out_describes_nothing(self) -> None:
+        docs = _Docs({"rec-1": [_row("QUEUED")]})
+        provider = self._revoked_during_the_wait(docs)
+        asker, _ = _asker(wait=0.05)
+
+        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider)
+
+        assert "rec-1" not in (result.get("not_indexed_records") or {})
+        assert "Plan" not in str(result)
 
     async def test_ready_on_the_first_look_has_no_timeout_note(self, stored_content) -> None:  # R2
         docs = _Docs({"rec-1": [_row("QUEUED"), _stored(_row("QUEUED"))]})
