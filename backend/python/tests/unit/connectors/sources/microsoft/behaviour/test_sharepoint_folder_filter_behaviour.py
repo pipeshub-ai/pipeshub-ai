@@ -1544,6 +1544,21 @@ class TestInclude:
 
         assert stored(db) == {ROOT_RECORD, "x", "y", "y1"}
 
+    async def test_a_page_the_listing_misses_is_judged_by_its_own_read_on_an_incremental_run(
+        self, connector: SharePointConnector, api: Any, db: Any,  # noqa: ANN401
+    ) -> None:
+        """Out of the listing, Graph still serves the page: In leaves it out, so it is removed as a listed page is,
+        not left for a full sync to sweep."""
+        api.on("GET", PAGES, HOME_PAGE)
+        await sync(connector)
+        api.on("GET", PAGES, page([]))
+        api.on("GET", f"{PAGES}/pg1", HOME_PAGE["value"][0])
+        set_filter(connector, SUB, operator="in")
+
+        await sync(connector)
+
+        assert "pg1" not in stored(db)
+
     async def test_a_held_run_keeps_and_writes_pages(
         self, connector: SharePointConnector, api: Any, db: Any, library: Library,  # noqa: ANN401
     ) -> None:

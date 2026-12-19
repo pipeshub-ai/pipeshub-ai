@@ -22,6 +22,8 @@ from sharepoint_behaviour_fakes import (
     route_sharepoint_http,
 )
 from test_sharepoint_folder_filter_behaviour import (
+    KEEP,
+    MARK,
     PAGES,
     Library,
     file,
@@ -37,6 +39,7 @@ from app.connectors.core.registry.filters import (
     FilterCollection,
     FilterSettingsUnavailableError,
 )
+from app.connectors.core.registry.folder_id_scope import FolderIdScope
 from tests.unit.connectors.core.folder_id_world import reindex_service, serve_batches
 
 if TYPE_CHECKING:
@@ -250,6 +253,58 @@ class TestStageReRuns:
         await reindex(connector, db, mode, [HOME])
 
         assert HOME not in indexed(db, writes)
+
+
+def folders_chosen(connector: SharePointConnector, *, applied: bool) -> None:
+    """Keep chosen under In; ``applied``: a sync applied it since, having found every entry."""
+    saved(connector, sync={"folder_ids": {"operator": "in", "type": "list", "value": [KEEP]}})
+    if applied:
+        connector.config_service.values[MARK] = {"applied": FolderIdScope(frozenset({KEEP})).key()}
+
+
+class TestPagesLeftOutByWhereTheyAre:
+    """A page is in its site's Site Pages library and in no folder, as the sync judges it: folders chosen under In, or
+    libraries chosen under In without Site Pages, leave it out, and a reindex neither sends it nor keeps it."""
+
+    @pytest.mark.parametrize("mode", EVERY_MODE)
+    async def test_folders_chosen_under_in_leave_a_page_out(
+        self, connector: SharePointConnector, db: Any, mode: str,  # noqa: ANN401
+    ) -> None:
+        folders_chosen(connector, applied=True)
+        writes = len(db.record_batches)
+
+        await reindex(connector, db, mode, [HOME, "k1"])
+
+        assert HOME not in indexed(db, writes)
+        assert "k1" in indexed(db, writes)
+        if mode in MODES:
+            assert HOME not in stored(db)
+
+    @pytest.mark.parametrize("mode", EVERY_MODE)
+    async def test_a_page_is_not_removed_until_a_sync_applied_the_folders(
+        self, connector: SharePointConnector, db: Any, mode: str,  # noqa: ANN401
+    ) -> None:
+        folders_chosen(connector, applied=False)
+        writes = len(db.record_batches)
+
+        await reindex(connector, db, mode, [HOME])
+
+        assert HOME not in indexed(db, writes) and HOME in stored(db)
+
+    @pytest.mark.parametrize("mode", EVERY_MODE)
+    @pytest.mark.parametrize(("chosen", "kept"), [("Shared Documents", False), ("SitePages", True)])
+    async def test_the_library_filter_judges_a_page_as_site_pages(
+        self, connector: SharePointConnector, db: Any, mode: str, chosen: str, kept: bool,  # noqa: ANN401
+    ) -> None:
+        url = connector._normalize_document_library_url(f"{SITE_URL}/{chosen}")
+        saved(connector, sync={"drive_ids": {"operator": "in", "type": "multiselect", "value": [url]}})
+        writes = len(db.record_batches)
+
+        await reindex(connector, db, mode, [HOME])
+
+        assert (HOME in indexed(db, writes)) is kept
+        if mode in MODES:
+            assert (HOME in stored(db)) is kept
 
 
 class TestSavedFiltersUnreadable:
