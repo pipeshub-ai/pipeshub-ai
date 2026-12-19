@@ -622,7 +622,8 @@ async def list_selected_nodes(
         # The turn's dates hold a selected record as a dated list_files holds it; a selected container (a folder
         # too) is listed whatever its own dates, as the listings below it are.
         before = len(named_nodes)
-        named_nodes = [named for named in named_nodes if not _dated_out(named, window)]
+        by_ingest = getattr(graph_provider, "kh_collection_dated_by_ingest", True) is not False
+        named_nodes = [named for named in named_nodes if not _dated_out(named, window, by_ingest=by_ingest)]
         dates_dropped = len(named_nodes) != before
     else:
         dates_dropped = False
@@ -679,10 +680,10 @@ async def list_selected_nodes(
     return "\n".join(parts)
 
 
-def _dated_out(named: "NamedNode", window: dict) -> bool:
-    """Whether ``named`` is a selected record the turn's dates leave out, as a dated ``list_files`` leaves it out: a
-    folder stays whatever its own dates (``records_only``), and a record is dated by the listing's clock
-    (``_listing_date``)."""
+def _dated_out(named: "NamedNode", window: dict, *, by_ingest: bool = True) -> bool:
+    """Whether ``named`` is a selected record the turn's dates leave out, as a dated ``list_files`` on the same store leaves
+    it out: a folder stays whatever its own dates (``records_only``), and a record is dated by that listing's clock
+    (``_listing_date``; ``by_ingest``: the store's ``kh_collection_dated_by_ingest``)."""
     if named.key not in _SELECTED_RECORD_KEYS or named.node_type == "folder":
         return False
     if str((named.doc or {}).get("recordType") or "").upper() == "FOLDER":
@@ -692,25 +693,33 @@ def _dated_out(named: "NamedNode", window: dict) -> bool:
     )
 
     dates = (
-        _listing_date(named.doc or {}, "sourceCreatedAtTimestamp", "createdAtTimestamp"),
-        _listing_date(named.doc or {}, "sourceLastModifiedTimestamp", "updatedAtTimestamp"),
+        _listing_date(named.doc or {}, "sourceCreatedAtTimestamp", "createdAtTimestamp", by_ingest=by_ingest),
+        _listing_date(named.doc or {}, "sourceLastModifiedTimestamp", "updatedAtTimestamp", by_ingest=by_ingest),
     )
     for bounds, value in zip(time_range_to_kh_filters(window), dates):
         if not bounds:
             continue
+        if value is None:       # a date the listing cannot read meets no bound (SQL NULL)
+            return True
         after, before = bounds.get("gte"), bounds.get("lte")
         if (after is not None and value < after) or (before is not None and value > before):
             return True
     return False
 
 
-def _listing_date(doc: Mapping, source: str, ingest: str) -> float:
-    """A record's date as the listing's query reads it: a collection item's ingest date, else the source date when
-    there is one (a stored 0 stays 0), else the ingest date, else 0."""
-    if doc.get("connectorName") == "KB":
-        value = doc.get(ingest)
-    else:
-        value = doc.get(source)
-        if value is None:
+def _listing_date(doc: Mapping, source: str, ingest: str, *, by_ingest: bool = True) -> float | None:
+    """A record's date as the listing's query reads it. ``by_ingest`` (Neo4j, ArangoDB: ``_cypher_kh_date``): a collection
+    item's ingest date, else the source date when there is one (a stored 0 stays 0), else the ingest date, else 0; a value
+    that is not a number reads 0. Otherwise (PostgreSQL ``listing_ts``): the source date when there is one, else the
+    ingest date or 0, for every record; a value that is not a number is missing (None), which no bound admits."""
+    if by_ingest:
+        if doc.get("connectorName") == "KB":
             value = doc.get(ingest)
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+        else:
+            value = doc.get(source)
+            if value is None:
+                value = doc.get(ingest)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+    from app.services.graph_db.postgres.kg.model import listing_ts
+
+    return listing_ts(doc, source, ingest)

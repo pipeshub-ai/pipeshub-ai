@@ -9023,6 +9023,11 @@ class IGraphDBProvider(ABC):
     # whose connector page costs about the same for a large window as for one page: its cost is per read, not per row (and whose memory does not grow with it).
     kh_skip_rows = 0
 
+    # How a dated knowledge hub listing dates a collection (connector name KB) item: by when it was added (True), or, like any
+    # other record, by its own date when it has one, else when it was added (False). A tool that lists records beside the hub
+    # (the turn's selection) dates them the same way, so the two never disagree on the same store.
+    kh_collection_dated_by_ingest = True
+
     @property
     def kh_browse_skip_rows(self) -> int:
         """``kh_skip_rows`` for a browse below a start (``flatten=False``), for a backend whose browse page costs otherwise than its flatten."""

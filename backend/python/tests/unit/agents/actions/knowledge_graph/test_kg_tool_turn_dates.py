@@ -887,7 +887,7 @@ class TestListingCursorsNameTheirWindow:
 
 
 class TestSelectedNodesUnderDates:
-    async def _list(self, monkeypatch: pytest.MonkeyPatch, nodes: list, turn: dict | None, **kwargs: object) -> str | None:
+    async def _list(self, monkeypatch: pytest.MonkeyPatch, nodes: list, turn: dict | None, graph: object = None, **kwargs: object) -> str | None:
         from app.agents.actions.knowledge_graph.ops import scope as scope_mod
         from app.agents.actions.knowledge_graph.ops import turn_people
         from app.modules.retrieval import selection_scope
@@ -900,7 +900,7 @@ class TestSelectedNodesUnderDates:
         if turn is not None:
             state[TURN_TIME_RANGE_STATE_KEY] = turn
         with patch("app.modules.agents.privacy.ledger.note_named"):
-            return await scope_mod.list_selected_nodes(state, MagicMock(), "user-1", "org-1", **kwargs)
+            return await scope_mod.list_selected_nodes(state, graph or MagicMock(), "user-1", "org-1", **kwargs)
 
     async def test_a_selected_folder_stays_whatever_its_dates(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.modules.retrieval.selection_scope import NamedNode
@@ -927,6 +927,33 @@ class TestSelectedNodesUnderDates:
         ]
         text = await self._list(monkeypatch, nodes, TURN)
         assert text and "id=r-synced" in text and "id=r-kb" in text and "id=r-none" not in text
+
+    async def test_on_postgresql_a_selected_record_is_dated_as_its_listing_dates_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """PostgreSQL's listing dates every row by ``listing_ts`` (its own date first, a collection item too): the selection
+        keeps and drops what a dated list_files on PostgreSQL keeps and drops."""
+        from app.modules.retrieval.selection_scope import NamedNode
+        from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+        assert PostgresGraphProvider.kh_collection_dated_by_ingest is False
+        graph = MagicMock()
+        graph.kh_collection_dated_by_ingest = False
+        nodes = [
+            # File dated outside, added inside: the PostgreSQL listing drops it.
+            NamedNode("records", "r-kb-out", {"recordName": "File old", "connectorName": "KB",
+                                              "sourceCreatedAtTimestamp": D30, "createdAtTimestamp": D15}),
+            # File dated inside, added outside: the PostgreSQL listing keeps it.
+            NamedNode("records", "r-kb-in", {"recordName": "File new", "connectorName": "KB",
+                                             "sourceCreatedAtTimestamp": D15, "createdAtTimestamp": D30}),
+            NamedNode("records", "r-synced", {"recordName": "Synced", "createdAtTimestamp": D15}),
+            # A date that is not a number is missing on PostgreSQL: no bound admits it.
+            NamedNode("records", "r-text", {"recordName": "Text", "sourceCreatedAtTimestamp": True, "createdAtTimestamp": D15}),
+        ]
+        text = await self._list(monkeypatch, nodes, TURN, graph=graph)
+        assert text and "id=r-kb-in" in text and "id=r-synced" in text
+        assert "id=r-kb-out" not in text and "id=r-text" not in text
+        # The same selection on a store that dates a collection item by when it was added.
+        text = await self._list(monkeypatch, nodes, TURN)
+        assert text and "id=r-kb-out" in text and "id=r-kb-in" not in text
 
     async def test_a_missing_or_zero_date_reads_as_zero_as_in_the_listing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.modules.retrieval.selection_scope import NamedNode
