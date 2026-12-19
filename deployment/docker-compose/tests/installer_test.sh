@@ -1679,8 +1679,11 @@ mkdir -p "$BI_REPO"
     && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m two
 )
 BI_HEAD="$(git -C "$BI_REPO" rev-parse HEAD)"
-check "version is the newest release tag, without the v" \
-  "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$APP_VERSION]")" "[1.2.3]"
+check "a commit after the release tag has no version" \
+  "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$APP_VERSION]")" "[]"
+git -C "$BI_REPO" tag v1.2.4
+check "version is the release tag on HEAD, without the v" \
+  "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$APP_VERSION]")" "[1.2.4]"
 check "commit is the full HEAD SHA" \
   "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$GIT_COMMIT]")" "[$BI_HEAD]"
 check "values already in the environment win" \
