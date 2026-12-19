@@ -755,6 +755,21 @@ class TestWhatAContentEditKeeps:
         doc = graph._col("agentSkills")[_KEY]
         assert {k: doc[k] for k in kept} == kept
 
+    async def test_an_editor_s_rollback_or_edit_keeps_the_owner_s_availability(self) -> None:
+        graph = FakeGraphProvider()
+        owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+        await owner.create_skill(_NAME, _OTHER_MD)
+        await owner.update_skill(_NAME, _OTHER_MD.replace("entirely", "completely"))
+        await owner.share(_NAME, [SkillShare("user", "user-b", "editor")])
+        assert await owner.set_skill_status(_NAME, SkillStatus.DISABLED) is True
+        editor = skill_store(graph, "org-1", "user-b")
+        await editor.rollback(_NAME, "1.0.0")  # an active revision
+        assert graph._col("agentSkills")[_KEY]["status"] == SkillStatus.DISABLED.value
+        await editor.update_skill(_NAME, _OTHER_MD.replace("entirely", "fully"))
+        assert graph._col("agentSkills")[_KEY]["status"] == SkillStatus.DISABLED.value
+        await owner.rollback(_NAME, "1.0.0")  # the owner's own restore may bring it back
+        assert graph._col("agentSkills")[_KEY]["status"] == SkillStatus.ACTIVE.value
+
 
 class TestPinnedContentFollowsOneCreation:
     async def test_a_name_created_again_serves_no_content_of_the_deleted_skill(self) -> None:

@@ -282,6 +282,11 @@ def _kept_columns(doc: Mapping[str, Any]) -> dict[str, Any]:
     return {f: doc[f] for f in (*_SHARING_FIELDS, *_KEPT_FIELDS) if f in doc}
 
 
+# Availability is the owner's (moderation): a content write by an editor keeps the live values, whatever the
+# saved or restored SKILL.md says.
+_LIFECYCLE_FIELDS = ("status", "deprecatedReason", "replacedBy")
+
+
 def _label_columns(doc: Mapping[str, Any], change_note: str | None) -> dict[str, Any]:
     """A new version's labels: the display name it keeps, and its own note (none: the last one's does not carry
     over, so it is written empty: an upsert that merges would otherwise keep it). Neo4j holds no null property."""
@@ -1825,6 +1830,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         # rather than a follow-up `set_skill_status`.
         if status is not None:
             doc["status"] = status.value
+        self._keep_lifecycle_for_editor(doc, existing_doc)
         # Archived before the commit, so a commit that lands never loses the state it superseded; the row of a
         # commit that does not land is the live version's, which no reader serves (`_version_docs`).
         await self._snapshot_revision(bound, now, refs=snapshot_refs)
@@ -2155,10 +2161,15 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         doc.update(_label_columns(current_doc, f"Restored version {version}"))
         if sessions:
             doc["sourceSessionIds"] = sessions
+        self._keep_lifecycle_for_editor(doc, current_doc)
         await self._snapshot_revision(bound, now)  # before the commit, as in `update_skill`
         await self._commit_skill_update(name, doc, None, read=current_doc)
         await self._sync_relation_edges(name, restored.metadata, now)
         return restored.metadata
+
+    def _keep_lifecycle_for_editor(self, doc: dict[str, Any], current: Mapping[str, Any]) -> None:
+        if self._role(current) == SkillRole.EDITOR:
+            doc.update({f: current.get(f) for f in _LIFECYCLE_FIELDS})
 
     async def _commit_skill_update(
         self,
