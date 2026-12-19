@@ -343,7 +343,10 @@ export function applyProjectScope(
  *    it can never reach past the project. A request left with no selection
  *    then searches the whole project, as a chat that selected nothing does.
  *    Ids a build added for its own search (`chosenFiltersOf` leaves them out)
- *    are not a selection: they are kept as sent.
+ *    are not a selection: they are kept as sent. The search route sends no
+ *    project bound, so a registered view may leave out only ids that the
+ *    search service removes from the selection before retrieval; an id it
+ *    leaves out that names a record would reach past the project.
  */
 export function projectSearchFilters(
   filters: unknown,
