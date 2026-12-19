@@ -1299,40 +1299,6 @@ class TestProcessPdfDocumentWithOcr:
                 )
 
     @pytest.mark.asyncio
-    async def test_azure_ocr_failure_propagates(self):
-        """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
-        from app.exceptions.indexing_exceptions import IndexingError
-        proc = _make_processor()
-        proc.config_service.get_config = AsyncMock(return_value={
-            "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://e", "apiKey": "k"}}],
-            "llm": [],
-        })
-        with pytest.raises(IndexingError, match=SCANNED_PDF_NO_OCR_MESSAGE):
-            await _collect_events(
-                proc.process_pdf_document_with_ocr(
-                    "test.pdf", "r1", "1", "src", "o1", b"pdfdata", "vr1"
-                )
-            )
-
-    @pytest.mark.asyncio
-    async def test_non_vlm_ocr_with_blocks(self):
-        """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
-        from app.exceptions.indexing_exceptions import IndexingError
-        proc = _make_processor()
-        proc.config_service.get_config = AsyncMock(return_value={
-            "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
-            "llm": [],
-        })
-        with pytest.raises(IndexingError, match=SCANNED_PDF_NO_OCR_MESSAGE):
-            await _collect_events(
-                proc.process_pdf_document_with_ocr(
-                    "test.pdf", "r1", "1", "src", "o1", b"pdfdata", "vr1"
-                )
-            )
-
-    @pytest.mark.asyncio
     async def test_no_handler_multimodal_llm_detected(self):
         """When no OCR handler is configured but multimodal LLM exists, uses VLM_OCR."""
         proc = _make_processor()
@@ -1601,91 +1567,6 @@ class TestProcessPdfDocumentWithOcrAdditional:
                 )
 
     @pytest.mark.asyncio
-    async def test_ocr_exception_propagates(self):
-        """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
-        from app.exceptions.indexing_exceptions import IndexingError
-        proc = _make_processor()
-        proc.config_service.get_config = AsyncMock(return_value={
-            "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
-            "llm": [],
-        })
-        with pytest.raises(IndexingError, match=SCANNED_PDF_NO_OCR_MESSAGE):
-            await _collect_events(
-                proc.process_pdf_document_with_ocr(
-                    "test.pdf", "r1", "1", "src", "o1", b"pdfdata", "vr1"
-                )
-            )
-
-    @pytest.mark.asyncio
-    async def test_non_vlm_ocr_with_paragraph_blocks(self):
-        """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
-        from app.exceptions.indexing_exceptions import IndexingError
-        proc = _make_processor()
-        proc.config_service.get_config = AsyncMock(return_value={
-            "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
-            "llm": [],
-        })
-        with pytest.raises(IndexingError, match=SCANNED_PDF_NO_OCR_MESSAGE):
-            await _collect_events(
-                proc.process_pdf_document_with_ocr(
-                    "test.pdf", "r1", "1", "src", "o1", b"pdfdata", "vr1"
-                )
-            )
-
-    @pytest.mark.asyncio
-    async def test_non_vlm_ocr_paragraph_with_bounding_box(self):
-        """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
-        from app.exceptions.indexing_exceptions import IndexingError
-        proc = _make_processor()
-        proc.config_service.get_config = AsyncMock(return_value={
-            "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
-            "llm": [],
-        })
-        with pytest.raises(IndexingError, match=SCANNED_PDF_NO_OCR_MESSAGE):
-            await _collect_events(
-                proc.process_pdf_document_with_ocr(
-                    "test.pdf", "r1", "1", "src", "o1", b"pdfdata", "vr1"
-                )
-            )
-
-    @pytest.mark.asyncio
-    async def test_non_vlm_ocr_empty_paragraph_skipped(self):
-        """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
-        from app.exceptions.indexing_exceptions import IndexingError
-        proc = _make_processor()
-        proc.config_service.get_config = AsyncMock(return_value={
-            "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
-            "llm": [],
-        })
-        with pytest.raises(IndexingError, match=SCANNED_PDF_NO_OCR_MESSAGE):
-            await _collect_events(
-                proc.process_pdf_document_with_ocr(
-                    "test.pdf", "r1", "1", "src", "o1", b"pdfdata", "vr1"
-                )
-            )
-
-    @pytest.mark.asyncio
-    async def test_non_vlm_ocr_record_not_found(self):
-        """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
-        from app.exceptions.indexing_exceptions import IndexingError
-        proc = _make_processor()
-        proc.config_service.get_config = AsyncMock(return_value={
-            "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
-            "llm": [],
-        })
-        with pytest.raises(IndexingError, match=SCANNED_PDF_NO_OCR_MESSAGE):
-            await _collect_events(
-                proc.process_pdf_document_with_ocr(
-                    "test.pdf", "r1", "1", "src", "o1", b"pdfdata", "vr1"
-                )
-            )
-
-    @pytest.mark.asyncio
     async def test_no_handler_multimodal_llm_check_exception(self):
         """Exception during multimodal LLM check causes IndexingError (no handler available)."""
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
@@ -1708,24 +1589,6 @@ class TestProcessPdfDocumentWithOcrAdditional:
                         "test.pdf", "r1", "1", "src", "o1", b"pdfdata", "vr1"
                     )
                 )
-
-    @pytest.mark.asyncio
-    async def test_non_vlm_ocr_with_table_row_blocks(self):
-        """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
-        from app.exceptions.indexing_exceptions import IndexingError
-        proc = _make_processor()
-        proc.config_service.get_config = AsyncMock(return_value={
-            "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
-            "llm": [],
-        })
-        with pytest.raises(IndexingError, match=SCANNED_PDF_NO_OCR_MESSAGE):
-            await _collect_events(
-                proc.process_pdf_document_with_ocr(
-                    "test.pdf", "r1", "1", "src", "o1", b"pdfdata", "vr1"
-                )
-            )
-
 
 # ============================================================================
 # _run_indexing_pipeline — additional error propagation

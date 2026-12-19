@@ -133,7 +133,7 @@ class OCRHandler:
         self._ensure_supported(strategy_type)
 
     def _ensure_supported(self, strategy_type: str) -> None:
-        if strategy_type == OCRProvider.VLM_OCR.value:
+        if strategy_type in (OCRProvider.VLM_OCR.value, OCRProvider.AZURE_DI.value):
             return
         self.logger.error(f"❌ Unsupported OCR strategy: {strategy_type}")
         raise DocumentProcessingError(
@@ -145,6 +145,14 @@ class OCRHandler:
         """Factory method to create appropriate OCR strategy"""
         self.logger.debug(f"🏭 Creating OCR strategy: {strategy_type}")
         self._ensure_supported(strategy_type)
+
+        if strategy_type == OCRProvider.AZURE_DI.value:
+            from app.modules.parsers.pdf.azure_di_ocr_strategy import (
+                AzureDIOCRStrategy,
+            )
+
+            entry = {"configuration": {"endpoint": kwargs.get("endpoint"), "apiKey": kwargs.get("key")}}
+            return AzureDIOCRStrategy(self.logger, entry, cast("Any", kwargs.get("client_factory")))
 
         self.logger.debug("🤖 Creating VLM OCR strategy")
         from app.modules.parsers.pdf.vlm_ocr_strategy import (

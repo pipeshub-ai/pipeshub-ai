@@ -5,12 +5,19 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from app.core import org_context
-from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError
+from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
+    MultimodalModelNotConfiguredError,
+)
 from app.models.blocks import (
     Block,
     BlocksContainer,
 )
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
+from app.modules.parsers.pdf.ocr_resolution import (
+    PAGE_MARKDOWN_PROVIDERS,
+    resolve_configured_ocr,
+)
 from app.services.parsing.interface import (
     IParser,
     ParseError,
@@ -18,10 +25,12 @@ from app.services.parsing.interface import (
     ParseResult,
 )
 from app.services.parsing.text_fallback import INDEXING_NOTE_KEY
+from app.utils.llm import load_ai_models
 from app.utils.user_errors import unreadable_pages_note
 
 if TYPE_CHECKING:
     from app.ai_mode.resolver import AiModeResolver
+    from app.config.configuration_service import ConfigurationService
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +64,26 @@ class OCRParser:
         ocr_handler: OCRHandler,
         md_parser: Any,
         ai_mode_resolver: AiModeResolver | None = None,
+        config_service: ConfigurationService | None = None,
     ) -> None:
         self._handler = ocr_handler
         self._md_parser = md_parser
         self._ai_mode_resolver = ai_mode_resolver
+        self._config_service = config_service
+
+    async def _handler_for_org(self) -> OCRHandler:
+        """The handler of the org's configured OCR provider (the same resolution as the in-process route), else the
+        default handler, which reads with a model that can read images or refuses when there is none."""
+        if self._config_service is None:
+            return self._handler
+        try:
+            ai_models = await load_ai_models(self._config_service, raise_on_error=True)
+        except Exception as e:
+            raise AISettingsUnavailableError(
+                "Could not read the workspace's AI settings", details={"error": str(e)}
+            ) from e
+        resolved = resolve_configured_ocr(logger, ai_models, self._config_service)
+        return resolved.handler if resolved else self._handler
 
     async def _refuse_in_private_mode(self, config: dict[str, Any] | None) -> None:
         if self._ai_mode_resolver is None:
@@ -81,14 +106,13 @@ class OCRParser:
         record_name: str,
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
-        from app.config.constants.ai_models import OCRProvider
-
         await self._refuse_in_private_mode(config)
-        ocr_result = await self._handler.process_document(content)
+        handler = await self._handler_for_org()
+        ocr_result = await handler.process_document(content)
 
-        provider_name = getattr(self._handler, "provider", "")
+        provider_name = getattr(handler, "provider", "")
 
-        if provider_name == OCRProvider.VLM_OCR.value:
+        if provider_name in PAGE_MARKDOWN_PROVIDERS:
             block_containers = await self._process_vlm_ocr_result(ocr_result, record_name)
         else:
             raise ParseError(
