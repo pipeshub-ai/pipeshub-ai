@@ -11719,5 +11719,17 @@
       "hideDetails": "세부 정보 숨기기",
       "showDetails": "세부 정보 표시"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}}을(를) 사용할 수 있습니다. 현재 버전은 {{current}}입니다.",
+    "whatsNew": "새로운 기능",
+    "howToUpgrade": "업그레이드 방법",
+    "hideSteps": "단계 숨기기",
+    "comparePlans": "요금제 비교",
+    "composeSteps": "먼저 데이터를 백업하세요. 그런 다음 install.sh가 있는 폴더에서 다음을 실행하세요:",
+    "copy": "복사",
+    "copied": "복사됨",
+    "otherInstalls": "Helm 등 다른 방법으로 설치했나요? 릴리스 노트의 업그레이드 단계를 따르세요.",
+    "dismiss": "닫기"
   }
 }
