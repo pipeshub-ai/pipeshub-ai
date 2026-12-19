@@ -11,6 +11,7 @@ import {
 } from '../types/oauth.types';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getUserRepository } from '../../../libs/repositories/user';
+import type { UserDto } from '../../../libs/repositories/user';
 import {
   OAuthRequest,
   buildWwwAuthenticateHeader,
@@ -64,7 +65,7 @@ export class OIDCProviderController {
   async userInfo(
     req: OAuthRequest,
     res: Response,
-    _next: NextFunction,
+    next: NextFunction,
   ): Promise<void> {
     // OAuth data is attached by OAuthAuthMiddleware
     const { oauth } = req;
@@ -75,7 +76,14 @@ export class OIDCProviderController {
     // Only a live, enabled account answers, as on the rest of the API: removing an account revokes
     // its tokens, but a code exchange already under way can still mint one after the sweep, and
     // disabling an account leaves the tokens it holds in place. The account must be in the token's org.
-    const user = orgId ? await getUserRepository().getLiveById(userId) : null;
+    // A failed read goes to the error handler: Express 4 would leave the request unanswered.
+    let user: UserDto | null;
+    try {
+      user = orgId ? await getUserRepository().getLiveById(userId) : null;
+    } catch (error) {
+      next(error);
+      return;
+    }
     const refusal =
       !user || user.orgId !== orgId
         ? 'User not found'

@@ -372,6 +372,20 @@ describe('OIDCProviderController', () => {
       expect(find.firstCall.args[0]).to.include({ _id: 'user-1', isDeleted: false })
     })
 
+    it('passes a failed account read to the error handler, answering nothing itself', async () => {
+      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
+      const failure = new Error('database unavailable')
+      sinon.stub(Users, 'findOne').returns({ lean: () => ({ exec: async () => { throw failure } }) } as any)
+      const req = {
+        oauth: { scopes: ['openid', 'email'], payload: { userId: 'user-1', orgId: ORG } },
+      } as any
+
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
+      expect(mockNext.calledOnceWith(failure)).to.be.true
+      expect(mockRes.status.called).to.be.false
+      expect(mockRes.json.called).to.be.false
+    })
+
     it('answers 401 for an account of another org than the token names', async () => {
       stubLiveUser({ _id: 'user-1', orgId: '507f1f77bcf86cd799439099', email: 'x@example.com' })
       const req = {
