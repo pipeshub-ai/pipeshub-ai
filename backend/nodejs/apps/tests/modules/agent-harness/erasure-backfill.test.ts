@@ -57,6 +57,8 @@ interface World {
   drain: () => Promise<void>;
   lease: { holder: string | null };
   enqueuedEver: string[];
+  /** The job store the service is given (it records enqueues). */
+  jobsPort: ErasureBackfillDependencies<unknown>['jobs'];
 }
 
 /** `givesUp`: sessions whose sandbox-folder step gives up (it records `sandboxFoldersFailed`, as production does). */
@@ -114,6 +116,7 @@ function world(givesUp: ReadonlySet<string> = new Set()): World {
     drain,
     lease,
     enqueuedEver,
+    jobsPort: recordingJobs,
     service: (extra = {}) =>
       new ErasureBackfillService<unknown>({
         source: conversations,
@@ -264,6 +267,29 @@ describe('E7B erasure backfill (in memory)', () => {
     expect(w.audit.records.get(ORG_A)!.at(-1)!.fields).to.include({ erased: 2, erasedWithFailures: 1 });
     const settled = w.logs.filter((l) => l.message === 'erasure_backfill.batch_settled').map((l) => l.meta);
     expect(settled.reduce((n, m) => n + Number(m['erasedWithFailures'] ?? 0), 0)).to.equal(1);
+  });
+
+  it('a job stored plain completed with a give-up count (written before completed_with_failures) is not counted erased', async () => {
+    const w = world();
+    const { a } = seed(w);
+    const { digest } = await w.service().plan(ORG_A);
+    const port = w.jobsPort;
+    const service = w.service({
+      jobs: {
+        enqueueMany: port.enqueueMany,
+        findMany: async (orgId, ids) => {
+          const found = await port.findMany(orgId, ids);
+          const job = found.get(a[0]!);
+          // What a worker from before the status existed stored for a step that gave up.
+          if (job !== undefined && job.status !== 'pending') {
+            found.set(a[0]!, { ...job, status: 'completed', counts: { ...job.counts, sandboxFoldersFailed: 1 } });
+          }
+          return found;
+        },
+      },
+    });
+    const report = await service.execute({ digest, orgFilter: ORG_A, operator: 'ops' });
+    expect(report.orgs[0]).to.include({ erased: 2, erasedWithFailures: 1 });
   });
 
   it('a marker written before failures were counted audits none', () => {

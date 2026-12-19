@@ -24,7 +24,7 @@ import {
   isBackfillCandidate,
   zeroBackfillCounts,
 } from '../domain/erasure-backfill';
-import { ErasureJob } from '../domain/session-erasure';
+import { ErasureJob, failedErasureSteps } from '../domain/session-erasure';
 import { AuditChainStore } from '../ports/audit';
 import {
   BackfillSource,
@@ -116,12 +116,16 @@ const SETTLED: ReadonlySet<BackfillItemState> = new Set([
 ]);
 
 /**
- * An enqueued session's state once its job is no longer pending: `erased` only when every step ran (`completed`). A
- * job that finished with a step that gave up is settled but not erased; a job that is gone was withdrawn.
+ * An enqueued session's state once its job is no longer pending: `erased` only when every step ran (`completed`, and
+ * no step's give-up count, which a job stored before `completed_with_failures` existed may carry). A job that finished
+ * with a step that gave up is settled but not erased; a job that is gone was withdrawn.
  */
 const settledState = (job: ErasureJob | undefined): BackfillItemState => {
   if (job === undefined) return 'withdrawn';
-  return job.status === 'completed' ? 'erased' : 'erased_with_failures';
+  return job.status === 'completed' &&
+    failedErasureSteps(job.counts).length === 0
+    ? 'erased'
+    : 'erased_with_failures';
 };
 
 const sleepFor = (ms: number): Promise<void> =>
