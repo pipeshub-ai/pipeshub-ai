@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.pool import NullPool
 
 from db.lib.ddl import refuse_autocommit
+from db.lib.release import attr_rev_write_setting
 from db.migrate import KEEPALIVES
 
 OWNER_ROLE = "pipeshub_owner"
@@ -65,6 +66,8 @@ def run() -> None:
         conn.exec_driver_sql(
             f"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{OWNER_ROLE}') "
             f"THEN SET LOCAL ROLE {OWNER_ROLE}; END IF; END $$")
+        # A data migration that rewrites records bumps them as an app write does: the store's triggers act only where this is on.
+        conn.exec_driver_sql(f"SELECT set_config('pipeshub.attr_rev_write', '{attr_rev_write_setting()}', true)")
 
     with engine.connect() as connection:
         # db.migrate asks after a failure whether this session's transaction committed (read from the client: no statement, no transaction)

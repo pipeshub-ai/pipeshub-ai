@@ -32,6 +32,7 @@ from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, RecordDates
 from app.models.stamps import StampedOnce
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
+from app.services.graph_db import attr_rev
 from app.utils.jinja_templates import one_line
 from app.utils.time_conversion import (
     format_day_for_llm,
@@ -337,6 +338,16 @@ class SourcePerson(BaseModel):
 #: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes against a
 #: schema without the field, never meets one it would reject. The next release turns it on.
 SOURCE_ATTRIBUTES_WRITE = False
+
+#: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
+#: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
+#: keeps writing the map itself, so turning the switch on loses none of its values.
+CLAIM_WRITING_CONNECTORS = frozenset({Connectors.JIRA})
+
+
+def writes_claims(connector: object) -> bool:
+    """Whether ``connector``'s values go through the claim writer (both switches on and the connector listed)."""
+    return SOURCE_ATTRIBUTES_WRITE and attr_rev.ATTR_REV_WRITE and connector in CLAIM_WRITING_CONNECTORS
 
 
 def parse_source_attributes(raw: object) -> dict[str, Any] | None:
@@ -655,7 +666,12 @@ class Record(StampedOnce):
             base[PUSH_ORIGIN_FIELD] = True
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
         if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
-            base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
+            if writes_claims(self.connector_name):
+                # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
+                # replace the keys of every other chunk. The upsert records the source version the values were read at.
+                base["sourceVersion"] = self.source_updated_at
+            else:
+                base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
         return base
 
     @staticmethod

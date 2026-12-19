@@ -22,6 +22,10 @@ from app.exceptions.graph_db_exceptions import (
     PermissionVerificationUnavailableError,
 )
 from app.models.entities import FileRecord, Record
+from app.services.graph_db.attr_rev import (
+    RECORD_FIELDS_A_REPLACE_KEEPS,
+    refuse_claims_in_replacement,
+)
 from app.services.graph_db.common.grant_locks import log_reaped
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.typed_record import typed_record
@@ -832,22 +836,26 @@ class LookupsMixin(PgBase):
     async def update_node_if_match(self, key: str, collection: str, node: dict, match_field: str, match_value: Any,  # noqa: ANN401
                                    transaction: str | None = None, *, expected: dict | None = None) -> bool:
         """Replace the document (as ``SET n = $node``) only while ``match_field`` still equals ``match_value`` and every field of ``expected``
-        holds (``None`` means absent), so no overwrite slips between the check and the write."""
+        holds (``None`` means absent), so no overwrite slips between the check and the write. A record keeps its stored
+        ``RECORD_FIELDS_A_REPLACE_KEEPS``: the trigger counts attrRev on from OLD, and the claims are the claim writers' alone."""
+        refuse_claims_in_replacement(collection, node)
         org = current_org_id()
         if match_value is None:      # a node without the field is not 'null': as Neo4j's ``n[f] = null``, never a match
             return False
         doc = _node(node, collection)
         doc["id"] = key
         _VALIDATOR.validate_node(collection, doc)
+        kept = list(RECORD_FIELDS_A_REPLACE_KEEPS) if collection == CollectionNames.RECORDS.value else []
 
         async def go(tx: Tx) -> int:
             # The row lock first, in a statement of its own (as update_node_fields_if_match): the expectation is an anti-join, which a writer that
             # waited for the lock does not re-check against the row it then updates.
             await tx.execute("/* pipeshub:graph.lock_node */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE", org, collection, key)
-            return await tx.fetchval("""/* pipeshub:graph.update_node_if_match */ WITH u AS (UPDATE graph.nodes n SET doc = jsonb_strip_nulls($5::jsonb)
+            return await tx.fetchval("""/* pipeshub:graph.update_node_if_match */ WITH u AS (UPDATE graph.nodes n
+            SET doc = jsonb_strip_nulls($5::jsonb) || (SELECT coalesce(jsonb_object_agg(k.key, k.value), '{}'::jsonb) FROM jsonb_each(n.doc) k WHERE k.key = ANY($8::text[]))
             WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND n.doc->$4::text = $6::jsonb
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($7::jsonb) f WHERE n.doc->f.key IS DISTINCT FROM f.value AND NOT (f.value = 'null'::jsonb AND n.doc->f.key IS NULL))
-                RETURNING 1) SELECT count(*) FROM u""", org, collection, key, match_field, _j(doc), _j(match_value), _j(expected or {}))
+                RETURNING 1) SELECT count(*) FROM u""", org, collection, key, match_field, _j(doc), _j(match_value), _j(expected or {}), kept)
         return bool(await self._q(go, transaction, write=True))
 
     async def remove_nodes_by_field(self, collection: str, field_name: str, *, field_value: str | int | bool | None, transaction: str | None = None) -> int:
