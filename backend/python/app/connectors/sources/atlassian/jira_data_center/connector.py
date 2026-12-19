@@ -2713,6 +2713,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 await self._read_project_versions(project), project_key=project.short_name, site_url=self.site_url,
             ),
             sprints=self._sprints_seen.pop(project.external_group_id),
+            indexing_off=bool(self.indexing_filters) and not self.indexing_filters.is_enabled(IndexingFilterKey.ISSUES),
         )
 
     async def _sync_project_issues(
