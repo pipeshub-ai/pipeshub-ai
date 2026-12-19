@@ -325,9 +325,15 @@ tolerations: []
 
 affinity: {}
 
-# Prefer one app replica per node, matching this release's own pods. Ignored
-# when affinity is set.
-spreadAcrossNodes: false
+# Prefer one app replica per node, matching this release's own pods (soft: a
+# pod is never left Pending for it). On by default because an app pod starting
+# beside a serving one can take the node's CPU for about two minutes. Ignored
+# when affinity is set, and when the app pod holds a claim (a ReadWriteOnce data
+# volume, a DinD existingClaim in the app pod, or any persistentVolumeClaim in
+# volumes or extraVolumes, ReadWriteMany included: the chart cannot see that
+# claim's access mode): a replacement steered to another node could wait for a
+# disk only one node can attach.
+spreadAcrossNodes: true
 
 # Pod Disruption Budget for High Availability
 podDisruptionBudget:
@@ -456,8 +462,10 @@ healthCheck:
     path: null
     initialDelaySeconds: 120
     periodSeconds: 15
-    timeoutSeconds: 5
-    failureThreshold: 3
+    # A pod starting next to this one can hold its node's CPU at the limit for up to ~135 s (measured), and a restart
+    # costs the same burst again, so a starved answer must not be a restart: 10 s x 10 failures at 15 s = ~2.5 min.
+    timeoutSeconds: 10
+    failureThreshold: 10
 
 # Also holds the mirrors of pushed local repositories (/data/pipeshub/local-repos).
 # With persistence off they live in the pod's emptyDir and are lost on restart.

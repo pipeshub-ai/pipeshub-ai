@@ -379,7 +379,8 @@ spec:
       {{- if .Values.affinity }}
       affinity:
         {{- toYaml .Values.affinity | nindent 8 }}
-      {{- else if .Values.spreadAcrossNodes }}
+      {{- else if and .Values.spreadAcrossNodes (not (include "pipeshub-ai.appHoldsADisk" .)) }}
+      {{- /* Not with a disk only one node attaches: a replacement steered to another node would wait for it. */}}
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -390,6 +391,17 @@ spec:
                     {{- include "pipeshub-ai.selectorLabels" . | nindent 20 }}
                     app.kubernetes.io/component: main
                 topologyKey: kubernetes.io/hostname
+      # Pod anti-affinity still counts a Terminating pod, so while a rolling update replaces a pod the scheduler sees
+      # both nodes as equally taken and may put the new pod beside the one that is still serving. Topology spread
+      # ignores Terminating pods, so it breaks that tie toward the node being vacated. Soft: a pod is never left Pending.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "pipeshub-ai.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: main
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:

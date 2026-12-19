@@ -2,13 +2,13 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2158,
- "claimedTestFiles": 4606,
+ "claimedTestFiles": 4608,
  "claimedTests": 50476,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
   "contract": 152,
-  "deployment": 87,
+  "deployment": 89,
   "e2e-browser": 105,
   "e2e-client": 1,
   "fault": 23,
@@ -31242,11 +31242,11 @@
    "id": "DEP",
    "name": "Deployment, migrations and upgrade",
    "status": "built",
-   "files": 156,
+   "files": 158,
    "tests": 584,
    "filesByLevel": {
     "cohesion": 17,
-    "deployment": 87,
+    "deployment": 89,
     "e2e-browser": 5,
     "fault": 13,
     "gate-slow": 1,
@@ -32089,6 +32089,18 @@
     },
     {
      "path": "deployment/helm/tests/test_replica_range.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_rollout_availability.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_rollout_gap.py",
      "level": "deployment",
      "markers": [],
      "tests": 0

@@ -1418,6 +1418,25 @@ a value that is not a whole number of pods, a minimum below one and a minimum ab
 {{- end -}}
 {{- end -}}
 
+{{/*
+"true" when the app pod mounts a disk of its own that only one node can attach at a time: a ReadWriteOnce data volume (persistence on, no
+ReadWriteMany), or the DinD sidecar's existingClaim while the sidecar runs in the app pod (not broker or off; the chart cannot read that
+claim's access mode, so any claim counts), or a persistentVolumeClaim in volumes or extraVolumes (same: any claim counts).
+A replacement pod on another node then waits for the disk the old pod holds.
+*/}}
+{{- define "pipeshub-ai.appHoldsADisk" -}}
+{{- $dindClaim := and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) .Values.sandbox.dind.storage.existingClaim -}}
+{{- $extraClaim := false -}}
+{{- range $list := list .Values.volumes .Values.extraVolumes -}}
+{{- if kindIs "slice" $list -}}
+{{- range $list -}}
+{{- if and (kindIs "map" .) (hasKey . "persistentVolumeClaim") -}}{{- $extraClaim = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if or $dindClaim $extraClaim (and .Values.persistence.enabled (not (has "ReadWriteMany" (.Values.persistence.accessModes | default list)))) -}}true{{- end -}}
+{{- end -}}
+
 {{/* Fewest app pods this release runs: replicaRange.min when set, otherwise replicaCount. */}}
 {{- define "pipeshub-ai.minReplicas" -}}
 {{- include "pipeshub-ai.replicaRange" . | fromJson | dig "min" 0 | int -}}
