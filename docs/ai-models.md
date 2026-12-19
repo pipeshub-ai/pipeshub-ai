@@ -123,6 +123,32 @@ if built:
 
 All questions in one `decide` call share the input; a question that depends on an earlier answer needs a second call. An answer the provider declines comes back with `refused=True`; one the response does not contain comes back with `missing=True` (usually a wrong endpoint or format). Failures raise `DecisionModelError`. Rate limits and overload (429, 500, 502, 503, 504, 529) are retried up to twice, unless the provider asks to wait more than 5 seconds.
 
+## Ollama output dimensions on upgrade
+
+Ollama output dimensions now reach the embedding API. Previously, the saved
+setting was ignored and collections used the model's native width. Existing
+record and entity collections keep their current width for both indexing and
+search; the saved setting is left unchanged. New installations use the saved
+dimension. No collection is automatically dropped or reindexed by this change.
+
+To apply a different dimension to existing data, run the explicit embedding
+rebuild (the vector collection cleanup). It requests the saved dimension rather
+than the width of the collections it is about to drop, recreates every records
+collection at that width, and resets the entity index to the same width; the
+entity index is refilled from the graph afterwards. Until the rebuild runs, the
+entity index also keeps its current width.
+
+Embedding clients cached before a rebuild are replaced without a restart: the
+indexing and query services compare the width of the existing records
+collections (re-read at most every 30 seconds) with the one their client was
+built with. Keep indexing and queries stopped during the migration anyway, so no
+document is written while the collections are being recreated. All record
+collections must agree on their dimension; conflicting widths require
+completing the migration before indexing or querying can resume. A collection
+whose width cannot be read is left out of that comparison while another one is
+readable; if none can be read, the error is raised instead of assuming the saved
+dimension.
+
 ## Local embedding model memory
 
 The bundled embedding server (`app/embedding_main.py`) holds a local model in memory only while something uses it.
