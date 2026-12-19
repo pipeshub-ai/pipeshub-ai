@@ -1280,14 +1280,15 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         (``viewers``) or shared with them while the agent assigns none. Deletion, disabling and unassignment narrow runs in flight (FB-11); an edit does not, since a
         run reads its pinned content from history."""
         key = self._key(name)
-        doc = await self._graph.get_document(key, _SKILLS)
+        # Every read raises: a failed read must not withdraw a pinned skill as if it were gone.
+        doc = await self._graph.get_document(key, _SKILLS, raise_on_error=True)
         if doc is None or org_of(doc) != self._org_id or doc.get("status") == SkillStatus.DISABLED.value:
             return False
         if agent_key is None or is_seeded_builtin(doc):
             return True
         edge = await self._graph.get_edge(
             from_id=agent_key, from_collection=_AGENT_INSTANCES, to_id=key, to_collection=_SKILLS,
-            collection=_AGENT_HAS_SKILL,
+            collection=_AGENT_HAS_SKILL, raise_on_error=True,
         )
         if edge is not None:
             return await self._agent_owner_sees(agent_key, doc)
@@ -1298,7 +1299,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             sharing = SkillSharing.of(doc)
             if not sharing.shared or sharing.role_for(ids, await member_teams(self._graph, self._org_id, ids)) is None:
                 return False
-        return not await self._graph.get_edges_from_node(f"{_AGENT_INSTANCES}/{agent_key}", _AGENT_HAS_SKILL)
+        return not await self._graph.get_edges_from_node(
+            f"{_AGENT_INSTANCES}/{agent_key}", _AGENT_HAS_SKILL, raise_on_error=True,
+        )
 
     async def _agent_owner_sees(self, agent_key: str, doc: Mapping[str, Any]) -> bool:
         """Whether the owner of the agent ``agent_key`` can still see ``doc`` (`edition_services.skill_visible_to`): an
@@ -2790,7 +2793,7 @@ async def move_skills(
         doc: Mapping[str, Any] | None = read
         for attempt in range(_MOVE_ATTEMPTS):
             if attempt:
-                doc = await graph.get_document(key, _SKILLS)
+                doc = await graph.get_document(key, _SKILLS, raise_on_error=True)
                 if doc is None or doc.get("createdBy") not in ids:
                     break
                 if record is not None:

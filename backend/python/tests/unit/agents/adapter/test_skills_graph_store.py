@@ -212,7 +212,7 @@ class FakeGraphProvider:
         return matches
 
     async def get_edges_from_node(
-        self, node_id: str, edge_collection: str, transaction: str | None = None,
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         source_key = str(node_id).split("/", 1)[-1]
         return [
@@ -222,7 +222,7 @@ class FakeGraphProvider:
 
     async def get_edge(
         self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
-        transaction: str | None = None,
+        transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         for edge in self._edges.get(collection, []):
             source = str(edge.get("from_id") or edge.get("_from") or "").split("/", 1)[-1]

@@ -512,6 +512,23 @@ class TestAnUnreadableGraphIsAFailureNotAnAbsence:
                 "runbook", "agent-bo", ["cy", "cy-key"],
             )
 
+    async def test_a_pinned_skill_is_not_withdrawn_when_it_cannot_be_read(self, graph) -> None:
+        await TestAnAgentGivesOnlyWhatItsOwnerStillSees._bos_agent(graph, ShareEntry(target="user", id="bo"))
+        graph.get_document = _unreadable(None, only="agentSkills", read=graph.get_document)
+        with pytest.raises(ConnectionError):
+            await GraphSkillStore(graph, ORG, SKILL_READER_IDENTITY).in_force(  # type: ignore[arg-type]
+                "runbook", "agent-bo", ["cy", "cy-key"],
+            )
+
+    async def test_a_transfer_whose_users_cannot_be_read_is_a_503_not_a_404(self, graph) -> None:
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        graph.get_document = _unreadable(None, only="users", read=graph.get_document)
+        graph.get_user_by_user_id = _unreadable(None)
+        with _as_role("admin"), pytest.raises(HTTPException) as exc:
+            await transfer_skills(_req(graph, "cy"), TransferRequest(fromUserId="asha", toUserId="bo"))
+        assert exc.value.status_code == 503
+        assert graph._col("agentSkills")[f"{ORG}_triage"]["createdBy"] == "asha-key"
+
     async def test_a_transfer_whose_skills_cannot_be_listed_raises(self, graph) -> None:
         await create_skill(_req(graph, "asha"), SkillWriteRequest(name="runbook", description="d", body="b"))
         graph.get_nodes_by_filters = _unreadable([])
@@ -570,6 +587,14 @@ class TestAdminTransfer:
         with pytest.raises(SkillConflictError):
             await editor.update_skill("triage", "---\nname: triage\ndescription: x\n---\n\nChanged.\n")
         assert graph._col("agentSkills")[f"{ORG}_triage"]["createdBy"] == "bo-key"
+
+    async def test_a_disabled_member_cannot_be_made_the_new_owner(self, graph) -> None:
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        graph._users["bo"]["isDisabled"] = True
+        with _as_role("admin"), pytest.raises(HTTPException) as exc:
+            await transfer_skills(_req(graph, "cy"), TransferRequest(fromUserId="asha", toUserId="bo"))
+        assert exc.value.status_code == 404
+        assert graph._col("agentSkills")[f"{ORG}_triage"]["createdBy"] == "asha-key"
 
     @pytest.mark.parametrize(
         ("role", "payload", "status"),

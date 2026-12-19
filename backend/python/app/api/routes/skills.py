@@ -132,7 +132,7 @@ from app.services.skills.package_importer import (
     SkillPackageImporter,
 )
 from app.telemetry.identity import domain_from_email
-from app.utils.user_lookup import get_user_or_503
+from app.utils.user_lookup import get_user_or_503, is_live_identity
 from harness_core.logs import HarnessLog
 from harness_core.skills import SkillRef
 from harness_core.supply_chain.skill_scan import scan_skill
@@ -409,7 +409,7 @@ def _command_owner(m: SkillMetadata, sharing: SkillSharing | None) -> str:
 
 def _person_name(user: dict[str, Any] | None, org_id: str) -> str | None:
     """A live member's name; None for a user who is gone, deleted or of another org (shown as a former member)."""
-    if not isinstance(user, dict) or org_of(user) not in (None, org_id) or user.get("isActive") is False:
+    if not isinstance(user, dict) or org_of(user) not in (None, org_id) or not is_live_identity(user):
         return None
     full = user.get("fullName") or " ".join(p for p in (user.get("firstName"), user.get("lastName")) if p)
     return (full.strip() or None) if isinstance(full, str) else None
@@ -421,10 +421,20 @@ def _team_name(team: dict[str, Any] | None, org_id: str) -> str | None:
     return team.get("name") or None
 
 
-async def _author_user(graph: IGraphDBProvider, author_id: str, org_id: str) -> dict[str, Any] | None:
-    """An author is stamped under the graph key (REST) or the user id (run time); the user id is looked up in ``org_id``."""
-    user = await graph.get_document(author_id, CollectionNames.USERS.value)
-    return user if user is not None else await graph.get_user_by_user_id(author_id, org_id=org_id)
+async def _author_user(
+    graph: IGraphDBProvider, author_id: str, org_id: str, *, strict: bool = False,
+) -> dict[str, Any] | None:
+    """An author is stamped under the graph key (REST) or the user id (run time); the user id is looked up in ``org_id``.
+    ``strict`` answers a failed read with 503 instead of None, for a route that turns None into 404."""
+    try:
+        user = await graph.get_document(author_id, CollectionNames.USERS.value, raise_on_error=strict)
+        return user if user is not None else await graph.get_user_by_user_id(
+            author_id, org_id=org_id, raise_on_error=strict,
+        )
+    except Exception as e:
+        if not strict:
+            raise
+        raise HTTPException(status_code=503, detail="The user directory could not be read. Try again.") from e
 
 
 async def _sharing_names(
@@ -1153,10 +1163,10 @@ async def transfer_skills(request: Request, payload: TransferRequest) -> JSONRes
     services = await _get_services(request)
     org_id = _caller_org(request)
     graph: IGraphDBProvider = services["graph_provider"]
-    source = await _author_user(graph, payload.from_user_id, org_id)
+    source = await _author_user(graph, payload.from_user_id, org_id, strict=True)
     if not isinstance(source, dict) or org_of(source) != org_id or not source.get("_key"):
         raise HTTPException(status_code=404, detail="The user whose skills to transfer was not found.")
-    heir = await _author_user(graph, payload.to_user_id, org_id)
+    heir = await _author_user(graph, payload.to_user_id, org_id, strict=True)
     if _person_name(heir, org_id) is None or not heir.get("_key"):  # type: ignore[union-attr]
         raise HTTPException(status_code=404, detail="The new owner was not found.")
     if heir["_key"] == source["_key"]:  # type: ignore[index]
