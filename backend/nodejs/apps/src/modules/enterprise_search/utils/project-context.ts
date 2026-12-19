@@ -15,7 +15,11 @@ import { ProjectService } from '../../projects/services/project.service';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
 import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
-import { chosenFiltersOf, projectSearchCarriedIdsOf } from './stored-scope';
+import {
+  chosenFiltersOf,
+  projectSearchCarriedIdsOf,
+  type ProjectSearchSelectionKey,
+} from './stored-scope';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 
@@ -368,7 +372,7 @@ export function projectSearchFilters(
   const requested = Object.fromEntries(
     Object.entries(given).flatMap(([key, value]) => {
       if (!SELECTION_FILTER_KEYS.includes(key)) return [[key, value]];
-      const keep = new Set(carried[key] ?? []);
+      const keep = new Set(carried[key as ProjectSearchSelectionKey] ?? []);
       const ids = readIdArray(value) ?? [];
       const own = ids.filter((id) => keep.has(id));
       if (own.length > 0) kept[key] = own;

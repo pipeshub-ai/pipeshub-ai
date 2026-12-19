@@ -35,10 +35,14 @@ export const registerScopeFiltersView = (
   return previous;
 };
 
-/** Per filter key, the ids a search run inside a project keeps though the project does not list them. */
+/** The filter keys that select below app level: the only keys whose ids a project search can carry. */
+export type ProjectSearchSelectionKey =
+  'recordGroups' | 'records' | 'recordsExact';
+
+/** Per selection key, the ids a search run inside a project keeps though the project does not list them. */
 export type ProjectSearchCarriedIds = (
   filters: Record<string, unknown>,
-) => Record<string, readonly string[]>;
+) => Partial<Record<ProjectSearchSelectionKey, readonly string[]>>;
 
 let projectSearchCarriedIds: ProjectSearchCarriedIds = () => ({});
 
@@ -59,7 +63,7 @@ export const registerProjectSearchCarriedIds = (
 /** The ids a project search keeps unlisted (see `registerProjectSearchCarriedIds`), read from a copy the function cannot change. */
 export const projectSearchCarriedIdsOf = (
   filters: Record<string, unknown>,
-): Record<string, readonly string[]> =>
+): Partial<Record<ProjectSearchSelectionKey, readonly string[]>> =>
   projectSearchCarriedIds(
     Object.fromEntries(
       Object.entries(filters).map(([key, value]) => [

@@ -575,7 +575,7 @@ describe('project-context', () => {
       const ADDED = 'added-id'
       let previous: ProjectSearchCarriedIds
       beforeEach(() => {
-        previous = registerProjectSearchCarriedIds((filters): Record<string, readonly string[]> => {
+        previous = registerProjectSearchCarriedIds((filters) => {
           const exact = filters.recordsExact
           return Array.isArray(exact) && exact.includes(ADDED) ? { recordsExact: [ADDED] } : {}
         })
