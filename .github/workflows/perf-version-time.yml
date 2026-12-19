@@ -68,9 +68,11 @@ jobs:
           for _ in $(seq 1 60); do pg_isready -h 127.0.0.1 -p 5442 -U postgres && break; sleep 1; done
           python -m venv "$RUNNER_TEMP/migrate-venv"
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
+          # The script prints `export NAME=value` lines; the four the tests read go to the job's environment.
           vars=$(PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" PG_ADMIN_URL=postgresql://postgres@127.0.0.1:5442/postgres scripts/prepare_pg_test_db.sh pipeshub_vt_bench)
-          . <(printf '%s\n' "$vars")
-          for v in PG_ADMIN_URL PG_CORE_URL PG_POOLER PG_RUNTIME_SERVICE; do test -n "${!v}"; echo "$v=${!v}" >> "$GITHUB_ENV"; done
+          picked=$(sed -n 's/^export //p' <<< "$vars" | grep -E '^(PG_ADMIN_URL|PG_CORE_URL|PG_POOLER|PG_RUNTIME_SERVICE)=.')
+          test "$(wc -l <<< "$picked")" -eq 4
+          printf '%s\n' "$picked" >> "$GITHUB_ENV"
 
       - name: Run the bench
         working-directory: backend/python

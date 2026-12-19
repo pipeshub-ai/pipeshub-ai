@@ -18,8 +18,11 @@ const DAY_MAX_MS = 253_402_214_400_000;
 /** The `YYYY-MM-DD` day of a stored date-only value, read in UTC; undefined for anything else (the same rule as Python's `stated_day_ms`). */
 export function isoDay(value: unknown): string | undefined {
   if (
-    typeof value !== 'number' || !Number.isInteger(value) || value % DAY_MS !== 0
-    || value < DAY_MIN_MS || value > DAY_MAX_MS
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value % DAY_MS !== 0 ||
+    value < DAY_MIN_MS ||
+    value > DAY_MAX_MS
   ) {
     return undefined;
   }
@@ -28,9 +31,12 @@ export function isoDay(value: unknown): string | undefined {
 
 /** A `YYYY-MM-DD` day (a request body) as the epoch ms stored for it, 00:00 UTC; undefined when it is no calendar day. */
 export function dateOnlyMs(day: unknown): number | undefined {
-  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return undefined;
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day))
+    return undefined;
   const ms = Date.parse(`${day}T00:00:00Z`);
-  return Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== day ? undefined : ms;
+  return Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== day
+    ? undefined
+    : ms;
 }
 
 export function dateOnlyApiName(field: string): string {
