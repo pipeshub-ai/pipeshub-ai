@@ -14,6 +14,7 @@ from app.services.vector_db.models import (
     SearchResult,
 )
 from app.services.vector_db.redis import redis_vector
+from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.errors import (
     SearchTimedOut,
     classify_redis_search_error,
@@ -86,3 +87,69 @@ def test_an_empty_answer_from_a_cut_deciding_leg_is_a_timeout_not_no_match() -> 
         redis_vector.RedisVectorService._flag_cut([], {"dense": "timeout"}, decisive="dense")
     assert noted == ["timeout"] and classify_redis_search_error(raised.value) is SearchFailureKind.TIMEOUT
     assert redis_vector.RedisVectorService._flag_cut([], {"lexical": "timeout"}, decisive="dense") == []   # the KNN leg saw every candidate
+
+
+def _bare_service() -> redis_vector.RedisVectorService:
+    svc = redis_vector.RedisVectorService(RedisVectorConfig(host="localhost", port=6379))
+    svc.client = object()  # the search legs are stubbed; only the None check reads it
+
+    async def _checked(*_args: object) -> None:
+        return None
+
+    svc._require_indexed = _checked  # type: ignore[method-assign]
+    svc._require_complete_for_read = _checked  # type: ignore[method-assign]
+    svc._confirm_complete_after_read = _checked  # type: ignore[method-assign]
+    return svc
+
+
+async def test_a_reread_that_completes_clears_the_cut_of_the_read_it_replaced() -> None:
+    """A leg read again for a tie answers from its last reply only, so the earlier reply's timeout says nothing about that answer."""
+    svc = _bare_service()
+    asked: list[int] = []
+
+    async def text_only(idx: str, query: str, limit: int, *, heard: object = None) -> list[SearchResult]:
+        asked.append(limit)
+        heard({b"warning": [b"Timeout limit was reached"]} if len(asked) == 1 else {b"warning": []})  # type: ignore[operator]
+        if len(asked) == 1:      # all tied at the cut: read again, deeper
+            return [SearchResult(id=str(i), score=1.0) for i in range(limit)]
+        return [SearchResult(id=str(i), score=1.0 - i / 100) for i in range(limit)]
+
+    svc._text_only_search = text_only  # type: ignore[method-assign]
+    with degraded_notice.collect() as noted:
+        found = await svc._search_once("idx", "c", HybridSearchRequest(text_query="hello", limit=1), 1)
+    assert len(asked) == 2
+    assert [h.degraded for h in found] == [None] and noted == []
+
+
+async def test_a_scoped_search_reports_only_the_cut_of_the_candidates_it_returns() -> None:
+    """The widening loop drops a candidate set the exact rule refused; that set's timeout is not the answer's."""
+    svc = _bare_service()
+    calls: list[int] = []
+
+    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int) -> list[SearchResult]:
+        calls.append(limit)
+        if len(calls) == 1:
+            return svc._flag_cut([SearchResult(id="refused", score=1.0)], {"dense": "timeout"}, decisive="dense")
+        return [SearchResult(id="refused", score=1.0), SearchResult(id="kept", score=0.9)]
+
+    svc._search_once = search_once  # type: ignore[method-assign]
+    svc._exact_scope = staticmethod(  # type: ignore[method-assign]
+        lambda req, results, count=True: [r for r in results if r.id != "refused"])
+    req = HybridSearchRequest(dense_query=[0.1], limit=1, scope_filter=object())  # type: ignore[arg-type]
+    with degraded_notice.collect() as noted:
+        found = await svc._run_single_hybrid_query("idx", "c", req)
+    assert calls == [1, 2] and [h.id for h in found] == ["kept"] and noted == []
+
+
+async def test_a_scoped_search_still_reports_the_cut_of_the_answer_it_returns() -> None:
+    svc = _bare_service()
+
+    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int) -> list[SearchResult]:
+        return svc._flag_cut([SearchResult(id="kept", score=1.0)], {"lexical": "timeout"}, decisive="dense")
+
+    svc._search_once = search_once  # type: ignore[method-assign]
+    svc._exact_scope = staticmethod(lambda req, results, count=True: results)  # type: ignore[method-assign]
+    req = HybridSearchRequest(dense_query=[0.1], limit=1, scope_filter=object())  # type: ignore[arg-type]
+    with degraded_notice.collect() as noted:
+        found = await svc._run_single_hybrid_query("idx", "c", req)
+    assert [h.degraded for h in found] == ["timeout"] and noted == ["timeout"]

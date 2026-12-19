@@ -1559,9 +1559,13 @@ class RedisVectorService(IVectorDBService):
             return await self._search_once(idx, collection_name, req, req.limit)
         asked = req.limit
         while True:
-            found = await self._search_once(idx, collection_name, req, asked)
+            # A candidate set the loop widens past is not the answer: only the returned one's cut is published.
+            with degraded_notice.held() as noted:
+                found = await self._search_once(idx, collection_name, req, asked)
             kept = self._exact_scope(req, found, count=False)
             if len(kept) >= req.limit or len(found) < asked or asked >= MAX_SCOPE_CANDIDATES:
+                for reason in noted:
+                    degraded_notice.note(reason)
                 if len(kept) != len(found):      # counted once, on the answer that is returned, not on every widening
                     SCOPE_PREFILTER_DROPPED.inc("redis", value=len(found) - len(kept))
                 if len(kept) < req.limit and len(found) >= asked:      # the candidates ran into the cap, not out: an answer that may be short
@@ -1605,6 +1609,8 @@ class RedisVectorService(IVectorDBService):
         cut: dict[str, str] = {}
 
         def _heard(leg: str, reply: Any) -> None:  # noqa: ANN401
+            # A leg read again for a tie answers from its last reply alone, so an earlier reply's cut does not outlive it.
+            cut.pop(leg, None)
             if warnings := ft_search_warnings(reply):
                 cut[leg] = "timeout" if any("timeout" in w.lower() for w in warnings) else "partial"
 
@@ -1682,8 +1688,8 @@ class RedisVectorService(IVectorDBService):
             degraded_notice.note(reason)
         if not results and decisive in cut:
             raise SearchTimedOut(f"the {decisive} leg of a Redis search ran out of time before it found anything")
-        logger.warning("redis_search.cut", extra={"legs_cut": ",".join(sorted(cut)), "reason": next(iter(cut.values()))})
         reason = cut.get(decisive) or next(iter(cut.values()))
+        logger.warning("redis_search.cut", extra={"legs_cut": ",".join(sorted(cut)), "reason": reason})
         return [replace(r, degraded=reason) for r in results]
 
     @staticmethod
