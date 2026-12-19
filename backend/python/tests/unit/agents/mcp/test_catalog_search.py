@@ -50,6 +50,7 @@ class TestRanking:
             ("review pull requests", "github", "Review pull requests"),
             ("enrich company", "clay", "Enrich company and contact data"),
             ("review inbox replies", "smartlead", "Review inbox replies and analytics"),
+            ("query postgres", "supabase", "Run SQL to query a Postgres database"),
         ],
     )
     def test_a_job_finds_the_server_that_does_it_and_says_why(
