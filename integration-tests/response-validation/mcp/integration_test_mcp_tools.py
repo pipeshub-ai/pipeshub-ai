@@ -110,7 +110,7 @@ class TestDirectory:
         assert "userId" in result.text
 
     def test_list_groups_is_not_an_action(self, call: CallTool) -> None:
-        """@pipeshub-ai/mcp 5.0 dropped ``list_groups``, so no tool needs ``usergroup:read``."""
+        """@pipeshub-ai/mcp 4.11 dropped ``list_groups``, so no tool needs ``usergroup:read``."""
         result = call("pipeshub_directory", action="list_groups")
 
         assert result.is_error, result.text[:2000]
