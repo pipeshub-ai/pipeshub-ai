@@ -9,8 +9,9 @@ and records which revision the stored record holds (``storedRev``) and the run
 it came from (``storedRun``), which the artifact reader compares with the pointer.
 
 The stored-write switch is a compare-and-set on ``{documentId, switchSeq}``: the
-second half of this file runs it on both engines, with ``retired`` (a list of
-maps, stored as a JSON string on Neo4j) kept out of every comparison.
+second half of this file runs it on both engines. ``retired`` (a list of maps,
+stored as a JSON string on Neo4j) is not part of that guard; a control shows a
+write guarded on the list as it was read applies on both engines all the same.
 
 Runs on Neo4j and ArangoDB (backend-matrix). Environment: NEO4J_IT_URI,
 NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
