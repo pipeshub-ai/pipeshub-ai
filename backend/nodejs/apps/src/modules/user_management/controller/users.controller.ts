@@ -1025,8 +1025,7 @@ export class UserController {
       // still have applied, so the undo takes the membership back either way;
       // before it, there is nothing to take back.
       let groupWriteAttempted = false;
-      // True while this request may have written the account's credential: the undo discards only that, never a
-      // credential the person already had.
+      // True once this request is known to have written the account's credential: the undo discards only that.
       let credentialWritten = false;
       let newUser!: UserDto;
       const rsAvailable = this.config.rsAvailable === 'true';
@@ -1183,7 +1182,7 @@ export class UserController {
       }
       if (hashedPassword !== undefined) {
         try {
-          credentialWritten = true;
+          // Only the store's own answer sets it: after a throw nothing is discarded that is not known to be ours.
           credentialWritten =
             (await saveStartingCredential(newUser, hashedPassword, req.ip)) ===
             'created';

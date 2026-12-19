@@ -154,15 +154,24 @@ export class MongoCredentialRepository implements CredentialRepository {
     hashedPassword: string;
     ipAddress: string | undefined;
   }): Promise<'created' | 'existing'> {
-    // A credential here belongs to one account, and the account was only just saved: there is none to find.
-    await new UserCredentials({
-      userId: input.userId,
-      orgId: input.orgId,
-      isDeleted: false,
-      hashedPassword: input.hashedPassword,
-      ipAddress: input.ipAddress,
-    }).save();
-    return 'created';
+    // One atomic step: written only when the account has no credential row, so a row that exists (an OTP row, or
+    // one a concurrent request wrote) is never written over. There is no unique index on (userId, orgId): two
+    // simultaneous upserts for the same account could both insert, which a create cannot cause (its account id is
+    // new); a unique index is a follow-up.
+    const result = await UserCredentials.updateOne(
+      { userId: input.userId, orgId: input.orgId },
+      {
+        $setOnInsert: {
+          userId: input.userId,
+          orgId: input.orgId,
+          isDeleted: false,
+          hashedPassword: input.hashedPassword,
+          ...(input.ipAddress !== undefined ? { ipAddress: input.ipAddress } : {}),
+        },
+      },
+      { upsert: true },
+    );
+    return result.upsertedCount > 0 ? 'created' : 'existing';
   }
 
   async touchOnRefresh(

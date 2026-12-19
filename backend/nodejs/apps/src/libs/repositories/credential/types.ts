@@ -84,7 +84,8 @@ export interface CredentialRepository {
   ): Promise<void>;
   /**
    * Creates a credential with a starting password for an account just saved. When the person already has a
-   * credential, nothing is written and `'existing'` comes back; the stored one is never replaced.
+   * credential, nothing is written and `'existing'` comes back; the stored one is never replaced. A throw means
+   * it is not known whether a row was written: the caller must then discard nothing.
    */
   createWithPassword(input: {
     userId: string;
