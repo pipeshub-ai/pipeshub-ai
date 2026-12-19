@@ -91,7 +91,7 @@ describe('POST /search inside a project', () => {
 
     sinon.assert.notCalled(next)
     expect(sent).to.have.length(1)
-    expect(sent[0].body.filters).to.deep.equal({
+    expect(sent[0]!.body.filters).to.deep.equal({
       recordGroups: [ALPHA_GROUP],
       apps: [ALPHA_APP],
       kb: [ALPHA_KB, ALPHA_FILES],
@@ -102,7 +102,7 @@ describe('POST /search inside a project', () => {
   it('with every source turned off, searches only the project\'s own files', async () => {
     await run({ projectId: ALPHA, filters: { apps: [], kb: [] }, noSources: true })
 
-    expect(sent[0].body.filters).to.deep.equal({ apps: [], kb: [ALPHA_FILES], strictScope: true })
+    expect(sent[0]!.body.filters).to.deep.equal({ apps: [], kb: [ALPHA_FILES], strictScope: true })
   })
 
   it('checks access as a chat in the project does, with the project id the request named', async () => {
@@ -115,7 +115,7 @@ describe('POST /search inside a project', () => {
   it("filters can only narrow: another project's files and org-wide sources are dropped", async () => {
     await run({ projectId: ALPHA, filters: { apps: [ALPHA_APP, BOX], kb: [BETA_FILES] } })
 
-    const filters = sent[0].body.filters
+    const filters = sent[0]!.body.filters
     expect(filters.apps).to.deep.equal([ALPHA_APP])
     expect(filters.kb).to.deep.equal([ALPHA_FILES])
     expect(filters.strictScope).to.equal(true)
@@ -124,7 +124,7 @@ describe('POST /search inside a project', () => {
   it('a folder the project does not list is never sent; one it lists is kept', async () => {
     await run({ projectId: ALPHA, filters: { apps: [], kb: [], recordGroups: [ALPHA_GROUP], records: [OUTSIDE_FOLDER] } })
 
-    const filters = sent[0].body.filters
+    const filters = sent[0]!.body.filters
     expect(filters.recordGroups).to.deep.equal([ALPHA_GROUP])
     expect(filters).to.not.have.property('records')
     expect(filters.apps).to.deep.equal([])
@@ -136,7 +136,7 @@ describe('POST /search inside a project', () => {
 
     await run({ projectId: ALPHA, filters: { apps: [BOX], kb: [] } })
 
-    expect(sent[0].body.filters).to.deep.equal({ apps: [], kb: [], strictScope: true })
+    expect(sent[0]!.body.filters).to.deep.equal({ apps: [], kb: [], strictScope: true })
   })
 
   it('a project the caller cannot see is refused before anything is searched', async () => {
@@ -174,6 +174,6 @@ describe('POST /search inside a project', () => {
     await run({ filters: { apps: [BOX], kb: [] } })
 
     sinon.assert.notCalled(access)
-    expect(sent[0].body.filters).to.deep.equal({ apps: [BOX], kb: [] })
+    expect(sent[0]!.body.filters).to.deep.equal({ apps: [BOX], kb: [] })
   })
 })
