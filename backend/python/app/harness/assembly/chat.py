@@ -163,6 +163,8 @@ async def build_chat_environment(
         # The model's own contextLength, unset when not configured: it sizes the context budget (main #4083).
         configured_context_window=model.context_length,
         run_id=run.run_id,
+        # A chat turn is the built-in assistant's, as `/chat/stream`'s is.
+        invocation=run.invocation(assistant=True),
     )
     _log(run).info(
         "run.chat_environment",

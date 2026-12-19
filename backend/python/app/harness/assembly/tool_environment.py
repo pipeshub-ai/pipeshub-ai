@@ -774,6 +774,8 @@ async def _agent_environment(
         configured_context_window=model.context_length,
         is_reasoning_model=model.is_reasoning,
         run_id=run.run_id,
+        # As the agent route's: the assistant when it runs as the placeholder agent, else the saved agent.
+        invocation=run.invocation(assistant=bool(state.get("is_placeholder_agent"))),
     )
     _log(run).info(
         "run.tool_environment",
