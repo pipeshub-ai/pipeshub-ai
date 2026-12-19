@@ -476,6 +476,40 @@ both sides yourself:
 kubectl rollout restart statefulset/pipeshub-ai-qdrant deployment/pipeshub-ai -n <namespace>
 ```
 
+## Rolling updates of the app
+
+An upgrade that changes the app pod template starts the new pod first and removes the old one only when the new one is Ready:
+`maxUnavailable` is always 0 and `maxSurge` at least 1 (`rollingUpdate.maxSurge`, default 1; 0, 0.0, -0.0 and `0%` become 1, and
+`rollingUpdate.maxUnavailable` is not used). With a surge of 0 and `maxUnavailable: 1`, an app that runs one pod loses its only
+Ready pod first, and its address answers 503 until the new pod has started (about 3 minutes on a node that must pull the image).
+
+The cost is room for one more app pod while the rollout runs: an app pod requests about 6 CPU (app 2, Docker-in-Docker 4), so the
+node group must be able to add a node. Without room the new pod stays Pending and the rollout waits while the old pods keep
+serving. A pod count held by an autoscaler (`replicaRange`) is unaffected: the autoscaler adds pods to the Deployment, and the
+surge pod is on top of its count.
+
+When the app pod mounts a disk of its own, the values are used as given: a ReadWriteOnce app volume (`persistence.enabled` without
+`ReadWriteMany` in `persistence.accessModes`), `sandbox.dind.storage.existingClaim` while the DinD sidecar runs in the app pod
+(not broker mode), or a `persistentVolumeClaim` in `volumes` or `extraVolumes` (any claim counts, as the chart cannot read its
+access mode). A new pod on another node cannot attach the disk while the old pod holds it, so a forced surge would wait forever.
+They are also used as given when a release of at most one app pod keeps a data volume, even a ReadWriteMany one: that is how one
+pod keeps local blob storage, which the app allows only while one pod serves, so a forced surge would have two pods serve the same
+files. To release the disk (or the files) first, set `rollingUpdate.maxSurge: 0` and `rollingUpdate.maxUnavailable: 1`; the app
+is then down until the new pod is Ready. To roll without downtime, leave the defaults (one pod, a ReadWriteMany volume), use a
+ReadWriteMany class with more than one pod, or turn `persistence` off.
+
+On EKS behind the AWS Load Balancer Controller (`values-eks.yaml`, `ingress.albHealthCheck: true`), the load balancer checks every
+target group, the connector's 8088 included, on the pod's port 3001 (with `target-type: ip`; instance targets keep the
+controller's port) at the app's readiness path: the one the kubelet uses for the
+image (`/api/v1/health/ready` when `image.capabilities` lists `ready-probes`, otherwise `/api/v1/health`). It marks a target
+healthy after two checks 10 seconds apart. An `alb.ingress.kubernetes.io/healthcheck-path` or `-port` in `ingress.annotations` wins.
+Label the namespace so a new pod is Ready only when the load balancer also finds it healthy, before the rollout, because the
+label is read when a pod is created:
+
+```bash
+kubectl label namespace <namespace> elbv2.k8s.aws/pod-readiness-gate-inject=enabled
+```
+
 ## Upgrading Qdrant
 
 The chart runs Qdrant `v1.20.2-unprivileged`. Qdrant converts its storage one minor release at a time and has no
