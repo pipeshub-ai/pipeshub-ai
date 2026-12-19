@@ -175,7 +175,7 @@ async def test_a_ten_minute_parse_is_answered_not_failed_and_is_asked_for_once(w
         assert took == pytest.approx(WAIT, abs=3)  # one read never holds the turn longer than its budget
         waited.append(answer["records"][0]["waitedSeconds"])
         message = answer["message"]
-        assert "keeps running" in message and "Read it again by its ID later in this turn" in message
+        assert "keeps running" in message and "Read it again by its ID a little later" in message
         assert "cannot be read" not in message and "Name: Plan 0" in message
         await asyncio.sleep(60)
 
@@ -259,3 +259,28 @@ async def test_a_read_that_finds_some_content_answers_with_it_and_names_the_rest
 
     assert output.success is True and "Rollout steps of plan 0" in output.data
     assert "Content being prepared" in output.data and "Plan 1" in output.data
+
+
+async def test_a_claim_taken_before_claims_held_their_time_is_joined_with_the_time_unknown(world: World) -> None:
+    await _start(world, d0=Parse(done_s=900))
+    await world.redis.get_client().set(f"parse-now:{ORG}:{DOC_IDS[0]}", "1")  # an older build's claim
+
+    answer = _answer((await _read(_context(world), DOC_IDS[0]))[0])
+
+    assert world.events_for(DOC_IDS[0]) == 0  # joined, not asked again
+    assert answer["records"][0]["waitedSeconds"] <= WAIT + 1  # counted from this read, not from 1970
+
+
+async def test_a_read_frees_only_the_claim_it_joined(world: World) -> None:
+    await _start(world)
+    ask = parse_now_module.ParseNow(MagicMock(), MagicMock(), redis_provider=world.redis)
+    key, client = f"parse-now:{ORG}:{DOC_IDS[0]}", world.redis.get_client()
+    await client.set(key, "1000000000001")
+    ask.asked_at[DOC_IDS[0]] = 1_000_000_000_000  # this read joined an earlier claim, since freed and taken again
+
+    await ask.release(DOC_IDS[0], ORG)
+    assert await client.get(key) is not None
+
+    ask.asked_at[DOC_IDS[0]] = 1_000_000_000_001
+    await ask.release(DOC_IDS[0], ORG)
+    assert await client.get(key) is None

@@ -58,7 +58,9 @@ _TERMINAL_MARKERS = {
 
 _DEFAULT_MAX_PER_CALL = 3
 # A parse can take many minutes (a large file, a busy queue). The claim lasts as long, so each read of a record being
-# parsed joins that parse instead of asking again; a lost event frees the record after it.
+# parsed joins that parse instead of asking again; a lost event frees the record after it. Indexing may run longer
+# (a PDF up to 40 min): such a parse is asked for once more, which beats keeping a record whose event was lost
+# unaskable for that long.
 _IN_FLIGHT_TTL_SECONDS = 15 * 60
 _REDIS_TIMEOUT_SECONDS = 2.0
 _PRODUCER_TIMEOUT_SECONDS = 5.0
@@ -202,7 +204,8 @@ class ParseNow:
         try:
             claim = await self._claim(f"parse-now:{org_id}:{record_id}", now)
             if isinstance(claim, int):
-                self.asked_at[record_id] = claim or now
+                if claim:
+                    self.asked_at[record_id] = claim
                 return True
             # Bounded: a dead broker must not stall the read.
             async with asyncio.timeout(_PRODUCER_TIMEOUT_SECONDS):
@@ -237,9 +240,10 @@ class ParseNow:
         # Held: this read joins that parse whatever the read below says; when it was asked is only for the wait.
         try:
             async with asyncio.timeout(_REDIS_TIMEOUT_SECONDS):
-                return int(await client.get(namespaced))
+                held = int(await client.get(namespaced))
         except Exception:
             return 0
+        return held if held > 1 else 0  # "1" is a claim taken before claims held their time
 
     def _namespaced(self, key: str) -> str:
         ns = self._redis_provider.key_namespace
@@ -250,11 +254,24 @@ class ParseNow:
         if self._redis_provider is None:
             return
         try:
-            await self._release(
-                self._redis_provider.get_client(), self._namespaced(f"parse-now:{org_id}:{record_id}"),
-            )
+            client = self._redis_provider.get_client()
+            key = self._namespaced(f"parse-now:{org_id}:{record_id}")
+            joined = self.asked_at.get(record_id)
+            # A later read's claim, taken after this one ended, is not this read's to free. Unreadable: freed as before.
+            # shortcut: read then delete, not atomic; a claim taken in between is freed (one extra parse at worst).
+            if joined is not None and await self._held_by_another(client, key, joined):
+                return
+            await self._release(client, key)
         except Exception:
             self._logger.warning("Could not release the parse-now claim for %s", record_id, exc_info=True)
+
+    async def _held_by_another(self, client: Any, key: str, joined: int) -> bool:  # noqa: ANN401
+        try:
+            async with asyncio.timeout(_REDIS_TIMEOUT_SECONDS):
+                held = await client.get(key)
+            return held is not None and int(held) != joined
+        except Exception:
+            return False
 
     async def _release(self, client: Any, key: str) -> None:  # noqa: ANN401
         try:
