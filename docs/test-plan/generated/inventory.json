@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2158,
- "claimedTestFiles": 4609,
- "claimedTests": 50544,
+ "harnessTestFiles": 2159,
+ "claimedTestFiles": 4610,
+ "claimedTests": 50562,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3829
+  "unit": 3830
  },
  "components": [
   {
@@ -7993,19 +7993,19 @@
    "id": "KNW",
    "name": "Knowledge read gate and publications",
    "status": "built",
-   "files": 32,
-   "tests": 312,
+   "files": 33,
+   "tests": 315,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 1,
     "integration": 5,
-    "unit": 25
+    "unit": 26
    },
    "testsByLevel": {
     "cohesion": 3,
     "contract": 5,
     "integration": 71,
-    "unit": 233
+    "unit": 236
    },
    "markers": {
     "integration": 4
@@ -8104,6 +8104,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "backend/python/tests/unit/harness/knowledge/test_publication_creator_reads.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness/knowledge/test_read_gate_matrix.py",
@@ -9678,23 +9684,23 @@
    "id": "SKL",
    "name": "Skills",
    "status": "built (creator scoping by CPS, merged at a168c7d5c)",
-   "files": 48,
-   "tests": 674,
+   "files": 47,
+   "tests": 642,
    "filesByLevel": {
     "component": 1,
     "contract": 2,
     "gate-slow": 1,
     "integration": 1,
     "integration-docker": 5,
-    "unit": 38
+    "unit": 37
    },
    "testsByLevel": {
-    "component": 21,
+    "component": 20,
     "contract": 44,
     "gate-slow": 1,
     "integration": 5,
     "integration-docker": 19,
-    "unit": 584
+    "unit": 553
    },
    "markers": {
     "docker": 6,
@@ -9726,13 +9732,13 @@
      "path": "backend/nodejs/apps/tests/modules/skills/routes/skills.routes.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 12
     },
     {
      "path": "backend/nodejs/apps/tests/modules/skills/routes/skills.uploads.http.test.ts",
      "level": "component",
      "markers": [],
-     "tests": 21
+     "tests": 20
     },
     {
      "path": "backend/python/tests/integration/skills/test_npm_import_live.py",
@@ -9776,7 +9782,7 @@
      "path": "backend/python/tests/unit/api/routes/test_slash1_shared_commands.py",
      "level": "unit",
      "markers": [],
-     "tests": 45
+     "tests": 24
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_durable_skill_learning.py",
@@ -9856,7 +9862,7 @@
      "path": "backend/python/tests/unit/harness/skills/test_pins_end_to_end.py",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 4
     },
     {
      "path": "backend/python/tests/unit/harness/skills/test_pipeshub_skills_contract.py",
@@ -9916,25 +9922,19 @@
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 61
-    },
-    {
-     "path": "frontend/app/(main)/workspace/skills/personal/__tests__/share-adapter.test.ts",
-     "level": "unit",
-     "markers": [],
-     "tests": 6
+     "tests": 60
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/skill-availability.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/skill-command-tab.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 9
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/skill-error-reasons.test.tsx",
@@ -10000,13 +10000,13 @@
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-page-layout.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 3
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 11
     }
    ]
   },
@@ -11617,7 +11617,7 @@
    "name": "Sandbox broker and run_code",
    "status": "built (runc proven; gVisor/Kata not)",
    "files": 197,
-   "tests": 2718,
+   "tests": 2716,
    "filesByLevel": {
     "cohesion": 5,
     "contract": 3,
@@ -11634,7 +11634,7 @@
     "gate-slow": 2,
     "integration": 2,
     "integration-docker": 337,
-    "unit": 2238
+    "unit": 2236
    },
    "markers": {
     "chaos": 1,
@@ -12206,7 +12206,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_sandbox_hardening_misc.py",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 12
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_sandbox_output_bounds.py",
@@ -12242,7 +12242,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_settings.py",
      "level": "unit",
      "markers": [],
-     "tests": 29
+     "tests": 28
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_slot_note_clear_bounded.py",
@@ -18076,15 +18076,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 978,
-   "tests": 20924,
+   "files": 979,
+   "tests": 20951,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 959
+    "unit": 960
    },
    "testsByLevel": {
     "contract": 93,
@@ -18092,7 +18092,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20743
+    "unit": 20770
    },
    "markers": {
     "ai_agents": 6,
@@ -19083,7 +19083,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_sandbox_hardening_misc.py",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 12
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_sandbox_output_bounds.py",
@@ -19119,7 +19119,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_settings.py",
      "level": "unit",
      "markers": [],
-     "tests": 29
+     "tests": 28
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_slot_note_clear_bounded.py",
@@ -19948,6 +19948,18 @@
      "level": "unit",
      "markers": [],
      "tests": 31
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_schema_snapshot.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_turn_dates.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 77
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kn09_index_not_ready.py",
@@ -20955,7 +20967,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_langchain_transport.py",
      "level": "unit",
      "markers": [],
-     "tests": 122
+     "tests": 113
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_langchain_transport_accumulation.py",
@@ -21195,7 +21207,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_retry_with_status.py",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 18
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_router.py",
@@ -21303,7 +21315,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_skills_no_overwrite.py",
      "level": "unit",
      "markers": [],
-     "tests": 47
+     "tests": 46
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_skills_sandbox_e2e.py",
@@ -21477,7 +21489,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/hooks/test_selected_nodes.py",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/hooks/test_tool_blocking_logging.py",
@@ -21597,7 +21609,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_office_utils_unpack_pack.py",
      "level": "unit",
      "markers": [],
-     "tests": 21
+     "tests": 19
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_pinned_skill_files_at_runtime.py",
@@ -21615,7 +21627,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_catalog_scope.py",
      "level": "unit",
      "markers": [],
-     "tests": 21
+     "tests": 17
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_scope_probes.py",
@@ -21640,12 +21652,6 @@
      "level": "unit",
      "markers": [],
      "tests": 3
-    },
-    {
-     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_skill_delete_purges.py",
-     "level": "unit",
-     "markers": [],
-     "tests": 6
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_skill_file_writes_settle.py",
@@ -22787,7 +22793,7 @@
      "path": "backend/python/tests/unit/api/routes/test_agent_skill_edges.py",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 18
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_strict_scope.py",
@@ -22866,6 +22872,12 @@
      "level": "unit",
      "markers": [],
      "tests": 10
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_assistant_knowledge_gate.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_assistant_quick_path.py",
@@ -23617,19 +23629,13 @@
      "path": "backend/python/tests/unit/api/routes/test_skill_file_routes.py",
      "level": "unit",
      "markers": [],
-     "tests": 34
+     "tests": 24
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_skill_history_and_listing.py",
      "level": "unit",
      "markers": [],
      "tests": 5
-    },
-    {
-     "path": "backend/python/tests/unit/api/routes/test_skill_names_like_catalog_routes.py",
-     "level": "unit",
-     "markers": [],
-     "tests": 2
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_skill_reads_use_the_visibility_rule.py",
@@ -23647,7 +23653,7 @@
      "path": "backend/python/tests/unit/api/routes/test_skills.py",
      "level": "unit",
      "markers": [],
-     "tests": 43
+     "tests": 42
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_skills_custom_lifecycle.py",
@@ -23665,13 +23671,13 @@
      "path": "backend/python/tests/unit/api/routes/test_skills_no_overwrite.py",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 18
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_slash1_shared_commands.py",
      "level": "unit",
      "markers": [],
-     "tests": 45
+     "tests": 24
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_speech.py",
@@ -28843,15 +28849,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 400,
-   "tests": 3012,
+   "files": 399,
+   "tests": 3005,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 384
+    "unit": 383
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2956
+    "unit": 2949
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30892,25 +30898,19 @@
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 61
-    },
-    {
-     "path": "frontend/app/(main)/workspace/skills/personal/__tests__/share-adapter.test.ts",
-     "level": "unit",
-     "markers": [],
-     "tests": 6
+     "tests": 60
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/skill-availability.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/skill-command-tab.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 9
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/__tests__/skill-error-reasons.test.tsx",
@@ -30976,13 +30976,13 @@
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-page-layout.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 3
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 11
     },
     {
      "path": "frontend/app/(main)/workspace/teams/__tests__/api.test.ts",
@@ -31267,7 +31267,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 156,
-   "tests": 585,
+   "tests": 584,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 87,
@@ -31286,7 +31286,7 @@
     "gate-slow": 1,
     "integration": 11,
     "integration-docker": 28,
-    "unit": 390
+    "unit": 389
    },
    "markers": {
     "docker": 2,
@@ -32257,7 +32257,7 @@
      "path": "scripts/test_supply_chain.py",
      "level": "unit",
      "markers": [],
-     "tests": 101
+     "tests": 100
     },
     {
      "path": "scripts/test_workflow_lint.py",
