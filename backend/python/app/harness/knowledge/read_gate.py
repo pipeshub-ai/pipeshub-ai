@@ -87,6 +87,12 @@ class RecordReadGate:
             grants |= await self._publications.read_grants(self._caller, self._org_id, opened, own=caller_own)
         return grants
 
+    async def caller_can_read(self, record_ids: Sequence[str]) -> set[str]:
+        """Of ``record_ids``, those the caller of a service-account agent may access by main's one access check,
+        whatever the publications setting; all of them without a caller. A failed read raises."""
+        ids = list(dict.fromkeys(record_ids))
+        return set(ids) if self._caller is None else await self._readable(self._caller, ids)
+
     async def bounded_by_caller(self) -> bool:
         """Whether the caller's own access bounds what this gate admits as ``own``: a service-account agent's search,
         with publications on (with them off the reader's access alone decides, as in retrieval)."""

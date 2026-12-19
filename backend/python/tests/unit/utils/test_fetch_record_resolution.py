@@ -439,6 +439,35 @@ class TestParseNow:
         assert not result.get("records")
         stored_content.assert_not_awaited()
 
+    @pytest.mark.parametrize(("rows", "wait"), [
+        ([_row("QUEUED"), _row("QUEUED"), _stored(_row("QUEUED"))], 5),  # ready: not read
+        ([_row("QUEUED")], 0.05),  # still waiting: not described
+    ])
+    async def test_a_caller_who_lost_access_during_the_wait_gets_nothing(self, stored_content, rows, wait) -> None:
+        from app.harness.knowledge.read_gate import RecordReadGate
+
+        class _PublicationsOff:
+            async def enabled(self) -> bool:
+                return False
+
+        docs = _Docs({"rec-1": rows})
+        provider = _provider(docs)
+        polled = provider.get_document.side_effect
+
+        async def caller_revoked_on_poll(*args, **kw) -> object:
+            if docs.reads.get("rec-1", 0) >= 1:
+                provider.access.revoke("rec-1", user="user-9")
+            return await polled(*args, **kw)
+
+        provider.get_document.side_effect = caller_revoked_on_poll
+        gate = RecordReadGate(provider, "org-1", "user-1", caller_user_id="user-9", publications=_PublicationsOff())
+        asker, _ = _asker(wait=wait)
+
+        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider, gate=gate, caller_user_id="user-9")
+
+        assert not result.get("records") and "Plan" not in str(result)
+        stored_content.assert_not_awaited()
+
     async def test_access_revoked_during_a_wait_that_times_out_describes_nothing(self) -> None:
         docs = _Docs({"rec-1": [_row("QUEUED")]})
         provider = self._revoked_during_the_wait(docs)

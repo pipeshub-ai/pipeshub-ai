@@ -51,6 +51,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import Record
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
+from app.utils.error_class import log_failure
 from app.utils.not_indexed import is_not_indexed
 
 from .catalog import ConnectorCatalog, ConnectorInfo
@@ -382,11 +383,20 @@ class RecordResolver:
         return gated
 
     async def _can_open(self, record_id: str) -> bool:
-        """Whether the user may open ``record_id`` as ``_gated`` decides it, for a match the turn's scope left out."""
-        node = await self._graph.get_knowledge_hub_node_access(
-            node_id=record_id, user_key=self._user_key, org_id=self._org_id, folder_mime_types=self._folder_mime_types,
-        )
-        return bool(node) and node.get("isPlaceholder") is not True and not await self._in_excluded_app(record_id)
+        """Whether the user may open ``record_id`` as ``_gated`` decides it, for a match the turn's scope left out.
+
+        It only decides whether the miss is explained, so a check that fails answers False (the match reads as not
+        found) instead of failing the lookup and its admitted matches.
+        """
+        try:
+            node = await self._graph.get_knowledge_hub_node_access(
+                node_id=record_id, user_key=self._user_key, org_id=self._org_id,
+                folder_mime_types=self._folder_mime_types,
+            )
+            return bool(node) and node.get("isPlaceholder") is not True and not await self._in_excluded_app(record_id)
+        except Exception as exc:
+            log_failure(logger, "lookup.left_out_check_failed", exc, include_error_text=False)
+            return False
 
     async def _in_excluded_app(self, record_id: str) -> bool:
         if not self._excluded_app_ids:

@@ -581,10 +581,12 @@ class _RecordResolver:
             return record_id, None, UNAVAILABLE
         try:
             grant = (await self._gate.decide_grants([record_id]))[record_id]
+            # A service-account agent's caller bounds it too, publications on or off: content and description alike.
+            caller_lost = grant.decision != "denied" and not await self._gate.caller_can_read([record_id])
         except Exception as exc:
             log_failure(logger, "fetch_record.access_recheck_failed", exc, include_error_text=False, record_id=record_id)
             return record_id, None, STORAGE_ERROR
-        if grant.decision == "denied":
+        if grant.decision == "denied" or caller_lost:
             return record_id, None, UNAVAILABLE
         if grant.decision == "published_answer_only":
             return record_id, None, PUBLICATION_ANSWER_ONLY

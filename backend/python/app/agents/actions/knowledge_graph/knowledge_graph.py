@@ -940,8 +940,10 @@ class KnowledgeGraph:
                     state, graph_provider, user_key, org_id,
                     [i for ids in resolver.left_out.values() for i in ids],
                 )
-            except PermissionVerificationUnavailableError:
-                return False, unavailable_message()
+            except Exception as exc:
+                # Only the explanation needs this check: the misses read as not found, the matches are still shown.
+                log_failure(logger, "lookup_record.filter_explanation_failed", exc, include_error_text=False)
+                refused = set()
             outside_filters = [
                 ident for ident in result.not_found_identifiers
                 if refused.intersection(resolver.left_out.get(ident.strip(), ()))

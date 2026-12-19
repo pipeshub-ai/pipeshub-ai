@@ -33,8 +33,10 @@ from typing import TYPE_CHECKING, Any, Final
 
 import regex
 
-from app.agents.actions.knowledge_graph.ops.scope import ATTACHMENT_RECORD_IDS_KEY
-from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+from app.agents.actions.knowledge_graph.ops.scope import (
+    ATTACHMENT_RECORD_IDS_KEY,
+    ids_by_turn_filters,
+)
 from app.agents.agent_loop.answer_rules import (
     READ_RECORDS_IN_FULL_STATE_KEY,
     answer_composition_rules_enabled,
@@ -548,7 +550,7 @@ def start_prefetch(
             time_range=query_info.get(TURN_TIME_RANGE_KEY),
             code_vector_scope=query_info.get("codeVectorScope"),
             # The turn's people: the graph context added to the hits names only what they admit.
-            admit_ids=lambda ids: ids_by_turn_people(context.tool_state, graph_provider, context.org_id, ids),
+            admit_ids=lambda ids: ids_by_turn_filters(context.tool_state, graph_provider, context.org_id, ids),
         )
     )
 

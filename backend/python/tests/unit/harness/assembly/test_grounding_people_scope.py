@@ -27,7 +27,7 @@ async def test_the_probe_is_given_a_check_over_the_turns_state() -> None:
     gate = GroundingGate(SimpleNamespace(query="q"), context, chat, LOG)  # type: ignore[arg-type]
 
     with patch("app.agents.chat_modes.prefetch.prefetch_retrieval", probe), \
-            patch("app.agents.actions.knowledge_graph.ops.turn_people.ids_by_turn_people", gate_check):
+            patch("app.agents.actions.knowledge_graph.ops.scope.ids_by_turn_filters", gate_check):
         await gate._probe("subject")
         assert await probe.await_args.kwargs["admit_ids"]({"r1", "r2"}) == {"r1"}
 

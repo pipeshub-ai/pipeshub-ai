@@ -314,6 +314,37 @@ class TestAKbMatchOutsideTheTurnsFilters:
         assert ok and OUTSIDE_FILTERS_MESSAGE not in text
 
 
+class TestAnExplanationThatCannotBeChecked:
+    """Explaining why a match was left out is optional: a check that fails leaves it reading as not found and never
+    costs the lookup its admitted matches."""
+
+    async def test_an_open_check_that_fails_reads_as_not_found(self) -> None:
+        from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+
+        graph = _graph(readable={f.id for f in FILES})
+        graph.get_knowledge_hub_node_access.side_effect = PermissionVerificationUnavailableError()
+        with _only(set()):
+            ok, text = await _lookup(_kb_only_chat(graph), "HELP-3307")
+
+        assert ok and "Not found" in text
+
+    async def test_a_filter_check_that_fails_keeps_the_other_matches(self) -> None:
+        from app.agents.actions.knowledge_graph.ops.scope import OUTSIDE_FILTERS_MESSAGE
+        from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+
+        async def fails(*_: object, **__: object) -> set[str]:
+            raise PermissionVerificationUnavailableError()
+
+        with _only({HELP_33071.id}), patch(
+            "app.agents.actions.knowledge_graph.knowledge_graph.ids_refused_by_turn_filters", fails,
+        ):
+            ok, text = await _lookup(
+                _kb_only_chat(_graph(readable={f.id for f in FILES})), "HELP-33071", "HELP-3307",
+            )
+
+        assert ok and HELP_33071.record_name in text and OUTSIDE_FILTERS_MESSAGE not in text
+
+
 class TestKbOnlyChatAccess:
     async def test_a_record_the_user_cannot_read_stays_not_found(self) -> None:
         graph = _graph(readable=set())
