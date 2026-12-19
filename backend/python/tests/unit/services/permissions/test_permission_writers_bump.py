@@ -183,6 +183,7 @@ NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_erase_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
     "agents/agent_loop/skills/graph_store.py::move_skills": AGENT,
+    "agents/agent_loop/skills/graph_store.py::move_edges": AGENT,
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
@@ -292,6 +293,7 @@ HELPER = "helper: every route or method that calls it bumps (checked by the guar
 CREATE_NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_create_owner_permission_edge": AGENT,
     "agents/agent_loop/skills/graph_store.py::move_skills": AGENT,
+    "agents/agent_loop/skills/graph_store.py::move_edges": AGENT,
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
