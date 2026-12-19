@@ -24,13 +24,6 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
-# logging.basicConfig(
-#     level=logging.DEBUG,
-#     format="%(asctime)s %(name)s [%(levelname)s] %(message)s",
-#     datefmt="%H:%M:%S",
-#     stream=sys.stderr,
-# )
-
 from app.agent_loop_lib.core.responses import RunUsage
 from app.agent_loop_lib.events.base import AgentEvent, EventEmitter, EventType
 from app.agent_loop_lib.modules.providers.budget.pricing import get_pricing
