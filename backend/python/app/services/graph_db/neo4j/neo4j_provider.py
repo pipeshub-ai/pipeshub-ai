@@ -28946,6 +28946,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return {str(r["id"]) for r in rows or []}
 
+    async def org_node_kinds(self, org_id: str, node_ids: Sequence[str]) -> dict[str, str]:
+        """See :meth:`IGraphDBProvider.org_node_kinds`: one seek per id and label, on the org's own nodes. An app is the
+        org's by the shared app rule (``cypher_app_in_org``), so one the orgId backfill left unstamped still counts."""
+        ids = sorted({i for i in node_ids if i and "\x00" not in i})
+        if not ids:
+            return {}
+        order = (CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value)
+        in_org = dict.fromkeys(order, "n.orgId = $org_id")
+        in_org[CollectionNames.APPS.value] = cypher_app_in_org("n", "$org_id")
+        parts = [
+            f"""UNWIND $ids AS nid MATCH (n:{collection_to_label(coll)} {{id: nid}})
+            WHERE {in_org[coll]} AND coalesce(n.isDeleted, false) = false RETURN n.id AS id, '{coll}' AS kind"""
+            for coll in order
+        ]
+        rows = await self.client.execute_query(" UNION ALL ".join(parts), parameters={"ids": ids, "org_id": org_id})
+        found: dict[str, str] = {}
+        for row in sorted(rows or [], key=lambda r: order.index(r["kind"])):
+            found.setdefault(str(row["id"]), str(row["kind"]))
+        return found
+
     async def get_vrid_copies(
         self,
         org_id: str,

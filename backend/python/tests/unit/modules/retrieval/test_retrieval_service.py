@@ -2364,6 +2364,7 @@ class TestSearchWithFilters:
             {"id": "other", "isFile": True, "mimeType": "text/plain"},
             {"id": "folder-1", "isFile": False, "mimeType": "application/vnd.folder"},
         ])
+        mock_graph_provider.org_node_kinds = AsyncMock(side_effect=lambda org, ids: dict.fromkeys(ids, "records"))
         resolve = TestPeopleAndTypeFilters._people_scope({"vr1"})
         described = AsyncMock()
         with _engine_with(resolve, readable={"vr1": "rec1"}), \

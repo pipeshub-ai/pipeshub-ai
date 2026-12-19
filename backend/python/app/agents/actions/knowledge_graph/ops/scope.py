@@ -309,9 +309,14 @@ async def ids_within_scope(
     *,
     with_people: bool = True,
 ) -> set[str]:
-    """Of ``node_ids``, those the turn may read: inside the selection below
-    app level, or the whole apps picked without one, and inside every bound.
-    All of them for a turn with none of these.
+    """Of ``node_ids``, those inside the turn's scope: inside the selection
+    below app level, or the whole apps picked without one, and inside every
+    bound. All of them for a turn with none of these.
+
+    It narrows, it does not grant: on a turn with no selection, picked apps or
+    bound no access check runs here, and the people gate keeps records that are
+    not indexed yet without one. Every caller must still check that the reader
+    may open what it returns.
 
     For the tools that reach a record by name or by id, which no vector
     filter narrows. A file the user attached to this conversation, in this

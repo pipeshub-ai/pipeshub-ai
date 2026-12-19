@@ -71,6 +71,14 @@ _MATCHING_SQL = """/* pipeshub:graph.record_filter_matching */ SELECT r.id FROM 
     WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1
       <people>""".replace("<people>", _PEOPLE_FILTER)
 
+# A record wins over a group or app sharing its id.
+_NODE_KIND_ORDER = ("records", "recordGroups", "apps")
+# $1 org, $2 node ids, $3 the collections in order. The partition names the org: a legacy app with no orgId is still its org's.
+_ORG_NODE_KINDS_SQL = """/* pipeshub:graph.org_node_kinds */ SELECT DISTINCT ON (n.id) n.id, n.coll FROM graph.nodes n
+    WHERE n.org_id = $1 AND n.coll = ANY($3::text[]) AND n.id = ANY($2::text[])
+      AND NOT coalesce((n.doc->>'isDeleted')::boolean, false)
+    ORDER BY n.id, array_position($3::text[], n.coll)"""
+
 # $1 org, $2 vrids, $3 metadata filters, $4 limit, $5-$10 the date rule, $11/$12 the (vrid, id) cursor.
 _COPIES_SQL = """/* pipeshub:graph.record_filter_vrid_copies */ SELECT r.id, r.doc->>'virtualRecordId' AS vrid,
       r.doc->>'connectorId' AS connector, r.doc->>'origin' AS origin FROM graph.nodes r
@@ -155,6 +163,16 @@ class RecordFilterMixin(PgBase):
         clause = _j(people_param([spec.as_ref()]))
         rows = await self._q(lambda tx: tx.fetch(_MATCHING_SQL, org, ids, clause), None)
         return {str(r["id"]) for r in rows}
+
+    async def org_node_kinds(self, org_id: str, node_ids: Sequence[str]) -> dict[str, str]:
+        """See ``IGraphDBProvider.org_node_kinds``: the bound org's live records, record groups and apps by key."""
+        org = _bound(org_id)
+        # A NUL byte cannot be in a stored id (text refuses it), so such an id names nothing.
+        ids = sorted({i for i in node_ids if i and "\x00" not in i})
+        if not ids:
+            return {}
+        rows = await self._q(lambda tx: tx.fetch(_ORG_NODE_KINDS_SQL, org, ids, list(_NODE_KIND_ORDER)), None)
+        return {str(r["id"]): str(r["coll"]) for r in rows}
 
     async def record_filter_readable(
         self,
