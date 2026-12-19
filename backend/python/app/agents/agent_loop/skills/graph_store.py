@@ -1179,14 +1179,18 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             return None
         return doc
 
+    async def _org_skill_docs(self) -> list[dict]:
+        """Every skill doc of the org, unscoped. A failed read raises `SkillGraphUnreadable`: it is not "none"."""
+        try:
+            return await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True)
+        except Exception as e:
+            raise SkillGraphUnreadable("The org's skills could not be listed") from e
+
     # ---- SkillReader --------------------------------------------------
 
     async def list_skills(self, filter: SkillFilter | None = None) -> list[SkillMetadata]:
         # Raises: a failed read answered as no skills would drop every assigned skill from a run's offer.
-        try:
-            docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True)
-        except Exception as e:
-            raise SkillGraphUnreadable("The org's skills could not be listed") from e
+        docs = await self._org_skill_docs()
         docs = [d for d in docs if self._sees(d)]
         for doc in docs:
             self._seen(doc)
@@ -1420,7 +1424,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
     async def sharings(self) -> dict[str, SkillSharing]:
         """Every visible skill's sharing by name, in one read, for a listing."""
-        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True)
+        docs = await self._org_skill_docs()
         return {d["name"]: SkillSharing.of(d) for d in docs if self._sees(d)}
 
     async def share(
@@ -1455,7 +1459,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
     async def labels(self) -> dict[str, SkillLabels]:
         """Every visible skill's labels by name, in one read, for a listing."""
-        docs = await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True)
+        docs = await self._org_skill_docs()
         return {d["name"]: SkillLabels.of(d) for d in docs if self._sees(d)}
 
     async def label(self, name: str) -> SkillLabels | None:
@@ -1488,7 +1492,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             raise RegistryError(f"A skill name is at most {MAX_DISPLAY_NAME} characters")
         if wanted is not None:
             key = _display_key(wanted)
-            for other in await self._graph.get_nodes_by_filters(_SKILLS, {"orgId": self._org_id}, raise_on_error=True):
+            for other in await self._org_skill_docs():
                 if other.get("name") == name:
                     continue
                 if key in {_display_key(str(other.get("displayName") or "")), _display_key(str(other.get("name") or ""))}:

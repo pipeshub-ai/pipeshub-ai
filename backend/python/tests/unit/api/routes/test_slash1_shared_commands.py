@@ -653,8 +653,10 @@ class TestAnUnreadableGraphIsAFailureNotAnAbsence:
         graph.get_nodes_by_filters = _unreadable([], only="agentSkills", read=graph.get_nodes_by_filters)
         with pytest.raises(SkillGraphUnreadable):
             await TestAnAgentGivesOnlyWhatItsOwnerStillSees._cys_offer(graph)
-        with pytest.raises(ConnectionError):
+        with pytest.raises(SkillGraphUnreadable):
             await GraphSkillStore(graph, ORG, "asha-key").sharings()  # type: ignore[arg-type]
+        with pytest.raises(SkillGraphUnreadable):
+            await GraphSkillStore(graph, ORG, "asha-key").labels()  # type: ignore[arg-type]
 
     async def test_a_transfer_whose_skills_cannot_be_listed_raises(self, graph) -> None:
         await create_skill(_req(graph, "asha"), SkillWriteRequest(name="runbook", description="d", body="b"))
