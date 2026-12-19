@@ -137,6 +137,9 @@ def _refusal(exc: store.StoreError) -> JSONResponse | None:
     """The answer for a repository whose stored state cannot be used, or None for any other store error."""
     if exc.reason == "state_unreadable":
         return JSONResponse(status_code=409, content={"detail": UNREADABLE, "error": {"reasonCode": UNREADABLE["reasonCode"], "message": UNREADABLE["message"]}})
+    if exc.reason == "removal_incomplete":
+        detail = {"reasonCode": "repository_deleting", "message": "This repository is being deleted"}
+        return JSONResponse(status_code=409, content={"detail": detail, "error": detail})
     if exc.reason == "state_newer_release":
         return JSONResponse(status_code=503, headers={"Retry-After": "30"}, content={"detail": NEWER_RELEASE, "error": {"reasonCode": NEWER_RELEASE["reasonCode"], "message": NEWER_RELEASE["message"]}})
     return None
@@ -523,9 +526,12 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
         if repo.exists():
             await _guarded(repo.file_count)  # a repository whose state cannot be used is refused before anything is created or turned on
         graph = await get_graph_provider(request)
-        instance = await _instance(request, meta.get("connectorId"))
-        if instance is not None and instance.get("status") == "DELETING":
+        leftover = await asyncio.to_thread(repo.leftover)  # the folder a removal that failed after taking its marker left
+        instance = await _instance(request, meta.get("connectorId") or (await asyncio.to_thread(repo.removal_connector_id) if leftover else None))
+        if instance is not None and (instance.get("status") == "DELETING" or leftover):
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_deleting", "message": "This repository is being deleted"})
+        if leftover:
+            await asyncio.to_thread(repo.clear_leftover)  # no connector is removing it: known garbage, taken under the repository lock before the new one is made
         created = instance is None
         if created and not repo.exists() and await asyncio.to_thread(repo.user_repos) >= repo.limits["maxReposPerUser"]:
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_limit", "limit": repo.limits["maxReposPerUser"],
