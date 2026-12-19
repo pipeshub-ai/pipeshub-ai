@@ -258,7 +258,7 @@ SYSTEM_ORG_ID = "system"
 
 
 class _Violations:
-    """``VIOLATIONS.inc(kind, site)`` for a caller outside this module: announces the violation, which a telemetry
+    """``VIOLATIONS.inc(kind, site)`` for a caller outside this module: announces the violation, which a metrics
     plug-in counts. Nothing here imports a metrics client."""
 
     @staticmethod
