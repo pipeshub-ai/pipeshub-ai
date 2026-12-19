@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
- "claimedTestFiles": 4607,
- "claimedTests": 50478,
+ "claimedTestFiles": 4608,
+ "claimedTests": 50481,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3827
+  "unit": 3828
  },
  "components": [
   {
@@ -8225,17 +8225,17 @@
    "id": "MCP",
    "name": "MCP hub and runners",
    "status": "built, flags off (MCP_HUB, MCP_STDIO_RUNNERS)",
-   "files": 125,
-   "tests": 2125,
+   "files": 126,
+   "tests": 2128,
    "filesByLevel": {
     "contract": 2,
     "integration-docker": 2,
-    "unit": 121
+    "unit": 122
    },
    "testsByLevel": {
     "contract": 30,
     "integration-docker": 22,
-    "unit": 2073
+    "unit": 2076
    },
    "markers": {
     "docker": 2
@@ -8953,6 +8953,12 @@
     },
     {
      "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-creator-lookup.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
+     "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.credentials-heading.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 3
@@ -28831,15 +28837,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 398,
-   "tests": 3000,
+   "files": 399,
+   "tests": 3003,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 382
+    "unit": 383
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2944
+    "unit": 2947
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30548,6 +30554,12 @@
     },
     {
      "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-creator-lookup.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
+     "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.credentials-heading.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 3
