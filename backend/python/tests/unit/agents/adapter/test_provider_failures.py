@@ -126,3 +126,13 @@ async def test_a_model_that_cannot_bind_tools_is_not_a_provider_failure() -> Non
         await _settle()
 
     tell.assert_not_awaited()
+
+async def test_a_content_filter_refusal_is_not_a_provider_failure() -> None:
+    tell = AsyncMock(return_value=True)
+    middleware = provider_failures("org-1", "openAI", MagicMock())
+    with patch.object(module, "tell_admins", tell):
+        for _ in range(FAILURES_BEFORE_NOTICE + 1):
+            await _fail(middleware, TransportError("refused", code="content_filter"))
+        await _settle()
+
+    tell.assert_not_awaited()

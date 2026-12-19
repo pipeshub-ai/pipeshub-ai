@@ -41,3 +41,16 @@ async def test_owner_hears_only_of_someone_elses_toggle_and_only_unless_switched
 
     publish.side_effect = RuntimeError("down")
     await _toggle(container, "admin")
+
+@pytest.mark.asyncio
+async def test_a_broker_that_never_answers_does_not_hold_the_toggle(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from app.connectors.services import toggle_notice
+
+    container, publish = _container()
+    monkeypatch.delenv("NOTIFICATION_EVENTS_DISABLED", raising=False)
+    monkeypatch.setattr(toggle_notice, "_NOTICE_TIMEOUT_S", 0.01)
+    publish.side_effect = lambda **_: asyncio.sleep(5)
+    await _toggle(container, "admin")
+    publish.assert_called_once()

@@ -42,4 +42,44 @@ describe('mail-only sender', () => {
     expect(await send(message)).to.equal(true);
     expect(dispatch.calledTwice).to.equal(true);
   });
+
+  it('sends again after another process that held the claim released it', async () => {
+    const increment = sinon
+      .stub()
+      .onFirstCall()
+      .resolves(2)
+      .onSecondCall()
+      .resolves(1);
+    const dispatch = sinon.stub().resolves(true);
+    const send = createMailOnlySender({
+      dispatcher: { dispatch },
+      cache: () => ({ increment }) as any,
+      resolveRecipients,
+    });
+
+    await send(message);
+    expect(dispatch.called).to.equal(false);
+    await send(message);
+    expect(dispatch.calledOnce).to.equal(true);
+  });
+
+  it('takes a claim whose release failed before the retry counts it', async () => {
+    const del = sinon
+      .stub()
+      .onFirstCall()
+      .rejects(new Error('cache down'))
+      .resolves(1);
+    const increment = sinon.stub().resolves(1);
+    const dispatch = sinon.stub().resolves(true).onFirstCall().resolves(false);
+    const send = createMailOnlySender({
+      dispatcher: { dispatch },
+      cache: () => ({ increment, delete: del }) as any,
+      resolveRecipients,
+    });
+
+    expect(await send(message)).to.equal(false);
+    expect(await send(message)).to.equal(true);
+    expect(del.calledTwice).to.equal(true);
+    expect(dispatch.calledTwice).to.equal(true);
+  });
 });

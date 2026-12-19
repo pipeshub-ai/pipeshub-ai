@@ -2210,7 +2210,7 @@ export class UserController {
         orgId,
         recipientUserIds: [userId],
         data: { userId, bucket: minuteBucket() },
-        mailData: { toEmail: user.email },
+        mailData: { toEmail: removed.email || user.email },
       });
       await getSeatGuard().afterChange();
 
