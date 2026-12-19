@@ -15,6 +15,7 @@ import { AgentScopedResourcesPanel } from '@/chat/components/chat-panel/expansio
 import { UniversalAgentResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/universal-agent-resources-panel';
 import { ModelSelectorPanel } from '@/chat/components/chat-panel/expansion-panels/model-selector/model-selector-panel';
 import { ComposerFiltersPanel } from '@/chat/components/composer-filters/composer-filters-popover';
+import { useFiltersNav } from '@/chat/components/composer-filters/composer-filters-nav';
 import { useComposerFilterCount } from '@/chat/components/composer-filters/use-composer-filters';
 
 type ActivePanel = 'root' | 'models' | 'connectors' | 'agent-resources' | 'universal-agent-resources' | 'filters';
@@ -46,6 +47,10 @@ interface MobileQueryOptionsSheetProps {
  * (models, connectors, or agent strategy), and the back chevron returns
  * to the root list. All content renders inside a single MobileBottomSheet.
  */
+/** The filters sheet may take most of the screen; its panel is the popover's height, or what the sheet has left under its header, whichever is less. */
+const FILTERS_SHEET_HEIGHT = '85dvh';
+const FILTERS_PANEL_HEIGHT = 'min(calc(var(--space-9) * 8), calc(85dvh - var(--space-9) - var(--space-6) - var(--space-3)))';
+
 export function MobileQueryOptionsSheet({
   open,
   onOpenChange,
@@ -61,6 +66,7 @@ export function MobileQueryOptionsSheet({
     if (open) setActivePanel(initialPanel === 'filters' && showFilters ? 'filters' : 'root');
   }, [open, initialPanel, showFilters]);
   const { t } = useTranslation();
+  const filtersDrilled = useFiltersNav((s) => s.stepBack !== null);
 
   const settings = useChatStore((s) => s.settings);
   const setChatFilters = useChatStore((s) => s.setFilters);
@@ -105,7 +111,9 @@ export function MobileQueryOptionsSheet({
       open={open}
       onOpenChange={handleClose}
       title={panelTitles[activePanel]}
-      onBack={activePanel !== 'root' ? handleBack : undefined}
+      // Drilled into a kind, the panel's own back (to the filters home) is the one back control; the sheet's returns to the options.
+      onBack={activePanel !== 'root' && !(activePanel === 'filters' && filtersDrilled) ? handleBack : undefined}
+      maxHeight={activePanel === 'filters' ? FILTERS_SHEET_HEIGHT : undefined}
     >
       {activePanel === 'root' && (
         <RootPanel
@@ -115,7 +123,12 @@ export function MobileQueryOptionsSheet({
           showFilters={showFilters}
         />
       )}
-      {activePanel === 'filters' && <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} selection={selection} hideTitle />}
+      {activePanel === 'filters' && (
+        // One height for every view, as the popover has, but never past the screen: the lists and the calendar scroll inside it and the footer stays on screen.
+        <Flex direction="column" data-testid="mobile-composer-filters-box" style={{ height: FILTERS_PANEL_HEIGHT }}>
+          <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} selection={selection} hideTitle bounded />
+        </Flex>
+      )}
       {activePanel === 'models' && (
         <ModelSelectorPanel
           selectedModel={displayModel}

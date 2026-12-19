@@ -3728,6 +3728,14 @@ components:
           description: |
             How long each knowledge search waits for its keyword matches, as the chat routes take it: `short` caps
             the wait, `full` (or leaving it out) waits for all of them. Kept while a live worker reads it.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
 
     ModelAccessView:
       type: object
@@ -6881,7 +6889,7 @@ components:
             nextCursor: { type: string, description: "Opaque. Present only when `truncated` is true." }
         graphStatus:
           type: string
-          enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, unknown]
+          enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, partial, waiting_on_memory, deferred_disk, unknown]
           description: The least ready state among the anchors' repositories.
     PermissionExplainContainer:
       type: object
@@ -13278,6 +13286,12 @@ components:
                   description: The author ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
                   items:
                     type: string
+                modifierIds:
+                  type: array
+                  nullable: true
+                  description: The last modified by ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
+                  items:
+                    type: string
                 indexingStatus:
                   type: array
                   nullable: true
@@ -13667,8 +13681,8 @@ components:
         them. A selected node that does not exist or that the caller cannot read contributes
         nothing; when nothing valid remains the turn searches nothing. `/search` answers 404
         for that; a chat turn is not failed, its search simply finds nothing.
-        At most 200 ids may be sent in one request, counted across all keys (the `ids` and
-        `emails` inside `people` count too), and every id in the lists above must be a valid UUID.
+        At most 200 ids may be sent in one request, counted across the id lists above (`people`
+        has its own limits and does not count), and every id in the lists above must be a valid UUID.
         A key this schema does not list is refused with 400; the message names the key and lists
         the allowed ones. A value of the wrong type is refused with 400 too.
 
@@ -14019,6 +14033,28 @@ components:
                 items:
                   type: string
                   maxLength: 200
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+    TurnDateBound:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: |
+        A date bound on the source's own date, held by the turn's knowledge search and exact record query (a request filter, not
+        something the model chooses). `YYYY-MM-DD` (a day in UTC: an `...After` bound starts it, a `...Before`
+        bound includes all of it), or an ISO 8601 datetime with a timezone offset such as `2025-01-15T08:00:00-07:00`
+        or `2025-01-15T00:00:00Z`. A datetime without an offset, any other text, year 0000, an `...After` bound later
+        than its `...Before` bound, and an `...After` bound in the future (more than 5 minutes after the server's
+        clock, so `createdAfter` of tomorrow in UTC) are refused with 400 and the message `<field> cannot be in the
+        future.` for the last. A `...Before` bound in the future is accepted. `createdAfter` / `createdBefore` bound when the source record was
+        created; `modifiedAfter` / `modifiedBefore` bound when it last changed. The same values `POST /search` takes.
+      example: '2025-03-31'
     ChatAttachmentRef:
       type: object
       additionalProperties: false
@@ -14156,6 +14192,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -14308,6 +14352,14 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
@@ -14632,6 +14684,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -14783,6 +14843,14 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
@@ -14875,6 +14943,12 @@ components:
           question, the answer is regenerated for it and the stored question is
           replaced once the new answer is saved; a failed run keeps the original
         - `filters` — optional `{ apps?, kb? }` filter object
+        - `noSources` — optional; the question was asked in a project with every
+          one of its sources turned off, so only the project's own files are searched
+        - `createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore` — optional date bounds the
+          regenerated answer's searches stay inside, as the stream routes take them. Like `filters`, they are
+          taken as sent: a bound that is omitted is not reused from the original message, and the regenerated
+          answer's searches have no bound on that date
         - `chatMode` — optional; one of the assistant's modes, the same the stream routes take
         - `modelKey`, `modelName`, `modelFriendlyName` —
           optional non-empty model override fields
@@ -14888,6 +14962,22 @@ components:
         - `answers` — optional changed answers to the question card the reply
           followed; the turn is re-run with them and they replace the saved ones
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         query:
           type: string
           minLength: 1
@@ -15086,6 +15176,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -15201,6 +15299,14 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
@@ -15359,6 +15465,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -15481,6 +15595,14 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
@@ -17657,6 +17779,14 @@ components:
         `outsideDates` is omitted.
       required: [query]
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -17778,6 +17908,22 @@ components:
             stored and the response has no `searchId`. A server older than this field
             ignores it and saves the search.
           example: true
+        projectId:
+          type: string
+          format: objectId
+          pattern: '^[0-9a-fA-F]{24}$'
+          description: |
+            Search inside a project: only the project's sources (its connectors,
+            collections, record groups and records) and its own uploaded files are
+            searched, as in a chat in the project. `filters` can then only narrow
+            that scope; an id outside it is dropped, and a record group, folder or
+            record the project does not list itself is dropped too. Left out, the
+            search is not limited to a project.
+            The caller needs at least viewer access, checked as for starting a chat
+            in the project: a project the caller cannot see answers `404`, an
+            archived one `409`, and with Projects turned off, `403`. An OAuth token
+            or PAT also needs `project:read`.
+          example: 66f0c1a2b3c4d5e6f7a8b9c0
     SemanticSearchBoundingBox:
       type: object
       additionalProperties: false
@@ -32339,7 +32485,7 @@ components:
           $ref: '#/components/schemas/LocalRepoCommit'
         note:
           type: string
-          description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index. A failed file that was never indexed cannot be searched; one that was indexed before may stay searchable with its earlier copy, if that copy was kept.
+          description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index. A failed file that was never indexed cannot be searched; one that was indexed before may stay searchable with its earlier copy, if that copy was kept. The note also says so while part of the code graph is still to be built, and links through some files may be missing until it is.
         failedFiles:
           type: array
           maxItems: 50
@@ -32394,7 +32540,7 @@ components:
               description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated`, and `gitattributes`, for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`). The server does not apply a pushed `.gitignore`, so it reports no `gitignore` reason; the `gitignore` count is the client's, for files it did not push. A reason both sides use is one count, their sum.
         codeGraph:
           type: string
-          description: Status of the repository's code graph (`ready`, `building`, `no_code`, ...)
+          description: Status of the repository's code graph (`ready`, `building`, `partial`, `waiting_on_memory`, `deferred_disk`, `no_code`, ...)
     LocalRepoRegistered:
       allOf:
         - $ref: '#/components/schemas/LocalRepoStatus'
@@ -54979,6 +55125,19 @@ paths:
           schema:
             type: string
           example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
+        - name: modifierIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, in the same format as `authorIds`. Lists the records last
+            modified by any of them (OR). It combines with `authorIds` and the other filters as AND, turns on the
+            flattened search like the other content filters, and rides in the cursor. Apps, record groups and folders
+            have no last editor, so none is listed. An id of another organisation, or one that does not exist, lists
+            nothing. More ids, or an id in another format, is answered `400`. Find the people to pass with
+            `GET /search/people?role=editor`.
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -55542,6 +55701,19 @@ paths:
             groups and folders have no author, so none is listed. An id of another organisation, or one that does not
             exist, lists nothing. More ids, or an id in another format, is answered `400`. Find the people to pass
             with `GET /search/people` (`connectorIds` keeps it to the app or collection you list).
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
+        - name: modifierIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, in the same format as `authorIds`. Lists the records last
+            modified by any of them (OR). It combines with `authorIds` and the other filters as AND, turns on the
+            flattened search like the other content filters, and rides in the cursor. Apps, record groups and folders
+            have no last editor, so none is listed. An id of another organisation, or one that does not exist, lists
+            nothing. More ids, or an id in another format, is answered `400`. Find the people to pass with
+            `GET /search/people?role=editor`.
           schema:
             type: string
           example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
@@ -63230,6 +63402,8 @@ paths:
             Bearer token holds neither `semantic:read` nor `semantic:write`. The gateway refuses
             it before the body is validated ("Insufficient scope. Required: semantic:read or
             semantic:write").
+            Also returned for a search with `projectId` when Projects is turned off, or when an
+            OAuth token or PAT lacks `project:read`.
           content:
             application/json:
               schema:
@@ -63244,10 +63418,20 @@ paths:
             selected below app level exists or is readable by the caller
             ("Nothing in your selection is available to search"). The
             search is not persisted in this case.
+            Also returned, before any search runs, for a `projectId` the caller
+            cannot see (`Project not found`).
 
             The body is the usual error envelope. When a source the caller can search is still
             syncing or updating permissions, it also carries `accessNotices` (codes only, no
             record, container or person), so a client can say why nothing was found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The `projectId` names an archived project; a search cannot be run in it, as a
+            chat cannot be started in it.
           content:
             application/json:
               schema:
@@ -92601,7 +92785,7 @@ paths:
                           description: The commit the connector last synced the repository to. Absent until a sync records it.
                         graph_status:
                           type: string
-                          enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, unknown]
+                          enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, partial, waiting_on_memory, deferred_disk, unknown]
                           description: State of the repository's code graph; `unknown` when its build state could not be read.
                         last_built_at:
                           type: integer

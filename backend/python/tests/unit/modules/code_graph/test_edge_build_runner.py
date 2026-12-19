@@ -4,13 +4,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.modules.code_graph import edge_build_trigger
+from app.modules.code_graph.bounded_build import ScratchDiskUnavailable
+from app.modules.code_graph.build_budget import WaitingOnMemory
 from app.modules.code_graph.build_state import BuildStateStore, sync_point_key_for
 from app.modules.code_graph.edge_build_runner import CodeEdgeBuildRunner
-from app.modules.code_graph.edge_builder import EdgeBuildResult, EdgeBuildTooLargeError
+from app.modules.code_graph.edge_builder import EdgeBuildResult
 from app.modules.code_graph.version import EDGE_RULES_VERSION
 from tests.unit.modules.code_graph.sync_point_fakes import FakeSyncPoints
 
-_BUILD = "app.modules.code_graph.edge_build_runner.build_code_graph_edges"
+_BUILD = "app.modules.code_graph.edge_build_runner.build_repo_edges"
 
 
 def _runner(point: dict | None = None, *, touched=("rec-1",), drained=True
@@ -227,11 +229,20 @@ async def test_a_failed_build_is_counted_scheduled_and_reraised() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_repo_too_large_to_build_says_so_instead_of_failing() -> None:
+async def test_a_host_without_memory_leaves_the_repo_owed_instead_of_failing() -> None:
     runner, graph = _runner(OWED)
-    await _run(runner, AsyncMock(side_effect=EdgeBuildTooLargeError("400000 blocks")))
-    assert _point(graph)["edgeBuildStatus"] == "too_large"
-    assert _point(graph)["edgeBuildLastError"] == "400000 blocks"
+    await _run(runner, AsyncMock(side_effect=WaitingOnMemory("64 bytes free")))
+    assert _point(graph)["edgeBuildStatus"] == "waiting_on_memory"
+    assert _point(graph)["edgeBuildPending"] is True
+    assert _point(graph)["edgeBuildAttempts"] if "edgeBuildAttempts" in _point(graph) else True
+
+
+@pytest.mark.asyncio
+async def test_a_host_without_scratch_disk_defers_the_repo() -> None:
+    runner, graph = _runner(OWED)
+    await _run(runner, AsyncMock(side_effect=ScratchDiskUnavailable("no room")))
+    assert _point(graph)["edgeBuildStatus"] == "deferred_disk"
+    assert _point(graph)["edgeBuildPending"] is True
 
 
 @pytest.mark.asyncio
@@ -300,3 +311,164 @@ async def test_a_cancelled_build_releases_its_lock_and_stays_owed() -> None:
 
     runner._redis.eval.assert_awaited()  # release_build_lock
     assert _point(graph)["edgeBuildPending"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_partial_build_leaves_the_repo_owed() -> None:
+    """Nothing else retries the skipped files until some file changes."""
+    runner, graph = _runner(OWED)
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(skipped_files=["rec-big"], edges_written=3)))
+    point = _point(graph)
+    assert point["edgeBuildStatus"] == "partial" and point["edgeBuildSkipped"] == ["rec-big"]
+    assert point["edgeBuildPending"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_finds_nothing_new_still_builds_the_skipped_files() -> None:
+    """The no-change shortcut must not report ready and drop the skipped list without building them."""
+    runner, graph = _runner(OWED | {"edgeBuildStatus": "partial", "edgeBuildSkipped": ["rec-big"]}, touched=())
+    build = AsyncMock(return_value=EdgeBuildResult(edges_written=2))
+    await _run(runner, build)
+    assert build.await_count >= 1, "the skipped files were not handed to a build"
+    assert build.await_args.kwargs["touched_record_ids"] == set()      # incremental; the build unions state.skipped itself
+    point = _point(graph)
+    assert point["edgeBuildStatus"] == "ready" and not point.get("edgeBuildSkipped")   # built now: nothing owed
+
+
+@pytest.mark.asyncio
+async def test_settling_without_a_build_leaves_the_skipped_files_alone() -> None:
+    """``settle_built`` of a no-change request passes no skipped list: it must keep the persisted one."""
+    runner, graph = _runner(OWED | {"edgeBuildStatus": "partial", "edgeBuildSkipped": ["rec-big"]})
+    store = BuildStateStore(graph)
+    start = await store.begin("org", "conn", "g", "token")
+    assert start.skipped == ("rec-big",)
+    await store.settle_built("org", "g", lease_token="token", start=start, started_at_ms=2000,
+                             advance_watermark=False, full=False)
+    point = _point(graph)
+    assert point["edgeBuildSkipped"] == ["rec-big"] and point["edgeBuildStatus"] == "partial"
+    assert point["edgeBuildPending"] is True
+
+
+@pytest.mark.asyncio
+async def test_each_build_gets_a_higher_generation_than_the_last_and_edges_carry_it() -> None:
+    """Edge writes are ordered by this counter, not by a clock (a lapsed owner holds a lower one)."""
+    runner, graph = _runner(OWED | {"edgeBuildGeneration": 7})
+    seen = []
+
+    async def build(**kw) -> EdgeBuildResult:
+        seen.append(kw["state"].generation)
+        return EdgeBuildResult()
+
+    await _run(runner, build)
+    assert seen == [8] and _point(graph)["edgeBuildGeneration"] == 8
+    _point(graph)["edgeBuildPending"], _point(graph)["edgeBuildRequestId"] = True, "r9"
+    await _run(runner, build)
+    assert seen == [8, 9]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_whose_facts_stay_unreadable_backs_off_and_says_so() -> None:
+    """Left-out files are retried with a growing gap (counted, bounded), not every 10 minutes for good."""
+    runner, graph = _runner(OWED)
+    gaps = []
+    for _ in range(9):
+        build = AsyncMock(return_value=EdgeBuildResult(skipped_files=["rec-bad"], facts_missing=1))
+        _point(graph)["edgeBuildPending"], _point(graph)["edgeBuildRequestId"] = True, f"r{len(gaps)}"
+        before = int(__import__("time").time() * 1000)
+        await _run(runner, build)
+        point = _point(graph)
+        gaps.append((point["edgeBuildNextAttemptAt"] - before) // 60_000)
+    assert gaps[0] >= 10 and all(b >= a for a, b in zip(gaps, gaps[1:])), gaps
+    assert gaps[3] >= 2 * gaps[1] and gaps[-1] == gaps[-2] <= 6 * 60 + 1, gaps          # doubling, then the bound (6 h)
+    point = _point(graph)
+    assert point["edgeBuildOwedAttempts"] == 9 and "rec" not in point["edgeBuildLastError"]
+    assert "1 file" in point["edgeBuildLastError"] and "readable facts" in point["edgeBuildLastError"]
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))        # built at last: nothing owed
+    assert _point(graph)["edgeBuildOwedAttempts"] == 0 and _point(graph)["edgeBuildLastError"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_build_state_deleted_by_a_full_sync_restarts_above_the_generation_of_the_edges() -> None:
+    """``delete_sync_points_by_connector_id`` takes the build state with it and the edges stay. The counter
+    must start above what the edges say; a counter that restarts at 1 leaves every older edge outranking the next builds."""
+    _, graph = _runner({})
+    store = BuildStateStore(graph)
+    seen = []
+    for _ in range(5):
+        seen.append((await store.begin("org", "conn", "g", "tok")).generation)
+        graph.edge_generation = seen[-1]            # the build wrote its edges with that generation
+    assert seen == [1, 2, 3, 4, 5]
+    for key in [k for k, v in graph.points.items() if v.get("connectorId") == "conn"]:
+        del graph.points[key]                       # the full sync
+    after = (await store.begin("org", "conn", "g", "tok")).generation
+    assert after == 6, f"the generation went back from 5 to {after}"
+
+
+@pytest.mark.asyncio
+async def test_the_first_generation_of_a_repo_with_edges_and_no_state_is_above_theirs() -> None:
+    """Fails if ``begin`` always hands out 1."""
+    _, graph = _runner({})
+    graph.edge_generation = 41
+    assert (await BuildStateStore(graph).begin("org", "conn", "g", "tok")).generation == 42
+
+
+@pytest.mark.asyncio
+async def test_the_generation_never_goes_down_whatever_is_deleted_between_builds() -> None:
+    """Fails if the generation ever decreases: state kept, state deleted, state deleted with the edges' generation lagging."""
+    import random
+    rng = random.Random(5)
+    _, graph = _runner({})
+    store = BuildStateStore(graph)
+    last = 0
+    for _ in range(60):
+        if rng.random() < 0.4:
+            graph.points.clear()                                        # a full sync
+        got = (await store.begin("org", "conn", "g", "tok")).generation
+        # A build that died before writing an edge may leave its number unused (equal is safe: nothing carries it); one
+        # whose edges exist must be passed.
+        assert got >= last, f"{got} after {last}"
+        assert got > last or graph.edge_generation < last, f"{got} after {last}, which the edges carry"
+        last = got
+        graph.edge_generation = max(graph.edge_generation, got if rng.random() < 0.7 else got - 1)
+
+
+@pytest.mark.asyncio
+async def test_waiting_and_left_out_files_keep_separate_counts() -> None:
+    """A repo that waited for memory does not start its left-out files' retries further along, and a built run clears both."""
+    runner, graph = _runner(OWED)
+    for _ in range(3):
+        _point(graph)["edgeBuildPending"] = True
+        await _run(runner, AsyncMock(side_effect=WaitingOnMemory("64 bytes free")))
+    assert _point(graph)["edgeBuildWaitedAttempts"] == 3
+    assert not _point(graph).get("edgeBuildOwedAttempts")
+    _point(graph)["edgeBuildPending"] = True
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(skipped_files=["rec-bad"], facts_missing=1)))
+    assert _point(graph)["edgeBuildOwedAttempts"] == 1 and _point(graph)["edgeBuildWaitedAttempts"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_partial_build_is_counted_as_partial_and_a_complete_one_as_ready() -> None:
+    for result, want in ((EdgeBuildResult(skipped_files=["rec-big"]), "partial"), (EdgeBuildResult(), "ready")):
+        runner, _ = _runner(OWED)
+        with patch("app.modules.code_graph.edge_build_runner.code_graph_metrics.record_build") as record:
+            await _run(runner, AsyncMock(return_value=result))
+        assert record.call_args.args[0] == want
+
+
+@pytest.mark.asyncio
+async def test_the_selection_is_kept_under_the_runs_own_lease_token() -> None:
+    runner, graph = _runner(OWED)
+    seen = {}
+
+    async def build(**kw):  # noqa: ANN202
+        await kw["persist_selection"](["rec-1"])
+        seen["selection"] = _point(graph)["edgeBuildSelection"]
+        _point(graph)["edgeBuildLeaseToken"] = "someone-else"        # the state is taken over while the build runs
+        from app.modules.code_graph.edge_build_trigger import LeaseLostError
+        with pytest.raises(LeaseLostError):
+            await kw["persist_selection"](["rec-2"])
+        assert _point(graph)["edgeBuildSelection"] == ["rec-1"]
+        return EdgeBuildResult()
+
+    await _run(runner, build)
+    assert seen["selection"] == ["rec-1"]

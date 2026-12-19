@@ -317,6 +317,42 @@ class FakeRecordsDb:
         self.inherit_edges: dict[str, bool] = {}
         # The store the processor reads stored edges from (the connector's data store provider).
         self.edge_store: Any = None
+        # The trash, by external id, when a test models it (``keep_trash``): a delete moves the record here, marked
+        # deleted by the connector, and lookups still find it. None: a delete removes the record, as before.
+        self.trash: dict[str, Any] | None = None
+        self.keep_trashed_groups = False
+
+    def keep_trash(self, *, keep_groups: bool = False) -> None:
+        """Model the processor's trash: a delete keeps the record, deleted by the connector; a full write
+        (``on_new_records``) or a content update restores one the connector deleted, and nothing else does.
+        With ``keep_groups``, a deleted record group with records in the trash is kept too, marked
+        ``is_deleted_at_source``, as the processor keeps it; a write of the group clears the mark."""
+        self.trash = {}
+        self.keep_trashed_groups = keep_groups
+
+    def _remove(self, external_id: str) -> Any:  # noqa: ANN401
+        record = self.records.pop(external_id)
+        self.record_permissions.pop(external_id, None)
+        if self.trash is not None:
+            from app.config.constants.arangodb import DeleteSource
+
+            self.trash[external_id] = record.model_copy(
+                update={"is_deleted": True, "delete_source": DeleteSource.CONNECTOR}
+            )
+        return record
+
+    def _stays_in_trash(self, record: Any) -> bool:  # noqa: ANN401
+        """Whether a write of ``record`` leaves it in the trash, as the processor's does; else it is restored."""
+        from app.config.constants.arangodb import DeleteSource
+
+        trashed = (self.trash or {}).get(record.external_record_id)
+        if trashed is None:
+            return False
+        if trashed.delete_source != DeleteSource.CONNECTOR:
+            return True
+        del self.trash[record.external_record_id]
+        self.__dict__.setdefault("restored", []).append(record.external_record_id)
+        return False
 
     def add_active_user(self, email: str) -> None:
         self.active_users.append(type("ActiveUser", (), {"email": email})())
@@ -344,6 +380,8 @@ class FakeRecordsDb:
         from app.models.entities import Record
 
         stored = self.records.get(external_record_id)
+        if stored is None:
+            stored = (self.trash or {}).get(external_record_id)
         if stored is None:
             return None
         return Record.from_arango_base_record(stored.to_arango_base_record())
@@ -389,17 +427,23 @@ class FakeRecordsDb:
         del replace_permissions
         self.record_batches.append([rec for rec, _ in records_with_permissions])
         for record, permissions in records_with_permissions:
+            if self._stays_in_trash(record):
+                continue
             self.records[record.external_record_id] = record
             self.record_permissions[record.external_record_id] = list(permissions)
             self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
 
     async def on_record_metadata_update(self, record: Record) -> None:
         self.metadata_updates.append(record)
+        if record.external_record_id in (self.trash or {}):
+            return  # a metadata update leaves a record in the trash
         self.records[record.external_record_id] = record
         self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
 
     async def on_record_content_update(self, record: Record) -> None:
         self.content_updates.append(record)
+        if self._stays_in_trash(record):
+            return
         self.records[record.external_record_id] = record
 
     async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
@@ -424,8 +468,7 @@ class FakeRecordsDb:
         self.deleted.append(record_id)
         for external_id, record in list(self.records.items()):
             if record.id == record_id:
-                del self.records[external_id]
-                self.record_permissions.pop(external_id, None)
+                self._remove(external_id)
 
     async def on_records_deleted_cascade(self, record_ids: list[str], connector_id: str,
                                          cascade_children: bool = True, **_: object) -> dict:
@@ -438,8 +481,7 @@ class FakeRecordsDb:
                 break
             doomed |= children
         for external_id in doomed:
-            record = self.records.pop(external_id)
-            self.record_permissions.pop(external_id, None)
+            record = self._remove(external_id)
             self.deleted.append(record.id)
         return {"success": True}
 
@@ -471,7 +513,8 @@ class FakeRecordsDb:
         if collection != "recordGroups":
             return []
         return [
-            {"externalGroupId": group.external_group_id, "webUrl": group.web_url}
+            {"externalGroupId": group.external_group_id, "webUrl": group.web_url,
+             "isDeletedAtSource": group.is_deleted_at_source}
             for group in self.record_groups.values()
             if group.connector_id == filters.get("connectorId", group.connector_id)
             and getattr(group.group_type, "value", group.group_type) == filters.get("groupType", group.group_type)
@@ -479,11 +522,22 @@ class FakeRecordsDb:
         ]
 
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str, **_: object) -> bool:
-        self.record_groups.pop(external_group_id, None)
+        """Deletes the group with the groups below it (a site's libraries) and their records."""
+        doomed = {external_group_id}
+        while children := {g.external_group_id for g in self.record_groups.values()
+                           if g.parent_external_group_id in doomed} - doomed:
+            doomed |= children
         for external_id, record in list(self.records.items()):
-            if record.external_record_group_id == external_group_id:
-                del self.records[external_id]
+            if record.external_record_group_id in doomed:
+                self._remove(external_id)
                 self.deleted.append(record.id)
+        in_trash = any(r.external_record_group_id in doomed for r in (self.trash or {}).values())
+        for group_id in doomed:
+            if self.keep_trashed_groups and in_trash and group_id in self.record_groups:
+                self.record_groups[group_id] = self.record_groups[group_id].model_copy(
+                    update={"is_deleted_at_source": True})
+            else:
+                self.record_groups.pop(group_id, None)
         return True
 
     async def on_new_record_groups(self, groups: list[tuple[Any, list[Any] | None]]) -> None:
