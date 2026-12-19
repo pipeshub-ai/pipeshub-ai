@@ -25,6 +25,7 @@ import { readAccessNotices } from '@/app/components/feedback/access-notice';
 import { chatSlots } from '@/config';
 import type { ComposerSendExtra } from '../../chat-extension';
 import { queueSend, shouldQueueSend } from '../../utils/queued-send';
+import { requestExtrasOf } from '../../utils/request-extras-of';
 import { QueueList } from './queue-list';
 import { SEARCH_FETCH_LIMIT } from '../search-results/narrowing';
 
@@ -218,7 +219,15 @@ export function ChatInputWrapper() {
     const active = store.activeSlotId ? store.slots[store.activeSlotId] : undefined;
     if (queueSends && store.activeSlotId && shouldQueueSend(active)) {
       const mentionIds = mentions && mentions.length > 0 ? mentions.map((node) => node.id) : undefined;
-      return queueSend(store.activeSlotId, { query: message, attachments, ...(mentionIds ? { mentionIds } : {}) }) ? undefined : false;
+      // The request fields are read now, from the box of the chat it was asked in: it goes out with them later.
+      return queueSend(store.activeSlotId, {
+        query: message,
+        attachments,
+        ...(mentionIds ? { mentionIds } : {}),
+        requestExtras: requestExtrasOf(),
+      })
+        ? undefined
+        : false;
     }
     // Nothing sent (a run still going, or one from before a refresh still writing): `false` keeps the
     // refused text in the composer.
