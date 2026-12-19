@@ -62,6 +62,7 @@ from app.modules.retrieval.retrieval_service import (
     RetrievalService,
 )
 from app.modules.retrieval.selection_scope import (
+    has_selection,
     limits_rows,
     resolve_request_scopes,
     resolve_user_key,
@@ -561,6 +562,11 @@ async def _unindexed_matches(
         if store is None:
             return []
         source_ids = [*(filter_groups.get("apps") or []), *(filter_groups.get("kb") or [])]
+        strict = bool(filter_groups.get(STRICT_SCOPE_FILTER_KEY))
+        if strict and not source_ids and not has_selection(filter_groups):
+            # A strict search that picks nothing (a project left with no source) reaches nothing:
+            # a connected app's limit only bounds a pick, it never stands in for one.
+            return []
         if limits_rows(filter_groups):
             # Apps a selection or limit reaches only through folders or records
             # are not in ``apps``; without them a strict scope reaches nothing.
@@ -574,7 +580,7 @@ async def _unindexed_matches(
             org_id=org_id,
             user_id=user_id,
             source_ids=source_ids,
-            strict=bool(filter_groups.get(STRICT_SCOPE_FILTER_KEY)),
+            strict=strict,
             exclude_app_ids=await demo_exclusions_for_run(graph_provider, container.config_service(), user, logger),
             filters=filter_groups,
         )
