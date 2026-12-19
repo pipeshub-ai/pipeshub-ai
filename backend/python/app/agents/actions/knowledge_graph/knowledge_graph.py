@@ -1400,8 +1400,8 @@ class KnowledgeGraph:
                 name="cursor",
                 type=ParameterType.STRING,
                 description=(
-                    "Cursor from the previous page's output, copied exactly as printed "
-                    "(a plain integer offset). Omit for the first page."
+                    "Cursor from the previous page's output; pass it back exactly as printed. "
+                    "Omit for the first page."
                 ),
                 required=False,
             ),

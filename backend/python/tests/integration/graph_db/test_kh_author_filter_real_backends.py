@@ -78,6 +78,11 @@ async def test_dates_hold_records_not_containers(kit: cases.Kit) -> None:
     await cases.check_dates_hold_records_not_containers(kit)
 
 
+async def test_collection_items_are_dated_by_when_they_were_added(kit: cases.Kit) -> None:
+    """Every store dates a Collection item by when it was added, under a chat turn's dates and a call's own."""
+    await cases.check_collection_items_are_dated_by_when_they_were_added(kit)
+
+
 async def test_record_rows_carry_people(kit: cases.Kit) -> None:
     await cases.check_record_rows_carry_people(kit)
 

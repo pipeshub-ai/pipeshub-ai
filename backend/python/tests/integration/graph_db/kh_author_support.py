@@ -443,6 +443,35 @@ async def check_dates_hold_records_not_containers(kit: Kit) -> None:
     assert "OLDF" not in unmarked and "F1" not in unmarked, unmarked
 
 
+async def check_collection_items_are_dated_by_when_they_were_added(kit: Kit) -> None:
+    """A date window reads a Collection item by when it was added (``createdAtTimestamp``/``updatedAtTimestamp``), not its file's own
+    date, on every store: KSRCOUT (file dated before the window, added inside it) is listed, KSRCIN (file dated inside, added before)
+    is not, and KZERO (a stored added time of 0) reads as 0. Marked records-only (a chat turn's dates) or not, after-bound or before."""
+    stamps = {"KSRCOUT": (100, 5000), "KSRCIN": (5000, 100), "KZERO": (5000, 0)}
+
+    async def extra(k: Kit, without: frozenset[str]) -> None:
+        g, i = k.provider, k.id
+        k.extra_ids += [i(n) for n in stamps]
+        with k.scope(k.org_a):
+            await g.batch_upsert_nodes([
+                {"_key": i(n), "orgId": k.org_a, "recordName": n, "recordType": "FILE", "origin": "UPLOAD", "connectorName": "KB",
+                 "connectorId": i("kb"), "externalRecordId": f"ext-{i(n)}", "mimeType": "application/pdf", "indexingStatus": "COMPLETED",
+                 "virtualRecordId": f"v-{i(n)}", "sizeInBytes": 5, "version": 1, "sourceCreatedAtTimestamp": source,
+                 "sourceLastModifiedTimestamp": source, "createdAtTimestamp": added, "updatedAtTimestamp": added}
+                for n, (source, added) in stamps.items()
+            ], RECS)
+            await g.batch_create_edges([_e((RECS, i(n)), (APPS, i("kb"))) for n in stamps], CollectionNames.BELONGS_TO.value)
+
+    await load(kit, extra=extra)
+    for marked in (True, False):
+        mark = {KH_DATES_RECORDS_ONLY: True} if marked else {}
+        for label in ("created_at", "updated_at"):
+            after = await _browse(kit, "arjun", parent="kb", parent_type="app", flattened=True, **{label: {"gte": 4000, **mark}})
+            assert set(after) & {*stamps, "C1"} == {"KSRCOUT"}, (label, marked, after)
+            before = await _browse(kit, "arjun", parent="kb", parent_type="app", flattened=True, **{label: {"lte": 50, **mark}})
+            assert set(before) & {*stamps, "C1"} == {"KZERO", "C1"}, (label, marked, before)
+
+
 async def check_record_rows_carry_people(kit: Kit) -> None:
     """TS-KH-05: in the flat listing of the Drive, each record row carries its Author and Last modified by (the viewer's
     own user marked); the folder F1 carries neither despite its edge, nor does any group row. CREATED_BY is not

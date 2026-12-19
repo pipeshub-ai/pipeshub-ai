@@ -311,7 +311,7 @@ def where_of(org: str, app_sk: int, app_doc: dict, filters: dict[str, Any], hidd
     """The parameters (``$1`` the org, ``$2`` the connector, ``$3`` the window) and the conditions on a row ``r`` of the filters and of what groups that hide their children hide
     (``hidden``: as :func:`head` gives it; each row by its own ancestors) (``browse``: a browse's)."""
     base = kgl.Params([org, app_sk, None])
-    where = kgl.filters_sql(filters, base, browse=browse)
+    where = kgl.filters_sql(filters, base, browse=browse, collection=origin_of(app_doc) == "COLLECTION")
     if origin_of(app_doc) == "COLLECTION" and (groups := filters.get("record_group_ids")):
         # As the other stores do: the list narrows a collection's record groups only; records and folders pass.
         where += f" AND (r.kind <> 2 OR r.id = ANY({base.add(list(groups))}::text[]))"
