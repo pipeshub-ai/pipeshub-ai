@@ -198,6 +198,10 @@ def _candidate_label(doc: dict) -> dict[str, Any] | None:
     return label if isinstance(label, dict) else {}
 
 
+class SkillGraphUnreadable(RuntimeError):
+    """A skill read the graph could not answer. It may be retried; it never means the skill is absent."""
+
+
 class SkillScope:
     """The widest audience a skill is shared with, for display: only its author, a team, or the whole org. A skill
     stored before shares had roles holds only this (and `teamId`); it reads as a viewer share (`_shares_of`)."""
@@ -675,18 +679,21 @@ async def collect_referential_usage(
     and narrows the result to what its caller may see."""
     skill_full_id = f"{_SKILLS}/{org_id}_{name}"
 
-    agent_edges = await graph.get_edges_to_node(skill_full_id, _AGENT_HAS_SKILL)
-    used_by_agents: list[dict[str, Any]] = []
-    for edge in agent_edges:
-        agent_id = edge_source_key(edge)
-        if not agent_id:
-            continue
-        agent_doc = await graph.get_document(agent_id, _AGENT_INSTANCES)
-        # A deleted agent's assignment goes when the agent is purged; it doesn't hold the skill.
-        if agent_doc and not agent_doc.get("isDeleted"):
-            used_by_agents.append({"id": agent_id, "name": agent_doc.get("name", agent_id)})
-
-    relation_edges = await graph.get_edges_to_node(skill_full_id, _RELATION)
+    # Every read raises: a usage check that could not read the graph must fail, never let a delete go ahead.
+    try:
+        agent_edges = await graph.get_edges_to_node(skill_full_id, _AGENT_HAS_SKILL, raise_on_error=True)
+        used_by_agents: list[dict[str, Any]] = []
+        for edge in agent_edges:
+            agent_id = edge_source_key(edge)
+            if not agent_id:
+                continue
+            agent_doc = await graph.get_document(agent_id, _AGENT_INSTANCES, raise_on_error=True)
+            # A deleted agent's assignment goes when the agent is purged; it doesn't hold the skill.
+            if agent_doc and not agent_doc.get("isDeleted"):
+                used_by_agents.append({"id": agent_id, "name": agent_doc.get("name", agent_id)})
+        relation_edges = await graph.get_edges_to_node(skill_full_id, _RELATION, raise_on_error=True)
+    except Exception as e:
+        raise SkillGraphUnreadable(f"Who uses skill {name!r} could not be read") from e
     required_by_skills = sorted({
         edge_source_key(edge).removeprefix(f"{org_id}_")
         for edge in relation_edges
@@ -939,8 +946,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
         Every write that follows is one conditional call bound to this doc with
         `_bound_to`, never a write by key: the doc can be deleted and the name
-        created again by someone else between this read and the write."""
-        doc = await self._get_org_doc(name)
+        created again by someone else between this read and the write. A failed read raises."""
+        doc = await self._get_org_doc(name, raise_on_error=True)
         if doc is not None:
             self._check_writable(name, doc, moderation=moderation)
         return doc
@@ -1165,7 +1172,10 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         and deletes decide on this, never on the visibility-scoped view: a skill the caller cannot see still holds
         the key."""
         read = {"raise_on_error": True} if raise_on_error else {}
-        doc = await self._graph.get_document(self._key(name), _SKILLS, transaction=transaction, **read)
+        try:
+            doc = await self._graph.get_document(self._key(name), _SKILLS, transaction=transaction, **read)
+        except Exception as e:
+            raise SkillGraphUnreadable(f"Skill {name!r} could not be read") from e
         if doc is None or org_of(doc) != self._org_id:
             return None
         return doc
@@ -1184,7 +1194,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         return metadatas
 
     async def get_skill(self, name: str) -> Skill | None:
-        doc = await self._get_org_doc(name)
+        doc = await self._get_org_doc(name, raise_on_error=True)  # a failed read is not a missing skill
         return self._doc_to_skill(doc) if doc is not None else None
 
     async def get_resource(self, skill_name: str, resource_path: str) -> str | bytes | None:
@@ -1397,7 +1407,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         }
 
     async def sharing(self, name: str) -> SkillSharing | None:
-        doc = await self._get_org_doc(name)
+        doc = await self._get_org_doc(name, raise_on_error=True)
         return SkillSharing.of(doc) if doc is not None else None
 
     async def owns(self, name: str) -> bool:
@@ -1889,8 +1899,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         """`_bound_to` of the org's skill under `name` (visibility is `delete_skill`'s to
         apply; the binding never leaves the store). With none, a binding no stored skill
         matches (every write stamps `updatedAtTimestamp`), so a name created after this
-        read is never deleted by the delete that follows."""
-        doc = await self._get_unscoped_org_doc(name)
+        read is never deleted by the delete that follows. A failed read raises."""
+        doc = await self._get_unscoped_org_doc(name, raise_on_error=True)
         return self._bound_to(doc) if doc is not None else {"generation": None, "updatedAtTimestamp": None}
 
     async def delete_skill(self, name: str, *, expected: Mapping[str, Any] | None = None) -> bool:
@@ -1898,7 +1908,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         deleted: another one under the name by now is a conflict, whoever the caller is."""
         # Compared with the org's doc whoever created it: a name created again by
         # someone the caller cannot see is a conflict too (a create says as much).
-        doc = await self._get_unscoped_org_doc(name)
+        doc = await self._get_unscoped_org_doc(name, raise_on_error=True)
         if doc is None:
             return False
         if expected is not None and self._bound_to(doc) != dict(expected):
@@ -1927,16 +1937,18 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         counted: the delete guard needs them, the caller may not learn who they are.
 
         The edges are read by name, so the result belongs to the skill that was checked
-        only while the name still holds that creation after the read."""
-        doc = await self._get_org_doc(name)
+        only while the name still holds that creation after the read. A failed read raises."""
+        doc = await self._get_org_doc(name, raise_on_error=True)
         if doc is None:
             return SkillReferentialUsage()
         usage = await collect_referential_usage(self._graph, self._org_id, name, skill=doc)
-        current = await self._get_unscoped_org_doc(name)
+        current = await self._get_unscoped_org_doc(name, raise_on_error=True)
         if current is None or current.get("generation") != doc.get("generation"):
             return SkillReferentialUsage()
         agents = [agent for agent in usage.used_by_agents if await self._may_see_agent(agent["id"])]
-        skills = [skill for skill in usage.required_by_skills if await self._get_org_doc(skill) is not None]
+        skills = [
+            skill for skill in usage.required_by_skills if await self._get_org_doc(skill, raise_on_error=True) is not None
+        ]
         return SkillReferentialUsage(
             used_by_agents=agents,
             required_by_skills=skills,
@@ -2421,7 +2433,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         for required_name in metadata.requires:
             # Bound to the creation that holds the name now, and none while nobody holds it
             # (as Neo4j, which links only to an existing node): see `_requires_bound_to`.
-            required = await self._get_unscoped_org_doc(required_name)
+            # Raises: a failed read taken as "nobody holds it" would delete the `requires` edge below.
+            required = await self._get_unscoped_org_doc(required_name, raise_on_error=True)
             if required is None:
                 continue
             edge = {
@@ -2445,7 +2458,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         wanted = {e["to_id"]: e for e in edges}  # one edge per pair: the last one written for a target holds
         held = {
             str(e.get("to_id") or (e.get("_to") or "").split("/", 1)[-1]): e
-            for e in await self._graph.get_edges_from_node(f"{_SKILLS}/{from_key}", _RELATION)
+            for e in await self._graph.get_edges_from_node(f"{_SKILLS}/{from_key}", _RELATION, raise_on_error=True)
         }
         if held.keys() == wanted.keys() and all(
             held[k].get("type") == e["type"] and (e["type"] != "requires" or _requires_bound_to(held[k], required_docs[k]))

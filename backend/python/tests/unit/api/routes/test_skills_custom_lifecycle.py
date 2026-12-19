@@ -98,7 +98,7 @@ class _LifecycleGraphProvider(FakeGraphProvider):
         return None
 
     async def get_edges_to_node(
-        self, node_id: str, edge_collection: str, transaction: str | None = None,
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         return [
             dict(e) for e in self._edges.get(edge_collection, [])

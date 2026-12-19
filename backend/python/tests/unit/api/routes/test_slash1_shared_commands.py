@@ -514,6 +514,30 @@ class TestAnUnreadableGraphIsAFailureNotAnAbsence:
     """A read that fails must not read as "no teams", "no owner" or "no skills": that would drop shares, withdraw an
     agent's skills or report an empty transfer."""
 
+    async def test_a_skill_that_cannot_be_read_is_a_failure_on_get_and_delete_and_stays(self, graph) -> None:
+        from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        stored = graph._col("agentSkills")[f"{ORG}_triage"]
+        read = graph.get_document
+        graph.get_document = _unreadable(None, only="agentSkills", read=read)
+        with pytest.raises(SkillGraphUnreadable):
+            await get_skill(_req(graph, "asha"), "triage")
+        with pytest.raises(SkillGraphUnreadable):
+            await delete_skill(_req(graph, "asha"), "triage")
+        graph.get_document = read
+        assert graph._col("agentSkills")[f"{ORG}_triage"] is stored
+
+    @pytest.mark.parametrize("edges", ["agentHasSkill", "agentSkillRelation"])
+    async def test_a_delete_whose_usage_cannot_be_read_fails_and_the_skill_stays(self, graph, edges: str) -> None:
+        from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+
+        await create_skill(_req(graph, "asha"), TRIAGE)
+        graph.get_edges_to_node = _unreadable([], only=edges, read=graph.get_edges_to_node)
+        with pytest.raises(SkillGraphUnreadable):
+            await delete_skill(_req(graph, "asha"), "triage")
+        assert f"{ORG}_triage" in graph._col("agentSkills")
+
     async def test_member_teams_raises(self, graph) -> None:
         graph.get_user_team_roles = AsyncMock(side_effect=ConnectionError("graph unreachable"))
         with pytest.raises(ConnectionError):

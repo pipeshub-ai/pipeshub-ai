@@ -1117,6 +1117,25 @@ class TestSkillFilesUnavailable:
         assert resp.json() == {"detail": SKILL_FILES_UNAVAILABLE}
         assert client.get("/up").json() == {"status": "ok"}
 
+    def test_a_skill_the_graph_cannot_read_answers_503(self) -> None:
+        from fastapi import APIRouter, FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+        from app.api.routes.skills import _SkillRoute
+
+        probe = APIRouter(route_class=_SkillRoute)
+
+        @probe.get("/down")
+        async def down() -> None:
+            raise SkillGraphUnreadable("Skill 'x' could not be read")
+
+        app = FastAPI()
+        app.include_router(probe)
+        resp = TestClient(app).get("/down")
+        assert resp.status_code == 503
+        assert resp.headers["Retry-After"] == "5"
+
 
 # ============================================================================
 # Candidates

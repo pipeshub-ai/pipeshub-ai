@@ -93,6 +93,7 @@ from app.agents.agent_loop.skills.graph_store import (
     MAX_DISPLAY_NAME,
     GraphSkillStore,
     ShareTarget,
+    SkillGraphUnreadable,
     SkillLabels,
     SkillRole,
     SkillScope,
@@ -133,6 +134,7 @@ from app.services.skills.package_importer import (
 )
 from app.telemetry.identity import domain_from_email
 from app.utils.user_lookup import get_document_or_503, get_user_or_503, is_live_identity
+from app.utils.user_messages import DATABASE_UNREACHABLE
 from harness_core.logs import HarnessLog
 from harness_core.skills import SkillRef
 from harness_core.supply_chain.skill_scan import scan_skill
@@ -168,8 +170,8 @@ SKILL_FILES_DAMAGED = "A file of this skill is missing or damaged in storage. Up
 
 
 class _SkillRoute(APIRoute):
-    """Every route of this router answers 503, not 500, when skill files can't be stored or read: the request
-    was fine and can be retried."""
+    """Every route of this router answers 503, not 500, when skill files, or the skill itself, can't be stored or
+    read: the request was fine and can be retried."""
 
     def get_route_handler(self) -> Callable[[Request], Awaitable[Any]]:
         handler = super().get_route_handler()
@@ -181,6 +183,8 @@ class _SkillRoute(APIRoute):
                 raise HTTPException(status_code=409, detail=SKILL_FILES_DAMAGED) from e
             except SkillResourcesUnavailable as e:
                 raise HTTPException(status_code=503, detail=SKILL_FILES_UNAVAILABLE) from e
+            except SkillGraphUnreadable as e:
+                raise HTTPException(status_code=503, detail=DATABASE_UNREACHABLE, headers={"Retry-After": "5"}) from e
 
         return files_unavailable_is_503
 

@@ -1045,3 +1045,24 @@ async def test_withdrawing_a_share_keeps_the_history_its_editors_wrote_before_ge
     await owner.share(_NAME, [])
     assert graph._col("agentSkills")[_KEY].get("generation")
     assert {v.version for v in await owner.list_versions(_NAME)} == {"1.0.0", "1.0.1"}
+
+
+async def test_a_required_skill_that_cannot_be_read_keeps_its_requires_edge() -> None:
+    """A failed read of the required skill is not "nobody holds it": the edit fails and the edge stays."""
+    from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+
+    graph = FakeGraphProvider()
+    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+    await owner.create_skill("base-skill", _BASE_MD)
+    await owner.create_skill(_NAME, _OWNER_MD)
+    read = graph.get_document
+
+    async def base_unreadable(key: str, *args: object, raise_on_error: bool = False, **kwargs: object) -> object:
+        if key == "org-1_base-skill":
+            raise ConnectionError("graph unreachable")
+        return await read(key, *args, raise_on_error=raise_on_error, **kwargs)
+
+    graph.get_document = base_unreadable  # type: ignore[method-assign]
+    with pytest.raises(SkillGraphUnreadable):
+        await owner.update_skill(_NAME, _OWNER_MD.replace("Push it.", "Push it hard."))
+    assert {e["type"] for e in graph._edges["agentSkillRelation"] if e["to_id"] == "org-1_base-skill"} == {"requires"}

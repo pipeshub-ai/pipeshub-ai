@@ -200,7 +200,7 @@ class TestCheckUsage:
 
         gp = AsyncMock()
 
-        async def fake_edges(node_id: str, collection: str) -> list[dict]:
+        async def fake_edges(node_id: str, collection: str, **_: object) -> list[dict]:
             if collection == "agentHasSkill":
                 return [{"_from": "agentInstances/agent-1"}]
             return []
@@ -218,7 +218,7 @@ class TestCheckUsage:
 
         gp = AsyncMock()
 
-        async def fake_edges(node_id: str, collection: str) -> list[dict]:
+        async def fake_edges(node_id: str, collection: str, **_: object) -> list[dict]:
             if collection == "agentHasSkill":
                 return [{"from_id": "agent-1", "from_collection": "agentInstances", "to_id": "org1_pdf-extractor"}]
             return []
@@ -234,7 +234,7 @@ class TestCheckUsage:
 
         gp = AsyncMock()
 
-        async def fake_edges(node_id: str, collection: str) -> list[dict]:
+        async def fake_edges(node_id: str, collection: str, **_: object) -> list[dict]:
             if collection == "agentHasSkill":
                 return [{"_from": "agentInstances/deleted-agent"}]
             return []
@@ -249,7 +249,7 @@ class TestCheckUsage:
 
         gp = AsyncMock()
 
-        async def fake_edges(node_id: str, collection: str) -> list[dict]:
+        async def fake_edges(node_id: str, collection: str, **_: object) -> list[dict]:
             if collection == "agentSkillRelation":
                 return [
                     {"_from": "agentSkills/org1_dependent-skill", "type": "requires"},
@@ -266,7 +266,7 @@ class TestCheckUsage:
 
         gp = AsyncMock()
 
-        async def fake_edges(node_id: str, collection: str) -> list[dict]:
+        async def fake_edges(node_id: str, collection: str, **_: object) -> list[dict]:
             if collection == "agentSkillRelation":
                 return [
                     {"from_id": "org1_dependent-skill", "from_collection": "agentSkills", "type": "requires"},

@@ -198,7 +198,7 @@ class FakeGraphProvider:
         return before - len(self._edges[collection])
 
     async def get_edges_to_node(
-        self, node_id: str, edge_collection: str, transaction: str | None = None,
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         target_key = str(node_id).split("/", 1)[-1]
         matches: list[dict[str, Any]] = []
