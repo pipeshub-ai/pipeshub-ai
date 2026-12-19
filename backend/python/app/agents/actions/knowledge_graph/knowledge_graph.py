@@ -772,12 +772,14 @@ class KnowledgeGraph:
         # actually applied, so a plain (unfiltered) empty/near-empty listing
         # isn't told to "retry without time filters" for no reason.
         had_time_filters = bool(created_at or updated_at)
-        if turn_dated and len(view.rows) < 3:
+        # A listing still being prepared looked at nothing yet: it says so itself, and no dates note goes with it.
+        preparing = bool(getattr(view, "preparing", False)) and not view.rows
+        if turn_dated and len(view.rows) < 3 and not preparing:
             # Dropping the call's own dates cannot widen past the turn's: say what holds the listing instead.
             text += f"\n\n{TURN_DATES_NOTE}" + (
                 " Within them, widen or drop this call's own date filters." if own_dated else ""
             )
-        elif had_time_filters and len(view.rows) < 3:
+        elif had_time_filters and len(view.rows) < 3 and not preparing:
             text += (
                 "\n\nHint: few/no results with this time range. Try widening the "
                 "range (pad +/- 1 day) or retry without time filters to see all "

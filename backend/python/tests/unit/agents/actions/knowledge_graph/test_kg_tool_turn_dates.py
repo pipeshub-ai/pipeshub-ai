@@ -938,3 +938,14 @@ class TestSelectedNodesUnderDates:
         assert f'cursor="{_w(_selection_cursor(1))}"' in dated
         undated = await self._list(monkeypatch, nodes, None, page_size=1)
         assert f'cursor="{_selection_cursor(1)}"' in undated
+
+
+async def test_a_preparing_dated_navigation_does_not_say_the_dates_were_looked_at() -> None:
+    resp = _hub()
+    resp.preparing = True
+    (ok, text), _ = await _navigate(_nav_state(TURN), resp, node_id="space-1")
+    assert TURN_DATES_NOTE not in text
+    done = _hub()
+    done.preparing = False
+    (ok, text), _ = await _navigate(_nav_state(TURN), done, node_id="space-1")
+    assert ok and TURN_DATES_NOTE in text
