@@ -1621,7 +1621,7 @@ class TestAConnectedAppsLimit:
             patch("app.utils.chat_helpers.enrich_read_records_with_address_links", new_callable=AsyncMock),
             patch("app.utils.chat_helpers.keep_record_text_inside_connection", new_callable=AsyncMock),
             patch("app.agents.actions.knowledge_graph.ops.scope.ids_within_scope",
-                  AsyncMock(side_effect=lambda _s, _g, _k, _o, ids: set(ids))),
+                  AsyncMock(side_effect=lambda _s, _g, _k, _o, ids, **_: set(ids))),
         )
 
     @staticmethod

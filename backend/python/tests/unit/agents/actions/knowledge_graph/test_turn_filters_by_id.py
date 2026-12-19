@@ -385,3 +385,24 @@ class TestWholeReadOfAnAnswerThatReadNothing:
              patch("app.agents.agent_loop.private_turn.shrink_history_for_read", AsyncMock(return_value=False)):
             await read_whole_target(context, goal, log=logging.getLogger("test"))
         assert goal.attachment_text == WHOLE_DOCUMENT_HINT
+
+
+class TestSlackThreadUnderDates:
+    async def test_thread_records_outside_the_dates_are_not_returned(self) -> None:
+        from app.utils.fetch_slack_thread import _within_scope
+
+        state = _state(dates=TURN)
+        with patch("app.harness.knowledge.scope_overlay.published_within_scope", AsyncMock(return_value=set())):
+            assert await _within_scope(state["graph_provider"], {IN, OUT}, "user-1", "org-1", state) == {IN}
+
+    async def test_a_publication_lifts_the_place_scope_but_not_the_dates(self) -> None:
+        from app.utils.fetch_slack_thread import _within_scope
+
+        state = _state(dates=TURN)
+        state["filters"] = {"recordGroups": ["group-1"]}
+        with patch(
+            "app.harness.knowledge.scope_overlay.published_within_scope", AsyncMock(return_value={IN, OUT}),
+        ), patch(
+            "app.agents.actions.knowledge_graph.ops.scope.ids_within_scope", AsyncMock(return_value=set()),
+        ):
+            assert await _within_scope(state["graph_provider"], {IN, OUT}, "user-1", "org-1", state) == {IN}

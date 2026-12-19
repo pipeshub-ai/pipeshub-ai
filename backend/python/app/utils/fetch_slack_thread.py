@@ -552,20 +552,31 @@ async def _within_scope(
     org_id: str,
     scope_state: dict[str, Any],
 ) -> set[str]:
-    """Of ``ids``, those the turn's scope admits (main #4255), publications laid over it (S11)."""
-    from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
+    """Of ``ids``, those the turn's scope admits (main #4255), publications laid over it (S11), held to the turn's
+    people and dates as a read by id is."""
+    from app.agents.actions.knowledge_graph.ops.scope import (
+        ids_by_turn_dates,
+        ids_within_scope,
+    )
+    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
     from app.harness.knowledge.scope_overlay import published_within_scope
 
     user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return set()
     asked = sorted(ids)
-    inside = await ids_within_scope(scope_state, graph_provider, user_key, org_id, asked)
+    inside = await ids_within_scope(scope_state, graph_provider, user_key, org_id, asked, with_dates=True)
     # The read gate serves a published id only through a live publication.
-    inside |= await published_within_scope(
+    published = await published_within_scope(
         scope_state, graph_provider, user_key, org_id, [i for i in asked if i not in inside]
     )
-    return inside
+    if published:
+        # A publication lifts the place scope only: the turn's people and dates still hold.
+        for gate in (ids_by_turn_people, ids_by_turn_dates):
+            kept = await gate(scope_state, graph_provider, org_id, sorted(published))
+            if kept is not None:
+                published &= kept
+    return inside | published
 
 
 async def _readable_ids(
