@@ -452,6 +452,15 @@ from app.services.graph_db.vector_membership_queries import (
     build_page_records_for_vector_membership_backfill_cypher,
     can_use_membership_cleanup,
 )
+from app.services.graph_db.version_time_queries import (
+    NEO4J_PENDING_HINT,
+    NEO4J_PENDING_INDEX,
+    NEO4J_PENDING_INDEX_NAME,
+    PENDING_PAGE_MAX,
+    cypher_page_for_marking,
+    cypher_pending_count,
+    cypher_pending_page,
+)
 from app.telemetry.backend import METRICS_BACKEND
 from app.utils import error_class
 from app.utils.env_config import env_int, env_seconds
@@ -1397,6 +1406,7 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
     "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
     "record_parked_flag": ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "id")),
+    NEO4J_PENDING_INDEX_NAME: ("Record", ("connectorId", "sourceVersionPendingAt", "id")),
 }
 # The three seeks of ``get_waiting_split_page`` are asked by definition too: the same index under another name serves the hint.
 _HINTED_INDEX_DEFINITIONS.update({
@@ -2238,6 +2248,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # COMPOSITE: "did this connector index anything since?", asked for a
         # record about to fail on its rate-limit wait. The timestamp trails so
         # a hit and a miss are both a range seek, not a read of the connector.
+        # COMPOSITE: the records that owe a version-time read, newest marker first; a node without the marker is not in it.
+        indexes.append(NEO4J_PENDING_INDEX)
+
         indexes.append(
             "CREATE INDEX record_connector_status_indexed_at IF NOT EXISTS "
             "FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.lastIndexTimestamp)"
@@ -7130,6 +7143,44 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # so a swallowed error would permanently mark it done having
             # processed nothing.
             raise
+
+    async def page_records_for_version_time(
+        self, connector_id: str, after_key: str | None, limit: int, transaction: str | None = None,
+    ) -> list[dict]:
+        parameters: dict = {"connector_id": connector_id, "limit": max(1, int(limit))}
+        if after_key:
+            parameters["after_key"] = after_key
+        rows = await self.client.execute_query(
+            cypher_page_for_marking(has_after_key=bool(after_key)), parameters=parameters, txn_id=transaction,
+        )
+        return [dict(row["row"]) for row in rows or []]
+
+    async def get_version_time_pending_page(
+        self, connector_id: str, limit: int, before: tuple[int, str] | None = None, transaction: str | None = None,
+    ) -> list[dict]:
+        # Hinted: right after a bulk load, with no statistics, the planner's own plan read the label and sorted (0.5 s a page at 1M records).
+        size = max(1, min(int(limit), PENDING_PAGE_MAX))
+        parameters: dict = {"connector_id": connector_id, "limit": size}
+        if before is not None:
+            parameters["before_at"], parameters["before_key"] = before
+        rows: list = []
+        # After a cursor: the rest of its marker, then the markers below, each its own bounded seek (version_time_queries).
+        for after in ("tie", "below") if before is not None else (None,):
+            parameters["limit"] = size - len(rows)
+            rows += await self._execute_hinted(
+                cypher_pending_page(after=after, hint=NEO4J_PENDING_HINT), cypher_pending_page(after=after),
+                dict(parameters), transaction, index=NEO4J_PENDING_INDEX_NAME, background=True,
+            ) or []
+            if len(rows) >= size:
+                break
+        return [self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value) for row in rows]
+
+    async def count_version_time_pending(self, connector_id: str, transaction: str | None = None) -> int:
+        rows = await self._execute_hinted(
+            cypher_pending_count(NEO4J_PENDING_HINT), cypher_pending_count(), {"connector_id": connector_id}, transaction,
+            index=NEO4J_PENDING_INDEX_NAME, background=True,
+        )
+        return int(rows[0]["n"]) if rows else 0
 
     async def get_virtual_record_ids_in_use(
         self,

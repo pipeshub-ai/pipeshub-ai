@@ -4667,6 +4667,8 @@
           "pruned": "已移除 {{count}} 個已不在網站上的頁面",
           "sitemapUrls": "在網站地圖中找到 {{count}} 個",
           "resumed": "已繼續未完成的同步",
+          "versionTimesPending": "版本日期：{{count, number}} 個待讀取",
+          "versionTimesEta": "版本日期：{{count, number}} 個待讀取，預計還需約 {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}}（{{outcome}}）"
         }
       },
@@ -7644,6 +7646,10 @@
       "version": "版本",
       "createdAt": "建立時間",
       "updatedAt": "更新時間",
+      "versionDate": "版本日期",
+      "documentDate": "文件日期",
+      "statedByUser": "由使用者指定",
+      "statedByApp": "由應用程式指定",
       "collection": "集合",
       "permissions": "權限",
       "noPermissions": "尚未指派任何權限",

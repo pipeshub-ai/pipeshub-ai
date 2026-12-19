@@ -59,6 +59,7 @@ PINNED = {
     # fc10b3075e801b428070680689a08960ef3f11802e5f6ba9b144c4328aabf778), which collides with main's 16 above and is recorded
     # here only; 17 is above both.
     17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
+    18: "273a42584187c0a47cbe9e01e2b6c33fc70b214df00c21d3bef3ec683a1d4257",  # + sourceVersionTimestamp, sourceVersionRevisionId, sourceVersionPendingAt, statedDocumentTimestamp, statedDocumentDateBy, statedDocumentDateVia
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -79,6 +80,7 @@ APPS_PINNED = {
     8: "416aa83ffdeec758e5f44f469d735453043fc77e2632bfa8a2412c3c91042ae6",  # + bootResumeToken
     9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore (round 14's rule: a database a round-14 build raised to 9 must be widened by 10)
     10: "70bf61d6e62d196528d7a8dc2c66d00d72f96faea9b53b269e3d336617581b00",  # + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt
+    11: "8162e66366e9611fc46f14d8bba134f36fab99861ee4410d843a445e530c4856",  # + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled
 }
 
 
@@ -239,8 +241,26 @@ _SYNTHETIC = f"# a comment\n\nrecords 1 {_H1}\nrecords 2 {_H2}\napps 1 {_H3}\n"
 _SYNTHETIC_TABLES = {"records": {1: _H1, 2: _H2}, "apps": {1: _H3}}
 
 
+# A build whose rules extend these keeps its own generations in this optional file, in the ledger's format: they join the
+# pins above and count as ledger lines. Absent here.
+EXTRA_LEDGER = LEDGER.with_name("schema_pins_extra.ledger")
+
+
+def _with_extra_pins(tables: dict[str, dict[int, str]], ledger: Ledger, extra_text: str) -> Ledger:
+    """Adds the extra file's pins to ``tables`` in place; returns the ledger with its lines."""
+    extra = _read_ledger(extra_text)
+    taken = sorted(k for k in extra if k in ledger)
+    assert not taken, f"extra pins {taken} are also in the shared ledger: take numbers of their own"
+    for (table, generation), digest in extra.items():
+        tables[table][generation] = digest
+    return {**ledger, **extra}
+
+
+_LEDGER_WITH_EXTRA = _with_extra_pins(_TABLES, _read_ledger(LEDGER.read_text()), EXTRA_LEDGER.read_text() if EXTRA_LEDGER.is_file() else "")
+
+
 def test_the_pins_only_ever_append_to_the_ledger() -> None:
-    assert _pin_problems(_read_ledger(LEDGER.read_text()), _TABLES) == []
+    assert _pin_problems(_LEDGER_WITH_EXTRA, _TABLES) == []
 
 
 def test_a_synthetic_ledger_agrees_with_its_pins() -> None:
@@ -365,6 +385,40 @@ def test_ci_accepts_a_base_without_a_ledger(tmp_path: Path) -> None:
     assert _check(repo).returncode == 0
 
 
+_EXTRA_REL = "backend/python/tests/unit/schema/schema_pins_extra.ledger"
+
+
+def _check_default(repo: Path) -> subprocess.CompletedProcess[str]:
+    """The check as CI calls it: the base ref only, so it reads the shared ledger and the optional extra one beside it."""
+    return _run(repo, sys.executable, "-I", str(_SCRIPT), "main", check=False)
+
+
+def test_ci_rejects_a_changed_line_of_the_extra_ledger(tmp_path: Path) -> None:
+    """Pins kept in the optional extra ledger are shipped too: a rewritten line there fails like one in the shared ledger."""
+    repo = _repo_with_ledger(tmp_path)
+    (repo / _EXTRA_REL).write_text(f"records 101 {_H1}\n")
+    _run(repo, "git", "add", "-A")
+    _run(repo, "git", "commit", "-qm", "an extra pin")
+    _run(repo, "git", "checkout", "-q", "-b", "pr")
+    assert _check_default(repo).returncode == 0
+    (repo / _EXTRA_REL).write_text(f"records 101 {_H2}\n")
+    _run(repo, "git", "commit", "-qam", "rewrite it")
+    result = _check_default(repo)
+    assert result.returncode == 1
+    assert f"records 101 {_H1}" in result.stderr
+    _run(repo, "git", "rm", "-q", _EXTRA_REL)
+    _run(repo, "git", "commit", "-qm", "drop it")
+    assert _check_default(repo).returncode == 1
+
+
+def test_ci_accepts_a_tree_without_an_extra_ledger(tmp_path: Path) -> None:
+    repo = _repo_with_ledger(tmp_path)
+    _run(repo, "git", "checkout", "-q", "-b", "pr")
+    (repo / _REL).write_text(f"records 1 {_H1}\nrecords 2 {_H2}\n")
+    _run(repo, "git", "commit", "-qam", "append")
+    assert _check_default(repo).returncode == 0
+
+
 def test_ci_rejects_a_changed_base_line(tmp_path: Path) -> None:
     repo = _repo_with_ledger(tmp_path)
     _run(repo, "git", "checkout", "-q", "-b", "pr")
@@ -432,3 +486,67 @@ def test_the_agent_skills_rule_accepts_the_approval_stamp_the_store_writes() -> 
     props = agent_skills_schema["rule"]["properties"]
     assert props["approvedBy"] == {"type": "string"}
     assert props["approvedAtTimestamp"] == {"type": "number"}
+
+
+_VERSION_TIME_KEYS = {
+    "sourceVersionTimestamp": 1_780_000_000_000,
+    "sourceVersionRevisionId": "rev-2",
+    "sourceVersionPendingAt": 1_780_000_000_000,
+    "statedDocumentTimestamp": 1_779_926_400_000,
+    "statedDocumentDateBy": "user-1",
+    "statedDocumentDateVia": "user",
+}
+
+
+def _minimal_record(**extra: object) -> dict:
+    return {
+        "recordName": "a.pdf", "externalRecordId": "e1", "recordType": "FILE", "origin": "CONNECTOR",
+        "createdAtTimestamp": 1, "connectorId": "c1", **extra,
+    }
+
+
+def test_the_version_time_and_stated_date_keys_are_in_generation_18() -> None:
+    import jsonschema
+
+    assert RECORD_SCHEMA_GENERATION >= 18
+    jsonschema.validate(_minimal_record(**_VERSION_TIME_KEYS), record_schema["rule"])
+    # Null is how a write removes a stale pair or marker.
+    jsonschema.validate(_minimal_record(**dict.fromkeys(_VERSION_TIME_KEYS)), record_schema["rule"])
+    jsonschema.validate(_minimal_record(statedDocumentDateVia="app"), record_schema["rule"])
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("sourceVersionTimestamp", "2026-05-28"),
+        ("sourceVersionRevisionId", 7),
+        ("sourceVersionPendingAt", "soon"),
+        ("statedDocumentTimestamp", "2026-05-28"),   # never an ISO string: every stored time is epoch ms
+        ("statedDocumentTimestamp", "28/05/2026"),
+        ("statedDocumentTimestamp", 1_779_926_400_001),   # not 00:00 UTC of a day
+        ("statedDocumentDateBy", 3),
+        ("statedDocumentDateVia", "someone"),
+    ],
+)
+def test_the_new_keys_refuse_wrong_types(key: str, value: object) -> None:
+    import jsonschema
+
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(_minimal_record(**{key: value}), record_schema["rule"])
+
+
+def test_extra_pins_join_the_tables_and_the_ledger() -> None:
+    """A build whose rules extend these keeps its own generations in `schema_pins_extra.ledger` (absent here): they join
+    the pins and count as ledger lines, and they may not take a number the shared ledger already has."""
+    tables = {"records": {1: _H1}, "apps": {}}
+    ledger = _with_extra_pins(tables, _read_ledger(f"records 1 {_H1}\n"), f"records 101 {_H2}\napps 101 {_H3}\n")
+    assert tables == {"records": {1: _H1, 101: _H2}, "apps": {101: _H3}}
+    assert _pin_problems(ledger, tables) == []
+    with pytest.raises(AssertionError, match="also in the shared ledger"):
+        _with_extra_pins({"records": {1: _H1}}, _read_ledger(f"records 1 {_H1}\n"), f"records 1 {_H2}\n")
+
+
+def test_no_extra_pins_change_nothing() -> None:
+    tables = {"records": {1: _H1}}
+    assert _with_extra_pins(tables, _read_ledger(f"records 1 {_H1}\n"), "") == {("records", 1): _H1}
+    assert tables == {"records": {1: _H1}}

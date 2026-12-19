@@ -3294,6 +3294,34 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def page_records_for_version_time(
+        self,
+        connector_id: str,
+        after_key: str | None,
+        limit: int,
+        transaction: str | None = None,
+    ) -> list[dict]:
+        """A connector's records after ``after_key`` in key order, as ``VERSION_TIME_PAGE_FIELDS``
+        (``app.services.graph_db.version_time_queries``); soft-deleted records included. Raises on a failure: an empty page
+        reads as "scanned to the end"."""
+
+    @abstractmethod
+    async def get_version_time_pending_page(
+        self,
+        connector_id: str,
+        limit: int,
+        before: tuple[int, str] | None = None,
+        transaction: str | None = None,
+    ) -> list[dict]:
+        """The connector's records that owe a version-time read (``sourceVersionPendingAt`` set), as whole record
+        documents with ``_key``, by ``(sourceVersionPendingAt, key)`` descending and strictly below ``before``. Read from
+        the index only those records are in; soft-deleted ones included. At most ``PENDING_PAGE_MAX``. Raises on a failure."""
+
+    @abstractmethod
+    async def count_version_time_pending(self, connector_id: str, transaction: str | None = None) -> int:
+        """How many of the connector's records owe a version-time read, from the same index. Raises on a failure."""
+
+    @abstractmethod
     async def reindex_single_record(
         self,
         record_id: str,
