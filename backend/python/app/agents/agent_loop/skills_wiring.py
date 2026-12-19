@@ -65,7 +65,10 @@ from app.agent_loop_lib.hooks.middleware.builtin.skill_preloading import (
 )
 from app.agent_loop_lib.modules.providers.skills.bundle import StagingSkillMaterializer
 from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
-from app.agent_loop_lib.sandbox.coding.settings import SandboxUnavailableError, resolve_sandbox_mode
+from app.agent_loop_lib.sandbox.coding.settings import (
+    SandboxUnavailableError,
+    resolve_sandbox_mode,
+)
 from app.agent_loop_lib.tools.builtin.data.skills import (
     LoadSkillResourceTool,
     LoadSkillTool,

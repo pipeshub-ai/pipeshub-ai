@@ -101,7 +101,10 @@ class TestEnvSandboxSettingsLoader:
     ) -> None:
         """E2B gives a VM the internet unless told otherwise: the loader states it, and the factory's own
         default is off, so no path that builds the backend from these settings hands generated code egress."""
-        from app.agent_loop_lib.sandbox.coding.factories.e2b import E2BCodingSandboxFactory, E2BFactoryConfig
+        from app.agent_loop_lib.sandbox.coding.factories.e2b import (
+            E2BCodingSandboxFactory,
+            E2BFactoryConfig,
+        )
         from app.agent_loop_lib.sandbox.coding.registry import build_default_registry
         from app.agent_loop_lib.sandbox.coding.settings import SharedSandboxConfig
 

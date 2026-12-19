@@ -2209,7 +2209,7 @@ class _FailsThenStreamsModel(_FakeModel):
         self._text = text
         self.stream_attempts = 0
 
-    async def astream(self, messages: list, config: Any = None) -> "AsyncIterator[AIMessageChunk]":
+    async def astream(self, messages: list, config: object = None) -> "AsyncIterator[AIMessageChunk]":
         self.stream_attempts += 1
         if self.stream_attempts <= self._failures:
             yield AIMessageChunk(content="")  # a role-only opening chunk: the caller sees nothing
