@@ -50,7 +50,12 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import RecordType
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.retrieval.selection_scope import unavailable_message
-from app.modules.retrieval.turn_filters import TURN_DATES_NOTE, turn_window
+from app.modules.retrieval.turn_filters import (
+    TURN_DATES_NOTE,
+    turn_window,
+    unwindowed_cursor,
+    window_cursor,
+)
 from app.services.graph_db.interface.graph_db_provider import SCOPE_CARRIED_FILTER_KEYS
 from app.utils.record_access import knowledge_user_id_of
 
@@ -589,6 +594,12 @@ async def execute_list_files(
     """
     if not state:
         return False, "Tool state not initialized."
+    # A cursor printed in a dated turn names its dates (the selection's too): one from other dates, or none, would
+    # resume a listing of another set.
+    try:
+        cursor = unwindowed_cursor(cursor, turn_window(state))
+    except ValueError as exc:
+        return False, str(exc)
 
     try:
         planned = await plan_listing(
@@ -677,6 +688,9 @@ async def execute_list_files(
         from app.utils.chat_helpers import get_record_id_shortener_if_enabled
         record_id_shortener = get_record_id_shortener_if_enabled(state)
 
+        pagination = getattr(response, "pagination", None)
+        if pagination is not None and getattr(pagination, "nextCursor", None):
+            pagination.nextCursor = window_cursor(pagination.nextCursor, turn_window(state))
         text = _render_flat_text(
             response, planned.query, record_id_shortener, cite_refs, page=page,
             more_matches=more_pages if people_filtered else None,

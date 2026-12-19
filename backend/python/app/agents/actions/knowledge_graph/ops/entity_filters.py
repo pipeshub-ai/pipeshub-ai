@@ -16,7 +16,6 @@ cache entry and are dropped (search) or require an explicit type (find).
 """
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -36,10 +35,15 @@ from app.modules.retrieval.entity_permissions import (
     get_entity_access_context,
 )
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
-from app.modules.retrieval.turn_filters import TURN_DATES_NOTE, turn_window
+from app.modules.retrieval.turn_filters import (
+    TURN_DATES_NOTE,
+    cursor_offset,
+    turn_window,
+    unwindowed_cursor,
+    window_cursor,
+)
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.record_access import knowledge_user_id_of
-from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -85,47 +89,21 @@ def dates_note(context: EntityAccessContext) -> str:
     return TURN_DATES_NOTE if context.time_range else ""
 
 
-_WINDOW_MARK = "~"
-_TAG_LENGTH = 10
-# Only a tag this module printed ends a cursor: a "~" elsewhere (inside a JSON cursor) is part of the offset.
-_WINDOW_SUFFIX = re.compile(rf"{re.escape(_WINDOW_MARK)}([0-9a-f]{{{_TAG_LENGTH}}})$")
-
-
-def _window_tag(context: EntityAccessContext) -> str:
-    return canonical_sha256(dict(context.time_range or {}))[:_TAG_LENGTH]
-
-
-def _split_tag(cursor: str) -> tuple[str, str | None]:
-    found = _WINDOW_SUFFIX.search(cursor)
-    return (cursor[:found.start()], found.group(1)) if found else (cursor, None)
-
-
 def dated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
     """The cursor to print for a page read under ``context``: under the turn's dates it names them, so the next call can
     tell a page of another window (an offset into a different set) from one of this."""
-    if cursor is None or not context.time_range:
-        return cursor
-    return f"{cursor}{_WINDOW_MARK}{_window_tag(context)}"
+    return window_cursor(cursor, context.time_range)
 
 
 def offset_of(cursor: str | None) -> str | None:
     """The offset part of a printed cursor, whatever dates it names."""
-    return _split_tag(cursor)[0] if cursor else cursor
+    return cursor_offset(cursor)
 
 
 def undated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
-    """The offset a printed cursor holds, refused when it was issued under other dates than ``context``'s (or under
-    dates when the turn has none): its offset counts a different set of records, so it would skip some. On an undated
-    turn an untagged cursor is returned as given, so the listing parses (and refuses) it as it did before."""
-    if not cursor:
-        return cursor
-    offset, tag = _split_tag(cursor.strip())
-    if (tag is not None) != bool(context.time_range) or (tag is not None and tag != _window_tag(context)):
-        raise ValueError(
-            f"Invalid cursor {cursor!r} - it was issued for other dates than this conversation's. "
-            "Omit it to start from the first page."
-        )
-    return offset if tag is not None else cursor
+    """The offset a printed cursor holds, refused when it was issued under other dates than ``context``'s
+    (``unwindowed_cursor``)."""
+    return unwindowed_cursor(cursor, context.time_range)
 
 
 async def load_entity_access_context(

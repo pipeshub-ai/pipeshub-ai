@@ -51,6 +51,8 @@ from app.modules.retrieval.turn_filters import (
     TURN_DATES_NOTE,
     TURN_TIME_RANGE_STATE_KEY,
     turn_window,
+    unwindowed_cursor,
+    window_cursor,
 )
 from app.utils.chat_helpers import (
     keep_context_blocks_inside_connection,
@@ -663,6 +665,12 @@ class KnowledgeGraph:
         )
 
         app_names = {c.id: c.name for c in catalog.connectors}
+        # A cursor printed in a dated turn names its dates: one from other dates (or none) resumes another listing.
+        listing_window = turn_window(state) if state.get(TURN_TIME_RANGE_STATE_KEY) else None
+        try:
+            cursor = unwindowed_cursor(cursor, listing_window)
+        except ValueError as exc:
+            return False, str(exc)
         cursor = cursor.strip() if cursor else None
 
         try:
@@ -734,6 +742,8 @@ class KnowledgeGraph:
             logger.exception("navigate failed for node_id=%s", node_id)
             return False, "Navigation failed — try again or use a different node_id."
 
+        if view.pagination is not None:
+            view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
         fetchable = set(_record_ids_in_view(view))
         cite_refs = await cite_listed_records(state, graph_provider, org_id, _listed_facts(view, fetchable))
         # A cursor page is past the first: no header, breadcrumbs or related again.

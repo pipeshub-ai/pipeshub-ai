@@ -41,6 +41,7 @@ from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.turn_filters import (
     TURN_DATES_NOTE,
     TURN_TIME_RANGE_STATE_KEY,
+    window_cursor,
 )
 from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY as RECORDS_ONLY
 from app.services.graph_db.common.utils import EntityCandidateRows
@@ -61,6 +62,13 @@ CONTEXT = EntityAccessContext(
     org_id="org-1", user_key="ukey", app_level_app_ids=frozenset(), record_level_app_ids=frozenset({JIRA}),
     record_group_ids=frozenset(), app_names={JIRA: "Jira"},
 )
+
+
+def _w(cursor: str) -> str:
+    """The cursor a tool prints for ``cursor`` in a turn held to ``TURN``."""
+    return window_cursor(cursor, TURN)
+
+
 PRIYA = {"id": "u-p", "fullName": "Priya Shah", "email": "priya@x.io"}
 
 
@@ -414,10 +422,10 @@ class TestNavigate:
 
     async def test_a_cursor_issued_outside_the_turns_dates_is_refused(self) -> None:
         undated = SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None)
-        (ok, text), _ = await _navigate(_nav_state(TURN), _hub(undated), node_id="space-1", cursor="tok")
+        (ok, text), _ = await _navigate(_nav_state(TURN), _hub(undated), node_id="space-1", cursor=_w("tok"))
         assert not ok and "Invalid cursor" in text
         inside = SimpleNamespace(connectorIds=["conn-jira"], createdAt={"gte": D10, "lte": D20}, updatedAt=None)
-        (ok, _text), _ = await _navigate(_nav_state(TURN), _hub(inside), node_id="space-1", cursor="tok")
+        (ok, _text), _ = await _navigate(_nav_state(TURN), _hub(inside), node_id="space-1", cursor=_w("tok"))
         assert ok
 
     async def test_a_root_cursor_from_an_undated_turn_is_refused(self) -> None:
@@ -425,14 +433,14 @@ class TestNavigate:
         that listing of records, so the root's exemption from the dates must not let it through."""
         resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
         resp.items = [_nav_item("r-old", "Old report", "record")]
-        (ok, text), get_nodes = await _navigate(_nav_state(TURN), resp, cursor="tok")
+        (ok, text), get_nodes = await _navigate(_nav_state(TURN), resp, cursor=_w("tok"))
         assert get_nodes.call_args.kwargs["cursor"] == "tok"
         assert not ok and "Old report" not in text and "Invalid cursor" in text
 
     async def test_a_root_cursor_over_apps_alone_still_pages(self) -> None:
         resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
         resp.items = [_nav_item("conn-jira", "Jira", "app")]
-        (ok, text), _ = await _navigate(_nav_state(TURN), resp, cursor="tok")
+        (ok, text), _ = await _navigate(_nav_state(TURN), resp, cursor=_w("tok"))
         assert ok and "Jira" in text
 
     async def test_a_long_root_list_of_apps_pages_to_its_end_and_an_undated_records_cursor_is_still_refused(self) -> None:
@@ -441,11 +449,11 @@ class TestNavigate:
             resp = _hub(applied)
             resp.items = [_nav_item("conn-jira", f"App {page}-{n}", "app") for n in range(3)]
             resp.pagination.hasNext, resp.pagination.nextCursor = page < 3, f"tok{page + 1}" if page < 3 else None
-            (ok, text), get_nodes = await _navigate(_nav_state(TURN), resp, cursor=f"tok{page}")
+            (ok, text), get_nodes = await _navigate(_nav_state(TURN), resp, cursor=_w(f"tok{page}"))
             assert ok and f"App {page}-2" in text and get_nodes.call_args.kwargs["cursor"] == f"tok{page}"
         records = _hub(applied)
         records.items = [_nav_item("conn-jira", "App 4-0", "app"), _nav_item("r-old", "Old report", "record")]
-        (ok, text), _ = await _navigate(_nav_state(TURN), records, cursor="tok4")
+        (ok, text), _ = await _navigate(_nav_state(TURN), records, cursor=_w("tok4"))
         assert not ok and "Old report" not in text and "Invalid cursor" in text
 
 
@@ -506,24 +514,24 @@ class TestListFiles:
 
     async def test_a_cursor_issued_outside_the_turns_dates_is_refused(self) -> None:
         undated = SimpleNamespace(connectorIds=["app1"], createdAt=None, updatedAt=None)
-        ok, text, _ = await _list(_listing(undated), TURN, source_ids=["app1"], cursor="tok")
+        ok, text, _ = await _list(_listing(undated), TURN, source_ids=["app1"], cursor=_w("tok"))
         assert not ok and "Report" not in text
         inside = SimpleNamespace(connectorIds=["app1"], createdAt={"gte": D10, "lte": D20}, updatedAt=None)
-        ok, text, _ = await _list(_listing(inside), TURN, source_ids=["app1"], cursor="tok")
+        ok, text, _ = await _list(_listing(inside), TURN, source_ids=["app1"], cursor=_w("tok"))
         assert ok and "Report 0" in text
 
     async def test_a_root_cursor_from_an_undated_turn_is_refused(self) -> None:
         """list_files(cursor=X) alone in a dated turn computes a root listing (no query, no source), which the dates do
         not hold; X was issued for list_files(query=...) in an undated turn and resumes that listing of records."""
         undated = SimpleNamespace(connectorIds=["app1"], createdAt=None, updatedAt=None)
-        ok, text, call = await _list(_listing(undated, items=2), TURN, cursor="tok")
+        ok, text, call = await _list(_listing(undated, items=2), TURN, cursor=_w("tok"))
         assert call.kwargs["cursor"] == "tok"
         assert not ok and "Report 0" not in text
 
     async def test_a_root_cursor_over_sources_alone_still_pages(self) -> None:
         sources = _listing(SimpleNamespace(connectorIds=["app1"], createdAt=None, updatedAt=None))
         sources.items = [SimpleNamespace(nodeType=SimpleNamespace(value="app"), id="app1", name="Drive", webUrl=None)]
-        ok, text, _ = await _list(sources, TURN, cursor="tok")
+        ok, text, _ = await _list(sources, TURN, cursor=_w("tok"))
         assert ok and "Drive" in text
 
     async def test_a_long_root_list_of_sources_pages_to_its_end_and_an_undated_records_cursor_is_still_refused(self) -> None:
@@ -533,12 +541,12 @@ class TestListFiles:
             sources.items = [SimpleNamespace(nodeType=SimpleNamespace(value="app"), id="app1", name=f"Source {page}-{n}",
                                              webUrl=None) for n in range(3)]
             sources.pagination = SimpleNamespace(hasNext=page < 3, nextCursor=f"tok{page + 1}" if page < 3 else None)
-            ok, text, call = await _list(sources, TURN, cursor=f"tok{page}")
+            ok, text, call = await _list(sources, TURN, cursor=_w(f"tok{page}"))
             assert ok and f"Source {page}-2" in text and call.kwargs["cursor"] == f"tok{page}"
-            assert (f'cursor="tok{page + 1}"' in text) == (page < 3)
+            assert (f'cursor="{_w(f"tok{page + 1}")}"' in text) == (page < 3)
         mixed = _listing(applied, items=1)
         mixed.items.append(SimpleNamespace(nodeType=SimpleNamespace(value="app"), id="app1", name="Source 4-0", webUrl=None))
-        ok, text, _ = await _list(mixed, TURN, cursor="tok4")
+        ok, text, _ = await _list(mixed, TURN, cursor=_w("tok4"))
         assert not ok and "Report 0" not in text
 
 
@@ -787,26 +795,132 @@ class TestListingNotes:
 async def test_a_root_cursor_whose_last_page_is_empty_is_not_refused() -> None:
     resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
     resp.items = []
-    (ok, text), _ = await _navigate(_nav_state(TURN), resp, cursor="tok")
+    (ok, text), _ = await _navigate(_nav_state(TURN), resp, cursor=_w("tok"))
     assert ok and "Invalid cursor" not in text
 
 
 async def test_an_empty_page_below_the_root_from_an_undated_cursor_is_still_refused() -> None:
     resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
-    (ok, text), _ = await _navigate(_nav_state(TURN), resp, node_id="space-1", cursor="tok")
+    (ok, text), _ = await _navigate(_nav_state(TURN), resp, node_id="space-1", cursor=_w("tok"))
     assert not ok and "Invalid cursor" in text
 
 
 async def test_an_empty_root_page_that_offers_more_is_still_refused() -> None:
     resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
     resp.pagination.hasNext, resp.pagination.nextCursor = True, "tok2"
-    (ok, text), _ = await _navigate(_nav_state(TURN), resp, cursor="tok")
+    (ok, text), _ = await _navigate(_nav_state(TURN), resp, cursor=_w("tok"))
     assert not ok and "Invalid cursor" in text
 
 
 async def test_a_root_list_files_cursor_whose_last_page_is_empty_is_not_refused() -> None:
     empty = _listing(SimpleNamespace(connectorIds=["app1"], createdAt=None, updatedAt=None), items=0)
-    ok, text, _ = await _list(empty, TURN, cursor="tok")
+    ok, text, _ = await _list(empty, TURN, cursor=_w("tok"))
     assert ok and "Invalid cursor" not in text
-    ok, _text, _ = await _list(empty, TURN, source_ids=["app1"], cursor="tok")
+    ok, _text, _ = await _list(empty, TURN, source_ids=["app1"], cursor=_w("tok"))
     assert not ok
+
+
+# ---- listing cursors name their window ---------------------------------------------------------------------------
+
+FEB = {"source_created_after_ms": D15, "source_created_before_ms": D20}
+
+
+class TestListingCursorsNameTheirWindow:
+    """A navigate or list_files cursor resumes the listing it was printed for: one printed under narrower dates would
+    page only those inside a wider turn, so it names its window and another window's is refused before anything is
+    read."""
+
+    async def test_navigate_prints_a_cursor_naming_the_turns_dates(self) -> None:
+        resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt={"gte": D10, "lte": D20}, updatedAt=None))
+        resp.items = [_nav_item("r1", "Report", "record")]
+        resp.pagination.hasNext, resp.pagination.nextCursor = True, "tok2"
+        (ok, text), _ = await _navigate(_nav_state(TURN), resp, node_id="space-1")
+        assert ok and f'cursor="{_w("tok2")}"' in text
+
+    async def test_navigate_refuses_a_cursor_from_narrower_dates_before_reading(self) -> None:
+        inside = SimpleNamespace(connectorIds=["conn-jira"], createdAt={"gte": D15, "lte": D20}, updatedAt=None)
+        (ok, text), get_nodes = await _navigate(_nav_state(TURN), _hub(inside), node_id="space-1",
+                                                cursor=window_cursor("tok", FEB))
+        assert not ok and "other dates" in text and not get_nodes.await_count
+
+    async def test_navigate_refuses_an_untagged_cursor_in_a_dated_turn(self) -> None:
+        (ok, text), get_nodes = await _navigate(_nav_state(TURN), node_id="space-1", cursor="tok")
+        assert not ok and "other dates" in text and not get_nodes.await_count
+
+    async def test_navigate_in_an_undated_turn_is_unchanged(self) -> None:
+        resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt=None, updatedAt=None))
+        resp.items = [_nav_item("r1", "Report", "record")]
+        resp.pagination.hasNext, resp.pagination.nextCursor = True, "tok2"
+        (ok, text), get_nodes = await _navigate(_nav_state(), resp, node_id="space-1", cursor="tok")
+        assert ok and 'cursor="tok2"' in text and get_nodes.call_args.kwargs["cursor"] == "tok"
+        (ok, text), _ = await _navigate(_nav_state(), node_id="space-1", cursor=_w("tok"))
+        assert not ok and "other dates" in text
+
+    async def test_list_files_prints_and_checks_the_window(self) -> None:
+        inside = SimpleNamespace(connectorIds=["app1"], createdAt={"gte": D10, "lte": D20}, updatedAt=None)
+        more = _listing(inside, items=1)
+        more.pagination = SimpleNamespace(hasNext=True, nextCursor="tok2")
+        ok, text, call = await _list(more, TURN, source_ids=["app1"], cursor=_w("tok"))
+        assert ok and call.kwargs["cursor"] == "tok" and f'cursor="{_w("tok2")}"' in text
+        narrower = SimpleNamespace(connectorIds=["app1"], createdAt={"gte": D15, "lte": D20}, updatedAt=None)
+        ok, text, call = await _list(_listing(narrower), TURN, source_ids=["app1"], cursor=window_cursor("tok", FEB))
+        assert not ok and "other dates" in text and call is None
+
+    async def test_list_files_in_an_undated_turn_is_unchanged(self) -> None:
+        more = _listing(items=1)
+        more.pagination = SimpleNamespace(hasNext=True, nextCursor="tok2")
+        ok, text, call = await _list(more, source_ids=["app1"], cursor="tok")
+        assert ok and call.kwargs["cursor"] == "tok" and 'cursor="tok2"' in text
+
+
+class TestSelectedNodesUnderDates:
+    async def _list(self, monkeypatch: pytest.MonkeyPatch, nodes: list, turn: dict | None, **kwargs: object) -> str | None:
+        from app.agents.actions.knowledge_graph.ops import scope as scope_mod
+        from app.agents.actions.knowledge_graph.ops import turn_people
+        from app.modules.retrieval import selection_scope
+
+        monkeypatch.setattr(selection_scope, "resolve_user_key", AsyncMock(return_value="uk"))
+        monkeypatch.setattr(selection_scope, "resolve_request_scopes", AsyncMock(return_value=(None, [])))
+        monkeypatch.setattr(selection_scope, "readable_named_nodes", AsyncMock(return_value=nodes))
+        monkeypatch.setattr(turn_people, "ids_by_turn_people", AsyncMock(return_value=None))
+        state = {"org_id": "org-1", "user_id": "user-1", "filters": {"records": [n.id for n in nodes]}}
+        if turn is not None:
+            state[TURN_TIME_RANGE_STATE_KEY] = turn
+        with patch("app.modules.agents.privacy.ledger.note_named"):
+            return await scope_mod.list_selected_nodes(state, MagicMock(), "user-1", "org-1", **kwargs)
+
+    async def test_a_selected_folder_stays_whatever_its_dates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.retrieval.selection_scope import NamedNode
+
+        nodes = [
+            NamedNode("records", "f-old", {"recordName": "Old folder", "mimeType": "application/vnd.folder",
+                                           "sourceCreatedAtTimestamp": D30}),
+            NamedNode("records", "f-type", {"recordName": "Typed folder", "recordType": "FOLDER"}),
+            NamedNode("records", "r-out", {"recordName": "Outside", "sourceCreatedAtTimestamp": D30}),
+        ]
+        text = await self._list(monkeypatch, nodes, TURN)
+        assert text and "id=f-old" in text and "id=f-type" in text and "id=r-out" not in text
+
+    async def test_a_selected_record_is_dated_by_the_listings_clock(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.retrieval.selection_scope import NamedNode
+
+        nodes = [
+            # No source date: the listing dates it by when it was synced.
+            NamedNode("records", "r-synced", {"recordName": "Synced", "createdAtTimestamp": D15}),
+            # A collection item: the listing dates it by when it was added, not the file's own date.
+            NamedNode("records", "r-kb", {"recordName": "Added", "connectorName": "KB",
+                                          "sourceCreatedAtTimestamp": D30, "createdAtTimestamp": D15}),
+            NamedNode("records", "r-none", {"recordName": "Undated"}),
+        ]
+        text = await self._list(monkeypatch, nodes, TURN)
+        assert text and "id=r-synced" in text and "id=r-kb" in text and "id=r-none" not in text
+
+    async def test_a_selection_cursor_names_the_turns_dates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agents.actions.knowledge_graph.ops.scope import _selection_cursor
+        from app.modules.retrieval.selection_scope import NamedNode
+
+        nodes = [NamedNode("records", f"r{i}", {"recordName": f"R{i}", "sourceCreatedAtTimestamp": D15}) for i in range(3)]
+        dated = await self._list(monkeypatch, nodes, TURN, page_size=1)
+        assert f'cursor="{_w(_selection_cursor(1))}"' in dated
+        undated = await self._list(monkeypatch, nodes, None, page_size=1)
+        assert f'cursor="{_selection_cursor(1)}"' in undated

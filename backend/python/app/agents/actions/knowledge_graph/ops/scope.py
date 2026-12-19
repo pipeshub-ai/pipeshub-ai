@@ -24,9 +24,11 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Mapping, Sequence
 
-from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD
-from app.modules.retrieval.turn_filters import TURN_DATES_NOTE, turn_window
-from app.services.graph_db.dated_scope import DatedRow, row_in_time_range
+from app.modules.retrieval.turn_filters import (
+    TURN_DATES_NOTE,
+    turn_window,
+    window_cursor,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     SCOPE_CARRIED_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
@@ -617,8 +619,8 @@ async def list_selected_nodes(
         named_nodes = [named for named in named_nodes if named.id in held]
     window = turn_window(state)
     if window is not None:
-        # The turn's dates hold a selected record as they hold every record listed; a selected container is listed
-        # whatever its own dates, as the listings below it are.
+        # The turn's dates hold a selected record as a dated list_files holds it; a selected container (a folder
+        # too) is listed whatever its own dates, as the listings below it are.
         before = len(named_nodes)
         named_nodes = [named for named in named_nodes if not _dated_out(named, window)]
         dates_dropped = len(named_nodes) != before
@@ -648,7 +650,8 @@ async def list_selected_nodes(
     # Only this page's nodes reach the model, so only they are named in the answer's label.
     note_named(state, nodes=[named.id for named in named_nodes[start:start + page_size] if named.id])
     nxt = start + len(page)
-    more = _selection_cursor(nxt) if nxt < len(lines) else None
+    # The offset counts this window's selection: the cursor names the window (list_files checks it before here).
+    more = window_cursor(_selection_cursor(nxt), window) if nxt < len(lines) else None
     hint = (
         "Pass one of these ids to knowledgegraph__navigate to see what is inside it, "
         "to knowledgegraph__list_files(query=..., source_ids=[<id>]) to find something in it by name, "
@@ -677,12 +680,24 @@ async def list_selected_nodes(
 
 
 def _dated_out(named: "NamedNode", window: dict) -> bool:
-    """Whether ``named`` is a selected record the turn's dates leave out (the stores' rule, ``row_in_time_range``)."""
-    if named.key not in _SELECTED_RECORD_KEYS:
+    """Whether ``named`` is a selected record the turn's dates leave out, as a dated ``list_files`` leaves it out: a
+    folder stays whatever its own dates (``records_only``), and a record is dated by the listing's clock
+    (``NamedNode.created_at``/``updated_at``: the source date, else when it was synced; a collection item, when it was
+    added). A record without the date a bound reads is outside it, as in the listing's query."""
+    if named.key not in _SELECTED_RECORD_KEYS or named.node_type == "folder":
         return False
-    doc = named.doc or {}
-    row = DatedRow(
-        str(doc.get("virtualRecordId") or named.id), named.id, doc.get("sourceCreatedAtTimestamp"),
-        doc.get("sourceLastModifiedTimestamp"), doc.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
+    if str((named.doc or {}).get("recordType") or "").upper() == "FOLDER":
+        return False
+    from app.agents.actions.knowledge_graph.ops.time_range import (
+        time_range_to_kh_filters,
     )
-    return not row_in_time_range(row, window)
+
+    for bounds, value in zip(time_range_to_kh_filters(window), (named.created_at, named.updated_at)):
+        if not bounds:
+            continue
+        after, before = bounds.get("gte"), bounds.get("lte")
+        if (after is not None or before is not None) and value is None:
+            return True
+        if (after is not None and value < after) or (before is not None and value > before):
+            return True
+    return False
