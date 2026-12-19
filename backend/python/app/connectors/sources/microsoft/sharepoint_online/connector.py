@@ -379,13 +379,12 @@ class _ListedBelow:
     # out of a removal (_keep_unwritten): no found-outside removal runs for the rest of the library's run. The token
     # stays, so the next run reads these changes again and removes then.
     unprotected: bool = False
-    # Restores of records that inherit, by external id, from delta and the listings: written once the library's listing
-    # is done, as delta lists a folder after what is in it, and only when every folder above was read
-    # (_inherits_stale_grants). No token is saved while one waits, so a run that stops reads it again.
+    # Restores of records that inherit, by external id, from delta and the listings: written only by a run that read
+    # everything (_write_held_restores). No token of the library is saved meanwhile, so a run that stops reads them again.
     restores: dict[str, RecordUpdate] = field(default_factory=dict)
 
     def holds_restore(self, external_id: str, record_update: RecordUpdate) -> bool:
-        """Hold a restore of a record that inherits until the listing is done; whether it was held."""
+        """Hold a restore of a record that inherits for the end of the run; whether it was held."""
         record = record_update.record
         # Only a restore sets rewrite_permissions on a drive item (_process_drive_item).
         if record is None or record.rewrite_permissions is not True or record.inherit_permissions is not True:
@@ -842,8 +841,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._filtered_out_sites: list[Site] = []
         # Stored sites the listing left out that Graph could not read this run (_remove_deleted_sites).
         self._unread_site_ids: set[str] = set()
-        # Sites, libraries and folders whose grants this run could not read: what inherits from them keeps stale access.
-        self._stale_grants: set[str] = set()
+        # Restores of records that inherit, and the delta links saved after them (_write_held_restores).
+        self._held_restores: list[tuple[Record, list[Permission], RecordUpdate]] = []
+        self._held_delta_links: dict[str, str | None] = {}
         # Every SharePoint REST read asks for a token, so a credential that stopped working is reported once a run.
         self._token_failure_notified = False
         self._discovery_complete = False
@@ -1742,8 +1742,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 drive_record_group.inherit_permissions, library_grants = await self._get_library_access(site_id, drive)
                 if library_grants is None:
                     self._health.skipped(f"permissions of library {drive_id}", "unreadable")
-                if library_grants is None or (drive_record_group.inherit_permissions and site_id in self._stale_grants):
-                    self._stale_grants.add(drive_id)
                 drive_record_groups_with_permissions.append((drive_record_group, library_grants))
 
         await self._remove_filtered_out(
@@ -1878,7 +1876,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 except Exception as item_error:
                     self._health.skipped(f"item {item.id} of library {drive_id}", item_error)
                     item_failed = True
-                    self._stale_grants.add(external_id)  # its grants were not read this run
                     if isinstance(item_error, KeptPathMoved) and not relist:
                         # A page before this one may hold the folder now above it, and its token may be saved.
                         relist = True
@@ -1922,16 +1919,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     yield written
                 await asyncio.sleep(0)
 
-            if restores and not result.get('next_link'):
-                # The listing is done and the page before stored, so every folder above is read or found stale.
-                yield DRIVE_CHECKPOINT
-                for external_id, record_update in restores.items():
-                    if await self._inherits_stale_grants(record_update.record, drive_id, restores):
-                        item_failed = True
-                        self._stale_grants.add(external_id)  # what is under it waits too
-                    elif (written := self._to_write(record_update)) is not None:
-                        yield written
-                restores.clear()
             yield DRIVE_CHECKPOINT
             if self._created_by_outside and not await self._remove_left_out_by_created_by():
                 # Delta reports these changes again from the token kept, and what is left goes then. The run says it
@@ -1989,32 +1976,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if listing_everything and not item_failed:
                 await self._remove_root_placeholder(drive_id)
             if not item_failed and not relist:
-                await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link')})
+                if restores:
+                    self._held_restores += [self._to_write(record_update) for record_update in restores.values()]
+                    self._held_delta_links[sync_point_key] = result.get('delta_link')
+                else:
+                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link')})
             url = None
-
-    async def _inherits_stale_grants(
-        self, record: FileRecord, drive_id: str, restores: Mapping[str, RecordUpdate],
-    ) -> bool:
-        """Whether a record that inherits may take grants this run could not read: those of a folder above it, up to
-        the library's root, or of the library. Folders this run did not list keep the grants stored for them. A folder
-        still waiting in ``restores`` is not written yet: its parent is the one delta gave it."""
-        # shortcut: a folder above with its own grants still counts, as the stored record does not say so; a restore
-        # waits for a run that reads that folder. Upgrade if such waits show up.
-        parent_id, seen = record.parent_external_record_id, set()
-        try:
-            while parent_id and parent_id not in seen:
-                if parent_id in self._stale_grants:
-                    return True
-                seen.add(parent_id)
-                waiting = restores.get(parent_id)
-                parent = waiting.record if waiting is not None else (
-                    await self.data_entities_processor.get_record_by_external_id(self.connector_id, parent_id)
-                )
-                parent_id = parent.parent_external_record_id if parent is not None else None
-        except Exception as e:
-            self._health.skipped(f"folders above item {record.external_record_id} of library {drive_id}", e)
-            return True
-        return drive_id in self._stale_grants
 
     def _parent_external_id(self, item: DriveItem, drive_id: str) -> str | None:
         """The external id of the item's parent record. Delta never returns parentReference.path, so a child
@@ -3013,15 +2980,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             access: tuple[bool, list[Permission]] | None = (True, [])
         else:
             access = await self._drive_item_access(item, drive_id, site_id)
-        inherits_stale = access is not None and access[0] and (
-            drive_id in self._stale_grants or self._parent_external_id(item, drive_id) in self._stale_grants
-        )
-        if access is None or inherits_stale:
-            self._stale_grants.add(external_record_id)  # what inherits from it cannot be told either
-        if restoring and inherits_stale:
-            # It would inherit grants this run could not read, which may still name a reader removed at the source:
-            # it stays in the trash, and the run is incomplete, so a later run that reads them restores it.
-            access = None
         if access is None and (is_new or not is_updated):
             # Nothing can be written without its permissions: a new item would be stored with the
             # wrong access, and an unchanged one has nothing else to write.
@@ -3680,10 +3638,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
 
             page_access = await self._get_page_access(site_id, page_id, pages_scope)
-            if restoring and page_access is not None and page_access[0] and site_id in self._stale_grants:
-                # It would inherit the site's grants this run could not read (``_process_drive_item``): it stays in
-                # the trash until a run reads them.
-                continue
             if page_access is None:
                 self._health.skipped(f"permissions of page {page_name}", "unreadable")
                 if not existing_record or not is_updated:
@@ -3705,7 +3659,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if not self.indexing_filters.is_enabled(IndexingFilterKey.PAGES, default=True):
                 page_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
-            yield (page_record, permissions, RecordUpdate(
+            written = (page_record, permissions, RecordUpdate(
                 record=page_record,
                 is_new=is_new,
                 is_updated=is_updated,
@@ -3717,6 +3671,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 permissions_known=page_access is not None,
                 stored_indexing_status=existing_record.indexing_status if existing_record else None,
             ))
+            if restoring and page_record.inherit_permissions:
+                self._held_restores.append(written)  # it inherits the site's grants, as a file's restore
+            else:
+                yield written
             self.stats['pages_processed'] += 1
             pages_processed_count += 1
 
@@ -4339,7 +4297,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._drive_roots = {}
         self._filtered_out_site_ids = set()
         self._unread_site_ids = set()
-        self._stale_grants = set()
+        self._held_restores = []
+        self._held_delta_links = {}
         self._token_failure_notified = False
         self.last_sync_summary = None
         self._folder_scope = FolderIdScope()
@@ -4451,7 +4410,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 site_permissions = await self._get_site_permissions(site.id)
                 if site_permissions is None:
                     self._health.skipped(f"permissions of site {site.display_name or site.name}", "unreadable")
-                    self._stale_grants.add(site.id)
                 site_record_groups_with_permissions.append((site_record_group, site_permissions))
 
             if site_record_groups_with_permissions:
@@ -4466,7 +4424,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # After the listing, so stored records are where this run found them; only after a run that read every
             # part, as a record in a part it could not read may have moved since it was stored.
             if self._health.complete:
+                await self._write_held_restores()
                 await self._apply_folder_scope()
+            elif self._held_restores:
+                log_event(self.logger, "sharepoint.restores_held", level=logging.WARNING,
+                          connector_id=self.connector_id, held=len(self._held_restores))
             await self._finish_created_by()
 
             # While the deleted accounts are unread, some grants were withheld: the items stay marked for reading again.
@@ -4507,6 +4469,17 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         finally:
             if places is not None:
                 _FOLDER_PLACES.reset(places)
+
+    async def _write_held_restores(self) -> None:
+        """Write the restores of records that inherit, then the delta links held with them, after a run that read
+        everything. A grant this run could not read anywhere may be one such a record inherits, still naming a reader
+        removed at the source, so any part not read leaves them all in the trash: no link is saved past them, and the
+        next run reads them again."""
+        records = [(record, permissions) for record, permissions, _ in self._held_restores]
+        for start in range(0, len(records), self.batch_size):
+            await self.data_entities_processor.on_new_records(records[start:start + self.batch_size])
+        for key, delta_link in self._held_delta_links.items():
+            await self.drive_delta_sync_point.update_sync_point(key, sync_point_data={"nextLink": None, "deltaLink": delta_link})
 
     full_sync_deletes_unseen = True
 

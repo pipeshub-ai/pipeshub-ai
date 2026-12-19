@@ -6,7 +6,9 @@ it, as the processor does.
 
 - What a filter removed comes back when the filter is widened or cleared.
 - A page the date filter leaves out is removed, as a file is.
-- A restore waits for a run that reads the grants the record inherits, from every folder above it.
+- A restore of a record that inherits waits for a run that read every part of SharePoint: one that could not read a
+  grant or a listing anywhere leaves all of them in the trash, and keeps the delta link before them. A record whose own
+  grants were read is restored by any run.
 - A Site In entry that names no site holds the filter: it removes nothing and the admin is told once, again when
   the entries not found change. The sites it leaves out that were synced keep syncing, so their access follows
   SharePoint's; a site a filter removed stays removed.
@@ -165,6 +167,40 @@ def site_readable_by(db: Any, site_id: str, email: str) -> bool:  # noqa: ANN401
     return any(p.email == email for p in db.record_group_permissions[site_id])
 
 
+def a_folder_grant_unread(api: Any) -> None:  # noqa: ANN401
+    delta_pages(api, {None: page([root_item(), finance_folder(api, readable=False)], delta_link=delta_url("d1"))})
+
+
+def a_site_grant_unread(api: Any) -> None:  # noqa: ANN401
+    api.on("GET", f"{SITE_REST}/roleassignments", graph_error(403, "accessDenied"))
+
+
+def a_delta_page_unread(api: Any) -> None:  # noqa: ANN401
+    delta_pages(api, {None: graph_error(403, "accessDenied")})
+
+
+def the_page_listing_unread(api: Any) -> None:  # noqa: ANN401
+    api.on("GET", PAGES, graph_error(403, "accessDenied"))
+
+
+SECRET_UNIQUE_ID = "7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+
+
+def a_child_grant_unread(api: Any) -> None:  # noqa: ANN401
+    """Under f-sub, a second file with its own permissions (list item 8), which are refused."""
+    serve_library_permissions(api, unique_items=((8, SECRET_UNIQUE_ID),))
+    api.on("GET", f"{LIBRARY_REST}/items(8)/roleassignments", graph_error(403, "accessDenied"))
+    secret = file_item("i-secret", "secret.pdf", etag=guid_etag(SECRET_UNIQUE_ID), parent_id="f-sub",
+                       path="/drive/root:/f-sub")
+    serve_item(api, "i-secret", [])
+    filed = file_item("i-sub", "q4.pdf", parent_id="f-sub", path="/drive/root:/f-sub")
+    api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/f-sub/children", page([filed, secret]))
+
+
+def the_children_unlisted(api: Any) -> None:  # noqa: ANN401
+    api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/f-sub/children", graph_error(403, "accessDenied"))
+
+
 class TestWhatAFilterRemovedComesBack:
     async def test_a_library_excluded_then_included_again_is_restored(
         self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
@@ -239,21 +275,53 @@ class TestWhatAFilterRemovedComesBack:
         assert OPS_RECORDS <= set(db.records)
         assert not OPS_RECORDS & set(db.trash)
 
-    async def test_a_file_restore_waits_for_a_run_that_reads_the_site_grants_it_inherits(
-        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    @pytest.mark.parametrize(
+        "failure", [a_folder_grant_unread, a_site_grant_unread, a_delta_page_unread, the_page_listing_unread],
+    )
+    async def test_any_part_not_read_keeps_every_restore_that_inherits_in_the_trash_until_a_clean_run(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any, failure: Any,  # noqa: ANN401
     ) -> None:
         set_filters(synced, drive_ids=ops_library(synced))
         await run_full_sync(synced, db, checkpoints)
         set_filters(synced)
+        # In Eng: the Ops library's records inherit nothing from it, and still wait.
+        failure(api)
+
+        await run_full_sync(synced, db, checkpoints)
+        assert OPS_RECORDS <= set(db.trash)
+        assert not OPS_RECORDS & set(db.records)
+
+        serve_eng_and_ops(api)
+        await run_full_sync(synced, db, checkpoints)
+        assert OPS_RECORDS <= set(db.records)
+
+    async def test_a_clean_run_restores_a_file_that_inherits(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        in_connector_trash(db, "i1")
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert "i1" in db.records and "i1" not in db.trash
+        assert db.records["i1"].inherit_permissions is True
+
+    async def test_a_record_with_its_own_grants_read_is_restored_by_a_run_that_did_not_read_everything(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        folder = finance_folder(api, readable=True)
+        filed = file_item("i-fin", "q3.pdf", parent_id="f-fin", path="/drive/root:/f-fin")
+        serve_item(api, "i-fin", [])
+        delta_pages(api, {None: page([root_item(), folder, filed], delta_link=delta_url("d1"))})
+        await run_full_sync(synced, db, checkpoints)
+        in_connector_trash(db, "f-fin")
+        in_connector_trash(db, "i-fin")
         api.on("GET", f"{OPS_REST}/roleassignments", graph_error(403, "accessDenied"))
 
         await run_full_sync(synced, db, checkpoints)
-        # The Ops library inherits the site's grants, which still name whoever lost the site meanwhile.
-        assert OPS_RECORDS <= set(db.trash)
 
-        readers(api, OPS_REST, sp_user(11, "ana@contoso.com"))
-        await run_full_sync(synced, db, checkpoints)
-        assert OPS_RECORDS <= set(db.records)
+        assert "f-fin" in db.records and "f-fin" not in db.trash
+        assert db.records["f-fin"].inherit_permissions is False
+        assert "i-fin" in db.trash and "i-fin" not in db.records
 
     async def test_a_page_restore_waits_for_a_run_that_reads_the_site_grants_it_inherits(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
@@ -270,7 +338,7 @@ class TestWhatAFilterRemovedComesBack:
         await run_full_sync(synced, db, checkpoints)
         assert {"pg1", "pg2"} <= set(db.records)
 
-    async def test_a_file_restore_waits_for_its_folder_listed_after_it(
+    async def test_a_file_listed_before_a_folder_whose_grants_are_refused_stays_in_the_trash(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
         folder = finance_folder(api, readable=True)
@@ -290,7 +358,7 @@ class TestWhatAFilterRemovedComesBack:
         await run_full_sync(synced, db, checkpoints)
         assert "i-fin" in db.records
 
-    async def test_a_file_restore_waits_for_a_folder_two_levels_up(
+    async def test_the_delta_link_waits_with_a_restore_and_moves_on_with_it(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
         grandparent = finance_folder(api, readable=True)
@@ -312,7 +380,13 @@ class TestWhatAFilterRemovedComesBack:
         assert "i-sub" in db.trash and "i-sub" not in db.records
         assert stored_link(checkpoints)["deltaLink"] == delta_url("d1"), "the next run reads the file again"
 
-    async def test_a_restore_waits_for_the_new_parent_of_a_folder_restored_with_it(
+        finance_folder(api, readable=True)
+        await synced.run_sync()
+
+        assert "i-sub" in db.records and "i-sub" not in db.trash
+        assert stored_link(checkpoints)["deltaLink"] == delta_url("d2")
+
+    async def test_a_folder_moved_under_one_whose_grants_are_refused_stays_in_the_trash_with_its_file(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
         moved_to = finance_folder(api, readable=True)
@@ -360,6 +434,34 @@ class TestWhatAFilterRemovedComesBack:
 
         assert {"f-sub", "i-sub"} <= set(db.trash)
         assert not {"f-sub", "i-sub"} & set(db.records)
+
+    @pytest.mark.parametrize("failure", [a_child_grant_unread, the_children_unlisted])
+    async def test_a_restore_under_a_folder_whose_listing_failed_stays_in_the_trash(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any, failure: Any,  # noqa: ANN401
+    ) -> None:
+        parent = folder_item("f-sub")
+        filed = file_item("i-sub", "q4.pdf", parent_id="f-sub", path="/drive/root:/f-sub")
+        excluded = folder_item("f-other")
+        for item in (parent, filed, excluded):
+            serve_item(api, item["id"], [])
+            api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/{item['id']}", item)
+        api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/f-sub/children", page([filed]))
+        delta_pages(api, {None: page([root_item(), parent, filed, excluded], delta_link=delta_url("d1"))})
+        set_filters(synced, folder_ids={"operator": "not_in", "type": "list", "value": ["f-other"]})
+        await run_full_sync(synced, db, checkpoints)
+        in_connector_trash(db, "f-sub")
+        in_connector_trash(db, "i-sub")
+        failure(api)
+        # The folder's own grants are read; what is under it is listed, as it is written as new.
+        delta_pages(api, {"d1": page([{**parent, "eTag": "fe2"}], delta_link=delta_url("d2"))})
+        api.on("GET", delta_path(OPS_DRIVE), page([], delta_link=delta_url("o2", OPS_DRIVE)))
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await synced.run_sync()
+
+        assert {"f-sub", "i-sub"} <= set(db.trash)
+        assert not {"f-sub", "i-sub"} & set(db.records)
+        assert stored_link(checkpoints).get("deltaLink") != delta_url("d2")
 
     async def test_a_record_a_user_deleted_stays_in_the_trash(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
         record = db.records.pop("i2")
