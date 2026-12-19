@@ -287,6 +287,16 @@ def _kept_columns(doc: Mapping[str, Any]) -> dict[str, Any]:
 _LIFECYCLE_FIELDS = ("status", "deprecatedReason", "replacedBy")
 
 
+def _as_saved(metadata: SkillMetadata, doc: Mapping[str, Any]) -> SkillMetadata:
+    """``metadata`` with the lifecycle ``doc`` saves (an editor's write keeps the live one), for the answer and the
+    relation edges."""
+    return metadata.model_copy(update={
+        "status": SkillStatus(doc.get("status") or metadata.status.value),
+        "deprecated_reason": doc.get("deprecatedReason"),
+        "replaced_by": doc.get("replacedBy"),
+    })
+
+
 def _label_columns(doc: Mapping[str, Any], change_note: str | None) -> dict[str, Any]:
     """A new version's labels: the display name it keeps, and its own note (none: the last one's does not carry
     over, so it is written empty: an upsert that merges would otherwise keep it). Neo4j holds no null property."""
@@ -1802,21 +1812,21 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             snapshot_refs = None
         fresh = {r.document_id for r in refs.values()} - _document_ids([existing_doc])
         try:
-            now = await self._commit_update(
+            now, saved = await self._commit_update(
                 name, skill, refs, snapshot_refs, existing_doc, expected_updated_at, status, change_note, sessions,
             )
         except BaseException:
             await self._reclaim(name, fresh)
             raise
-        await self._sync_relation_edges(name, skill.metadata, now)
-        return skill.metadata
+        await self._sync_relation_edges(name, saved, now)
+        return saved
 
     async def _commit_update(
         self, name: str, skill: Skill, refs: dict[str, _ResourceRef], snapshot_refs: dict[str, _ResourceRef] | None,
         existing_doc: dict, expected_updated_at: int | None, status: SkillStatus | None, change_note: str | None,
         sessions: list[str],
-    ) -> int:
-        """`update_skill`'s archive and conditional commit; returns the time it wrote."""
+    ) -> tuple[int, SkillMetadata]:
+        """`update_skill`'s archive and conditional commit; returns the time it wrote and the metadata as saved."""
         now = _next_updated_at(existing_doc.get("updatedAtTimestamp"))
         bound = await self._with_generation(existing_doc)
         doc = self._skill_to_doc(
@@ -1843,7 +1853,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         # commit that does not land is the live version's, which no reader serves (`_version_docs`).
         await self._snapshot_revision(bound, now, refs=snapshot_refs)
         await self._commit_skill_update(name, doc, expected_updated_at, read=existing_doc)
-        return now
+        return now, _as_saved(skill.metadata, doc)
 
     async def patch_skill(
         self,
@@ -2172,8 +2182,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         self._keep_lifecycle_for_editor(doc, current_doc)
         await self._snapshot_revision(bound, now)  # before the commit, as in `update_skill`
         await self._commit_skill_update(name, doc, None, read=current_doc)
-        await self._sync_relation_edges(name, restored.metadata, now)
-        return restored.metadata
+        saved = _as_saved(restored.metadata, doc)
+        await self._sync_relation_edges(name, saved, now)
+        return saved
 
     def _keep_lifecycle_for_editor(self, doc: dict[str, Any], current: Mapping[str, Any]) -> None:
         if self._role(current) == SkillRole.EDITOR:

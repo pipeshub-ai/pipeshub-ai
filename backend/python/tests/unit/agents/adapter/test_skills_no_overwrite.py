@@ -770,6 +770,25 @@ class TestWhatAContentEditKeeps:
         await owner.rollback(_NAME, "1.0.0")  # the owner's own restore may bring it back
         assert graph._col("agentSkills")[_KEY]["status"] == SkillStatus.ACTIVE.value
 
+    async def test_an_editor_s_rollback_answers_and_links_what_it_saved(self) -> None:
+        """The answer (cached and indexed by the manager) and the replacement edge follow the saved lifecycle, not
+        the restored revision's."""
+        graph = FakeGraphProvider()
+        owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+        await owner.create_skill("base-skill", _BASE_MD)
+        await owner.create_skill(_NAME, _OTHER_MD)
+        await owner.update_skill(_NAME, _OTHER_MD.replace("entirely", "completely"))
+        assert await owner.deprecate_skill(_NAME, "use base-skill", replaced_by="base-skill") is True
+        await owner.share(_NAME, [SkillShare("user", "user-b", "editor")])
+        editor = skill_store(graph, "org-1", "user-b")
+
+        for saved in (await editor.rollback(_NAME, "1.0.0"),
+                      await editor.update_skill(_NAME, _OTHER_MD.replace("entirely", "fully"))):
+            assert (saved.status, saved.replaced_by) == (SkillStatus.DEPRECATED, "base-skill")
+            replaced = [e for e in graph._edges.get("agentSkillRelation", []) if e.get("type") == "replaced_by"]
+            assert [e["to_id"] for e in replaced] == ["org-1_base-skill"]
+
+
 
 class TestPinnedContentFollowsOneCreation:
     async def test_a_name_created_again_serves_no_content_of_the_deleted_skill(self) -> None:
