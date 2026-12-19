@@ -624,13 +624,28 @@ def parse_ft_hybrid_reply(reply: Any) -> List[Tuple[str, float]]:
     return pairs
 
 
+def ft_search_warnings(reply: Any) -> list[str]:  # noqa: ANN401
+    """The ``warning`` entries of a RESP3 ``FT.SEARCH`` reply (``Timeout limit was reached`` for a query cut short by its ``TIMEOUT``).
+    A RESP2 reply has no such field, so it reports none."""
+    if not isinstance(reply, dict):
+        return []
+    return [_decode(w) for w in _as_map(reply).get("warning") or ()]
+
+
+def _resp3_results(reply: dict) -> list[dict[str, Any]]:
+    return [_as_map(entry) for entry in _as_map(reply).get("results") or ()]
+
+
 def parse_ft_scored_keys(reply: Any, field: str | None = None) -> list[tuple[str, float]]:  # noqa: ANN401
     """``(full_key, score)`` pairs of an ``FT.SEARCH`` reply, in its order.
 
     With ``field`` None the command ran with ``WITHSCORES NOCONTENT``: ``[total, key, score, ...]``. Otherwise with ``RETURN 1 <field>``:
     ``[total, key, [field, value], ...]``, the score read from that field (a KNN distance). Another shape raises: reading on would return a
-    short, wrong answer.
+    short, wrong answer. A RESP3 reply (a map) holds the same in ``results``: ``id`` with ``score``, or the field in ``extra_attributes``.
     """
+    if isinstance(reply, dict):
+        return [(_decode(e["id"]), float(_decode(e["score"] if field is None else _as_map(e["extra_attributes"])[field])))
+                for e in _resp3_results(reply)]
     items = list(reply[1:]) if reply else []
     if len(items) % 2:
         raise ValueError(f"FT.SEARCH reply has {len(items)} items after the count, not key/score pairs")
@@ -656,6 +671,13 @@ def parse_ft_search_reply(reply: Any, *, with_scores: bool = False) -> List[Sear
     decoded and discarded by ``decode_hash_doc``.
     """
     results: List[SearchResult] = []
+    if isinstance(reply, dict):          # RESP3: each result's fields are a map, its score a number
+        for e in _resp3_results(reply):
+            key_str = _decode(e["id"])
+            payload = hash_doc_to_payload(decode_hash_doc(e.get("extra_attributes") or {}))
+            score = float(_decode(e["score"])) if with_scores else 0.0
+            results.append(SearchResult(id=key_str.rsplit(":", 1)[-1] if ":" in key_str else key_str, score=score, payload=payload))
+        return results
     if not reply or not isinstance(reply, (list, tuple)):
         return results
 
