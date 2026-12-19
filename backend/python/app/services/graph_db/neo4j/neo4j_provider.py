@@ -11160,8 +11160,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # would read as complete. The failure stands.
                 if raise_on_error:
                     raise
-                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                        op="_get_connector_virtual_ids_cached", step="pinned_app_read", connector_id=connector_id)
+                error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                        op="_get_connector_virtual_ids_cached", connector_id=connector_id)
                 return {}
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                     op="_get_connector_virtual_ids_cached", step="cache_lookup", connector_id=connector_id)
