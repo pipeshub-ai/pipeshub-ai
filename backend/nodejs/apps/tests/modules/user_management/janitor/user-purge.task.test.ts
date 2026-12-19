@@ -270,6 +270,15 @@ describe('userPurge janitor task', () => {
     } finally {
       installUserPurgeHooks(null);
     }
+    // A hook that reads the store answers later; its "no" keeps the account too.
+    installUserPurgeHooks({ eligible: async () => false, deleteCredential: async () => undefined, afterPurge: async () => undefined });
+    try {
+      const r = await task.runBatch(ctx());
+      expect(r.skipped).to.equal(1);
+      expect(published).to.have.length(0);
+    } finally {
+      installUserPurgeHooks(null);
+    }
     await task.runBatch(ctx());
     expect(published).to.have.length(1);
   });
