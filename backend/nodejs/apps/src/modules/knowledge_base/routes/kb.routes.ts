@@ -9,6 +9,8 @@ import {
   getRecordById,
   updateRecord,
   getRecordBuffer,
+  getRecordDownloadLink,
+  downloadRecordWithToken,
   reindexRecord,
   reindexRecordGroup,
   createKnowledgeBase,
@@ -37,6 +39,7 @@ import {
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import {
   getRecordByIdSchema,
+  downloadRecordWithTokenSchema,
   knowledgeHubNodesSchema,
   updateRecordSchema,
   deleteRecordSchema,
@@ -65,6 +68,7 @@ import {
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 import { extensionToMimeType, getMimeType } from '../../storage/mimetypes/mimetypes';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { savedStorageType } from '../../storage/utils/utils';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { FileProcessorService } from '../../../libs/middlewares/file_processor/fp.service';
 import { KB_UPLOAD_LIMITS, kbUploadAllowlist } from '../constants/kb.constants';
@@ -314,6 +318,25 @@ export function createKnowledgeBaseRouter(
     requireScopes(OAuthScopeNames.KB_READ),
     ValidationMiddleware.validate(getRecordByIdSchema),
     getRecordBuffer(appConfig.connectorBackend),
+  );
+
+  // A link the browser saves a record's file from; {url: null} means read it through the stream route above.
+  router.get(
+    '/record/:recordId/download-link',
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.KB_READ),
+    ValidationMiddleware.validate(getRecordByIdSchema),
+    getRecordDownloadLink(appConfig, () =>
+      savedStorageType(keyValueStoreService),
+    ),
+  );
+
+  // The local-storage link that route issues. No session: a browser download sends none, and the token is its authority.
+  router.get(
+    '/record/:recordId/download',
+    ValidationMiddleware.validate(downloadRecordWithTokenSchema),
+    downloadRecordWithToken(appConfig, keyValueStoreService),
   );
 
   // reindex a record

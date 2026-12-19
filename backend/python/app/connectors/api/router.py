@@ -125,6 +125,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
 )
 from app.connectors.core.base.error.stream_errors import (
     connection_failure,
+    internal_service_status,
     not_downloadable,
     outage_status_for,
     to_internal_service_error,
@@ -288,6 +289,8 @@ from app.services.storage_documents import (
     BoundReadChanged,
     BoundReadOutOfRange,
     StorageDocumentInfo,
+    StorageDocuments,
+    StorageUploadError,
 )
 from app.services.vector_db.rebuild_state import PHASE_DROPPING, get_cleanup_phase
 from app.sources.client.http.address_guard import (
@@ -2384,6 +2387,70 @@ async def download_file(
         raise to_stream_error(e) from e
 
 
+async def _authorize_record_read(
+    request: Request,
+    record_id: str,
+    version: int | None,
+    *,
+    graph_provider: IGraphDBProvider,
+    config_service: ConfigurationService,
+) -> tuple[Record, int | None, str, str]:
+    """Every check a reader passes before a record's content: the record, the served version, org id and user id.
+
+    One function for the stream and the download link, so a link is never issued where the stream would refuse.
+    """
+    # Use the already-authenticated user from the auth middleware
+    user = request.state.user
+    org_id = user.get("orgId")
+    user_id = user.get("userId")
+
+    org_task = get_org_or_503(graph_provider, org_id)
+    record_task = get_record_or_503(graph_provider, record_id)
+    org, record = await asyncio.gather(org_task, record_task)
+    if not org:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Organization not found")
+    if not record:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+
+    # Same response as a missing record, so a caller cannot probe another org's record IDs.
+    # A record with no org cannot be confined to one, so it is refused as well.
+    if not record.org_id or record.org_id != org_id:
+        logger.warning(
+            "stream_record: org mismatch record=%s record_org=%r token_org=%s",
+            record_id, record.org_id, org_id,
+        )
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+
+    # Permission check: Verify user has access to this record
+    # This handles both KB-level and direct record permissions.
+    # Of an artifact, the version served is one the reader may open: the one
+    # asked for, or with none asked the newest they may open.
+    # Called without FastAPI (internal callers, tests) the parameter is its `Query` default.
+    version = version if isinstance(version, int) else None
+    granted = await read_or_503(resolve_read_access(
+        graph_provider, user_id=user_id, org_id=org_id, record=record,
+        version=version, newest_readable=True,
+    ))
+    if granted is None:
+        logger.warning(f"User {user_id} does not have access to record {record_id}")
+        await _publication_raw_read(
+            graph_provider, config_service, org_id, user_id, record_id, allow_full=True,
+            denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
+        )
+    version = served_version(granted, version)
+    await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
+    await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
+    if isinstance(record, ArtifactRecord):
+        from app.services.artifact_registry.gallery import ArtifactDisplayPolicy
+        if not ArtifactDisplayPolicy.is_user_visible_record(record):
+            raise HTTPException(
+                status_code=HttpStatusCode.NOT_FOUND.value,
+                detail="Record not found",
+            )
+    await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
+    return record, version, org_id, user_id
+
+
 @router.get("/api/v1/stream/record/{record_id}", response_model=None, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
 @inject
 async def stream_record(
@@ -2403,55 +2470,9 @@ async def stream_record(
         logger.info(f"Stream Record Start: {time.time()}")
         logger.debug(f"Convert To: {convertTo}")
 
-        # Use the already-authenticated user from the auth middleware
-        user = request.state.user
-        org_id = user.get("orgId")
-        user_id = user.get("userId")
-
-        org_task = get_org_or_503(graph_provider, org_id)
-        record_task = get_record_or_503(graph_provider, record_id)
-        org, record = await asyncio.gather(org_task, record_task)
-        if not org:
-            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Organization not found")
-        if not record:
-            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
-
-        # Same response as a missing record, so a caller cannot probe another org's record IDs.
-        # A record with no org cannot be confined to one, so it is refused as well.
-        if not record.org_id or record.org_id != org_id:
-            logger.warning(
-                "stream_record: org mismatch record=%s record_org=%r token_org=%s",
-                record_id, record.org_id, org_id,
-            )
-            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
-
-        # Permission check: Verify user has access to this record
-        # This handles both KB-level and direct record permissions.
-        # Of an artifact, the version served is one the reader may open: the one
-        # asked for, or with none asked the newest they may open.
-        # Called without FastAPI (internal callers, tests) the parameter is its `Query` default.
-        version = version if isinstance(version, int) else None
-        granted = await read_or_503(resolve_read_access(
-            graph_provider, user_id=user_id, org_id=org_id, record=record,
-            version=version, newest_readable=True,
-        ))
-        if granted is None:
-            logger.warning(f"User {user_id} does not have access to record {record_id}")
-            await _publication_raw_read(
-                graph_provider, config_service, org_id, user_id, record_id, allow_full=True,
-                denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
-            )
-        version = served_version(granted, version)
-        await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
-        await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
-        if isinstance(record, ArtifactRecord):
-            from app.services.artifact_registry.gallery import ArtifactDisplayPolicy
-            if not ArtifactDisplayPolicy.is_user_visible_record(record):
-                raise HTTPException(
-                    status_code=HttpStatusCode.NOT_FOUND.value,
-                    detail="Record not found",
-                )
-        await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
+        record, version, org_id, user_id = await _authorize_record_read(
+            request, record_id, version, graph_provider=graph_provider, config_service=config_service,
+        )
         is_admin = is_request_admin(request)
         return await _resolve_record_content_response(
             record=record,
@@ -2479,6 +2500,90 @@ async def stream_record(
     except Exception as e:
         logger.error("Error streaming record: %s", str(e), exc_info=True)
         raise _without_validators(to_stream_error(e)) from e
+
+
+_DOWNLOAD_LINK_TTL_SECONDS = 300
+# Storage cuts a download name to 255 UTF-16 units with the extension; this only keeps the request and token small.
+_DOWNLOAD_NAME_MAX_CHARS = 255
+
+
+def _download_name(record: Record) -> str:
+    """The name the file is saved under: the record's, trimmed and bounded. Empty when the record has none, and storage
+    then names the attachment after the stored file."""
+    return (record.record_name or "").strip()[:_DOWNLOAD_NAME_MAX_CHARS]
+
+
+async def _require_stored_file(config_service: ConfigurationService, org_id: str, document_id: str) -> None:
+    """On local storage, refuse a file the token link would not find here, where the app shows the error, rather than
+    in a failed browser download. 404 for a file gone, as the stream answers it; 502 when storage cannot say."""
+    try:
+        info = await StorageDocuments(config_service, logger).info(org_id, document_id, verify=True)
+    except StorageUploadError as e:
+        raise internal_service_status(HttpStatusCode.BAD_GATEWAY.value) from e
+    if info is None or info.is_deleted or info.object_missing:
+        raise internal_service_status(HttpStatusCode.NOT_FOUND.value)
+
+
+def _stored_kb_upload(record: Record) -> bool:
+    """A collection file kept in storage: the records the knowledge-base connector streams (``localKB.stream_record``)."""
+    return (
+        record.record_type != RecordType.ARTIFACT
+        and record.connector_name == Connectors.KNOWLEDGE_BASE
+        and record.origin == OriginTypes.UPLOAD
+        and bool(record.external_record_id)
+    )
+
+
+@router.get("/api/v1/stream/record/{record_id}/download-link", response_model=None, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+@inject
+async def record_download_link(
+    request: Request,
+    record_id: str,
+    version: int | None = Query(None, ge=0, description="Registry version, checked as the stream route checks it"),
+    *,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+    config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service]),
+) -> JSONResponse:
+    """A link the browser can save the record's file from, after every check the stream route makes.
+
+    ``url`` is a signed storage link (S3/Azure: an attachment named after the record, valid 300 s) or null. A stored
+    collection file also names its storage document and file name, so the gateway can issue a local-storage link.
+    Anything else answers ``{"url": null}``: the caller reads the stream route as before.
+    """
+    try:
+        record, _served, org_id, _user_id = await _authorize_record_read(
+            request, record_id, version, graph_provider=graph_provider, config_service=config_service,
+        )
+        _refuse_placeholder_content(record)
+        no_store = {"Cache-Control": "no-store"}
+        if not _stored_kb_upload(record):
+            return JSONResponse({"url": None}, headers=no_store)
+        connector_instance = await get_document_or_503(graph_provider, record.connector_id, CollectionNames.APPS.value)
+        # As the stream: a connector not in memory must also be enabled (its lazy start refuses otherwise).
+        loaded = record.connector_id in getattr(request.app.container, "connectors_map", {})
+        refuse_connector_state(connector_instance, loaded=loaded)
+
+        from app.modules.transformers.blob_storage import BlobStorage
+
+        blob_storage = BlobStorage(logger, config_service)
+        file_name = _download_name(record)
+        url = None
+        if await blob_storage.storage_type() == "local":
+            await _require_stored_file(config_service, org_id, record.external_record_id)
+        else:
+            url = await blob_storage.get_download_url(
+                org_id, record.external_record_id,
+                file_name=file_name, expiration_seconds=_DOWNLOAD_LINK_TTL_SECONDS,
+            )
+        return JSONResponse(
+            {"url": url, "documentId": record.external_record_id, "fileName": file_name},
+            headers=no_store,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="download_link", record_id=record_id)
+        raise to_stream_error(e) from e
 
 
 CONVERTIBLE_UPLOAD_EXTENSIONS = frozenset(

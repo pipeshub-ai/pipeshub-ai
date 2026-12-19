@@ -23,6 +23,8 @@ import { DEFAULT_PAGE_SIZE } from './store';
 import { isKbCollectionsHubApp } from './utils/all-records-transformer';
 import { getReindexNodeFromHubItem, isKbCollectionNode } from './utils/reindex-label';
 import { normalizeKbId } from './utils/resolve-root-kb-id';
+import { isElectron } from '@/lib/electron';
+import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { quietRejectedCursor } from './utils/cursor-recovery';
 import { ConnectorsApi } from '../workspace/connectors/api';
 import type { ReindexStage } from '../workspace/connectors/types';
@@ -64,6 +66,16 @@ async function getRetryingBusy<T>(url: string, config: AxiosRequestConfig, retri
       await waitUnlessAborted(seconds * 1000, config.signal);
     }
   }
+}
+
+/** Saves `href` through an anchor click, as the file name given (cross-origin, the server's name wins). */
+function clickDownloadLink(href: string, fileName?: string): void {
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = fileName || 'download';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 /** Resolves after `ms`, or as soon as `signal` aborts; the next request then rejects as cancelled without being sent. */
@@ -857,7 +869,7 @@ export const KnowledgeBaseApi = {
     return ConnectorsApi.reindexConnector(kbId, statusFilters, stages);
   },
 
-  // Download a record file via stream endpoint
+  // Download a record's file: from a link the browser saves itself when the server gives one, else through the stream
   async streamDownloadRecord(
     recordId: string,
     fileName?: string,
@@ -866,6 +878,24 @@ export const KnowledgeBaseApi = {
     const params: Record<string, number> = {};
     if (options?.version !== undefined) {
       params.version = options.version;
+    }
+    // The desktop app opens a link to another origin in the system browser, so it keeps the stream.
+    if (!isElectron()) {
+      const { data } = await apiClient.get<{ url: string | null }>(`${BASE_URL}/record/${recordId}/download-link`, {
+        params,
+        suppressErrorToast: options?.suppressErrorToast,
+      });
+      if (data?.url) {
+        // The browser's download manager writes the file: no Blob in the tab and no request timeout.
+        // A path is on the API (local storage): joined to its base as apiClient joins one, so a base with a path keeps it.
+        const href = /^\/(?!\/)/.test(data.url) ? `${getApiBaseUrl().replace(/\/+$/, '')}${data.url}` : data.url;
+        // A secure page's download from an http link (a storage endpoint without TLS) is blocked by the browser.
+        const blocked = window.location.protocol === 'https:' && new URL(href, window.location.href).protocol === 'http:';
+        if (!blocked) {
+          clickDownloadLink(href, fileName);
+          return;
+        }
+      }
     }
     const response = await apiClient.get(`${BASE_URL}/stream/record/${recordId}`, {
       responseType: 'blob',
@@ -876,16 +906,8 @@ export const KnowledgeBaseApi = {
 
     // response.data is already a Blob with the correct MIME type when responseType is 'blob'
     const blob: Blob = response.data;
-
-    const downloadName = fileName || 'download';
-
     const url = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = downloadName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    clickDownloadLink(url, fileName);
     window.URL.revokeObjectURL(url);
   },
 
