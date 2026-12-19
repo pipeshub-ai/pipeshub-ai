@@ -156,6 +156,9 @@ class EntityAccessContext:
     # project's sources): a record is used only when every scope admits it.
     # Empty when the turn reaches whole apps.
     row_scopes: tuple[RowScope, ...] = ()
+    # The turn's dates (a search's ``time_range``) when a tool is held to them: every candidate query
+    # bounds its records by them in the store, so lists, counts, offsets and probes are the dated ones.
+    time_range: Mapping[str, Any] | None = None
     # The user's grants as the access check resolves them, read once for the
     # request this context lives in and reused by every check of it.
     _resolved_access: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
@@ -457,6 +460,7 @@ async def _candidate_windows(
             **({"any_order": True} if any_order else {}),
             **({"by_key": True} if by_key else {}),
             **({"listed": True} if listed else {}),
+            **({"time_range": dict(context.time_range)} if context.time_range else {}),
         )
     except Exception as exc:
         raise EntityAccessError("Entity record lookup failed") from exc
