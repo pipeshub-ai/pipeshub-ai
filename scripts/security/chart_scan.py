@@ -36,6 +36,9 @@ EXCEPTIONS = HERE / "chart-exceptions"
 # exception file (exceptions_for). A change under
 # overlay/ runs the chart part of the gate (gate.py CHART_RE).
 OVERLAY = HERE / "overlay"
+# The committed profiles the scan must render: deleting one of their files must fail the scan, not shrink it. Removing a
+# profile on purpose means editing this line too (a code-owned file).
+REQUIRED_PROFILES = ("default", "dind", "eks", "hardened")
 CHART = "deployment/helm/pipeshub-ai"
 # Placeholder credentials the chart's own render guards demand. Never installed.
 RENDER_SECRETS = [
@@ -50,9 +53,13 @@ class ScanError(Exception):
     pass
 
 
-def load_profiles(directory: Path = PROFILES, overlay: Path | None = None) -> dict[str, dict]:
+def load_profiles(directory: Path = PROFILES, overlay: Path | None = None,
+                  required: tuple[str, ...] = ()) -> dict[str, dict]:
     profiles: dict[str, dict] = {}
     paths = sorted(directory.glob("*.json"))
+    missing = sorted(set(required) - {path.stem for path in paths})  # before the overlay, which cannot stand in
+    if missing:
+        raise ScanError(f"required chart profile(s) missing from {directory.name}/: {', '.join(missing)}")
     if overlay is not None and overlay.is_dir():
         committed = {path.stem for path in paths}
         for path in sorted(overlay.glob("*.json")):
@@ -183,7 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         use_overlay = args.profiles_dir == PROFILES and args.exceptions_dir == EXCEPTIONS
-        profiles = load_profiles(args.profiles_dir, OVERLAY / "chart-profiles" if use_overlay else None)
+        profiles = load_profiles(args.profiles_dir, OVERLAY / "chart-profiles" if use_overlay else None,
+                                 REQUIRED_PROFILES if args.profiles_dir == PROFILES else ())
         if args.list:
             print("\n".join(profiles))
             return 0

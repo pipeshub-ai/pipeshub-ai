@@ -10,7 +10,7 @@ rules:
       ($name); only a label or relationship name from a fixed allow-list may be interpolated, through a helper that
       validates it.
     pattern-either:
-      - pattern-regex: '(?s)\bf(?:"""\s*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b(?:(?!""").)*?|''''''\s*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b(?:(?!'''''').)*?|"[ \t]*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b[^"\n]*?|''[ \t]*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b[^''\n]*?)(?<!\{)(?:\{\{)*\{(?!\{)'
+      - pattern-regex: '(?s)\b(?:[rR][fF]|[fF][rR]?)(?:"""\s*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b(?:(?!""").)*?|''''''\s*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b(?:(?!'''''').)*?|"[ \t]*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b[^"\n]*?|''[ \t]*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b[^''\n]*?)(?<!\{)(?:\{\{)*\{(?!\{)'
       - pattern: |
           "...MATCH ...{}...".format(...)
     paths:

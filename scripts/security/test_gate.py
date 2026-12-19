@@ -162,6 +162,11 @@ class CypherRuleTest(unittest.TestCase):
         'q = f"OPTIONAL MATCH (n) WHERE n.id = {x}"',
         'q = f"MATCH (n {{active: true}}) WHERE n.id = {x}"',
         'q = f"MATCH (n {{{key}: $value}}) RETURN n"',
+        'q = rf"MATCH (n:{label}) WHERE n.id = $id RETURN n"',
+        'q = F"MATCH (n {{id: {x}}}) RETURN n"',
+        'q = Rf"MATCH (n:{label}) RETURN n"',
+        'q = fR"MATCH (n:{label}) RETURN n"',
+        'q = FR\'\'\'\nMATCH (n:{label})\n\'\'\'',
     )
     CLEAN = (
         'q = "MATCH (n {name: $name}) RETURN n"',
@@ -360,6 +365,17 @@ class PartEdgeTest(unittest.TestCase):
             with mock.patch.object(gate, "hardening_script", return_value=None):
                 with self.assertRaisesRegex(gate.GateError, "no workflow hardening check"):
                     gate.part_hardening(ctx)
+            # A move out of the gate's paths (git reports a rename) counts under its old path too.
+            git("revert", "--no-edit", "HEAD")
+            (repo / "docs").mkdir()
+            git("mv", "scripts/security/chart-exceptions/eks.txt", "docs/eks.txt")
+            git("commit", "-q", "-m", "move")
+            ctx = gate.Ctx(repo=repo, base=git("rev-parse", "HEAD~1").stdout.decode().strip())
+            self.assertIn("scripts/security/chart-exceptions/eks.txt", ctx.changed(deleted=True))
+            self.assertEqual(ctx.changed(), ["docs/eks.txt"])
+            with mock.patch.object(gate, "ensure_pinned_binary", side_effect=gate.GateError("charts ran")):
+                with self.assertRaisesRegex(gate.GateError, "charts ran"):
+                    gate.part_charts(ctx)
 
 
 class OfflineAndProfilesTest(unittest.TestCase):
@@ -382,6 +398,23 @@ class OfflineAndProfilesTest(unittest.TestCase):
     def test_every_committed_profile_loads_and_is_named_by_its_file(self) -> None:
         profiles = chart_scan.load_profiles()
         self.assertTrue({"default", "hardened", "eks", "dind"} <= set(profiles))
+
+    def test_a_required_profile_missing_from_the_committed_set_is_an_error(self) -> None:
+        # Deleting chart-profiles/eks.json must not shrink the scan; an overlay of the same name cannot stand in for it.
+        with tempfile.TemporaryDirectory() as tmp:
+            base, over = Path(tmp, "base"), Path(tmp, "over")
+            base.mkdir()
+            over.mkdir()
+            (base / "a.json").write_text("{}")
+            (over / "b.json").write_text("{}")
+            with self.assertRaisesRegex(chart_scan.ScanError, "b"):
+                chart_scan.load_profiles(base, over, required=("a", "b"))
+            (base / "b.json").write_text("{}")
+            (over / "b.json").unlink()
+            self.assertEqual(sorted(chart_scan.load_profiles(base, over, required=("a", "b"))), ["a", "b"])
+
+    def test_the_required_profiles_are_the_committed_ones(self) -> None:
+        self.assertEqual(sorted(chart_scan.REQUIRED_PROFILES), sorted(p.stem for p in chart_scan.PROFILES.glob("*.json")))
 
     def test_an_empty_profile_set_is_an_error_not_a_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(chart_scan.ScanError, "no chart profile"):

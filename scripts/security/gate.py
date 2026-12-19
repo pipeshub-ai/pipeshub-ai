@@ -86,9 +86,10 @@ class Ctx:
         deleted exception file or rule changes what the gate accepts). Scanners get the default list: files that exist."""
         if self.base is None:
             raise GateError("no base commit to measure the change from")
-        flt = "--diff-filter=AMRD" if deleted else "--diff-filter=AMR"
+        # --no-renames for relevance: a move out of the gate's paths then also lists its old path, as a deletion.
+        flt = ["--no-renames", "--diff-filter=AMD"] if deleted else ["--diff-filter=AMR"]
         # -z: git prints each path literally (no quoting of non-ASCII bytes), NUL-terminated.
-        out = self.git("diff", "--name-only", "-z", flt, f"{self.base}", "HEAD")
+        out = self.git("diff", "--name-only", "-z", *flt, f"{self.base}", "HEAD")
         return [path for path in out.split("\0") if path]
 
 
