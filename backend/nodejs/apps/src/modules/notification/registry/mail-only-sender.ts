@@ -28,9 +28,10 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
   // Claims whose release failed on the cache: taken again before the key is counted, or the retry would find them.
   const unreleased = new Set<string>();
 
-  const firstTime = async (key: string): Promise<boolean> => {
+  /** Which claim this send took: the shared one, only this process's, or none (already sent). */
+  const claim = async (key: string): Promise<'shared' | 'local' | null> => {
     // This process's own claims are kept too, so the cache going or coming back between two sends cannot mail twice.
-    if (local.get(key)) return false;
+    if (local.get(key)) return null;
     local.set(key, true);
     const shared = cache();
     if (shared) {
@@ -40,19 +41,24 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
           unreleased.delete(key);
         }
         if ((await shared.increment(key, { ttl: SENT_TTL_MS / 1000 })) <= 1)
-          return true;
+          return 'shared';
         // Another process holds the claim and may still fail to send: a record here would turn its release into a lost mail.
         local.delete(key);
-        return false;
+        return null;
       } catch {
         // Only this process's claim counts.
       }
     }
-    return true;
+    return 'local';
   };
 
-  const release = async (key: string): Promise<void> => {
+  const release = async (
+    key: string,
+    held: 'shared' | 'local',
+  ): Promise<void> => {
     local.delete(key);
+    // Without the shared claim, what the cache holds under this key is another process's.
+    if (held === 'local') return;
     try {
       await cache()?.delete(key);
     } catch {
@@ -71,7 +77,8 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
       const key = message.dedupeKey
         ? `email:v1:mail-only:${userId}:${message.dedupeKey}`
         : undefined;
-      if (key && !(await firstTime(key))) {
+      const held = key ? await claim(key) : 'local';
+      if (!held) {
         continue;
       }
       const sent = await deps.dispatcher.dispatch({
@@ -84,7 +91,7 @@ export function createMailOnlySender(deps: MailOnlySenderDeps): MailOnlySender {
       } as unknown as EmailDispatchInput);
       if (sent === false) {
         delivered = false;
-        if (key) await release(key);
+        if (key) await release(key, held);
       }
     }
     return delivered;

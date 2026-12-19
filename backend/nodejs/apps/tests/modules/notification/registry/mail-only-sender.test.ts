@@ -82,4 +82,17 @@ describe('mail-only sender', () => {
     expect(del.calledTwice).to.equal(true);
     expect(dispatch.calledTwice).to.equal(true);
   });
+
+  it('leaves the shared key alone when it could not take the claim there', async () => {
+    const del = sinon.stub().resolves(1);
+    const increment = sinon.stub().rejects(new Error('cache down'));
+    const send = createMailOnlySender({
+      dispatcher: { dispatch: sinon.stub().resolves(false) },
+      cache: () => ({ increment, delete: del }) as any,
+      resolveRecipients,
+    });
+
+    expect(await send(message)).to.equal(false);
+    expect(del.called).to.equal(false);
+  });
 });

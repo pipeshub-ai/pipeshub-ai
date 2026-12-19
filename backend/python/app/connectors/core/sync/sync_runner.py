@@ -388,6 +388,8 @@ def resumes_interrupted_full_sync(app: dict | None) -> bool:
 # tens of seconds; a run that gives up leaves the connector showing a sync that
 # no longer runs, and the next one refused, until the service restarts.
 _IDLE_WRITE_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0)
+# The lease is released after the failing-sync notice, so a slow broker must not hold it.
+_NOTICE_TIMEOUT_S = 10.0
 
 
 async def _deleting_or_gone(graph_provider: IGraphDBProvider, connector_id: str) -> bool:
@@ -536,7 +538,7 @@ async def _finalize(
         if written and streak and sender is not None:
             with contextlib.suppress(Exception):  # an app that cannot be read gets no mail; the run has ended
                 if not await _deleting_or_gone(graph_provider, connector_id):
-                    await mail_failing_streak(sender, streak, logger)
+                    await asyncio.wait_for(mail_failing_streak(sender, streak, logger), _NOTICE_TIMEOUT_S)
     elif owed:
         # The new owner's status is not ours to write, but the debt is: whatever
         # it runs next must be a full sync. Only ever set, so it cannot undo

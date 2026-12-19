@@ -46,8 +46,9 @@ _producer_lock = asyncio.Lock()
 
 
 def _is_provider_fault(exc: TransportError) -> bool:
-    # Binding tools fails in this process, before the provider is asked anything; a content-filter refusal is the provider working.
-    return exc.status_code not in _REQUEST_FAULTS and exc.code not in (TOOLS_UNSUPPORTED_CODE, "content_filter")
+    # Binding tools fails in this process, before the provider is asked anything; a content-filter refusal is the provider working,
+    # and a busy local model slot was never refused by it.
+    return exc.status_code not in _REQUEST_FAULTS and exc.code not in (TOOLS_UNSUPPORTED_CODE, "content_filter", "model_busy")
 
 
 def count_failure(org_id: str, provider: str, now: float | None = None) -> int:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -119,6 +120,28 @@ async def test_a_failed_run_stores_the_streak_with_its_outcome_and_mails() -> No
     assert written[ConnectorStateKeys.LAST_SYNC_OUTCOME] == "failed"
     assert written[ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] == 3
     mail.assert_awaited_once_with(connector, 3, LOG)
+
+
+@pytest.mark.asyncio
+async def test_a_notice_that_never_returns_does_not_hold_the_lease() -> None:
+    graph = _graph({ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW: 2})
+    lease = MagicMock()
+    lease.lost.is_set.return_value = False
+    coordinator = AsyncMock()
+
+    async def stuck(*_: object) -> None:
+        await asyncio.sleep(30)
+
+    with (
+        patch.object(sync_runner, "mail_failing_streak", stuck),
+        patch.object(sync_runner, "_NOTICE_TIMEOUT_S", 0.01),
+        patch.object(sync_runner, "dispose_connector", AsyncMock()),
+    ):
+        await asyncio.wait_for(
+            sync_runner._finalize(graph, LOG, "c1", lease, coordinator, MagicMock(), outcome=SyncRunOutcome.FAILED), 5,
+        )
+
+    coordinator.end.assert_awaited_once_with(lease)
 
 
 @pytest.mark.asyncio
