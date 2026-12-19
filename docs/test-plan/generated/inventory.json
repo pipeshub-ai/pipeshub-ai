@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2161,
  "claimedTestFiles": 4611,
- "claimedTests": 50549,
+ "claimedTests": 50552,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18089,7 +18089,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 978,
-   "tests": 20889,
+   "tests": 20892,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18104,7 +18104,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20708
+    "unit": 20711
    },
    "markers": {
     "ai_agents": 6,
@@ -19149,7 +19149,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/test_cli_usage.py",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/test_command_render.py",
@@ -20745,7 +20745,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_cache_telemetry_logs.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_citation_collector.py",
