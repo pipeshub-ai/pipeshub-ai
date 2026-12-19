@@ -9,6 +9,7 @@ import pytest
 
 from app.models.blocks import BlockType, GroupType
 import app.utils.citations as citations_mod
+from tests.support.cpu_budget import thread_cpu
 
 from app.utils.citations import (
     _MD_LINK_PATTERN,
@@ -2688,6 +2689,84 @@ class TestDescriptiveLinkTextIsKept:
             assert current.startswith(previous)
             previous = current
         assert "Velora renewal [1]" in previous and "pricing review [2]" in previous
+
+
+class TestLooselyWrittenRefLinksKeepTheirCitation:
+    """A citation link whose target is a ref written loosely was left as a link no pass read, so the answer
+    showed its text and the claim lost its citation."""
+
+    U1 = _url(REC1, 0)
+    DOCS = [_make_doc(REC1, 0, "canone 1.850,00", block_web_url=_url(REC1, 0))]
+    REFS = {"ref1": _url(REC1, 0)}
+
+    @pytest.mark.parametrize("normalizer", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    @pytest.mark.parametrize("target", [
+        "ref1", "ref 1", "REF1", "Ref 1", "#ref1", "ref_1", "ref-1", "ref:1", " ref1 ", "<ref1>",
+        "ref1.xyz", "https://ref1.xyz", "Citation ID: ref1", "Citation ID ref1",
+    ])
+    def test_the_claim_keeps_its_citation(self, normalizer, target) -> None:
+        text, cites = normalizer(f"Il canone è € 1.850,00 [fonte]({target}).", self.DOCS, records=[], ref_to_url=self.REFS)
+        assert text == f"Il canone è € 1.850,00 [1]({self.U1}).", target
+        assert len(cites) == 1
+
+    @pytest.mark.parametrize("target", ["https://example.com/ref1", "ref1.html", "refunds", "#ref-section", "ref2024-notes"])
+    def test_an_ordinary_link_stays_a_link(self, target) -> None:
+        answer = f"See [the terms]({target}) first."
+        text, cites = normalize_citations_and_chunks(answer, self.DOCS, records=[], ref_to_url=self.REFS)
+        assert text == answer
+        assert cites == []
+
+    def test_a_long_run_of_spaces_after_citation_id_is_rejected_quickly(self) -> None:
+        answer = "[x](Citation ID" + " " * 20000 + "x)"
+        # The same length with a colon was linear before the fix too: the bound is relative to it, not to a host.
+        control = "[x](Citation ID:" + " " * 20000 + "x)"
+        with thread_cpu() as base:
+            assert normalize_malformed_citations(control) == control
+        with thread_cpu() as cpu:
+            assert normalize_malformed_citations(answer) == answer
+        assert cpu.seconds < 10 * base.seconds + 0.05
+
+    @pytest.mark.parametrize("label", ["fonte", "Fonti", "fuente", "Quelle", "zdroj", "स्रोत", "출처", "来源", "出處"])
+    def test_source_in_another_language_is_a_label(self, label) -> None:
+        text, _ = normalize_citations_and_chunks(f"Cap 15% [{label}](ref1).", self.DOCS, records=[], ref_to_url=self.REFS)
+        assert text == f"Cap 15% [1]({self.U1})."
+
+
+class TestMintedWebPageWithoutRecordKeepsItsLink:
+    """A web page the model cites by the ref a tool gave it, with no web record to make the citation of (an
+    earlier request's result, a sub-agent's, a fetched block with no text, a record cut down), was dropped: its text
+    stayed as a placeholder with no link."""
+
+    REF = "ref7"
+    PAGE = "https://www.who.int/news/malaria#:~:text=610%2C000"
+
+    @pytest.mark.parametrize("normalizer", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    @pytest.mark.parametrize("web_records", [[], [{"url": "https://www.who.int/news/malaria#:~:text=610%2C000", "content": ""}]])
+    @pytest.mark.parametrize("target", [REF, f"https://{REF}.xyz"])
+    def test_the_citation_links_the_page(self, normalizer, web_records, target) -> None:
+        text, cites = normalizer(
+            f"Deaths were 610,000 [source]({target}).", [], records=[], ref_to_url={self.REF: self.PAGE},
+            web_records=web_records,
+        )
+        assert text == f"Deaths were 610,000 [1]({self.PAGE})."
+        assert len(cites) == 1
+        assert cites[0]["citationType"] == "web|url"
+        assert cites[0]["metadata"]["webUrl"] == self.PAGE
+        assert cites[0]["metadata"]["recordName"] == "who.int"
+
+    def test_a_record_page_ref_is_not_taken_for_a_web_page(self) -> None:
+        dead_record = _url("rec-gone", 0)
+        text, cites = normalize_citations_and_chunks(
+            f"Cap [source]({self.REF}).", [], records=[], ref_to_url={self.REF: dead_record},
+        )
+        assert cites == [] and "record" not in text
+
+    def test_an_invented_ref_is_still_dropped(self) -> None:
+        text, cites = normalize_citations_and_chunks(
+            "Deaths were 610,000 [source](https://ref9.xyz).", [], records=[],
+            ref_to_url={self.REF: self.PAGE},
+        )
+        assert text == "Deaths were 610,000 ." and cites == []
 
 
 # ---------------------------------------------------------------------------

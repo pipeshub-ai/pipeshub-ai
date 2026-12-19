@@ -53,6 +53,8 @@ class RunCitationSources:
         if not citations:
             return None
         content = citations[0].get("content")
+        if citations[0].get("metadata", {}).get("linkOnly"):
+            return None
         return content if isinstance(content, str) and content else None
 
 

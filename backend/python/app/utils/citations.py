@@ -354,6 +354,20 @@ def _wrap_bare_refs(text: str) -> str:
     return _BARE_CITATION_NORMALIZE_RE.sub(_replacer, text)
 
 
+# A citation link whose target is a ref written loosely: ``[x](REF1)``, ``[x](ref 1)``, ``[x](#ref1)``, ``[x](ref_1)``,
+# ``[x](ref1.xyz)``, ``[x](Citation ID: ref1)``. No later pass reads these as citations, so
+# the answer showed the link's text and the claim lost its source.
+_LOOSE_REF_LINK_RE = re.compile(
+    rf'\[({_LINK_TEXT})\]\([ \t]*<?(?:citation[ \t]*id[ \t]*(?::[ \t]*)?)?#?ref[ _:#-]?(\d+)'
+    r'(?:\.xyz)?/?>?[ \t]*\)',
+    re.IGNORECASE,
+)
+
+
+def _canonicalize_loose_ref_links(text: str) -> str:
+    return _LOOSE_REF_LINK_RE.sub(lambda m: f'[{m.group(1)}](ref{m.group(2)})', text)
+
+
 def normalize_malformed_citations(text: str) -> str:
     """Coerce malformed LLM citation formats into standard ``[label](refN)`` links.
 
@@ -362,12 +376,14 @@ def normalize_malformed_citations(text: str) -> str:
 
     Handled patterns (non-exhaustive):
 
+    * Loosely written ref        ``[source](REF 3)``        →  ``[source](ref3)``
     * Wrapped ref in a link      ``[source]([ref3])``       →  ``[source](ref3)``
     * Bracketed bare ref         ``[ref3]``                 →  ``[source](ref3)``
     * Multiple refs in one link  ``[source](ref1, ref2)``  →  ``[source](ref1) [source](ref2)``
     * Bare refN token            ``ref5``                   →  ``[source](ref5)``
     * Bare tiny web-ref URL      ``https://ref5.xyz``       →  ``[source](https://ref5.xyz)``
     """
+    text = _canonicalize_loose_ref_links(text)
     text = _normalize_context_label_refs(text)
     text = _unwrap_ref_link_targets(text)
     text = _expand_multi_ref_links(text)
@@ -560,8 +576,10 @@ _UNRESOLVED_REF_LINK_RE = re.compile(rf'\[({_LINK_TEXT})\]\(' + _REF_TOKEN + r'\
 # Matched against stripped text, and no two whitespace runs here can reach the same spaces:
 # overlapping runs make a failed match cubic in the length of the text.
 # Also the harness's generic forms (P4.11 CR-2): "src", "cite", "reference" and a footnote-style "[^3]".
+# "Source" in the product's other languages too: a model answering in Italian writes [fonte](ref1).
 _CITATION_LABEL_RE = re.compile(
-    r'(?:(?:sources?|src|refs?|references?|links?|citations?|cite)(?:\s*#)?(?:\s*\d+)?'
+    r'(?:(?:sources?|src|refs?|references?|links?|citations?|cite'
+    r'|fonte|fonti|fuentes?|quellen?|zdroje?|स्रोत|출처|来源|來源|出处|出處)(?:\s*#)?(?:\s*\d+)?'
     r'|\[?\^?\d+\]?(?:\s*[,;]\s*\d+)*)?',
     re.IGNORECASE,
 )
@@ -927,11 +945,39 @@ def _try_append_web_citation(
             "connector": "REPOSITORY" if repository else "WEB",
             "recordType": "WEBPAGE",
             **({"sourceKind": "web"} if repository else {}),
+            # Cited by its link alone, from no text the run read: the verify gate must not take it as a passage.
+            **({"linkOnly": True} if web_rec.get("linkOnly") else {}),
         },
         "citationType": "web|repository" if repository else "web|url",
     })
     url_to_citation_num[url] = citation_num
     return True, citation_num + 1
+
+
+def _minted_web_pages(ref_to_url: Mapping[str, str] | None) -> set[str]:
+    """The web pages a tool gave the model a ref for: an http(s) URL that is not a record's page."""
+    return {
+        url for url in (ref_to_url or {}).values()
+        if url.startswith(("https://", "http://")) and _extract_record_id_from_url(url) is None
+    }
+
+
+def _cite_minted_web_page(
+    url: str,
+    minted_web_pages: set[str],
+    new_citations: list[dict[str, Any]],
+    url_to_citation_num: dict[str, int],
+    citation_num: int,
+) -> int:
+    """A web page cited by its ref that no web record covers gets a citation of its link alone: its record can
+    be missing (an earlier request's result, a sub-agent's, a fetched block with no text) or cut down, and without it
+    the citation was dropped, leaving its text as a placeholder with no link."""
+    if url in url_to_citation_num or url not in minted_web_pages:
+        return citation_num
+    page = _page_of(url)
+    return _try_append_web_citation(
+        url, [{"url": url, "content": page, "linkOnly": True}], {}, new_citations, url_to_citation_num, citation_num,
+    )[1]
 
 
 def _safe_stringify_content(value: Any) -> str:
@@ -1180,6 +1226,7 @@ def _normalize_markdown_link_citations(
     new_citations = []
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
+    minted_web_pages = _minted_web_pages(ref_to_url)
 
     def _append_citation_from_record(
         record: dict[str, Any],
@@ -1244,7 +1291,10 @@ def _normalize_markdown_link_citations(
         handled, new_citation_num = _try_append_web_citation(
             url, web_records, web_page_index, new_citations, url_to_citation_num, new_citation_num,
         )
-        if handled:
+        new_citation_num = _cite_minted_web_page(
+            url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
+        )
+        if handled or url in url_to_citation_num:
             continue
 
         if url in url_to_doc_index:
@@ -1422,6 +1472,7 @@ def _normalize_markdown_link_citations_for_agent(
     new_citations = []
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
+    minted_web_pages = _minted_web_pages(ref_to_url)
     # Links to a record page no citation could be made for: their URLs go from the text.
     uncited: set[str] = set()
 
@@ -1429,7 +1480,10 @@ def _normalize_markdown_link_citations_for_agent(
         handled, new_citation_num = _try_append_web_citation(
             url, web_records, web_page_index, new_citations, url_to_citation_num, new_citation_num,
         )
-        if handled:
+        new_citation_num = _cite_minted_web_page(
+            url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
+        )
+        if handled or url in url_to_citation_num:
             continue
 
         if url in url_to_doc_index:

@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.transport.opik_tracing import (
@@ -94,6 +95,8 @@ from app.utils.streaming import parse_confidence_from_answer
 from harness_core.contracts.generated.enums import CUT_SHORT_REASONS
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from app.agents.agent_loop.context import AgentContext
     from app.agents.agent_loop.hooks.citations import CitationCollector
     from app.modules.agents.event_sink import EventSink
@@ -291,10 +294,8 @@ class AnswerFinalizer:
         one ``normalize_citations_and_chunks`` pass, then distributes back,
         returning the final part's text and the unified citation list.
         """
-        text_entries: list[tuple[int, str]] = []
-        for i, part in enumerate(parts):
-            if part.get("type") == "text" and part.get("content"):
-                text_entries.append((i, part["content"]))
+        # A sub-agent's text is drawn with this answer's citations, so its numbers come from the same pass.
+        text_entries = list(_text_parts(parts))
 
         if not text_entries:
             if dropped_before:  # every text part was a citation the turn removed: still one warning for the answer
@@ -304,21 +305,22 @@ class AnswerFinalizer:
                 )
             return "", []
 
-        if len(text_entries) == 1:
-            idx, content = text_entries[0]
+        if len(text_entries) == 1 and not text_entries[0][1]:
+            part, _ = text_entries[0]
             normalized, citations = normalize_citations_and_chunks(
-                content, final_results, records,
+                part["content"], final_results, records,
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_id_to_result,
                 web_records=web_records,
                 report_unresolved=True,
                 dropped_before=dropped_before,
             )
-            parts[idx]["content"] = normalized
+            part["content"] = normalized
             return normalized, citations
 
-        delimiter = "\n\n\u00a7\u00a7PART_BOUNDARY\u00a7\u00a7\n\n"
-        combined = delimiter.join(content for _, content in text_entries)
+        # A boundary no model text can hold: text holding it would shift every later part onto the wrong part.
+        delimiter = f"\n\n\u00a7\u00a7PART_BOUNDARY_{uuid.uuid4().hex}\u00a7\u00a7\n\n"
+        combined = delimiter.join(part["content"] for part, _ in text_entries)
 
         normalized_combined, citations = normalize_citations_and_chunks(
             combined, final_results, records,
@@ -330,10 +332,12 @@ class AnswerFinalizer:
         )
 
         segments = normalized_combined.split(delimiter)
+        if len(segments) != len(text_entries):  # never with a random boundary; never write one part's text into another
+            return "", citations
         all_segments: list[str] = []
-        for seg_idx, (part_idx, _) in enumerate(text_entries):
-            if seg_idx < len(segments):
-                parts[part_idx]["content"] = segments[seg_idx]
+        for seg_idx, (part, nested) in enumerate(text_entries):
+            part["content"] = segments[seg_idx]
+            if not nested:
                 all_segments.append(segments[seg_idx])
 
         return "\n\n".join(all_segments), citations
@@ -710,7 +714,6 @@ class AnswerFinalizer:
                 error_code, answer = model_failure_answer(error_code=failure_code, cut_off_text="", cpu=cpu) or (
                     error_code, _USER_MESSAGES["unknown"],
                 )
-                citations = []
         error_response = {
             "answer": answer,
             "citations": citations,
@@ -754,6 +757,21 @@ class AnswerFinalizer:
         clean, _ = parse_confidence_from_answer(text)
         # As a finished answer is: no marker the model wrote, no half-written confidence trailer.
         clean = _strip_llm_authored_markers(strip_partial_confidence_trailer(clean)).rstrip()
+        collector = self._context.transcript_collector
+        if collector is not None:
+            # A sub-agent's text is saved with this answer: its numbers come from the same pass as a stop's do.
+            from app.utils.streaming import strip_llm_authored_markers_in_parts
+
+            collector.replace_final_text(clean)
+            strip_llm_authored_markers_in_parts(collector.parts)
+            removed = _keep_turn_citations_in_parts(collector.parts, ref_mapper, self._context)
+            _, citations = self._normalize_all_parts_citations(
+                collector.parts, self._collector.final_results, self._collector.tool_records,
+                ref_mapper.ref_to_url if ref_mapper is not None else None,
+                self._collector.virtual_records, self._collector.web_records, dropped_before=removed,
+            )
+            final = next(p for p in reversed(collector.parts) if p.get("isFinal") and p.get("type") == "text")
+            return final["content"], citations
         kept, removed = _kept_turn_citations(clean, ref_mapper, self._context)
         return normalize_citations_and_chunks(
             kept, self._collector.final_results,
@@ -862,8 +880,17 @@ def _kept_turn_citations(text: str, ref_mapper: object, context: Any) -> tuple[s
 def _keep_turn_citations_in_parts(parts: list[dict[str, Any]], ref_mapper: object, context: Any) -> int:  # noqa: ANN401
     """`_keep_turn_citations` on every text part; how many citation ids it removed in all."""
     removed = 0
-    for part in parts:
+    for part, _ in _text_parts(parts):
         if part.get("type") == "text" and part.get("content"):
             part["content"], dropped = _kept_turn_citations(part["content"], ref_mapper, context)
             removed += dropped
     return removed
+
+
+def _text_parts(parts: list[dict[str, Any]], *, nested: bool = False) -> Iterator[tuple[dict[str, Any], bool]]:
+    """Every text part with content, in order, with whether it is a sub-agent's (at any depth)."""
+    for part in parts:
+        if part.get("type") == "text" and part.get("content"):
+            yield part, nested
+        elif part.get("type") == "sub_agent":
+            yield from _text_parts(part.get("parts") or [], nested=True)

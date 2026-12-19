@@ -64,6 +64,12 @@ MAX_REASON_CHARS: Final = 1000
 # Quoted text shorter than this is a word in quotes, not a quotation of the source.
 MIN_QUOTE_CHARS: Final = 12
 _CITATION: Final = re.compile(r"\[([^\]]*?)\]\((ref\d+|https?://[^)\s]+)\)")
+# The loose ref forms the app's citation normaliser shows as citations (`_LOOSE_REF_LINK_RE`, app/utils/citations.py):
+# a citation the reader sees is one this gate checks.
+_LOOSE_REF: Final = re.compile(
+    r"\[([^\]]*?)\]\([ \t]*<?(?:citation[ \t]*id[ \t]*(?::[ \t]*)?)?#?ref[ _:#-]?([0-9a-f]+)(?:\.(?:xyz|invalid))?/?>?[ \t]*\)",
+    re.IGNORECASE,
+)
 _QUOTE: Final = re.compile(r"\"([^\"]+)\"|“([^”]+)”|«([^»]+)»")
 _SENTENCE_END: Final = re.compile(r"(?<=[.!?])\s+|\n+")
 _ZIP_CHECK_FLOOR_BYTES: Final = 16 * 1024**2
@@ -301,6 +307,7 @@ async def check_json_schema(check: JsonSchemaCheck, files: WorkspaceFiles | None
 async def check_citations(answer: str, sources: CitationSources | None) -> CheckResult:
     """Every ``[label](target)`` names a source the run read, and every quotation in a sentence that cites is in
     one of that sentence's cited sources."""
+    answer = _LOOSE_REF.sub(lambda m: f"[{m.group(1)}](ref{m.group(2).lower()})", answer)
     cited = list(_CITATION.finditer(answer))
     if not cited:
         return CheckResult("citations", True)
