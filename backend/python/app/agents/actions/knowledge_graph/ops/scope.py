@@ -682,8 +682,7 @@ async def list_selected_nodes(
 def _dated_out(named: "NamedNode", window: dict) -> bool:
     """Whether ``named`` is a selected record the turn's dates leave out, as a dated ``list_files`` leaves it out: a
     folder stays whatever its own dates (``records_only``), and a record is dated by the listing's clock
-    (``NamedNode.created_at``/``updated_at``: the source date, else when it was synced; a collection item, when it was
-    added). A record without the date a bound reads is outside it, as in the listing's query."""
+    (``_listing_date``)."""
     if named.key not in _SELECTED_RECORD_KEYS or named.node_type == "folder":
         return False
     if str((named.doc or {}).get("recordType") or "").upper() == "FOLDER":
@@ -692,12 +691,26 @@ def _dated_out(named: "NamedNode", window: dict) -> bool:
         time_range_to_kh_filters,
     )
 
-    for bounds, value in zip(time_range_to_kh_filters(window), (named.created_at, named.updated_at)):
+    dates = (
+        _listing_date(named.doc or {}, "sourceCreatedAtTimestamp", "createdAtTimestamp"),
+        _listing_date(named.doc or {}, "sourceLastModifiedTimestamp", "updatedAtTimestamp"),
+    )
+    for bounds, value in zip(time_range_to_kh_filters(window), dates):
         if not bounds:
             continue
         after, before = bounds.get("gte"), bounds.get("lte")
-        if (after is not None or before is not None) and value is None:
-            return True
         if (after is not None and value < after) or (before is not None and value > before):
             return True
     return False
+
+
+def _listing_date(doc: Mapping, source: str, ingest: str) -> float:
+    """A record's date as the listing's query reads it: a collection item's ingest date, else the source date when
+    there is one (a stored 0 stays 0), else the ingest date, else 0."""
+    if doc.get("connectorName") == "KB":
+        value = doc.get(ingest)
+    else:
+        value = doc.get(source)
+        if value is None:
+            value = doc.get(ingest)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0

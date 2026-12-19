@@ -915,6 +915,20 @@ class TestSelectedNodesUnderDates:
         text = await self._list(monkeypatch, nodes, TURN)
         assert text and "id=r-synced" in text and "id=r-kb" in text and "id=r-none" not in text
 
+    async def test_a_missing_or_zero_date_reads_as_zero_as_in_the_listing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.retrieval.selection_scope import NamedNode
+
+        nodes = [
+            NamedNode("records", "r-none", {"recordName": "Undated"}),
+            # A stored source date of 0 stays 0: the sync time does not replace it.
+            NamedNode("records", "r-zero", {"recordName": "Zero", "sourceCreatedAtTimestamp": 0,
+                                            "createdAtTimestamp": D15}),
+        ]
+        before_only = await self._list(monkeypatch, nodes, {"source_created_before_ms": D20})
+        assert before_only and "id=r-none" in before_only and "id=r-zero" in before_only
+        after_only = await self._list(monkeypatch, nodes, {"source_created_after_ms": D10})
+        assert after_only and "id=r-none" not in after_only and "id=r-zero" not in after_only
+
     async def test_a_selection_cursor_names_the_turns_dates(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.agents.actions.knowledge_graph.ops.scope import _selection_cursor
         from app.modules.retrieval.selection_scope import NamedNode
