@@ -182,7 +182,8 @@ describe('sending what waits', () => {
 
     act(() => answerEnds(slotId));
     expect(streamed.calls.map((c) => c.query)).toEqual(['first']);
-    expect(streamed.calls[0].request).toEqual({ query: 'first', attachments: [FILE] });
+    // It goes out with the request fields it was queued with, none in a build that adds none.
+    expect(streamed.calls[0].request).toEqual({ query: 'first', attachments: [FILE], requestExtras: {} });
     expect(queries(slotId)).toEqual(['second']);
 
     act(() => answerEnds(slotId));

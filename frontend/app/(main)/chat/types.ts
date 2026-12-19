@@ -2043,6 +2043,11 @@ export interface StreamChatRequest {
   toolApproval?: ToolApprovalAnswer;
   /** Compare mode only: asks the server for a `turn_started` event once the question is saved. */
   compareTurn?: true;
+  /**
+   * The fields the build adds to the body (`requestExtrasOf`), fixed when the question was asked. Unset: read when the
+   * body is built, from what the composer shows then.
+   */
+  requestExtras?: Record<string, unknown>;
 }
 
 export type ToolApprovalDecision = 'allow' | 'deny';
@@ -2428,6 +2433,11 @@ export interface QueuedSend {
   failed?: string;
   /** Sources the question names with `@`: they scope it when it goes. */
   mentionIds?: string[];
+  /**
+   * The fields the build added to requests when it was queued (`requestExtrasOf`): it goes out with them, not with the
+   * ones of the chat shown when its turn comes. Absent on one queued by an older release.
+   */
+  requestExtras?: Record<string, unknown>;
 }
 
 // ── Search types ──────────────────────────────────────────────────────
