@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2162,
- "claimedTestFiles": 4613,
- "claimedTests": 50559,
+ "claimedTestFiles": 4615,
+ "claimedTests": 50638,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3833
+  "unit": 3835
  },
  "components": [
   {
@@ -18094,15 +18094,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 979,
-   "tests": 20896,
+   "files": 981,
+   "tests": 20975,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 960
+    "unit": 962
    },
    "testsByLevel": {
     "contract": 93,
@@ -18110,7 +18110,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20715
+    "unit": 20794
    },
    "markers": {
     "ai_agents": 6,
@@ -19968,6 +19968,18 @@
      "tests": 31
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_schema_snapshot.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_turn_dates.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 77
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kn09_index_not_ready.py",
      "level": "unit",
      "markers": [],
@@ -21501,7 +21513,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/hooks/test_selected_nodes.py",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/hooks/test_tool_blocking_logging.py",
