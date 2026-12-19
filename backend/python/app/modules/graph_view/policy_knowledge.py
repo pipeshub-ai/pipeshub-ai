@@ -134,14 +134,14 @@ class KnowledgeVisibilityPolicy:
         return self._teams
 
     async def _own_app_ids(self) -> set[str]:
-        """Apps the caller passes the same gate as All records. Not a share list."""
-        getter = getattr(self._graph, "get_user_apps", None)
+        """Apps the caller passes the same gate as All records (``get_gated_apps``, for this org). Not a share list."""
+        getter = getattr(self._graph, "get_gated_apps", None)
         if getter is None:
             return set()
         key = await self.user_key()
         if not key:
             return set()
-        apps = await getter(key)
+        apps = await getter(key, self._org_id)
         ids: set[str] = set()
         for app in apps or []:
             if isinstance(app, str) and app:
