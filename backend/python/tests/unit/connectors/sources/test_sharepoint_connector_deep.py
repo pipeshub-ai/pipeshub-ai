@@ -92,7 +92,7 @@ def _stub_run_sync_parts(c) -> None:
     c._sync_users = AsyncMock()
     c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
     c._sync_user_groups = AsyncMock()
-    c._remove_deleted_sites = AsyncMock()
+    c._remove_deleted_sites = AsyncMock(return_value=[])
     c._get_site_permissions = AsyncMock(return_value=[])
     c.notify = AsyncMock()
 

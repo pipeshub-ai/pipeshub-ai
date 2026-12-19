@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
  "claimedTestFiles": 4607,
- "claimedTests": 50492,
+ "claimedTests": 50494,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -28832,14 +28832,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 399,
-   "tests": 3003,
+   "tests": 3005,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 383
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2947
+    "unit": 2949
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30736,7 +30736,7 @@
      "path": "frontend/app/(main)/workspace/services/__tests__/added-rows.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 7
     },
     {
      "path": "frontend/app/(main)/workspace/services/__tests__/agent-harness-health.test.tsx",

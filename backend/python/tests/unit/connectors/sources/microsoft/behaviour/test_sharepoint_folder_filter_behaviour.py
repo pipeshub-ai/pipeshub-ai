@@ -531,6 +531,21 @@ class TestHeld:
         removed = sent(connector, "was removed")
         assert len(removed) == 1 and removed[0]["message"].startswith("4 item(s)")
 
+    async def test_an_entry_told_is_told_again_after_the_filter_was_cleared(
+        self, connector: SharePointConnector, library: Library,
+    ) -> None:
+        library.serve("missing", graph_error(404, "itemNotFound"))
+        set_filter(connector, f"{DRIVE_ID}:missing")
+        await sync(connector)
+        set_filter(connector)
+        await sync(connector)
+        assert len(sent(connector, "were not found")) == 1
+
+        set_filter(connector, f"{DRIVE_ID}:missing")
+        await sync(connector)
+
+        assert len(sent(connector, "were not found")) == 2
+
     async def test_an_entry_that_cannot_be_read_holds_without_a_notice_and_the_run_says_so(
         self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
     ) -> None:
