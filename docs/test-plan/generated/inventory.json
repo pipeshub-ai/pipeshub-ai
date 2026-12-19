@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4611,
- "claimedTests": 50571,
+ "claimedTestFiles": 4612,
+ "claimedTests": 50576,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3831
+  "unit": 3832
  },
  "components": [
   {
@@ -10180,15 +10180,15 @@
    "id": "APR",
    "name": "Approvals, interactions, flow guard and unknown effects",
    "status": "built (flow guard on by default)",
-   "files": 167,
-   "tests": 1305,
+   "files": 168,
+   "tests": 1307,
    "filesByLevel": {
     "component": 2,
     "contract": 5,
     "e2e-browser": 12,
     "integration": 6,
     "integration-docker": 4,
-    "unit": 138
+    "unit": 139
    },
    "testsByLevel": {
     "component": 9,
@@ -10196,7 +10196,7 @@
     "e2e-browser": 20,
     "integration": 12,
     "integration-docker": 10,
-    "unit": 1223
+    "unit": 1225
    },
    "markers": {
     "docker": 4
@@ -10760,6 +10760,12 @@
      "level": "unit",
      "markers": [],
      "tests": 8
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_run_citation_sources.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "backend/python/tests/unit/harness/test_sec1_flow_guard_loop.py",
@@ -18077,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 980,
-   "tests": 20952,
+   "tests": 20954,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18092,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20771
+    "unit": 20773
    },
    "markers": {
     "ai_agents": 6,
@@ -21887,7 +21893,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/test_sub_agent_citation_numbers.py",
      "level": "unit",
      "markers": [],
-     "tests": 1
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/test_subagent_context.py",
@@ -24672,14 +24678,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 694,
-   "tests": 6767,
+   "tests": 6768,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 613
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6412
+    "unit": 6413
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -27431,7 +27437,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/bgui13-cited-answer.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 19
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/build-chat-artifact.test.ts",
@@ -33128,14 +33134,14 @@
    "name": "Background-agent kit and in-chat job card (classic look)",
    "status": "built (BGUI-1 kit, BGUI-2 card and board)",
    "files": 21,
-   "tests": 171,
+   "tests": 172,
    "filesByLevel": {
     "e2e-browser": 4,
     "unit": 17
    },
    "testsByLevel": {
     "e2e-browser": 9,
-    "unit": 162
+    "unit": 163
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -33235,7 +33241,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/bgui13-cited-answer.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 19
     },
     {
      "path": "frontend/app/components/harness-jobs/__tests__/bgui1-kit.test.tsx",
@@ -33456,7 +33462,6 @@
   "backend/python/tests/cohesion/test_wp18_ux06_next_actions.py",
   "backend/python/tests/cohesion/test_wp56_priority_docs.py",
   "backend/python/tests/contracts/test_golden_patches.py",
-  "backend/python/tests/contracts/test_ma1_role_child_journal.py",
-  "backend/python/tests/unit/harness/test_run_citation_sources.py"
+  "backend/python/tests/contracts/test_ma1_role_child_journal.py"
  ]
 }
