@@ -30,6 +30,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import collection_to_label
+from app.services.graph_db.conditions import EQ, NULL_OR_EQ, Cond
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -210,6 +211,11 @@ async def expect_a_nested_value_as_read(provider: IGraphDBProvider, key: str) ->
     assert not await provider.update_node_if_match(key, MAPPING, node, "retired", read)
     assert await provider.update_node_if_match(key, MAPPING, node, "retired", moved)
     assert await _stored(provider, key) == {**await _stored(provider, key), "documentId": "node", "retired": read}
+    # And for the writes guarded with named operators.
+    assert not await provider.update_node_fields_if(key, MAPPING, {"documentId": "stale"}, [Cond("retired", EQ, moved)])
+    assert await provider.update_node_fields_if(key, MAPPING, {"documentId": "eq"}, [Cond("retired", EQ, read)])
+    assert await provider.update_node_fields_if(key, MAPPING, {"documentId": "or"}, [Cond("retired", NULL_OR_EQ, read)])
+    assert (await _stored(provider, key))["documentId"] == "or"
 
 
 async def test_update_node_fields_if_match_can_expect_a_nested_value(graph) -> None:
