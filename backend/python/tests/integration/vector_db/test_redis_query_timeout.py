@@ -18,11 +18,14 @@ from collections.abc import AsyncIterator
 
 import pytest
 
+from app.modules.retrieval import degraded_notice
 from app.services.vector_db.models import (
     FieldCondition,
     FilterExpression,
+    HybridSearchRequest,
     VectorPoint,
 )
+from app.services.vector_db.redis import redis_vector
 from tests.integration.vector_db.conftest import make_collection
 from tests.integration.vector_db.helpers import (
     make_collection_config,
@@ -104,6 +107,40 @@ class TestRedisFilterOpsUnderTimeout:
         col, filt = seeded
         page = await redis_service.scroll(col, filt, limit=5000)
         assert len(page.points) == 5000
+
+
+def _searches(filt: FilterExpression) -> dict[str, HybridSearchRequest]:
+    return {
+        "dense": HybridSearchRequest(dense_query=make_dense([1.0]), filter=filt, limit=10),
+        "hybrid": HybridSearchRequest(dense_query=make_dense([1.0]), text_query="chunk", filter=filt, limit=10),
+        "text": HybridSearchRequest(text_query="chunk", filter=filt, limit=10),
+    }
+
+
+class TestRedisSearchUnderTimeout:
+    """A search leg past its timeout answers with part of its matches, often none, in a reply that looks complete over RESP2: it must
+    reach the caller as degraded or as a timeout, never as "nothing matched"."""
+
+    async def test_a_search_leg_sends_its_own_timeout_so_the_servers_default_does_not_cut_it(self, redis_service, seeded) -> None:
+        col, filt = seeded          # the server's own search-timeout is 1 ms here
+        for name, req in _searches(filt).items():
+            with degraded_notice.collect() as noted:
+                [hits] = await redis_service.query_nearest_points(col, [req])
+            assert len(hits) == 10 and all(h.degraded is None for h in hits) and noted == [], name
+
+    async def test_a_leg_cut_by_its_timeout_is_flagged_or_raised_never_answered_as_complete(self, redis_service, seeded, monkeypatch) -> None:
+        col, filt = seeded
+        monkeypatch.setattr(redis_vector, "_SEARCH_TIMEOUT_MS", 1, raising=False)
+        for name, req in _searches(filt).items():
+            with degraded_notice.collect() as noted:
+                try:
+                    [hits] = await redis_service.query_nearest_points(col, [req])
+                except redis_vector.SearchTimedOut:          # nothing found before the cut: a timeout, which the search retry answers
+                    hits = None
+            if hits is None:
+                assert noted == ["timeout"], name
+            else:
+                assert hits and all(h.degraded == "timeout" for h in hits) and "timeout" in noted, (name, len(hits), noted)
 
 
 class TestRedisKeyScan:

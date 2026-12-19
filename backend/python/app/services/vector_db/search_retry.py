@@ -38,7 +38,7 @@ from app.services.vector_db.models import SearchFailureKind
 from app.services.vector_db.traffic import VectorLane, lane_of, transient_failure_kind
 from app.telemetry.modules.vector_search_metrics import record_search_retry
 from app.utils.error_class import OUR_BUGS, retry_later
-from app.utils.request_deadline import seconds_left
+from app.utils.request_deadline import deadline_after, seconds_left
 from app.utils.retry import retry_async
 from app.utils.stage_timer import span
 
@@ -177,7 +177,9 @@ async def _query_with_retry(
         attempts += 1
         until = started + _first_attempt_seconds(budget) if attempts == 1 else deadline
         # an attempt that is cut off or fails says nothing about the answer: only the one that answered reports what its store noted
-        with degraded_notice.held() as noted:
+        # The attempt's end is the deadline the store reads (seconds_left), so a store that bounds its query by it answers, flagged as
+        # partial if it must, before wait_for gives up on it.
+        with degraded_notice.held() as noted, deadline_after(max(0.0, until - time.monotonic())):
             call = service.query_nearest_points(collection_name=collection_name, requests=requests)
             results = await asyncio.wait_for(call, timeout=max(0.0, until - time.monotonic()))
         for reason in noted:

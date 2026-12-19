@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
+from app.modules.retrieval import degraded_notice
 from app.services.permissions.metrics import (
     SCOPE_PREFILTER_CAPPED,
     SCOPE_PREFILTER_DROPPED,
@@ -107,6 +108,7 @@ from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.errors import (
     FilterFieldNotIndexed,
     IndexBackfilling,
+    SearchTimedOut,
     classify_redis_search_error,
 )
 from app.services.vector_db.redis.utils import (
@@ -114,6 +116,7 @@ from app.services.vector_db.redis.utils import (
     coerce_payload_hash_value,
     decode_hash_doc,
     filter_expression_to_redis_query,
+    ft_search_warnings,
     hash_doc_to_payload,
     parse_aggregate_rows,
     parse_ft_scored_keys,
@@ -131,10 +134,11 @@ from app.services.vector_db.storage_layout import refuse_unsupported
 from app.utils.env_config import env_positive_int
 from app.utils.logger import create_logger
 from app.utils.loop_local import LoopLocal
+from app.utils.request_deadline import seconds_left
 from redis.exceptions import ResponseError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     import redis.asyncio as aioredis
     from app.services.redis.connection_provider import RedisClient
@@ -164,6 +168,17 @@ _MAX_SEARCH_RESULTS = 10000
 # servers cap a foreground (``search-workers 0``) query at 60 s, so operators who
 # want a hard guarantee can also set ``search-on-timeout FAIL``.
 _NO_TIMEOUT = ("TIMEOUT", "0")
+# A search leg's own TIMEOUT: the server's default (500 ms) is too short for a wide filter, and no limit would let a query nobody waits for
+# hold a search thread. It is cut to what the caller still waits (the search attempt's deadline, see search_retry), less the time the
+# server's cut reply needs to arrive: a reply that arrives after the caller gave up cannot be flagged as partial.
+_SEARCH_TIMEOUT_MS = 20_000
+_REPLY_MARGIN_MS = 250
+
+
+def _search_timeout() -> tuple[str, str]:
+    left = seconds_left()
+    ms = _SEARCH_TIMEOUT_MS if left is None else min(_SEARCH_TIMEOUT_MS, int(left * 1000) - _REPLY_MARGIN_MS)
+    return ("TIMEOUT", str(max(1, ms)))      # never 0: that is no limit at all
 # RediSearch's default dialect is 1, which drops a clause on a field that is not in the schema (the query then matches every document);
 # dialect 2 answers "Unknown field". Every FT.SEARCH / FT.AGGREGATE names it rather than depend on the server's DEFAULT_DIALECT.
 # Search queries are also checked against the schema (`_require_indexed`), so every path raises the same typed error.
@@ -283,6 +298,8 @@ class RedisVectorService(IVectorDBService):
         # A redis.asyncio pool binds to the loop that first uses it, and this service is shared
         # by the server loop and every consumer's worker loop. Set by connect().
         self._clients: LoopLocal[RedisClient] | None = None
+        # RESP3 clients for the search legs alone: only a RESP3 reply says that a query ran out of time and answered with part of its matches.
+        self._search_clients: LoopLocal[RedisClient] | None = None
         # Assigned through `client` (tests); served to every loop as-is.
         self._client_override: RedisClient | None = None
         # Cached collection metadata: name → CollectionConfig used at creation
@@ -337,29 +354,30 @@ class RedisVectorService(IVectorDBService):
                 ),
                 mode="standalone",
             )
-            clients: LoopLocal[RedisClient] = LoopLocal(
-                partial(
-                    provider.create_client,
-                    ClientOptions(
-                        decode_responses=False,  # we handle bytes ourselves for vectors
-                        socket_timeout_seconds=cfg.timeout,
-                        socket_connect_timeout_seconds=cfg.timeout,
-                        # Queues for a connection, waiting as long as a command may take.
-                        # Room for every search slot and the writes and scrolls beside them.
-                        blocking=True,
-                        max_connections=max(100, 2 * self._inflight_searches),
-                        pool_timeout_seconds=cfg.timeout,
-                    ),
-                )
+            options = ClientOptions(
+                decode_responses=False,  # we handle bytes ourselves for vectors
+                socket_timeout_seconds=cfg.timeout,
+                socket_connect_timeout_seconds=cfg.timeout,
+                # Queues for a connection, waiting as long as a command may take.
+                # Room for every search slot and the writes and scrolls beside them.
+                blocking=True,
+                max_connections=max(100, 2 * self._inflight_searches),
+                pool_timeout_seconds=cfg.timeout,
             )
-            # Verified on the calling loop; other loops build their client on first use.
+            clients: LoopLocal[RedisClient] = LoopLocal(partial(provider.create_client, options))
+            search_clients: LoopLocal[RedisClient] = LoopLocal(partial(provider.create_client, replace(options, protocol=3)))
+            # Verified on the calling loop; other loops build their client on first use. The search client too: a server or proxy that
+            # refuses RESP3 (HELLO 3) must fail here, not on every search while writes still work.
             try:
                 await clients.get().ping()
+                await search_clients.get().ping()
             except Exception:
-                # Caller-owned client: a failed ping must not leak its connection.
+                # Caller-owned clients: a failed ping must not leak their connections.
                 _ = await clients.aclose_all(lambda client: client.aclose())
+                _ = await search_clients.aclose_all(lambda client: client.aclose())
                 raise
             self._clients = clients
+            self._search_clients = search_clients
             logger.info(f"Connected to Redis vector store at {cfg.host}:{cfg.port}")
         except Exception as e:
             logger.error(f"Failed to connect to Redis: {e}")
@@ -378,13 +396,23 @@ class RedisVectorService(IVectorDBService):
     def client(self, value: RedisClient | None) -> None:
         self._client_override = value
 
+    @property
+    def search_client(self) -> RedisClient | None:
+        """The running loop's RESP3 client for the search legs (the override when one is set, which answers RESP2: no warnings)."""
+        if self._client_override is not None or self._search_clients is None:
+            return self.client
+        return self._search_clients.get()
+
     async def disconnect(self) -> None:
         """Close every loop's client, each on the loop that owns it."""
         override, self._client_override = self._client_override, None
         clients, self._clients = self._clients, None
-        if override is None and clients is None:
+        search_clients, self._search_clients = self._search_clients, None
+        if override is None and clients is None and search_clients is None:
             return
         errors = [] if clients is None else await clients.aclose_all(lambda client: client.aclose())
+        if search_clients is not None:
+            errors += await search_clients.aclose_all(lambda client: client.aclose())
         if override is not None:
             try:
                 await override.aclose()
@@ -1573,8 +1601,16 @@ class RedisVectorService(IVectorDBService):
         await self._require_indexed(idx, search_query, filter_query)
         await self._require_complete_for_read(idx, search_query, filter_query)
 
+        # What each leg's replies said: a leg cut short by its TIMEOUT answered with part of its matches, maybe none.
+        cut: dict[str, str] = {}
+
+        def _heard(leg: str, reply: Any) -> None:  # noqa: ANN401
+            if warnings := ft_search_warnings(reply):
+                cut[leg] = "timeout" if any("timeout" in w.lower() for w in warnings) else "partial"
+
         if req.dense_query is None:
-            return await read_leg(lambda size: self._text_only_search(idx, search_query, size), limit)
+            found = await read_leg(lambda size: self._text_only_search(idx, search_query, size, heard=partial(_heard, "text")), limit)
+            return self._flag_cut(found, cut, decisive="text")
 
         # The legs are searched apart and fused here, not by FT.HYBRID: inside a leg Redis ranks equal scores by where it holds the points,
         # and a point's rank in a leg sets its fused score, so two copies of one corpus would answer differently.
@@ -1582,20 +1618,21 @@ class RedisVectorService(IVectorDBService):
         knn_filter = "*" if filter_query in ("", "*") else f"({filter_query})"      # the same filter as the lexical leg: org isolation on both
         knn_query = f"{knn_filter}=>[KNN $k @dense_embedding $vec AS {_KNN_DISTANCE}]"
 
-        async def _keys(cmd: list[Any], field: str | None = None) -> list[tuple[str, float]]:
+        async def _keys(leg: str, cmd: list[Any], field: str | None = None) -> list[tuple[str, float]]:
             try:
-                reply = await self.client.execute_command(*cmd)  # type: ignore
+                reply = await self.search_client.execute_command(*cmd, *_search_timeout())  # type: ignore
             except ResponseError as e:
                 await self._refuse_if_unknown_field(idx, e, search_query, filter_query)
                 raise
+            _heard(leg, reply)
             return parse_ft_scored_keys(reply, field)
 
         async def _lexical(size: int) -> list[tuple[str, float]]:
-            return await _keys(["FT.SEARCH", idx, search_query, *_DIALECT, "WITHSCORES", "NOCONTENT", "LIMIT", "0", str(size)])
+            return await _keys("lexical", ["FT.SEARCH", idx, search_query, *_DIALECT, "WITHSCORES", "NOCONTENT", "LIMIT", "0", str(size)])
 
         async def _dense(size: int) -> list[tuple[str, float]]:
-            return await _keys(["FT.SEARCH", idx, knn_query, *_DIALECT, "RETURN", "1", _KNN_DISTANCE, "SORTBY", _KNN_DISTANCE, "ASC",
-                                "LIMIT", "0", str(size), "PARAMS", "4", "k", str(size), "vec", vec_bytes], _KNN_DISTANCE)
+            return await _keys("dense", ["FT.SEARCH", idx, knn_query, *_DIALECT, "RETURN", "1", _KNN_DISTANCE, "SORTBY", _KNN_DISTANCE, "ASC",
+                                         "LIMIT", "0", str(size), "PARAMS", "4", "k", str(size), "vec", vec_bytes], _KNN_DISTANCE)
 
         # A request without words has no lexical leg: every point would tie on it.
         fetches = [_lexical, _dense] if text_query else [_dense]
@@ -1607,16 +1644,16 @@ class RedisVectorService(IVectorDBService):
         key_score_pairs = rrf([[key for key, _ in answer] for answer in answers], limit, _RRF_CONSTANT)
 
         if not key_score_pairs:
-            return []
+            return self._flag_cut([], cut, decisive="dense")
 
         if not req.with_payload and req.scope_filter is None:
-            return [
+            return self._flag_cut([
                 SearchResult(
                     id=key.rsplit(":", 1)[-1] if ":" in key else key,
                     score=score,
                 )
                 for key, score in key_score_pairs
-            ]
+            ], cut, decisive="dense")
 
         # Pipeline HGETALL for each key to retrieve full document payload.
         # All fields including dynamic metadata_* keys are returned in one shot.
@@ -1632,7 +1669,22 @@ class RedisVectorService(IVectorDBService):
             payload = hash_doc_to_payload(doc)
             results.append(SearchResult(id=point_id, score=score, payload=payload))
 
-        return results
+        return self._flag_cut(results, cut, decisive="dense")
+
+    @staticmethod
+    def _flag_cut(results: list[SearchResult], cut: dict[str, str], *, decisive: str) -> list[SearchResult]:
+        """The provider contract for a search answered from part of its legs' matches: every leg's reason is noted (so an empty answer is
+        flagged too) and the hits carry the first. Empty because the leg that sees every candidate (``decisive``: the KNN leg, or the text
+        leg of a search without a vector) was cut short is not "nothing matched": that raises, and the search retry answers it as a timeout."""
+        if not cut:
+            return results
+        for reason in sorted(set(cut.values())):
+            degraded_notice.note(reason)
+        if not results and decisive in cut:
+            raise SearchTimedOut(f"the {decisive} leg of a Redis search ran out of time before it found anything")
+        logger.warning("redis_search.cut", extra={"legs_cut": ",".join(sorted(cut)), "reason": next(iter(cut.values()))})
+        reason = cut.get(decisive) or next(iter(cut.values()))
+        return [replace(r, degraded=reason) for r in results]
 
     @staticmethod
     def _exact_scope(req: HybridSearchRequest, results: list[SearchResult], *, count: bool = True) -> list[SearchResult]:
@@ -1692,18 +1744,22 @@ class RedisVectorService(IVectorDBService):
         return cache[idx][1]
 
     async def _text_only_search(
-        self, idx: str, query: str, limit: int
+        self, idx: str, query: str, limit: int, *, heard: Callable[[Any], None] | None = None,
     ) -> list[SearchResult]:
         """Text-only FT.SEARCH — used only when no dense query is provided.
 
         With ON HASH and no RETURN clause, all hash fields are returned by
         default. ``parse_ft_search_reply`` handles the flat field list and
         ignores the binary ``dense_embedding`` blob via ``decode_hash_doc``.
+        ``heard`` is given the raw reply, so the caller can read its warnings.
         """
         raw = await self._ft_query(
             "FT.SEARCH", idx, query or "*",
-            "WITHSCORES", "LIMIT", "0", str(limit),
+            "WITHSCORES", "LIMIT", "0", str(limit), *_search_timeout(),
+            client=self.search_client,
         )
+        if heard is not None:
+            heard(raw)
         # Real scores, so only points that really tie are put in id order; the rest keep their relevance order.
         return stable_ties(parse_ft_search_reply(raw, with_scores=True))
 
@@ -1926,12 +1982,13 @@ class RedisVectorService(IVectorDBService):
         if not wanted <= known:
             raise FilterFieldNotIndexed(idx, wanted - known)
 
-    async def _ft_query(self, command: str, idx: str, query: str, *args: Any) -> Any:  # noqa: ANN401
-        """``FT.SEARCH`` / ``FT.AGGREGATE`` with the query checked against the schema and the dialect pinned."""
+    async def _ft_query(self, command: str, idx: str, query: str, *args: Any, client: RedisClient | None = None) -> Any:  # noqa: ANN401
+        """``FT.SEARCH`` / ``FT.AGGREGATE`` with the query checked against the schema and the dialect pinned (on ``client``, by default the
+        RESP2 one)."""
         await self._require_indexed(idx, query)
         await self._require_complete_for_read(idx, query)
         try:
-            reply = await self.client.execute_command(command, idx, query, *_DIALECT, *args)  # type: ignore
+            reply = await (client or self.client).execute_command(command, idx, query, *_DIALECT, *args)  # type: ignore
         except ResponseError as e:
             await self._refuse_if_unknown_field(idx, e, query)
             raise
