@@ -489,7 +489,11 @@ class TestSelfReschedule:
     @pytest.mark.asyncio
     async def test_timer_rescheduling_itself_is_not_cancelled_mid_graph_read(self) -> None:
         """The timer task reschedules after its refresh; cancelling itself tore down the graph read that follows."""
+        tracked_during_read = []
+
         async def get_document(*_a: object, **_kw: object) -> dict:
+            # Still tracked while it reads, so stop() or another schedule could cancel it.
+            tracked_during_read.append(svc._refresh_tasks.get("c1") is task)
             await asyncio.sleep(0)
             return {"status": "ACTIVE"}
 
@@ -505,6 +509,7 @@ class TestSelfReschedule:
         await task  # raised CancelledError before the fix
 
         assert gp.get_document.await_count == 1
+        assert tracked_during_read == [True]
         new_task = svc._refresh_tasks["c1"]
         assert new_task is not task and not new_task.done()
         new_task.cancel()
