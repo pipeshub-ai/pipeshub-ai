@@ -123,7 +123,8 @@ async def test_a_failed_run_stores_the_streak_with_its_outcome_and_mails() -> No
 
 
 @pytest.mark.asyncio
-async def test_a_notice_that_never_returns_does_not_hold_the_lease() -> None:
+@pytest.mark.parametrize("stuck_at", ["mail_failing_streak", "_deleting_or_gone"])
+async def test_a_notice_that_never_returns_does_not_hold_the_lease(stuck_at: str) -> None:
     graph = _graph({ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW: 2})
     lease = MagicMock()
     lease.lost.is_set.return_value = False
@@ -133,7 +134,9 @@ async def test_a_notice_that_never_returns_does_not_hold_the_lease() -> None:
         await asyncio.sleep(30)
 
     with (
-        patch.object(sync_runner, "mail_failing_streak", stuck),
+        patch.object(sync_runner, "_write_idle", AsyncMock(return_value=True)),
+        patch.object(sync_runner, "_deleting_or_gone", AsyncMock(return_value=False)),
+        patch.object(sync_runner, stuck_at, stuck),
         patch.object(sync_runner, "_NOTICE_TIMEOUT_S", 0.01),
         patch.object(sync_runner, "dispose_connector", AsyncMock()),
     ):

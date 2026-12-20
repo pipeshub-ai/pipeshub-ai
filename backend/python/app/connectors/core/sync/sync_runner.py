@@ -536,9 +536,12 @@ async def _finalize(
         # The run's connector even when another owns its disposal; `connector` is only for that.
         sender = notice_connector or connector
         if written and streak and sender is not None:
-            with contextlib.suppress(Exception):  # an app that cannot be read gets no mail; the run has ended
+            async def notice() -> None:
                 if not await _deleting_or_gone(graph_provider, connector_id):
-                    await asyncio.wait_for(mail_failing_streak(sender, streak, logger), _NOTICE_TIMEOUT_S)
+                    await mail_failing_streak(sender, streak, logger)
+
+            with contextlib.suppress(Exception):  # an app that cannot be read gets no mail; the run has ended
+                await asyncio.wait_for(notice(), _NOTICE_TIMEOUT_S)
     elif owed:
         # The new owner's status is not ours to write, but the debt is: whatever
         # it runs next must be a full sync. Only ever set, so it cannot undo
