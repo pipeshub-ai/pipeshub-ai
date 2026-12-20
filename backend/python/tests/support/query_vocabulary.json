@@ -104,6 +104,7 @@
    "label"
   ],
   "_get_kb_virtual_ids": [
+   "kept",
    "metadata_filter_clause",
    "time_range_filter_clause"
   ],
@@ -856,6 +857,10 @@
   "page": [
    "hint"
   ],
+  "pinned": [
+   "hint",
+   "kept"
+  ],
   "placeholder_test": [
    "by_probe(self._kh_held_stub(v, state=state))",
    "has_child(v)",
@@ -880,6 +885,9 @@
    "dates",
    "hint",
    "metadata_clause"
+  ],
+  "reached": [
+   "matches"
   ],
   "reached_stubs": [
    "_cypher_read_by_app('kh_sy')",
