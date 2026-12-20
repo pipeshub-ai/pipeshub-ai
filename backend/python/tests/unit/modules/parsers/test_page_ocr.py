@@ -18,6 +18,7 @@ from app.modules.parsers.pdf.pdf_inspection import (
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
+from tests.support.platform_event_capture import event_calls
 
 OCR_MARKDOWN = "| Nature of business | Contributions receivable |\n| --- | --- |\n| Total | 32,903,605 |"
 TEXT_LINE = "The quarterly report describes revenue, costs and the outlook for the coming year in detail."
@@ -672,7 +673,7 @@ async def test_a_page_with_two_causes_is_counted_once_under_the_first_in_the_pri
     counted: list[str] = []
     with (
         patch.object(page_ocr.parse_pool, "submit", AsyncMock(return_value=b"subset")),
-        patch.object(page_ocr, "PAGES_UNREAD", SimpleNamespace(inc=counted.append)),
+        event_calls("document.page.left_unread", "reason", to=counted.append),
     ):
         parsed = await plan.apply(b"%PDF", pages)  # type: ignore[arg-type]
 

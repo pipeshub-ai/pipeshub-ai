@@ -36,6 +36,12 @@ class RunCitationSources:
     def __init__(self, context: Any) -> None:  # noqa: ANN401 - the legacy AgentContext
         self._context = context
 
+    def presented(self, answer: str) -> str:
+        """As the answer's presenter reads it: the same normalization, so the gate checks what the reader sees."""
+        from app.utils.citations import normalize_malformed_citations
+
+        return normalize_malformed_citations(answer)
+
     async def source_text(self, target: str) -> str | None:
         from app.agents.agent_loop.hooks.citations import CitationCollector
         from app.utils.citations import normalize_citations_and_chunks
@@ -53,6 +59,8 @@ class RunCitationSources:
         if not citations:
             return None
         content = citations[0].get("content")
+        if citations[0].get("metadata", {}).get("linkOnly"):
+            return None
         return content if isinstance(content, str) and content else None
 
 
