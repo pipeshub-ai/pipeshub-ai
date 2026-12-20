@@ -79,7 +79,10 @@ from app.agents.actions.knowledge_graph.ops.results import (
     search_result_summary,
     tool_output,
 )
-from app.agents.actions.knowledge_graph.ops.scope import search_scope
+from app.agents.actions.knowledge_graph.ops.scope import (
+    ids_by_turn_filters,
+    search_scope,
+)
 from app.agents.actions.knowledge_graph.ops.search import (
     ENTITY_SCOPE_INCOMPLETE_MESSAGE,
     SELECTION_IS_THE_SCOPE_NOTE,
@@ -91,7 +94,6 @@ from app.agents.actions.knowledge_graph.ops.search import (
     unresolved_entity_ids,
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
-from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.agents.actions.util.tool_summaries import bullet_list
 from app.harness.knowledge.caller import caller_user_id_of
 from app.models.source_dates import (
@@ -1121,7 +1123,7 @@ async def _build_contexts(state: ChatState, hits: list[_PeriodHits]) -> list[Any
         user_id=knowledge_user_id_of(state),
         config_service=config_service,
         connection_sources=connection_sources_of(state.get("filters")),
-        admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+        admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
     )
     is_multimodal_llm = bool(state.get("is_multimodal_llm", False))
     return await asyncio.gather(*(
