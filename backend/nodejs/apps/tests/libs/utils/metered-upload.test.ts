@@ -152,7 +152,9 @@ describe('SEC-C-08: metered multipart uploads', () => {
   });
 });
 
-describe('SEC-C-08: one person streams at most two workspace uploads at once', () => {
+describe('SEC-C-08: one person streams at most two workspace uploads at once', function () {
+  // The test imports the harness composition; cold, in a fresh mocha worker, that alone takes about 10 s.
+  this.timeout(20_000);
   it('a third upload while two are still arriving is refused with a plain 429; the first two finish', async () => {
     const { Container } = await import('inversify');
     const composition = await import('../../../src/modules/agent-harness/composition');

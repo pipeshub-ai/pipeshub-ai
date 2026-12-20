@@ -572,7 +572,7 @@ async def _search_many(
     for q, answer in zip(asked, raw):
         if isinstance(answer, Exception):
             # One query failing must not lose the others' results.
-            logger.warning("search_entities: query %r failed", q, exc_info=answer)
+            logger.warning("search_entities: a query of %d characters failed (%s)", len(q), type(answer).__name__)
             answers.append((False, _error("Entity search failed — try again.")))
         elif isinstance(answer, BaseException):
             raise answer

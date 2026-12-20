@@ -6230,11 +6230,13 @@ should_pull_image() { # args: use_build flag_no_pull env_no_pull -> "true"|"fals
 }
 
 # Version and commit of the checkout, as build args for the image. The running
-# container has no git history, so they are read here, on the host. A value
-# already in the environment wins; a checkout without git leaves them empty.
+# container has no git history, so they are read here, on the host. The version
+# is the release tag on HEAD itself, empty for any other commit (the commit then
+# names the build). A value already in the environment wins; a checkout without
+# git leaves them empty.
 export_build_info() { # args: repo_root
   local repo_root="$1" tag
-  tag="$(git -C "$repo_root" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+  tag="$(git -C "$repo_root" describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || true)"
   export APP_VERSION="${APP_VERSION:-${tag#v}}"
   export GIT_COMMIT="${GIT_COMMIT:-$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || true)}"
 }
