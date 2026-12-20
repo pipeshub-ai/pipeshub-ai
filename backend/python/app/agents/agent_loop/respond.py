@@ -95,7 +95,7 @@ from app.utils.streaming import parse_confidence_from_answer
 from harness_core.contracts.generated.enums import CUT_SHORT_REASONS
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from app.agents.agent_loop.context import AgentContext
     from app.agents.agent_loop.hooks.citations import CitationCollector
@@ -318,6 +318,7 @@ class AnswerFinalizer:
             part["content"] = normalized
             return normalized, citations
 
+        _rejoin_split_links(text_entries)
         # A boundary no model text can hold: text holding it would shift every later part onto the wrong part.
         delimiter = f"\n\n\u00a7\u00a7PART_BOUNDARY_{uuid.uuid4().hex}\u00a7\u00a7\n\n"
         combined = delimiter.join(part["content"] for part, _ in text_entries)
@@ -333,19 +334,13 @@ class AnswerFinalizer:
 
         segments = normalized_combined.split(delimiter)
         if len(segments) != len(text_entries):
-            # A link written across a part boundary joins two parts' text: the answer alone, so the text and citations
-            # it returns come from one pass, and no part's text lands in another.
-            roots = [part for part, nested in text_entries if not nested]
-            if not roots:
-                return "", []
-            normalized, citations = normalize_citations_and_chunks(
-                roots[-1]["content"], final_results, records,
+            # The one pass joined two parts' text: every part on its own instead, numbered as one answer.
+            return _number_each_part(text_entries, lambda text: normalize_citations_and_chunks(
+                text, final_results, records,
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_id_to_result,
                 web_records=web_records,
-            )
-            roots[-1]["content"] = normalized
-            return normalized, citations
+            ))
         all_segments: list[str] = []
         for seg_idx, (part, nested) in enumerate(text_entries):
             part["content"] = segments[seg_idx]
@@ -748,9 +743,9 @@ class AnswerFinalizer:
         from app.utils.streaming import strip_llm_authored_markers_in_parts
 
         strip_llm_authored_markers_in_parts(error_response.get("parts"))
-        if not citations and (parts := error_response.get("parts")):
-            # An error answer carries no citations, so no saved part may link to one: a sub-agent's text keeps its
-            # words, and its citations (renumbered first, whatever form the model wrote) go.
+        if not error_code.startswith("answer_cut_off") and (parts := error_response.get("parts")):
+            # Only a cut-off answer keeps citations, as history reloads it (`runtime.ts` builds maps for no other error):
+            # any other error answer saves its parts' words, sub-agents' included, with no link to a citation.
             if not numbered:
                 self._number_parts(parts)
             for part, _ in _text_parts(parts):
@@ -814,7 +809,49 @@ class AnswerFinalizer:
 
 
 # A citation as normalization writes it: ` [3](https://…)`, or a record page's link.
-_CITATION_CHIP = re.compile(r"[ \t]?\[\d+\]\([^()\s]+\)")
+_CITATION_CHIP = re.compile(r"(?P<space>[ \t]?)\[(?P<num>\d+)\]\((?P<url>[^()\s]+)\)")
+# A link label the model opened at the very end of a part.
+_OPEN_LABEL = re.compile(r"\[[^\[\]\n]*\Z")
+
+
+def _rejoin_split_links(text_entries: list[tuple[dict[str, Any], bool]]) -> None:
+    """A link the model began in one part and closed in the next (``[source`` | ``](ref2) …``) moves whole into the
+    later part, so no link crosses a part boundary."""
+    for (earlier, _), (later, _) in zip(text_entries, text_entries[1:], strict=False):
+        if later["content"].startswith("](") and (label := _OPEN_LABEL.search(earlier["content"])):
+            earlier["content"] = earlier["content"][:label.start()].rstrip()
+            later["content"] = label.group(0) + later["content"]
+
+
+def _number_each_part(
+    text_entries: list[tuple[dict[str, Any], bool]],
+    normalize: Callable[[str], tuple[str, list[dict[str, Any]]]],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Each part normalized on its own, then numbered as one answer: a source keeps the number it first got, and no
+    part's text reaches another's."""
+    numbers: dict[str, int] = {}
+    citations: list[dict[str, Any]] = []
+    answer: list[str] = []
+    for part, nested in text_entries:
+        part["content"] = _shared_numbers(*normalize(part["content"]), numbers, citations)
+        if not nested:
+            answer.append(part["content"])
+    return "\n\n".join(answer), citations
+
+
+def _shared_numbers(
+    text: str, own: list[dict[str, Any]], numbers: dict[str, int], citations: list[dict[str, Any]],
+) -> str:
+    by_number = {c.get("chunkIndex"): c for c in own}
+
+    def shared(chip: re.Match[str]) -> str:
+        url, own_number = chip["url"], int(chip["num"])
+        if url not in numbers and own_number in by_number:
+            numbers[url] = len(citations) + 1
+            citations.append({**by_number[own_number], "chunkIndex": numbers[url]})
+        return f"{chip['space']}[{numbers[url]}]({url})" if url in numbers else chip.group(0)
+
+    return _CITATION_CHIP.sub(shared, text)
 
 # How the agent kernel starts the error of a failed model call (`Agent.fail(..., error_detail=f"LLM call failed: {e}")`).
 _MODEL_CALL_FAILED = "LLM call failed:"

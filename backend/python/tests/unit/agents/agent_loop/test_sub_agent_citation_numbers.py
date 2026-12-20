@@ -7,8 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.agents.agent_loop import respond
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
 from app.agents.agent_loop.respond import AnswerFinalizer
+from app.utils.citations import normalize_citations_and_chunks
 from tests.unit.agents.adapter.conftest import make_context
 
 PAGE_A = "https://a.example/one"
@@ -89,18 +91,47 @@ async def test_a_cut_off_answer_numbers_its_sub_agents_citations_with_its_own() 
     assert pages[_number(response["answer"])] == PAGE_B
 
 
-def test_a_link_across_a_part_boundary_keeps_the_answers_text_and_citations_together() -> None:
+PAGE_C = "https://c.example/three"
+_CHIP = re.compile(r"\[(\d+)\]\((https?://[^)\s]+)\)")
+
+
+def _chip_pages(text: str, citations: list[dict]) -> list[str]:
+    pages = {c["chunkIndex"]: c["metadata"]["webUrl"] for c in citations}
+    return [pages[int(num)] for num, url in _CHIP.findall(text) if pages[int(num)] == url]
+
+
+def test_a_link_split_across_parts_is_one_citation_and_every_chip_names_its_own_page() -> None:
+    child = {"type": "text", "content": "Child [1](ref1). [source"}
     parts = [
-        {"type": "sub_agent", "runId": "run-1", "parts": [{"type": "text", "content": "Child [source"}]},
-        {"type": "text", "content": "](ref1) Parent [1](ref2)"},
+        {"type": "sub_agent", "runId": "run-1", "parts": [child]},
+        {"type": "text", "content": "](ref2) Parent [1](ref3)"},
     ]
     answer, citations = AnswerFinalizer._normalize_all_parts_citations(
-        None, parts, [], [], {"ref1": PAGE_A, "ref2": PAGE_B}, {}, [],
+        None, parts, [], [], {"ref1": PAGE_A, "ref2": PAGE_B, "ref3": PAGE_C}, {}, [],
     )
-    pages = {c["chunkIndex"]: c["metadata"]["webUrl"] for c in citations}
-    chips = re.findall(r"\[(\d+)\]\((https?://[^)]+)\)", answer)
-    assert parts[1]["content"] == answer
-    assert chips and all(pages[int(num)] == url for num, url in chips)
+    assert "](" not in _CHIP.sub("", answer) and "Parent" in answer
+    assert "[source" not in child["content"]
+    assert _chip_pages(child["content"], citations) == [PAGE_A]
+    assert _chip_pages(answer, citations) == [PAGE_B, PAGE_C]
+
+
+def test_parts_numbered_one_by_one_share_one_numbering() -> None:
+    refs = {"ref1": PAGE_A, "ref2": PAGE_B}
+    child = {"type": "text", "content": "Child [1](ref1)."}
+    root = {"type": "text", "content": "Parent [1](ref2), as the child said [2](ref1)."}
+
+    def normalize(text: str) -> tuple[str, list[dict]]:
+        return normalize_citations_and_chunks(text, [], [], ref_to_url=refs, virtual_record_id_to_result={}, web_records=[])
+
+    answer, citations = respond._number_each_part([(child, True), (root, False)], normalize)
+    assert answer == root["content"]
+    assert _chip_pages(child["content"], citations) == [PAGE_A]
+    assert _chip_pages(answer, citations) == [PAGE_B, PAGE_A]
+    assert len(citations) == 2  # page A keeps the number the child gave it
+
+    only_child = {"type": "text", "content": "Child [1](ref1)."}
+    answer, citations = respond._number_each_part([(only_child, True)], normalize)
+    assert answer == "" and _chip_pages(only_child["content"], citations) == [PAGE_A]
 
 
 @pytest.mark.parametrize("shown", ["???", ""])

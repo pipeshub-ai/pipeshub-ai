@@ -1,5 +1,4 @@
 import logging
-import os
 import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -956,24 +955,47 @@ def _try_append_web_citation(
     return True, citation_num + 1
 
 
-def _minted_web_pages(ref_to_url: Mapping[str, str] | None) -> set[str]:
+# A block preview link, as `build_block_web_url` writes it: the fragment says it is the app's own.
+_BLOCK_PREVIEW_RE = re.compile(r"/record/[^/?#]+/preview#blockIndex=\d")
+
+
+def _minted_web_pages(
+    ref_to_url: Mapping[str, str] | None, virtual_record_id_to_result: Mapping[str, Any] | None = None,
+) -> set[str]:
     """The web pages a tool gave the model a ref for: an http(s) URL that is not a record's page."""
     urls = [url for url in (ref_to_url or {}).values() if url.startswith(("https://", "http://"))]
-    # A record's page is on the app's origin: `/record/42` on another site is a web page. The app's origin is the
-    # configured one and that of any block preview link; with neither known, every `/record/` link stays a record's.
-    app_origins = {_origin(url) for url in urls if re.search(r"/record/[^/]+/preview", url)}
-    if frontend := os.getenv("FRONTEND_PUBLIC_URL"):
-        app_origins.add(_origin(frontend))
+    # A record's page is on the app's origin, the one the turn's record links were built with (a record's
+    # `frontend_url`, a block preview link's): `/record/42` on another site is a web page. With no origin known,
+    # every `/record/` link stays a record's.
+    app_origins = {_origin(url) for url in urls if _BLOCK_PREVIEW_RE.search(url)}
+    app_origins |= {
+        _origin(rec["frontend_url"]) for rec in (virtual_record_id_to_result or {}).values()
+        if isinstance(rec, dict) and isinstance(rec.get("frontend_url"), str) and rec["frontend_url"]
+    }
     return {
         url for url in urls
         if _extract_record_id_from_url(url) is None
-        or (app_origins and _origin(url) not in app_origins and not re.search(r"/record/[^/]+/preview", url))
+        or (app_origins and _origin(url) not in app_origins and not _BLOCK_PREVIEW_RE.search(url))
     }
 
 
-def _origin(url: str) -> tuple[str, str]:
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Scheme, host and effective port: `https://a.example` and `https://a.example:443` are one origin."""
     parts = urlsplit(url)
-    return parts.scheme.lower(), parts.netloc.lower()
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return scheme, parts.hostname or "", port or {"http": 80, "https": 443}.get(scheme)
+
+
+def _names_a_held_record(
+    url: str, records: list[dict[str, Any]], virtual_record_id_to_result: dict[str, dict[str, Any]] | None,
+) -> bool:
+    """A `/record/{id}` link to a record this turn holds: cited as that record, never as a page of its link."""
+    record_id = _extract_record_id_from_url(url)
+    return record_id is not None and _find_record_by_id(record_id, records or [], virtual_record_id_to_result) is not None
 
 
 def _cite_minted_web_page(
@@ -1240,7 +1262,7 @@ def _normalize_markdown_link_citations(
     new_citations = []
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
-    minted_web_pages = _minted_web_pages(ref_to_url)
+    minted_web_pages = _minted_web_pages(ref_to_url, virtual_record_id_to_result)
 
     def _append_citation_from_record(
         record: dict[str, Any],
@@ -1305,9 +1327,12 @@ def _normalize_markdown_link_citations(
         handled, new_citation_num = _try_append_web_citation(
             url, web_records, web_page_index, new_citations, url_to_citation_num, new_citation_num,
         )
-        new_citation_num = _cite_minted_web_page(
-            url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
-        )
+        if url not in url_to_doc_index and not _names_a_held_record(
+            url, records, virtual_record_id_to_result,
+        ):
+            new_citation_num = _cite_minted_web_page(
+                url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
+            )
         if handled or url in url_to_citation_num:
             continue
 
@@ -1486,7 +1511,7 @@ def _normalize_markdown_link_citations_for_agent(
     new_citations = []
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
-    minted_web_pages = _minted_web_pages(ref_to_url)
+    minted_web_pages = _minted_web_pages(ref_to_url, virtual_record_id_to_result)
     # Links to a record page no citation could be made for: their URLs go from the text.
     uncited: set[str] = set()
 
@@ -1494,9 +1519,12 @@ def _normalize_markdown_link_citations_for_agent(
         handled, new_citation_num = _try_append_web_citation(
             url, web_records, web_page_index, new_citations, url_to_citation_num, new_citation_num,
         )
-        new_citation_num = _cite_minted_web_page(
-            url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
-        )
+        if url not in url_to_doc_index and not _names_a_held_record(
+            url, records, virtual_record_id_to_result,
+        ):
+            new_citation_num = _cite_minted_web_page(
+                url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
+            )
         if handled or url in url_to_citation_num:
             continue
 

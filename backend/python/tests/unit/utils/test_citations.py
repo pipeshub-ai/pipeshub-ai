@@ -2761,24 +2761,44 @@ class TestMintedWebPageWithoutRecordKeepsItsLink:
         )
         assert cites == [] and "record" not in text
 
-    @pytest.mark.parametrize("frontend", [None, BASE])
-    def test_a_record_path_on_another_site_is_a_web_page(self, monkeypatch, frontend) -> None:
-        if frontend is None:
-            monkeypatch.delenv("FRONTEND_PUBLIC_URL", raising=False)
-        else:
-            monkeypatch.setenv("FRONTEND_PUBLIC_URL", frontend)
-        page = "https://catalog.example/record/42"
-        # With no configured origin, a block preview link in the same turn says which origin is the app's.
-        refs = {self.REF: page, "ref8": _url("rec-other", 0)}
-        text, cites = normalize_citations_and_chunks(f"Cap [source]({self.REF}).", [], records=[], ref_to_url=refs)
-        assert [c["metadata"]["webUrl"] for c in cites] == [page]
+    CATALOG = "https://catalog.example/record/42"
+    # The origin the turn's record links were built with: a record's own, as the retrieval set it.
+    APP_RECORDS = {"vr-1": {"id": "rec-other", "frontend_url": "https://app.example.com"}}
 
-    def test_a_record_landing_page_on_the_apps_origin_is_still_a_record(self, monkeypatch) -> None:
-        monkeypatch.setenv("FRONTEND_PUBLIC_URL", BASE)
-        text, cites = normalize_citations_and_chunks(
-            f"Cap [source]({self.REF}).", [], records=[], ref_to_url={self.REF: f"{BASE}/record/rec-gone"},
+    def _cite(self, refs, records=(), vmap=None) -> tuple[str, list]:
+        return normalize_citations_and_chunks(
+            f"Cap [source]({self.REF}).", [], records=list(records), ref_to_url=refs,
+            virtual_record_id_to_result=vmap,
         )
+
+    @pytest.mark.parametrize("origin_from", ["record", "block preview"])
+    def test_a_record_path_on_another_site_is_a_web_page(self, monkeypatch, origin_from) -> None:
+        monkeypatch.delenv("FRONTEND_PUBLIC_URL", raising=False)
+        refs = {self.REF: self.CATALOG}
+        if origin_from == "block preview":
+            refs["ref8"] = _url("rec-other", 0)
+        _, cites = self._cite(refs, vmap=self.APP_RECORDS if origin_from == "record" else None)
+        assert [c["metadata"]["webUrl"] for c in cites] == [self.CATALOG]
+
+    def test_a_preview_shaped_path_without_a_block_index_names_no_app_origin(self) -> None:
+        refs = {self.REF: self.CATALOG, "ref8": "https://catalog.example/record/42/preview"}
+        _, cites = self._cite(refs, vmap=self.APP_RECORDS)
+        assert [c["metadata"]["webUrl"] for c in cites] == [self.CATALOG]
+
+    @pytest.mark.parametrize("landing", ["https://app.example.com/record/rec-gone", "https://app.example.com:443/record/rec-gone"])
+    def test_a_record_landing_page_on_the_apps_origin_is_still_a_record(self, landing) -> None:
+        refs = {self.REF: landing, "ref8": _url("rec-other", 0, base="https://app.example.com")}
+        text, cites = self._cite(refs, vmap=self.APP_RECORDS)
         assert cites == [] and "record" not in text
+
+    def test_a_record_the_turn_holds_is_cited_as_that_record_before_any_web_page(self) -> None:
+        record = {
+            "id": REC1, "record_name": "Named Record", "semantic_metadata": {"summary": "Summary line"},
+            "block_containers": {"blocks": [], "block_groups": []},
+        }
+        refs = {self.REF: f"https://catalog.example/record/{REC1}", "ref8": _url("rec-other", 0)}
+        _, cites = self._cite(refs, records=[record])
+        assert [c["content"] for c in cites] == ["Summary line"]
 
     def test_an_invented_ref_is_still_dropped(self) -> None:
         text, cites = normalize_citations_and_chunks(
