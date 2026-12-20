@@ -1098,21 +1098,24 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # The export starts at the modified filter and leaves out what Zendesk no longer lists,
         # so a run that brings every stored ticket to the current model also settles those.
         if self._rebuild_ticket_edges or self._refresh_ticket_grants:
-            removed += await self._remove_records_outside_date_filters(RecordType.TICKET)
+            outside_filters = await self._remove_records_outside_date_filters(RecordType.TICKET)
             settled = await self._sync_tickets_missing_from_export(
                 set(seen_ticket_updated) | rewritten_ids
             )
-            if settled is None:
-                # Recorded as done, the tickets the export left out would keep the older model's
-                # fields and grants: no later run looks them up again.
+            undeleted_ids = settled[4] if settled is not None else []
+            if settled is None or outside_filters is None or undeleted_ids:
+                # Recorded as done, the tickets the export left out, or a delete that failed, would
+                # keep the older model's fields and grants: no later run settles them again.
                 self._skip("tickets")
+                pending_ticket_ids.update(undeleted_ids)
                 state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
                 await self.records_sync_point.update_sync_point(
                     SYNC_POINT_KEY,
                     {**state, "pendingTicketIds": sorted(pending_ticket_ids)},
                 )
                 return synced
-            page_synced, page_removed, failed_ids, unanswered_ids = settled
+            removed += outside_filters
+            page_synced, page_removed, failed_ids, unanswered_ids, _ = settled
             synced += page_synced
             removed += page_removed
             pending_ticket_ids.update(failed_ids)
@@ -1255,10 +1258,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     connector_id=self.connector_id,
                     external_record_id=ticket_id,
                 )
-                if existing:
-                    await self.data_entities_processor.on_records_deleted_cascade(
-                        await self._with_attachment_ids(existing), self.connector_id
-                    )
+                if existing and not await self._delete_records(
+                    await self._with_attachment_ids(existing)
+                ):
+                    still_pending.add(ticket_id)
                 continue
             ticket = (
                 self._extract_required_object(response.data, "ticket")
@@ -1298,7 +1301,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
     async def _sync_tickets_missing_from_export(
         self, exported_ids: set[str]
-    ) -> tuple[int, int, list[str], list[str]] | None:
+    ) -> tuple[int, int, list[str], list[str], list[str]] | None:
         """Settle each stored ticket a complete rebuild or refresh export did not return.
 
         Absence alone is not deletion: the export holds back the last minute, so a ticket
@@ -1307,7 +1310,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         full sync takes it, and a refresh deletes it. No answer: it is kept as stored.
 
         Returns (stored, removed, ids set aside because their comments failed, ids kept
-        unanswered), or None when the stored tickets could not be listed.
+        unanswered, ids gone at the source whose delete failed), or None when the stored
+        tickets could not be listed.
         """
         try:
             async with self.data_store_provider.transaction() as tx_store:
@@ -1327,11 +1331,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             and str(record.external_record_id).isdigit()
         }
         if not missing:
-            return 0, 0, [], []
+            return 0, 0, [], [], []
         synced = 0
         removed = 0
         failed_ids: list[str] = []
         unanswered_ids: list[str] = []
+        undeleted_ids: list[str] = []
         datasource = await self._get_fresh_datasource()
         ids = sorted(missing, key=int)
         for start in range(0, len(ids), SHOW_MANY_TICKETS_LIMIT):
@@ -1370,16 +1375,28 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             failed_ids.extend(chunk_failed)
             if not self._rebuild_ticket_edges:
                 # No unlink follows a refresh, so a ticket Zendesk no longer has is deleted here.
-                gone = chunk_set - {str(ticket["id"]) for ticket in tickets}
+                gone = sorted(chunk_set - {str(ticket["id"]) for ticket in tickets}, key=int)
                 gone_ids: list[str] = []
-                for ticket_id in sorted(gone, key=int):
+                for ticket_id in gone:
                     gone_ids.extend(await self._with_attachment_ids(missing[ticket_id]))
                 if gone_ids:
-                    await self.data_entities_processor.on_records_deleted_cascade(
-                        gone_ids, self.connector_id
-                    )
-                    removed += len(gone_ids)
-        return synced, removed, failed_ids, unanswered_ids
+                    if await self._delete_records(gone_ids):
+                        removed += len(gone_ids)
+                    else:
+                        undeleted_ids.extend(gone)
+        return synced, removed, failed_ids, unanswered_ids, undeleted_ids
+
+    async def _delete_records(self, record_ids: list[str]) -> bool:
+        """Cascade-delete records; whether every one went. The processor answers a failed delete
+        instead of raising, so a caller that took it as done would never try again."""
+        result = await self.data_entities_processor.on_records_deleted_cascade(
+            record_ids, self.connector_id
+        )
+        return (
+            isinstance(result, dict)
+            and result.get("success") is True
+            and not result.get("failed_records")
+        )
 
     async def _keep_tickets(self, records: list[Record]) -> None:
         """Keep unanswered stored tickets and their attachments through a full sync's unlink.
@@ -1455,11 +1472,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 record_ids.extend(await self._with_attachment_ids(existing))
         return record_ids
 
-    async def _remove_records_outside_date_filters(self, record_type: RecordType) -> int:
+    async def _remove_records_outside_date_filters(self, record_type: RecordType) -> int | None:
         """Remove stored records a narrowed date filter no longer admits.
 
         The modified filter moves the export's start forward, so a full sync never
-        re-reads, and so never removes, anything last changed before it.
+        re-reads, and so never removes, anything last changed before it. Returns how many
+        were removed, or None when the delete failed.
         """
         if not any(
             self.sync_filters
@@ -1478,10 +1496,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 record.source_created_at, record.source_updated_at
             ):
                 removed_ids.extend(await self._with_attachment_ids(record))
-        if removed_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
+        if removed_ids and not await self._delete_records(removed_ids):
+            self.logger.error(
+                "Zendesk: removing %d %s records outside the date filters failed",
+                len(removed_ids), record_type.value,
             )
+            return None
         return len(removed_ids)
 
     async def _with_attachment_ids(self, record: Record) -> list[str]:
@@ -1811,6 +1831,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             removed_articles = await self._remove_records_outside_date_filters(
                 RecordType.WEBPAGE
             )
+            if removed_articles is None:
+                # Recorded as done, those articles would keep what the older model indexed.
+                self._skip("Help Center articles")
+                return 0
             if removed_articles:
                 self.logger.info(
                     f"Zendesk: removed {removed_articles} articles and attachments "

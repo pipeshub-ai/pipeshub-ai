@@ -85,7 +85,7 @@ def mock_data_entities_processor(mock_tx_store):
     proc.ensure_team_app_edge = AsyncMock()
     proc.on_user_group_deleted = AsyncMock(return_value=True)
     proc.note_kept_user_group = AsyncMock()
-    proc.on_records_deleted_cascade = AsyncMock()
+    proc.on_records_deleted_cascade = AsyncMock(return_value={"success": True, "deleted_records": [], "failed_records": []})
     proc.on_record_group_deleted = AsyncMock(return_value=True)
     proc.on_updated_record_permissions = AsyncMock()
     proc.reindex_existing_records = AsyncMock()
@@ -4148,6 +4148,21 @@ class TestArticleSyncPoint:
         assert datasource.incremental_articles.await_args.kwargs["start_time"] == DEFAULT_INCREMENTAL_START_TIME
         assert states[ARTICLES_SYNC_POINT_KEY]["articleModel"] == ARTICLE_CONTENT_MODEL
 
+    async def test_an_article_model_re_read_whose_date_filter_removal_failed_stays_owed(
+        self, zendesk_connector
+    ) -> None:
+        self._one_article(zendesk_connector, end_time=1700000500)
+        states = _stateful_sync_points(
+            zendesk_connector, {ARTICLES_SYNC_POINT_KEY: {"lastEndTime": 1700000000}},
+        )
+        zendesk_connector._remove_records_outside_date_filters = AsyncMock(return_value=None)
+
+        await zendesk_connector._sync_help_center_articles()
+
+        assert states[ARTICLES_SYNC_POINT_KEY]["lastEndTime"] == 1700000000
+        assert "articleModel" not in states[ARTICLES_SYNC_POINT_KEY]
+        assert zendesk_connector.full_sync_coverage().complete is False
+
     async def test_an_article_indexed_by_an_older_model_is_queued_again(
         self, zendesk_connector, mock_tx_store
     ) -> None:
@@ -5581,6 +5596,42 @@ class TestNarrowedDateFilter:
             ["rec-old"], "zd-conn-1"
         )
 
+    @pytest.mark.parametrize("answer", [
+        pytest.param({"success": False, "reason": "store down"}, id="failed"),
+        pytest.param({"success": True, "failed_records": [{"record_id": "rec-old"}]}, id="partly-failed"),
+    ])
+    async def test_a_failed_removal_is_not_counted_as_done(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor, answer
+    ) -> None:
+        """The processor answers a failed delete instead of raising."""
+        self._modified_after(zendesk_connector, 2_000)
+        old = MagicMock(id="rec-old", external_record_id="1",
+                        source_created_at=500, source_updated_at=1_000)
+        mock_tx_store.get_records_by_record_type = AsyncMock(return_value=[old])
+        mock_data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=answer)
+
+        assert await zendesk_connector._remove_records_outside_date_filters(RecordType.TICKET) is None
+
+    async def test_a_ticket_refresh_whose_date_filter_removal_failed_stays_owed(
+        self, zendesk_connector
+    ) -> None:
+        datasource = _ready(zendesk_connector)
+        datasource.incremental_tickets = AsyncMock(return_value=_make_response(
+            data={"tickets": [], "end_of_stream": True}
+        ))
+        states = _stateful_sync_points(
+            zendesk_connector, {SYNC_POINT_KEY: {"lastEndTime": 100, "grantModel": 2}}
+        )
+        zendesk_connector._refresh_ticket_grants = True
+        zendesk_connector._remove_records_outside_date_filters = AsyncMock(return_value=None)
+
+        await zendesk_connector._sync_tickets()
+
+        assert states[SYNC_POINT_KEY]["grantModel"] == 2
+        assert states[SYNC_POINT_KEY]["lastEndTime"] == 100
+        assert zendesk_connector._ticket_sync_complete is False
+
     async def test_nothing_is_read_without_a_date_filter(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
     ) -> None:
@@ -6180,6 +6231,23 @@ class TestRunSyncAdditions:
         assert states[SYNC_POINT_KEY].get("grantModel") == stamped
         assert await zendesk_connector._ticket_grants_outdated() is (stamped is None)
 
+    async def test_a_retried_ticket_gone_at_the_source_stays_pending_while_its_delete_fails(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor
+    ) -> None:
+        """The processor answers a failed delete instead of raising; dropped from the retry list, the ticket would
+        stay stored with what the older model kept."""
+        datasource = _ready(zendesk_connector)
+        datasource.show_ticket = AsyncMock(
+            return_value=_make_response(success=False, status_code=404, error="Not Found")
+        )
+        stored = MagicMock(id="rec-5", external_record_id="5")
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(
+            return_value={"success": False, "reason": "store down"}
+        )
+
+        assert await zendesk_connector._retry_pending_tickets(["5"]) == {"5"}
+
     async def test_a_ticket_set_aside_has_its_grants_replaced_when_retried(self, zendesk_connector) -> None:
         """It missed the grant changes of the run it failed in, and an unchanged ticket's
         grants are otherwise only added to."""
@@ -6536,11 +6604,12 @@ class _ZendeskGraph:
                 self.user_groups[group.source_user_group_id] = group
                 note(CollectionNames.GROUPS.value, group.source_user_group_id)
 
-        async def on_records_deleted_cascade(record_ids, _connector_id) -> None:
+        async def on_records_deleted_cascade(record_ids, _connector_id) -> dict:
             self.records = {
                 external_id: record for external_id, record in self.records.items()
                 if record.id not in record_ids
             }
+            return {"success": True, "deleted_records": [], "failed_records": []}
 
         async def on_record_group_deleted(external_id, _connector_id) -> bool:
             self.record_groups.discard(external_id)
@@ -7227,6 +7296,20 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
             record_id for call in processor.clear_projected_properties.await_args_list for record_id in call.args[0]
         }
         assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+
+    async def test_a_model_refresh_whose_delete_of_a_gone_ticket_failed_stays_owed(self, graph) -> None:
+        """The processor answers a failed delete instead of raising; taken as done, 102 would stay stored and no
+        later run would look for it."""
+        await self._seed(graph)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], "grantModel": 2}
+        processor = graph.connector.data_entities_processor
+        processor.on_records_deleted_cascade = AsyncMock(return_value={"success": False, "reason": "store down"})
+
+        await graph.connector.run_sync()
+
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == 2
+        assert "102" in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
+        assert graph.connector._ticket_sync_complete is False
 
     async def test_a_model_refresh_that_cannot_list_stored_tickets_stays_owed(
         self, graph, mock_tx_store
