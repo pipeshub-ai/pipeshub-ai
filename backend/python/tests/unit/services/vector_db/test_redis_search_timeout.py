@@ -1,4 +1,4 @@
-"""A Redis search leg sends its own TIMEOUT, and a reply the server cut short is never read as complete (``_search_once``)."""
+"""A Redis search leg sends its own TIMEOUT, and a reply the server cut short is never read as complete: it is flagged, never dropped."""
 from __future__ import annotations
 
 import asyncio
@@ -16,11 +16,9 @@ from app.services.vector_db.models import (
 )
 from app.services.vector_db.redis import redis_vector
 from app.services.vector_db.redis.config import RedisVectorConfig
-from app.services.vector_db.redis.errors import (
-    SearchTimedOut,
-    classify_redis_search_error,
-)
+from app.services.vector_db.redis.errors import classify_redis_search_error
 from app.services.vector_db.redis.utils import (
+    ft_search_cut,
     ft_search_warnings,
     parse_ft_scored_keys,
     parse_ft_search_reply,
@@ -83,11 +81,27 @@ def test_a_cut_leg_flags_its_hits_and_notes_the_reason() -> None:
         assert redis_vector.RedisVectorService._flag_cut(hits, {}, decisive="dense") == hits and noted == []
 
 
-def test_an_empty_answer_from_a_cut_deciding_leg_is_a_timeout_not_no_match() -> None:
-    with degraded_notice.collect() as noted, pytest.raises(SearchTimedOut) as raised:
-        redis_vector.RedisVectorService._flag_cut([], {"dense": "timeout"}, decisive="dense")
-    assert noted == ["timeout"] and classify_redis_search_error(raised.value) is SearchFailureKind.TIMEOUT
-    assert redis_vector.RedisVectorService._flag_cut([], {"lexical": "timeout"}, decisive="dense") == []   # the KNN leg saw every candidate
+def test_an_empty_answer_from_a_cut_deciding_leg_is_empty_and_flagged_not_raised() -> None:
+    """As OpenSearch answers a search some shards failed: the request is flagged, the answer stands."""
+    with degraded_notice.collect() as noted:
+        assert redis_vector.RedisVectorService._flag_cut([], {"dense": "timeout"}, decisive="dense") == []
+    assert noted == ["timeout"]
+
+
+def test_each_redisearch_warning_is_read_as_what_it_says_about_the_matches() -> None:
+    def reply(*warnings: bytes) -> dict:
+        return {b"results": [], b"warning": list(warnings)}
+
+    assert ft_search_cut(reply(b"Timeout limit was reached")) == "timeout"
+    assert ft_search_cut(reply(b"Max prefix expansions limit was reached")) == "partial"
+    assert ft_search_cut(reply(b"Shard failed to execute the query due to insufficient memory")) == "partial"
+    assert ft_search_cut(reply(b"Max prefix expansions limit was reached", b"Timeout limit was reached")) == "timeout"
+    # The TIMEOUT sent was above the server's foreground maximum and was lowered to it: the query still ran to its end.
+    capped = (b"Query TIMEOUT exceeded the configured maximum (search-_max-foreground-timeout-limit) while search-workers is disabled;"
+              b" effective timeout was capped")
+    assert ft_search_cut(reply(capped)) is None
+    assert ft_search_cut(reply(capped, b"Timeout limit was reached")) == "timeout"
+    assert ft_search_cut(reply()) is None and ft_search_cut([0]) is None
 
 
 def _bare_service() -> redis_vector.RedisVectorService:
@@ -101,6 +115,43 @@ def _bare_service() -> redis_vector.RedisVectorService:
     svc._require_complete_for_read = _checked  # type: ignore[method-assign]
     svc._confirm_complete_after_read = _checked  # type: ignore[method-assign]
     return svc
+
+
+class _SearchClient:
+    """A search client as redis-py's: ``execute_command`` takes a pool connection first (``acquire``), and ``client()`` is a client that
+    holds one for its block, taking it on entry."""
+
+    def __init__(self, run: object, acquire: object = None) -> None:
+        self._run, self._acquire = run, acquire
+        outer = self
+
+        class _Held:
+            async def __aenter__(self) -> "_Held":
+                await outer._take()
+                return self
+
+            async def __aexit__(self, *_exc: object) -> None:
+                return None
+
+            async def execute_command(self, *cmd: object) -> object:
+                return await outer._run(*cmd)  # type: ignore[operator]
+
+        self._held = _Held
+
+    async def _take(self) -> None:
+        if self._acquire is not None:
+            await self._acquire()  # type: ignore[operator]
+
+    def client(self) -> object:
+        return self._held()
+
+    async def execute_command(self, *cmd: object) -> object:
+        await self._take()
+        return await self._run(*cmd)  # type: ignore[operator]
+
+
+def _hit_reply(*warnings: bytes) -> dict:
+    return {b"results": [{b"id": b"p:c:1", b"score": 1.0, b"extra_attributes": {b"__knn_distance": b"0.1"}}], b"warning": list(warnings)}
 
 
 async def test_a_reread_that_completes_clears_the_cut_of_the_read_it_replaced() -> None:
@@ -127,7 +178,7 @@ async def test_a_scoped_search_reports_only_the_cut_of_the_candidates_it_returns
     svc = _bare_service()
     calls: list[int] = []
 
-    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int, **_: object) -> list[SearchResult]:
+    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int) -> list[SearchResult]:
         calls.append(limit)
         if len(calls) == 1:
             return svc._flag_cut([SearchResult(id="refused", score=1.0)], {"dense": "timeout"}, decisive="dense")
@@ -145,7 +196,7 @@ async def test_a_scoped_search_reports_only_the_cut_of_the_candidates_it_returns
 async def test_a_scoped_search_still_reports_the_cut_of_the_answer_it_returns() -> None:
     svc = _bare_service()
 
-    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int, **_: object) -> list[SearchResult]:
+    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int) -> list[SearchResult]:
         return svc._flag_cut([SearchResult(id="kept", score=1.0)], {"lexical": "timeout"}, decisive="dense")
 
     svc._search_once = search_once  # type: ignore[method-assign]
@@ -156,19 +207,7 @@ async def test_a_scoped_search_still_reports_the_cut_of_the_answer_it_returns() 
     assert [h.degraded for h in found] == ["timeout"] and noted == ["timeout"]
 
 
-def _scoped_answer(svc: redis_vector.RedisVectorService, cut: dict[str, str]) -> None:
-    """``_search_once`` answers one hit the exact rule refuses, from legs cut as ``cut`` says; fewer hits than asked, so the loop stops."""
-
-    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int, *,
-                          decisive_cut: set[str] | None = None) -> list[SearchResult]:
-        return svc._flag_cut([SearchResult(id="refused", score=1.0)], cut, decisive="dense", seen=decisive_cut)
-
-    svc._search_once = search_once  # type: ignore[method-assign]
-    svc._exact_scope = staticmethod(  # type: ignore[method-assign]
-        lambda req, results, count=True: [r for r in results if r.id != "refused"])
-
-
-async def test_a_scoped_answer_the_exact_rule_empties_after_the_deciding_leg_was_cut_is_a_timeout() -> None:
+async def test_a_scoped_answer_the_exact_rule_empties_after_the_deciding_leg_was_cut_is_empty_and_flagged() -> None:
     svc = _bare_service()
 
     async def scope_query(idx: str, scope_filter: object) -> str:
@@ -183,34 +222,76 @@ async def test_a_scoped_answer_the_exact_rule_empties_after_the_deciding_leg_was
     svc._exact_scope = staticmethod(  # type: ignore[method-assign]
         lambda req, results, count=True: [r for r in results if r.id != "refused"])
     req = HybridSearchRequest(text_query="hello", limit=5, scope_filter=object())  # type: ignore[arg-type]
-    with degraded_notice.collect() as noted, pytest.raises(SearchTimedOut) as raised:
-        await svc._run_single_hybrid_query("idx", "c", req)
-    assert classify_redis_search_error(raised.value) is SearchFailureKind.TIMEOUT
-    assert noted == []      # as for a cut leg with no hits: the retry answers it, this attempt publishes nothing
-
-
-async def test_a_scoped_answer_emptied_after_only_the_lexical_leg_was_cut_is_empty() -> None:
-    """The KNN leg saw every candidate, so nothing passing the rule is a real answer, flagged by the lexical leg's cut."""
-    svc = _bare_service()
-    _scoped_answer(svc, {"lexical": "timeout"})
-    req = HybridSearchRequest(dense_query=[0.1], limit=5, scope_filter=object())  # type: ignore[arg-type]
     with degraded_notice.collect() as noted:
         assert await svc._run_single_hybrid_query("idx", "c", req) == []
     assert noted == ["timeout"]
 
 
-async def test_search_once_reports_a_cut_deciding_leg_to_its_caller() -> None:
+async def test_a_cut_query_with_no_hits_leaves_the_other_queries_of_its_batch_their_answers() -> None:
+    """One ``query_nearest_points`` call answers or fails as a whole, so a query the server cut short to nothing must not raise: the other
+    queries' answers are usable, and the cut one is flagged."""
     svc = _bare_service()
 
-    async def text_only(idx: str, query: str, limit: int, *, heard: object = None) -> list[SearchResult]:
-        heard({b"warning": [b"Timeout limit was reached"]})  # type: ignore[operator]
-        return [SearchResult(id="1", score=1.0)]
+    async def run(*cmd: object) -> dict:
+        if "lonely" in cmd[2]:      # type: ignore[operator]
+            return {b"results": [], b"warning": [b"Timeout limit was reached"]}
+        return _hit_reply()
 
-    svc._text_only_search = text_only  # type: ignore[method-assign]
-    seen: set[str] = set()
-    with degraded_notice.collect():
-        await svc._search_once("idx", "c", HybridSearchRequest(text_query="hello", limit=1), 1, decisive_cut=seen)
-    assert seen == {"text"}
+    svc.client = _SearchClient(run)  # type: ignore[assignment]
+    with degraded_notice.collect() as noted:
+        cut, whole = await svc.query_nearest_points(
+            "c", [HybridSearchRequest(text_query="lonely", limit=3), HybridSearchRequest(dense_query=[0.1, 0.2], limit=3, with_payload=False)],
+        )
+    assert cut == [] and [(h.id, h.degraded) for h in whole] == [("1", None)]
+    assert noted == ["timeout"]
+
+
+async def test_a_leg_cut_by_another_limit_keeps_its_hits_marked_partial() -> None:
+    svc = _bare_service()
+
+    async def run(*cmd: object) -> dict:
+        return _hit_reply(b"Max prefix expansions limit was reached")
+
+    svc.client = _SearchClient(run)  # type: ignore[assignment]
+    with degraded_notice.collect() as noted:
+        [hits] = await svc.query_nearest_points("c", [HybridSearchRequest(dense_query=[0.1, 0.2], limit=3, with_payload=False)])
+    assert [(h.id, h.degraded) for h in hits] == [("1", "partial")] and noted == ["partial"]
+
+
+async def test_a_capped_timeout_is_not_a_cut() -> None:
+    svc = _bare_service()
+    capped = (b"Query TIMEOUT exceeded the configured maximum (search-_max-foreground-timeout-limit) while search-workers is disabled;"
+              b" effective timeout was capped")
+
+    async def run(*cmd: object) -> dict:
+        return _hit_reply(capped) if "KNN" in cmd[2] else {b"results": [], b"warning": [capped]}  # type: ignore[operator]
+
+    svc.client = _SearchClient(run)  # type: ignore[assignment]
+    with degraded_notice.collect() as noted:
+        [hits] = await svc.query_nearest_points("c", [HybridSearchRequest(dense_query=[0.1, 0.2], limit=3, with_payload=False)])
+        [empty] = await svc.query_nearest_points("c", [HybridSearchRequest(text_query="hello", limit=3)])
+    assert [(h.id, h.degraded) for h in hits] == [("1", None)] and empty == [] and noted == []
+
+
+def _slow_pool(sent: list[tuple], clock: dict[str, float]) -> _SearchClient:
+    """A client whose pool connection takes most of what the deadline left to get."""
+
+    async def acquire() -> None:
+        clock["left"] = 0.3
+
+    async def run(*cmd: object) -> dict:
+        sent.append(cmd)
+        return {b"results": [], b"warning": []}
+
+    return _SearchClient(run, acquire)
+
+
+async def _with_clock(clock: dict[str, float], call: object) -> None:
+    redis_vector.seconds_left, real = (lambda: clock["left"]), redis_vector.seconds_left
+    try:
+        await call  # type: ignore[misc]
+    finally:
+        redis_vector.seconds_left = real
 
 
 async def test_the_text_legs_timeout_is_read_after_the_schema_checks_not_before() -> None:
@@ -219,12 +300,11 @@ async def test_the_text_legs_timeout_is_read_after_the_schema_checks_not_before(
     svc = redis_vector.RedisVectorService(RedisVectorConfig(host="localhost", port=6379))
     sent: list[tuple] = []
 
-    class Client:
-        async def execute_command(self, *cmd: object) -> dict:
-            sent.append(cmd)
-            return {b"results": [], b"warning": []}
+    async def run(*cmd: object) -> dict:
+        sent.append(cmd)
+        return {b"results": [], b"warning": []}
 
-    svc.client = Client()  # type: ignore[assignment]
+    svc.client = _SearchClient(run)  # type: ignore[assignment]
     clock = {"left": 10.0}
 
     async def slow_check(*_args: object) -> None:
@@ -237,62 +317,75 @@ async def test_the_text_legs_timeout_is_read_after_the_schema_checks_not_before(
 
     svc._require_complete_for_read = checked  # type: ignore[method-assign]
     svc._confirm_complete_after_read = checked  # type: ignore[method-assign]
-    redis_vector.seconds_left, real = (lambda: clock["left"]), redis_vector.seconds_left
-    try:
-        await svc._text_only_search("idx", "hello", 5)
-    finally:
-        redis_vector.seconds_left = real
+    await _with_clock(clock, svc._text_only_search("idx", "hello", 5))
     [cmd] = sent
     assert cmd[cmd.index("TIMEOUT") + 1] == str(300 - redis_vector._REPLY_MARGIN_MS)
 
 
-def _two_leg_service(lexical_error: BaseException) -> tuple[redis_vector.RedisVectorService, dict[str, bool]]:
-    """A service whose lexical leg fails at once while its KNN leg is still waiting on the server."""
+async def test_every_legs_timeout_is_read_once_a_connection_is_held() -> None:
+    """Waiting for a pool connection (or opening one) spends the deadline too, and the server starts the TIMEOUT clock only when it runs
+    the command: a TIMEOUT read before the wait would let the server's flagged partial reply arrive after the caller gave up."""
+    for req in (HybridSearchRequest(text_query="hello", limit=3), HybridSearchRequest(text_query="hello", dense_query=[0.1], limit=3)):
+        svc = _bare_service()
+        sent: list[tuple] = []
+        clock = {"left": 10.0}
+        svc.client = _slow_pool(sent, clock)  # type: ignore[assignment]
+        await _with_clock(clock, svc.query_nearest_points("c", [req]))
+        assert sent and {cmd[cmd.index("TIMEOUT") + 1] for cmd in sent} == {str(300 - redis_vector._REPLY_MARGIN_MS)}, req
+
+
+class _Leg:
+    """A leg waiting on the server until it is cancelled, which it must be: its wait never ends on its own. Its cancellation cleanup
+    takes a step of its own, so a caller that did not await it would return before ``cleaned``."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.cancelled = False
+        self.cleaned = False
+
+    async def wait(self) -> object:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            await asyncio.sleep(0)
+            self.cleaned = True
+            raise
+        raise AssertionError("unreachable")
+
+
+async def test_a_failed_leg_cancels_the_other_and_awaits_its_cleanup_before_its_search_slot_is_freed() -> None:
     svc = _bare_service()
-    dense = {"started": False, "finished": False}
+    dense = _Leg()
 
-    class Client:
-        async def execute_command(self, *cmd: object) -> object:
-            if "WITHSCORES" in cmd:
-                await asyncio.sleep(0)
-                raise lexical_error
-            dense["started"] = True
-            try:
-                await asyncio.sleep(30)
-            finally:
-                dense["finished"] = True
-            return {b"results": [], b"warning": []}
+    async def run(*cmd: object) -> object:
+        if "WITHSCORES" in cmd:
+            await dense.started.wait()
+            raise ResponseError("Timeout limit was reached")
+        return await dense.wait()
 
-    svc.client = Client()  # type: ignore[assignment]
-    return svc, dense
-
-
-async def test_a_failed_leg_stops_the_other_before_its_search_slot_is_freed() -> None:
-    svc, dense = _two_leg_service(ResponseError("Timeout limit was reached"))
+    svc.client = _SearchClient(run)  # type: ignore[assignment]
     slots = svc._search_slots.get()
     free = slots._value
     req = HybridSearchRequest(text_query="hello", dense_query=[0.1, 0.2], limit=3)
     with pytest.raises(ResponseError):
-        await svc.query_nearest_points("c", [req])
-    assert dense["started"] and dense["finished"]          # cancelled and awaited, not left running on the server's capacity
+        await asyncio.wait_for(svc.query_nearest_points("c", [req]), timeout=5)
+    assert dense.cancelled and dense.cleaned          # cancelled and awaited, not left running on the server's capacity
     assert slots._value == free
 
 
-async def test_a_failed_request_stops_its_siblings_before_the_batch_raises() -> None:
+async def test_a_failed_request_cancels_its_siblings_and_awaits_their_cleanup_before_the_batch_raises() -> None:
     svc = _bare_service()
-    sibling = {"finished": False}
+    sibling = _Leg()
 
     async def run(idx: str, collection: str, req: HybridSearchRequest) -> list[SearchResult]:
         if req.limit == 1:
-            await asyncio.sleep(0)
-            raise SearchTimedOut("cut")
-        try:
-            await asyncio.sleep(30)
-        finally:
-            sibling["finished"] = True
-        return []
+            await sibling.started.wait()
+            raise ResponseError("Timeout limit was reached")
+        return await sibling.wait()  # type: ignore[return-value]
 
     svc._run_single_hybrid_query = run  # type: ignore[method-assign]
-    with pytest.raises(SearchTimedOut):
-        await svc.query_nearest_points("c", [HybridSearchRequest(limit=1), HybridSearchRequest(limit=2)])
-    assert sibling["finished"]
+    with pytest.raises(ResponseError):
+        await asyncio.wait_for(svc.query_nearest_points("c", [HybridSearchRequest(limit=1), HybridSearchRequest(limit=2)]), timeout=5)
+    assert sibling.cancelled and sibling.cleaned

@@ -119,7 +119,7 @@ def _searches(filt: FilterExpression) -> dict[str, HybridSearchRequest]:
 
 class TestRedisSearchUnderTimeout:
     """A search leg past its timeout answers with part of its matches, often none, in a reply that looks complete over RESP2: it must
-    reach the caller as degraded or as a timeout, never as "nothing matched"."""
+    reach the caller flagged as degraded, never as "nothing matched"."""
 
     async def test_a_search_leg_sends_its_own_timeout_so_the_servers_default_does_not_cut_it(self, redis_service, seeded) -> None:
         col, filt = seeded          # the server's own search-timeout is 1 ms here
@@ -128,19 +128,14 @@ class TestRedisSearchUnderTimeout:
                 [hits] = await redis_service.query_nearest_points(col, [req])
             assert len(hits) == 10 and all(h.degraded is None for h in hits) and noted == [], name
 
-    async def test_a_leg_cut_by_its_timeout_is_flagged_or_raised_never_answered_as_complete(self, redis_service, seeded, monkeypatch) -> None:
+    async def test_a_leg_cut_by_its_timeout_is_flagged_never_answered_as_complete(self, redis_service, seeded, monkeypatch) -> None:
         col, filt = seeded
         monkeypatch.setattr(redis_vector, "_SEARCH_TIMEOUT_MS", 1, raising=False)
         for name, req in _searches(filt).items():
             with degraded_notice.collect() as noted:
-                try:
-                    [hits] = await redis_service.query_nearest_points(col, [req])
-                except redis_vector.SearchTimedOut:          # nothing found before the cut: a timeout, which the search retry answers
-                    hits = None
-            if hits is None:
-                assert noted == ["timeout"], name
-            else:
-                assert hits and all(h.degraded == "timeout" for h in hits) and "timeout" in noted, (name, len(hits), noted)
+                [hits] = await redis_service.query_nearest_points(col, [req])
+            # Nothing found before the cut is flagged as the hits are: the request reads as cut short, not as "nothing matched".
+            assert "timeout" in noted and all(h.degraded == "timeout" for h in hits), (name, len(hits), noted)
 
 
 class TestRedisKeyScan:

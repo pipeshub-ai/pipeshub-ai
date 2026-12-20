@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app import platform_events
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
+from app.core.org_context import spawn_in_request
 from app.modules.retrieval import degraded_notice
 from app.services.permissions.scope_fields import (
     PATH_IDS_FIELD,
@@ -105,7 +106,6 @@ from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.errors import (
     FilterFieldNotIndexed,
     IndexBackfilling,
-    SearchTimedOut,
     classify_redis_search_error,
 )
 from app.services.vector_db.redis.utils import (
@@ -113,7 +113,7 @@ from app.services.vector_db.redis.utils import (
     coerce_payload_hash_value,
     decode_hash_doc,
     filter_expression_to_redis_query,
-    ft_search_warnings,
+    ft_search_cut,
     hash_doc_to_payload,
     parse_aggregate_rows,
     parse_ft_scored_keys,
@@ -135,7 +135,7 @@ from app.utils.request_deadline import seconds_left
 from redis.exceptions import ResponseError
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Callable, Coroutine, Mapping
 
     import redis.asyncio as aioredis
     from app.services.redis.connection_provider import RedisClient
@@ -181,10 +181,10 @@ def _search_timeout() -> tuple[str, str]:
 _T = TypeVar("_T")
 
 
-async def _all_or_cancel(*aws: Awaitable[_T]) -> list[_T]:
-    """Every awaitable's result, in order; when one fails (or this is cancelled), the rest are cancelled and awaited before the error
+async def _all_or_cancel(*coros: Coroutine[Any, Any, _T]) -> list[_T]:
+    """Every coroutine's result, in order; when one fails (or this is cancelled), the rest are cancelled and awaited before the error
     is raised. A bare gather leaves them running: the search slot its caller holds would be freed while they still load the server."""
-    tasks = [asyncio.ensure_future(aw) for aw in aws]
+    tasks = [spawn_in_request(coro) for coro in coros]
     try:
         return list(await asyncio.gather(*tasks))
     except BaseException:
@@ -1576,15 +1576,10 @@ class RedisVectorService(IVectorDBService):
         asked = req.limit
         while True:
             # A candidate set the loop widens past is not the answer: only the returned one's cut is published.
-            decisive_cut: set[str] = set()
             with degraded_notice.held() as noted:
-                found = await self._search_once(idx, collection_name, req, asked, decisive_cut=decisive_cut)
+                found = await self._search_once(idx, collection_name, req, asked)
             kept = self._exact_scope(req, found, count=False)
             if len(kept) >= req.limit or len(found) < asked or asked >= MAX_SCOPE_CANDIDATES:
-                if not kept and decisive_cut:
-                    # The cut deciding leg's hits were all refused by the exact rule: as empty as a cut leg with no hits, which
-                    # _flag_cut raises inside the held block too, so neither publishes this attempt's notices.
-                    raise SearchTimedOut(f"the {next(iter(decisive_cut))} leg of a scoped Redis search ran out of time before it found anything")
                 for reason in noted:
                     degraded_notice.note(reason)
                 if len(kept) != len(found):      # counted once, on the answer that is returned, not on every widening
@@ -1602,13 +1597,8 @@ class RedisVectorService(IVectorDBService):
         collection_name: str,
         req: HybridSearchRequest,
         limit: int,
-        *,
-        decisive_cut: set[str] | None = None,
     ) -> list[SearchResult]:
         """Search for ``limit`` points (a lexical and a KNN ``FT.SEARCH``, fused by RRF) and return SearchResult list.
-
-        ``decisive_cut``, when given, gets the name of the deciding leg if that leg was cut short: hits the caller filters
-        afterwards may all go, and an answer emptied that way is a timeout too (see :meth:`_flag_cut`).
 
         When ``dense_query`` is None the caller expects text-only search
         (e.g. no embedding model configured).  All other errors propagate so
@@ -1631,18 +1621,18 @@ class RedisVectorService(IVectorDBService):
         await self._require_indexed(idx, search_query, filter_query)
         await self._require_complete_for_read(idx, search_query, filter_query)
 
-        # What each leg's replies said: a leg cut short by its TIMEOUT answered with part of its matches, maybe none.
+        # What each leg's replies said: a leg the server cut short (its TIMEOUT, or another limit) answered with part of its matches, maybe none.
         cut: dict[str, str] = {}
 
         def _heard(leg: str, reply: Any) -> None:  # noqa: ANN401
             # A leg read again for a tie answers from its last reply alone, so an earlier reply's cut does not outlive it.
             cut.pop(leg, None)
-            if warnings := ft_search_warnings(reply):
-                cut[leg] = "timeout" if any("timeout" in w.lower() for w in warnings) else "partial"
+            if reason := ft_search_cut(reply):
+                cut[leg] = reason
 
         if req.dense_query is None:
             found = await read_leg(lambda size: self._text_only_search(idx, search_query, size, heard=partial(_heard, "text")), limit)
-            return self._flag_cut(found, cut, decisive="text", seen=decisive_cut)
+            return self._flag_cut(found, cut, decisive="text")
 
         # The legs are searched apart and fused here, not by FT.HYBRID: inside a leg Redis ranks equal scores by where it holds the points,
         # and a point's rank in a leg sets its fused score, so two copies of one corpus would answer differently.
@@ -1652,7 +1642,7 @@ class RedisVectorService(IVectorDBService):
 
         async def _keys(leg: str, cmd: list[Any], field: str | None = None) -> list[tuple[str, float]]:
             try:
-                reply = await self.search_client.execute_command(*cmd, *_search_timeout())  # type: ignore
+                reply = await self._bounded_search(*cmd)
             except ResponseError as e:
                 await self._refuse_if_unknown_field(idx, e, search_query, filter_query)
                 raise
@@ -1676,7 +1666,7 @@ class RedisVectorService(IVectorDBService):
         key_score_pairs = rrf([[key for key, _ in answer] for answer in answers], limit, _RRF_CONSTANT)
 
         if not key_score_pairs:
-            return self._flag_cut([], cut, decisive="dense", seen=decisive_cut)
+            return self._flag_cut([], cut, decisive="dense")
 
         if not req.with_payload and req.scope_filter is None:
             return self._flag_cut([
@@ -1685,7 +1675,7 @@ class RedisVectorService(IVectorDBService):
                     score=score,
                 )
                 for key, score in key_score_pairs
-            ], cut, decisive="dense", seen=decisive_cut)
+            ], cut, decisive="dense")
 
         # Pipeline HGETALL for each key to retrieve full document payload.
         # All fields including dynamic metadata_* keys are returned in one shot.
@@ -1701,25 +1691,20 @@ class RedisVectorService(IVectorDBService):
             payload = hash_doc_to_payload(doc)
             results.append(SearchResult(id=point_id, score=score, payload=payload))
 
-        return self._flag_cut(results, cut, decisive="dense", seen=decisive_cut)
+        return self._flag_cut(results, cut, decisive="dense")
 
     @staticmethod
-    def _flag_cut(
-        results: list[SearchResult], cut: dict[str, str], *, decisive: str, seen: set[str] | None = None,
-    ) -> list[SearchResult]:
-        """The provider contract for a search answered from part of its legs' matches: every leg's reason is noted (so an empty answer is
-        flagged too) and the hits carry the first. Empty because the leg that sees every candidate (``decisive``: the KNN leg, or the text
-        leg of a search without a vector) was cut short is not "nothing matched": that raises, and the search retry answers it as a timeout."""
+    def _flag_cut(results: list[SearchResult], cut: dict[str, str], *, decisive: str) -> list[SearchResult]:
+        """The provider contract for a search answered from part of its legs' matches: the hits are kept, each carries the reason of the leg
+        that sees every candidate (``decisive``: the KNN leg, or the text leg of a search without a vector) or else of the leg that was cut,
+        and every leg's reason is noted, so an answer left empty by the cut is flagged too. Raising instead would fail every other query of
+        the batch with it (one ``query_nearest_points`` call answers or fails as a whole), though their answers are usable."""
         if not cut:
             return results
-        if seen is not None and decisive in cut:
-            seen.add(decisive)
         for reason in sorted(set(cut.values())):
             degraded_notice.note(reason)
-        if not results and decisive in cut:
-            raise SearchTimedOut(f"the {decisive} leg of a Redis search ran out of time before it found anything")
         reason = cut.get(decisive) or next(iter(cut.values()))
-        logger.warning("redis_search.cut", extra={"legs_cut": ",".join(sorted(cut)), "reason": reason})
+        logger.warning("redis_search.cut", extra={"legs_cut": ",".join(sorted(cut)), "reason": reason, "hits": len(results)})
         return [replace(r, degraded=reason) for r in results]
 
     @staticmethod
@@ -1792,7 +1777,7 @@ class RedisVectorService(IVectorDBService):
         raw = await self._ft_query(
             "FT.SEARCH", idx, query or "*",
             "WITHSCORES", "LIMIT", "0", str(limit),
-            client=self.search_client, bounded=True,
+            bounded=True,
         )
         if heard is not None:
             heard(raw)
@@ -2018,17 +2003,25 @@ class RedisVectorService(IVectorDBService):
         if not wanted <= known:
             raise FilterFieldNotIndexed(idx, wanted - known)
 
+    async def _bounded_search(self, *cmd: Any) -> Any:  # noqa: ANN401
+        """A search leg's command, on the RESP3 search client, with its own TIMEOUT read once a pool connection is held: waiting for a free
+        connection (or opening one) spends the caller's deadline too, and the server starts the TIMEOUT clock only when it runs the command.
+        A TIMEOUT read before that could outlast the deadline, and the server's flagged partial reply would arrive after the caller gave up."""
+        async with self.search_client.client() as held:  # type: ignore[union-attr]
+            return await held.execute_command(*cmd, *_search_timeout())
+
     async def _ft_query(
-        self, command: str, idx: str, query: str, *args: Any, client: RedisClient | None = None, bounded: bool = False,  # noqa: ANN401
+        self, command: str, idx: str, query: str, *args: Any, bounded: bool = False,  # noqa: ANN401
     ) -> Any:  # noqa: ANN401
-        """``FT.SEARCH`` / ``FT.AGGREGATE`` with the query checked against the schema and the dialect pinned (on ``client``, by default the
-        RESP2 one). ``bounded`` adds the search leg's own TIMEOUT."""
+        """``FT.SEARCH`` / ``FT.AGGREGATE`` with the query checked against the schema and the dialect pinned. ``bounded`` runs it as a
+        search leg (:meth:`_bounded_search`)."""
         await self._require_indexed(idx, query)
         await self._require_complete_for_read(idx, query)
-        # Read after the checks, which can take round trips of their own: a TIMEOUT read before them could outlast the caller's deadline.
-        bound = _search_timeout() if bounded else ()
         try:
-            reply = await (client or self.client).execute_command(command, idx, query, *_DIALECT, *args, *bound)  # type: ignore
+            if bounded:
+                reply = await self._bounded_search(command, idx, query, *_DIALECT, *args)
+            else:
+                reply = await self.client.execute_command(command, idx, query, *_DIALECT, *args)  # type: ignore
         except ResponseError as e:
             await self._refuse_if_unknown_field(idx, e, query)
             raise

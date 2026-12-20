@@ -29,11 +29,6 @@ def classify_redis_search_error(error: BaseException) -> SearchFailureKind | Non
     return None
 
 
-class SearchTimedOut(RedisTimeoutError):
-    """A search leg ran past its ``TIMEOUT`` and answered with nothing: not "no match", so it is a timeout, which the search retry
-    answers (the leg could not look at every candidate)."""
-
-
 class FilterFieldNotIndexed(NonRetryableError):
     """A query names a field the index schema does not hold.
 

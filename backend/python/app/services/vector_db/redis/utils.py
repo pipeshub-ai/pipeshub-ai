@@ -632,6 +632,21 @@ def ft_search_warnings(reply: Any) -> list[str]:  # noqa: ANN401
     return [_decode(w) for w in _as_map(reply).get("warning") or ()]
 
 
+# RediSearch's query warnings: every one says the reply may hold only part of the matches (cut by the TIMEOUT, by the prefix expansion
+# limit, by a shard out of memory or by slots that could not be read), but for the notice that a TIMEOUT above the foreground maximum was
+# lowered to it, which changes no answer. Only the first is a run out of time.
+_TIMED_OUT_WARNING = "Timeout limit was reached"
+_COMPLETE_WARNINGS = ("effective timeout was capped",)
+
+
+def ft_search_cut(reply: Any) -> str | None:  # noqa: ANN401
+    """Why an ``FT.SEARCH`` reply holds only part of its matches (``timeout``, or ``partial`` for another limit), None for a whole one."""
+    warnings = [w for w in ft_search_warnings(reply) if not any(text in w for text in _COMPLETE_WARNINGS)]
+    if not warnings:
+        return None
+    return "timeout" if any(_TIMED_OUT_WARNING in w for w in warnings) else "partial"
+
+
 def _resp3_results(reply: dict) -> list[dict[str, Any]]:
     return [_as_map(entry) for entry in _as_map(reply).get("results") or ()]
 

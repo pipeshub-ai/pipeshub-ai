@@ -23,6 +23,7 @@ from app.services.vector_db.models import (
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.redis_vector import RedisVectorService, _check_version
 from tests.support.redis_schema import with_schema
+from tests.unit.services.vector_db.redis_mocks import holding
 
 # ---------------------------------------------------------------------------
 # Version check helper
@@ -64,7 +65,7 @@ def redis_config() -> RedisVectorConfig:
 
 @pytest.fixture
 def mock_redis_client() -> AsyncMock:
-    client = AsyncMock()
+    client = holding(AsyncMock())
     client.ping = AsyncMock(return_value=True)
     client.info = AsyncMock(return_value={"redis_version": "8.4.0"})
     client.execute_command = AsyncMock()
@@ -464,7 +465,7 @@ def _make_redis_service() -> RedisVectorService:
     from app.services.vector_db.redis.redis_vector import RedisVectorService
     svc = RedisVectorService.__new__(RedisVectorService)
     svc.config = MagicMock()
-    svc.client = MagicMock()
+    svc.client = holding(MagicMock())
     svc.client.pipeline = MagicMock()
     svc.client.execute_command = AsyncMock()
     svc.client.delete = AsyncMock()

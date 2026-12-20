@@ -19,6 +19,7 @@ from app.services.vector_db.filters import (
     ScopeFilterUnsupported,
 )
 from tests.unit.services.vector_db import scope_requests as sr
+from tests.unit.services.vector_db.redis_mocks import holding
 
 if TYPE_CHECKING:
     from app.services.vector_db.models import HybridSearchRequest
@@ -459,7 +460,7 @@ async def test_the_scope_tags_are_created_case_sensitive_and_the_others_are_not(
     from app.services.vector_db.redis.redis_vector import RedisVectorService
 
     svc = RedisVectorService(RedisVectorConfig(host="localhost", port=6379))
-    svc.client = AsyncMock()
+    svc.client = holding(AsyncMock())
     for name, kind in (("pathIds", "keyword"), ("aclScope", "keyword"), ("scopeStamp", "keyword"), ("connectorIds", "keyword"),
                        ("scopeFieldsVersion", "integer"), ("metadata.orgId", "keyword")):
         await svc.create_index("col", name, {"type": kind})
