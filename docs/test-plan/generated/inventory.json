@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
  "claimedTestFiles": 4615,
- "claimedTests": 50632,
+ "claimedTests": 50635,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -10015,7 +10015,7 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "files": 23,
-   "tests": 233,
+   "tests": 236,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
@@ -10024,7 +10024,7 @@
    "testsByLevel": {
     "contract": 16,
     "integration": 5,
-    "unit": 212
+    "unit": 215
    },
    "markers": {
     "memory_extraction": 1
@@ -10148,7 +10148,7 @@
      "path": "backend/python/tests/unit/harness/test_memories.py",
      "level": "unit",
      "markers": [],
-     "tests": 23
+     "tests": 24
     },
     {
      "path": "backend/python/tests/unit/harness_core/memories/test_compiler_band.py",
@@ -10166,7 +10166,7 @@
      "path": "backend/python/tests/unit/harness_core/memories/test_render.py",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/memories/__tests__/memories.test.tsx",
