@@ -935,16 +935,30 @@ def _alike_groups(titles: Mapping[str, str]) -> dict[str, str]:
     return {record: first[words] for words, group in members.items() if len(group) > 1 for record in group}
 
 
-def _split_across_joiner(request: str, words: frozenset[str]) -> bool:
-    """Whether the request puts words of one alike title on both sides of a joiner, neither side's a part of the
-    other's: "Third Quarter Results and Q3 Results", "the third quarter and the results"; not "the Q3 results,
-    especially the results"."""
-    pieces = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in _request_pieces(request)])
-    for i, piece in enumerate(pieces):
-        if piece in _JOINERS or _JOINER_MARK_RE.fullmatch(piece):
-            left, right = words & set(pieces[:i]), words & set(pieces[i + 1:])
-            if left and right and not (left < right or right < left):
-                return True
+def _split_across_joiner(request: str, words: frozenset[str], spellings: list[str]) -> bool:
+    """Whether the request asks for two alike titles (``words``, written as in ``spellings``) as two documents, at a
+    joiner: different words of them on the two sides, neither side's a part of the other's ("the third quarter and the
+    results"); or the same words, each side in its own title's spelling ("Third Quarter Results and Q3 Results"). A word
+    of them only repeated after the joiner is one document ("the Results Board Pack, especially the results")."""
+    pieces = _request_pieces(request)
+    marks = [p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in pieces]
+    canonical, raw = _quarters(marks), marks
+    raw_titles = [{_word(p) for p in _request_pieces(title)} for title in spellings]
+    common = set.intersection(*raw_titles) if raw_titles else set()
+    own = [title - common for title in raw_titles]
+
+    def joiner_positions(seq: list[str]) -> list[int]:
+        return [i for i, piece in enumerate(seq) if piece in _JOINERS or _JOINER_MARK_RE.fullmatch(piece)]
+
+    for i, j in zip(joiner_positions(canonical), joiner_positions(raw)):
+        left, right = words & set(canonical[:i]), words & set(canonical[i + 1:])
+        if not left or not right or left < right or right < left:
+            continue
+        if left != right:
+            return True
+        raw_left, raw_right = set(raw[:j]), set(raw[j + 1:])
+        if any(own[m] & raw_left and own[n] & raw_right for m in range(len(own)) for n in range(len(own)) if m != n):
+            return True
     return False
 
 
@@ -985,7 +999,10 @@ def _whole_read_decision(
     # Titles alike word for word ("Third Quarter Results" and "Q3 Results" once a quarter is one word) are one
     # candidate to the rules below: no title word of their own tells them apart. Asked for on both sides of a joiner,
     # they are two documents; chosen, the one the ranking leads with is read, and neither when it leads with another.
-    if any(_split_across_joiner(request, words) for words in {frozenset(_visible_words(titles[r])) for r in group}):
+    by_words: dict[frozenset[str], list[str]] = {}
+    for record in group:
+        by_words.setdefault(frozenset(_visible_words(titles[record])), []).append(record)
+    if any(_split_across_joiner(request, words, [titles[r] for r in members]) for words, members in by_words.items()):
         return None, "named_joined"
     target, reason = _decide(
         request, [group.get(r, r) for r in records], {r: t for r, t in titles.items() if group.get(r, r) == r},
