@@ -584,6 +584,13 @@ def test_the_alike_pair_named_off_the_ranking_gets_no_read() -> None:
     assert _whole_read_target("Summarize the Q3 board pack", _order("8A1C"), titles) is None  # a leads, board pack asked
 
 
+@pytest.mark.parametrize(("order", "expected"), [("5A5B", None), ("4A4B3C", None), ("9A1B", "a")])
+def test_alike_titles_keep_their_own_passages_for_the_share_rule(order: str, expected: str | None) -> None:
+    # One candidate to naming, two documents to the share rule: 5 and 5 passages is no 60 % for either.
+    titles = {"a": "Third Quarter Results", "b": "Q3 Results", "c": "SOC 3 Report"}
+    assert _whole_read_target("Summarize the document", _order(order), titles) == expected
+
+
 def test_the_third_record_named_by_its_own_words_is_still_read() -> None:
     assert _whole_read_target("Summarize the SOC 3 report", _order("8C1A1B"), _ALIKE_AND_SOC) == "c"
 

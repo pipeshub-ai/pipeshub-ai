@@ -1009,6 +1009,9 @@ def _whole_read_decision(
     target, reason = _decide(
         request, [group.get(r, r) for r in records], {r: t for r, t in titles.items() if group.get(r, r) == r},
     )
+    if reason == "unnamed_share":
+        # Alike titles are one candidate to naming only: their passages are still two documents' to the share rule.
+        return _share_target(records)
     if target is None or target not in group.values():
         return target, reason
     asked = set(_quarters([_word(p) for p in _request_pieces(request)]))
@@ -1052,6 +1055,13 @@ def _decide(request: str, records: list[str], titles: Mapping[str, str]) -> tupl
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.
             return None, "named_joined"
         return target, "named" if target == top else "named_off_ranking"
+    return _share_target(records)
+
+
+def _share_target(records: list[str]) -> tuple[str | None, str]:
+    """The share rule: the first passage's record, when it holds at least `_TARGET_SHARE` of the passages and no other
+    record more than half as many."""
+    top = records[0]
     counts = sorted((records.count(r) for r in set(records) if r != top), reverse=True)
     held = records.count(top)
     if held < _TARGET_SHARE * len(records) or (counts and 2 * counts[0] > held):
