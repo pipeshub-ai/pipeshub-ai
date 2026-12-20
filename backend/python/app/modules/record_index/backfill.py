@@ -10,6 +10,15 @@ skipping one is not.
 
 A run stops after ``MAX_PAGES_PER_RUN`` pages and says it is unfinished, so one
 large connector never holds a worker; the next run continues from the checkpoint.
+
+**Insert seqlock.** A page's scope parts are computed between two reads of the
+connector's app document (structure generation, unsafe mark, pending roots). Equal, and
+no root pending: the stamps are trusted. Otherwise a structural change committed while
+they were computed, or a subtree is being rewritten, and every document of the page is
+inserted on the stale marker (undecided: the graph admits it) until the sweep stamps
+it. The scope part is written only when a document is inserted: a document that is
+already there takes its attributes, and keeps the scope part the scope jobs own
+(`RecordIndex.upsert`).
 """
 
 from __future__ import annotations
@@ -20,12 +29,26 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
+from app.config.constants.arangodb import CollectionNames
 from app.models.entities import parse_source_attributes
 from app.modules.record_index.access import resolve_access
 from app.modules.record_index.document import BuildNotes, build_document
+from app.modules.record_index.scope_target import micros_now
+from app.services.permissions.pending import parse
+from app.services.permissions.scope_fields import ScopeFields
+from app.services.permissions.structure_generation import (
+    PENDING_KEY,
+    UNSAFE_KEY,
+    same_mark,
+    structure_generation_of,
+    unsafe_mark,
+)
 from app.services.vector_db.membership import of_other_org
+from app.services.vector_db.scope_steps import NO_STEPS, ScopeSteps
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.modules.record_index.catalog import AttributeCatalog
     from app.services.permissions.projector import ScopeProjector
     from app.services.vector_db.record_index import RecordIndex, RecordIndexDocument
@@ -69,6 +92,8 @@ class BackfillReport:
     written: int = 0
     deleted: int = 0
     legacy: int = 0
+    #: documents written `legacy` because the connector changed, or had a root pending, while their scope part was computed
+    unsettled: int = 0
     after: str | None = None
     notes: BuildNotes = field(default_factory=BuildNotes)
 
@@ -85,6 +110,7 @@ class RecordIndexBackfill:
         self, graph_provider: Any, index: RecordIndex, checkpoints: CheckpointStore, *,  # noqa: ANN401
         catalog: AttributeCatalog | None = None, projector: ScopeProjector | None = None,
         page_size: int = PAGE_SIZE, max_pages: int = MAX_PAGES_PER_RUN,
+        now: Callable[[], int] = micros_now, steps: ScopeSteps = NO_STEPS,
     ) -> None:
         reason = unavailable_reason(graph_provider)
         if reason is not None:
@@ -96,6 +122,8 @@ class RecordIndexBackfill:
         self._projector = projector
         self._page_size = page_size
         self._max_pages = max_pages
+        self._now = now
+        self._steps = steps
 
     async def run_connector(self, org_id: str, connector_id: str, *, restart: bool = False) -> BackfillReport:
         cid = uuid.uuid4().hex[:12]
@@ -111,10 +139,11 @@ class RecordIndexBackfill:
         logger.info("record index backfill %s: connector %s starts after %s", cid, connector_id, report.after or "the start")
         await self._index.ensure_collection()
         while report.pages < self._max_pages:
+            await self._steps.reached("record_index.page", connector_id)
             page = await self._graph.page_records_for_vector_membership_backfill(
                 connector_id, report.after, self._page_size,
             )
-            if page and not await self._write_page(org_id, page, report, cid):
+            if page and not await self._write_page(org_id, connector_id, page, report, cid):
                 report.status = RunStatus.WRITE_PENDING
                 logger.warning("record index backfill %s: connector %s page after %s not completed; retried next run",
                                cid, connector_id, report.after or "the start")
@@ -136,11 +165,23 @@ class RecordIndexBackfill:
                     cid, connector_id, report.pages, report.after)
         return report
 
-    async def _write_page(self, org_id: str, page: list[dict[str, Any]], report: BackfillReport, cid: str) -> bool:
+    async def _structure(self, connector_id: str) -> tuple[int | None, object, bool] | None:
+        """What a stamp is trusted against: the connector's structure generation, its unsafe mark, and whether a root is pending. None when
+        the app document cannot say (never "nothing changed")."""
+        app = await self._graph.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True) or {}
+        try:
+            pending, mark = bool(parse(app.get(PENDING_KEY))), unsafe_mark(app.get(UNSAFE_KEY))
+        except ValueError:      # (PendingUnreadable is one)
+            return None
+        generation = structure_generation_of(app)
+        return None if generation is None else (generation, mark, pending)
+
+    async def _write_page(self, org_id: str, connector_id: str, page: list[dict[str, Any]], report: BackfillReport, cid: str) -> bool:
         own = [r for r in page if not of_other_org(r, org_id)]
         live = [str(r["_key"]) for r in own if not r.get("isDeleted")]
         gone = [str(r["_key"]) for r in own if r.get("isDeleted")]
         documents: list[RecordIndexDocument] = []
+        before, fence = await self._structure(connector_id), self._now()
         if live:
             # Without raise_on_error a failed read answers [], which reads as every live record deleted.
             docs = {str(d.get("_key") or d.get("id")): d
@@ -148,6 +189,12 @@ class RecordIndexBackfill:
             rows = await self._graph.get_record_query_rows(org_id, record_ids=live, pushdown={})
             access = await resolve_access(self._graph, org_id, list(docs.values()), projector=self._projector,
                                           correlation_id=cid)
+            after = await self._structure(connector_id)
+            if before is None or after is None or before[0] != after[0] or not same_mark(before[1], after[1]) or before[2] or after[2]:
+                marker = ScopeFields.stale().to_payload()
+                for key in access.payloads:
+                    access.payloads[key] = {**access.payloads[key], **marker}
+                report.unsettled += len(access.payloads)
             report.legacy += len(access.legacy)
             gone.extend(access.skipped)
             for row in rows:
@@ -160,7 +207,7 @@ class RecordIndexBackfill:
                     source_attributes=parse_source_attributes(row.get("sourceAttributes")),
                 ))
             gone.extend(k for k in live if k not in docs)
-        written = await self._index.upsert(documents)
+        written = await self._index.upsert(documents, fence=fence)
         if not written.completed:
             return False
         removed = await self._index.delete(org_id, sorted(set(gone)))

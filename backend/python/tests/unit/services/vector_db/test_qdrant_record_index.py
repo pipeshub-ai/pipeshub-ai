@@ -148,6 +148,8 @@ class _Http:
 
     async def request(self, *, type_: type, method: str, url: str, json: Any = None) -> dict:  # noqa: ANN401
         self.requests.append((method, url, json))
+        if "/points/batch" in url:      # one status per operation
+            return {"result": [{"status": self.status} for _ in json["operations"]]}
         return {"result": {"status": self.status}}
 
 
@@ -156,6 +158,7 @@ class _Client:
         self.http = type("H", (), {"client": _Http(status, version)})()
         self.created: list[dict] = []
         self.version = version
+        self.held: set[str] = set()
 
     async def info(self) -> Any:  # noqa: ANN401
         if not self.version:
@@ -164,6 +167,9 @@ class _Client:
 
     async def create_collection(self, **kw: Any) -> None:  # noqa: ANN401
         self.created.append(kw)
+
+    async def retrieve(self, *, ids: list[str], **kw: Any) -> list[Any]:  # noqa: ANN401
+        return [type("P", (), {"id": i})() for i in ids if i in self.held]
 
 
 class _Service:
@@ -188,9 +194,9 @@ def _doc() -> RecordIndexDocument:
 
 
 def test_only_a_completed_write_counts_as_written() -> None:
-    done = asyncio.run(qri.QdrantRecordIndex(_Service("completed")).upsert([_doc()]))  # type: ignore[arg-type]
+    done = asyncio.run(qri.QdrantRecordIndex(_Service("completed")).upsert([_doc()], fence=1))  # type: ignore[arg-type]
     assert done.completed and done.written == 1
-    pending = asyncio.run(qri.QdrantRecordIndex(_Service("wait_timeout")).upsert([_doc()]))  # type: ignore[arg-type]
+    pending = asyncio.run(qri.QdrantRecordIndex(_Service("wait_timeout")).upsert([_doc()], fence=1))  # type: ignore[arg-type]
     assert not pending.completed and pending.written == 0 and pending.status == "wait_timeout"
     acked = asyncio.run(qri.QdrantRecordIndex(_Service("acknowledged")).delete("org", ["r1"]))  # type: ignore[arg-type]
     assert not acked.completed
@@ -198,10 +204,25 @@ def test_only_a_completed_write_counts_as_written() -> None:
 
 def test_a_write_waits_and_names_its_timeout_and_points_have_no_vector() -> None:
     service = _Service("completed")
-    asyncio.run(qri.QdrantRecordIndex(service).upsert([_doc()]))  # type: ignore[arg-type]
+    asyncio.run(qri.QdrantRecordIndex(service).upsert([_doc()], fence=1))  # type: ignore[arg-type]
     method, url, body = service.client.http.client.requests[0]
-    assert method == "PUT" and "wait=true" in url and f"timeout={qri.WRITE_WAIT_SECONDS}" in url
-    assert body["points"][0]["vector"] == {} and body["points"][0]["id"] == qri.point_id("org", "r1")
+    assert method == "POST" and url.split("?")[0].endswith("/points/batch") and "wait=true" in url and f"timeout={qri.WRITE_WAIT_SECONDS}" in url
+    (insert,) = body["operations"]
+    point = insert["upsert"]["points"][0]
+    assert insert["upsert"]["update_mode"] == "insert_only"
+    assert point["vector"] == {} and point["id"] == qri.point_id("org", "r1") and point["payload"]["scopeFence"] == 1
+
+
+def test_a_document_already_there_takes_its_attributes_and_keeps_its_scope_part() -> None:
+    service = _Service("completed")
+    service.client.held.add(qri.point_id("org", "r1"))
+    doc = _doc()
+    doc.access = {"scopeStamp": "container", "connectorIds": ["jira-1"]}
+    asyncio.run(qri.QdrantRecordIndex(service).upsert([doc], fence=1))  # type: ignore[arg-type]
+    (attributes,) = service.client.http.client.requests[0][2]["operations"]
+    assert attributes["set_payload"]["points"] == [qri.point_id("org", "r1")]
+    assert attributes["set_payload"]["payload"]["attr_kw"] == ["status=DONE"]
+    assert not {"scopeStamp", "connectorIds", "scopeFence"} & set(attributes["set_payload"]["payload"])      # owned by the scope jobs
 
 
 def test_point_ids_are_stable_and_differ_by_org() -> None:

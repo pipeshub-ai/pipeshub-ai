@@ -22,6 +22,35 @@ The same `ScopeFilter` that admits a vector point admits a document: `scope_expr
 Inherited access is stored as the container id, so a re-share writes nothing. A record that cannot be stamped exactly is
 written `legacy`, which no filter admits. Every `RecordIndex` read takes a `ScopeFilter`; there is no unscoped read.
 
+A query names one of three sets of the same filter (`RecordIndexQuery.arm`): `ADMITTED` (the stamps decide and admit),
+`UNDECIDED` (the stamps cannot decide: a connector not current, a path under a pending root, a container connector being
+synced or blocked, a `legacy` or stale document) and `CANDIDATES`, their union. `scope_expr.stamp_admits`, `stamp_hides` and
+`undecided` partition every document (`test_scope_partition.py`); the undecided ones are admitted by the graph, so a count is
+exact from the index alone only when the connector is `app_is_exact` and its undecided count is 0, and otherwise is the
+admitted count plus the graph's answer on the undecided ids.
+
+### Who writes the scope part
+
+Writes are split. A document's attributes are written by the record index backfill; its scope part
+(`SCOPE_PART_KEYS`: the stamp, path, scopes, version, generation and membership) is written only when the document is
+inserted, and after that only by the scope jobs, under `scopeFence` (a write carries its start time in microseconds and is
+refused where the stored fence is as new or newer):
+
+- **Insert (the seqlock).** The backfill reads the connector's structure generation, unsafe mark and pending roots before it
+  reads a page from the graph and again after; if they moved, cannot be read, or a root is pending, the page's new documents
+  get the stale marker (`legacy`, version 0) instead of the stamp it read. A document already there keeps its scope part.
+- **Rewrite.** `ScopeRewriteJob` stamps the documents of a rewritten subtree after its vector points, under the same epoch
+  checks, reads them back, and leaves the root pending if any did not end exact. A change that names no structure but
+  changes a named stamp keeps the root too.
+- **Back-fill.** Each page of `ScopeBackfill` stamps the page's documents as well.
+- **Sweep.** `ScopeSweep` (every 300 s in the indexing service) back-fills a connector never back-filled for this
+  version and generation, up to 60 s of pages per pass, and then stamps the documents of current connectors that carry no stamp
+  of this version and generation (`unstamped_ids`, 2,000 per pass), under the connector's lease.
+
+`RecordIndexScope` (`app/modules/record_index/scope_target.py`) is the one writer: per record it writes only documents that
+exist, reads each back, re-reads the graph, and gives a record up to three rounds; whatever is still wrong ends on the stale
+marker, and a marker that does not land raises. The writers are on by default (`permissions.mode.SCOPE_FIELDS_ON`, a constant).
+
 ## Backends
 
 `IVectorDBService.record_index()` returns the backend's index, or None. Capabilities: `exact_count`, `facets` (exact
@@ -124,4 +153,8 @@ and field-list read, like Jira Cloud's.
 | Index counts equal graph counts on the demo fixture | `tests/integration/record_index/test_qdrant_record_index.py` |
 | No record or attribute visible without a grant or readable record; restricted fields excluded | catalog, document and integration tests |
 | A store without a record index still constructs and returns None | `tests/unit/services/vector_db/test_record_index_stores.py` |
+| Admitted, undecided and hidden partition every document; the store's sets equal the reference | `tests/unit/services/vector_db/test_scope_partition.py`, `tests/integration/vector_db/test_record_index_scope_qdrant.py` |
+| Answers equal the graph's for every viewer, settled and at every step of a rewrite, back-fill, sync and insert | `tests/permissions/test_record_index_parity.py` (and on Qdrant, the integration file above) |
+| An insert racing a structural change is stale, not wrong; a stale document is stamped by the sweep | `tests/unit/modules/record_index/test_access_and_backfill.py`, `test_record_index_parity.py` |
+| Fenced, read-back stamping; a marker that does not land raises | `tests/permissions/test_record_index_scope_target.py` |
 | Contract: the example meets it, supported majors are pinned with no clock read, alias collisions never drop a pack | `test_pack_contract.py`, `test_packs.py` |

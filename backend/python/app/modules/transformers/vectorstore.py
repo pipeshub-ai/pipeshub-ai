@@ -3010,7 +3010,7 @@ class VectorStore(Transformer):
                 "vector filters until backfilled",
                 virtual_record_id,
             )
-        # Scope fields (permission model): written only while ACL_SCOPE_FIELDS is on. A failure never fails indexing; the
+        # Scope fields (permission model): written while `scope_fields_enabled`. A failure never fails indexing; the
         # point is marked stale and the post-index resync or the back-fill recomputes it.
         scope = None
         bound_org = getattr(record, "org_id", None) or org_id

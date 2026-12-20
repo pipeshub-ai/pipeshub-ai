@@ -54,6 +54,11 @@ class _Graph:
         self.edge_failures = edge_failures
         self.deleted: set[str] = set()
         self.record_read_fails = False
+        self.apps: dict[str, dict[str, Any]] = {"jira-1": {"_key": "jira-1", "scopeProjectionGeneration": 3}}
+
+    async def get_document(self, key: str, collection: str, **_: Any) -> dict[str, Any] | None:  # noqa: ANN401
+        assert collection == "apps"
+        return dict(self.apps[key]) if key in self.apps else None
 
     async def get_edges_from_node(self, node_id: str, edge_collection: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         key = node_id.split("/", 1)[1]
@@ -88,12 +93,14 @@ class _Index:
         self.calls = 0
         self.pending_calls = pending_calls
         self.ensured = 0
+        self.fences: list[int] = []
 
     async def ensure_collection(self) -> None:
         self.ensured += 1
 
-    async def upsert(self, documents: list[Any]) -> WriteOutcome:
+    async def upsert(self, documents: list[Any], *, fence: int) -> WriteOutcome:
         self.calls += 1
+        self.fences.append(fence)
         if self.calls in self.pending_calls:
             return WriteOutcome(completed=False, status="wait_timeout")
         for d in documents:
@@ -287,3 +294,56 @@ def test_a_graph_store_that_cannot_serve_record_query_rows_is_refused_before_any
     graph.serves = lambda method: method != "get_record_query_rows"  # type: ignore[attr-defined]
     with pytest.raises(BackfillUnavailable, match="does not serve get_record_query_rows"):
         RecordIndexBackfill(graph, _Index(), InMemoryCheckpointStore())  # type: ignore[arg-type]
+
+
+class _CommitsDuringProjection(_Projector):
+    """A structural change commits while the page's stamps are computed (between the writer's two reads of the app document)."""
+
+    def __init__(self, graph: _Graph, change: dict[str, Any]) -> None:
+        super().__init__()
+        self.graph, self.change = graph, change
+
+    async def project(self, org_id: str, app_id: str, record_ids: list[str]) -> dict[str, Projection]:
+        self.graph.apps["jira-1"].update(self.change)
+        return await super().project(org_id, app_id, record_ids)
+
+
+def _stamps(index: _Index) -> dict[str, str]:
+    """The stamp, or "stale" for the stale marker (no stamp of any version: the sweep stamps it)."""
+    return {k: "stale" if d.access["scopeFieldsVersion"] == 0 else d.access["scopeStamp"] for k, d in index.docs.items()}
+
+
+@pytest.mark.parametrize("change", [{"scopeProjectionGeneration": 4}, {"scopeProjectionUnsafe": 99}, {"scopeProjectionPendingRoots": '{"r0": 4}'}],
+                         ids=["generation_moved", "unsafe_mark_written", "root_registered"])
+def test_a_page_whose_connector_changed_while_its_stamps_were_computed_is_inserted_stale(change: dict[str, Any]) -> None:
+    graph = _Graph([_doc("r0"), _doc("r1")])
+    index, checkpoints = _Index(), InMemoryCheckpointStore()
+    job = RecordIndexBackfill(graph, index, checkpoints, projector=_CommitsDuringProjection(graph, change))  # type: ignore[arg-type]
+    report = _run(job.run_connector(ORG, "jira-1"))
+    assert report.status is RunStatus.DONE and _stamps(index) == {"r0": "stale", "r1": "stale"}
+    assert report.unsettled == 2 and report.legacy == 0
+    assert all(d.access["recordGroupIds"] == ["g1"] for d in index.docs.values())      # the membership is still written
+
+
+def test_a_page_of_a_connector_with_a_root_pending_is_inserted_stale_and_one_settled_is_trusted() -> None:
+    graph = _Graph([_doc("r0")])
+    graph.apps["jira-1"]["scopeProjectionPendingRoots"] = '{"r9": 3}'
+    index = _Index()
+    report = _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector()).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
+    assert _stamps(index) == {"r0": "stale"} and report.unsettled == 1
+    graph.apps["jira-1"].pop("scopeProjectionPendingRoots")
+    index = _Index()
+    report = _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector(), now=lambda: 1234).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
+    assert _stamps(index) == {"r0": "container"} and report.unsettled == 0 and index.fences == [1234]
+
+
+@pytest.mark.parametrize("app", [{"_key": "jira-1", "scopeProjectionGeneration": "x"},
+                                 {"_key": "jira-1", "scopeProjectionGeneration": 3, "scopeProjectionPendingRoots": "{not json"},
+                                 {"_key": "jira-1", "scopeProjectionGeneration": 3, "scopeProjectionUnsafe": "x"}],
+                         ids=["generation_unreadable", "pending_unreadable", "unsafe_mark_unreadable"])
+def test_an_app_document_that_cannot_say_what_changed_gives_the_stale_marker_never_a_trusted_stamp(app: dict[str, Any]) -> None:
+    graph = _Graph([_doc("r0")])
+    graph.apps["jira-1"] = app
+    index = _Index()
+    _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector()).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
+    assert _stamps(index) == {"r0": "stale"}

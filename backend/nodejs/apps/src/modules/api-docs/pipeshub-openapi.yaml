@@ -6901,8 +6901,8 @@ components:
       type: string
       description: |
         Why this deployment cannot search any connector with its stored permissions: `serving_off`
-        (`ACL_FILTER_MODE` is `legacy`, so scope-filter serving is disabled; `ACL_SCOPE_FIELDS` may still
-        write the stored permissions ahead of it) or `store_unsupported` (the vector store cannot filter by them).
+        (`ACL_FILTER_MODE` is `legacy`, so scope-filter serving is disabled; the stored permissions are
+        still written ahead of it) or `store_unsupported` (the vector store cannot filter by them).
       enum: [serving_off, store_unsupported]
     ConnectorPermissionFilter:
       type: object

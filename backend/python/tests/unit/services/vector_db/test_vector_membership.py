@@ -30,6 +30,14 @@ from tests.support.vector_db import (
 )
 from tests.support.write_batch import with_write_path_defaults, write_batch
 
+
+@pytest.fixture(autouse=True)
+def _scope_fields_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Written for the membership arrays and the base index set alone; scope fields (on by default) add a scope write per sync and their
+    # own indexes, covered in tests/permissions and test_scope_fields_*.
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
+
+
 if TYPE_CHECKING:
     from app.modules.transformers.vectorstore import VectorStore
 
