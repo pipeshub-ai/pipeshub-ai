@@ -1384,6 +1384,7 @@ class TokenRefreshService:
             return
 
         self.logger.debug(f"Scheduling token refresh for connector {connector_id} (type: {connector_type})")
+        stops = self._stops  # before any await: a stop() during the immediate refresh or the graph read arms nothing
 
         # Calculate refresh delay
         delay, refresh_time = self._calculate_refresh_delay(token)
@@ -1413,7 +1414,7 @@ class TokenRefreshService:
 
         # Cancel any existing task
         self._cancel_existing_refresh_task(connector_id)
-        before, stops = self._refresh_tasks.get(connector_id), self._stops
+        before = self._refresh_tasks.get(connector_id)
 
         try:
             if not await self._connector_writable(connector_id):

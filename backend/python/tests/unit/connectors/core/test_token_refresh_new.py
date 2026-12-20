@@ -563,3 +563,17 @@ class TestSelfReschedule:
         svc.graph_provider = MagicMock(get_document=AsyncMock(side_effect=get_document))
         await svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=3600))
         assert "c1" not in svc._refresh_tasks
+
+    @pytest.mark.asyncio
+    async def test_a_schedule_overtaken_by_stop_during_the_immediate_refresh_arms_nothing(self) -> None:
+        svc = _make_service(graph_provider=MagicMock(get_document=AsyncMock(return_value={"status": "ACTIVE"})))
+        svc._running = True
+
+        async def refresh_now(*_a: object, **_kw: object) -> tuple:
+            await svc.stop()
+            return _make_token(expires_in=3600), True
+
+        svc._refresh_token_immediately = AsyncMock(side_effect=refresh_now)
+        await svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=60))
+        svc._refresh_token_immediately.assert_awaited_once()
+        assert "c1" not in svc._refresh_tasks
