@@ -627,12 +627,13 @@ stop_block="$(awk '/if \$FLAG_STOP; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_
 check "stop enables all profiles" "$stop_block" 'COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"'
 uninstall_profiles_block="$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"
 check "uninstall enables all profiles" "$uninstall_profiles_block" 'COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"'
-# The list is every profile a Compose file the installer runs names (build files are for development only).
+# The list is every profile a Compose file the installer runs names (build files are for development only), and otel,
+# the edge collector's profile, whose overlay Compose file is not in this repository.
 _all_profiles="$(sed -n 's/^ALL_COMPOSE_PROFILES="\(.*\)"$/\1/p' "$INNER_INSTALLER" | tr ',' '\n' | sort -u)"
-_compose_profiles="$(for f in "$COMPOSE_DIR"/docker-compose*.yml; do
+_compose_profiles="$({ for f in "$COMPOSE_DIR"/docker-compose*.yml; do
     [[ "$(basename "$f")" == docker-compose.build.* ]] && continue
     sed -n 's/^ *profiles: *\[\(.*\)\].*/\1/p' "$f"
-  done | tr ',' '\n' | tr -d ' "' | sed '/^$/d' | sort -u)"
+  done; echo otel; } | tr ',' '\n' | tr -d ' "' | sed '/^$/d' | sort -u)"
 check_exact "stop and uninstall enable every profile of the Compose files" "$_all_profiles" "$_compose_profiles"
 check "stop removes orphans" "$stop_block" "down --remove-orphans"
 check "stop uses COMPOSE_PROJECT_NAME from .env" "$stop_block" 'PROJECT_NAME="$(resolve_project_name)"'
@@ -712,16 +713,20 @@ eval "$(extract_fn opt_in_profiles "$INNER_INSTALLER")"
 _saved_env_val() { :; }
 eval "$(extract_fn _unquote "$INNER_INSTALLER")"
 eval "$(extract_fn env_assignments "$INNER_INSTALLER")"
+eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
 eval "$(extract_fn env_copy_left "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
 eval "$(extract_fn env_file_set "$INNER_INSTALLER")"
 
 # The sandbox profile pairs with SANDBOX_MODE (broker, or docker while it
 # migrates); the plan step sets it before this runs (sandbox_plane_test.sh).
-dp() { DATA_STORE="$1" KV_STORE_TYPE="$2" MESSAGE_BROKER="$3" SANDBOX_MODE="${4-broker}" derive_compose_profiles; }
+dp() { ENV_FILE="${ENV_FILE:-/nonexistent}" DATA_STORE="$1" KV_STORE_TYPE="$2" MESSAGE_BROKER="$3" SANDBOX_MODE="${4-broker}" derive_compose_profiles; }
 check "arango + kafka + redis kv" "$(dp arangodb redis kafka)" "graph-arango,broker-kafka,sandbox"
 check "neo4j + redis + redis (slim)" "$(dp neo4j redis redis)" "graph-neo4j,sandbox"
 check "eval omits sandbox" "$(DEPLOY_TYPE=eval dp neo4j redis redis '')" "graph-neo4j"
+check "the edge collector runs on OTEL_COLLECTOR_ENABLED=1 alone" "$(OTEL_CHOICE=1 dp neo4j redis redis)" "graph-neo4j,sandbox,sandbox-broker,otel"
+check_exact "and not on 0" "$(OTEL_CHOICE=0 dp neo4j redis redis)" "graph-neo4j,sandbox,sandbox-broker"
 check "neo4j + etcd + kafka (full custom)" "$(dp neo4j etcd kafka)" "graph-neo4j,kv-etcd,broker-kafka,sandbox"
 [[ -z "$(DEPLOY_TYPE=eval dp '' '' '' '')" ]] && pass "eval all-unset derives empty" || fail "eval all-unset derives empty"
 check "all-unset still includes sandbox" "$(dp '' '' '')" "sandbox"
@@ -1104,6 +1109,58 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   status=0; out="$(cd "$work" && PIPESHUB_PG_METRICS=maybe bash ./install.sh --yes --print-env-only 2>&1)" || status=$?
   [[ $status -ne 0 ]] && pass "a value other than on or off is refused" || fail "a value other than on or off is refused"
   check "the refusal names the variable" "$out" "PIPESHUB_PG_METRICS must be on or off"
+)
+
+# The edge collector's switch: the caller's value wins over the saved one, either way, and is saved, so a later run (or the
+# --upgrade a --print-env-only run hands over to) without it in the shell keeps the same profile.
+(
+  # Without --upgrade the installer checks the host first and stops below 4 CPU cores, before .env is written.
+  cores="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 0)"
+  if (( cores > 0 && cores < 4 )); then pass "the otel switch cases (skipped: ${cores} CPU cores, the installer needs 4)"; exit 0; fi
+  work="$TMP_ROOT/otel-switch"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  # A stub docker, as in the upgrade cases below: the host's real one (or none) must not decide what the installer does.
+  nodocker="$work/nodocker"; mkdir -p "$nodocker"
+  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
+  profiles() { printf ',%s,' "$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"; }
+  run() { (cd "$work" && env -u OTEL_COLLECTOR_ENABLED PATH="$nodocker:$PATH" "$@" bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1 </dev/null) \
+    || fail "the installer exits 0 (${*:-unset} ${mode:-on reuse})"; }
+  for mode in "" --reconfigure; do
+    printf "${base}OTEL_COLLECTOR_ENABLED=0\n" >"$work/.env"
+    run OTEL_COLLECTOR_ENABLED=1
+    check "a shell 1 over a saved 0 adds otel ${mode:-on reuse}" "$(profiles)" ",otel,"
+    check_exact "and saves 1, once ${mode:-on reuse}" "$(grep -c '^OTEL_COLLECTOR_ENABLED=1$' "$work/.env"):$(grep -c '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" "1:1"
+    run
+    check "the next run without it keeps otel ${mode:-on reuse}" "$(profiles)" ",otel,"
+    run OTEL_COLLECTOR_ENABLED=0
+    [[ "$(profiles)" != *",otel,"* ]] && pass "a shell 0 over a saved 1 drops otel ${mode:-on reuse}" || fail "a shell 0 over a saved 1 drops otel ${mode:-on reuse}"
+    check_exact "and saves 0 ${mode:-on reuse}" "$(grep '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" "OTEL_COLLECTOR_ENABLED=0"
+    run
+    [[ "$(profiles)" != *",otel,"* ]] && pass "the next run without it keeps otel off ${mode:-on reuse}" || fail "the next run without it keeps otel off ${mode:-on reuse}"
+  done
+  printf "$base" >"$work/.env"; mode=""
+  run
+  [[ "$(profiles)" != *",otel,"* && "$(grep -c '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" == 0 ]] \
+    && pass "unset in the shell and .env: no otel, nothing saved" || fail "unset in the shell and .env: no otel, nothing saved"
+  # A fresh install whose PIPESHUB_ENV_EXTRA sets the switch: the profile follows it on that same run.
+  rm -f "$work/.env"; printf 'OTEL_COLLECTOR_ENABLED=1\n' >"$work/extra.env"
+  run PIPESHUB_ENV_EXTRA="$work/extra.env"
+  check "OTEL_COLLECTOR_ENABLED=1 from PIPESHUB_ENV_EXTRA adds otel on the first run" "$(profiles)" ",otel,"
+  # Exported empty is no choice: a saved 1 survives a --reconfigure.
+  printf "${base}OTEL_COLLECTOR_ENABLED=1\n" >"$work/.env"; mode=--reconfigure
+  run OTEL_COLLECTOR_ENABLED=
+  check "an empty OTEL_COLLECTOR_ENABLED keeps a saved 1 across --reconfigure" "$(profiles)" ",otel,"
+  check_exact "and in .env" "$(grep '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" "OTEL_COLLECTOR_ENABLED=1"
+  mode=""
+  # A saved switch is read as the rest of the installer reads .env: an `export` line, indented, quoted.
+  for line in 'export OTEL_COLLECTOR_ENABLED=1' '  OTEL_COLLECTOR_ENABLED="1"' "OTEL_COLLECTOR_ENABLED='1'"; do
+    printf "${base}%s\n" "$line" >"$work/.env"
+    run
+    check "a saved [${line}] adds otel" "$(profiles)" ",otel,"
+  done
 )
 
 # The exporters' host ports: a port another program holds moves to the next free one (saved); a saved or own port is kept.

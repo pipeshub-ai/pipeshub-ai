@@ -16,7 +16,10 @@ dc() { $DOCKER compose --env-file "$env_file" -p pgraph-$$ -f docker-compose.yml
   -f docker-compose.postgres-graph.yml "$@"; }
 
 # The profiles install.sh derives for this mode (DATA_STORE as the wizard leaves it, Redis broker and KV, the docstore override).
-derived="$(sed -n '/^_saved_env_val() {/,/^}/p;/^opt_in_profiles() {/,/^}/p;/^derive_compose_profiles() {/,/^}/p' install.sh)"
+# Each function whole, a one-liner included (the .env readers opt_in_profiles calls come with it).
+derived="$(for f in _saved_env_val _unquote env_assignments get_existing_val env_unquoted opt_in_profiles derive_compose_profiles; do
+  awk -v fn="$f" 'index($0, fn "() {") == 1 {g = 1; s = NR} g {print} g && (/^}$/ || (NR == s && /}$/)) {exit}' install.sh
+done)"
 installer_profiles="$(ENV_FILE=/dev/null PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml \
   DATA_STORE=neo4j KV_STORE_TYPE=redis MESSAGE_BROKER=redis SANDBOX_MODE=broker bash -c "$derived"'
 derive_compose_profiles')"
