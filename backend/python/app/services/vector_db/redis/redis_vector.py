@@ -46,7 +46,7 @@ import re
 import time
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app import platform_events
 from app.config.configuration_service import ConfigurationService
@@ -135,7 +135,7 @@ from app.utils.request_deadline import seconds_left
 from redis.exceptions import ResponseError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     import redis.asyncio as aioredis
     from app.services.redis.connection_provider import RedisClient
@@ -176,6 +176,24 @@ def _search_timeout() -> tuple[str, str]:
     left = seconds_left()
     ms = _SEARCH_TIMEOUT_MS if left is None else min(_SEARCH_TIMEOUT_MS, int(left * 1000) - _REPLY_MARGIN_MS)
     return ("TIMEOUT", str(max(1, ms)))      # never 0: that is no limit at all
+
+
+_T = TypeVar("_T")
+
+
+async def _all_or_cancel(*aws: Awaitable[_T]) -> list[_T]:
+    """Every awaitable's result, in order; when one fails (or this is cancelled), the rest are cancelled and awaited before the error
+    is raised. A bare gather leaves them running: the search slot its caller holds would be freed while they still load the server."""
+    tasks = [asyncio.ensure_future(aw) for aw in aws]
+    try:
+        return list(await asyncio.gather(*tasks))
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
 # RediSearch's default dialect is 1, which drops a clause on a field that is not in the schema (the query then matches every document);
 # dialect 2 answers "Unknown field". Every FT.SEARCH / FT.AGGREGATE names it rather than depend on the server's DEFAULT_DIALECT.
 # Search queries are also checked against the schema (`_require_indexed`), so every path raises the same typed error.
@@ -368,8 +386,9 @@ class RedisVectorService(IVectorDBService):
             try:
                 await clients.get().ping()
                 await search_clients.get().ping()
-            except Exception:
-                # Caller-owned clients: a failed ping must not leak their connections.
+            except BaseException:
+                # Caller-owned clients: a failed or cancelled ping must not leak their connections (neither set is stored yet, so
+                # disconnect() could not close them).
                 _ = await clients.aclose_all(lambda client: client.aclose())
                 _ = await search_clients.aclose_all(lambda client: client.aclose())
                 raise
@@ -1534,7 +1553,7 @@ class RedisVectorService(IVectorDBService):
             async with semaphore, slots:
                 return await self._run_single_hybrid_query(idx, collection_name, req)
 
-        return list(await asyncio.gather(*[_bounded(r) for r in requests]))
+        return await _all_or_cancel(*[_bounded(r) for r in requests])
 
     # ------------------------------------------------------------------
     # Internal query helpers
@@ -1652,7 +1671,7 @@ class RedisVectorService(IVectorDBService):
         # The KNN beam is max(EF_RUNTIME, K): K keeps the window a dense-only query had, the fusion cuts to ``limit``.
         depth = max(limit * 2, 20)
         pair = {"score": lambda p: p[1], "ident": lambda p: p[0]}
-        answers = await asyncio.gather(*(read_leg(fetch, depth, **pair) for fetch in fetches))
+        answers = await _all_or_cancel(*(read_leg(fetch, depth, **pair) for fetch in fetches))
         await self._confirm_complete_after_read(idx, search_query, filter_query)
         key_score_pairs = rrf([[key for key, _ in answer] for answer in answers], limit, _RRF_CONSTANT)
 
@@ -1772,8 +1791,8 @@ class RedisVectorService(IVectorDBService):
         """
         raw = await self._ft_query(
             "FT.SEARCH", idx, query or "*",
-            "WITHSCORES", "LIMIT", "0", str(limit), *_search_timeout(),
-            client=self.search_client,
+            "WITHSCORES", "LIMIT", "0", str(limit),
+            client=self.search_client, bounded=True,
         )
         if heard is not None:
             heard(raw)
@@ -1999,13 +2018,17 @@ class RedisVectorService(IVectorDBService):
         if not wanted <= known:
             raise FilterFieldNotIndexed(idx, wanted - known)
 
-    async def _ft_query(self, command: str, idx: str, query: str, *args: Any, client: RedisClient | None = None) -> Any:  # noqa: ANN401
+    async def _ft_query(
+        self, command: str, idx: str, query: str, *args: Any, client: RedisClient | None = None, bounded: bool = False,  # noqa: ANN401
+    ) -> Any:  # noqa: ANN401
         """``FT.SEARCH`` / ``FT.AGGREGATE`` with the query checked against the schema and the dialect pinned (on ``client``, by default the
-        RESP2 one)."""
+        RESP2 one). ``bounded`` adds the search leg's own TIMEOUT."""
         await self._require_indexed(idx, query)
         await self._require_complete_for_read(idx, query)
+        # Read after the checks, which can take round trips of their own: a TIMEOUT read before them could outlast the caller's deadline.
+        bound = _search_timeout() if bounded else ()
         try:
-            reply = await (client or self.client).execute_command(command, idx, query, *_DIALECT, *args)  # type: ignore
+            reply = await (client or self.client).execute_command(command, idx, query, *_DIALECT, *args, *bound)  # type: ignore
         except ResponseError as e:
             await self._refuse_if_unknown_field(idx, e, query)
             raise

@@ -975,6 +975,21 @@ class TestPerLoopClients:
         assert plain.closed_on is asyncio.get_running_loop() and search.closed_on is asyncio.get_running_loop()
         assert svc.client is None and svc.search_client is None
 
+    @pytest.mark.asyncio
+    async def test_a_connect_cancelled_during_a_ping_closes_both_clients(self, redis_config) -> None:
+        """Cancellation is not an Exception: the clients built for the connect are closed on it too, since none is stored yet."""
+        plain, search = _recording_redis_client(), _recording_redis_client()
+        search.ping = AsyncMock(side_effect=asyncio.CancelledError())
+        provider = MagicMock()
+        provider.create_client = MagicMock(side_effect=lambda options: search if options.protocol == 3 else plain)
+        svc = with_schema(RedisVectorService(redis_config))
+
+        with patch(_GET_PROVIDER, return_value=provider), pytest.raises(asyncio.CancelledError):
+            await svc.connect()
+
+        assert plain.closed_on is asyncio.get_running_loop() and search.closed_on is asyncio.get_running_loop()
+        assert svc.client is None and svc.search_client is None
+
 
 # ---------------------------------------------------------------------------
 # Scroll Pagination Tests
