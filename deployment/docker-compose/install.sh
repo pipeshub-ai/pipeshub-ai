@@ -157,6 +157,9 @@ PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_unquote "$(_saved_e
 # own because sourcing .env below would put the saved value back over an exported PIPESHUB_PG_METRICS.
 PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_unquote "$(_saved_env_val PIPESHUB_PG_METRICS)")}"
 case "$PG_METRICS_CHOICE" in ""|on|off) ;; *) die "PIPESHUB_PG_METRICS must be on or off, not '${PG_METRICS_CHOICE}'" ;; esac
+# The edge collector's switch: the caller's value, else the saved one. Kept under its own name for the same reason (sourcing
+# .env would put the saved value back over an exported one), and saved below, so the profile and the next run agree.
+OTEL_CHOICE="${OTEL_COLLECTOR_ENABLED:-$(_unquote "$(_saved_env_val OTEL_COLLECTOR_ENABLED)")}"
 # Compose reads COMPOSE_FILE from .env only when no -f is given; the installer names its files with -f, so the
 # engine steps read the admin's list here, before .env is sourced over the installer's own COMPOSE_FILE.
 SAVED_COMPOSE_FILE="$(_unquote "$(_saved_env_val COMPOSE_FILE)")"
@@ -1009,7 +1012,7 @@ opt_in_profiles() {
   # The bundled local model server runs while the install is held to cpu (--ai-mode cpu).
   if [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; then echo "local-ai"; fi
   # The edge collector's Compose profile: its one switch is OTEL_COLLECTOR_ENABLED=1.
-  if [[ "${OTEL_COLLECTOR_ENABLED:-$(_unquote "$(_saved_env_val OTEL_COLLECTOR_ENABLED)")}" == 1 ]]; then echo otel; fi
+  if [[ "${OTEL_CHOICE:-}" == 1 ]]; then echo otel; fi
   [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
   if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
@@ -4708,6 +4711,7 @@ persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
 [[ -n "$(env_unquoted PG_MONITOR_PASSWORD)" ]] || persist_env_var PG_MONITOR_PASSWORD "'${PG_MONITOR_EXPORTED:-$(gen_secret 16)}'"
 # Written here, not in the wizard's .env, so that --reconfigure (which rewrites .env) and a reused .env both keep the choice.
 [[ -z "$PG_METRICS_CHOICE" ]] || persist_env_var PIPESHUB_PG_METRICS "$PG_METRICS_CHOICE"
+[[ -z "$OTEL_CHOICE" ]] || persist_env_var OTEL_COLLECTOR_ENABLED "$OTEL_CHOICE"
 
 # ==============================================================================
 # 14. DEPLOYMENT SUMMARY

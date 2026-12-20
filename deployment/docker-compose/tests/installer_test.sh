@@ -723,8 +723,8 @@ dp() { DATA_STORE="$1" KV_STORE_TYPE="$2" MESSAGE_BROKER="$3" SANDBOX_MODE="${4-
 check "arango + kafka + redis kv" "$(dp arangodb redis kafka)" "graph-arango,broker-kafka,sandbox"
 check "neo4j + redis + redis (slim)" "$(dp neo4j redis redis)" "graph-neo4j,sandbox"
 check "eval omits sandbox" "$(DEPLOY_TYPE=eval dp neo4j redis redis '')" "graph-neo4j"
-check "the edge collector runs on OTEL_COLLECTOR_ENABLED=1 alone" "$(OTEL_COLLECTOR_ENABLED=1 dp neo4j redis redis)" "graph-neo4j,sandbox,sandbox-broker,otel"
-check_exact "and not on 0" "$(OTEL_COLLECTOR_ENABLED=0 dp neo4j redis redis)" "graph-neo4j,sandbox,sandbox-broker"
+check "the edge collector runs on OTEL_COLLECTOR_ENABLED=1 alone" "$(OTEL_CHOICE=1 dp neo4j redis redis)" "graph-neo4j,sandbox,sandbox-broker,otel"
+check_exact "and not on 0" "$(OTEL_CHOICE=0 dp neo4j redis redis)" "graph-neo4j,sandbox,sandbox-broker"
 check "neo4j + etcd + kafka (full custom)" "$(dp neo4j etcd kafka)" "graph-neo4j,kv-etcd,broker-kafka,sandbox"
 [[ -z "$(DEPLOY_TYPE=eval dp '' '' '' '')" ]] && pass "eval all-unset derives empty" || fail "eval all-unset derives empty"
 check "all-unset still includes sandbox" "$(dp '' '' '')" "sandbox"
@@ -1107,6 +1107,34 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   status=0; out="$(cd "$work" && PIPESHUB_PG_METRICS=maybe bash ./install.sh --yes --print-env-only 2>&1)" || status=$?
   [[ $status -ne 0 ]] && pass "a value other than on or off is refused" || fail "a value other than on or off is refused"
   check "the refusal names the variable" "$out" "PIPESHUB_PG_METRICS must be on or off"
+)
+
+# The edge collector's switch: the caller's value wins over the saved one, either way, and is saved, so a later run (or the
+# --upgrade a --print-env-only run hands over to) without it in the shell keeps the same profile.
+(
+  work="$TMP_ROOT/otel-switch"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
+  profiles() { printf ',%s,' "$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"; }
+  run() { (cd "$work" && env -u OTEL_COLLECTOR_ENABLED "$@" bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1); }
+  for mode in "" --reconfigure; do
+    printf "${base}OTEL_COLLECTOR_ENABLED=0\n" >"$work/.env"
+    run OTEL_COLLECTOR_ENABLED=1
+    check "a shell 1 over a saved 0 adds otel ${mode:-on reuse}" "$(profiles)" ",otel,"
+    check_exact "and saves 1, once ${mode:-on reuse}" "$(grep -c '^OTEL_COLLECTOR_ENABLED=1$' "$work/.env"):$(grep -c '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" "1:1"
+    run
+    check "the next run without it keeps otel ${mode:-on reuse}" "$(profiles)" ",otel,"
+    run OTEL_COLLECTOR_ENABLED=0
+    [[ "$(profiles)" != *",otel,"* ]] && pass "a shell 0 over a saved 1 drops otel ${mode:-on reuse}" || fail "a shell 0 over a saved 1 drops otel ${mode:-on reuse}"
+    check_exact "and saves 0 ${mode:-on reuse}" "$(grep '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" "OTEL_COLLECTOR_ENABLED=0"
+    run
+    [[ "$(profiles)" != *",otel,"* ]] && pass "the next run without it keeps otel off ${mode:-on reuse}" || fail "the next run without it keeps otel off ${mode:-on reuse}"
+  done
+  printf "$base" >"$work/.env"; mode=""
+  run
+  [[ "$(profiles)" != *",otel,"* && "$(grep -c '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" == 0 ]] \
+    && pass "unset in the shell and .env: no otel, nothing saved" || fail "unset in the shell and .env: no otel, nothing saved"
 )
 
 # The exporters' host ports: a port another program holds moves to the next free one (saved); a saved or own port is kept.
