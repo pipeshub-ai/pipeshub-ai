@@ -1155,6 +1155,11 @@ export class UserAccountController {
         }
         await this.updatePassword(userId, orgId, password, req.ip!, () => {
           passwordSaved = true;
+          // Once saved, the reset happened, even if recording it fails next.
+          emitPlatformEvent('user.password_reset.completed', {
+            orgId: String(orgId),
+            userId: String(userId),
+          });
         });
         audit('auth.password_reset.complete', { outcome: 'success' });
       } catch (error) {
@@ -2204,6 +2209,10 @@ export class UserAccountController {
           { hasLoggedIn: true, email: user.email },
           accessToken,
         );
+        emitPlatformEvent('user.account_setup.completed', {
+          orgId: user.orgId?.toString(),
+          userId: user._id?.toString(),
+        });
       }
 
       const { refreshToken } = await this.sessions.start(
@@ -2538,12 +2547,6 @@ export class UserAccountController {
       audit('auth.account.setup', {
         outcome: 'success',
         authMethod: AuthMethodType.PASSWORD,
-      });
-
-      emitPlatformEvent('user.account_setup.completed', {
-        orgId: orgId?.toString(),
-        userId: userId?.toString(),
-        email,
       });
 
       res.status(200).json(updatedUser);

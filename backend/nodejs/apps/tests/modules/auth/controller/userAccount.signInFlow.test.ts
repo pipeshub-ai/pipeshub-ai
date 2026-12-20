@@ -21,6 +21,7 @@ import {
   WRONG_EMAIL_OR_PASSWORD,
   WRONG_SIGN_IN_CODE,
 } from '../../../../src/modules/auth/controller/userAccount.controller';
+import { onPlatformEvent } from '../../../../src/libs/platform-events';
 import { IamService } from '../../../../src/modules/auth/services/iam.service';
 import { DISABLED_ACCOUNT_SIGN_IN_MESSAGE } from '../../../../src/modules/auth/utils/generateAuthToken';
 import { SessionService } from '../../../../src/modules/auth/services/session.service';
@@ -739,6 +740,10 @@ describe('UserAccountController sign-in flow', () => {
     it('marks the account as having signed in once the last step passes', async () => {
       const newcomer = { ...alice, hasLoggedIn: false };
       directory[alice.email] = newcomer;
+      const setUp: unknown[] = [];
+      const stop = onPlatformEvent('user.account_setup.completed', (e) => {
+        setUp.push(e);
+      });
       try {
         await givePassword(alice);
         const token = await initAuth([['password']]);
@@ -756,7 +761,12 @@ describe('UserAccountController sign-in flow', () => {
           hasLoggedIn: true,
           email: alice.email,
         });
+        // Where the account's set-up completes: ids only, never the address.
+        expect(setUp).to.deep.equal([
+          { orgId: alice.orgId, userId: alice._id },
+        ]);
       } finally {
+        stop();
         directory[alice.email] = alice;
       }
     });
