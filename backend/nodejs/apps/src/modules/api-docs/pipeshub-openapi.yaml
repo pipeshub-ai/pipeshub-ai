@@ -33156,7 +33156,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [enabled, current, latest, updateAvailable, checkedAt]
+                required: [enabled, current, latest, updateAvailable, checkedAt, upgradeTag]
                 properties:
                   enabled:
                     type: boolean
@@ -33187,6 +33187,11 @@ paths:
                     type: string
                     format: date-time
                     nullable: true
+                  upgradeTag:
+                    type: string
+                    nullable: true
+                    description: The image tag a Docker Compose install upgrades to (`1.4.0-slim` on a slim install)
+                    example: 1.4.0-slim
         '401':
           description: Unauthorized
           content:
