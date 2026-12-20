@@ -21,6 +21,7 @@ import {
 import { IConversationSharing } from './sharing/conversation-sharing';
 import { TurnExtension } from './turn/turn-extension';
 import { ProjectUpdateExtension } from '../../../projects/services/project.service';
+import type { IProject } from '../../../projects/types/project.interfaces';
 import { defaultTurnExtension } from './turn/default-turn-extension';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../schema/schema-extensions';
@@ -209,6 +210,23 @@ export interface ConversationForkEvent {
   artifacts: number;
 }
 
+/** A project delete that committed, with the chats it deleted. */
+export interface ProjectChatsDeletedEvent {
+  orgId: string;
+  projectId: string;
+  /** The project's name when it was deleted. */
+  projectName: string;
+  /** Who deleted it. */
+  deletedBy: string;
+  /** The chats the delete itself took (none deleted before it, none moved out of the project before it); never empty. */
+  chatIds: readonly string[];
+  /**
+   * Who could open the project just before the delete, as `ProjectService.computeRole` reads it: its owner, its members
+   * and its visibility. Nobody can open it once it is deleted, so this is the only record of that.
+   */
+  access: Pick<IProject, 'userId' | 'members' | 'visibility'>;
+}
+
 /** Things that happened to a conversation, for an extension that reacts to them. */
 export interface ConversationEventsExtension {
   /** Fire and forget; never throws. */
@@ -230,6 +248,11 @@ export interface ConversationEventsExtension {
     req: AuthenticatedUserRequest,
     fork: ConversationForkEvent,
   ): Promise<void>;
+  /**
+   * After a project delete commits, once, with the chats it deleted; not when the delete fails, finds the project
+   * already deleted, or took no chat. The delete stands whether this fails or not.
+   */
+  chatsDeletedWithProject(event: ProjectChatsDeletedEvent): Promise<void>;
 }
 
 /** A chat's project and whether it is visible to that project's members, as stored. */
@@ -441,6 +464,7 @@ const defaults = (): ConversationExtensions => ({
     conversationDeleted: () => Promise.resolve(),
     conversationRenamed: () => Promise.resolve(),
     conversationForked: () => Promise.resolve(),
+    chatsDeletedWithProject: () => Promise.resolve(),
   },
   acl: {
     versionBump: () => ({}),

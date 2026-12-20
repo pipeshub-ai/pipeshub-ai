@@ -1240,8 +1240,16 @@ export interface ConversationRepository {
     tx?: Tx,
     keep?: readonly string[],
   ): Promise<number>;
-  /** The ids of the live sessions linked to a project, private ones of every member included. */
-  liveSessionIdsOfProject(orgId: string, projectId: string): Promise<string[]>;
+  /**
+   * Soft-deletes every live session linked to a project as by `deletedBy`, private ones of every member included. Returns
+   * the ids this call deleted: never one deleted before it, nor one moved out of the project before its write.
+   */
+  softDeleteProjectSessions(
+    orgId: string,
+    projectId: string,
+    deletedBy: string,
+    tx?: Tx,
+  ): Promise<string[]>;
   /** Soft-deletes every live session linked to a project, private ones of every member included. Returns how many changed. */
   softDeleteByProject(
     orgId: string,

@@ -124,7 +124,6 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findContentCandidates',
   'findDetail',
   'hasGrantRowsSince',
-  'liveSessionIdsOfProject',
   'hasRemovedAccount',
   'isAllowed',
   'list',

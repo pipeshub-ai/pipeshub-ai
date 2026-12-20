@@ -1792,18 +1792,21 @@ export class MongoConversationRepository implements ConversationRepository {
     );
   }
 
-  async liveSessionIdsOfProject(
+  async softDeleteProjectSessions(
     orgId: string,
     projectId: string,
+    deletedBy: string,
+    tx?: Tx,
   ): Promise<string[]> {
-    if (!validIds(orgId, projectId)) return [];
+    if (!validIds(orgId, projectId, deletedBy)) return [];
+    const scope = { orgId: oid(orgId), projectId: oid(projectId) };
+    // The write's own stamp, read back: a session deleted before it, or moved out of the project before it, has another.
+    const deletedAt = Date.now();
+    await this.softDeleteWhere(scope, deletedBy, tx, deletedAt);
     const rows = await ChatSession.find(
-      {
-        orgId: oid(orgId),
-        projectId: oid(projectId),
-        isDeleted: { $ne: true },
-      },
+      { ...scope, isDeleted: true, deletedBy: oid(deletedBy), deletedAt },
       { _id: 1 },
+      opts(tx),
     ).lean();
     return rows.map((r) => String(r._id));
   }

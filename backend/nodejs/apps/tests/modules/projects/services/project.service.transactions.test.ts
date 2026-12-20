@@ -83,11 +83,15 @@ describe('ProjectService.softDelete on a replica set', () => {
 
   afterEach(() => sinon.restore());
 
+  /** The chats the delete's write took (none), read back after it in the same transaction. */
+  const stubLiveChats = () => sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([]) } as never);
+
   it('soft-deletes the chats of the project and marks the project deleted inside one committed transaction', async () => {
     const project = makeProjectDoc();
     const session = makeSession();
     sinon.stub(Project, 'findOne').resolves(project);
     sinon.stub(mongoose, 'startSession').resolves(session as any);
+    stubLiveChats();
     const updateManyStub = sinon.stub(ChatSession, 'updateMany').resolves({} as any);
 
     await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
@@ -113,6 +117,7 @@ describe('ProjectService.softDelete on a replica set', () => {
     const session = makeSession();
     sinon.stub(Project, 'findOne').resolves(project);
     sinon.stub(mongoose, 'startSession').resolves(session as any);
+    stubLiveChats();
     sinon.stub(ChatSession, 'updateMany').resolves({} as any);
 
     let caught: unknown;
@@ -134,6 +139,7 @@ describe('ProjectService.softDelete on a replica set', () => {
     const session = makeSession();
     sinon.stub(Project, 'findOne').resolves(project);
     sinon.stub(mongoose, 'startSession').resolves(session as any);
+    stubLiveChats();
     sinon.stub(ChatSession, 'updateMany').rejects(unlinkError);
 
     let caught: unknown;

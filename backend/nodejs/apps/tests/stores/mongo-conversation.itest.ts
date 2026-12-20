@@ -196,6 +196,30 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     expect(String((await ChatSession.findById(moved).lean())!.projectId)).to.equal(String(elsewhere));
   });
 
+  it('a project delete returns and deletes only the chats still in the project when its write lands', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const user = new mongoose.Types.ObjectId();
+    const project = new mongoose.Types.ObjectId();
+    const doc = { orgId: org, userId: user, initiator: user, projectId: project, sessionType: 'chat', status: 'Complete', lastActivityAt: 1 };
+    const [goes, stays] = (await ChatSession.insertMany([doc, doc])).map((d) => String(d._id));
+    // A chat moved out of the project after the delete started, just before its write.
+    const realUpdateMany = ChatSession.updateMany.bind(ChatSession);
+    const updateMany = sinon.stub(ChatSession, 'updateMany').callsFake(((...args: Parameters<typeof ChatSession.updateMany>) =>
+      (async () => {
+        await ChatSession.collection.updateOne({ _id: new mongoose.Types.ObjectId(stays) }, { $set: { projectId: null } });
+        return realUpdateMany(...args);
+      })()) as never);
+    try {
+      const took = await inOrg(String(org), () => repo.softDeleteProjectSessions(String(org), String(project), String(user)));
+      expect(took).to.deep.equal([goes]);
+    } finally {
+      updateMany.restore();
+    }
+    expect((await ChatSession.findById(stays).lean())!.isDeleted).to.not.equal(true);
+    expect((await ChatSession.findById(goes).lean())!.isDeleted).to.equal(true);
+  });
+
   it('reads a page of sessions\' messages with one query', async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId().toHexString();

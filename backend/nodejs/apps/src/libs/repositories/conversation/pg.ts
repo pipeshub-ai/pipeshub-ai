@@ -2334,17 +2334,23 @@ export class PgConversationRepository
     );
   }
 
-  async liveSessionIdsOfProject(
+  async softDeleteProjectSessions(
     orgId: string,
     projectId: string,
+    deletedBy: string,
+    tx?: Tx,
   ): Promise<string[]> {
     const project = oidOf(projectId);
-    if (!project) return [];
-    return inUnit(undefined, { write: false }, async (k) => {
+    const by = oidOf(deletedBy);
+    if (!project || !by) return [];
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
+      const now = new Date();
       const { rows } = await k.query<{ id: string }>(
-        '/* pipeshub:conversation.project_live_sessions */ SELECT s.id FROM conversation.chat_sessions s WHERE s.org_id = $1 AND s.project_id = $2::text AND NOT s.is_deleted',
-        [k.orgId, project],
+        `/* pipeshub:conversation.soft_delete_project_sessions */ UPDATE conversation.chat_sessions SET is_deleted = true,
+          deleted_by = $3, last_activity_at = $4, updated_at = $4, deleted_at = $5
+          WHERE org_id = $1 AND project_id = $2::text AND NOT is_deleted RETURNING id`,
+        [k.orgId, project, by, now, now.getTime()],
       );
       return rows.map((r) => r.id);
     });

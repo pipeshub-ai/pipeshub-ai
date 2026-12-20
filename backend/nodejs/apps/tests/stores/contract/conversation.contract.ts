@@ -674,6 +674,29 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.softDeleteByProject(org, p1, u1)).to.equal(0);
     });
 
+    it('softDeleteProjectSessions answers exactly the chats its own write took', async () => {
+      const org = fx.newId(), other = fx.newId(), u1 = fx.newId(), u2 = fx.newId(), p1 = fx.newId(), p2 = fx.newId();
+      const shared = await open(org, u1, { projectId: p1, projectVisibility: 'project' });
+      const own = await open(org, u2, { projectId: p1, projectVisibility: 'private' });
+      // Deleted before, by the same person: not this write's.
+      const before = await open(org, u1, { projectId: p1, projectVisibility: 'project' });
+      await repo.softDelete(before._id, actor(org, u1));
+      await new Promise((r) => setTimeout(r, 5));
+      // Moved out of the project before the write.
+      const moved = await open(org, u1, { projectId: p1, projectVisibility: 'project' });
+      await repo.unlinkFromProject(org, moved._id, p1);
+      const keep = await open(org, u1, { projectId: p2 });
+      const elsewhere = await open(other, u1, { projectId: p1 });
+
+      const took = await repo.softDeleteProjectSessions(org, p1, u1);
+
+      expect([...took].sort()).to.deep.equal([shared._id, own._id].sort());
+      for (const s of [shared, own]) expect(await repo.findById(s._id)).to.include({ isDeleted: true, deletedBy: u1 });
+      for (const s of [moved, keep, elsewhere]) expect((await repo.findById(s._id))!.isDeleted).to.not.equal(true);
+      expect(await repo.softDeleteProjectSessions(org, p1, u1)).to.deep.equal([]);
+      expect(await repo.softDeleteProjectSessions(org, 'not-an-id', u1)).to.deep.equal([]);
+    });
+
     it("softDeleteByOwner deletes the person's live chats dated as given, and nobody else's", async () => {
       const org = fx.newId(), u1 = fx.newId(), u2 = fx.newId();
       const mine = await open(org, u1);

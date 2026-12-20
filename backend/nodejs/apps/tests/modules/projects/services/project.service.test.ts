@@ -1007,7 +1007,7 @@ describe('ProjectService', () => {
       const project = makeProjectDoc();
       sinon.stub(Project, 'findOne').resolves(project);
       const chatId = new mongoose.Types.ObjectId();
-      // The project's live chats, read before the delete for the access-version bump.
+      // The chats the write took, read back by its own stamp for the access-version bump.
       const reads = sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([{ _id: chatId }]) } as never);
       const bumps = stubAclBumps();
 
@@ -1024,8 +1024,18 @@ describe('ProjectService', () => {
       expect(update.$set).to.include({ isDeleted: true });
       expect(String(update.$set.deletedBy)).to.equal(OWNER_ID);
       expect(update.$set.lastActivityAt).to.be.a('number');
-      // The access versions move after the change: the project's chats (read before the delete), then the project.
-      expect(reads.calledBefore(softDelete!)).to.equal(true);
+      // Read back by the write's own stamp: what this delete took, not what another writer changed.
+      const stamp = update.$set.deletedAt;
+      expect(stamp).to.be.a('number');
+      expect(reads.firstCall.calledAfter(softDelete!)).to.equal(true);
+      expect(reads.firstCall.args[0]).to.deep.equal({
+        orgId: new mongoose.Types.ObjectId(ORG_ID),
+        projectId: new mongoose.Types.ObjectId(project._id),
+        isDeleted: true,
+        deletedBy: new mongoose.Types.ObjectId(OWNER_ID),
+        deletedAt: stamp,
+      });
+      // The access versions move after the change: the chats the write took, then the project.
       expect(chatBump?.args).to.deep.equal(BUMP(chatId));
       expect(project.save.calledBefore(bumps.project)).to.equal(true);
       expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
